@@ -17,6 +17,11 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+/* Returns the shared teaching sample profile (Clash YAML, fictional nodes, no secrets)
+ * as static NUL-terminated UTF-8. Valid for the life of the process; do not free it.
+ * Hosts load it as a separate profile named "示例配置 Sample" and never auto-connect. */
+const char *cn_profile_sample(void);
+
 /* Returns owned, NUL-terminated UTF-8 JSON for an offline inspection. Pass NULL/0
  * for an omitted destination. A supplied destination must be 1–255 UTF-8 bytes.
  * A NULL profile with length zero means an empty profile. NULL with a nonzero

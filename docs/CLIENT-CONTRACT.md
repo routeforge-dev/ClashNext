@@ -65,6 +65,15 @@ Both `cn_client::inspect(format, bytes, query)` and C ABI `cn_profile_inspect_js
 
 When querying a precompiled `CNRB` v1 binary rule blob without raw source profile bytes (`cn rules explain --cnrb <file>` or `cn_cnrb_query_json`), the response is the bare decision object (`{"status":"matched","rule_index":...,"kind":...,"target":...}`, `{"status":"needs_address","rule_index":...}`, or `{"status":"no_match"}`) after verifying the `CNRB` header and SHA-256 payload digest.
 
+## 3.1 Teaching Sample Profile
+
+[`profiles/sample/clashnext-sample.yaml`](../profiles/sample/clashnext-sample.yaml) is the one sample every client ships. Each section is commented with the page or setting it drives. Nodes are fictional (`*.example`, RFC 5737 addresses) and passwords are the placeholder `sample-not-a-secret`.
+
+- Rust: `cn_client::sample_profile()` and `cn_client::SAMPLE_PROFILE_NAME` (`示例配置 Sample`).
+- CLI: `cn profile sample` prints it; `cn profile sample --output FILE` saves it and refuses to replace an existing file unless `--force` is given.
+- C ABI: `const char *cn_profile_sample(void)` returns static UTF-8 that must not be freed. It is available in the Store Edition.
+- Hosts open it as a separate, labelled profile through their normal import preview. Opening it never connects, never enables a VPN or system proxy, and never replaces the current profile without the user confirming the preview. Runtime readings (latency, traffic, exit IP) are never pre-filled from it.
+
 ## 4. Shared Cross-Platform Replay Fixture
 
 [`fixtures/client-contract/cases.json`](../fixtures/client-contract/cases.json) is replayed identically across:

@@ -83,6 +83,7 @@ enum Message {
     Target(String),
     Trace(Option<u64>),
     Path(String),
+    Sample,
     Profile(bool),
     Preview(Result<(Source, String), String>),
     Applied(Result<Source, String>),
@@ -335,6 +336,25 @@ impl Dashboard {
                 self.path = path;
                 self.preview = None;
                 self.profile_report.clear();
+            }
+            // The teaching sample is written to its own file and then previewed like any other
+            // profile; applying it still needs the explicit "应用此预览" action.
+            Message::Sample if !self.reading => {
+                let written = Appearance::path()
+                    .and_then(|p| p.parent().map(|dir| dir.join("samples")))
+                    .and_then(|dir| {
+                        std::fs::create_dir_all(&dir).ok()?;
+                        let file = dir.join("clashnext-sample.yaml");
+                        std::fs::write(&file, cn_client::sample_profile()).ok()?;
+                        Some(file)
+                    });
+                match written {
+                    Some(file) => {
+                        self.path = file.to_string_lossy().into_owned();
+                        return self.update(Message::Profile(false));
+                    }
+                    None => self.profile_report = "无法写出示例配置".into(),
+                }
             }
             Message::Profile(false) if !self.reading => {
                 self.reading = true;
@@ -914,6 +934,11 @@ impl Dashboard {
                             Tone::Primary
                         },
                         preview
+                    ),
+                    action(
+                        "打开示例配置",
+                        Tone::Panel,
+                        (!self.reading).then_some(Message::Sample)
                     ),
                     action(
                         "应用此预览",

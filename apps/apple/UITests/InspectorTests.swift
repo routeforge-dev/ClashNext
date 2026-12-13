@@ -85,7 +85,7 @@ final class InspectorTests: XCTestCase {
         tapMakingVisible(ruleMode, in: app)
         XCTAssertEqual(modeReadout.label, "MODE: RULE")
 
-        // 5. Navigate to Route Trace and evaluate `api.anthropic.com` against the live runtime.
+        // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
         try selectTab("更多", in: app)
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
@@ -99,12 +99,12 @@ final class InspectorTests: XCTestCase {
         let ruleSummary = app.staticTexts["trace-rule-summary"].firstMatch
         XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
         XCTAssertTrue(ruleSummary.label.contains("DOMAIN-SUFFIX"))
-        XCTAssertTrue(ruleSummary.label.contains("AI-Research"))
+        XCTAssertTrue(ruleSummary.label.contains("流媒体"))
 
         capture("Live-route-trace", app: app)
 
         // 6. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
-        XCTAssertTrue(app.staticTexts["Primary"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
     }
 }

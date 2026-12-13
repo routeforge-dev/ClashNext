@@ -21,6 +21,8 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
+    /** Shared teaching sample (fictional nodes, no secrets); never connects on its own. */
+    external fun sample(): ByteArray?
     external fun diff(oldFormat: Int, old: ByteArray, newFormat: Int, next: ByteArray): ByteArray?
     external fun estimate(format: Int, profile: ByteArray, target: ByteArray, port: Int, udp: Boolean): ByteArray?
     external fun open(service: VpnService, profile: ByteArray, mtu: Int): Long
@@ -131,6 +133,22 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         comparison = diff
         if (diff == null) profile = next else candidate = next
         feedback = if (diff == null) "Profile parsed" else "Review changes before replacing the offline profile."
+    }
+
+    /** Loads the teaching sample through the same diff-and-confirm path as a file import. */
+    fun openSample() = work {
+        val old = profile
+        val (next, diff) = withContext(Dispatchers.Default) {
+            val bytes = NativeProfile.sample() ?: throw InputFailure("Sample profile unavailable.")
+            val counts = NativeProfile.inspect(0, bytes).contract(1, "offline_profile").getJSONObject("counts")
+            Profile(0, bytes, counts) to old?.let {
+                NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
+            }
+        }
+        comparison = diff
+        if (diff == null) profile = next else candidate = next
+        feedback = if (diff == null) "已打开示例配置：节点是虚构的，不会连接。"
+            else "示例配置不会自动替换当前配置；确认差异后再应用。"
     }
 
     fun resolve(apply: Boolean) {

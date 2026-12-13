@@ -207,7 +207,7 @@ final class ClashNextStore {
     private(set) var lastMemoryTrimSummary: String?
 
     // Route Trace state
-    var traceTarget: String = "api.anthropic.com"
+    var traceTarget: String = "video.sample.example"
     var tracePortText: String = "443"
     var traceIsUDP: Bool = false
     private(set) var lastTrace: RouteTraceV2?
@@ -408,7 +408,7 @@ final class ClashNextStore {
             pendingReplacementDiff = nil
             lastProfileDiff = result.1
             await applyProfile(result.0)
-            statusBanner = "Loaded sanitized sample subscription (\(result.0.report.counts?.rules ?? 0) rules)."
+            statusBanner = "已打开示例配置（\(result.0.report.counts?.rules ?? 0) 条规则）。示例节点是虚构的，不会连接。"
         } catch let err as ProfileInspectionError {
             errorBanner = err.userMessage
         } catch {
