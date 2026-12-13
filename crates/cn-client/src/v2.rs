@@ -288,6 +288,8 @@ pub struct TraceDnsStepV2 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceRuleStepV2 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_rules: Vec<String>,
     pub status: String,
     pub rule_index: Option<usize>,
     pub kind: Option<String>,
@@ -766,6 +768,7 @@ fn evaluate_profile_trace(
     let (rule_step, group_hops, outbound_chain, final_action) = match profile.mode {
         RoutingMode::Direct => (
             TraceRuleStepV2 {
+                sub_rules: Vec::new(),
                 status: "bypassed_by_mode".to_string(),
                 rule_index: None,
                 kind: None,
@@ -779,6 +782,7 @@ fn evaluate_profile_trace(
             let (ghops, ochain, action) = resolve_ir_target_chain(profile, "GLOBAL")?;
             (
                 TraceRuleStepV2 {
+                    sub_rules: Vec::new(),
                     status: "bypassed_by_mode".to_string(),
                     rule_index: None,
                     kind: None,
@@ -804,6 +808,7 @@ fn evaluate_profile_trace(
                     let (ghops, ochain, action) = resolve_ir_target_chain(profile, target)?;
                     (
                         TraceRuleStepV2 {
+                            sub_rules: table.explain_sub_rules(index, query),
                             status: "matched".to_string(),
                             rule_index: Some(index),
                             kind: Some(rule_type_slug(kind)),
@@ -816,6 +821,7 @@ fn evaluate_profile_trace(
                 }
                 Decision::NeedsAddress { index } => (
                     TraceRuleStepV2 {
+                        sub_rules: table.explain_sub_rules(index, query),
                         status: "needs_address".to_string(),
                         rule_index: Some(index),
                         kind: None,
@@ -827,6 +833,7 @@ fn evaluate_profile_trace(
                 ),
                 Decision::NoMatch => (
                     TraceRuleStepV2 {
+                        sub_rules: Vec::new(),
                         status: "no_match".to_string(),
                         rule_index: None,
                         kind: None,

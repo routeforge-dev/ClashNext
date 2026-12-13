@@ -89,7 +89,15 @@ pub fn inspect_with_assets(
             index,
             kind,
             target,
-        } => json!({"status":"matched","rule_index":index,"kind":kind,"target":target}),
+        } => {
+            let mut value =
+                json!({"status":"matched","rule_index":index,"kind":kind,"target":target});
+            let steps = table.explain_sub_rules(index, query);
+            if !steps.is_empty() {
+                value["sub_rules"] = json!(steps);
+            }
+            value
+        }
         Decision::NeedsAddress { index } => json!({"status":"needs_address","rule_index":index}),
         Decision::NoMatch => json!({"status":"no_match"}),
     };

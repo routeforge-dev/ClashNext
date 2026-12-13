@@ -519,6 +519,8 @@ impl Telemetry {
         };
 
         SessionGuard {
+            src_ip: None,
+            in_port: None,
             id,
             telemetry: Arc::clone(self),
             leases: Vec::new(),
@@ -856,6 +858,8 @@ impl Drop for NodeLease {
 }
 
 pub(crate) struct SessionGuard {
+    pub(crate) src_ip: Option<std::net::IpAddr>,
+    pub(crate) in_port: Option<u16>,
     id: u64,
     telemetry: Arc<Telemetry>,
     leases: Vec<NodeLease>,

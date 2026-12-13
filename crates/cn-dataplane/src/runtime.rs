@@ -818,7 +818,12 @@ impl ProxyRuntime {
 
     /// A raw-IP client may wait for CONNECT success before sending SNI. With a pending
     /// domain drop, require those bytes before acknowledging rather than bypassing the rule.
-    pub(crate) fn sniff_reply_policy(&self, request: &Request, src_port: u16) -> (bool, bool) {
+    pub(crate) fn sniff_reply_policy(
+        &self,
+        request: &Request,
+        src_port: u16,
+        guard: &SessionGuard,
+    ) -> (bool, bool) {
         let Host::Ip(ip) = &request.host else {
             return (false, false);
         };
@@ -835,6 +840,8 @@ impl ProxyRuntime {
             destination: Some(*ip),
             dst_port: Some(request.port),
             src_port: Some(src_port),
+            src_ip: guard.src_ip,
+            in_port: guard.in_port,
             network: Some("tcp"),
             ..Query::default()
         });
@@ -1186,6 +1193,7 @@ impl ProxyRuntime {
             let rule_step =
                 if conn.rule_index.is_none() && matches!(conn.rule.as_str(), "GLOBAL" | "DIRECT") {
                     cn_client::TraceRuleStepV2 {
+                        sub_rules: Vec::new(),
                         status: "bypassed_by_mode".to_string(),
                         rule_index: None,
                         kind: None,
@@ -1193,6 +1201,7 @@ impl ProxyRuntime {
                     }
                 } else {
                     cn_client::TraceRuleStepV2 {
+                        sub_rules: Vec::new(),
                         status: "matched".to_string(),
                         rule_index: conn.rule_index,
                         kind: conn.rule_kind.clone(),
@@ -1324,6 +1333,7 @@ impl ProxyRuntime {
         let (rule_step, group_hops, outbound_chain, final_action) = match mode {
             RoutingMode::Direct => (
                 cn_client::TraceRuleStepV2 {
+                    sub_rules: Vec::new(),
                     status: "bypassed_by_mode".to_string(),
                     rule_index: None,
                     kind: None,
@@ -1351,6 +1361,7 @@ impl ProxyRuntime {
                 };
                 (
                     cn_client::TraceRuleStepV2 {
+                        sub_rules: Vec::new(),
                         status: "bypassed_by_mode".to_string(),
                         rule_index: None,
                         kind: None,
@@ -1393,6 +1404,7 @@ impl ProxyRuntime {
                         };
                         (
                             cn_client::TraceRuleStepV2 {
+                                sub_rules: policy.rules.explain_sub_rules(index, &q),
                                 status: "matched".to_string(),
                                 rule_index: Some(index),
                                 kind: Some(cn_client::rule_type_slug(kind)),
@@ -1405,6 +1417,7 @@ impl ProxyRuntime {
                     }
                     Decision::NeedsAddress { index } => (
                         cn_client::TraceRuleStepV2 {
+                            sub_rules: policy.rules.explain_sub_rules(index, &q),
                             status: "needs_address".to_string(),
                             rule_index: Some(index),
                             kind: None,
@@ -1416,6 +1429,7 @@ impl ProxyRuntime {
                     ),
                     Decision::NoMatch => (
                         cn_client::TraceRuleStepV2 {
+                            sub_rules: Vec::new(),
                             status: "no_match".to_string(),
                             rule_index: None,
                             kind: None,
@@ -1547,6 +1561,8 @@ impl ProxyRuntime {
                     destination,
                     dst_port: Some(request.port),
                     src_port: Some(src_port),
+                    src_ip: guard.src_ip,
+                    in_port: guard.in_port,
                     network: Some("tcp"),
                     ..Query::default()
                 });
@@ -1568,6 +1584,8 @@ impl ProxyRuntime {
                                 destination,
                                 dst_port: Some(request.port),
                                 src_port: Some(src_port),
+                                src_ip: guard.src_ip,
+                                in_port: guard.in_port,
                                 network: Some("tcp"),
                                 ..Query::default()
                             });

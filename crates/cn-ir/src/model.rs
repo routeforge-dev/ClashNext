@@ -792,6 +792,13 @@ pub(crate) fn default_tolerance() -> u16 {
 #[serde(rename_all = "SCREAMING-KEBAB-CASE")]
 pub enum RuleType {
     Domain,
+    DomainWildcard,
+    DomainSet,
+    SrcIp,
+    InPort,
+    And,
+    Or,
+    Not,
     DomainSuffix,
     DomainKeyword,
     DomainRegex,
@@ -817,24 +824,40 @@ pub struct RuleSpec {
     pub target: String,
     #[serde(default)]
     pub no_resolve: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_rules: Vec<RuleSpec>,
 }
 
 impl RuleSpec {
     pub fn to_clash_line(&self) -> String {
-        match self.rule_type {
-            RuleType::Match => format!("MATCH,{}", self.target),
-            _ => {
-                let kind = serde_json::to_value(self.rule_type)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "DOMAIN".to_string());
-                if self.no_resolve {
-                    format!("{kind},{},{},no-resolve", self.payload, self.target)
-                } else {
-                    format!("{kind},{},{}", self.payload, self.target)
-                }
-            }
+        self.render(!self.target.is_empty())
+    }
+
+    fn render(&self, top: bool) -> String {
+        let mut line = serde_json::to_value(self.rule_type)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if !self.sub_rules.is_empty() {
+            let children = self
+                .sub_rules
+                .iter()
+                .map(|r| format!("({})", r.render(false)))
+                .collect::<Vec<_>>();
+            line.push_str(&format!(",({})", children.join(",")));
+        } else if self.rule_type != RuleType::Match {
+            line.push(',');
+            line.push_str(&self.payload);
         }
+        if top {
+            line.push(',');
+            line.push_str(&self.target);
+        }
+        if self.no_resolve {
+            line.push_str(",no-resolve");
+        }
+        line
     }
 }
 
@@ -1047,6 +1070,7 @@ impl Default for IrProfile {
             rule_providers: BTreeMap::new(),
             rules: vec![RuleSpec {
                 rule_type: RuleType::Match,
+                sub_rules: Vec::new(),
                 payload: String::new(),
                 target: "DIRECT".to_string(),
                 no_resolve: false,

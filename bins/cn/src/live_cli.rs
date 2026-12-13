@@ -52,6 +52,12 @@ pub(crate) struct TraceArgs {
     pub ip: Option<IpAddr>,
     #[arg(long)]
     pub port: Option<u16>,
+    #[arg(long, requires = "profile")]
+    pub src_ip: Option<IpAddr>,
+    #[arg(long, requires = "profile")]
+    pub in_port: Option<u16>,
+    #[arg(long, requires = "profile")]
+    pub asn: Option<u32>,
     #[arg(long)]
     pub network: Option<String>,
     #[arg(long)]
@@ -829,6 +835,9 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
             domain: literal.is_none().then_some(dest),
             destination: literal.or(args.ip),
             dst_port: args.port,
+            src_ip: args.src_ip,
+            in_port: args.in_port,
+            asn: args.asn,
             process_name: args.process.as_deref(),
             network: args.network.as_deref(),
             ..Query::default()
@@ -933,6 +942,11 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
         other => other.to_owned(),
     };
     buf.push_str(&format!("  {:<16} {rule_desc}\n", "Rule Step:"));
+    if let Some(steps) = rule["sub_rules"].as_array() {
+        for step in steps.iter().filter_map(Value::as_str) {
+            buf.push_str(&format!("    Sub-rule: {step}\n"));
+        }
+    }
 
     if let Some(ghops) = doc["group_hops"].as_array() {
         if ghops.is_empty() {

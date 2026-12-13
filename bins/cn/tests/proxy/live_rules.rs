@@ -9,6 +9,7 @@ fn update(root: &Path, targets: &[&str]) -> Command {
     let rules: Vec<_> = targets
         .iter()
         .map(|target| RuleSpec {
+            sub_rules: Vec::new(),
             rule_type: RuleType::Match,
             payload: String::new(),
             target: target.to_string(),

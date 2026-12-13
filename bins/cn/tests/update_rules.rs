@@ -16,6 +16,7 @@ use tempfile::TempDir;
 
 fn bundle(target: &str) -> Vec<u8> {
     compile_cnrb_bytes(&[RuleSpec {
+        sub_rules: Vec::new(),
         rule_type: RuleType::Match,
         target: target.into(),
         payload: String::new(),

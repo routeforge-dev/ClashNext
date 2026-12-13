@@ -234,6 +234,9 @@ fn group(line: &str, path: &str) -> Result<Mapping> {
 
 fn rule(line: &str, path: &str) -> Result<(String, bool)> {
     let mut parts = fields(line, path)?;
+    if matches!(parts[0], "AND" | "OR" | "NOT") {
+        return Ok((line.to_owned(), false));
+    }
     // Deliberately exclude provider-backed RULE-SET and rules whose Surge
     // semantics have no exact static equivalent in the normalized importer.
     let ip = matches!(parts[0], "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "IP-ASN");
@@ -243,7 +246,16 @@ fn rule(line: &str, path: &str) -> Result<(String, bool)> {
     } else if !ip
         && !matches!(
             parts[0],
-            "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "PROCESS-NAME"
+            "DOMAIN"
+                | "DOMAIN-SUFFIX"
+                | "DOMAIN-KEYWORD"
+                | "PROCESS-NAME"
+                | "DOMAIN-WILDCARD"
+                | "DOMAIN-SET"
+                | "SRC-IP"
+                | "IN-PORT"
+                | "DST-PORT"
+                | "SRC-PORT"
         )
     {
         return Err(error(path, "unsupported rule type"));
@@ -446,7 +458,7 @@ FINAL, REJECT\n").unwrap();
             "[Rule]\nFINAL,DIRECT // inline",
             "[Rule]\nFINAL,DIRECT; inline",
             "[Rule]\nFINAL,DI\\RECT",
-            "[Rule]\nAND,((DOMAIN,a)),DIRECT",
+            "[Rule]\nAND,(),DIRECT",
             "#!MANAGED-CONFIG https://example.org/profile\n[Rule]\nFINAL,DIRECT",
             "#!include=external.conf\n[Rule]\nFINAL,DIRECT",
         ] {
