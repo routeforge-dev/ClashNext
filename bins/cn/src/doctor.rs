@@ -219,7 +219,8 @@ async fn inspect(args: Args) -> Result<Value, String> {
     #[cfg(not(feature = "direct_edition"))]
     let _ = args.engine;
     let profile = read_profile(&args.profile)?;
-    let ir = load_ir(args.format, &profile).map_err(|_| "invalid profile".to_string())?;
+    let ir =
+        load_ir(args.format, &profile, &args.profile).map_err(|_| "invalid profile".to_string())?;
     let fingerprint = digest(&SHA256, profile.as_bytes())
         .as_ref()
         .iter()

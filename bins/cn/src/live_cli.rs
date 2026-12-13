@@ -1722,7 +1722,7 @@ pub(crate) fn run_profile_diff(args: ProfileDiffArgs) -> Result<Option<Value>, S
 pub(crate) fn run_latency(args: LatencyArgs) -> Result<Option<Value>, String> {
     let timeout_ms = args.timeout_ms.clamp(50, 30_000);
     let doc = if let Some(ref profile_path) = args.profile {
-        let ir = load_ir(args.format, &read_profile(profile_path)?)?;
+        let ir = load_ir(args.format, &read_profile(profile_path)?, profile_path)?;
         let roots = load_root_store(args.tls_ca_cert.as_deref())?;
         let runtime =
             ProxyRuntime::from_profile_with_roots(&ir, roots).map_err(|e| e.to_string())?;

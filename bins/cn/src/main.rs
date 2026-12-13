@@ -19,7 +19,7 @@ use cn_ir::{
     export::export_clash_yaml,
     model::IrProfile,
     singbox::{export_singbox_json, import_singbox_json},
-    surge::import_surge_conf,
+    surge::import_surge_with_base,
 };
 use cn_rules::{Decision, Query, RuleCatalog, RuleTable};
 use cn_sync::backend::{HttpVaultClient, LocalVaultStore, VaultSyncServer};
@@ -351,10 +351,16 @@ enum SyncAction {
     },
 }
 
-fn load_ir(format: Format, text: &str) -> Result<IrProfile, String> {
+fn profile_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn load_ir(format: Format, text: &str, path: &Path) -> Result<IrProfile, String> {
     match format {
         Format::Clash => import_clash_yaml(text),
-        Format::Surge => import_surge_conf(text),
+        Format::Surge => import_surge_with_base(text, Some(profile_dir(path))).map(|(ir, _)| ir),
         Format::Singbox => import_singbox_json(text),
     }
     .map_err(|e| e.to_string())
@@ -502,7 +508,7 @@ async fn handle_control_client(
                 }
                 Some("reload") => {
                     let outcome = read_profile(&profile_path)
-                        .and_then(|text| load_ir(format, &text))
+                        .and_then(|text| load_ir(format, &text, &profile_path))
                         .and_then(|ir| runtime.reload_profile(&ir).map_err(|e| e.to_string()));
                     match outcome {
                         Ok(()) => json!({"ok": true}),
@@ -648,24 +654,27 @@ fn run() -> Result<Option<Value>, String> {
                 Ok(Some(explain_table(&query, &table)))
             } else {
                 let profile_path = args.profile.as_deref().ok_or("missing --profile")?;
-                Ok(Some(cn_client::inspect_with_assets(
+                Ok(Some(cn_client::inspect_with_base(
                     &args.format,
                     &profile_bytes(profile_path)?,
                     Some(&query),
                     args.rule_set_dir.as_deref(),
                     args.geoip.as_deref(),
                     args.geosite.as_deref(),
+                    Some(profile_dir(profile_path)),
                 )))
             }
         }
         Command::Rules(RulesAction::Compile(args)) => {
-            let p = load_ir(args.format, &read_profile(&args.profile)?)?;
+            let p = load_ir(args.format, &read_profile(&args.profile)?, &args.profile)?;
             if p.mode != cn_ir::model::RoutingMode::Rule {
                 return Err("rules compile requires rule mode".into());
             }
             let catalog = RuleCatalog::from_profile(
                 &p,
-                args.rule_set_dir.as_deref(),
+                args.rule_set_dir.as_deref().or_else(|| {
+                    matches!(args.format, Format::Surge).then(|| profile_dir(&args.profile))
+                }),
                 args.geoip.as_deref(),
                 args.geosite.as_deref(),
             )
@@ -681,11 +690,19 @@ fn run() -> Result<Option<Value>, String> {
                 "sha256": hdr.sha256_hex(),
             })))
         }
-        Command::Profile(ProfileAction::Inspect { profile, format }) => Ok(Some(
-            cn_client::inspect(&format, &profile_bytes(&profile)?, None),
-        )),
+        Command::Profile(ProfileAction::Inspect { profile, format }) => {
+            Ok(Some(cn_client::inspect_with_base(
+                &format,
+                &profile_bytes(&profile)?,
+                None,
+                None,
+                None,
+                None,
+                Some(profile_dir(&profile)),
+            )))
+        }
         Command::Profile(ProfileAction::Convert(args)) => {
-            let ir = load_ir(args.from, &read_profile(&args.profile)?)?;
+            let ir = load_ir(args.from, &read_profile(&args.profile)?, &args.profile)?;
             let rendered = match args.to {
                 OutputFormat::Clash => export_clash_yaml(&ir).map_err(|e| e.to_string())?,
                 OutputFormat::Singbox => export_singbox_json(&ir).map_err(|e| e.to_string())?,
@@ -767,7 +784,10 @@ fn run() -> Result<Option<Value>, String> {
             Ok(None)
         }
         Command::Proxy(ProxyAction::Serve(args)) => {
-            let ir = load_ir(args.format, &read_profile(&args.profile)?)?;
+            let ir = load_ir(args.format, &read_profile(&args.profile)?, &args.profile)?;
+            let rule_set_dir = args.rule_set_dir.as_deref().or_else(|| {
+                matches!(args.format, Format::Surge).then(|| profile_dir(&args.profile))
+            });
             let listen = args
                 .listen
                 .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, ir.mixed_port)));
@@ -825,7 +845,7 @@ fn run() -> Result<Option<Value>, String> {
                     let build_catalog = || {
                         RuleCatalog::from_profile(
                             &ir,
-                            args.rule_set_dir.as_deref(),
+                            rule_set_dir,
                             args.geoip.as_deref(),
                             args.geosite.as_deref(),
                         )
@@ -932,7 +952,7 @@ fn run() -> Result<Option<Value>, String> {
                         }
                         runtime.set_sniff_enabled(args.sniff);
                         runtime.set_rule_asset_paths(
-                            args.rule_set_dir.clone(),
+                            rule_set_dir.map(Path::to_owned),
                             args.geoip.clone(),
                             args.geosite.clone(),
                         );

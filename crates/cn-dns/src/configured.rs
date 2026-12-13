@@ -38,9 +38,10 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
-fn single(raw: &[String], tls: &TlsConnector) -> io::Result<UpstreamEndpoint> {
-    let [s] = raw else {
-        return Err(invalid("expected one DNS nameserver per route"));
+// The listener uses the primary server only, never falling back across routes.
+fn primary(raw: &[String], tls: &TlsConnector) -> io::Result<UpstreamEndpoint> {
+    let Some(s) = raw.first() else {
+        return Err(invalid("expected a DNS nameserver per route"));
     };
     UpstreamEndpoint::parse(s, tls)
 }
@@ -82,15 +83,7 @@ impl Bypass {
 }
 
 pub struct ConfiguredDns {
-    listen: SocketAddr,
-    magic: Option<UpstreamEndpoint>,
-    domestic: UpstreamEndpoint,
-    upstream: UpstreamEndpoint,
-    classifier: DnsClassifier,
-    pool: FakeIpAllocator,
-    filters: Vec<Bypass>,
-    fake: bool,
-    ipv6: bool,
+    shared: SharedDns,
 }
 
 impl ConfiguredDns {
@@ -102,8 +95,35 @@ impl ConfiguredDns {
         if !c.enable {
             return Err(invalid("profile DNS is disabled"));
         }
-        if !c.hosts.is_empty() {
-            return Err(invalid("static hosts are not supported by this listener"));
+        let mut hosts = std::collections::BTreeMap::new();
+        let tls_connector = tls_connector_from_roots(roots)?;
+        for (pattern, value) in c.hosts.iter().chain(&c.nameserver_policy) {
+            let name = normalize_domain(pattern.strip_prefix("*.").unwrap_or(pattern))
+                .map_err(|_| invalid("invalid DNS host pattern"))?;
+            let key = if pattern.starts_with("*.") {
+                format!(".{name}")
+            } else {
+                name.into_owned()
+            };
+            let target = if c.nameserver_policy.contains_key(pattern) {
+                let endpoint = UpstreamEndpoint::parse(value, &tls_connector)?;
+                if Some(endpoint.socket_addr()) == c.listen.parse().ok() {
+                    return Err(invalid("DNS upstream points to listener"));
+                }
+                Host::Server(Box::new(endpoint))
+            } else {
+                match value.parse::<IpAddr>() {
+                    Ok(ip) => Host::Address(ip),
+                    Err(_) => Host::Alias(
+                        normalize_domain(value)
+                            .map_err(|_| invalid("invalid DNS alias"))?
+                            .into_owned(),
+                    ),
+                }
+            };
+            if hosts.insert(key, target).is_some() {
+                return Err(invalid("duplicate DNS host"));
+            }
         }
         let listen: SocketAddr = c
             .listen
@@ -112,9 +132,8 @@ impl ConfiguredDns {
         if !listen.ip().is_loopback() {
             return Err(invalid("DNS listener must be loopback"));
         }
-        let tls_connector = tls_connector_from_roots(roots)?;
-        let upstream = single(&c.proxy_nameservers, &tls_connector)?;
-        let domestic = single(&c.direct_nameservers, &tls_connector)?;
+        let upstream = primary(&c.proxy_nameservers, &tls_connector)?;
+        let domestic = primary(&c.direct_nameservers, &tls_connector)?;
         let magic = c
             .magic_nameserver
             .as_deref()
@@ -147,86 +166,43 @@ impl ConfiguredDns {
             .map(|p| Bypass::parse(p))
             .collect::<io::Result<_>>()?;
         Ok(Self {
-            listen,
-            magic,
-            domestic,
-            upstream,
-            classifier,
-            pool,
-            filters,
-            fake: c.fake_ip_enabled,
-            ipv6: c.ipv6,
+            shared: SharedDns(Arc::new(SharedDnsInner {
+                hosts,
+                listen,
+                magic,
+                domestic,
+                upstream,
+                classifier,
+                pool: Mutex::new(pool),
+                filters,
+                fake: c.fake_ip_enabled,
+                ipv6: c.ipv6,
+                next_query_id: AtomicU16::new(1),
+                magic_lookup: Mutex::new(None),
+            })),
         })
     }
 
     pub fn into_shared(self) -> SharedDns {
-        SharedDns(Arc::new(SharedDnsInner {
-            listen: self.listen,
-            magic: self.magic,
-            domestic: self.domestic,
-            upstream: self.upstream,
-            classifier: self.classifier,
-            pool: Mutex::new(self.pool),
-            filters: self.filters,
-            fake: self.fake,
-            ipv6: self.ipv6,
-            next_query_id: AtomicU16::new(1),
-            magic_lookup: Mutex::new(None),
-        }))
+        self.shared
     }
 
     pub async fn resolve(&mut self, q: &[u8]) -> io::Result<Vec<u8>> {
-        let (prep, request) = self.prepare(q)?;
-        prep.finish(q, &request).await
-    }
-
-    fn prepare(&mut self, q: &[u8]) -> io::Result<(Prepared, Message)> {
-        let request = wire::parse_request(q).map_err(|_| invalid("invalid DNS request"))?;
-        let filters = &self.filters;
-        let fake = self.fake;
-        let action = wire::handle_policy(
-            q,
-            &request,
-            &self.classifier,
-            &mut self.pool,
-            self.ipv6,
-            |name| fake && !filters.iter().any(|f| f.matches(name)),
-        )
-        .map_err(|_| invalid("invalid DNS request"))?;
-        match action {
-            Action::Reply(r) => Ok((Prepared::Reply(r), request)),
-            Action::Forward(route, _) => {
-                let endpoint = match route {
-                    DnsRoute::Upstream => self.upstream.clone(),
-                    DnsRoute::Domestic => self.domestic.clone(),
-                    DnsRoute::MagicDns => self
-                        .magic
-                        .clone()
-                        .ok_or_else(|| invalid("no MagicDNS resolver configured"))?,
-                };
-                Ok((Prepared::Forward(endpoint), request))
-            }
-        }
+        self.shared.resolve_packet(q, None).await
     }
 
     pub async fn bind(&self) -> io::Result<UdpSocket> {
         bind_checked(
-            self.listen,
-            &self.upstream,
-            &self.domestic,
-            self.magic.as_ref(),
+            self.shared.0.listen,
+            &self.shared.0.upstream,
+            &self.shared.0.domestic,
+            self.shared.0.magic.as_ref(),
         )
         .await
     }
 
     pub async fn bind_pair(&self) -> io::Result<(UdpSocket, TcpListener)> {
-        bind_pair_checked(
-            self.listen,
-            &self.upstream,
-            &self.domestic,
-            self.magic.as_ref(),
-        )
-        .await
+        self.shared.bind_pair().await
     }
 
     pub async fn serve(self, udp: UdpSocket, tcp: TcpListener) -> io::Result<()> {
@@ -237,7 +213,14 @@ impl ConfiguredDns {
 /// Returns None outside the owned zone and an empty list for a missing or withdrawn name.
 pub type MagicLookup = Arc<dyn Fn(&str) -> Option<Vec<IpAddr>> + Send + Sync>;
 
+enum Host {
+    Address(IpAddr),
+    Alias(String),
+    Server(Box<UpstreamEndpoint>),
+}
+
 struct SharedDnsInner {
+    hosts: std::collections::BTreeMap<String, Host>,
     magic_lookup: Mutex<Option<MagicLookup>>,
     listen: SocketAddr,
     magic: Option<UpstreamEndpoint>,
@@ -325,27 +308,58 @@ impl SharedDns {
         self.0.pool.lock().shrink_on_memory_warning()
     }
 
-    /// Resolves a hostname to a real IP address strictly through the route selected
-    /// by [`DnsClassifier`], never falling back across domestic/upstream/MagicDNS routes.
-    pub async fn resolve_ip_for_routing(&self, domain: &str) -> io::Result<Option<IpAddr>> {
-        let normalized = normalize_domain(domain).map_err(|_| invalid("invalid DNS hostname"))?;
-        if let Some(ips) = self.magic_addresses(&normalized) {
-            return Ok(ips.into_iter().find(|ip| ip.is_ipv4() || self.0.ipv6));
+    // Exact names take priority, then the longest wildcard suffix. Recheck
+    // MagicDNS at each hop so aliases cannot leak an authenticated zone.
+    fn lookup<'a>(&'a self, mut name: &'a str) -> io::Result<Lookup<'a>> {
+        for _ in 0..16 {
+            if let Some(ips) = self.magic_addresses(name) {
+                return Ok(Lookup::Local(ips));
+            }
+            let hosts = &self.0.hosts;
+            let target = hosts.get(name).or_else(|| {
+                name.match_indices('.')
+                    .find_map(|(i, _)| hosts.get(&name[i..]))
+            });
+            match target {
+                Some(Host::Address(ip)) => return Ok(Lookup::Local(vec![*ip])),
+                Some(Host::Alias(alias)) => name = alias,
+                Some(Host::Server(endpoint)) => return Ok(Lookup::Policy(name, endpoint)),
+                None => return Ok(Lookup::Remote(name)),
+            }
         }
-        let route = self.0.classifier.classify_suffix(&normalized);
-        let endpoint = match route {
-            DnsRoute::Upstream => &self.0.upstream,
-            DnsRoute::Domestic => &self.0.domestic,
+        Err(invalid("cyclic or excessive DNS alias chain"))
+    }
+
+    fn endpoint(&self, route: DnsRoute) -> io::Result<&UpstreamEndpoint> {
+        match route {
+            DnsRoute::Upstream => Ok(&self.0.upstream),
+            DnsRoute::Domestic => Ok(&self.0.domestic),
             DnsRoute::MagicDns => self
                 .0
                 .magic
                 .as_ref()
-                .ok_or_else(|| invalid("no MagicDNS resolver configured"))?,
+                .ok_or_else(|| invalid("no MagicDNS resolver configured")),
+        }
+    }
+
+    /// Resolves a hostname to a real IP address strictly through the route selected
+    /// by [`DnsClassifier`], never falling back across domestic/upstream/MagicDNS routes.
+    pub async fn resolve_ip_for_routing(&self, domain: &str) -> io::Result<Option<IpAddr>> {
+        let normalized = normalize_domain(domain).map_err(|_| invalid("invalid DNS hostname"))?;
+        let (normalized, endpoint) = match self.lookup(&normalized)? {
+            Lookup::Local(ips) => {
+                return Ok(ips.into_iter().find(|ip| ip.is_ipv4() || self.0.ipv6))
+            }
+            Lookup::Remote(name) => (
+                name,
+                self.endpoint(self.0.classifier.classify_suffix(name))?,
+            ),
+            Lookup::Policy(name, endpoint) => (name, endpoint),
         };
         let qid_v4 = self.0.next_query_id.fetch_add(1, Ordering::Relaxed);
         if let Some(v4) = query_first_ip(
             endpoint,
-            &normalized,
+            normalized,
             RecordType::A,
             qid_v4,
             Duration::from_secs(2),
@@ -358,7 +372,7 @@ impl SharedDns {
             let qid_v6 = self.0.next_query_id.fetch_add(1, Ordering::Relaxed);
             if let Some(v6) = query_first_ip(
                 endpoint,
-                &normalized,
+                normalized,
                 RecordType::AAAA,
                 qid_v6,
                 Duration::from_secs(2),
@@ -389,35 +403,31 @@ impl SharedDns {
             .to_ascii()
             .trim_end_matches('.')
             .to_ascii_lowercase();
-        if let Some(ips) = self.magic_addresses(&name) {
-            let mut reply = Message::new();
-            reply
-                .set_id(request.id())
-                .set_message_type(MessageType::Response)
-                .set_recursion_desired(request.recursion_desired())
-                .set_recursion_available(true)
-                .add_query(question.clone());
-            if ips.is_empty() {
-                reply.set_response_code(ResponseCode::NXDomain);
-            }
-            for ip in ips {
-                let data = match (question.query_class(), question.query_type(), ip) {
-                    (DNSClass::IN, RecordType::A, IpAddr::V4(v)) => RData::A(A(v)),
-                    (DNSClass::IN, RecordType::AAAA, IpAddr::V6(v)) if self.0.ipv6 => {
-                        RData::AAAA(AAAA(v))
-                    }
-                    _ => continue,
+        match self.lookup(&name)? {
+            Lookup::Policy(target, endpoint) => {
+                let prepared = if target != name {
+                    Prepared::Alias(endpoint.clone(), target.to_string(), self.0.ipv6)
+                } else if !self.0.ipv6 && question.query_type() == RecordType::AAAA {
+                    Prepared::Reply(local_answer(&request, vec![], false, false)?)
+                } else {
+                    Prepared::Forward(endpoint.clone())
                 };
-                reply.add_answer(Record::from_rdata(question.name().clone(), 0, data));
+                return Ok((prepared, request));
             }
-            return Ok((
-                Prepared::Reply(
-                    reply
-                        .to_vec()
-                        .map_err(|_| invalid("cannot encode MagicDNS response"))?,
-                ),
-                request,
-            ));
+            Lookup::Remote(target) if target != name => {
+                let endpoint = self.endpoint(self.0.classifier.classify_suffix(target))?;
+                return Ok((
+                    Prepared::Alias(endpoint.clone(), target.to_string(), self.0.ipv6),
+                    request,
+                ));
+            }
+            Lookup::Remote(_) => (),
+            Lookup::Local(ips) => {
+                return Ok((
+                    Prepared::Reply(local_answer(&request, ips, self.0.ipv6, true)?),
+                    request,
+                ))
+            }
         }
         let action = {
             let mut pool = self.0.pool.lock();
@@ -434,16 +444,7 @@ impl SharedDns {
         match action {
             Action::Reply(r) => Ok((Prepared::Reply(r), request)),
             Action::Forward(route, _) => {
-                let endpoint = match route {
-                    DnsRoute::Upstream => self.0.upstream.clone(),
-                    DnsRoute::Domestic => self.0.domestic.clone(),
-                    DnsRoute::MagicDns => self
-                        .0
-                        .magic
-                        .clone()
-                        .ok_or_else(|| invalid("no MagicDNS resolver configured"))?,
-                };
-                Ok((Prepared::Forward(endpoint), request))
+                Ok((Prepared::Forward(self.endpoint(route)?.clone()), request))
             }
         }
     }
@@ -578,7 +579,44 @@ async fn bind_pair_checked(
     }
 }
 
+enum Lookup<'a> {
+    Local(Vec<IpAddr>),
+    Remote(&'a str),
+    Policy(&'a str, &'a UpstreamEndpoint),
+}
+
+fn local_answer(
+    request: &Message,
+    ips: Vec<IpAddr>,
+    ipv6: bool,
+    authoritative: bool,
+) -> io::Result<Vec<u8>> {
+    let question = &request.queries()[0];
+    let mut reply = Message::new();
+    reply
+        .set_id(request.id())
+        .set_message_type(MessageType::Response)
+        .set_recursion_desired(request.recursion_desired())
+        .set_recursion_available(true)
+        .add_query(question.clone());
+    if ips.is_empty() && authoritative {
+        reply.set_response_code(ResponseCode::NXDomain);
+    }
+    for ip in ips {
+        let data = match (question.query_class(), question.query_type(), ip) {
+            (DNSClass::IN, RecordType::A, IpAddr::V4(v)) => RData::A(A(v)),
+            (DNSClass::IN, RecordType::AAAA, IpAddr::V6(v)) if ipv6 => RData::AAAA(AAAA(v)),
+            _ => continue,
+        };
+        reply.add_answer(Record::from_rdata(question.name().clone(), 0, data));
+    }
+    reply
+        .to_vec()
+        .map_err(|_| invalid("cannot encode DNS response"))
+}
+
 enum Prepared {
+    Alias(UpstreamEndpoint, String, bool),
     Reply(Vec<u8>),
     Forward(UpstreamEndpoint),
 }
@@ -587,6 +625,26 @@ impl Prepared {
     async fn finish(self, query: &[u8], request: &Message) -> io::Result<Vec<u8>> {
         match self {
             Self::Reply(r) => Ok(r),
+            Self::Alias(endpoint, target, ipv6) => {
+                let question = &request.queries()[0];
+                let ty = question.query_type();
+                let ips = if question.query_class() == DNSClass::IN
+                    && (ty == RecordType::A || (ipv6 && ty == RecordType::AAAA))
+                {
+                    crate::resolver::query_ips(
+                        &endpoint,
+                        &target,
+                        ty,
+                        request.id(),
+                        Duration::from_secs(2),
+                    )
+                    .await?
+                    .0
+                } else {
+                    Vec::new()
+                };
+                local_answer(request, ips, ipv6, false)
+            }
             Self::Forward(endpoint) => timeout(
                 Duration::from_secs(2),
                 exchange_endpoint(&endpoint, query, request),
@@ -635,4 +693,141 @@ fn udp_reply_with_limit(
         return Err(invalid("truncated answer exceeds transport limit"));
     }
     Ok(truncated)
+}
+
+#[cfg(test)]
+mod hosts_tests {
+    use super::*;
+    use hickory_proto::{op::Query, rr::Name};
+
+    fn query(name: &str, ty: RecordType) -> Vec<u8> {
+        Message::new()
+            .set_id(34)
+            .add_query(Query::query(Name::from_ascii(name).unwrap(), ty))
+            .to_vec()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn exact_wildcard_alias_and_family_filtering() {
+        let mut c = DnsConfig::default();
+        c.hosts.insert("*.example".into(), "192.0.2.1".into());
+        c.hosts.insert("*.sub.example".into(), "192.0.2.2".into());
+        c.hosts
+            .insert("V6.sub.example.".into(), "2001:db8::1".into());
+        c.hosts
+            .insert("alias.example".into(), "v6.sub.example".into());
+        c.hosts.insert("loop.example".into(), "loop.example".into());
+        let mut dns = ConfiguredDns::from_config(&c).unwrap();
+        for (name, ty, expected) in [
+            ("nested.a.sub.example", RecordType::A, "192.0.2.2"),
+            ("sub.example", RecordType::A, "192.0.2.1"),
+            ("ALIAS.example", RecordType::AAAA, "2001:db8::1"),
+        ] {
+            let answer = Message::from_vec(&dns.resolve(&query(name, ty)).await.unwrap()).unwrap();
+            assert_eq!(answer.answers()[0].data().unwrap().to_string(), expected);
+        }
+        let shared = dns.into_shared();
+        assert_eq!(shared.fake_ip_count(), 0);
+        assert!(shared.resolve_ip_for_routing("loop.example").await.is_err());
+        assert_eq!(
+            shared
+                .resolve_ip_for_routing("alias.example")
+                .await
+                .unwrap(),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        c.ipv6 = false;
+        let shared = SharedDns::from_config(&c).unwrap();
+        for ty in [RecordType::A, RecordType::AAAA] {
+            let reply = shared
+                .resolve_packet(&query("alias.example", ty), None)
+                .await
+                .unwrap();
+            assert!(Message::from_vec(&reply).unwrap().answers().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn domain_policy_precedes_wildcard_and_fake_ip() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut c = DnsConfig {
+            ipv6: false,
+            ..Default::default()
+        };
+        c.hosts.insert("*.example".into(), "192.0.2.1".into());
+        c.nameserver_policy.insert(
+            "policy.example".into(),
+            socket.local_addr().unwrap().to_string(),
+        );
+        let shared = SharedDns::from_config(&c).unwrap();
+        let task = tokio::spawn(async move {
+            let mut buf = [0; 512];
+            for _ in 0..2 {
+                let (n, src) = socket.recv_from(&mut buf).await.unwrap();
+                let request = Message::from_vec(&buf[..n]).unwrap();
+                let response =
+                    local_answer(&request, vec!["192.0.2.99".parse().unwrap()], true, true)
+                        .unwrap();
+                socket.send_to(&response, src).await.unwrap();
+            }
+        });
+        let reply = shared
+            .resolve_packet(&query("policy.example", RecordType::A), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            Message::from_vec(&reply).unwrap().answers()[0]
+                .data()
+                .unwrap()
+                .to_string(),
+            "192.0.2.99"
+        );
+        assert_eq!(
+            shared
+                .resolve_ip_for_routing("policy.example")
+                .await
+                .unwrap(),
+            Some("192.0.2.99".parse().unwrap())
+        );
+        task.await.unwrap();
+        let reply = shared
+            .resolve_packet(&query("policy.example", RecordType::AAAA), None)
+            .await
+            .unwrap();
+        assert!(Message::from_vec(&reply).unwrap().answers().is_empty());
+        c.nameserver_policy
+            .insert("policy.example".into(), c.listen.clone());
+        assert!(SharedDns::from_config(&c).is_err());
+    }
+
+    #[tokio::test]
+    async fn alias_queries_target_and_preserves_original_name() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut c = DnsConfig {
+            direct_nameservers: vec!["127.0.0.1:5353".into()],
+            proxy_nameservers: vec![socket.local_addr().unwrap().to_string()],
+            ..Default::default()
+        };
+        c.hosts
+            .insert("alias.example".into(), "target.example".into());
+        let shared = SharedDns::from_config(&c).unwrap();
+        let task = tokio::spawn(async move {
+            let mut buf = [0; 512];
+            let (n, src) = socket.recv_from(&mut buf).await.unwrap();
+            let request = Message::from_vec(&buf[..n]).unwrap();
+            assert_eq!(request.queries()[0].name().to_ascii(), "target.example.");
+            let response =
+                local_answer(&request, vec!["192.0.2.42".parse().unwrap()], true, true).unwrap();
+            socket.send_to(&response, src).await.unwrap();
+        });
+        let reply = shared
+            .resolve_packet(&query("alias.example", RecordType::A), None)
+            .await
+            .unwrap();
+        let reply = Message::from_vec(&reply).unwrap();
+        assert_eq!(reply.answers()[0].name().to_ascii(), "alias.example.");
+        assert_eq!(reply.answers()[0].data().unwrap().to_string(), "192.0.2.42");
+        task.await.unwrap();
+    }
 }

@@ -4,7 +4,7 @@ pub use v2::*;
 
 use cn_ir::{
     clash::import_clash_yaml, model::RoutingMode, singbox::import_singbox_json,
-    surge::import_surge_conf,
+    surge::import_surge_with_base,
 };
 use cn_rules::{Decision, Query, RuleCatalog, RuleTable};
 use ring::digest::{digest, SHA256};
@@ -34,6 +34,26 @@ pub fn inspect_with_assets(
     geoip_path: Option<&Path>,
     geosite_path: Option<&Path>,
 ) -> Value {
+    inspect_with_base(
+        format,
+        bytes,
+        query,
+        rule_set_dir,
+        geoip_path,
+        geosite_path,
+        None,
+    )
+}
+
+pub fn inspect_with_base(
+    format: &str,
+    bytes: &[u8],
+    query: Option<&Query<'_>>,
+    rule_set_dir: Option<&Path>,
+    geoip_path: Option<&Path>,
+    geosite_path: Option<&Path>,
+    base: Option<&Path>,
+) -> Value {
     let mut result = envelope();
     if bytes.is_empty() {
         return failed(result, "empty_profile");
@@ -48,7 +68,12 @@ pub fn inspect_with_assets(
     let profile = match format {
         "clash" => import_clash_yaml(input).ok(),
         "singbox" => import_singbox_json(input).ok(),
-        "surge" => import_surge_conf(input).ok(),
+        "surge" => import_surge_with_base(input, base)
+            .ok()
+            .map(|(profile, warnings)| {
+                result["warnings"] = json!(warnings);
+                profile
+            }),
         _ => return failed(result, "unsupported_format"),
     };
     let Some(profile) = profile else {
@@ -77,6 +102,7 @@ pub fn inspect_with_assets(
     {
         return failed(result, "invalid_query");
     }
+    let rule_set_dir = rule_set_dir.or(if format == "surge" { base } else { None });
     let Ok(catalog) = RuleCatalog::from_profile(&profile, rule_set_dir, geoip_path, geosite_path)
     else {
         return failed(result, "invalid_profile");

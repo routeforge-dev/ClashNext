@@ -1260,6 +1260,7 @@ pub(crate) fn import_mapping(map: Mapping) -> Result<IrProfile> {
     copy_option!("log-level", log_level);
     copy_option!("ipv6", ipv6);
     copy_option!("external-controller", external_controller);
+    p.dns.hosts = root.optional("hosts")?.unwrap_or_default();
     if let Some(map) = root.optional::<Mapping>("dns")? {
         let mut dns = Fields {
             path: "dns".into(),
@@ -1280,6 +1281,7 @@ pub(crate) fn import_mapping(map: Mapping) -> Result<IrProfile> {
         setting!("fake-ip-filter", fake_ip_filter);
         setting!("nameserver", proxy_nameservers);
         setting!("direct-nameserver", direct_nameservers);
+        setting!("nameserver-policy", nameserver_policy);
         setting!("x-clashnext-domestic-suffixes", domestic_suffixes);
         setting!("x-clashnext-magic-domain", tailscale_magic_domain);
         p.dns.magic_nameserver = dns.optional("x-clashnext-magic-nameserver")?;

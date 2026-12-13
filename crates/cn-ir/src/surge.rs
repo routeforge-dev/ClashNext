@@ -1,14 +1,15 @@
-//! Strict, offline import of a deliberately small static Surge configuration subset.
-//!
-//! Only `[Proxy]`, `[Proxy Group]`, and `[Rule]` are accepted (once each).
-//! Comments occupy whole lines (`#`, `;`, or `//`). Quoting, escaping, inline
-//! comments, managed-profile directives, includes, scripts, providers, and
-//! unrecognized options fail closed.
-//! HTTP, HTTPS, and SOCKS5 support positional or named credentials. HTTPS always
-//! enables TLS; plain HTTP requires `tls=true` for TLS options. UDP relay is
-//! SOCKS5-only. Probe groups require explicit URL, interval, and (for url-test)
-//! tolerance, avoiding a guess at Surge's probe defaults. Rules must be present;
-//! a FINAL/MATCH, when supplied, must be last. No catch-all is synthesized.
+//! Offline Surge import: General (DNS, IPv6, logging, LAN, mixed port, probe URLs),
+//! Host (addresses, aliases and DNS policies), Proxy (HTTP/S, SOCKS5, SS, VMess,
+//! Trojan, Hysteria2, TUIC v5, Snell and single-peer WireGuard sections), Proxy
+//! Group (static select/url-test/fallback) and Rule (including text providers).
+//! Double-quoted option values can include commas and equals. TFO is mapped;
+//! test-url, ecn, no-error-alert, per-node DNS, managed configuration metadata
+//! and unmapped General keys generate warnings. Other unsupported options fail.
+//! Includes are local section fragments under the supplied profile directory.
+//! A nonempty rule section is required; no implicit catch-all is added.
+
+mod proxies;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::clash::{import_mapping, ImportError};
 use crate::model::IrProfile;
@@ -27,7 +28,7 @@ fn put(map: &mut Mapping, key: &str, value: impl Into<Value>) {
     map.insert(Value::String(key.into()), value.into());
 }
 
-// All diagnostics use structural paths and fixed reasons, never source tokens.
+// Diagnostics identify structural paths and option keys, never option values.
 fn text<'a>(value: &'a str, path: &str) -> Result<&'a str> {
     let value = value.trim();
     if value.is_empty() {
@@ -52,14 +53,49 @@ fn fields<'a>(line: &'a str, path: &str) -> Result<Vec<&'a str>> {
     line.split(',').map(|s| text(s, path)).collect()
 }
 
+// The policy of a rule (`TYPE,payload,Policy[,no-resolve]`) is a group or node name.
+fn rule_fields<'a>(line: &'a str, path: &str) -> Result<Vec<&'a str>> {
+    let parts: Vec<&str> = line.split(',').collect();
+    let policy = match parts.as_slice() {
+        [kind, ..] if matches!(kind.trim(), "FINAL" | "MATCH") => 1,
+        [.., last] if last.trim() == "no-resolve" => parts.len().saturating_sub(2),
+        _ => parts.len().saturating_sub(1),
+    };
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if i == policy && i > 0 {
+                name_text(s, path)
+            } else {
+                text(s, path)
+            }
+        })
+        .collect()
+}
+
+// Policy and node names come from subscriptions and often carry brackets or emoji
+// (`[v6]TW-1`, `🇺🇸 US (0.6x)`). Accept them, but keep rejecting separators, quotes,
+// escapes, and comment markers that would make a name ambiguous.
+fn name_text<'a>(value: &'a str, path: &str) -> Result<&'a str> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(error(path, "empty field"));
+    }
+    if value.chars().any(|c| {
+        c.is_control() || matches!(c, ',' | '=' | '\'' | '"' | '\\' | '#' | ';' | '{' | '}')
+    }) || value.contains("//")
+    {
+        return Err(error(path, "invalid name"));
+    }
+    Ok(value)
+}
+
 fn assignment<'a>(line: &'a str, path: &str) -> Result<(&'a str, &'a str)> {
     let (name, body) = line
         .split_once('=')
         .ok_or_else(|| error(path, "expected name = definition"))?;
-    let name = text(name, &format!("{path}.name"))?;
-    if name.contains(',') {
-        return Err(error(format!("{path}.name"), "invalid name"));
-    }
+    let name = name_text(name, &format!("{path}.name"))?;
     Ok((name, body))
 }
 
@@ -87,81 +123,9 @@ fn insert_option(map: &mut Mapping, key: &str, value: Value, path: &str) -> Resu
     Ok(())
 }
 
-fn proxy(line: &str, path: &str) -> Result<Mapping> {
+fn group(line: &str, path: &str, default_url: Option<&str>) -> Result<Mapping> {
     let (name, body) = assignment(line, path)?;
-    let parts = fields(body, path)?;
-    let (kind, implicit_tls) = match parts[0] {
-        "http" => ("http", false),
-        "https" => ("http", true),
-        "socks5" => ("socks5", false),
-        _ => return Err(error(format!("{path}.type"), "unsupported proxy protocol")),
-    };
-    if parts.len() < 3 {
-        return Err(error(path, "expected protocol,server,port"));
-    }
-    let server_path = format!("{path}.server");
-    let server = parts[1];
-    if server.chars().any(char::is_whitespace) || server.contains(['=', '/', '@']) {
-        return Err(error(server_path, "expected bare server address"));
-    }
-    let mut map = Mapping::new();
-    put(&mut map, "name", name);
-    put(&mut map, "type", kind);
-    put(&mut map, "server", server);
-    put(&mut map, "port", number(parts[2], &format!("{path}.port"))?);
-    let mut options = &parts[3..];
-    if options.first().is_some_and(|s| !s.contains('=')) {
-        if options.len() < 2 || options[1].contains('=') {
-            return Err(error(path, "expected username,password pair"));
-        }
-        put(&mut map, "username", options[0]);
-        put(&mut map, "password", options[1]);
-        options = &options[2..];
-    }
-    for option in options {
-        let (key, value) = option
-            .split_once('=')
-            .ok_or_else(|| error(path, "expected key=value option"))?;
-        let key = key.trim();
-        let value = text(value, path)?;
-        let (normalized, value) = match key {
-            "username" | "password" => (key, Value::String(value.into())),
-            "tfo" => (key, Value::Bool(boolean(value, &format!("{path}.tfo"))?)),
-            "udp-relay" if kind == "socks5" => {
-                ("udp", Value::Bool(boolean(value, &format!("{path}.udp"))?))
-            }
-            "tls" | "skip-cert-verify" if kind == "http" => {
-                (key, Value::Bool(boolean(value, &format!("{path}.{key}"))?))
-            }
-            "sni" if kind == "http" => (key, Value::String(value.into())),
-            _ => return Err(error(path, "unsupported proxy option")),
-        };
-        insert_option(&mut map, normalized, value, path)?;
-    }
-    if implicit_tls {
-        if map.get(&Value::String("tls".into())) == Some(&Value::Bool(false)) {
-            return Err(error(format!("{path}.tls"), "HTTPS cannot disable TLS"));
-        }
-        put(&mut map, "tls", true);
-    }
-    if map.contains_key(&Value::String("username".into()))
-        != map.contains_key(&Value::String("password".into()))
-    {
-        return Err(error(path, "expected username,password pair"));
-    }
-    if ["sni", "skip-cert-verify"]
-        .iter()
-        .any(|key| map.contains_key(&Value::String((*key).into())))
-        && map.get(&Value::String("tls".into())) != Some(&Value::Bool(true))
-    {
-        return Err(error(format!("{path}.tls"), "TLS options require tls=true"));
-    }
-    Ok(map)
-}
-
-fn group(line: &str, path: &str) -> Result<Mapping> {
-    let (name, body) = assignment(line, path)?;
-    let parts = fields(body, path)?;
+    let parts = proxies::split(body, path)?;
     let kind = parts[0];
     if !matches!(kind, "select" | "url-test" | "fallback") {
         return Err(error(format!("{path}.type"), "unsupported group type"));
@@ -175,7 +139,16 @@ fn group(line: &str, path: &str) -> Result<Mapping> {
         if let Some((key, value)) = part.split_once('=') {
             started_options = true;
             let key = key.trim();
-            let value = text(value, path)?;
+            if matches!(
+                key,
+                "policy-path"
+                    | "policy-regex-filter"
+                    | "include-all-proxies"
+                    | "include-other-group"
+            ) {
+                return Err(error(format!("{path}.{key}"), "not yet supported (F1.3)"));
+            }
+            let value = proxies::scalar(value, path)?;
             let field_path = format!(
                 "{path}.{}",
                 match key {
@@ -212,10 +185,13 @@ fn group(line: &str, path: &str) -> Result<Mapping> {
             if started_options {
                 return Err(error(path, "members must precede options"));
             }
-            members.push(Value::String((*part).into()));
+            members.push(Value::String(name_text(part, path)?.into()));
         }
     }
     if kind != "select" {
+        if let Some(url) = default_url.filter(|_| !map.contains_key("url")) {
+            put(&mut map, "url", url);
+        }
         for key in ["url", "interval"]
             .into_iter()
             .chain((kind == "url-test").then_some("tolerance"))
@@ -232,13 +208,40 @@ fn group(line: &str, path: &str) -> Result<Mapping> {
     Ok(map)
 }
 
-fn rule(line: &str, path: &str) -> Result<(String, bool)> {
-    let mut parts = fields(line, path)?;
+fn rule(line: &str, path: &str, providers: &mut Mapping) -> Result<(String, bool)> {
+    let mut parts = rule_fields(line, path)?;
     if matches!(parts[0], "AND" | "OR" | "NOT") {
         return Ok((line.to_owned(), false));
     }
-    // Deliberately exclude provider-backed RULE-SET and rules whose Surge
-    // semantics have no exact static equivalent in the normalized importer.
+    if matches!(parts[0], "RULE-SET" | "DOMAIN-SET") {
+        let classical = parts[0] == "RULE-SET";
+        if !(parts.len() == 3 || (classical && parts.len() == 4 && parts[3] == "no-resolve")) {
+            return Err(error(path, "invalid set rule"));
+        }
+        let source = parts[1];
+        if classical && matches!(source, "LAN" | "SYSTEM") {
+            parts[0] = "GEOIP";
+            parts[1] = "LAN";
+            return Ok((parts.join(","), false));
+        }
+        let mut spec = Mapping::new();
+        let remote = source.contains("://");
+        if remote {
+            http_url(source, path)?;
+        }
+        put(&mut spec, "type", if remote { "http" } else { "file" });
+        put(
+            &mut spec,
+            "behavior",
+            if classical { "classical" } else { "domain" },
+        );
+        put(&mut spec, "format", "text");
+        put(&mut spec, if remote { "url" } else { "path" }, source);
+        let name = format!("surge-{}", providers.len() + 1);
+        put(providers, &name, Value::Mapping(spec));
+        parts[1] = &name;
+        return Ok((parts.join(","), false));
+    }
     let ip = matches!(parts[0], "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "IP-ASN");
     let terminal = matches!(parts[0], "FINAL" | "MATCH");
     if terminal {
@@ -251,7 +254,6 @@ fn rule(line: &str, path: &str) -> Result<(String, bool)> {
                 | "DOMAIN-KEYWORD"
                 | "PROCESS-NAME"
                 | "DOMAIN-WILDCARD"
-                | "DOMAIN-SET"
                 | "SRC-IP"
                 | "IN-PORT"
                 | "DST-PORT"
@@ -272,72 +274,328 @@ fn rule(line: &str, path: &str) -> Result<(String, bool)> {
 
 /// Imports the static Surge subset documented by this module.
 pub fn import_surge_conf(input: &str) -> Result<IrProfile> {
-    let mut section = None;
-    let mut seen = [false; 3];
-    let mut proxies = Vec::new();
-    let mut groups = Vec::new();
-    let mut rules = Vec::new();
-    let mut terminal = false;
-    for (index, raw) in input.lines().enumerate() {
+    import_surge_with_base(input, None).map(|(profile, _)| profile)
+}
+
+fn http_url(value: &str, path: &str) -> Result<()> {
+    if !url::Url::parse(value)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        || value.chars().any(char::is_whitespace)
+    {
+        return Err(error(path, "expected HTTP URL"));
+    }
+    Ok(())
+}
+
+fn expand(input: &str, base: Option<&Path>, warnings: &mut Vec<String>) -> Result<String> {
+    use std::io::Read;
+    let mut out = String::new();
+    let mut count = 0;
+    for raw in input.lines() {
         let line = raw.trim();
-        let path = format!("Surge line {}", index + 1);
-        // Surge uses comment-shaped directives for managed configurations and
-        // modules. Ignoring these as ordinary comments would lose semantics.
-        if line.starts_with("#!") {
-            return Err(error(path, "unsupported Surge directive"));
+        if let Some(paths) = line.strip_prefix("#!include ") {
+            let root = base
+                .ok_or_else(|| error("include", "local include requires profile base directory"))?
+                .canonicalize()
+                .map_err(|_| error("include", "invalid profile directory"))?;
+            for part in proxies::split(paths, "include")? {
+                count += 1;
+                let file = root
+                    .join(proxies::scalar(part, "include")?)
+                    .canonicalize()
+                    .map_err(|_| error("include", "cannot resolve local include"))?;
+                if count > 64 || !file.starts_with(&root) || !file.is_file() {
+                    return Err(error("include", "invalid or excessive local include"));
+                }
+                let mut contents = String::new();
+                std::fs::File::open(file)
+                    .and_then(|f| f.take(8 * 1024 * 1024 + 1).read_to_string(&mut contents))
+                    .map_err(|_| error("include", "cannot read local include"))?;
+                if contents.lines().any(|l| l.trim_start().starts_with("#!")) {
+                    return Err(error("include", "nested directives are not supported"));
+                }
+                out.push_str(&contents);
+                out.push('\n');
+                if out.len() > 8 * 1024 * 1024 {
+                    return Err(error("include", "expanded profile too large"));
+                }
+            }
+        } else if let Some(metadata) = line.strip_prefix("#!MANAGED-CONFIG ") {
+            http_url(
+                metadata.split_whitespace().next().unwrap_or_default(),
+                "managed-config",
+            )?;
+            warnings.push("ignored MANAGED-CONFIG metadata (offline import)".into());
+        } else if line.starts_with("#!") {
+            return Err(error("directive", "unsupported Surge directive"));
+        } else {
+            out.push_str(line);
+            out.push('\n');
         }
+    }
+    Ok(out)
+}
+
+/// Imports a profile and returns redacted warnings. A base directory enables local includes.
+pub fn import_surge_with_base(
+    input: &str,
+    base: Option<&Path>,
+) -> Result<(IrProfile, Vec<String>)> {
+    let mut warnings = Vec::new();
+    let expanded = expand(input, base, &mut warnings)?;
+    let mut sections = BTreeMap::new();
+    let mut section = None;
+    for line in expanded.lines().map(str::trim) {
         if line.is_empty() || ["#", ";", "//"].iter().any(|p| line.starts_with(p)) {
             continue;
         }
-        if line.starts_with('[') {
-            let id = match line {
-                "[Proxy]" => 0,
-                "[Proxy Group]" => 1,
-                "[Rule]" => 2,
-                _ => return Err(error(path, "unsupported or malformed section")),
-            };
-            if seen[id] {
-                return Err(error(path, "duplicate section"));
+        // Node names may start with a bracket (`[v6]TW = https, ...`); only a whole
+        // bracketed line without an assignment is a section header.
+        if line.starts_with('[') && line.ends_with(']') && !line.contains('=') {
+            let name = &line[1..line.len() - 1];
+            if !matches!(name, "General" | "Host" | "Rule" | "Proxy" | "Proxy Group")
+                && !name.starts_with("WireGuard ")
+            {
+                return Err(error("section", "unsupported section"));
             }
-            seen[id] = true;
-            section = Some(id);
-            continue;
+            if sections.insert(name, Vec::new()).is_some() {
+                return Err(error("section", "duplicate section"));
+            }
+            section = Some(name);
+        } else {
+            let key =
+                section.ok_or_else(|| error("section", "entry outside a supported section"))?;
+            sections.get_mut(key).unwrap().push(line);
         }
-        match section {
-            Some(0) => proxies.push(Value::Mapping(proxy(
-                line,
-                &format!("proxies[{}]", proxies.len()),
-            )?)),
-            Some(1) => groups.push(Value::Mapping(group(
-                line,
-                &format!("proxy-groups[{}]", groups.len()),
-            )?)),
-            Some(2) => {
-                let path = format!("rules[{}]", rules.len());
-                if terminal {
-                    return Err(error(path, "rule follows FINAL/MATCH"));
+    }
+    let mut map = Mapping::new();
+    let mut dns = Mapping::new();
+    let mut general = BTreeMap::new();
+    for line in sections.remove("General").unwrap_or_default() {
+        let (key, raw) = assignment(line, "General")?;
+        if general.insert(key, raw.trim()).is_some() {
+            return Err(error("General", "duplicate option"));
+        }
+    }
+    for (&key, &raw) in &general {
+        match key {
+            "ipv6" => {
+                let enabled = boolean(raw, key)?;
+                put(&mut map, "ipv6", enabled);
+                put(&mut dns, "ipv6", enabled);
+            }
+            "loglevel" => put(&mut map, "log-level", proxies::scalar(raw, key)?),
+            "allow-wifi-access" => put(&mut map, "allow-lan", boolean(raw, key)?),
+            "http-listen" | "socks5-listen" => {
+                let port = raw
+                    .rsplit(':')
+                    .next()
+                    .unwrap_or_default()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0);
+                if let Some(port) = port.filter(|_| !map.contains_key("mixed-port")) {
+                    put(&mut map, "mixed-port", port);
                 }
-                let (line, is_terminal) = rule(line, &path)?;
-                terminal = is_terminal;
-                rules.push(Value::String(line));
+                warnings.push(format!(
+                    "ignored {key} listener distinction; only one mixed port is available"
+                ));
             }
-            _ => return Err(error(path, "entry outside a supported section")),
+            "dns-server" | "encrypted-dns-server" => {
+                let mut servers = Vec::new();
+                for server in proxies::split(raw, key)? {
+                    let s = server.trim_matches('"');
+                    if s == "system" {
+                        warnings.push("ignored dns-server system".into());
+                        continue;
+                    }
+                    if key == "encrypted-dns-server"
+                        && !s.starts_with("https://")
+                        && !s.starts_with("tls://")
+                    {
+                        return Err(error(key, "expected HTTPS or TLS resolver"));
+                    }
+                    servers.push(Value::from(s));
+                }
+                if servers.len() > 1 {
+                    warnings.push(format!("ignored secondary {key} entries at runtime; DNS listener uses first server"));
+                }
+                if !servers.is_empty() {
+                    if !dns.contains_key("direct-nameserver") {
+                        put(
+                            &mut dns,
+                            "direct-nameserver",
+                            Value::Sequence(servers.clone()),
+                        );
+                    }
+                    put(&mut dns, "nameserver", Value::Sequence(servers));
+                }
+            }
+            "internet-test-url" | "proxy-test-url" => http_url(proxies::scalar(raw, key)?, key)?,
+            _ => warnings.push(format!("ignored General.{key}")),
         }
+    }
+    let mut hosts = Mapping::new();
+    let mut policy = Mapping::new();
+    for line in sections.remove("Host").unwrap_or_default() {
+        let (name, raw) = assignment(line, "Host")?;
+        let value = proxies::scalar(raw, "Host")?;
+        if hosts.contains_key(name) || policy.contains_key(name) {
+            return Err(error("Host", "duplicate host"));
+        }
+        if let Some(server) = value.strip_prefix("server:") {
+            put(&mut policy, name, text(server, "Host")?);
+        } else {
+            put(&mut hosts, name, value);
+        }
+    }
+    put(&mut map, "hosts", Value::Mapping(hosts));
+    put(&mut dns, "nameserver-policy", Value::Mapping(policy));
+    put(&mut map, "dns", Value::Mapping(dns));
+    let mut wg = BTreeMap::new();
+    for (section, lines) in &sections {
+        if let Some(name) = section.strip_prefix("WireGuard ") {
+            wg.insert(name, proxies::wireguard(lines, "WireGuard", &mut warnings)?);
+        }
+    }
+    let mut nodes = Vec::new();
+    for line in sections.remove("Proxy").unwrap_or_default() {
+        nodes.push(Value::Mapping(proxies::proxy(
+            line,
+            &format!("proxies[{}]", nodes.len()),
+            &wg,
+            &mut warnings,
+        )?));
+    }
+    let probe = general
+        .get("proxy-test-url")
+        .or_else(|| general.get("internet-test-url"))
+        .map(|s| s.trim_matches('"'));
+    let mut groups = Vec::new();
+    for line in sections.remove("Proxy Group").unwrap_or_default() {
+        groups.push(Value::Mapping(group(
+            line,
+            &format!("proxy-groups[{}]", groups.len()),
+            probe,
+        )?));
+    }
+    let mut providers = Mapping::new();
+    let mut rules = Vec::new();
+    let mut terminal = false;
+    for line in sections.remove("Rule").unwrap_or_default() {
+        let path = format!("rules[{}]", rules.len());
+        if terminal {
+            return Err(error(path, "rule follows FINAL/MATCH"));
+        }
+        let (line, last) = rule(line, &path, &mut providers)?;
+        terminal = last;
+        rules.push(Value::String(line));
     }
     if rules.is_empty() {
         return Err(error("rules", "expected explicit nonempty Rule section"));
     }
-    let mut map = Mapping::new();
-    put(&mut map, "proxies", Value::Sequence(proxies));
+    put(&mut map, "proxies", Value::Sequence(nodes));
     put(&mut map, "proxy-groups", Value::Sequence(groups));
+    put(&mut map, "rule-providers", Value::Mapping(providers));
     put(&mut map, "rules", Value::Sequence(rules));
-    import_mapping(map)
+    Ok((import_mapping(map)?, warnings))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{GroupKind, OutboundSettings, RuleSpec, RuleType};
+    const FIXTURE: &str = include_str!("../tests/fixtures/surge.conf");
+
+    #[test]
+    fn node_names_may_start_with_a_bracket() {
+        let p = import_surge_conf(
+            "[Proxy]\n[v6]TW-1 = https, edge.example, 443, username=u, password=\"p,=\"\n[Proxy Group]\nPROXY = select, [v6]TW-1\n[Rule]\nDOMAIN,a.example,[v6]TW-1\nFINAL,PROXY\n",
+        )
+        .unwrap();
+        assert!(p.find_node("[v6]TW-1").is_some());
+        assert!(import_surge_conf("[Proxy\n").is_err());
+    }
+
+    #[test]
+    fn general_hosts_and_redacted_warnings() {
+        let (p, warnings) = import_surge_with_base(FIXTURE, None).unwrap();
+        assert_eq!(p.dns.direct_nameservers, ["192.0.2.53", "192.0.2.54"]);
+        assert_eq!(p.dns.proxy_nameservers[1], "tls://198.51.100.54");
+        assert!(p.allow_lan && p.ipv6 && p.dns.ipv6);
+        assert_eq!(p.mixed_port, 7898);
+        assert_eq!(p.groups[0].test_url, "https://probe.example/check");
+        assert_eq!(p.dns.hosts["alias.example"], "v6.local.example");
+        assert_eq!(p.dns.nameserver_policy["special.example"], "203.0.113.53");
+        let warnings = warnings.join(" ");
+        for key in [
+            "MANAGED-CONFIG",
+            "test-timeout",
+            "skip-proxy",
+            "custom-switch",
+            "WireGuard",
+        ] {
+            assert!(warnings.contains(key));
+        }
+        assert!(!warnings.contains("fixture-private"));
+    }
+
+    #[test]
+    fn protocols_and_quoted_fields() {
+        let p = import_surge_conf(FIXTURE).unwrap();
+        assert!(p.find_node("Edge").unwrap().udp);
+        assert!(
+            matches!(&p.find_node("Tunnel").unwrap().settings,OutboundSettings::WireGuard{allowed_ips,keepalive_secs:25,..} if allowed_ips==&["0.0.0.0/0","::/0"])
+        );
+        assert!(
+            matches!(&p.find_node("Fast").unwrap().settings,OutboundSettings::Hysteria2{down_mbps:Some(50),port_hopping:Some(ports),..} if ports=="443,8443-8450")
+        );
+        let yaml = crate::export::export_clash_yaml(&p).unwrap();
+        assert!(yaml.contains("demo,a=b") && yaml.contains("a,b=c"));
+        assert_eq!(
+            crate::clash::import_clash_yaml(&yaml).unwrap().nodes,
+            p.nodes
+        );
+    }
+
+    #[test]
+    fn remote_and_builtin_rule_sets() {
+        let p=import_surge_conf("[Rule]\nRULE-SET,https://rules.example/list?k=v,DIRECT,no-resolve\nDOMAIN-SET,sites.list,REJECT\nRULE-SET,SYSTEM,DIRECT").unwrap();
+        assert_eq!(p.rule_providers.len(), 2);
+        assert_eq!(
+            p.rules[0].to_clash_line(),
+            "RULE-SET,surge-1,DIRECT,no-resolve"
+        );
+        assert_eq!(p.rules[1].to_clash_line(), "DOMAIN-SET,surge-2,REJECT");
+        assert_eq!(p.rules[2].to_clash_line(), "GEOIP,LAN,DIRECT");
+    }
+
+    #[test]
+    fn directives_and_unsupported_keys_fail_closed() {
+        assert!(import_surge_conf("[Rule]\n#!include rules.conf")
+            .unwrap_err()
+            .reason
+            .contains("base directory"));
+        for key in [
+            "policy-path",
+            "include-all-proxies",
+            "include-other-group",
+            "policy-regex-filter",
+        ] {
+            let err = import_surge_conf(&format!(
+                "[Proxy Group]\ng=select,DIRECT,{key}=demo\n[Rule]\nFINAL,g"
+            ))
+            .unwrap_err();
+            assert!(err.reason.contains("F1.3") && err.path.ends_with(key));
+        }
+        for key in ["block-quic", "shadow-tls-password", "unknown"] {
+            let err = import_surge_conf(&format!(
+                "[Proxy]\na=trojan,t.example,443,password=demo,{key}=sensitive\n[Rule]\nFINAL,a"
+            ))
+            .unwrap_err();
+            assert!(err.path.ends_with(key) && !err.to_string().contains("sensitive"));
+        }
+    }
 
     #[test]
     fn imports_static_nodes_forward_groups_and_ordered_rules() {
@@ -452,14 +710,12 @@ FINAL, REJECT\n").unwrap();
             "[Rule]\nDOMAIN,,DIRECT",
             "[Rule]\nDOMAIN,example.org,DIRECT,extra",
             "[Rule]\nDOMAIN,example.org,DIRECT,no-resolve",
-            "[Rule]\nRULE-SET,https://example.org/rules,DIRECT",
             "[Rule]\nFINAL,\"DIRECT\"",
             "[Rule]\nFINAL,DIRECT # inline",
             "[Rule]\nFINAL,DIRECT // inline",
             "[Rule]\nFINAL,DIRECT; inline",
             "[Rule]\nFINAL,DI\\RECT",
             "[Rule]\nAND,(),DIRECT",
-            "#!MANAGED-CONFIG https://example.org/profile\n[Rule]\nFINAL,DIRECT",
             "#!include=external.conf\n[Rule]\nFINAL,DIRECT",
         ] {
             assert!(
@@ -561,7 +817,7 @@ FINAL, REJECT\n").unwrap();
             format!("[{secret}]"),
             format!("[Proxy]\n{secret}=http,host,80,username={secret},password={secret},unknown={secret}\n[Rule]\nFINAL,DIRECT"),
             format!("[Proxy]\n{secret}=http,host,{secret},username={secret},password={secret}\n[Rule]\nFINAL,DIRECT"),
-            format!("[Proxy]\n{secret}=http,host,80,username={secret},password=\"{secret}\"\n[Rule]\nFINAL,DIRECT"),
+            format!("[Proxy]\n{secret}=http,host,80,username={secret},password=\"{secret}\n[Rule]\nFINAL,DIRECT"),
             format!("[Proxy Group]\n{secret}=select,{secret}\n[Rule]\nFINAL,DIRECT"),
             format!("[Rule]\nFINAL,{secret}"),
         ] {
