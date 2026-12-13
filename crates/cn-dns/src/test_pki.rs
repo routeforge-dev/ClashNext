@@ -28,8 +28,14 @@ impl TestCertChain {
     pub fn server_config(&self) -> Arc<ServerConfig> {
         let cert = CertificateDer::from(self.leaf_der.clone());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.leaf_key_pkcs8_der.clone()));
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let cfg = ServerConfig::builder_with_provider(provider)
+        // rustls 0.23.49 picks the key-exchange group by its own security rank (SECP384R1
+        // first), so a client offering only an X25519 key share would get a HelloRetryRequest.
+        // Test peers offer X25519 only, which keeps the handshake to one ServerHello.
+        let mut provider = rustls::crypto::ring::default_provider();
+        provider
+            .kx_groups
+            .retain(|group| group.name() == rustls::NamedGroup::X25519);
+        let cfg = ServerConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .expect("ring protocol versions")
             .with_no_client_auth()
