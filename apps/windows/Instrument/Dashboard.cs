@@ -70,6 +70,58 @@ public sealed partial class MainWindow
         PaintNodes(); PaintSessions();
     }
 
+    // Settings › 接管方式: 0 = local port only, 1 = also take over the WinINet system proxy.
+    // Picking a radio button is a draft; SaveTakeover applies it.
+    private static string TakeoverFile => Path.Combine(GuardClient.StateDirectory, "takeover");
+    private static readonly string[] TakeoverScopes =
+    {
+        "范围：只有手动指向本地端口的应用。不接管整台电脑。",
+        "范围：遵循 Windows 系统代理的应用（当前用户）。断开或退出时恢复原来的代理设置。"
+    };
+    private int takeover;
+    private bool takeoverReady;
+    private bool SystemProxyTakeover => takeover == 1;
+    private void LoadTakeover()
+    {
+        try { if (!smoke && File.Exists(TakeoverFile)) int.TryParse(File.ReadAllText(TakeoverFile), out takeover); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        takeover = Math.Clamp(takeover, 0, 1);
+        TakeoverChoice.SelectedIndex = takeover;
+        PaintTakeover();
+        takeoverReady = true;
+    }
+    private void PaintTakeover()
+    {
+        int draft = TakeoverChoice.SelectedIndex < 0 ? takeover : TakeoverChoice.SelectedIndex;
+        TakeoverScope.Text = TakeoverScopes[draft];
+        TakeoverReading.Text = takeover == 1 ? "系统代理 / WinINet" : "仅本地端口";
+        bool changed = draft != takeover;
+        TakeoverSave.IsEnabled = changed && !busy;
+        TakeoverDraftNote.Text = !changed ? "" : hadRuntime ? "保存后会断开并用新方式重新连接，约 2 秒中断。" : "保存后下次连接生效。";
+    }
+    private void DraftTakeover(object sender, SelectionChangedEventArgs e)
+    {
+        if (takeoverReady) PaintTakeover();
+    }
+    private async void SaveTakeover(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        int draft = TakeoverChoice.SelectedIndex;
+        if (draft < 0 || draft == takeover) return;
+        bool wasLive = hadRuntime;
+        if (wasLive)
+        {
+            var confirm = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "断开并重新连接？",
+                Content = "切换接管方式会中断当前连接约 2 秒。", PrimaryButtonText = "断开并重连", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary) { TakeoverChoice.SelectedIndex = takeover; PaintTakeover(); return; }
+            await StopConnection();
+        }
+        takeover = draft;
+        try { if (!smoke) File.WriteAllText(TakeoverFile, takeover.ToString()); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice.Text = "本次接管方式已应用，无法保存偏好。"; }
+        PaintTakeover();
+        if (wasLive) await StartConnection();
+    });
+
     private static string ThemeFile => Path.Combine(GuardClient.StateDirectory, "appearance");
     private void LoadTheme()
     {

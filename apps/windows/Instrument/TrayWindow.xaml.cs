@@ -36,10 +36,10 @@ public sealed partial class TrayWindow : Window
     internal void Update(string summary, bool live, bool owned, bool pending, bool busy, bool chosen)
     {
         Reading.Text = summary;
-        RuntimeButton.Content = live ? "停止本地代理" : "启动本地代理";
+        RuntimeButton.Content = live ? "断开" : "连接";
         RuntimeButton.IsEnabled = chosen && !busy;
-        ProxyButton.Content = owned || pending ? "恢复系统代理" : "启用系统代理…";
-        ProxyButton.IsEnabled = !busy && (owned || pending || live);
+        ProxyButton.Content = owned || pending ? "恢复系统代理" : "接管方式…";
+        ProxyButton.IsEnabled = !busy;
     }
     internal void Routing(string? mode, string? group, (string Key, string Label)[] members, bool enabled)
     {

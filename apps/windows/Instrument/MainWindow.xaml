@@ -77,12 +77,9 @@
                 <StackPanel Spacing="6">
                   <TextBlock Text="// NETWORK TAKEOVER" Style="{StaticResource Eyebrow}"/>
                   <TextBlock Text="网络接管" Style="{StaticResource Section}"/>
-                  <TextBlock Text="系统代理 / WinINet" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="TakeoverReading" FontWeight="SemiBold"/>
                   <TextBlock x:Name="Integration" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
-                  <Button x:Name="SystemControl" Style="{StaticResource CutButton}" Click="ToggleSystem"/>
-                  <Border Height="1" Background="{ThemeResource LineBrush}" Margin="0,3"/>
-                  <TextBlock Text="虚拟网卡 TUN" FontWeight="SemiBold"/>
-                  <TextBlock Text="此发行版仅支持本地代理" Style="{StaticResource Caption}"/>
+                  <TextBlock Text="在“设置 › 接管方式”中更改，首页按钮负责连接与断开。" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
                 </StackPanel>
               </Border>
               <Border x:Name="GroupCard" Grid.Row="1" Style="{StaticResource Module}">
@@ -235,6 +232,20 @@
                   <ComboBoxItem Content="浅色"/>
                   <ComboBoxItem Content="深色"/>
                 </ComboBox>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// TAKEOVER" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="接管方式" Style="{StaticResource Section}"/>
+                <RadioButtons x:Name="TakeoverChoice" SelectionChanged="DraftTakeover">
+                  <RadioButton Content="仅本地端口"/>
+                  <RadioButton Content="系统代理（WinINet 当前用户）"/>
+                </RadioButtons>
+                <TextBlock x:Name="TakeoverScope" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
+                <TextBlock x:Name="TakeoverDraftNote" TextWrapping="Wrap" Style="{StaticResource Reading}"/>
+                <Button x:Name="TakeoverSave" Content="保存接管方式" Style="{StaticResource PrimaryButton}" Click="SaveTakeover" IsEnabled="False"/>
+                <TextBlock Text="此发行版没有 TUN 虚拟网卡驱动。" Style="{StaticResource Caption}"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Module}">

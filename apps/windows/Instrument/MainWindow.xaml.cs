@@ -35,7 +35,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new SizeInt32(1160, 820));
         Modes.ItemsSource = new[] { "rule", "global", "direct" };
         tray = new(this);
-        LoadTheme(); ((RadioButton)Nav.Children[0]).IsChecked = true;
+        LoadTheme(); LoadTakeover(); ((RadioButton)Nav.Children[0]).IsChecked = true;
         ownedIcon = ExtractApplicationIcon();
         icon = new Forms.NotifyIcon { Icon = ownedIcon ?? System.Drawing.SystemIcons.Application, Text = "ClashNext / Local proxy", Visible = true };
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
@@ -95,20 +95,36 @@ public sealed partial class MainWindow : Window
         await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore); hadRuntime = true;
         await Refresh();
     }
+    // The single connect control. It starts the loopback runtime and, when Settings › 接管方式
+    // is 系统代理, asks once before handing the WinINet proxy to it.
     internal async void ToggleRuntime(object sender, RoutedEventArgs e) => await Action(async () =>
     {
-        if (hadRuntime) { await guard.Restore(); runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询"; await Refresh(); }
-        else if (profilePath != null) await StartVerified(false);
+        if (hadRuntime) await StopConnection();
+        else await StartConnection();
     });
+    private async Task StopConnection()
+    {
+        await guard.Restore(); runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询"; await Refresh();
+    }
+    private async Task StartConnection()
+    {
+        if (profilePath == null) return;
+        connectionFailure = null;
+        try { await StartVerified(false); }
+        catch { connectionFailure = "本地内核未能启动。"; throw; }
+        if (!SystemProxyTakeover || smoke || !runtime.Running) return;
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "为当前用户启用系统代理？",
+            Content = $"Windows 将使用 {runtime.Listener}。断开或退出时将恢复之前的局域网代理配置。",
+            PrimaryButtonText = "启用系统代理", CloseButtonText = "仅本地端口", DefaultButton = ContentDialogButton.Close };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) { await runtime.Snapshot(); await guard.Enable(runtime); }
+    }
+    private string? connectionFailure;
+    // Tray shortcut: restores the system proxy if ClashNext owns it; otherwise opens Settings.
     internal async void ToggleSystem(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         if (smoke) return;
         if (guard.Active || GuardClient.Pending) { await guard.Restore(); return; }
-        if (!runtime.Running) return;
-        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "为当前用户启用本地代理？",
-            Content = $"Windows 将使用 {runtime.Listener}。停止或退出时将恢复之前的局域网代理配置。",
-            PrimaryButtonText = "启用系统代理", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) { await runtime.Snapshot(); await guard.Enable(runtime); }
+        ((RadioButton)Nav.Children[5]).IsChecked = true;
     });
     private async Task Refresh()
     {
@@ -163,15 +179,15 @@ public sealed partial class MainWindow : Window
     {
         bool live = runtime.Running, owned = guard.Active, pending = !smoke && GuardClient.Pending;
         if (!live)
-            Status.Text = profilePath == null ? "请选择配置文件后启动本地代理。" : "配置已就绪，可以启动本地代理。";
-        Run.Content = hadRuntime ? "停止本地代理" : "启动本地代理";
+            Status.Text = profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
+        Run.Content = connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开" : "连接";
+        if (connectionFailure != null && !hadRuntime) Status.Text = "连接失败：" + connectionFailure;
         Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; Port.IsEnabled = !busy && !hadRuntime;
         Install.IsEnabled = !busy && profilePath != null && !hadRuntime;
         ApplyMode.IsEnabled = ApplyMember.IsEnabled = TraceButton.IsEnabled = Modes.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
         RoutingControls.IsHitTestVisible = !busy && sample != null;
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
-        SystemControl.IsEnabled = !busy && !smoke && (owned || pending || (live && sample != null));
-        SystemControl.Content = owned || pending ? "恢复系统代理" : "启用系统代理…";
+        if (takeoverReady) PaintTakeover();
         Integration.Text = owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];

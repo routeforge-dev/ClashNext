@@ -552,10 +552,13 @@ impl Dashboard {
         let s = &self.sample;
         let traffic = &s.traffic;
         let running = self.listener_running();
+        // The five states of the single connection switch. This build only offers the
+        // loopback port, so a quick start/stop has no visible connecting phase.
+        let failed = self.listener.state.borrow().is_err();
         let state = match &*self.listener.state.borrow() {
-            Ok(Some(_)) => "本地核心运行中",
-            Ok(None) => "本地核心已停止",
-            Err(_) => "本地核心监听失败",
+            Ok(Some(_)) => "已连接",
+            Ok(None) => "未连接",
+            Err(_) => "连接失败",
         };
         let mode = s.mode.to_ascii_uppercase();
         let route_summary = s
@@ -575,9 +578,11 @@ impl Dashboard {
                 .width(Length::Fill),
                 action(
                     if running {
-                        "停止核心"
+                        "断开"
+                    } else if failed {
+                        "重试"
                     } else {
-                        "启动核心"
+                        "连接"
                     },
                     Tone::Primary,
                     Some(Message::Listener(!running))
@@ -1069,6 +1074,11 @@ impl Dashboard {
                 ]
                 .spacing(8),
                 caption(self.appearance_note),
+            ]),
+            panel(column![
+                heading("TAKEOVER", "接管方式", 20),
+                figure("仅本地端口（正在使用）"),
+                caption("范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。系统代理接管将在后续版本提供。"),
             ]),
             panel(column![
                 heading("NETWORK LISTENER", "网络监听", 20),

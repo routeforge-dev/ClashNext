@@ -112,7 +112,9 @@ struct Index {
   @State host: string = '';
   @State decision: string = '';
   @State observation: string = '';
-  @State request: string = '';
+  @State vpnAction: string = '';
+  @State vpnError: string = '';
+  private vpnDeadline: number = 0;
   @State view: View | null = null;
   @State query: string = '';
   @State sortRtt: boolean = false;
@@ -215,6 +217,15 @@ struct Index {
       this.reply = '';
       this.inspecting = 0;
     }
+    // A successful ability request does not mean the extension is ready yet.
+    if (this.vpnAction && this.vpnDeadline > 0) {
+      if ((this.vpnAction === '正在连接') === (this.view !== null)) {
+        this.vpnAction = '';
+        this.vpnError = '';
+      } else if (!this.vpnError && Date.now() > this.vpnDeadline) {
+        this.vpnError = this.view ? '系统 VPN 断开超时。' : '未收到系统 VPN 的实时采样。';
+      }
+    }
     try {
       this.observation = fs.readTextSync(this.context.cacheDir + OBSERVATION);
     } catch (_) {
@@ -250,19 +261,26 @@ struct Index {
     return value === null ? '—' : `${value} ms`;
   }
 
+  private vpnStatus(): string {
+    if (this.vpnError) return '连接失败';
+    return this.vpnAction || (this.view ? '已连接' : '未连接');
+  }
+
   private async changeVpn(start: boolean): Promise<void> {
+    this.vpnAction = start ? '正在连接' : '正在断开';
+    this.vpnDeadline = 0;
+    this.vpnError = '';
     this.busy = true;
     try {
       if (start) {
         await vpnExtension.startVpnExtensionAbility(VPN_WANT);
-        this.request = '已提交启动请求。';
       } else {
         await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
-        this.request = '已提交停止请求。';
       }
     } catch (_) {
-      this.request = '系统 VPN 请求失败或授权被拒绝。';
+      this.vpnError = '系统 VPN 请求失败或授权被拒绝。';
     } finally {
+      this.vpnDeadline = Date.now() + 2 * MAX_AGE;
       this.busy = false;
       this.refresh();
     }
@@ -334,7 +352,7 @@ struct Index {
     Row({ space: 12 }) {
       Text('ClashNext').layoutWeight(1).fontSize(18).fontWeight(FontWeight.Bold).fontFamily('Saira')
         .letterSpacing(1).fontColor($r('app.color.command_text'))
-      Text(this.view ? '已连接' : '无实时采样').fontSize(12).fontColor($r('app.color.command_text'))
+      Text(this.vpnStatus()).fontSize(12).fontColor($r('app.color.command_text'))
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .border({ width: 1, color: $r('app.color.command_muted') })
     }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
@@ -350,7 +368,7 @@ struct Index {
     Column({ space: 16 }) {
       Column({ space: 12 }) {
         eyebrow('SYSTEM TUNNEL')
-        Text(this.view ? 'VPN 已连接' : '暂无实时 VPN 采样').fontSize(28).fontWeight(FontWeight.Bold)
+        Text(this.vpnStatus()).fontSize(28).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink'))
         Divider().strokeWidth(1).color($r('app.color.edge'))
         Detail({ value: `路由模式 / ${this.view?.mode ?? '未采样'}` })
@@ -358,13 +376,11 @@ struct Index {
           EfCounter({ label: '活跃连接', value: this.count(this.view?.active) }).layoutWeight(1)
           EfCounter({ label: '生效规则', value: this.count(this.view?.rules) }).layoutWeight(1)
         }.width('100%').alignItems(VerticalAlign.Top)
-        Row({ space: 8 }) {
-          EfAction({ label: '启动 VPN', actionEnabled: this.imported && !this.busy, primary: !this.view,
-            onPress: () => { this.changeVpn(true); } }).layoutWeight(1)
-          EfAction({ label: '停止', actionEnabled: !this.busy, onPress: () => { this.changeVpn(false); } }).layoutWeight(1)
-        }.width('100%')
+        EfAction({ label: this.vpnError ? '重试' : this.vpnAction || (this.view ? '断开' : '连接'),
+          actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) && (this.imported || this.view !== null),
+          primary: !this.view, onPress: () => { this.changeVpn(!this.view); } }).id('connection-switch')
         Detail({ value: this.imported ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
-        if (this.request) { Detail({ value: this.request }) }
+        if (this.vpnError) { Detail({ value: this.vpnError }) }
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 10 }) {
         SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
@@ -503,6 +519,11 @@ struct Index {
   @Builder
   tools() {
     Column({ space: 16 }) {
+      Column({ space: 12 }) {
+        SectionTitle({ title: '接管方式', label: 'TAKEOVER' })
+        Text('系统 VPN').fontColor($r('app.color.ink'))
+        Detail({ value: '范围：整台设备' })
+      }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 12 }) {
         SectionTitle({ title: '外观主题', label: 'APPEARANCE' })
         Row({ space: 6 }) {
