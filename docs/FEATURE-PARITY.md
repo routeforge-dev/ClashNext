@@ -96,7 +96,7 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | sing-box JSON | — / Partial | **Have** (import and export) | `singbox.rs` | — |
 | Import from URL, file, clipboard, or QR | Yes / Yes | **Partial.** File only on most platforms. Windows can fetch a URL. | — | F1 |
 | Structured editor and source editor | Yes / Yes | **Missing.** The current editor is inspect-only. | — | F7 |
-| No fake sample nodes | — | **Partial.** `apps/apple/Sources/ProfileInspector.swift:41-139` ships `*.edge.example` profiles. Replace them with an empty state and a starter template that has no nodes. | | F2 |
+| Teaching sample profile | — | **Partial.** `apps/apple/Sources/ProfileInspector.swift:41-139` ships `*.edge.example` profiles on Apple only, without annotations. Replace with one shared, annotated sample on every client: fictional nodes on reserved names/addresses (`*.example`, RFC 5737), no credentials, never auto-connects, never overwrites a user profile, clearly labelled "Sample". Each section is commented with the page/setting it drives, so changing a setting shows which line changes. | | F2 |
 
 ## 8. Platform integration
 
