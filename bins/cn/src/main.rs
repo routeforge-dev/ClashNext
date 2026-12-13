@@ -92,7 +92,7 @@ enum Command {
 enum RulesAction {
     /// Explain a destination without issuing DNS queries.
     Explain(Explain),
-    /// Compile a profile into a SHA-256-verified `CNRB` v1 rule table.
+    /// Compile a profile into a SHA-256-verified `CNRB` v2 rule table.
     Compile(CompileRules),
     /// Verify and install a signed rule update.
     Update(update_rules::Args),
@@ -185,7 +185,7 @@ struct Explain {
     destination: String,
     #[arg(long, required_unless_present = "cnrb", conflicts_with = "cnrb")]
     profile: Option<PathBuf>,
-    /// Evaluate directly against a memory-mapped `CNRB` v1 binary rule blob.
+    /// Evaluate directly against a memory-mapped `CNRB` binary rule blob.
     #[arg(long, conflicts_with = "profile")]
     cnrb: Option<PathBuf>,
     #[arg(long, default_value = "clash")]
@@ -194,6 +194,12 @@ struct Explain {
     ip: Option<IpAddr>,
     #[arg(long)]
     port: Option<u16>,
+    #[arg(long)]
+    src_ip: Option<IpAddr>,
+    #[arg(long)]
+    in_port: Option<u16>,
+    #[arg(long)]
+    asn: Option<u32>,
     #[arg(long)]
     process: Option<String>,
     #[arg(long)]
@@ -247,7 +253,7 @@ struct Proxy {
     profile: PathBuf,
     #[arg(long, value_enum, default_value = "clash")]
     format: Format,
-    /// Optional memory-mapped `CNRB` v1 binary rule blob overriding `profile.rules`.
+    /// Optional memory-mapped `CNRB` binary rule blob overriding `profile.rules`.
     #[arg(long)]
     cnrb: Option<PathBuf>,
     /// Follow committed signed CNRB updates in this app-private rules update state directory.
@@ -385,6 +391,9 @@ fn rule_query(args: &Explain) -> Result<Query<'_>, String> {
         domain: literal.is_none().then_some(args.destination.as_str()),
         destination: literal.or(args.ip),
         dst_port: args.port,
+        src_ip: args.src_ip,
+        in_port: args.in_port,
+        asn: args.asn,
         process_name: args.process.as_deref(),
         network: args.network.as_deref(),
         ..Query::default()
@@ -397,7 +406,15 @@ fn explain_table(q: &Query<'_>, table: &RuleTable) -> Value {
             index,
             kind,
             target,
-        } => json!({"status":"matched","rule_index":index,"kind":kind,"target":target}),
+        } => {
+            let mut value =
+                json!({"status":"matched","rule_index":index,"kind":kind,"target":target});
+            let steps = table.explain_sub_rules(index, q);
+            if !steps.is_empty() {
+                value["sub_rules"] = json!(steps);
+            }
+            value
+        }
         Decision::NeedsAddress { index } => json!({"status":"needs_address","rule_index":index}),
         Decision::NoMatch => json!({"status":"no_match"}),
     }

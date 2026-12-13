@@ -17,6 +17,10 @@ pub struct Query<'a> {
     pub destination: Option<IpAddr>,
     pub dst_port: Option<u16>,
     pub src_port: Option<u16>,
+    pub src_ip: Option<IpAddr>,
+    pub in_port: Option<u16>,
+    /// Destination ASN supplied by the caller. The catalog has no ASN database.
+    pub asn: Option<u32>,
     pub process_name: Option<&'a str>,
     pub process_path: Option<&'a str>,
     pub network: Option<&'a str>,
@@ -105,6 +109,51 @@ impl RuleTable {
     pub fn evaluate(&self, q: &Query<'_>) -> Decision<'_> {
         self.0.evaluate(q)
     }
+
+    /// Evaluated logical leaves in short-circuit order, for diagnostics only.
+    pub fn explain_sub_rules(&self, index: usize, q: &Query<'_>) -> Vec<String> {
+        self.0.explain_sub_rules(index, q)
+    }
+}
+
+#[test]
+fn extended_predicates() {
+    let p=cn_ir::clash::import_clash_yaml("rules: ['AND,((DOMAIN-WILDCARD,*.ab?.test),(OR,((SRC-IP,10.0.0.0/8),(IP-ASN,42))),(NOT,((IN-PORT,80)))),DIRECT','DOMAIN-SET,sites,REJECT']").unwrap();
+    let mut catalog = RuleCatalog::default();
+    catalog.rule_sets.insert(
+        "sites".into(),
+        vec![
+            RuleSetEntry::DomainSuffix("example.org".into()),
+            RuleSetEntry::ExactDomain("exact.net".into()),
+        ],
+    );
+    let t = RuleTable::compile_profile(&p, &catalog).unwrap();
+    let mut q = Query {
+        domain: Some("x.ABC.test"),
+        src_ip: Some("10.2.3.4".parse().unwrap()),
+        in_port: Some(443),
+        ..Default::default()
+    };
+    assert!(matches!(t.evaluate(&q), Decision::Matched { index: 0, .. }));
+    q.src_ip = None;
+    assert_eq!(t.evaluate(&q), Decision::NoMatch);
+    q.asn = Some(42);
+    assert!(matches!(t.evaluate(&q), Decision::Matched { index: 0, .. }));
+    q.in_port = Some(80);
+    assert_eq!(t.evaluate(&q), Decision::NoMatch);
+    for (host, expected) in [
+        ("example.org", true),
+        ("a.example.org", true),
+        ("badexample.org", false),
+        ("exact.net", true),
+        ("x.exact.net", false),
+    ] {
+        q.domain = Some(host);
+        assert_eq!(
+            matches!(t.evaluate(&q), Decision::Matched { index: 1, .. }),
+            expected
+        );
+    }
 }
 
 #[cfg(test)]
@@ -120,6 +169,32 @@ mod tests {
         RuleTable::compile(&import_clash_yaml(yaml).unwrap().rules).unwrap()
     }
 
+    #[test]
+    fn legacy_v1_fixture() {
+        // DOMAIN-SUFFIX,example.org,REJECT then MATCH,DIRECT, encoded by 44bfcdc.
+        let bytes = hex::decode("434e524201000000020000006b0000008592c24f2d1d9fbb0f6a0c14e4e91dc9ff7ecdae153cbd17d6017c2f6f6e117cffffffff000000000100000000000000000000000100000017000000000000000100000006000000060000000b00000000000000060000000c0000000b000000000000000b00000000000000000000000100000044495245435452454a4543546578616d706c652e6f7267").unwrap();
+        let table = RuleTable::from_cnrb_bytes(bytes, true).unwrap();
+        assert_eq!(table.header().version, 1);
+        assert!(matches!(
+            table.evaluate(&Query {
+                domain: Some("x.example.org"),
+                ..Default::default()
+            }),
+            Decision::Matched {
+                index: 0,
+                target: "REJECT",
+                ..
+            }
+        ));
+        assert!(matches!(
+            table.evaluate(&Query::default()),
+            Decision::Matched {
+                index: 1,
+                target: "DIRECT",
+                ..
+            }
+        ));
+    }
     #[test]
     fn suffix_is_label_bounded_and_ordered() {
         let t = table("rules: ['DOMAIN-SUFFIX,example.org,REJECT', 'MATCH,DIRECT']");
@@ -270,6 +345,7 @@ rules:
         let mut rules = Vec::with_capacity(100_005);
         for i in 0..50_000 {
             rules.push(RuleSpec {
+                sub_rules: Vec::new(),
                 rule_type: RuleType::Domain,
                 payload: format!("host-{i:05}.bench.example.org"),
                 target: if i % 2 == 0 { "PROXY" } else { "DIRECT" }.to_string(),
@@ -278,6 +354,7 @@ rules:
         }
         for i in 0..49_000 {
             rules.push(RuleSpec {
+                sub_rules: Vec::new(),
                 rule_type: RuleType::DomainSuffix,
                 payload: format!("zone-{i:05}.cdn.example.net"),
                 target: "PROXY".to_string(),
@@ -288,6 +365,7 @@ rules:
             let b1 = ((i >> 8) & 0xff) as u8;
             let b2 = (i & 0xff) as u8;
             rules.push(RuleSpec {
+                sub_rules: Vec::new(),
                 rule_type: RuleType::IpCidr,
                 payload: format!("10.{b1}.{b2}.0/24"),
                 target: "DIRECT".to_string(),
@@ -295,6 +373,7 @@ rules:
             });
         }
         rules.push(RuleSpec {
+            sub_rules: Vec::new(),
             rule_type: RuleType::Match,
             payload: String::new(),
             target: "REJECT".to_string(),

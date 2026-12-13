@@ -182,7 +182,7 @@ impl MixedServer {
                         Ok((client, peer)) if peer.ip().is_loopback() => {
                             sessions.spawn(serve_client(
                                 client,
-                                peer.port(),
+                                peer,
                                 Arc::clone(&runtime),
                                 limits,
                             ));
@@ -251,12 +251,14 @@ enum SessionMode {
 
 async fn serve_client(
     mut client: TcpStream,
-    src_port: u16,
+    peer: SocketAddr,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
 ) {
     let mut guard = runtime.telemetry().enter_session();
-    let opening = handshake_mixed(&mut client, src_port, &runtime, &mut guard);
+    guard.src_ip = Some(peer.ip());
+    guard.in_port = client.local_addr().ok().map(|a| a.port());
+    let opening = handshake_mixed(&mut client, peer.port(), &runtime, &mut guard);
     match timeout(limits.handshake_timeout, opening).await {
         Ok(Ok(Some(SessionMode::Stream {
             initial_client_bytes,
@@ -435,7 +437,8 @@ async fn handshake_socks5(
             let (mut prefix, mut sniffed) = (Vec::new(), None);
             let mut acknowledged = false;
             if should_sniff {
-                let (defer_reply, require_prefix) = runtime.sniff_reply_policy(&request, src_port);
+                let (defer_reply, require_prefix) =
+                    runtime.sniff_reply_policy(&request, src_port, guard);
                 if !defer_reply {
                     send_reply(client, Reply::Succeeded, None).await?;
                     acknowledged = true;
@@ -537,7 +540,8 @@ async fn handshake_http(
             let is_raw_ip = matches!(&request.host, Host::Ip(ip) if !runtime.is_fake_ip(*ip));
             let mut acknowledged = false;
             let (prefix, sniffed) = if is_raw_ip && leftover.is_empty() && runtime.sniff_enabled() {
-                let (defer_reply, require_prefix) = runtime.sniff_reply_policy(&request, src_port);
+                let (defer_reply, require_prefix) =
+                    runtime.sniff_reply_policy(&request, src_port, guard);
                 if !defer_reply {
                     client
                         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -849,6 +853,7 @@ mod tests {
 
     fn rule(rule_type: RuleType, payload: &str, target: &str) -> RuleSpec {
         RuleSpec {
+            sub_rules: Vec::new(),
             rule_type,
             payload: payload.into(),
             target: target.into(),

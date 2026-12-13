@@ -88,6 +88,7 @@ pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
         log.finish()?;
     }
 
+    let mut inbound_ports = HashMap::new();
     if let Some(inbounds) = root.optional::<Vec<Map<String, Value>>>("inbounds")? {
         for (i, map) in inbounds.into_iter().enumerate() {
             let mut inb = JsonFields {
@@ -95,7 +96,7 @@ pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
                 map,
             };
             let kind = inb.text("type")?;
-            let _ = inb.optional::<String>("tag")?;
+            let tag = inb.optional::<String>("tag")?;
             match kind.as_str() {
                 "mixed" | "socks" | "http" => {
                     if let Some(listen) = inb.optional::<String>("listen")? {
@@ -103,6 +104,9 @@ pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
                     }
                     if let Some(port) = inb.optional::<u16>("listen_port")? {
                         profile.mixed_port = port;
+                        if let Some(tag) = tag {
+                            inbound_ports.insert(tag, port);
+                        }
                     }
                     inb.finish()?;
                 }
@@ -224,7 +228,13 @@ pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
         let mut compiled_rules = Vec::new();
         if let Some(rules) = route.optional::<Vec<Map<String, Value>>>("rules")? {
             for (i, rmap) in rules.into_iter().enumerate() {
-                parse_singbox_rule(rmap, &format!("route.rules[{i}]"), &mut compiled_rules)?;
+                parse_singbox_rule(
+                    rmap,
+                    &format!("route.rules[{i}]"),
+                    &mut compiled_rules,
+                    &inbound_ports,
+                    0,
+                )?;
             }
         }
         if let Some(final_tag) = route.optional::<String>("final")? {
@@ -233,6 +243,7 @@ pub fn import_singbox_json(input: &str) -> ImportResult<IrProfile> {
             }
             compiled_rules.push(RuleSpec {
                 rule_type: RuleType::Match,
+                sub_rules: Vec::new(),
                 payload: String::new(),
                 target: final_tag,
                 no_resolve: false,
@@ -1084,6 +1095,8 @@ fn parse_singbox_rule(
     map: Map<String, Value>,
     path: &str,
     out: &mut Vec<RuleSpec>,
+    ports: &HashMap<String, u16>,
+    depth: usize,
 ) -> ImportResult<()> {
     let mut f = JsonFields {
         path: path.into(),
@@ -1091,6 +1104,8 @@ fn parse_singbox_rule(
     };
     let action = f.optional::<String>("action")?;
     let outbound = match (action.as_deref(), f.optional::<String>("outbound")?) {
+        (None, None) if depth > 0 => String::new(),
+        _ if depth > 0 => return Err(import_err(path, "unexpected nested rule action")),
         (None | Some("route"), Some(tag)) if !tag.trim().is_empty() => tag,
         (Some("reject"), None) => match f.optional::<String>("method")?.as_deref() {
             None | Some("default") => "REJECT".to_string(),
@@ -1110,9 +1125,77 @@ fn parse_singbox_rule(
         }
     };
     let no_resolve = f.optional::<bool>("no_resolve")?.unwrap_or(false);
+    if depth > 32 {
+        return Err(import_err(path, "logical nesting exceeds 32 levels"));
+    }
+    let invert = f.optional::<bool>("invert")?.unwrap_or(false);
+    let group = |rule_type, sub_rules, target| RuleSpec {
+        rule_type,
+        sub_rules,
+        target,
+        no_resolve: false,
+        payload: String::new(),
+    };
+    match f.optional::<String>("type")?.as_deref() {
+        Some("logical") => {
+            let kind = match f.text("mode")?.as_str() {
+                "and" => RuleType::And,
+                "or" => RuleType::Or,
+                _ => return Err(import_err(path, "unsupported logical mode")),
+            };
+            let children = f
+                .optional::<Vec<Map<String, Value>>>("rules")?
+                .unwrap_or_default();
+            f.finish()?;
+            if children.is_empty() || no_resolve {
+                return Err(import_err(
+                    path,
+                    "expected non-empty logical rules without no_resolve",
+                ));
+            }
+            let mut sub_rules = Vec::new();
+            for (i, child) in children.into_iter().enumerate() {
+                parse_singbox_rule(
+                    child,
+                    &format!("{path}.rules[{i}]"),
+                    &mut sub_rules,
+                    ports,
+                    depth + 1,
+                )?;
+            }
+            if invert {
+                if sub_rules.len() > 1 {
+                    sub_rules = vec![group(kind, sub_rules, String::new())];
+                }
+                out.push(group(RuleType::Not, sub_rules, outbound));
+            } else {
+                out.push(group(kind, sub_rules, outbound));
+            }
+            return Ok(());
+        }
+        None | Some("default") => {}
+        _ => return Err(import_err(path, "unsupported rule type")),
+    }
 
     let mut extracted: Vec<(RuleType, String)> = Vec::new();
     let mut matched_kinds = 0usize;
+    if let Some(tags) = f.optional::<OneOrMany<String>>("inbound")? {
+        matched_kinds += 1;
+        for tag in tags.into_vec() {
+            let port = ports
+                .get(&tag)
+                .ok_or_else(|| import_err(path, "unknown inbound tag or missing listen_port"))?;
+            extracted.push((RuleType::InPort, port.to_string()));
+        }
+    }
+    if let Some(cidrs) = f.optional::<OneOrMany<String>>("source_ip_cidr")? {
+        matched_kinds += 1;
+        for cidr in cidrs.into_vec() {
+            cidr.parse::<IpNet>()
+                .map_err(|_| import_err(path, "invalid source CIDR"))?;
+            extracted.push((RuleType::SrcIp, cidr));
+        }
+    }
 
     for (field, rtype) in [
         ("domain", RuleType::Domain),
@@ -1181,13 +1264,28 @@ fn parse_singbox_rule(
         ));
     }
 
+    // Values of one field are alternatives, even inside an AND or NOT.
+    let start = out.len();
     for (rule_type, payload) in extracted {
         out.push(RuleSpec {
+            sub_rules: Vec::new(),
             rule_type,
             payload,
-            target: outbound.clone(),
+            target: if invert {
+                String::new()
+            } else {
+                outbound.clone()
+            },
             no_resolve,
         });
+    }
+    if (depth > 0 || invert) && out.len() - start > 1 {
+        let children = out.split_off(start);
+        out.push(group(RuleType::Or, children, String::new()));
+    }
+    if invert {
+        let children = out.split_off(start);
+        out.push(group(RuleType::Not, children, outbound));
     }
     Ok(())
 }
@@ -1415,7 +1513,7 @@ pub fn export_singbox_json(profile: &IrProfile) -> Result<String, ExportError> {
                 ));
             }
         }
-        rules_json.push(export_singbox_rule(rule, i)?);
+        rules_json.push(export_singbox_rule(rule, i, profile.mixed_port)?);
     }
 
     let mut route_obj = Map::new();
@@ -2076,9 +2174,39 @@ fn export_singbox_group(group: &OutboundGroup, index: usize) -> Result<Value, Ex
     }
 }
 
-fn export_singbox_rule(rule: &RuleSpec, index: usize) -> Result<Value, ExportError> {
+fn export_singbox_rule(
+    rule: &RuleSpec,
+    index: usize,
+    mixed_port: u16,
+) -> Result<Value, ExportError> {
     let mut m = Map::new();
     match rule.rule_type {
+        RuleType::And | RuleType::Or | RuleType::Not => {
+            let children = rule
+                .sub_rules
+                .iter()
+                .map(|child| export_singbox_rule(child, index, mixed_port))
+                .collect::<Result<Vec<_>, _>>()?;
+            m.insert("type".into(), json!("logical"));
+            m.insert(
+                "mode".into(),
+                json!(if rule.rule_type == RuleType::Or {
+                    "or"
+                } else {
+                    "and"
+                }),
+            );
+            if rule.rule_type == RuleType::Not {
+                m.insert("invert".into(), json!(true));
+            }
+            m.insert("rules".into(), json!(children));
+        }
+        RuleType::SrcIp => {
+            m.insert("source_ip_cidr".into(), json!([rule.payload]));
+        }
+        RuleType::InPort if rule.payload.parse() == Ok(mixed_port) => {
+            m.insert("inbound".into(), json!(["mixed-in"]));
+        }
         RuleType::Domain => {
             m.insert("domain".into(), json!([rule.payload]));
         }
@@ -2129,6 +2257,9 @@ fn export_singbox_rule(rule: &RuleSpec, index: usize) -> Result<Value, ExportErr
     }
     if rule.no_resolve {
         m.insert("no_resolve".into(), Value::Bool(true));
+    }
+    if rule.target.is_empty() {
+        return Ok(Value::Object(m));
     }
     if rule.target == "REJECT-DROP" {
         m.insert("action".into(), json!("reject"));

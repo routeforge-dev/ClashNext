@@ -1013,25 +1013,121 @@ fn group(mut f: Fields) -> Result<OutboundGroup> {
 }
 
 fn rule(line: &str, path: &str) -> Result<RuleSpec> {
-    let parts: Vec<_> = line.split(',').map(str::trim).collect();
+    parse_predicate(line, path, 0)
+}
+
+fn fields_at_depth_zero<'a>(line: &'a str, path: &str) -> Result<Vec<&'a str>> {
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let mut level = 0i32;
+    for (i, c) in line.char_indices() {
+        match c {
+            '(' => level += 1,
+            ')' if level == 0 => return Err(error(path, "unbalanced parentheses")),
+            ')' => level -= 1,
+            ',' if level == 0 => {
+                fields.push(line[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if level != 0 {
+        return Err(error(path, "unbalanced parentheses"));
+    }
+    fields.push(line[start..].trim());
+    Ok(fields)
+}
+
+fn parse_predicate(line: &str, path: &str, depth: usize) -> Result<RuleSpec> {
+    if depth > 32 {
+        return Err(error(path, "logical nesting exceeds 32 levels"));
+    }
+    let kind = line
+        .split(',')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    let logical = matches!(kind.as_str(), "AND" | "OR" | "NOT");
+    let parts = if logical {
+        fields_at_depth_zero(line, path)?
+    } else {
+        line.split(',').map(str::trim).collect()
+    };
     if parts.iter().any(|v| v.is_empty()) {
         return Err(error(path, "empty rule field"));
     }
     let rule_type: RuleType = serde_yaml::from_value(Value::String(parts[0].to_ascii_uppercase()))
         .map_err(|_| error(path, "unsupported rule type"))?;
     let (payload, target, no_resolve) = match (rule_type, parts.as_slice()) {
+        (RuleType::Match, _) if depth > 0 => return Err(error(path, "unexpected nested MATCH")),
+        (_, [_, payload]) if depth > 0 => (*payload, "", false),
+        (_, [_, payload, "no-resolve"]) if depth > 0 => (*payload, "", true),
+        _ if depth > 0 => {
+            return Err(error(
+                path,
+                "expected type,payload[,no-resolve] in sub-rule",
+            ))
+        }
         (RuleType::Match, [_, target]) => ("", *target, false),
         (RuleType::Match, _) => return Err(error(path, "expected MATCH,target")),
         (_, [_, payload, target]) => (*payload, *target, false),
         (_, [_, payload, target, "no-resolve"]) => (*payload, *target, true),
         _ => return Err(error(path, "expected type,payload,target[,no-resolve]")),
     };
+    let mut sub_rules = Vec::new();
+    if logical {
+        let inner = |s: &str| {
+            s.strip_prefix('(')
+                .and_then(|t| t.strip_suffix(')'))
+                .map(str::to_owned)
+                .ok_or_else(|| error(path, "expected parenthesized sub-rule"))
+        };
+        let children = inner(payload)?;
+        if children.trim().is_empty() || no_resolve {
+            return Err(error(
+                path,
+                "expected non-empty logical rule without options",
+            ));
+        }
+        for child in fields_at_depth_zero(&children, path)? {
+            sub_rules.push(parse_predicate(&inner(child)?, path, depth + 1)?);
+        }
+        if rule_type == RuleType::Not && sub_rules.len() != 1 {
+            return Err(error(path, "NOT requires exactly one child"));
+        }
+    }
     Ok(RuleSpec {
         rule_type,
-        payload: payload.into(),
+        payload: if logical {
+            String::new()
+        } else {
+            payload.into()
+        },
+        sub_rules,
         target: target.into(),
         no_resolve,
     })
+}
+
+#[test]
+fn extended_rule_syntax() {
+    for line in [
+        "AND,((DOMAIN-WILDCARD,*.test),(OR,((SRC-IP,::1/128),(NOT,((IN-PORT,80)))))),DIRECT",
+        "DOMAIN-SET,sites,DIRECT",
+        "IP-ASN,42,DIRECT",
+    ] {
+        assert_eq!(rule(line, "rule").unwrap().to_clash_line(), line);
+    }
+    for line in [
+        "AND,(),DIRECT",
+        "OR,((DOMAIN,a),DIRECT",
+        "NOT,((DOMAIN,a),(DOMAIN,b)),DIRECT",
+        "AND,((UNKNOWN,x)),DIRECT",
+    ] {
+        assert!(rule(line, "rule").is_err());
+    }
 }
 
 pub(crate) fn has_mrs_extension(raw: &str) -> bool {

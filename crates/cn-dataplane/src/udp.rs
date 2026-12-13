@@ -38,6 +38,7 @@ pub async fn exchange_loopback(
         destination: Some((*service.ip()).into()),
         dst_port: Some(service.port()),
         src_port: Some(d.source.port()),
+        src_ip: Some((*d.source.ip()).into()),
         network: Some("udp"),
         ..Default::default()
     });
@@ -233,6 +234,9 @@ rules:
         assert_eq!(l3_reply.source, fake_dst);
         assert_eq!(l3_reply.destination, tun_src);
         assert_eq!(l3_reply.payload, b"SSUDP:hello-l3");
-        assert_eq!(ss_task.await.unwrap(), ("udp.fakeip.test".to_string(), 9053));
+        assert_eq!(
+            ss_task.await.unwrap(),
+            ("udp.fakeip.test".to_string(), 9053)
+        );
     }
 }

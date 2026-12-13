@@ -1,9 +1,9 @@
-//! `CNRB` v1 (ClashNext Rule Blob) deterministic binary compiler, validator,
+//! `CNRB` v1/v2 (ClashNext Rule Blob) deterministic binary compiler, validator,
 //! `memmap2` loader, and indexed ordered evaluator.
 //!
 //! Header layout (`48` bytes, little-endian):
 //! - `0..4`:   magic `b"CNRB"`
-//! - `4..6`:   version `u16` (`1`)
+//! - `4..6`:   version `u16` (v2 adds predicate codes 15..22)
 //! - `6..8`:   flags `u16` (`0`)
 //! - `8..12`:  `rule_count: u32`
 //! - `12..16`: `payload_len: u32`
@@ -29,7 +29,7 @@ use std::{
 use thiserror::Error;
 
 pub const CNRB_MAGIC: &[u8; 4] = b"CNRB";
-pub const CNRB_VERSION: u16 = 1;
+pub const CNRB_VERSION: u16 = 2;
 pub const CNRB_HEADER_LEN: usize = 48;
 const SUBHEADER_LEN: usize = 32;
 
@@ -68,7 +68,7 @@ pub fn inspect_header(bytes: &[u8]) -> Result<CnrbHeader, LoadError> {
         return Err(LoadError::InvalidHeader("bad magic"));
     }
     let version = read_u16(bytes, 4);
-    if version != CNRB_VERSION {
+    if version != 1 && version != CNRB_VERSION {
         return Err(LoadError::InvalidHeader("unsupported CNRB version"));
     }
     let flags = read_u16(bytes, 6);
@@ -111,6 +111,14 @@ fn kind_to_code(kind: RuleType) -> Option<u8> {
         RuleType::Geoip => 12,
         RuleType::Geosite => 13,
         RuleType::RuleSet => 14,
+        RuleType::DomainWildcard => 15,
+        RuleType::DomainSet => 16,
+        RuleType::SrcIp => 17,
+        RuleType::InPort => 18,
+        RuleType::IpAsn => 19,
+        RuleType::And => 20,
+        RuleType::Or => 21,
+        RuleType::Not => 22,
         _ => return None,
     })
 }
@@ -132,6 +140,14 @@ fn code_to_kind(code: u8) -> Option<RuleType> {
         12 => RuleType::Geoip,
         13 => RuleType::Geosite,
         14 => RuleType::RuleSet,
+        15 => RuleType::DomainWildcard,
+        16 => RuleType::DomainSet,
+        17 => RuleType::SrcIp,
+        18 => RuleType::InPort,
+        19 => RuleType::IpAsn,
+        20 => RuleType::And,
+        21 => RuleType::Or,
+        22 => RuleType::Not,
         _ => return None,
     })
 }
@@ -204,13 +220,13 @@ enum AtomicPredicate {
     Match,
 }
 
-/// Compiles `rules` into a deterministic `CNRB` v1 binary image with the default catalog
+/// Compiles `rules` into a deterministic `CNRB` v2 binary image with the default catalog
 /// (supporting built-in `GEOIP,LAN` and `GEOIP,PRIVATE`).
 pub fn compile_cnrb_bytes(rules: &[RuleSpec]) -> Result<Vec<u8>, CompileError> {
     compile_cnrb_bytes_with_catalog(rules, &RuleCatalog::default())
 }
 
-/// Compiles `rules` into a deterministic `CNRB` v1 binary image expanding `RULE-SET`,
+/// Compiles `rules` into a deterministic `CNRB` v2 binary image expanding `RULE-SET`,
 /// `GEOIP`, and `GEOSITE` predicates against `catalog`.
 pub fn compile_cnrb_bytes_with_catalog(
     rules: &[RuleSpec],
@@ -241,12 +257,57 @@ pub fn compile_cnrb_bytes_with_catalog(
         };
         let idx_u32 = index as u32;
         let v = r.payload.as_str();
-        if r.target.trim().is_empty() || (r.rule_type != RuleType::Match && v.is_empty()) {
+        let logical = matches!(r.rule_type, RuleType::And | RuleType::Or | RuleType::Not);
+        if !logical && !r.sub_rules.is_empty() {
+            return Err(bad("unexpected sub-rules"));
+        }
+        if r.target.trim().is_empty()
+            || (!logical && r.rule_type != RuleType::Match && v.is_empty())
+        {
             return Err(bad("empty target or payload"));
         }
         interner.reserve(&r.target);
 
         let preds = match r.rule_type {
+            RuleType::And | RuleType::Or | RuleType::Not => {
+                let tree = Expression::compile(r, catalog, index, 0)?;
+                vec![AtomicPredicate::Text {
+                    kind: r.rule_type,
+                    value: serde_json::to_string(&tree)
+                        .map_err(|_| bad("invalid logical expression"))?,
+                }]
+            }
+            RuleType::DomainWildcard => {
+                let pattern = format!(
+                    "^{}$",
+                    regex::escape(&v.trim_end_matches('.').to_ascii_lowercase())
+                        .replace(r"\*", ".*")
+                        .replace(r"\?", ".")
+                );
+                Regex::new(&pattern).map_err(|_| bad("invalid wildcard"))?;
+                vec![AtomicPredicate::Regex(pattern)]
+            }
+            RuleType::SrcIp => {
+                let net = v
+                    .parse::<IpNet>()
+                    .or_else(|_| v.parse::<IpAddr>().map(IpNet::from))
+                    .map_err(|_| bad("invalid source CIDR"))?;
+                vec![AtomicPredicate::Text {
+                    kind: r.rule_type,
+                    value: net.to_string(),
+                }]
+            }
+            RuleType::IpAsn => {
+                let asn = v
+                    .strip_prefix("AS")
+                    .unwrap_or(v)
+                    .parse::<u32>()
+                    .map_err(|_| bad("invalid ASN"))?;
+                vec![AtomicPredicate::Text {
+                    kind: r.rule_type,
+                    value: asn.to_string(),
+                }]
+            }
             RuleType::Domain => {
                 let key = v.trim_end_matches('.').to_ascii_lowercase();
                 if key.is_empty() {
@@ -303,7 +364,7 @@ pub fn compile_cnrb_bytes_with_catalog(
                     }],
                 }
             }
-            RuleType::DstPort | RuleType::SrcPort => {
+            RuleType::DstPort | RuleType::SrcPort | RuleType::InPort => {
                 let (lo, hi) = port_range(v).ok_or_else(|| bad("invalid port range"))?;
                 vec![AtomicPredicate::Port {
                     kind: r.rule_type,
@@ -355,7 +416,7 @@ pub fn compile_cnrb_bytes_with_catalog(
                 }
                 out
             }
-            RuleType::RuleSet => {
+            RuleType::RuleSet | RuleType::DomainSet => {
                 let entries = catalog
                     .resolve_rule_set(v)
                     .ok_or_else(|| missing("missing rule-set", v.trim().to_owned()))?;
@@ -367,6 +428,9 @@ pub fn compile_cnrb_bytes_with_catalog(
                         }
                         RuleSetEntry::DomainSuffix(d) => {
                             out.push(AtomicPredicate::DomainSuffix(d.clone()))
+                        }
+                        _ if r.rule_type == RuleType::DomainSet => {
+                            return Err(bad("DOMAIN-SET requires exact or suffix domain entries"))
                         }
                         RuleSetEntry::DomainKeyword(kw) => out.push(AtomicPredicate::Text {
                             kind: RuleType::DomainKeyword,
@@ -650,6 +714,9 @@ pub(crate) struct CnrbView {
     header: CnrbHeader,
     offsets: Offsets,
     regexes: Vec<(usize, Regex)>,
+    sources: BTreeMap<usize, IpNet>,
+    asns: BTreeMap<usize, u32>,
+    logical: BTreeMap<usize, Expression<CnrbView>>,
 }
 
 impl CnrbView {
@@ -673,6 +740,14 @@ impl CnrbView {
     }
 
     fn parse(backing: Backing, verify_sha256: bool) -> Result<Self, LoadError> {
+        Self::parse_inner(backing, verify_sha256, true)
+    }
+
+    fn parse_inner(
+        backing: Backing,
+        verify_sha256: bool,
+        allow_logical: bool,
+    ) -> Result<Self, LoadError> {
         let bytes = backing.as_slice();
         let header = inspect_header(bytes)?;
         let payload = &bytes[CNRB_HEADER_LEN..];
@@ -814,6 +889,9 @@ impl CnrbView {
         }
 
         let mut regexes = Vec::new();
+        let mut sources = BTreeMap::new();
+        let mut asns = BTreeMap::new();
+        let mut logical = BTreeMap::new();
         for i in 0..gen_count {
             let base = gen_off + i * 16;
             let kind = code_to_kind(bytes[base])
@@ -829,13 +907,36 @@ impl CnrbView {
                 | RuleType::Network => {
                     check_str(a, b)?;
                 }
+                RuleType::And | RuleType::Or | RuleType::Not if allow_logical => {
+                    let tree: Expression<String> = serde_json::from_str(check_str(a, b)?)
+                        .map_err(|_| LoadError::CorruptPayload("invalid logical expression"))?;
+                    if tree.kind != kind || logical.insert(idx as usize, tree.load(0)?).is_some() {
+                        return Err(LoadError::CorruptPayload("inconsistent logical rule"));
+                    }
+                }
+                RuleType::SrcIp => {
+                    sources.insert(
+                        i,
+                        check_str(a, b)?
+                            .parse()
+                            .map_err(|_| LoadError::CorruptPayload("invalid source CIDR"))?,
+                    );
+                }
+                RuleType::IpAsn => {
+                    asns.insert(
+                        i,
+                        check_str(a, b)?
+                            .parse()
+                            .map_err(|_| LoadError::CorruptPayload("invalid ASN"))?,
+                    );
+                }
                 RuleType::DomainRegex => {
                     let pat = check_str(a, b)?;
                     let re = Regex::new(pat)
                         .map_err(|_| LoadError::CorruptPayload("invalid regex in CNRB"))?;
                     regexes.push((i, re));
                 }
-                RuleType::DstPort | RuleType::SrcPort => {
+                RuleType::DstPort | RuleType::SrcPort | RuleType::InPort => {
                     if a > 65535 || b > 65535 || a > b {
                         return Err(LoadError::CorruptPayload("invalid port range in CNRB"));
                     }
@@ -871,6 +972,9 @@ impl CnrbView {
             header,
             offsets,
             regexes,
+            sources,
+            asns,
+            logical,
         })
     }
 
@@ -921,6 +1025,7 @@ impl CnrbView {
             .domain
             .map(|s| s.trim_end_matches('.').to_ascii_lowercase());
         let mut best = u32::MAX;
+        let mut unresolved = o.first_resolvable_cidr;
 
         if let Some(d) = norm_domain.as_deref() {
             if !d.is_empty() {
@@ -992,6 +1097,20 @@ impl CnrbView {
             let a = read_u32(bytes, base + 4);
             let b = read_u32(bytes, base + 8);
             let matched = match kind {
+                RuleType::And | RuleType::Or | RuleType::Not => {
+                    match self.logical[&(idx as usize)].matches(q, &mut None) {
+                        Some(result) => result,
+                        None => {
+                            unresolved = unresolved.min(idx);
+                            false
+                        }
+                    }
+                }
+                RuleType::SrcIp => q.src_ip.is_some_and(|ip| self.sources[&i].contains(&ip)),
+                RuleType::IpAsn => q.asn == Some(self.asns[&i]),
+                RuleType::InPort => q
+                    .in_port
+                    .is_some_and(|p| (a as u16..=b as u16).contains(&p)),
                 RuleType::Match => true,
                 RuleType::DomainKeyword => {
                     let kw = self.arena_str(a, b);
@@ -1024,9 +1143,9 @@ impl CnrbView {
             }
         }
 
-        if q.destination.is_none() && q.domain.is_some() && o.first_resolvable_cidr < best {
+        if q.destination.is_none() && q.domain.is_some() && unresolved < best {
             return Decision::NeedsAddress {
-                index: o.first_resolvable_cidr as usize,
+                index: unresolved as usize,
             };
         }
 
@@ -1073,5 +1192,155 @@ fn ipv6_mask(prefix_len: u8) -> u128 {
         0
     } else {
         (!0u128) << (128 - prefix_len)
+    }
+}
+
+// A v2 logical row references one JSON expression in the string arena. Each leaf
+// is a hex-encoded single-rule image with the expanded provider data. Nested
+// logical images are forbidden: only the bounded expression tree may recurse.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Expression<T> {
+    kind: RuleType,
+    leaf: Option<T>,
+    children: Vec<Self>,
+}
+
+impl Expression<String> {
+    fn compile(
+        r: &RuleSpec,
+        catalog: &RuleCatalog,
+        index: usize,
+        depth: usize,
+    ) -> Result<Self, CompileError> {
+        let kind = r.rule_type;
+        let bad = CompileError {
+            index,
+            reason: "invalid logical rule or nesting exceeds 32 levels",
+            detail: None,
+        };
+        if depth > 32 {
+            return Err(bad);
+        }
+        if matches!(kind, RuleType::And | RuleType::Or | RuleType::Not) {
+            if !r.payload.is_empty()
+                || r.no_resolve
+                || r.sub_rules.is_empty()
+                || (kind == RuleType::Not && r.sub_rules.len() != 1)
+            {
+                return Err(bad);
+            }
+            let children = r
+                .sub_rules
+                .iter()
+                .map(|child| Self::compile(child, catalog, index, depth + 1))
+                .collect::<Result<_, _>>()?;
+            Ok(Self {
+                kind,
+                leaf: None,
+                children,
+            })
+        } else {
+            if !r.sub_rules.is_empty() || kind == RuleType::Match {
+                return Err(bad);
+            }
+            let mut leaf = r.clone();
+            leaf.target.clear();
+            leaf.target = leaf.to_clash_line().trim_end_matches(',').to_owned();
+            let bytes = compile_cnrb_bytes_with_catalog(&[leaf], catalog)
+                .map_err(|e| CompileError { index, ..e })?;
+            Ok(Self {
+                kind,
+                leaf: Some(hex::encode(bytes)),
+                children: Vec::new(),
+            })
+        }
+    }
+
+    fn load(self, depth: usize) -> Result<Expression<CnrbView>, LoadError> {
+        let bad = || LoadError::CorruptPayload("invalid logical expression");
+        let kind = self.kind;
+        if depth > 32 {
+            return Err(bad());
+        }
+        if matches!(kind, RuleType::And | RuleType::Or | RuleType::Not) {
+            if self.leaf.is_some()
+                || self.children.is_empty()
+                || (kind == RuleType::Not && self.children.len() != 1)
+            {
+                return Err(bad());
+            }
+            let children = self
+                .children
+                .into_iter()
+                .map(|child| child.load(depth + 1))
+                .collect::<Result<_, _>>()?;
+            Ok(Expression {
+                kind,
+                leaf: None,
+                children,
+            })
+        } else {
+            let bytes = hex::decode(self.leaf.ok_or_else(bad)?).map_err(|_| bad())?;
+            let view = CnrbView::parse_inner(Backing::Owned(bytes), true, false)?;
+            if !self.children.is_empty()
+                || view.header.rule_count != 1
+                || view.rule_targets().next().map(|r| r.0) != Some(kind)
+            {
+                return Err(bad());
+            }
+            Ok(Expression {
+                kind,
+                leaf: Some(view),
+                children: Vec::new(),
+            })
+        }
+    }
+}
+
+impl Expression<CnrbView> {
+    // None means a DNS lookup is still necessary, unless a sibling decides the result.
+    fn matches(&self, q: &Query<'_>, trace: &mut Option<Vec<String>>) -> Option<bool> {
+        if let Some(leaf) = &self.leaf {
+            let result = match leaf.evaluate(q) {
+                Decision::Matched { .. } => Some(true),
+                Decision::NoMatch => Some(false),
+                Decision::NeedsAddress { .. } => None,
+            };
+            if let Some(lines) = trace {
+                let state = match result {
+                    Some(true) => "matched",
+                    Some(false) => "miss",
+                    None => "needs address",
+                };
+                lines.push(format!(
+                    "{}: {state}",
+                    leaf.rule_targets().next().unwrap().1
+                ));
+            }
+            return result;
+        }
+        if self.kind == RuleType::Not {
+            return self.children[0].matches(q, trace).map(|v| !v);
+        }
+        let decisive = self.kind == RuleType::Or;
+        let mut result = Some(!decisive);
+        for child in &self.children {
+            match child.matches(q, trace) {
+                Some(value) if value == decisive => return Some(value),
+                None => result = None,
+                _ => {}
+            }
+        }
+        result
+    }
+}
+
+impl CnrbView {
+    pub(crate) fn explain_sub_rules(&self, index: usize, q: &Query<'_>) -> Vec<String> {
+        let mut lines = Some(Vec::new());
+        if let Some(tree) = self.logical.get(&index) {
+            tree.matches(q, &mut lines);
+        }
+        lines.unwrap_or_default()
     }
 }

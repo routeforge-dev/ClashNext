@@ -128,6 +128,27 @@ impl RuleCatalog {
             }
         }
 
+        // Surge permits a relative file directly in DOMAIN-SET, including logical children.
+        if let Some(base_dir) = rule_set_dir {
+            let mut pending: Vec<_> = profile.rules.iter().collect();
+            while let Some(rule) = pending.pop() {
+                pending.extend(&rule.sub_rules);
+                let name = &rule.payload;
+                if rule.rule_type != cn_ir::model::RuleType::DomainSet
+                    || profile.rule_providers.contains_key(name)
+                    || catalog.rule_sets.contains_key(name)
+                {
+                    continue;
+                }
+                let path = resolve_safe_relative_path(base_dir, name)?;
+                if let Some(text) = read_optional_utf8(&path, MAX_RULESET_FILE_BYTES, 8)? {
+                    let entries =
+                        Self::parse_rule_set_str(name, RuleSetBehavior::Domain, "text", &text)?;
+                    catalog.rule_sets.insert(name.clone(), entries);
+                }
+            }
+        }
+
         if let Some(path) = geoip_path {
             let text = read_required_utf8(path, MAX_GEO_FILE_BYTES, 16)?;
             catalog.geoip = Self::parse_geoip_str(&text)?;
