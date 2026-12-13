@@ -1,0 +1,115 @@
+# Feature parity with Surge and Egern
+
+This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and with Egern. Each ClashNext status comes from the code paths cited in its row. Surge and Egern are listed only as the features they offer. Their implementation details are not covered here.
+
+**Status:** **Have** = implemented and exercised in CI. **Partial** = parsed or implemented on a subset. **Missing** = not implemented. **Won't** = intentionally out of scope.
+
+**Edition boundary:** `store` means the App Store / HarmonyOS store build (`store_edition`, no external processes). `direct` means macOS Direct, Windows, Linux, and Android debug. A row marked *direct only* would need a bridge or system privilege that the store build cannot use.
+
+**Phase** links to the F1–F7 roadmap in `.pi/plan/clashnext-功能对标与路线纠偏-*.md`.
+
+## 1. Connection and takeover
+
+| Feature | Surge / Egern | ClashNext | Evidence | Phase |
+| --- | --- | --- | --- | --- |
+| One connect switch, takeover mode as a setting | Yes / Yes | **Missing.** Apple shows both a local-proxy toggle and a system-tunnel toggle. Windows and Linux offer local proxy only. Android and HarmonyOS offer the tunnel only. | `WorkbenchViews.swift:415`, `CompactInstrumentViews.swift:153-163`, `MainWindow.xaml:85`, `MainActivity.kt:353`, `Index.ets:341` | F2 |
+| Enhanced mode / TUN | Yes / Yes | **Have.** Userspace L3 TUN, hosted on Apple NE / SystemExtension, Android VpnService, and HarmonyOS vpn ability. | `cn-dataplane/src/tun.rs`, `cn-ffi/src/tun_ffi.rs` | F2 (expose) |
+| System proxy | Yes / Yes | **Partial.** Implemented with a lease on Windows WinINet. macOS shows only a command text panel. On Linux the desktop settings manage it. | `apps/windows/Core/WinInet.cs`, `WorkbenchViews.swift:426`, `apps/linux/src/dashboard.rs:612` | F2 |
+| Local mixed port (SOCKS5 + HTTP) | Yes / Yes | **Have**, including SOCKS5 UDP. | `cn-dataplane/src/lib.rs:93,309` | — |
+| Rule / Global / Direct modes | Yes / Yes | **Have.** | S2.2 #79 | — |
+| On-demand connect, exclude simple hostnames, cellular fallback | Yes / Partial | **Missing.** | — | F6 |
+
+## 2. Rules
+
+| Rule | Surge / Egern | ClashNext | Evidence | Phase |
+| --- | --- | --- | --- | --- |
+| DOMAIN / -SUFFIX / -KEYWORD | Yes / Yes | **Have** | `cn-rules/src/cnrb.rs:99-101` | — |
+| DOMAIN-REGEX | No / Yes | **Have** | `cnrb.rs:102` | — |
+| DOMAIN-WILDCARD | Yes / Yes | **Missing** | `cn-ir/src/model.rs:793-811` | F1 |
+| DOMAIN-SET | Yes / Yes | **Missing.** Only a domain RULE-SET is available. | `model.rs:843` | F1 |
+| RULE-SET (text) | Yes / Yes | **Partial.** Clash and sing-box only. The Surge importer rejects it, and binary `.mrs` / `.srs` are rejected. | `surge.rs:237-249`, `clash.rs:1076` | F1 |
+| GEOIP / GEOSITE | Yes / Yes | **Have** (local catalog) | `cnrb.rs:314-357` | — |
+| IP-CIDR / IP-CIDR6 | Yes / Yes | **Have** | `cnrb.rs:106-107` | — |
+| IP-ASN | Yes / Yes | **Partial.** Parsed but not compiled. | `cnrb.rs:420` | F1 |
+| SRC-IP, IN-PORT | Yes / Partial | **Missing** | — | F1 |
+| DST-PORT / SRC-PORT | Yes / Yes | **Have.** The Surge importer does not accept them. | `cnrb.rs:108-109` | F1 (Surge) |
+| PROCESS-NAME / PATH | Mac / Mac | **Have** (desktop) | `cnrb.rs:103-104` | — |
+| PROTOCOL (HTTP/HTTPS/TCP/UDP/QUIC) | Yes / Yes | **Partial.** NETWORK tcp/udp only. | `cnrb.rs:105` | F3 |
+| URL-REGEX, USER-AGENT | Yes / Yes | **Missing.** These need the HTTP engine. | — | F3 |
+| SUBNET / SSID (network aware) | Yes / Yes | **Missing** | — | F6 |
+| AND / OR / NOT | Yes / Yes | **Missing.** The Surge importer rejects `AND`. | `surge.rs:449` | F1 |
+| SCRIPT rule | Yes / Yes | **Missing** | — | F5 |
+| MATCH / FINAL | Yes / Yes | **Have** | `surge.rs:240` | — |
+
+## 3. Policies and subscriptions
+
+| Feature | Surge / Egern | ClashNext | Evidence | Phase |
+| --- | --- | --- | --- | --- |
+| select / url-test / fallback / load-balance | Yes / Yes | **Have.** Smart EWMA is also available. The Surge importer accepts only select, url-test, and fallback. | `model.rs:757-764`, `surge.rs:166` | F1 (Surge) |
+| Relay group | Yes / Yes | **Partial.** Chaining works per node with `dialer-proxy`. There is no group type. | `clash.rs:967` | F1 |
+| Subnet / SSID group | Yes / Partial | **Missing** | — | F6 |
+| Group filter, regex selection, include-all | Yes / Yes | **Missing.** The group struct has no filter. | `model.rs:767-779` | F1 |
+| Remote node subscription with auto-update | Yes / Yes | **Missing.** Import is offline only. Windows has a manual fetch and no timer. | `cn-ir/src/subscription.rs:1`, `apps/windows/Instrument/Subscription.cs` | F1 |
+| proxy-providers | — / Yes | **Missing.** Only rule-providers are supported, and their interval is ignored. | `clash.rs:1122,1236` | F1 |
+| Probes: handshake RTT, end-to-end RTT, passive EWMA, exit IP / ASN | Partial / Partial | **Have** | S2.4 #81 | — |
+
+## 4. DNS
+
+| Feature | Surge / Egern | ClashNext | Evidence | Phase |
+| --- | --- | --- | --- | --- |
+| UDP / TCP, DoT, DoH (HTTP/1.1) | Yes / Yes | **Have.** Upstreams must be IP addresses. | `cn-dns/src/resolver.rs:43-128` | — |
+| DoQ, DoH3, hostname upstreams | Yes / Yes | **Missing** | `resolver.rs:125` | F6 |
+| Per-domain nameserver | Yes / Yes | **Partial.** A fixed three-way split: proxy, direct, and tailnet. | `cn-dns/src/configured.rs:116-133` | F6 |
+| Fake-IP range and exclusions | Yes / Yes | **Have** | `configured.rs:134-157` | — |
+| `[Host]` local mapping | Yes / Yes | **Missing.** The field exists, but the listener rejects it. | `configured.rs:105` | F1 |
+
+## 5. Request layer
+
+| Feature | Surge / Egern | ClashNext | Phase |
+| --- | --- | --- | --- |
+| HTTP engine (parse HTTP/1.1 and HTTP/2 requests flowing through the proxy) | Yes / Yes | **Missing** | F3 |
+| MITM: generate CA, install guide, per-host enable, h2 decryption | Yes / Yes | **Missing** | F3 |
+| Request log: request, response, timing, policy used | Yes / Yes | **Partial.** Connections and a 128-event ring only, with no HTTP detail. | F3 |
+| URL rewrite (302 / reject / header) | Yes / Yes | **Missing** | F4 |
+| Header and body rewrite, including JSON | Yes / Yes | **Missing** | F4 |
+| Map Local | Yes / Yes | **Missing** | F4 |
+
+A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `third_party/rustls-*`.
+
+## 6. Scripting and modules
+
+| Feature | Surge / Egern | ClashNext | Phase |
+| --- | --- | --- | --- |
+| JS runtime: `http-request`, `http-response`, `cron`, `generic`, rule | Yes / Yes | **Missing** | F5 |
+| `$httpClient`, `$persistentStore`, `$notification`, `$done` | Yes / Yes | **Missing** | F5 |
+| `.sgmodule` modules (remote, arguments, enable switch) | Yes / Yes | **Missing** | F1 (overlay), F4 / F5 (sections) |
+| Egern YAML profile / modules | — / Yes | **Missing** | F1 |
+
+**Runtime candidate:** `rquickjs` (MIT) embeds QuickJS in-process, so the store edition starts no external process. F5 starts by checking that it builds on Rust 1.82 for iOS, Android NDK, and OpenHarmony, and by measuring binary size and resident memory. If it fails any of these, F5 stops and its findings are reported. Boa is the fallback if `rquickjs` fails those checks.
+
+## 7. Configuration
+
+| Feature | Surge / Egern | ClashNext | Evidence | Phase |
+| --- | --- | --- | --- | --- |
+| Clash / mihomo YAML | Partial / Yes | **Have.** Strict: unknown keys fail. | `clash.rs:1133-1269` | F1 (lenient) |
+| Surge `.conf` | Yes / Yes | **Partial.** Only `[Proxy]` (http/https/socks5), `[Proxy Group]`, and `[Rule]`. `[General]` and `#!` directives are rejected. | `surge.rs:1-11,93,274` | F1 |
+| sing-box JSON | — / Partial | **Have** (import and export) | `singbox.rs` | — |
+| Import from URL, file, clipboard, or QR | Yes / Yes | **Partial.** File only on most platforms. Windows can fetch a URL. | — | F1 |
+| Structured editor and source editor | Yes / Yes | **Missing.** The current editor is inspect-only. | — | F7 |
+| No fake sample nodes | — | **Partial.** `apps/apple/Sources/ProfileInspector.swift:41-139` ships `*.edge.example` profiles. Replace them with an empty state and a starter template that has no nodes. | | F2 |
+
+## 8. Platform integration
+
+| Feature | Surge / Egern | ClashNext | Phase |
+| --- | --- | --- | --- |
+| Menu bar / tray panel | Yes / Yes | **Have** on macOS, Windows, and Linux | — |
+| Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Missing** | F7 |
+| Control Center control, Android quick-settings tile | Yes / Yes | **Missing** | F7 |
+| Shortcuts / App Intents | Yes / Yes | **Missing** | F7 |
+| iCloud / sync | Yes / Yes | **Partial.** The `cn-sync` encrypted vault (file and HTTPS) is not wired into any app. | F7 |
+
+## 9. Won't do
+
+- Official game assets or fonts of any kind, which applies to the UI only.
+- A cloud "multi-city probing" matrix, because ClashNext measures only what the device itself can measure.
+- Executing external engines in `store_edition`.
