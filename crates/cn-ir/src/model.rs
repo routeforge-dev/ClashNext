@@ -910,6 +910,8 @@ pub struct DnsConfig {
     pub domestic_suffixes: Vec<String>,
     #[serde(default)]
     pub hosts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nameserver_policy: BTreeMap<String, String>,
 }
 
 impl Default for DnsConfig {
@@ -928,6 +930,7 @@ impl Default for DnsConfig {
             magic_nameserver: None,
             domestic_suffixes: Vec::new(),
             hosts: BTreeMap::new(),
+            nameserver_policy: BTreeMap::new(),
         }
     }
 }

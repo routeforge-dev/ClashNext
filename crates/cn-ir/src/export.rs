@@ -41,13 +41,6 @@ fn is_default_builtin(node: &OutboundNode) -> bool {
 }
 
 pub fn export_clash_yaml(profile: &IrProfile) -> Result<String, ExportError> {
-    if !profile.dns.hosts.is_empty() {
-        return Err(ExportError::new(
-            "dns.hosts",
-            "static DNS hosts export is not supported yet",
-        ));
-    }
-
     let mut root = Mapping::new();
     put(&mut root, "mixed-port", u64::from(profile.mixed_port));
     put(&mut root, "allow-lan", profile.allow_lan);
@@ -73,6 +66,19 @@ pub fn export_clash_yaml(profile: &IrProfile) -> Result<String, ExportError> {
 
     // DNS section
     let mut dns = Mapping::new();
+    for (parent, field, values) in [
+        (&mut root, "hosts", &profile.dns.hosts),
+        (
+            &mut dns,
+            "nameserver-policy",
+            &profile.dns.nameserver_policy,
+        ),
+    ] {
+        if !values.is_empty() {
+            let mapping = values.iter().map(|(k, v)| (key(k), key(v))).collect();
+            put(parent, field, Value::Mapping(mapping));
+        }
+    }
     put(&mut dns, "enable", profile.dns.enable);
     put(&mut dns, "listen", profile.dns.listen.clone());
     put(&mut dns, "ipv6", profile.dns.ipv6);

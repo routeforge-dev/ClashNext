@@ -26,8 +26,8 @@ This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and w
 | DOMAIN / -SUFFIX / -KEYWORD | Yes / Yes | **Have** | `cn-rules/src/cnrb.rs:99-101` | — |
 | DOMAIN-REGEX | No / Yes | **Have** | `cnrb.rs:102` | — |
 | DOMAIN-WILDCARD | Yes / Yes | **Missing** | `cn-ir/src/model.rs:793-811` | F1 |
-| DOMAIN-SET | Yes / Yes | **Missing.** Only a domain RULE-SET is available. | `model.rs:843` | F1 |
-| RULE-SET (text) | Yes / Yes | **Partial.** Clash and sing-box only. The Surge importer rejects it, and binary `.mrs` / `.srs` are rejected. | `surge.rs:237-249`, `clash.rs:1076` | F1 |
+| DOMAIN-SET | Yes / Yes | **Have.** Domain text providers and local lists. | `catalog.rs`, `surge.rs` | F1.1/F1.2 |
+| RULE-SET (text) | Yes / Yes | **Have.** Includes Surge classical lists. Remote URLs are imported offline; binary `.mrs` / `.srs` remain unsupported. | `surge.rs`, `clash.rs` | F1.2 |
 | GEOIP / GEOSITE | Yes / Yes | **Have** (local catalog) | `cnrb.rs:314-357` | — |
 | IP-CIDR / IP-CIDR6 | Yes / Yes | **Have** | `cnrb.rs:106-107` | — |
 | IP-ASN | Yes / Yes | **Partial.** Parsed but not compiled. | `cnrb.rs:420` | F1 |
@@ -92,7 +92,7 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Feature | Surge / Egern | ClashNext | Evidence | Phase |
 | --- | --- | --- | --- | --- |
 | Clash / mihomo YAML | Partial / Yes | **Have.** Strict: unknown keys fail. | `clash.rs:1133-1269` | F1 (lenient) |
-| Surge `.conf` | Yes / Yes | **Partial.** Only `[Proxy]` (http/https/socks5), `[Proxy Group]`, and `[Rule]`. `[General]` and `#!` directives are rejected. | `surge.rs:1-11,93,274` | F1 |
+| Surge `.conf` | Yes / Yes | **Partial (F1.2).** General settings and inspect warnings, hosts and DNS policies, HTTP(S), SOCKS5, SS, VMess, Trojan, Hysteria2, TUIC v5, Snell, single-peer WireGuard, static groups, text sets and local includes. Managed metadata is warning-only. | `surge.rs`, `surge/proxies.rs`, `configured.rs` | F1.3 subscriptions and dynamic groups |
 | sing-box JSON | — / Partial | **Have** (import and export) | `singbox.rs` | — |
 | Import from URL, file, clipboard, or QR | Yes / Yes | **Partial.** File only on most platforms. Windows can fetch a URL. | — | F1 |
 | Structured editor and source editor | Yes / Yes | **Missing.** The current editor is inspect-only. | — | F7 |
