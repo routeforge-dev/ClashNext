@@ -1,6 +1,7 @@
 mod cui;
 mod doctor;
 mod live_cli;
+mod sub;
 mod tui;
 mod update_rules;
 
@@ -49,6 +50,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Update or list subscription providers.
+    #[command(subcommand)]
+    Sub(sub::Action),
     /// Inspect profile integrity, DNS, TLS, outbounds, and the running controller.
     Doctor(doctor::Args),
     /// Explain, compile, or update routing rules.
@@ -102,6 +106,8 @@ enum RulesAction {
 enum ProfileAction {
     /// Inspect a profile and print its client contract JSON.
     Inspect {
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
         #[arg(long)]
         profile: PathBuf,
         #[arg(long, default_value = "clash")]
@@ -191,6 +197,8 @@ impl From<CliEngine> for EngineBackend {
 
 #[derive(clap::Args)]
 struct Explain {
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
     destination: String,
     #[arg(long, required_unless_present = "cnrb", conflicts_with = "cnrb")]
     profile: Option<PathBuf>,
@@ -227,6 +235,8 @@ struct Explain {
 #[derive(clap::Args)]
 struct CompileRules {
     #[arg(long)]
+    state_dir: Option<PathBuf>,
+    #[arg(long)]
     profile: PathBuf,
     #[arg(long, value_enum, default_value = "clash")]
     format: Format,
@@ -246,6 +256,8 @@ struct CompileRules {
 #[derive(clap::Args)]
 struct Convert {
     #[arg(long)]
+    state_dir: Option<PathBuf>,
+    #[arg(long)]
     profile: PathBuf,
     #[arg(long, value_enum, default_value = "clash")]
     from: Format,
@@ -258,6 +270,11 @@ struct Convert {
 
 #[derive(clap::Args)]
 struct Proxy {
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Refresh due subscriptions and reload the profile in the background.
+    #[arg(long,conflicts_with_all=["cnrb","rule_state_dir"])]
+    refresh_providers: bool,
     #[arg(long)]
     profile: PathBuf,
     #[arg(long, value_enum, default_value = "clash")]
@@ -367,9 +384,16 @@ fn profile_dir(path: &Path) -> &Path {
 }
 
 fn load_ir(format: Format, text: &str, path: &Path) -> Result<IrProfile, String> {
+    load_cached(format, text, path, profile_dir(path))
+}
+
+fn load_cached(format: Format, text: &str, path: &Path, state: &Path) -> Result<IrProfile, String> {
     match format {
-        Format::Clash => import_clash_yaml(text),
-        Format::Surge => import_surge_with_base(text, Some(profile_dir(path))).map(|(ir, _)| ir),
+        Format::Clash => cn_ir::clash::import_clash_cached(text, state),
+        Format::Surge => {
+            cn_ir::surge::import_surge_cached(text, Some(profile_dir(path)), Some(state))
+                .map(|(ir, _)| ir)
+        }
         Format::Singbox => import_singbox_json(text),
     }
     .map_err(|e| e.to_string())
@@ -471,6 +495,7 @@ async fn handle_control_client(
     stream: TcpStream,
     runtime: Arc<ProxyRuntime>,
     profile_path: PathBuf,
+    state: PathBuf,
     format: Format,
 ) {
     let _ = timeout(Duration::from_secs(35), async move {
@@ -517,7 +542,7 @@ async fn handle_control_client(
                 }
                 Some("reload") => {
                     let outcome = read_profile(&profile_path)
-                        .and_then(|text| load_ir(format, &text, &profile_path))
+                        .and_then(|text| load_cached(format, &text, &profile_path, &state))
                         .and_then(|ir| runtime.reload_profile(&ir).map_err(|e| e.to_string()));
                     match outcome {
                         Ok(()) => json!({"ok": true}),
@@ -636,6 +661,7 @@ async fn serve_control(
     listener: TcpListener,
     runtime: Arc<ProxyRuntime>,
     profile_path: PathBuf,
+    state: PathBuf,
     format: Format,
 ) -> io::Result<()> {
     loop {
@@ -647,6 +673,7 @@ async fn serve_control(
             stream,
             Arc::clone(&runtime),
             profile_path.clone(),
+            state.clone(),
             format,
         ));
     }
@@ -654,6 +681,7 @@ async fn serve_control(
 
 fn run() -> Result<Option<Value>, String> {
     match Cli::parse().command {
+        Command::Sub(action) => sub::run(action).map(Some),
         Command::Doctor(args) => doctor::run(args).map(Some),
         Command::Rules(RulesAction::Update(args)) => update_rules::run(args).map(Some),
         Command::Rules(RulesAction::Explain(args)) => {
@@ -663,19 +691,33 @@ fn run() -> Result<Option<Value>, String> {
                 Ok(Some(explain_table(&query, &table)))
             } else {
                 let profile_path = args.profile.as_deref().ok_or("missing --profile")?;
-                Ok(Some(cn_client::inspect_with_base(
+                Ok(Some(cn_client::inspect_cached(
                     &args.format,
                     &profile_bytes(profile_path)?,
                     Some(&query),
                     args.rule_set_dir.as_deref(),
                     args.geoip.as_deref(),
                     args.geosite.as_deref(),
-                    Some(profile_dir(profile_path)),
+                    (
+                        Some(profile_dir(profile_path)),
+                        Some(
+                            args.state_dir
+                                .as_deref()
+                                .unwrap_or(profile_dir(profile_path)),
+                        ),
+                    ),
                 )))
             }
         }
         Command::Rules(RulesAction::Compile(args)) => {
-            let p = load_ir(args.format, &read_profile(&args.profile)?, &args.profile)?;
+            let p = load_cached(
+                args.format,
+                &read_profile(&args.profile)?,
+                &args.profile,
+                args.state_dir
+                    .as_deref()
+                    .unwrap_or(profile_dir(&args.profile)),
+            )?;
             if p.mode != cn_ir::model::RoutingMode::Rule {
                 return Err("rules compile requires rule mode".into());
             }
@@ -699,17 +741,22 @@ fn run() -> Result<Option<Value>, String> {
                 "sha256": hdr.sha256_hex(),
             })))
         }
-        Command::Profile(ProfileAction::Inspect { profile, format }) => {
-            Ok(Some(cn_client::inspect_with_base(
-                &format,
-                &profile_bytes(&profile)?,
-                None,
-                None,
-                None,
-                None,
+        Command::Profile(ProfileAction::Inspect {
+            profile,
+            format,
+            state_dir,
+        }) => Ok(Some(cn_client::inspect_cached(
+            &format,
+            &profile_bytes(&profile)?,
+            None,
+            None,
+            None,
+            None,
+            (
                 Some(profile_dir(&profile)),
-            )))
-        }
+                Some(state_dir.as_deref().unwrap_or(profile_dir(&profile))),
+            ),
+        ))),
         Command::Profile(ProfileAction::Sample { output, force }) => {
             let sample = cn_client::sample_profile();
             match output {
@@ -746,7 +793,14 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Convert(args)) => {
-            let ir = load_ir(args.from, &read_profile(&args.profile)?, &args.profile)?;
+            let ir = load_cached(
+                args.from,
+                &read_profile(&args.profile)?,
+                &args.profile,
+                args.state_dir
+                    .as_deref()
+                    .unwrap_or(profile_dir(&args.profile)),
+            )?;
             let rendered = match args.to {
                 OutputFormat::Clash => export_clash_yaml(&ir).map_err(|e| e.to_string())?,
                 OutputFormat::Singbox => export_singbox_json(&ir).map_err(|e| e.to_string())?,
@@ -828,7 +882,16 @@ fn run() -> Result<Option<Value>, String> {
             Ok(None)
         }
         Command::Proxy(ProxyAction::Serve(args)) => {
-            let ir = load_ir(args.format, &read_profile(&args.profile)?, &args.profile)?;
+            let state = args
+                .state_dir
+                .clone()
+                .unwrap_or_else(|| profile_dir(&args.profile).to_owned());
+            let ir = load_cached(
+                args.format,
+                &read_profile(&args.profile)?,
+                &args.profile,
+                &state,
+            )?;
             let rule_set_dir = args.rule_set_dir.as_deref().or_else(|| {
                 matches!(args.format, Format::Surge).then(|| profile_dir(&args.profile))
             });
@@ -1100,13 +1163,23 @@ fn run() -> Result<Option<Value>, String> {
                         }
                         println!("{}", Value::Object(ready));
                         io::stdout().flush()?;
+                        if args.refresh_providers {
+                            tokio::spawn(sub::follow(
+                                args.profile.clone(),
+                                args.format,
+                                state.clone(),
+                                Arc::clone(&runtime),
+                                ir.proxy_providers.clone(),
+                            ));
+                        }
                         if let Some(ctrl) = control_listener {
                             let ctrl_runtime = Arc::clone(&runtime);
                             let profile_path = args.profile.clone();
                             let format = args.format;
                             tokio::spawn(async move {
                                 let _ =
-                                    serve_control(ctrl, ctrl_runtime, profile_path, format).await;
+                                    serve_control(ctrl, ctrl_runtime, profile_path, state, format)
+                                        .await;
                             });
                         }
                         if let Some(http_srv) = http_ctrl_server {

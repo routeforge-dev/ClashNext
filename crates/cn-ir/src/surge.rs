@@ -1,7 +1,9 @@
 //! Offline Surge import: General (DNS, IPv6, logging, LAN, mixed port, probe URLs),
 //! Host (addresses, aliases and DNS policies), Proxy (HTTP/S, SOCKS5, SS, VMess,
 //! Trojan, Hysteria2, TUIC v5, Snell and single-peer WireGuard sections), Proxy
-//! Group (static select/url-test/fallback) and Rule (including text providers).
+//! Group (select/url-test/fallback, policy-regex-filter, include-all-proxies,
+//! include-other-group, cached HTTP/file policy-path and relay), underlying-proxy chains,
+//! and Rule (including text providers).
 //! Double-quoted option values can include commas and equals. TFO is mapped;
 //! test-url, ecn, no-error-alert, per-node DNS, managed configuration metadata
 //! and unmapped General keys generate warnings. Other unsupported options fail.
@@ -11,7 +13,7 @@
 mod proxies;
 use std::{collections::BTreeMap, path::Path};
 
-use crate::clash::{import_mapping, ImportError};
+use crate::clash::{import_mapping_cached, ImportError};
 use crate::model::IrProfile;
 use serde_yaml::{Mapping, Value};
 
@@ -47,10 +49,6 @@ fn text<'a>(value: &'a str, path: &str) -> Result<&'a str> {
         return Err(error(path, "unsupported or ambiguous text"));
     }
     Ok(value)
-}
-
-fn fields<'a>(line: &'a str, path: &str) -> Result<Vec<&'a str>> {
-    line.split(',').map(|s| text(s, path)).collect()
 }
 
 // The policy of a rule (`TYPE,payload,Policy[,no-resolve]`) is a group or node name.
@@ -123,11 +121,16 @@ fn insert_option(map: &mut Mapping, key: &str, value: Value, path: &str) -> Resu
     Ok(())
 }
 
-fn group(line: &str, path: &str, default_url: Option<&str>) -> Result<Mapping> {
+fn group(
+    line: &str,
+    path: &str,
+    default_url: Option<&str>,
+    sources: &mut Mapping,
+) -> Result<Mapping> {
     let (name, body) = assignment(line, path)?;
     let parts = proxies::split(body, path)?;
     let kind = parts[0];
-    if !matches!(kind, "select" | "url-test" | "fallback") {
+    if !matches!(kind, "select" | "url-test" | "fallback" | "relay") {
         return Err(error(format!("{path}.type"), "unsupported group type"));
     }
     let mut map = Mapping::new();
@@ -139,16 +142,36 @@ fn group(line: &str, path: &str, default_url: Option<&str>) -> Result<Mapping> {
         if let Some((key, value)) = part.split_once('=') {
             started_options = true;
             let key = key.trim();
-            if matches!(
-                key,
-                "policy-path"
-                    | "policy-regex-filter"
-                    | "include-all-proxies"
-                    | "include-other-group"
-            ) {
-                return Err(error(format!("{path}.{key}"), "not yet supported (F1.3)"));
-            }
             let value = proxies::scalar(value, path)?;
+            let option = match key {
+                "policy-path" => {
+                    let id = format!("surge-{}", sources.len() + 1);
+                    let mut source = Mapping::new();
+                    if value.contains("://") {
+                        http_url(value, path)?;
+                        put(&mut source, "type", "http");
+                        put(&mut source, "url", value);
+                    } else {
+                        put(&mut source, "type", "file");
+                        put(&mut source, "path", value);
+                    }
+                    put(&mut source, "interval", 86400u32);
+                    put(&mut source, "format", "surge-list");
+                    put(sources, &id, source);
+                    Some(("use", Value::Sequence(vec![id.into()])))
+                }
+                "include-other-group" => Some((
+                    key,
+                    Value::Sequence(value.split(',').map(|s| Value::from(s.trim())).collect()),
+                )),
+                "policy-regex-filter" => Some(("filter", value.into())),
+                "include-all-proxies" => Some((key, boolean(value, path)?.into())),
+                _ => None,
+            };
+            if let Some((k, v)) = option {
+                insert_option(&mut map, k, v, path)?;
+                continue;
+            }
             let field_path = format!(
                 "{path}.{}",
                 match key {
@@ -188,7 +211,7 @@ fn group(line: &str, path: &str, default_url: Option<&str>) -> Result<Mapping> {
             members.push(Value::String(name_text(part, path)?.into()));
         }
     }
-    if kind != "select" {
+    if matches!(kind, "url-test" | "fallback") {
         if let Some(url) = default_url.filter(|_| !map.contains_key("url")) {
             put(&mut map, "url", url);
         }
@@ -341,6 +364,14 @@ pub fn import_surge_with_base(
     input: &str,
     base: Option<&Path>,
 ) -> Result<(IrProfile, Vec<String>)> {
+    import_surge_cached(input, base, None)
+}
+
+pub fn import_surge_cached(
+    input: &str,
+    base: Option<&Path>,
+    state: Option<&Path>,
+) -> Result<(IrProfile, Vec<String>)> {
     let mut warnings = Vec::new();
     let expanded = expand(input, base, &mut warnings)?;
     let mut sections = BTreeMap::new();
@@ -471,14 +502,17 @@ pub fn import_surge_with_base(
         .get("proxy-test-url")
         .or_else(|| general.get("internet-test-url"))
         .map(|s| s.trim_matches('"'));
+    let mut sources = Mapping::new();
     let mut groups = Vec::new();
     for line in sections.remove("Proxy Group").unwrap_or_default() {
         groups.push(Value::Mapping(group(
             line,
             &format!("proxy-groups[{}]", groups.len()),
             probe,
+            &mut sources,
         )?));
     }
+    put(&mut map, "proxy-providers", sources);
     let mut providers = Mapping::new();
     let mut rules = Vec::new();
     let mut terminal = false;
@@ -498,7 +532,7 @@ pub fn import_surge_with_base(
     put(&mut map, "proxy-groups", Value::Sequence(groups));
     put(&mut map, "rule-providers", Value::Mapping(providers));
     put(&mut map, "rules", Value::Sequence(rules));
-    Ok((import_mapping(map)?, warnings))
+    Ok((import_mapping_cached(map, state)?, warnings))
 }
 
 #[cfg(test)]
@@ -576,18 +610,10 @@ mod tests {
             .unwrap_err()
             .reason
             .contains("base directory"));
-        for key in [
-            "policy-path",
-            "include-all-proxies",
-            "include-other-group",
-            "policy-regex-filter",
-        ] {
-            let err = import_surge_conf(&format!(
-                "[Proxy Group]\ng=select,DIRECT,{key}=demo\n[Rule]\nFINAL,g"
-            ))
-            .unwrap_err();
-            assert!(err.reason.contains("F1.3") && err.path.ends_with(key));
-        }
+        assert!(import_surge_conf(
+            "[Proxy Group]\ng=select,DIRECT,include-all-proxies=demo\n[Rule]\nFINAL,g"
+        )
+        .is_err());
         for key in ["block-quic", "shadow-tls-password", "unknown"] {
             let err = import_surge_conf(&format!(
                 "[Proxy]\na=trojan,t.example,443,password=demo,{key}=sensitive\n[Rule]\nFINAL,a"
@@ -757,7 +783,7 @@ FINAL, REJECT\n").unwrap();
         for body in [
             "A = select",
             "A = select,DIRECT,",
-            "A = select,DIRECT,policy-path=https://example.org",
+            "A = select,DIRECT,policy-path=ftp://invalid",
             "A = select,DIRECT,url=https://example.org",
             "A = smart,DIRECT",
             "A = url-test,DIRECT",

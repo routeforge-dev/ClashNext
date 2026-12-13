@@ -44,6 +44,8 @@ pub(crate) struct TraceArgs {
         conflicts_with_all = ["control", "http_controller", "secret", "id"]
     )]
     pub profile: Option<PathBuf>,
+    #[arg(long, requires = "profile")]
+    pub state_dir: Option<PathBuf>,
     #[arg(long, default_value = "clash")]
     pub format: String,
     #[command(flatten)]
@@ -843,13 +845,15 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
             ..Query::default()
         };
         let bytes = profile_bytes(profile_path)?;
-        cn_client::trace_offline_with_assets(
+        let base = crate::profile_dir(profile_path);
+        cn_client::trace_offline_cached(
             &args.format,
             &bytes,
             &q,
             args.rule_set_dir.as_deref(),
             args.geoip.as_deref(),
             args.geosite.as_deref(),
+            Some((base, args.state_dir.as_deref().unwrap_or(base))),
         )
     } else {
         if args.target.is_none() && args.id.is_none() {
@@ -955,8 +959,21 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
             let formatted: Vec<String> = ghops
                 .iter()
                 .map(|g| {
+                    let members = g["members"]
+                        .as_array()
+                        .map(|names| {
+                            format!(
+                                " members: {}",
+                                names
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        })
+                        .unwrap_or_default();
                     format!(
-                        "{} ({}) -> {}",
+                        "{} ({}) -> {}{members}",
                         g["group"].as_str().unwrap_or("?"),
                         g["kind"].as_str().unwrap_or("?"),
                         g["selected"].as_str().unwrap_or("?")

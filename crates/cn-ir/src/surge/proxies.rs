@@ -171,6 +171,7 @@ pub(super) fn proxy(
                 map.extend(section.clone());
                 continue;
             }
+            (_, "underlying-proxy" | "dialer-proxy") => ("dialer-proxy", value.into()),
             (_, "tfo") => (key, boolean(value, path)?.into()),
             (_, "test-url" | "ecn" | "no-error-alert") => {
                 warnings.push(format!("ignored {path}.{key}"));

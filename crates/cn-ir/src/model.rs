@@ -763,11 +763,80 @@ pub enum GroupKind {
     SmartEwma,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GroupSelection {
+    pub filter: Option<String>,
+    pub exclude_filter: Option<String>,
+    pub exclude_type: Vec<String>,
+    pub include_all_proxies: bool,
+    pub include_all_providers: bool,
+    pub providers: Vec<String>,
+    pub include_other_group: Vec<String>,
+    pub relay: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyProviderKind {
+    Http,
+    File,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProxyProviderFormat {
+    #[default]
+    Clash,
+    SurgeList,
+    #[serde(alias = "singbox")]
+    SingBox,
+    UriList,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderHealthCheck {
+    #[serde(default)]
+    pub enable: bool,
+    #[serde(skip_serializing)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub interval: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ProxyProviderSpec {
+    #[serde(rename = "type")]
+    pub kind: ProxyProviderKind,
+    #[serde(skip_serializing)]
+    pub url: Option<String>,
+    pub path: Option<String>,
+    #[serde(rename = "interval", default)]
+    pub interval_secs: u64,
+    pub filter: Option<String>,
+    pub exclude_filter: Option<String>,
+    pub health_check: Option<ProviderHealthCheck>,
+    #[serde(default)]
+    pub format: ProxyProviderFormat,
+}
+
+impl std::fmt::Debug for ProxyProviderSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyProviderSpec")
+            .field("kind", &self.kind)
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundGroup {
     pub name: String,
     pub kind: GroupKind,
     pub proxies: Vec<String>,
+    #[serde(skip)]
+    pub selection: GroupSelection,
     #[serde(default = "default_probe_url")]
     pub test_url: String,
     #[serde(default = "default_probe_interval")]
@@ -1047,6 +1116,8 @@ pub struct IrProfile {
     pub groups: Vec<OutboundGroup>,
     #[serde(default)]
     pub rule_providers: BTreeMap<String, RuleProviderSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proxy_providers: BTreeMap<String, ProxyProviderSpec>,
     #[serde(default)]
     pub rules: Vec<RuleSpec>,
 }
@@ -1071,6 +1142,7 @@ impl Default for IrProfile {
             ],
             groups: Vec::new(),
             rule_providers: BTreeMap::new(),
+            proxy_providers: BTreeMap::new(),
             rules: vec![RuleSpec {
                 rule_type: RuleType::Match,
                 sub_rules: Vec::new(),

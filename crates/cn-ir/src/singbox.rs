@@ -287,6 +287,7 @@ fn parse_singbox_group(kind: &str, tag: String, f: &mut JsonFields) -> ImportRes
             }
             let _ = f.optional::<bool>("interrupt_exist_connections")?;
             Ok(OutboundGroup {
+                selection: Default::default(),
                 name: tag,
                 kind: GroupKind::Select,
                 proxies,
@@ -307,6 +308,7 @@ fn parse_singbox_group(kind: &str, tag: String, f: &mut JsonFields) -> ImportRes
             let tolerance_ms = f.optional("tolerance")?.unwrap_or_else(default_tolerance);
             let _ = f.optional::<bool>("interrupt_exist_connections")?;
             Ok(OutboundGroup {
+                selection: Default::default(),
                 name: tag,
                 kind: GroupKind::UrlTest,
                 proxies,

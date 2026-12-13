@@ -978,22 +978,33 @@ fn node(mut f: Fields) -> Result<OutboundNode> {
 
 fn group(mut f: Fields) -> Result<OutboundGroup> {
     let name = f.text("name")?;
-    let kind = match f.text("type")?.as_str() {
-        "select" => GroupKind::Select,
+    let ty = f.text("type")?;
+    let kind = match ty.as_str() {
+        "select" | "relay" => GroupKind::Select,
         "url-test" => GroupKind::UrlTest,
         "fallback" => GroupKind::Fallback,
         "load-balance" => GroupKind::LoadBalance,
         "smart" | "smart-ewma" => GroupKind::SmartEwma,
         _ => return Err(error(format!("{}.type", f.path), "unsupported group type")),
     };
-    let proxies: Vec<String> = f.required("proxies")?;
-    if proxies.is_empty() {
-        return Err(error(
-            format!("{}.proxies", f.path),
-            "expected at least one member",
-        ));
-    }
+    let proxies = f.optional("proxies")?.unwrap_or_default();
+    let all = f.optional("include-all")?.unwrap_or(false);
+    let exclude_type = match f.optional::<Value>("exclude-type")? {
+        None => Vec::new(),
+        Some(Value::String(s)) => s.split(['|', ',']).map(|s| s.trim().to_owned()).collect(),
+        Some(v) => serde_yaml::from_value(v).map_err(|_| error(&f.path, "invalid exclude-type"))?,
+    };
     let group = OutboundGroup {
+        selection: GroupSelection {
+            filter: f.optional("filter")?,
+            exclude_filter: f.optional("exclude-filter")?,
+            exclude_type,
+            include_all_proxies: f.optional("include-all-proxies")?.unwrap_or(false) || all,
+            include_all_providers: f.optional("include-all-providers")?.unwrap_or(false) || all,
+            providers: f.optional("use")?.unwrap_or_default(),
+            include_other_group: f.optional("include-other-group")?.unwrap_or_default(),
+            relay: ty == "relay",
+        },
         name,
         kind,
         proxies,
@@ -1242,6 +1253,17 @@ pub(crate) fn parse_mapping(input: &str) -> Result<Mapping> {
 }
 
 pub(crate) fn import_mapping(map: Mapping) -> Result<IrProfile> {
+    import_mapping_cached(map, None)
+}
+
+pub fn import_clash_cached(input: &str, state: &std::path::Path) -> Result<IrProfile> {
+    import_mapping_cached(parse_mapping(input)?, Some(state))
+}
+
+pub(crate) fn import_mapping_cached(
+    map: Mapping,
+    state: Option<&std::path::Path>,
+) -> Result<IrProfile> {
     let mut root = Fields {
         path: "profile".into(),
         map,
@@ -1356,7 +1378,32 @@ pub(crate) fn import_mapping(map: Mapping) -> Result<IrProfile> {
             .map(|(i, line)| rule(line, &format!("rules[{i}]")))
             .collect::<Result<_>>()?;
     }
+    let providers: Mapping = root.optional("proxy-providers")?.unwrap_or_default();
+    let mut provider_order = Vec::with_capacity(providers.len());
+    for (key, value) in providers {
+        let name = key
+            .as_str()
+            .ok_or_else(|| error("proxy-providers", "expected provider name"))?
+            .to_owned();
+        let spec = serde_yaml::from_value(value)
+            .map_err(|_| error("proxy-providers", "invalid proxy provider fields"))?;
+        p.proxy_providers.insert(name.clone(), spec);
+        provider_order.push(name);
+    }
     root.finish()?;
+    crate::providers::resolve(&mut p, state, builtin_count, &provider_order)?;
+    names.clear();
+    for (i, name) in p
+        .nodes
+        .iter()
+        .map(|n| &n.name)
+        .chain(p.groups.iter().map(|g| &g.name))
+        .enumerate()
+    {
+        if names.insert(name.clone(), i).is_some() {
+            return Err(error("proxy-providers", "duplicate or reserved name"));
+        }
+    }
     validate_outbounds(&p, &names, builtin_count)?;
     for (i, r) in p.rules.iter().enumerate() {
         if !names.contains_key(&r.target) {
