@@ -86,8 +86,8 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | --- | --- | --- | --- |
 | JS runtime: `http-request`, `http-response`, `cron`, `generic`, rule | Yes / Yes | **Missing** | F5 |
 | `$httpClient`, `$persistentStore`, `$notification`, `$done` | Yes / Yes | **Missing** | F5 |
-| `.sgmodule` modules (remote, arguments, enable switch) | Yes / Yes | **Missing** | F1 (overlay), F4 / F5 (sections) |
-| Egern YAML profile / modules | — / Yes | **Missing** | F1 |
+| `.sgmodule` modules (remote, arguments, enable switch) | Yes / Yes | **Partial.** `cn module inspect / apply` reads local `.sgmodule` files with `#!arguments` and `{{{name}}}` substitution. `[Rule]` lines go ahead of the profile rules (later modules win), `[Host]` merges into DNS hosts, and `[MITM] hostname` is recorded. Rules may only use policies the profile defines. Rewrite and script sections are reported as deferred until F3–F5. Remote module URLs and per-module enable switches in clients are not done yet. | F1 (overlay), F4 / F5 (sections) |
+| Egern YAML profile / modules | — / Yes | **Partial.** Egern module YAML (`rules` including `and/or/not`, `dns.hosts`, `mitm.hostnames`, `compat_arguments`) goes through the same overlay; other sections are reported as deferred. Egern *profiles* are not imported yet. | F1 |
 
 **Runtime candidate:** `rquickjs` (MIT) embeds QuickJS in-process, so the store edition starts no external process. F5 starts by checking that it builds on Rust 1.82 for iOS, Android NDK, and OpenHarmony, and by measuring binary size and resident memory. If it fails any of these, F5 stops and its findings are reported. Boa is the fallback if `rquickjs` fails those checks.
 
