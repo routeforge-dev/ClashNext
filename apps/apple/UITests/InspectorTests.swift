@@ -55,13 +55,13 @@ final class InspectorTests: XCTestCase {
         cancelButton.tap()
         XCTAssertTrue(openProfile.waitForExistence(timeout: 10))
 
-        // 2. Load sanitized sample subscription and verify profile counts render.
+        // 2. Load the shared teaching sample profile and verify profile counts render.
         let loadSample = app.buttons["load-sample-profile"].firstMatch
         tapMakingVisible(loadSample, in: app)
 
         let countsSummary = app.staticTexts["profile-counts-summary"].firstMatch
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
-        XCTAssertEqual(countsSummary.label, "4 Nodes · 3 Groups · 6 Rules")
+        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
 
         // 3. Start in-process Rust local Mixed runtime (`CNRuntimeHandle`) without VPN entitlements.
         try selectTab("首页", in: app)
