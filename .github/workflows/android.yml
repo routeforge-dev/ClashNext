@@ -53,7 +53,7 @@ jobs:
             # Check the static archive used by JNI for each ABI.
             symbols=$("$tools/llvm-nm" --defined-only --extern-only --format=just-symbols \
               "target/$target/release/libcn_ffi.a")
-            for symbol in cn_profile_inspect_json cn_profile_trace_json cn_profile_diff_json \
+            for symbol in cn_profile_inspect_json cn_profile_trace_json cn_profile_diff_json cn_profile_sample \
               cn_cnrb_query_json cn_compile_cnrb_file cn_json_free \
               cn_runtime_open cn_runtime_select_group cn_runtime_get_mode \
               cn_runtime_set_mode cn_runtime_reload cn_runtime_stats \

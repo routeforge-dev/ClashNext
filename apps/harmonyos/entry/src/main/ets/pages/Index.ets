@@ -167,6 +167,17 @@ struct Index {
     this.summary = `${result.counts.rules} 条规则 / ${result.counts.groups} 个策略组 / ${result.counts.nodes} 个节点`;
   }
 
+  // The teaching sample is held in memory only: it is never written over the saved profile
+  // and never starts the VPN.
+  private openSample(): void {
+    try {
+      this.accept(new util.TextEncoder().encodeInto(core.sample()).buffer, false);
+      this.feedback = '已打开示例配置：节点是虚构的，不会连接，也不会保存为当前配置。';
+    } catch (_) {
+      this.feedback = '示例配置不可用。';
+    }
+  }
+
   private async choose(): Promise<void> {
     this.busy = true;
     try {
@@ -476,6 +487,9 @@ struct Index {
         }
         Detail({ value: '从设备选择文件，上限为 8 MiB。通过检查后将替换当前配置。' })
         EfAction({ label: '导入配置', actionEnabled: !this.busy, primary: true, onPress: () => { this.choose(); } })
+        if (!this.imported) {
+          EfAction({ label: '打开示例配置', actionEnabled: !this.busy, onPress: () => { this.openSample(); } })
+        }
         if (this.feedback) { Detail({ value: this.feedback }) }
       }.alignItems(HorizontalAlign.Start).panel()
     }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)

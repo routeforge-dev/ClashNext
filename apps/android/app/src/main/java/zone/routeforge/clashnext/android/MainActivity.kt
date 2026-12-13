@@ -300,6 +300,9 @@ private val Phase.label: String get() = when (this) {
                             }
                             Action(if (inspector.profile == null) "导入文件" else "比较新配置", primary = true,
                                 enabled = !inspector.busy && inspector.comparison == null && vpn.phase == Phase.Offline, onClick = open)
+                            Action("打开示例配置",
+                                enabled = !inspector.busy && inspector.comparison == null && vpn.phase == Phase.Offline,
+                                onClick = inspector::openSample)
                             inspector.comparison?.let { diff ->
                                 Diff(diff)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

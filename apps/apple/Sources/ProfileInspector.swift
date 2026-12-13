@@ -35,129 +35,21 @@ enum ProfileInspectionError: Error, Sendable, Equatable {
 }
 
 enum SampleProfiles {
-    static let primaryName = "Sanitized-Signal-Subscription.yaml"
-    static let canaryName = "Canary-Edge-Revision.yaml"
+    /// Shared teaching profile from the kernel (`profiles/sample/clashnext-sample.yaml`).
+    /// Fictional nodes on reserved addresses, no secrets; loading it never connects.
+    static let primaryName = "示例配置 Sample"
+    static let canaryName = "示例配置 Sample · 修订对照"
 
-    static let primaryClashYAML = """
-    mode: rule
-    dns:
-      enable: true
-      listen: '127.0.0.1:0'
-      enhanced-mode: fake-ip
-      nameserver: ['1.1.1.1:53']
-      direct-nameserver: ['223.5.5.5:53']
-    proxies:
-      - name: Tokyo-VLESS-Edge
-        type: vless
-        server: 198.51.100.11
-        port: 443
-        uuid: 00000000-0000-4000-8000-000000000011
-        tls: true
-        servername: tokyo.edge.example
-        udp: true
-      - name: Singapore-HY2-Core
-        type: hysteria2
-        server: 198.51.100.22
-        port: 8443
-        password: sanitized-hy2-placeholder
-        sni: sg.edge.example
-        udp: true
-      - name: Frankfurt-SS-Relay
-        type: ss
-        server: 198.51.100.33
-        port: 8388
-        cipher: aes-128-gcm
-        password: sanitized-ss-placeholder
-        udp: true
-      - name: Chained-Research-Exit
-        type: socks5
-        server: 198.51.100.44
-        port: 1080
-        udp: true
-        dialer-proxy: Tokyo-VLESS-Edge
-    proxy-groups:
-      - name: Primary
-        type: select
-        proxies:
-          - Auto-Best
-          - Tokyo-VLESS-Edge
-          - Singapore-HY2-Core
-          - Frankfurt-SS-Relay
-          - DIRECT
-      - name: Auto-Best
-        type: url-test
-        proxies:
-          - Tokyo-VLESS-Edge
-          - Singapore-HY2-Core
-          - Frankfurt-SS-Relay
-        url: https://cp.cloudflare.com/generate_204
-        interval: 300
-      - name: AI-Research
-        type: select
-        proxies:
-          - Tokyo-VLESS-Edge
-          - Chained-Research-Exit
-          - Singapore-HY2-Core
-    rules:
-      - DOMAIN-SUFFIX,anthropic.com,AI-Research
-      - DOMAIN-SUFFIX,github.com,Primary
-      - DOMAIN-SUFFIX,ads.example.test,REJECT
-      - GEOIP,LAN,DIRECT,no-resolve
-      - IP-CIDR,1.1.1.1/32,Primary,no-resolve
-      - MATCH,Primary
-    """
+    static let primaryClashYAML: String = String(cString: cn_profile_sample())
 
-    static let canaryClashYAML = """
-    mode: rule
-    dns:
-      enable: true
-      listen: '127.0.0.1:0'
-      enhanced-mode: fake-ip
-      nameserver: ['1.1.1.1:53']
-      direct-nameserver: ['223.5.5.5:53']
-    proxies:
-      - name: Tokyo-VLESS-Edge
-        type: vless
-        server: 198.51.100.99
-        port: 443
-        uuid: 00000000-0000-4000-8000-000000000011
-        tls: true
-        servername: tokyo-v2.edge.example
-        udp: true
-      - name: Singapore-HY2-Core
-        type: hysteria2
-        server: 198.51.100.22
-        port: 8443
-        password: sanitized-hy2-placeholder
-        sni: sg.edge.example
-        udp: true
-      - name: Zurich-Trojan-Core
-        type: trojan
-        server: 198.51.100.55
-        port: 443
-        password: sanitized-trojan-placeholder
-        sni: ch.edge.example
-        udp: true
-    proxy-groups:
-      - name: Primary
-        type: select
-        proxies:
-          - Zurich-Trojan-Core
-          - Singapore-HY2-Core
-          - Tokyo-VLESS-Edge
-          - DIRECT
-      - name: AI-Research
-        type: select
-        proxies:
-          - Singapore-HY2-Core
-          - Zurich-Trojan-Core
-    rules:
-      - DOMAIN-SUFFIX,anthropic.com,AI-Research
-      - DOMAIN-SUFFIX,github.com,DIRECT
-      - DOMAIN-SUFFIX,ads.example.test,REJECT
-      - GEOIP,LAN,DIRECT,no-resolve
-      - MATCH,Primary
-    """
+    /// Revision of the sample used by the diff preview: the Hysteria2 node moves to a new
+    /// documentation address and the streaming group gains DIRECT.
+    static let canaryClashYAML: String = primaryClashYAML
+        .replacingOccurrences(of: "server: 198.51.100.21", with: "server: 198.51.100.121")
+        .replacingOccurrences(
+            of: "      - 节点选择\n  - name: 漏网之鱼",
+            with: "      - 节点选择\n      - DIRECT\n  - name: 漏网之鱼"
+        )
 }
 
 enum ProfileInspector {

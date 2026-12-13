@@ -12,6 +12,15 @@ use serde_json::{json, Value};
 use std::path::Path;
 pub const MAX_PROFILE_BYTES: usize = 8 * 1024 * 1024;
 
+/// Annotated teaching profile shared by every client (`profiles/sample/clashnext-sample.yaml`).
+/// Nodes are fictional (reserved names and documentation addresses) and it holds no secrets.
+/// Hosts load it as a separate, labelled profile; it never connects on its own.
+pub const SAMPLE_PROFILE_NAME: &str = "示例配置 Sample";
+
+pub fn sample_profile() -> &'static str {
+    include_str!("../../../profiles/sample/clashnext-sample.yaml")
+}
+
 fn envelope() -> Value {
     json!({"schema_version":1,"origin":"offline_profile","status":"ok","profile_id":null,"counts":null,"decision":null,"error":null})
 }
@@ -132,6 +141,39 @@ pub fn inspect_with_base(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sample_profile_is_fictional_and_imports() {
+        let ir = cn_ir::clash::import_clash_yaml(super::sample_profile()).unwrap();
+        assert_eq!((ir.groups.len(), ir.rules.len()), (4, 7));
+        let proxies: Vec<_> = ir
+            .nodes
+            .iter()
+            .filter(|n| {
+                !matches!(
+                    n.name.as_str(),
+                    "DIRECT" | "REJECT" | "REJECT-DROP" | "GLOBAL"
+                )
+            })
+            .collect();
+        assert_eq!(proxies.len(), 5);
+        for node in proxies {
+            let server = &node.server;
+            let reserved = server.ends_with(".example")
+                || ["192.0.2.", "198.51.100.", "203.0.113."]
+                    .iter()
+                    .any(|net| server.starts_with(net));
+            assert!(reserved, "{server} is not a reserved sample address");
+        }
+        for line in super::sample_profile().lines() {
+            if let Some((_, value)) = line.trim().split_once("password:") {
+                assert_eq!(value.trim(), "sample-not-a-secret");
+            }
+        }
+        let report = super::inspect("clash", super::sample_profile().as_bytes(), None);
+        assert_eq!(report["status"], "ok");
+        assert_eq!(report["counts"]["nodes"], 5);
+    }
+
     use super::*;
     #[test]
     fn replays_shared_offline_decisions() {

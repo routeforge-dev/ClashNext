@@ -1,0 +1,119 @@
+# ClashNext 示例配置 · Sample profile
+#
+# 这是一份教学用的示例：所有节点都是虚构的，地址只用保留域名 (*.example) 和
+# 文档网段 (192.0.2.0/24、198.51.100.0/24、203.0.113.0/24)，连不上任何真实服务器，
+# 也不含任何密钥。打开它不会自动连接，也不会覆盖你已有的配置。
+# 每一段前面的注释写着它对应 App 里的哪个页面或设置；在 App 里改了设置，
+# 这里对应的那一行就会跟着变。
+#
+# Teaching sample. Every node is fictional and uses reserved names and documentation
+# addresses, so nothing here reaches a real server and nothing is a real secret.
+# Opening it never connects and never replaces your profile. Each section names the
+# page or setting it drives; changing that setting in the app rewrites the matching line.
+
+# 总览 · 模式切换（规则 / 全局 / 直连）→ 改的是这一行
+# Overview · mode switch (rule / global / direct) edits this line.
+mode: rule
+
+# 设置 · 本地端口：只在本机开放的代理端口，供浏览器或命令行手动使用
+# Settings · local port: loopback-only proxy port for manual use.
+mixed-port: 7890
+allow-lan: false
+
+# DNS 页：解析服务器和 Fake IP 地址池。fake-ip-range 决定“已分配”一栏的上限
+# DNS page: resolvers and the Fake IP pool. fake-ip-range sets the pool size shown there.
+dns:
+  enable: true
+  listen: 127.0.0.1:0
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  # 海外解析 · Overseas resolvers
+  nameserver:
+    - https://dns.resolver.example/dns-query
+  # 直连解析 · Resolvers for DIRECT traffic
+  direct-nameserver:
+    - 192.0.2.53
+
+# 节点页：每个节点一项。协议、地址、端口在这里；延迟、出口 IP 等是运行时实测的，不写在配置里
+# Nodes page: one entry per node. Latency and exit IP are measured at runtime, never stored here.
+proxies:
+  - name: 示例 · 东京 VLESS
+    type: vless
+    server: tokyo.sample.example
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000001
+    tls: true
+    servername: tokyo.sample.example
+    udp: true
+  - name: 示例 · 新加坡 Hysteria2
+    type: hysteria2
+    server: 198.51.100.21
+    port: 8443
+    password: sample-not-a-secret
+    sni: sg.sample.example
+  - name: 示例 · 法兰克福 Shadowsocks
+    type: ss
+    server: 198.51.100.31
+    port: 8388
+    cipher: aes-128-gcm
+    password: sample-not-a-secret
+    udp: true
+  - name: 示例 · 洛杉矶 Trojan
+    type: trojan
+    server: la.sample.example
+    port: 443
+    password: sample-not-a-secret
+    sni: la.sample.example
+  - name: 示例 · 香港 SOCKS5
+    type: socks5
+    server: 203.0.113.41
+    port: 1080
+
+# 策略页：策略组。
+# select = 手选：在 App 里点“选用”某个节点，App 会记住这一组当前选的是谁（不改这份文件的成员列表）。
+# url-test = 自动：按 url 定期测速，自动用端到端最快的节点；interval 是测速间隔（秒）。
+# Policies page. select: tapping "Use" on a node records the group's current choice.
+# url-test: probes `url` every `interval` seconds and uses the fastest node.
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies:
+      - 自动选择
+      - 示例 · 东京 VLESS
+      - 示例 · 新加坡 Hysteria2
+      - 示例 · 法兰克福 Shadowsocks
+      - 示例 · 洛杉矶 Trojan
+      - DIRECT
+  - name: 自动选择
+    type: url-test
+    proxies:
+      - 示例 · 东京 VLESS
+      - 示例 · 新加坡 Hysteria2
+      - 示例 · 法兰克福 Shadowsocks
+    url: https://probe.sample.example/generate_204
+    interval: 300
+    tolerance: 50
+  - name: 流媒体
+    type: select
+    proxies:
+      - 示例 · 洛杉矶 Trojan
+      - 示例 · 东京 VLESS
+      - 节点选择
+  - name: 漏网之鱼
+    type: select
+    proxies:
+      - 节点选择
+      - DIRECT
+
+# 规则页：从上往下匹配，第一条命中的规则决定走哪个策略。
+# 追踪页里“命中第几条规则”指的就是这里的顺序；最后一条 MATCH 兜底。
+# Rules page: evaluated top to bottom; the first match picks the policy.
+# The rule number shown on the Trace page is this order. MATCH is the catch-all.
+rules:
+  - DOMAIN-SUFFIX,ads.sample.example,REJECT
+  - DOMAIN-SUFFIX,video.sample.example,流媒体
+  - DOMAIN-KEYWORD,sample-stream,流媒体
+  - DOMAIN,intranet.sample.example,DIRECT
+  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve
+  - GEOIP,LAN,DIRECT,no-resolve
+  - MATCH,漏网之鱼

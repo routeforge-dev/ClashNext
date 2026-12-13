@@ -61,6 +61,18 @@ public sealed partial class MainWindow
         ClearSubscription(); await PickProfile(path); ConfigSummary.Text = summary; DoctorResult.Text = "等待检查";
     }
 
+    // The teaching sample (fictional nodes, no secrets) is written to its own file and goes
+    // through the same preview dialog, so it never replaces the current profile without consent.
+    private async void ChooseSample(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext", "Samples");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, "clashnext-sample.yaml");
+        var written = await Tool("profile", "sample", "--output", path, "--force");
+        if (written["bytes"] == null) throw new InvalidDataException();
+        await Preview(path);
+    });
+
     private async void InstallRules(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         var key = SigningKey.Text.Trim();

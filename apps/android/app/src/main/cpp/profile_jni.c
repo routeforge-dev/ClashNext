@@ -29,6 +29,13 @@ JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt
     release(env, b);
     return result(env, json);
 }
+JNIEXPORT jbyteArray JNICALL METHOD(sample)(JNIEnv *env, jobject self) {
+    const char *yaml = cn_profile_sample();
+    size_t n = yaml ? strlen(yaml) : 0;
+    jbyteArray out = n && n <= INT32_MAX ? (*env)->NewByteArray(env, (jsize)n) : NULL;
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)yaml);
+    return out;
+}
 JNIEXPORT jbyteArray JNICALL METHOD(diff)(JNIEnv *env, jobject self, jint old_fmt, jbyteArray old,
                                          jint new_fmt, jbyteArray next) {
     Bytes a = borrow(env, old, CN_MAX_PROFILE_BYTES);

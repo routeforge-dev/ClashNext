@@ -31,6 +31,18 @@ pub(crate) fn parse_profile_by_format(format: u32, input: &str) -> Option<IrProf
     }
 }
 
+/// Returns the shared teaching sample profile as static NUL-terminated UTF-8 Clash YAML.
+/// The pointer is valid for the life of the process; do not free it.
+#[no_mangle]
+pub extern "C" fn cn_profile_sample() -> *const std::os::raw::c_char {
+    static SAMPLE: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
+    SAMPLE
+        .get_or_init(|| {
+            std::ffi::CString::new(cn_client::sample_profile()).expect("sample has no NUL bytes")
+        })
+        .as_ptr()
+}
+
 /// # Safety
 /// `profile` and `out_path` must be readable for their lengths; `rule_count` may be null or a valid writable u32.
 #[no_mangle]

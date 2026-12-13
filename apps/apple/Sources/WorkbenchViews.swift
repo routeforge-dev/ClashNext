@@ -810,7 +810,7 @@ struct RouteTracePlaneView: View {
     @Bindable var store: ClashNextStore
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private let presets = ["api.anthropic.com", "github.com", "ads.example.test", "192.168.1.1"]
+    private let presets = ["video.sample.example", "ads.sample.example", "intranet.sample.example", "192.168.1.1"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

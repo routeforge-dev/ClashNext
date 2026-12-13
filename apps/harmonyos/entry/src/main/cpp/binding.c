@@ -30,6 +30,14 @@ static napi_value inspect(napi_env env, napi_callback_info info) {
     return owned_json(env, cn_profile_inspect_json(CN_FORMAT_CLASH, bytes, length, NULL, 0));
 }
 
+static napi_value sample(napi_env env, napi_callback_info info) {
+    (void)info;
+    napi_value value;
+    const char *yaml = cn_profile_sample();
+    return yaml && napi_create_string_utf8(env, yaml, NAPI_AUTO_LENGTH, &value) == napi_ok
+        ? value : error(env, "Sample profile unavailable");
+}
+
 static napi_value trace(napi_env env, napi_callback_info info) {
     napi_value args[2];
     size_t count = 2, length, host_length;
@@ -104,6 +112,7 @@ static napi_value stop(napi_env env, napi_callback_info info) {
 static napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         { .utf8name = "inspect", .method = inspect },
+        { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
         { .utf8name = "start", .method = start },
         { .utf8name = "snapshot", .method = snapshot },

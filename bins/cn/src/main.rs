@@ -111,6 +111,15 @@ enum ProfileAction {
     Convert(Convert),
     /// Compare two static profiles (nodes, groups, rules, and sample target route changes).
     Diff(live_cli::ProfileDiffArgs),
+    /// Print or save the annotated teaching sample profile (fictional nodes, no secrets).
+    Sample {
+        /// Write to this file instead of stdout; refuses to replace an existing file.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Allow replacing an existing --output file.
+        #[arg(long, requires = "output")]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -700,6 +709,41 @@ fn run() -> Result<Option<Value>, String> {
                 None,
                 Some(profile_dir(&profile)),
             )))
+        }
+        Command::Profile(ProfileAction::Sample { output, force }) => {
+            let sample = cn_client::sample_profile();
+            match output {
+                Some(path) => {
+                    let mut options = fs::OpenOptions::new();
+                    options.write(true);
+                    if force {
+                        options.create(true).truncate(true);
+                    } else {
+                        options.create_new(true);
+                    }
+                    let mut file = options.open(&path).map_err(|e| {
+                        if e.kind() == io::ErrorKind::AlreadyExists {
+                            "output exists; pass --force to replace it".to_string()
+                        } else {
+                            "cannot write sample profile".to_string()
+                        }
+                    })?;
+                    file.write_all(sample.as_bytes())
+                        .map_err(|_| "cannot write sample profile".to_string())?;
+                    Ok(Some(json!({
+                        "name": cn_client::SAMPLE_PROFILE_NAME,
+                        "bytes": sample.len(),
+                    })))
+                }
+                None => {
+                    let mut stdout = io::stdout().lock();
+                    stdout
+                        .write_all(sample.as_bytes())
+                        .map_err(|e| e.to_string())?;
+                    stdout.flush().map_err(|e| e.to_string())?;
+                    Ok(None)
+                }
+            }
         }
         Command::Profile(ProfileAction::Convert(args)) => {
             let ir = load_ir(args.from, &read_profile(&args.profile)?, &args.profile)?;

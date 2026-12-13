@@ -165,7 +165,7 @@ public sealed partial class MainWindow : Window
         if (!live)
             Status.Text = profilePath == null ? "请选择配置文件后启动本地代理。" : "配置已就绪，可以启动本地代理。";
         Run.Content = hadRuntime ? "停止本地代理" : "启动本地代理";
-        Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; Port.IsEnabled = !busy && !hadRuntime;
+        Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; Port.IsEnabled = !busy && !hadRuntime;
         Install.IsEnabled = !busy && profilePath != null && !hadRuntime;
         ApplyMode.IsEnabled = ApplyMember.IsEnabled = TraceButton.IsEnabled = Modes.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
         RoutingControls.IsHitTestVisible = !busy && sample != null;
