@@ -1,6 +1,6 @@
 # Information architecture
 
-Pages are organized around user tasks, not kernel internals. A page appears only when the snapshot's `capabilities` contains its key (contract v3, roadmap F2). Unavailable pages are hidden. They never show placeholders or sample data. **Capability** names that key. Terminal commands marked *new* do not exist yet; they ship in the same phase as the capability.
+Pages are organized around user tasks, not kernel internals. A page appears only when the snapshot's `capabilities` contains its key (contract v3, roadmap F2). Unavailable pages are hidden. They never show placeholders or fabricated runtime data. **Capability** names that key. Terminal commands marked *new* do not exist yet; they ship in the same phase as the capability.
 
 ## One connect switch
 
@@ -48,10 +48,12 @@ The bottom bar has five items. Tools and Settings are reached from Overview (top
 | **Enhance** | Modules, Rewrite, Scripts, MITM sections. The tab is hidden when none of them is available, and the bar drops to four items. | any of `modules`, `rewrite`, `scripts`, `mitm` |
 | **Profiles** | Profiles, subscriptions, nodes, import (QR included) | always |
 
-## Empty states and starter content
+## Empty states and sample profile
 
-- With no profile loaded, the app shows the empty state "Import a profile or subscription to start." and offers import actions. No sample nodes ship.
-- An optional **Starter template** has DIRECT plus a real public ad-blocking rule set, and no nodes. It is clearly labelled.
+- With no profile loaded, the app shows the empty state "Import a profile or subscription to start." with import actions, and offers **Open sample profile**.
+- The **sample profile** teaches how the app maps to configuration. It uses fictional nodes on reserved names and addresses (`*.example`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), holds no credentials, and is labelled "Sample" everywhere it appears. Every section carries a comment naming the page or setting it drives (policy groups → Policies, rules → Rules, `dns` → DNS, takeover → Settings). Changing a setting in the app updates the matching line, so users can see the link both ways.
+- Opening the sample never connects, never enables a VPN or system proxy, and never overwrites an existing profile. Connecting with it shows that its nodes are unreachable instead of fabricating latency or traffic.
+- Live data (latency, traffic, requests, exit IP) always comes from the runtime and is never pre-filled from the sample.
 - Test fixtures stay under test directories and are never bundled.
 
 ## Platform surfaces (F7)
