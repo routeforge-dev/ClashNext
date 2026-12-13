@@ -1,4 +1,4 @@
-# Client Contract Specification (`v1` & `v2`)
+# Client Contract Specification (offline v1, runtime v3)
 
 `crates/cn-client` defines the shared JSON contract consumed by `bins/cn` (`cn profile inspect`, `cn profile diff`, `cn rules explain`, `cn trace`, `cn status`, `cn mode`, `cn groups`, `cn nodes`, `cn connections`, `cn traffic`, and `cn latency`), terminal/desktop controllers, and native host clients (`crates/cn-ffi`, `apps/apple`, and `apps/android`).
 
@@ -72,22 +72,39 @@ When querying a precompiled `CNRB` v1 binary rule blob without raw source profil
 - Desktop CLI process tests on Linux and Windows (`bins/cn/tests/client_contract.rs`),
 - macOS Swift-to-Rust C ABI verification (`crates/cn-ffi/ProfileSummarySmoke.swift`).
 
-## 5. Runtime, Route Trace & Profile Diff Contract (`schema_version = 2`)
+## 5. Runtime, Route Trace & Profile Diff Contract (`schema_version = 3`)
 
-`cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION = 2` defines three shared, secret-redacted schemas serialized identically across Rust (`crates/cn-client::v2`), CLI (`bins/cn`), loopback controllers (`HttpControllerServer` and `--control`), and C ABI (`crates/cn-ffi`).
+`cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION = 3` defines three shared, secret-redacted schemas serialized identically across Rust (`crates/cn-client::v2`), CLI (`bins/cn`), loopback controllers (`HttpControllerServer` and `--control`), and C ABI (`crates/cn-ffi`). Existing type names and `/v2` URLs stay stable. Trace and diff only change version.
+
+Readers support one previous version (`RUNTIME_CONTRACT_MIN_SUPPORTED = 2`). For v2 snapshots, missing capabilities are all false and `takeover.available` is empty. Derive `takeover.mode` from `tun_active` first, then `proxy_listening` (`local_port`), otherwise `off`. Never infer availability from legacy activity.
+
+**A page is shown only when its capability is true; no placeholders.** Only snapshots carry the top-level `capabilities` object.
+
+| Snapshot field | Type | Meaning |
+| --- | --- | --- |
+| `capabilities.takeover.tun` | bool | Configured and allowed by host, including a live TUN session (Apple, Android, HarmonyOS). |
+| `capabilities.takeover.system_proxy` | bool | Host explicitly supports OS proxy integration and a listener is bound. Default false. |
+| `capabilities.takeover.local_port` | bool | A mixed listener is bound, including loopback `cn proxy`, Windows and Linux listener sessions. |
+| `capabilities.traffic_history` | bool | Live snapshots include the 60-sample `traffic.history` ring, even before the first sample. No persistence implied. |
+| `capabilities.requests`, `modules`, `rewrite`, `scripts`, `mitm`, `subscriptions`, `path_probe` | bool each | All false on every host and edition. Node latency probes do not imply path probing. |
+| `takeover.mode` | string | Active takeover, in priority order: `tun`, `system_proxy`, `local_port`, `off`. Independent of routing `mode`. |
+| `takeover.available` | string[] | Enabled takeover bits in the same order; excludes `off`. |
+
+`Capabilities::for_host` takes verified support, not OS or edition guesses. `ProxyRuntime::set_host_capabilities` and `cn_runtime_set_capabilities(handle, flags)` replace per-runtime declarations. Combine `CN_CAP_TUN` (1), `CN_CAP_SYSTEM_PROXY` (2) and `CN_SYSTEM_PROXY_ACTIVE` (4, requires 2). Pass zero to clear. Declaring support does not activate TUN or change OS settings.
 
 ### 5.1 Live Runtime Snapshot (`RuntimeSnapshotV2`, `origin = "live_runtime"`)
 
 Returned by `ProxyRuntime::snapshot_v2(tun_active)`, `GET /v2/snapshot`, `--control` `{"op":"snapshot"}`, `cn status --json`, `cn_runtime_snapshot_json(handle)`, and `cn_tun_snapshot_json(handle)`:
 
-- `schema_version`: `2`
+- `schema_version`: `3`
+- `capabilities`: host and runtime flags as above.
 - `origin`: `"live_runtime"`
 - `status`: `"ok"`
 - `sampled_unix_ms`: UTC epoch milliseconds when the snapshot was captured.
 - `mode`: `"rule" | "global" | "direct"`
 - `engine`: `"rust-native" | "mihomo" | "sing-box" | "xray"`
 - `rule_count`: active compiled rule count.
-- `takeover`: `{ "proxy_listening", "listen_addr", "tun_active", "network_scope", "dns_enabled", "sniff_enabled", "fake_ip_pool" }` where `fake_ip_pool` reports `{ "ipv4_used", "ipv4_capacity", "ipv6_used", "ipv6_capacity" }` when `SharedDns` is attached.
+- `takeover`: `{ "mode", "available", "proxy_listening", "listen_addr", "tun_active", "network_scope", "dns_enabled", "sniff_enabled", "fake_ip_pool" }` where `fake_ip_pool` reports `{ "ipv4_used", "ipv4_capacity", "ipv6_used", "ipv6_capacity" }` when `SharedDns` is attached.
 - `traffic`: `{ "up_bps", "down_bps", "bytes_uploaded", "bytes_downloaded", "history": [{ "unix_sec", "up_bps", "down_bps" }] }` (bounded 60-sample ring).
 - `counts`: `{ "active_connections", "total_connections", "direct_connections", "proxied_connections", "rejected_connections" }`.
 - `group_order` & `groups`: ordered group names (including `GLOBAL`) mapped to `{ "name", "kind", "now", "all", "url" }`.
@@ -121,7 +138,7 @@ Returned by `cn_client::diff_profiles(old_format, old_bytes, new_format, new_byt
 - `rules`: `{ "old_count", "new_count", "equal", "order_changed", "added_lines", "removed_lines" }`.
 - `evaluated_targets` & `target_changes`: sample targets whose matched rule, outbound hop chain, or `final_action` changed between the two profiles.
 
-### 5.4 Controller & C ABI Surface (`v2`)
+### 5.4 Controller & C ABI Surface (v3 payloads)
 
 | Surface | Operation | Description |
 |---|---|---|

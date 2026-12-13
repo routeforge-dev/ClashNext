@@ -25,7 +25,7 @@ extern "C" {
 char *cn_profile_inspect_json(uint32_t format, const uint8_t *profile, size_t len,
                               const uint8_t *destination, size_t destination_len);
 
-/* Returns owned, NUL-terminated Contract v2 offline route trace JSON (`RouteTraceV2`,
+/* Returns owned, NUL-terminated Contract v3 offline route trace JSON (`RouteTraceV2`,
  * `origin = "offline_profile"`). `destination` must be non-null (1–255 UTF-8 bytes),
  * `port` may be 0 when unspecified, and `is_udp` must be 0 (TCP) or 1 (UDP).
  * Release each non-null pointer with cn_json_free. */
@@ -33,7 +33,7 @@ char *cn_profile_trace_json(uint32_t format, const uint8_t *profile, size_t len,
                             const uint8_t *destination, size_t destination_len,
                             uint16_t port, int32_t is_udp);
 
-/* Returns owned, NUL-terminated Contract v2 static profile diff JSON (`ProfileDiffV2`,
+/* Returns owned, NUL-terminated Contract v3 static profile diff JSON (`ProfileDiffV2`,
  * `origin = "offline_profile"`) comparing two profiles and built-in sample targets.
  * Release each non-null pointer with cn_json_free. */
 char *cn_profile_diff_json(uint32_t old_format, const uint8_t *old_ptr, size_t old_len,
@@ -101,11 +101,21 @@ uint32_t cn_runtime_set_mode(const CNRuntimeHandle *handle, uint32_t mode);
 /* Shrinks dynamic caches (such as Fake-IP mappings) under OS memory pressure. */
 uint32_t cn_runtime_memory_warning(const CNRuntimeHandle *handle, size_t *evicted_entries);
 
-/* Returns owned NUL-terminated Contract v2 runtime snapshot JSON, or NULL on invalid handle.
+#define CN_RUNTIME_CONTRACT_SCHEMA_VERSION 3
+#define CN_RUNTIME_CONTRACT_MIN_SUPPORTED 2
+#define CN_CAP_TUN 1u
+#define CN_CAP_SYSTEM_PROXY 2u
+#define CN_SYSTEM_PROXY_ACTIVE 4u
+/* Replace host declarations. TUN requires configuration and permission; ACTIVE
+ * requires SYSTEM_PROXY. Local port and history come from the live runtime.
+ * Returns 0 on success, 1 on invalid handle/flags, 2 on internal failure. */
+uint32_t cn_runtime_set_capabilities(const CNRuntimeHandle *handle, uint32_t flags);
+
+/* Returns owned NUL-terminated Contract v3 runtime snapshot JSON, or NULL on invalid handle.
  * Release with cn_json_free. */
 char *cn_runtime_snapshot_json(const CNRuntimeHandle *handle);
 
-/* Returns owned NUL-terminated Contract v2 live route trace JSON, or NULL on invalid input.
+/* Returns owned NUL-terminated Contract v3 live route trace JSON, or NULL on invalid input.
  * Pass port 0 when unspecified. Release with cn_json_free. */
 char *cn_runtime_trace_json(
     const CNRuntimeHandle *handle,
@@ -159,7 +169,7 @@ int32_t cn_tun_recv_packet(CNTunHandle handle, uint8_t *out, size_t cap, size_t 
 int32_t cn_tun_set_mode(CNTunHandle handle, uint32_t mode);
 int32_t cn_tun_select_group(CNTunHandle handle, const uint8_t *group_ptr, size_t group_len,
                             const uint8_t *member_ptr, size_t member_len);
-/* Returns owned NUL-terminated Contract v2 live route trace JSON for a TUN session,
+/* Returns owned NUL-terminated Contract v3 live route trace JSON for a TUN session,
  * tracing either `conn_id != 0` or `target_ptr` (`1..=255` bytes). Release with cn_json_free. */
 char *cn_runtime_trace_query_json(const CNRuntimeHandle *handle, const uint8_t *target_ptr,
                                   size_t target_len, uint16_t port, uint8_t udp, uint64_t conn_id);
@@ -168,7 +178,7 @@ char *cn_tun_trace_query_json(CNTunHandle handle, const uint8_t *target_ptr, siz
 char *cn_tun_trace_json(CNTunHandle handle, const uint8_t *target_ptr, size_t target_len,
                         uint16_t port, uint64_t conn_id);
 int32_t cn_tun_memory_warning(CNTunHandle handle);
-/* Returns owned NUL-terminated Contract v2 snapshot JSON (`tun_active: true`) for a live TUN
+/* Returns owned NUL-terminated Contract v3 snapshot JSON (`tun_active: true`) for a live TUN
  * handle, or NULL on invalid/closed handle. Release with cn_json_free. */
 char *cn_tun_snapshot_json(CNTunHandle handle);
 /* Removes the handle and clears the caller's slot. A zero slot is already closed. */

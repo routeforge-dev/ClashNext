@@ -424,7 +424,7 @@ pub extern "C" fn cn_tun_memory_warning(handle: u64) -> i32 {
 }
 
 /// # Safety
-/// Returns an owned NUL-terminated Contract v2 snapshot JSON (`tun_active: true`)
+/// Returns an owned NUL-terminated Contract v3 snapshot JSON (`tun_active: true`)
 /// for a live TUN handle, or NULL when `handle` is 0 or closed. Release with `cn_json_free`.
 #[no_mangle]
 pub unsafe extern "C" fn cn_tun_snapshot_json(handle: CNTunHandle) -> *mut c_char {
@@ -545,7 +545,7 @@ mod tests {
                 serde_json::from_str(std::ffi::CStr::from_ptr(trace_ptr).to_str().unwrap())
                     .unwrap();
             crate::cn_json_free(trace_ptr);
-            assert_eq!(trace_json["schema_version"], 2);
+            assert_eq!(trace_json["schema_version"], 3);
             assert_eq!(trace_json["origin"], "live_runtime");
             assert_eq!(trace_json["final_action"], "direct");
 
@@ -567,7 +567,8 @@ mod tests {
             let snap_str = std::ffi::CStr::from_ptr(snap_ptr).to_str().unwrap();
             let snap_json: serde_json::Value = serde_json::from_str(snap_str).unwrap();
             crate::cn_json_free(snap_ptr);
-            assert_eq!(snap_json["schema_version"], 2);
+            assert_eq!(snap_json["schema_version"], 3);
+            assert_eq!(snap_json["capabilities"]["takeover"]["tun"], true);
             assert_eq!(snap_json["origin"], "live_runtime");
             assert_eq!(snap_json["takeover"]["tun_active"], true);
             assert_eq!(snap_json["groups"]["Main"]["now"], "DIRECT");
@@ -592,15 +593,12 @@ mod tests {
                 b"proxies:\n  - {name: s1, type: socks5, server: 127.0.0.1, port: 1080}\ndns:\n  enable: true\n  listen: '0.0.0.0:1053'\n  nameserver: ['https://dns.google/dns-query', '1.1.1.1:53']\n  direct-nameserver: ['https://doh.pub/dns-query', '223.5.5.5:53']\nrules:\n  - MATCH,s1\n",
             ];
             for profile in profiles {
-                let mut handle = cn_tun_open(
-                    profile.as_ptr(),
-                    profile.len(),
-                    ptr::null(),
-                    0,
-                    1500,
-                    1,
+                let mut handle =
+                    cn_tun_open(profile.as_ptr(), profile.len(), ptr::null(), 0, 1500, 1);
+                assert_ne!(
+                    handle, 0,
+                    "expected TUN session to open for real-world profile"
                 );
-                assert_ne!(handle, 0, "expected TUN session to open for real-world profile");
                 let snap_ptr = cn_tun_snapshot_json(handle);
                 assert!(!snap_ptr.is_null());
                 let snap: serde_json::Value =

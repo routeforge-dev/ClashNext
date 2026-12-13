@@ -34,9 +34,28 @@ internal object NativeProfile {
     external fun trim(handle: Long)
 }
 
+internal class RuntimeCapabilities(json: JSONObject?) {
+    private val takeover = json?.optJSONObject("takeover")
+    val tun = takeover?.optBoolean("tun") == true
+    val systemProxy = takeover?.optBoolean("system_proxy") == true
+    val localPort = takeover?.optBoolean("local_port") == true
+    val requests = json?.optBoolean("requests") == true
+    val modules = json?.optBoolean("modules") == true
+    val rewrite = json?.optBoolean("rewrite") == true
+    val scripts = json?.optBoolean("scripts") == true
+    val mitm = json?.optBoolean("mitm") == true
+    val subscriptions = json?.optBoolean("subscriptions") == true
+    val trafficHistory = json?.optBoolean("traffic_history") == true
+    val pathProbe = json?.optBoolean("path_probe") == true
+}
+
+internal val JSONObject.capabilities get() = RuntimeCapabilities(optJSONObject("capabilities"))
+
 internal fun ByteArray?.contract(version: Int, origin: String): JSONObject =
     JSONObject(checkNotNull(this).decodeToString()).also {
-        check(it.getInt("schema_version") == version && it.getString("origin") == origin && it.getString("status") == "ok")
+        val schema = it.getInt("schema_version")
+        check(schema == version || (version == 2 && schema == 3))
+        check(it.getString("origin") == origin && it.getString("status") == "ok")
     }
 internal fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 internal fun JSONArray.strings() = (0 until length()).map { getString(it) }

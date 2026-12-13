@@ -75,7 +75,7 @@ let oversized = inspect(atLimit)
 precondition(oversized["profile_id"] is NSNull && oversized["error"] as? [String: String] == ["category": "input_too_large"])
 precondition(inspect(source, format: UInt32.max)["error"] as? [String: String] == ["category": "unsupported_format"])
 
-// Exercise Contract v2 offline route trace and profile diff FFI exports.
+// Exercise Contract v3 offline route trace and profile diff FFI exports.
 let diffOldProfile = Array("""
 proxies:
   - { name: hk-edge, type: socks5, server: 127.0.0.1, port: 1080, username: op, password: redacted-old-secret }
@@ -104,7 +104,7 @@ let offlineTrace = diffOldProfile.withUnsafeBufferPointer { p in
         readJSON(cn_profile_trace_json(CN_FORMAT_CLASH, p.baseAddress, p.count, h.baseAddress, h.count, 443, 0))
     }
 }
-precondition(offlineTrace["schema_version"] as? Int == 2 && offlineTrace["origin"] as? String == "offline_profile")
+precondition(offlineTrace["schema_version"] as? Int == 3 && offlineTrace["origin"] as? String == "offline_profile")
 precondition(offlineTrace["status"] as? String == "ok" && offlineTrace["final_action"] as? String == "proxy")
 precondition((offlineTrace["rule_step"] as? [String: Any])?["target"] as? String == "Primary")
 
@@ -114,7 +114,7 @@ let profileDiff = diffOldProfile.withUnsafeBufferPointer { oldBuf in
                                       CN_FORMAT_CLASH, newBuf.baseAddress, newBuf.count))
     }
 }
-precondition(profileDiff["schema_version"] as? Int == 2 && profileDiff["origin"] as? String == "offline_profile")
+precondition(profileDiff["schema_version"] as? Int == 3 && profileDiff["origin"] as? String == "offline_profile")
 precondition(profileDiff["status"] as? String == "ok" && profileDiff["evaluated_targets"] as? Int == 5)
 precondition(!((profileDiff["target_changes"] as? [[String: Any]]) ?? []).isEmpty)
 
@@ -175,14 +175,14 @@ let rtEvents = rtSnapshot["events"] as? [[String: Any]] ?? []
 precondition(rtEvents.contains { event in
     event["subject"] as? String == "memory_pressure" && event["detail"] as? String == "evicted=\(evicted)"
 })
-precondition(rtSnapshot["schema_version"] as? Int == 2 && rtSnapshot["origin"] as? String == "live_runtime")
+precondition(rtSnapshot["schema_version"] as? Int == 3 && rtSnapshot["origin"] as? String == "live_runtime")
 precondition((rtSnapshot["takeover"] as? [String: Any])?["proxy_listening"] as? Bool == true)
 precondition((rtSnapshot["takeover"] as? [String: Any])?["tun_active"] as? Bool == false)
 let traceHost = Array("api.corp.example".utf8)
 let rtTrace = traceHost.withUnsafeBufferPointer { h in
     readJSON(cn_runtime_trace_json(runtimeHandle, h.baseAddress, h.count, 443))
 }
-precondition(rtTrace["schema_version"] as? Int == 2 && rtTrace["origin"] as? String == "live_runtime")
+precondition(rtTrace["schema_version"] as? Int == 3 && rtTrace["origin"] as? String == "live_runtime")
 precondition(rtTrace["final_action"] as? String == "direct")
 precondition(traceHost.withUnsafeBufferPointer { h in cn_runtime_trace_json(nil, h.baseAddress, h.count, 443) } == nil)
 precondition(cn_runtime_close(&runtimeHandle) == 0 && runtimeHandle == nil)
@@ -226,14 +226,14 @@ precondition(
 let tunTrace = traceHost.withUnsafeBufferPointer { h in
     readJSON(cn_tun_trace_json(tunHandle, h.baseAddress, h.count, 443, 0))
 }
-precondition(tunTrace["schema_version"] as? Int == 2 && tunTrace["origin"] as? String == "live_runtime")
+precondition(tunTrace["schema_version"] as? Int == 3 && tunTrace["origin"] as? String == "live_runtime")
 precondition(tunTrace["final_action"] as? String == "direct")
 let tunMissingConn = readJSON(cn_tun_trace_json(tunHandle, nil, 0, 0, 424_242))
 precondition(tunMissingConn["status"] as? String == "error")
 precondition(cn_tun_memory_warning(tunHandle) == 0)
 precondition(cn_tun_snapshot_json(0) == nil)
 let tunSnapshot = readJSON(cn_tun_snapshot_json(tunHandle))
-precondition(tunSnapshot["schema_version"] as? Int == 2 && tunSnapshot["origin"] as? String == "live_runtime")
+precondition(tunSnapshot["schema_version"] as? Int == 3 && tunSnapshot["origin"] as? String == "live_runtime")
 precondition((tunSnapshot["takeover"] as? [String: Any])?["tun_active"] as? Bool == true)
 let closedTunHandle = tunHandle
 precondition(cn_tun_close(&tunHandle) == 0 && tunHandle == 0)

@@ -284,6 +284,25 @@ pub unsafe extern "C" fn cn_runtime_memory_warning(
 
 /// # Safety
 /// `handle` must be null or a valid live pointer returned by `cn_runtime_open`.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_set_capabilities(
+    handle: *const CNRuntimeHandle,
+    flags: u32,
+) -> u32 {
+    if handle.is_null() || flags & !7 != 0 || flags & 6 == 4 {
+        return 1;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        h.proxy_runtime
+            .set_host_capabilities(flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+        0
+    }))
+    .unwrap_or(2)
+}
+
+/// # Safety
+/// `handle` must be null or a valid live pointer returned by `cn_runtime_open`.
 /// Release non-null returned strings with `cn_json_free`.
 #[no_mangle]
 pub unsafe extern "C" fn cn_runtime_snapshot_json(handle: *const CNRuntimeHandle) -> *mut c_char {

@@ -53,6 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "{}",
                 serde_json::json!({
                     "schema_version": sample.schema_version,
+                    "capabilities": sample.capabilities,
                     "origin": sample.origin,
                     "mode": sample.mode,
                     "takeover": sample.takeover,

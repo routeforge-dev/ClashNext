@@ -32,11 +32,17 @@ export interface View {
 interface RawGroup { name: string; kind: string; now: string; all: string[] }
 interface Exit { exit_ip: string; asn: string | null; observed_unix_ms: number }
 interface RawNode { exit_observation: Exit | null; protocol: string; probe_rtt_ms: number | null; handshake_rtt_ms: number | null; ewma_rtt_ms: number | null }
-interface Takeover { tun_active: boolean }
+interface Takeover { tun_active: boolean; mode?: string; available?: string[] }
+interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
+export interface RuntimeCapabilities {
+  takeover: TakeoverCapabilities; requests: boolean; modules: boolean; rewrite: boolean;
+  scripts: boolean; mitm: boolean; subscriptions: boolean; traffic_history: boolean; path_probe: boolean;
+}
 interface Traffic { bytes_uploaded: number; bytes_downloaded: number }
 interface Counts { active_connections: number }
 export interface Snapshot {
   schema_version: number; origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
+  capabilities?: RuntimeCapabilities;
   rule_count: number; traffic: Traffic; counts: Counts; mode: string; groups: Record<string, RawGroup>; group_order: string[];
   nodes: Record<string, RawNode>; connections: Connection[];
 }
@@ -73,7 +79,7 @@ interface Trace {
 }
 export function describeRoute(json: string, id: number): string {
   const t = JSON.parse(json) as Trace;
-  if (t.schema_version !== 2 || t.origin !== 'live_runtime' || t.status !== 'ok' || t.input?.connection_id !== id) {
+  if ((t.schema_version !== 2 && t.schema_version !== 3) || t.origin !== 'live_runtime' || t.status !== 'ok' || t.input?.connection_id !== id) {
     return '连接已结束或路由不可用。';
   }
   const lines: string[] = [`DNS · ${t.dns_step?.status ?? '—'}`,

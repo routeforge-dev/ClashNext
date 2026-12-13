@@ -274,6 +274,7 @@ pub struct ProxyRuntime {
     rule_assets: RwLock<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)>,
     telemetry: Arc<Telemetry>,
     listener_addr: RwLock<Option<SocketAddr>>,
+    host_takeover: RwLock<(bool, bool, bool)>,
     mode: AtomicU8,
     engine: AtomicU8,
     sniff_enabled: AtomicBool,
@@ -304,6 +305,7 @@ impl ProxyRuntime {
             rule_assets: RwLock::new((None, None, None)),
             telemetry,
             listener_addr: RwLock::new(None),
+            host_takeover: RwLock::default(),
             mode: AtomicU8::new(encode_routing_mode(RoutingMode::Rule)),
             engine: AtomicU8::new(encode_engine_backend(EngineBackend::RustNative)),
             sniff_enabled: AtomicBool::new(false),
@@ -980,12 +982,28 @@ impl ProxyRuntime {
             .describe_proxies(&snap.selections, &self.telemetry, &snap)
     }
 
+    /// Only declare TUN when configured and permitted by the host.
+    pub fn set_host_capabilities(
+        &self,
+        tun_allowed: bool,
+        system_proxy: bool,
+        system_active: bool,
+    ) {
+        *self.host_takeover.write() = (tun_allowed, system_proxy, system_active && system_proxy);
+    }
+
     pub fn snapshot_v2_typed(&self, tun_active: bool) -> cn_client::RuntimeSnapshotV2 {
         let sampled_unix_ms = now_unix_ms();
         let traffic_win = self.telemetry.refresh_traffic_rates();
         let snap = self.snapshot();
         let policy = self.policy.load();
         let listen_addr = (*self.listener_addr.read()).map(|a| a.to_string());
+        let (tun_allowed, system_proxy, system_active) = *self.host_takeover.read();
+        let takeover = cn_client::TakeoverCapabilities {
+            tun: tun_active || tun_allowed,
+            system_proxy: system_proxy && listen_addr.is_some(),
+            local_port: listen_addr.is_some(),
+        };
         let dns_opt = self.dns.read().clone();
         let fake_ip_pool = dns_opt.as_ref().map(|d| {
             let usage = d.fake_pool_usage();
@@ -1044,6 +1062,7 @@ impl ProxyRuntime {
             .collect();
 
         cn_client::RuntimeSnapshotV2 {
+            capabilities: cn_client::Capabilities::for_host(takeover, true),
             schema_version: cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
             origin: "live_runtime".to_string(),
             status: "ok".to_string(),
@@ -1052,6 +1071,16 @@ impl ProxyRuntime {
             engine: engine.to_string(),
             rule_count: policy.rules.header().rule_count,
             takeover: cn_client::TakeoverSnapshotV2 {
+                available: takeover.available(),
+                mode: if tun_active {
+                    cn_client::TakeoverMode::Tun
+                } else if system_active && takeover.system_proxy {
+                    cn_client::TakeoverMode::SystemProxy
+                } else if takeover.local_port {
+                    cn_client::TakeoverMode::LocalPort
+                } else {
+                    cn_client::TakeoverMode::Off
+                },
                 proxy_listening: listen_addr.is_some(),
                 listen_addr,
                 tun_active,
@@ -3621,7 +3650,7 @@ rules:
             None,
         );
         assert_eq!(dns.fake_ip_count(), 1);
-        assert_eq!(uncached_trace["schema_version"], 2);
+        assert_eq!(uncached_trace["schema_version"], 3);
         assert_eq!(uncached_trace["origin"], "live_runtime");
         assert_eq!(uncached_trace["dns_step"]["status"], "domain_passthrough");
         assert_eq!(uncached_trace["rule_step"]["rule_index"], 0);
@@ -3675,7 +3704,7 @@ rules:
         // 4. Verify `snapshot_v2` captures counts, takeover, groups, nodes, connections, and events.
         runtime.select_group("Main", "DIRECT").unwrap();
         let snap_v2 = runtime.snapshot_v2(false);
-        assert_eq!(snap_v2["schema_version"], 2);
+        assert_eq!(snap_v2["schema_version"], 3);
         assert_eq!(snap_v2["origin"], "live_runtime");
         assert_eq!(snap_v2["takeover"]["dns_enabled"], true);
         assert_eq!(snap_v2["takeover"]["fake_ip_pool"]["ipv4_used"], 1);

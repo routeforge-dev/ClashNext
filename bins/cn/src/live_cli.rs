@@ -65,7 +65,7 @@ pub(crate) struct TraceArgs {
     /// Optional Geosite domain dataset (`.json` or `.yaml`, offline mode).
     #[arg(long, value_name = "FILE")]
     pub geosite: Option<PathBuf>,
-    /// Emit structured Contract v2 JSON instead of human-readable instrument output.
+    /// Emit structured Contract v3 JSON instead of human-readable instrument output.
     #[arg(long)]
     pub json: bool,
 }
@@ -74,7 +74,7 @@ pub(crate) struct TraceArgs {
 pub(crate) struct StatusArgs {
     #[command(flatten)]
     pub controller: ControllerArgs,
-    /// Emit full Contract v2 runtime snapshot JSON.
+    /// Emit full Contract v3 runtime snapshot JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -166,7 +166,7 @@ pub(crate) struct ProfileDiffArgs {
     /// Sample destination hostnames or IPs to compare across both profiles (repeatable).
     #[arg(long = "target", value_name = "HOST_OR_IP")]
     pub target: Vec<String>,
-    /// Emit structured Contract v2 JSON diff.
+    /// Emit structured Contract v3 JSON diff.
     #[arg(long)]
     pub json: bool,
 }
@@ -439,13 +439,6 @@ impl LiveClient {
         let val = self.snapshot_value_with_timeout(wait).await?;
         let snap: cn_client::RuntimeSnapshotV2 = serde_json::from_value(val)
             .map_err(|e| format!("invalid RuntimeSnapshotV2 payload: {e}"))?;
-        if snap.schema_version != cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported snapshot schema_version {} (expected {})",
-                snap.schema_version,
-                cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION
-            ));
-        }
         Ok(snap)
     }
 
