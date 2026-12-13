@@ -16,10 +16,11 @@ on:
         required: false
         default: false
         type: boolean
-      macos_profiles_only:
-        description: 'Create or verify the two Developer ID profiles with the existing ASC key, without building or signing'
-        default: false
-        type: boolean
+      macos_signing_strategy:
+        description: 'Archive signing before the cloud-managed Developer ID export'
+        type: choice
+        default: both
+        options: [both, register-device, adhoc-archive]
       macos_build_only:
         description: 'Verify the unsigned Universal macOS app and system extension without producing release assets'
         default: false
@@ -33,85 +34,64 @@ permissions:
 
 jobs:
   macos-notarized-dmg:
-    name: macOS Direct Edition Notarized DMG
-    if: github.event_name == 'push' || inputs.build_notarized_dmg || inputs.macos_profiles_only || inputs.macos_build_only
+    # A single strategy keeps the job and artifact names that the pre-release publisher expects.
+    name: ${{ strategy.job-total > 1 && format('macOS Direct Edition Notarized DMG ({0})', matrix.signing) || 'macOS Direct Edition Notarized DMG' }}
+    if: github.event_name == 'push' || inputs.build_notarized_dmg || inputs.macos_build_only
     environment: routeforge-dev
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        signing: ${{ fromJSON(inputs.macos_signing_strategy == 'both' && !inputs.macos_build_only && '["register-device","adhoc-archive"]' || format('["{0}"]', inputs.macos_signing_strategy == 'adhoc-archive' && 'adhoc-archive' || 'register-device')) }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
+      SIGNING: ${{ matrix.signing }}
+      ARTIFACT: ${{ strategy.job-total > 1 && format('clashnext-macos-dmg-{0}', matrix.signing) || 'clashnext-macos-dmg' }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Install Python cryptography and XcodeGen
-        env:
-          PROFILES_ONLY: ${{ inputs.macos_profiles_only }}
         run: |
           python3 -m venv "$RUNNER_TEMP/asc-venv"
-          "$RUNNER_TEMP/asc-venv/bin/pip" install --quiet cryptography
+          "$RUNNER_TEMP/asc-venv/bin/pip" install --quiet --only-binary=cryptography,cffi cryptography
           echo "$RUNNER_TEMP/asc-venv/bin" >> "$GITHUB_PATH"
-          if [[ "$PROFILES_ONLY" != true ]]; then command -v xcodegen || brew install xcodegen; fi
+          command -v xcodegen || brew install xcodegen
 
-      - name: Prepare ephemeral signing keychain and ASC API key
-        if: ${{ !inputs.macos_build_only || inputs.macos_profiles_only }}
+      - name: Prepare the ASC API key, App IDs and runner Mac
+        if: ${{ !inputs.macos_build_only }}
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
-          PROFILES_ONLY: ${{ inputs.macos_profiles_only }}
-          MACOS_DEVELOPER_ID_P12_B64: ${{ secrets.MACOS_DEVELOPER_ID_P12_B64 }}
-          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
         run: |
           set +x
           set -euo pipefail
           if [[ -z "$APPLE_TEAM_ID" || -z "$APP_STORE_CONNECT_ISSUER_ID" || -z "$APP_STORE_CONNECT_KEY_ID" || -z "$APP_STORE_CONNECT_PRIVATE_KEY" ]]; then
-            echo "::error::Direct Edition requires the four existing routeforge-dev Apple signing secrets. See apps/apple/DEVELOPER-ID.md."
+            echo "::error::Direct Edition requires only the four routeforge-dev Apple secrets. See apps/apple/DEVELOPER-ID.md."
             exit 1
           fi
-
+          [[ $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]]
           KEY_PATH="$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
-          KEYCHAIN_PATH="$RUNNER_TEMP/clashnext-signing.keychain-db"
-          KEYCHAIN_PASS=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-
           python3 -I .github/scripts/asc_provision.py write-p8 --output "$KEY_PATH"
-
-          if [[ "$PROFILES_ONLY" == true ]]; then
-            python3 -I .github/scripts/asc_provision.py provision-macos \
-              --issuer-id "$APP_STORE_CONNECT_ISSUER_ID" \
-              --key-id "$APP_STORE_CONNECT_KEY_ID" \
-              --p8-path "$KEY_PATH" \
-              --developer-id-profiles-dir "$RUNNER_TEMP/direct-profiles"
-            exit 0
+          echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+          asc=(--issuer-id "$APP_STORE_CONNECT_ISSUER_ID" --key-id "$APP_STORE_CONNECT_KEY_ID" --p8-path "$KEY_PATH")
+          python3 -I .github/scripts/asc_provision.py provision-macos "${asc[@]}"
+          python3 -I .github/scripts/asc_provision.py diagnose "${asc[@]}"
+          if [[ "$SIGNING" == register-device ]]; then
+            udid=$(system_profiler SPHardwareDataType | awk -F': ' '/Provisioning UDID/ {print $2; exit}')
+            if [[ -z "$udid" ]]; then
+              echo "::error::This runner reports no Provisioning UDID, so it cannot be registered as a Mac development device."
+              exit 1
+            fi
+            python3 -I .github/scripts/asc_provision.py register-runner-mac "${asc[@]}" \
+              --udid "$udid" --name "ClashNext CI $GITHUB_RUN_ID"
           fi
 
-          identity="$RUNNER_TEMP/direct-identity"
-          fingerprint=$(python3 -I .github/scripts/macos_direct_signing.py --team "$APPLE_TEAM_ID" prepare-identity "$identity")
-          [[ $fingerprint =~ ^[0-9A-F]{40}$ ]]
-          unset MACOS_DEVELOPER_ID_P12_B64
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security list-keychains -d user > "$RUNNER_TEMP/previous-keychains"
-          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
-          security import "$identity/identity.p12" -k "$KEYCHAIN_PATH" -f pkcs12 \
-            -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
-          unset MACOS_DEVELOPER_ID_P12_PASSWORD
-          rm -f -- "$identity/identity.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null
-          security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -F "$fingerprint" >/dev/null
-
-          python3 -I .github/scripts/asc_provision.py provision-macos \
-            --issuer-id "$APP_STORE_CONNECT_ISSUER_ID" \
-            --key-id "$APP_STORE_CONNECT_KEY_ID" \
-            --p8-path "$KEY_PATH" --developer-id-profiles-dir "$RUNNER_TEMP/direct-profiles" \
-            --developer-id-certificate "$identity/leaf.der"
-          printf 'ASC_KEY_PATH=%s\nDEVELOPER_ID_FINGERPRINT=%s\n' "$KEY_PATH" "$fingerprint" >> "$GITHUB_ENV"
-
       - name: Build Universal (arm64 + x86_64) Direct Edition Rust FFI archive
-        if: ${{ !inputs.macos_profiles_only }}
         run: |
           rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
           cargo +stable build --release --target aarch64-apple-darwin -p cn-ffi --no-default-features --features direct_edition
@@ -124,9 +104,7 @@ jobs:
           lipo "$RUNNER_TEMP/universal-rust/libcn_ffi.a" -verify_arch arm64 x86_64
 
       - name: Build unsigned Universal macOS Direct Edition
-        if: ${{ !inputs.macos_profiles_only }}
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        if: ${{ inputs.macos_build_only }}
         run: |
           [[ $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]]
           xcodegen generate --spec apps/apple/project.yml
@@ -137,32 +115,56 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CN_RUST_LIB_DIR="$RUNNER_TEMP/universal-rust" build
           app="$derived/Build/Products/Release/ClashNext-macOS-Direct.app"
-          extension_id=io.routeforge.clashnext.direct.tunnel
-          provider="$app/Contents/Library/SystemExtensions/$extension_id.systemextension"
+          provider="$app/Contents/Library/SystemExtensions/io.routeforge.clashnext.direct.tunnel.systemextension"
           test ! -e "$app/Contents/PlugIns"
-          info="$provider/Contents/Info.plist"
-          test "$(plutil -extract CFBundlePackageType raw "$info")" = SYSX
-          test "$(plutil -extract NetworkExtension.NEMachServiceName raw "$info")" = "$APPLE_TEAM_ID.$extension_id"
           for bundle in "$app" "$provider"; do
             executable=$(plutil -extract CFBundleExecutable raw "$bundle/Contents/Info.plist")
             lipo "$bundle/Contents/MacOS/$executable" -verify_arch arm64 x86_64
           done
           echo 'Verified both architectures in the Direct Edition app and embedded system extension.'
-          printf 'UNSIGNED_DIRECT_APP=%s\n' "$app" >> "$GITHUB_ENV"
 
-      - name: Sign, package, notarize, and staple ClashNext-macOS.dmg
-        if: ${{ !inputs.macos_profiles_only && !inputs.macos_build_only }}
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      - name: Archive Universal Direct Edition (${{ matrix.signing }})
+        if: ${{ !inputs.macos_build_only }}
         run: |
           set +x
           set -euo pipefail
-          STAGE_DIR="$RUNNER_TEMP/dmg-stage"
-          mkdir -p "$STAGE_DIR"
-          APP_BUNDLE="$STAGE_DIR/ClashNext-macOS-Direct.app"
-          ditto "$UNSIGNED_DIRECT_APP" "$APP_BUNDLE"
+          xcodegen generate --spec apps/apple/project.yml
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH"
+                -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
+          # Developer ID export adds the -systemextension suffix to the packet tunnel entitlement.
+          common=(-project apps/apple/ClashNext.xcodeproj -scheme ClashNext-macOS-Direct -configuration Release
+                  -destination 'generic/platform=macOS' -archivePath "$RUNNER_TEMP/ClashNext-Direct.xcarchive"
+                  ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+                  CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" CN_RUST_LIB_DIR="$RUNNER_TEMP/universal-rust"
+                  ENABLE_HARDENED_RUNTIME=YES CODE_SIGNING_ALLOWED=YES CN_NETWORK_EXTENSION_VALUE=packet-tunnel-provider)
+          if [[ "$SIGNING" == register-device ]]; then
+            xcodebuild archive "${common[@]}" "${auth[@]}" -allowProvisioningDeviceRegistration \
+              CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development"
+          else
+            xcodebuild archive "${common[@]}" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
+              PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=NO
+          fi
+
+      - name: Export with the cloud-managed Developer ID certificate
+        if: ${{ !inputs.macos_build_only }}
+        run: |
+          set +x
+          set -euo pipefail
+          plist="$RUNNER_TEMP/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c "Clear dict" -c "Add :method string developer-id" \
+            -c "Add :destination string export" -c "Add :teamID string $APPLE_TEAM_ID" \
+            -c "Add :signingStyle string automatic" "$plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/ClashNext-Direct.xcarchive" \
+            -exportOptionsPlist "$plist" -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+          echo "DIRECT_APP=$RUNNER_TEMP/export/ClashNext-macOS-Direct.app" >> "$GITHUB_ENV"
+
+      - name: Verify Developer ID signatures, profiles and entitlements
+        if: ${{ !inputs.macos_build_only }}
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="$DIRECT_APP"
           host_id=io.routeforge.clashnext.direct
           extension_id=$(plutil -extract CNProviderBundleIdentifier raw "$APP_BUNDLE/Contents/Info.plist")
           test "$extension_id" = "$host_id.tunnel"
@@ -172,16 +174,7 @@ jobs:
           plist="$extension/Contents/Info.plist"
           test "$(plutil -extract CFBundlePackageType raw "$plist")" = SYSX
           test "$(plutil -extract NetworkExtension.NEMachServiceName raw "$plist")" = "$APPLE_TEAM_ID.$extension_id"
-          profiles="$RUNNER_TEMP/direct-profiles"
-          install -m 0644 "$profiles/$extension_id.provisionprofile" "$extension/Contents/embedded.provisionprofile"
-          install -m 0644 "$profiles/$host_id.provisionprofile" "$APP_BUNDLE/Contents/embedded.provisionprofile"
-          entitlements=(python3 -I .github/scripts/macos_direct_signing.py --team "$APPLE_TEAM_ID" emit-entitlements)
-          "${entitlements[@]}" apps/apple/Tunnel/SystemExtension/Direct.entitlements "$profiles/extension.plist" "$extension_id"
-          "${entitlements[@]}" apps/apple/Host-macOS-Direct.entitlements "$profiles/host.plist" "$host_id"
-          sign=(codesign --force --timestamp --options runtime --keychain "$RUNNER_TEMP/clashnext-signing.keychain-db" --sign "$DEVELOPER_ID_FINGERPRINT")
-          "${sign[@]}" --entitlements "$profiles/extension.plist" "$extension"
-          "${sign[@]}" --entitlements "$profiles/host.plist" "$APP_BUNDLE"
-          codesign --verify --deep --strict --all-architectures "$APP_BUNDLE"
+          codesign --verify --deep --strict --all-architectures --verbose=2 "$APP_BUNDLE"
           for bundle in "$APP_BUNDLE" "$extension"; do
             expected_id="$host_id"
             if [[ "$bundle" == "$extension" ]]; then expected_id="$extension_id"; fi
@@ -191,7 +184,7 @@ jobs:
             lipo "$bundle/Contents/MacOS/$executable" -verify_arch arm64 x86_64
             profile="$RUNNER_TEMP/mac-profile.plist"
             if ! security cms -D -i "$bundle/Contents/embedded.provisionprofile" > "$profile"; then
-              echo "::error::Missing or unreadable Developer ID profile for $expected_id. See apps/apple/DEVELOPER-ID.md."
+              echo "::error::Export embedded no readable Developer ID profile for $expected_id. See apps/apple/DEVELOPER-ID.md."
               exit 1
             fi
             for arch in arm64 x86_64; do
@@ -219,38 +212,59 @@ jobs:
               or signed.get(ne) != [value]
               or signed.get(install, False) != (bundle_id == host_id)
               or signed.get("com.apple.security.get-task-allow", False)):
+              print("signed NE entitlement:", signed.get(ne), "install:", signed.get(install, False))
               sys.exit(f"::error::Incorrect Developer ID profile or signed entitlements for {bundle_id}. "
-                       "Verify both Direct profiles authorize packet-tunnel-provider-systemextension. "
                        "See apps/apple/DEVELOPER-ID.md.")
           PY
             done
           done
+
+      - name: Notarize and staple the app, then package, notarize and staple the DMG
+        if: ${{ !inputs.macos_build_only }}
+        run: |
+          set +x
+          set -euo pipefail
+          notary_auth=(--key "$ASC_KEY_PATH" --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID")
+          notarize() {
+            local result="$RUNNER_TEMP/notary-$2.json"
+            if ! xcrun notarytool submit "$1" "${notary_auth[@]}" --wait --timeout 45m --output-format json > "$result" ||
+               [[ "$(jq -r .status "$result")" != Accepted ]]; then
+              if submission=$(jq -er '.id // empty' "$result"); then
+                xcrun notarytool log "$submission" "${notary_auth[@]}" || true
+              fi
+              echo "::error::Notarization of $2 failed. See apps/apple/DEVELOPER-ID.md."
+              exit 1
+            fi
+            echo "$2 notarization: $(jq -r '.status + " " + .id' "$result")"
+          }
+          ditto -c -k --keepParent "$DIRECT_APP" "$RUNNER_TEMP/ClashNext-macOS-Direct.zip"
+          notarize "$RUNNER_TEMP/ClashNext-macOS-Direct.zip" app
+          xcrun stapler staple "$DIRECT_APP"
+          xcrun stapler validate "$DIRECT_APP"
+          spctl --assess --type execute --verbose=2 "$DIRECT_APP"
+
+          STAGE_DIR="$RUNNER_TEMP/dmg-stage"
+          mkdir -p "$STAGE_DIR"
+          ditto "$DIRECT_APP" "$STAGE_DIR/ClashNext-macOS-Direct.app"
           ln -s /Applications "$STAGE_DIR/Applications"
           DMG_PATH="$RUNNER_TEMP/ClashNext-macOS.dmg"
           hdiutil create -volname ClashNext -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH"
-          # The app and extension are signed by Xcode. Notarization also
-          # accepts a disk image without a separate container signature.
-          result="$RUNNER_TEMP/notary-result.json"
-          notary_auth=(--key "$ASC_KEY_PATH" --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID")
-          if ! xcrun notarytool submit "$DMG_PATH" "${notary_auth[@]}" --wait --output-format json > "$result" ||
-             [[ "$(jq -r .status "$result")" != Accepted ]]; then
-            if submission=$(jq -er '.id // empty' "$result"); then
-              xcrun notarytool log "$submission" "${notary_auth[@]}" || true
-            fi
-            echo "::error::Notarization failed. Check the submission log or the existing team API key's notarization access. See apps/apple/DEVELOPER-ID.md."
-            exit 1
-          fi
+          # Cloud signing leaves no local Developer ID identity; the notarized ticket is stapled to the DMG.
+          notarize "$DMG_PATH" dmg
           xcrun stapler staple "$DMG_PATH"
           xcrun stapler validate "$DMG_PATH"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG_PATH" ||
+            echo "::notice::spctl reports the unsigned container; the stapled app inside passed spctl --type execute."
           (cd "$RUNNER_TEMP" && shasum -a 256 ClashNext-macOS.dmg > ClashNext-macOS.dmg.sha256)
           jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             --arg sha256 "$(cut -d ' ' -f1 "$RUNNER_TEMP/ClashNext-macOS.dmg.sha256")" \
             '{commit: $commit, run: $run, attempt: $attempt, sha256: $sha256}' > "$RUNNER_TEMP/dmg-proof.json"
+          echo "ClashNext-macOS.dmg ($SIGNING): \`$(cut -d ' ' -f1 "$RUNNER_TEMP/ClashNext-macOS.dmg.sha256")\`" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.macos_profiles_only && !inputs.macos_build_only }}
+        if: ${{ !inputs.macos_build_only }}
         with:
-          name: clashnext-macos-dmg
+          name: ${{ env.ARTIFACT }}
           path: |
             ${{ runner.temp }}/ClashNext-macOS.dmg
             ${{ runner.temp }}/ClashNext-macOS.dmg.sha256
@@ -258,26 +272,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Purge ephemeral keychain and ASC key material
+      - name: Show the Apple signing state after a failure
+        if: ${{ failure() && !inputs.macos_build_only && env.ASC_KEY_PATH != '' }}
+        run: |
+          python3 -I .github/scripts/asc_provision.py diagnose --issuer-id "$APP_STORE_CONNECT_ISSUER_ID" \
+            --key-id "$APP_STORE_CONNECT_KEY_ID" --p8-path "$ASC_KEY_PATH" || true
+
+      - name: Revoke this runner's development certificate and purge key material
         if: always()
         run: |
           set +x
           cleanup_status=0
-          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 || cleanup_status=1
-          rm -rf -- "$RUNNER_TEMP/direct-profiles" "$RUNNER_TEMP/direct-identity" || cleanup_status=1
-          if [[ -e "$RUNNER_TEMP/clashnext-signing.keychain-db" ]]; then
-            security delete-keychain "$RUNNER_TEMP/clashnext-signing.keychain-db" || cleanup_status=1
+          if [[ -n "${ASC_KEY_PATH:-}" && -f "$ASC_KEY_PATH" ]]; then
+            python3 -I .github/scripts/asc_provision.py prune-dev-certs --issuer-id "$APP_STORE_CONNECT_ISSUER_ID" \
+              --key-id "$APP_STORE_CONNECT_KEY_ID" --p8-path "$ASC_KEY_PATH" || cleanup_status=1
           fi
-          if [[ -f "$RUNNER_TEMP/previous-keychains" ]]; then
-            previous=()
-            while IFS= read -r path; do previous+=("$path"); done < <(sed -E 's/^ *"(.*)"$/\1/' "$RUNNER_TEMP/previous-keychains")
-            security list-keychains -d user -s "${previous[@]}" || cleanup_status=1
-          fi
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/ClashNext-macOS-Direct.zip" || cleanup_status=1
+          rm -rf -- "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+            "$HOME/Library/MobileDevice/Provisioning Profiles" || cleanup_status=1
           exit "$cleanup_status"
 
   apple-testflight:
     name: iOS Store Edition Archive and TestFlight
-    if: github.event_name == 'push' || (inputs.build_ios && !inputs.macos_profiles_only && !inputs.macos_build_only)
+    if: github.event_name == 'push' || (inputs.build_ios && !inputs.macos_build_only)
     environment: routeforge-dev
     runs-on: macos-26
     timeout-minutes: 45
