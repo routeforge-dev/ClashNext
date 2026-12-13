@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import argparse
 import base64
-import datetime as dt
 import json
 import os
 import pathlib
 import sys
-import plistlib
 import subprocess
 import time
 import urllib.error
@@ -25,7 +23,6 @@ import urllib.request
 from typing import Any
 
 from cryptography import x509
-from cryptography.x509.oid import NameOID
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -227,99 +224,120 @@ def cmd_write_p8(args: argparse.Namespace) -> int:
     return 0
 
 
-DIRECT_PROFILE_TYPE = "MAC_APP_DIRECT"
 DIRECT_CERT_TYPES = {"DEVELOPER_ID_APPLICATION", "DEVELOPER_ID_APPLICATION_G2"}
+DEV_CERT_TYPES = ("DEVELOPMENT", "MAC_APP_DEVELOPMENT", "IOS_DEVELOPMENT")
 
 
-def direct_certificates(client: AscClient, team: str) -> dict[str, bytes]:
-    _, response = client.request("GET", "/certificates?limit=200")
-    now = dt.datetime.now(dt.timezone.utc)
-    certificates = {}
-    for item in response["data"]:
-        attr = item["attributes"]
-        if attr.get("certificateType") not in DIRECT_CERT_TYPES or attr.get("activated") is False:
-            continue
-        der = base64.b64decode(attr["certificateContent"], validate=True)
-        cert = x509.load_der_x509_certificate(der)
-        ous = cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
-        if any(ou.value == team for ou in ous) and cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
-            certificates[item["id"]] = der
-    return certificates
-
-
-def valid_direct_profile(content: bytes, team: str, bundle: str, certificates: set[bytes]) -> bool:
-    # Decode the CMS profile downloaded from the authenticated Apple API. Do not print it.
-    decoded = subprocess.run(["security", "cms", "-D"], input=content, capture_output=True, check=False)
-    if decoded.returncode:
-        return False
-    profile = plistlib.loads(decoded.stdout)
-    entitlements = profile.get("Entitlements", {})
-    expiry = profile.get("ExpirationDate")
-    return (
-        team in profile.get("TeamIdentifier", [])
-        and profile.get("ProvisionsAllDevices") is True
-        and entitlements.get("com.apple.application-identifier") == f"{team}.{bundle}"
-        and "packet-tunnel-provider-systemextension" in entitlements.get("com.apple.developer.networking.networkextension", [])
-        and expiry is not None and expiry.replace(tzinfo=dt.timezone.utc) > dt.datetime.now(dt.timezone.utc)
-        and any(cert in certificates for cert in profile.get("DeveloperCertificates", []))
-    )
-
-
-def ensure_direct_profiles(client: AscClient, bundles: dict[str, str], team: str, dest: pathlib.Path,
-                           signing_certificate: bytes | None = None) -> None:
-    certs = direct_certificates(client, team)
-    print(f"ASC listed {len(certs)} active Developer ID Application certificate(s) for this team", flush=True)
-    if signing_certificate is not None:
-        certs = {resource_id: der for resource_id, der in certs.items() if der == signing_certificate}
-        if not certs:
-            raise RuntimeError("The imported Developer ID Application identity does not match an active certificate in ASC")
-    if not certs:
-        raise RuntimeError("No active Developer ID Application certificate available through the Apple API")
-
-    cert_id = next(iter(certs))
-    for bundle, resource_id in bundles.items():
-        _, response = client.request("GET", f"/bundleIds/{resource_id}/profiles?limit=200")
-        for item in response["data"]:
-            attr = item["attributes"]
-            if attr.get("profileType") == DIRECT_PROFILE_TYPE and attr.get("profileState") == "ACTIVE":
-                content = base64.b64decode(attr["profileContent"], validate=True)
-                if valid_direct_profile(content, team, bundle, set(certs.values())):
-                    print(f"Reused and verified Developer ID profile for {bundle}", flush=True)
-                    break
-        else:
-            # Create only; never revoke certificates or replace/delete another profile.
-            name = f"ClashNext Direct {bundle} {cert_id}"
-            _, response = client.request("POST", "/profiles", payload={"data": {
-                "type": "profiles",
-                "attributes": {"name": name, "profileType": DIRECT_PROFILE_TYPE},
-                "relationships": {
-                    "bundleId": {"data": {"type": "bundleIds", "id": resource_id}},
-                    "certificates": {"data": [{"type": "certificates", "id": cert_id}]},
-                },
-            }})
-            content = base64.b64decode(response["data"]["attributes"]["profileContent"], validate=True)
-            if not valid_direct_profile(content, team, bundle, {certs[cert_id]}):
-                raise RuntimeError(f"Apple created an unusable Developer ID profile for {bundle}; "
-                                   "verify the Developer ID Network Extensions capability")
-            print(f"Created and verified Developer ID profile for {bundle}", flush=True)
-        write_secret_file(dest / f"{bundle}.provisionprofile", content)
+def _client(args: argparse.Namespace) -> AscClient:
+    return AscClient(mint_asc_jwt(args.issuer_id, args.key_id, pathlib.Path(args.p8_path)))
 
 
 def cmd_provision_macos(args: argparse.Namespace) -> int:
-    token = mint_asc_jwt(args.issuer_id, args.key_id, pathlib.Path(args.p8_path))
-    client = AscClient(token)
     try:
-        bundles = ensure_bundle_ids(client, DIRECT_BUNDLES, {
+        ensure_bundle_ids(_client(args), DIRECT_BUNDLES, {
             DIRECT_HOST_ID: {"NETWORK_EXTENSIONS", "SYSTEM_EXTENSION_INSTALL"},
             f"{DIRECT_HOST_ID}.tunnel": {"NETWORK_EXTENSIONS"},
         })
-        if args.developer_id_profiles_dir:
-            cert = args.developer_id_certificate.read_bytes() if args.developer_id_certificate else None
-            ensure_direct_profiles(client, bundles, os.environ["APPLE_TEAM_ID"], args.developer_id_profiles_dir, cert)
     except RuntimeError as error:
-        print(f"::error::{error}. Check the existing team API key's Certificates, Identifiers & Profiles "
+        print(f"::error::{error}. Check the team API key's Certificates, Identifiers & Profiles "
               "access and the Direct Edition App IDs in apps/apple/DEVELOPER-ID.md.", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_diagnose(args: argparse.Namespace) -> int:
+    """Print counts and types only: no names, serials, UDIDs or certificate content."""
+    client = _client(args)
+    counts: dict[str, int] = {}
+    _, certs = client.request("GET", "/certificates?limit=200&fields[certificates]=certificateType")
+    for item in certs.get("data", []):
+        kind = item["attributes"].get("certificateType", "UNKNOWN")
+        counts[kind] = counts.get(kind, 0) + 1
+    print("Certificates by type:", json.dumps(dict(sorted(counts.items()))), flush=True)
+    for identifier in (DIRECT_HOST_ID, f"{DIRECT_HOST_ID}.tunnel"):
+        query = urllib.parse.urlencode({"filter[identifier]": identifier})
+        _, bundles = client.request("GET", f"/bundleIds?{query}")
+        match = [b for b in bundles.get("data", []) if b["attributes"].get("identifier") == identifier]
+        if not match:
+            print(f"{identifier}: App ID missing", flush=True)
+            continue
+        _, profiles = client.request("GET", f"/bundleIds/{match[0]['id']}/profiles?limit=200"
+                                            "&fields[profiles]=profileType,profileState")
+        kinds = sorted(f"{p['attributes'].get('profileType')}/{p['attributes'].get('profileState')}"
+                       for p in profiles.get("data", []))
+        print(f"{identifier}: profiles {kinds}", flush=True)
+    _, devices = client.request("GET", "/devices?limit=200&filter[platform]=MAC_OS&fields[devices]=status")
+    enabled = sum(1 for d in devices.get("data", []) if d["attributes"].get("status") == "ENABLED")
+    print(f"Registered Mac devices: {len(devices.get('data', []))} ({enabled} enabled)", flush=True)
+    return 0
+
+
+def cmd_register_runner_mac(args: argparse.Namespace) -> int:
+    client = _client(args)
+    udid = args.udid.strip().upper()
+    if not udid or len(udid) > 64:
+        raise SystemExit("Invalid Provisioning UDID")
+    query = urllib.parse.urlencode({"filter[udid]": udid, "filter[platform]": "MAC_OS"})
+    _, existing = client.request("GET", f"/devices?{query}")
+    matches = [d for d in existing.get("data", []) if d["attributes"].get("udid", "").upper() == udid]
+    if matches:
+        device = matches[0]
+        if device["attributes"].get("status") != "ENABLED":
+            client.request("PATCH", f"/devices/{device['id']}", payload={"data": {
+                "type": "devices", "id": device["id"], "attributes": {"status": "ENABLED"}}})
+        print("Reused the registered runner Mac", flush=True)
+        return 0
+    client.request("POST", "/devices", payload={"data": {"type": "devices", "attributes": {
+        "name": args.name[:50], "udid": udid, "platform": "MAC_OS"}}})
+    print("Registered the runner Mac as a development device", flush=True)
+    return 0
+
+
+def _keychain_dev_serials() -> set[str]:
+    out = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning"],
+                         capture_output=True, text=True, check=False).stdout
+    names = {line.split('"')[1] for line in out.splitlines() if line.count('"') >= 2}
+    serials: set[str] = set()
+    for name in names:
+        if not name.startswith("Apple Development"):
+            continue
+        pems = subprocess.run(["security", "find-certificate", "-a", "-c", name, "-p"],
+                              capture_output=True, text=True, check=False).stdout
+        for block in pems.split("-----END CERTIFICATE-----"):
+            if "-----BEGIN CERTIFICATE-----" in block:
+                cert = x509.load_pem_x509_certificate((block.strip() + "\n-----END CERTIFICATE-----\n").encode())
+                serials.add(format(cert.serial_number, "X").lstrip("0") or "0")
+    return serials
+
+
+def cmd_prune_dev_certs(args: argparse.Namespace) -> int:
+    """Revoke the API-created development certificates whose private key is on this runner.
+
+    A hosted runner's keychain leaves with the VM, so the certificate Xcode created for this job is unusable
+    afterwards. Matching on the local key keeps parallel jobs from revoking each other's certificates.
+    Certificates created in Xcode or the portal and all distribution certificates are never touched.
+    """
+    client = _client(args)
+    query = urllib.parse.urlencode({
+        "filter[certificateType]": ",".join(DEV_CERT_TYPES),
+        "fields[certificates]": "name,displayName,serialNumber,certificateType",
+        "limit": "200",
+    })
+    status, body = client.request("GET", f"/certificates?{query}", allow_statuses=(200, 403))
+    if status != 200:
+        print(f"::warning::Could not list development certificates (HTTP {status})", flush=True)
+        return 0
+    local = _keychain_dev_serials()
+    revoked = 0
+    for cert in body.get("data", []):
+        attr = cert["attributes"]
+        if "Created via API" not in f"{attr.get('displayName', '')} {attr.get('name', '')}":
+            continue
+        if (attr.get("serialNumber", "").upper().lstrip("0") or "0") not in local:
+            continue
+        status, _ = client.request("DELETE", f"/certificates/{cert['id']}", allow_statuses=(204, 404, 409))
+        revoked += status == 204
+    print(f"Revoked {revoked} development certificate(s) created for this runner", flush=True)
     return 0
 
 
@@ -375,15 +393,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_write.add_argument("--output", required=True)
     p_write.set_defaults(func=cmd_write_p8)
 
-    for name, handler in (("provision-macos", cmd_provision_macos), ("provision-ios", cmd_provision_ios)):
+    for name, handler in (("provision-macos", cmd_provision_macos), ("provision-ios", cmd_provision_ios),
+                          ("diagnose", cmd_diagnose), ("register-runner-mac", cmd_register_runner_mac),
+                          ("prune-dev-certs", cmd_prune_dev_certs)):
         p = sub.add_parser(name)
         p.add_argument("--issuer-id", required=True)
         p.add_argument("--key-id", required=True)
         p.add_argument("--p8-path", required=True)
         p.set_defaults(func=handler)
-        if name == "provision-macos":
-            p.add_argument("--developer-id-profiles-dir", type=pathlib.Path)
-            p.add_argument("--developer-id-certificate", type=pathlib.Path, help="DER leaf from the imported signing identity")
+        if name == "register-runner-mac":
+            p.add_argument("--udid", required=True)
+            p.add_argument("--name", required=True)
 
     verify = sub.add_parser("verify-testflight")
     verify.add_argument("--issuer-id", required=True)
