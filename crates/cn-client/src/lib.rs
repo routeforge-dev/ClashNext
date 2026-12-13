@@ -1,10 +1,12 @@
 //! Shared offline profile contract for the CLI and native clients.
+#[cfg(feature = "subscription-fetch")]
+pub mod providers;
 pub mod v2;
 pub use v2::*;
 
 use cn_ir::{
     clash::import_clash_yaml, model::RoutingMode, singbox::import_singbox_json,
-    surge::import_surge_with_base,
+    surge::import_surge_cached,
 };
 use cn_rules::{Decision, Query, RuleCatalog, RuleTable};
 use ring::digest::{digest, SHA256};
@@ -63,6 +65,26 @@ pub fn inspect_with_base(
     geosite_path: Option<&Path>,
     base: Option<&Path>,
 ) -> Value {
+    inspect_cached(
+        format,
+        bytes,
+        query,
+        rule_set_dir,
+        geoip_path,
+        geosite_path,
+        (base, None),
+    )
+}
+
+pub fn inspect_cached(
+    format: &str,
+    bytes: &[u8],
+    query: Option<&Query<'_>>,
+    rule_set_dir: Option<&Path>,
+    geoip_path: Option<&Path>,
+    geosite_path: Option<&Path>,
+    (base, state): (Option<&Path>, Option<&Path>),
+) -> Value {
     let mut result = envelope();
     if bytes.is_empty() {
         return failed(result, "empty_profile");
@@ -75,9 +97,13 @@ pub fn inspect_with_base(
         return failed(result, "invalid_encoding");
     };
     let profile = match format {
-        "clash" => import_clash_yaml(input).ok(),
+        "clash" => match state {
+            Some(dir) => cn_ir::clash::import_clash_cached(input, dir),
+            None => import_clash_yaml(input),
+        }
+        .ok(),
         "singbox" => import_singbox_json(input).ok(),
-        "surge" => import_surge_with_base(input, base)
+        "surge" => import_surge_cached(input, base, state)
             .ok()
             .map(|(profile, warnings)| {
                 result["warnings"] = json!(warnings);
@@ -95,6 +121,19 @@ pub fn inspect_with_base(
         .count();
     result["counts"] =
         json!({"nodes":nodes,"groups":profile.groups.len(),"rules":profile.rules.len()});
+    if !profile.proxy_providers.is_empty()
+        || profile
+            .groups
+            .iter()
+            .any(|g| g.selection != Default::default())
+    {
+        result["group_members"] = profile
+            .groups
+            .iter()
+            .map(|g| (g.name.clone(), json!(g.proxies)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
     let Some(query) = query else {
         return result;
     };

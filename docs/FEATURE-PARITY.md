@@ -45,13 +45,17 @@ This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and w
 
 | Feature | Surge / Egern | ClashNext | Evidence | Phase |
 | --- | --- | --- | --- | --- |
-| select / url-test / fallback / load-balance | Yes / Yes | **Have.** Smart EWMA is also available. The Surge importer accepts only select, url-test, and fallback. | `model.rs:757-764`, `surge.rs:166` | F1 (Surge) |
-| Relay group | Yes / Yes | **Partial.** Chaining works per node with `dialer-proxy`. There is no group type. | `clash.rs:967` | F1 |
+| select / url-test / fallback / load-balance | Yes / Yes | **Have.** Smart EWMA is also available. Surge supports the first three of these four group types. | `model.rs`, `surge.rs` | F1 (Surge) |
+| Relay group | Yes / Yes | **Partial.** Relay chains compile to `dialer-proxy` hops. They require at least two members and plain downstream nodes. | `cn-ir/src/providers.rs` | F1.3 |
 | Subnet / SSID group | Yes / Partial | **Missing** | — | F6 |
-| Group filter, regex selection, include-all | Yes / Yes | **Missing.** The group struct has no filter. | `model.rs:767-779` | F1 |
-| Remote node subscription with auto-update | Yes / Yes | **Missing.** Import is offline only. Windows has a manual fetch and no timer. | `cn-ir/src/subscription.rs:1`, `apps/windows/Instrument/Subscription.cs` | F1 |
-| proxy-providers | — / Yes | **Missing.** Only rule-providers are supported, and their interval is ignored. | `clash.rs:1122,1236` | F1 |
+| Group filter, regex selection, include-all | Yes / Yes | **Have.** Clash name and type exclusions, include-all variants and `use`; Surge `policy-regex-filter`, `include-all-proxies` and `include-other-group`. Membership resolves at compile time. | `cn-ir/src/providers.rs`, `clash.rs`, `surge.rs` | F1.3 |
+| Remote node subscription with auto-update | Yes / Yes | **Have (CLI).** `cn sub update` populates the cache, `cn sub list` reports age and usage, and `cn proxy serve --refresh-providers` refreshes due providers. Compilation stays offline. | `bins/cn/src/sub.rs`, `cn-client/src/providers.rs` | F1.3 |
+| proxy-providers | N/A / Yes | **Partial.** HTTP and file providers support Clash YAML, Surge node lists and plain or base64 URI lists. Health-check settings are metadata only. | `cn-ir/src/model.rs`, `cn-ir/src/providers.rs` | F1.3 |
 | Probes: handshake RTT, end-to-end RTT, passive EWMA, exit IP / ASN | Partial / Partial | **Have** | S2.4 #81 | — |
+
+Seed the private cache with `cn sub update --profile P --state-dir DIR` (add `--format surge` for Surge or `--provider NAME` for one source). HTTP requests bypass system and environment proxies and have a 30-second timeout, three-redirect limit and 8 MiB payload cap. File paths resolve relative to the profile. Cache payloads contain node credentials; keep the directory private.
+
+Use the same `--state-dir DIR` with `cn sub list`, `cn profile inspect`, `cn trace` and `cn proxy serve`. Serving starts from the cache. With `--refresh-providers`, positive intervals schedule background refreshes in seconds; zero disables scheduling. Surge `policy-path` sources use names `surge-1`, `surge-2`, etc. and a daily interval.
 
 ## 4. DNS
 
@@ -92,7 +96,7 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Feature | Surge / Egern | ClashNext | Evidence | Phase |
 | --- | --- | --- | --- | --- |
 | Clash / mihomo YAML | Partial / Yes | **Have.** Strict: unknown keys fail. | `clash.rs:1133-1269` | F1 (lenient) |
-| Surge `.conf` | Yes / Yes | **Partial (F1.2).** General settings and inspect warnings, hosts and DNS policies, HTTP(S), SOCKS5, SS, VMess, Trojan, Hysteria2, TUIC v5, Snell, single-peer WireGuard, static groups, text sets and local includes. Managed metadata is warning-only. | `surge.rs`, `surge/proxies.rs`, `configured.rs` | F1.3 subscriptions and dynamic groups |
+| Surge `.conf` | Yes / Yes | **Partial.** General settings and inspect warnings, hosts and DNS policies, HTTP(S), SOCKS5, SS, VMess, Trojan, Hysteria2, TUIC v5, Snell, single-peer WireGuard, static and filtered groups, `policy-path` subscriptions, text sets and local includes. Managed metadata is warning-only. | `surge.rs`, `surge/proxies.rs`, `configured.rs` | F1.2/F1.3 |
 | sing-box JSON | — / Partial | **Have** (import and export) | `singbox.rs` | — |
 | Import from URL, file, clipboard, or QR | Yes / Yes | **Partial.** File only on most platforms. Windows can fetch a URL. | — | F1 |
 | Structured editor and source editor | Yes / Yes | **Missing.** The current editor is inspect-only. | — | F7 |

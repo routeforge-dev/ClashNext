@@ -487,6 +487,7 @@ fn is_builtin_node_name(name: &str) -> bool {
 fn parse_ir_bounded(
     format: &str,
     bytes: &[u8],
+    dirs: Option<(&Path, &Path)>,
 ) -> Result<(String, IrProfile), (Option<String>, &'static str)> {
     if bytes.is_empty() {
         return Err((None, "empty_profile"));
@@ -499,6 +500,14 @@ fn parse_ir_bounded(
         return Err((Some(profile_id), "invalid_encoding"));
     };
     let parsed = match format {
+        "clash" if dirs.is_some() => {
+            dirs.and_then(|(_, state)| cn_ir::clash::import_clash_cached(input, state).ok())
+        }
+        "surge" if dirs.is_some() => dirs.and_then(|(base, state)| {
+            cn_ir::surge::import_surge_cached(input, Some(base), Some(state))
+                .ok()
+                .map(|p| p.0)
+        }),
         "clash" => import_clash_yaml(input).ok(),
         "singbox" => import_singbox_json(input).ok(),
         "surge" => import_surge_conf(input).ok(),
@@ -696,44 +705,66 @@ pub fn trace_offline_with_assets(
     geoip_path: Option<&Path>,
     geosite_path: Option<&Path>,
 ) -> Value {
-    let trace = trace_offline_typed(format, bytes, query, rule_set_dir, geoip_path, geosite_path);
-    serde_json::to_value(trace).unwrap_or_else(|_| {
-        json!({
-            "schema_version": RUNTIME_CONTRACT_SCHEMA_VERSION,
-            "origin": "offline_profile",
-            "status": "error",
-            "error": { "category": "serialization_failed" }
-        })
-    })
+    trace_offline_cached(
+        format,
+        bytes,
+        query,
+        rule_set_dir,
+        geoip_path,
+        geosite_path,
+        None,
+    )
 }
 
-fn trace_offline_typed(
+pub fn trace_offline_cached(
     format: &str,
     bytes: &[u8],
     query: &Query<'_>,
     rule_set_dir: Option<&Path>,
     geoip_path: Option<&Path>,
     geosite_path: Option<&Path>,
-) -> RouteTraceV2 {
-    let (profile_id, profile) = match parse_ir_bounded(format, bytes) {
+    dirs: Option<(&Path, &Path)>,
+) -> Value {
+    let (profile_id, profile) = match parse_ir_bounded(format, bytes, dirs) {
         Ok(pair) => pair,
-        Err((pid, category)) => return failed_trace("offline_profile", pid, category),
+        Err((pid, category)) => return json!(failed_trace("offline_profile", pid, category)),
     };
     if !validate_trace_query(query) {
-        return failed_trace("offline_profile", Some(profile_id), "invalid_query");
+        return json!(failed_trace(
+            "offline_profile",
+            Some(profile_id),
+            "invalid_query"
+        ));
     }
-    let trace_res = evaluate_profile_trace(
+    let trace = evaluate_profile_trace(
         &profile,
         Some(profile_id.clone()),
         query,
         rule_set_dir,
         geoip_path,
         geosite_path,
-    );
-    match trace_res {
-        Ok(t) => t,
-        Err(category) => failed_trace("offline_profile", Some(profile_id), category),
+    )
+    .unwrap_or_else(|category| failed_trace("offline_profile", Some(profile_id), category));
+    let mut doc = serde_json::to_value(trace).unwrap_or_else(|_| {
+        json!({
+            "schema_version": RUNTIME_CONTRACT_SCHEMA_VERSION,
+            "origin": "offline_profile",
+            "status": "error",
+            "error": { "category": "serialization_failed" }
+        })
+    });
+    if let Some(hops) = doc["group_hops"].as_array_mut() {
+        for hop in hops {
+            if let Some(group) = profile
+                .groups
+                .iter()
+                .find(|g| hop["group"] == g.name && g.selection != Default::default())
+            {
+                hop["members"] = json!(group.proxies);
+            }
+        }
     }
+    doc
 }
 
 fn evaluate_profile_trace(
@@ -909,11 +940,11 @@ fn diff_profiles_typed(
     new_bytes: &[u8],
     sample_targets: &[String],
 ) -> ProfileDiffV2 {
-    let (old_id, old_ir) = match parse_ir_bounded(old_format, old_bytes) {
+    let (old_id, old_ir) = match parse_ir_bounded(old_format, old_bytes, None) {
         Ok(pair) => pair,
         Err((oid, cat)) => return failed_diff(oid, None, cat),
     };
-    let (new_id, new_ir) = match parse_ir_bounded(new_format, new_bytes) {
+    let (new_id, new_ir) = match parse_ir_bounded(new_format, new_bytes, None) {
         Ok(pair) => pair,
         Err((nid, cat)) => return failed_diff(Some(old_id), nid, cat),
     };

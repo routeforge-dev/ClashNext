@@ -2,6 +2,7 @@ pub mod clash;
 pub mod export;
 pub mod model;
 pub mod overrides;
+pub mod providers;
 pub mod singbox;
 pub mod subscription;
 pub mod surge;

@@ -145,7 +145,7 @@ fn rejects_invalid_ports_references_and_unsupported_semantics() {
         ("rules: ['DOMAIN,,DIRECT']", "rules[0]"),
         ("rules: ['IP-CIDR,192.0.2.0/24,DIRECT,other']", "rules[0]"),
         ("proxies: [{name: a, type: http, server: a.example, port: 80, unsupported: private-fixture}]", "proxies[0]"),
-        ("proxy-providers: {}", "profile"),
+        ("proxy-providers: {bad: {type: http}}", "proxy-providers"),
     ] {
         let err = import_clash_yaml(yaml).unwrap_err();
         assert_eq!(err.path, path);

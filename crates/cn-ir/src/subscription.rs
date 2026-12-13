@@ -43,12 +43,61 @@ fn link(line: &str, index: usize) -> Option<Mapping> {
     {
         return None;
     }
+    if let Some(data) = line.strip_prefix("vmess://").filter(|s| !s.contains('@')) {
+        let v: serde_json::Value = serde_json::from_str(&decode64(data)?).ok()?;
+        let num = |key: &str| {
+            v[key]
+                .as_str()
+                .and_then(|s| s.parse::<u16>().ok())
+                .or_else(|| u16::try_from(v[key].as_u64()?).ok())
+        };
+        let mut m = Mapping::new();
+        m.insert("type".into(), "vmess".into());
+        m.insert(
+            "name".into(),
+            v["ps"]
+                .as_str()
+                .unwrap_or(&format!("node-{}", index + 1))
+                .into(),
+        );
+        m.insert("server".into(), v["add"].as_str()?.into());
+        m.insert("port".into(), num("port")?.into());
+        m.insert("uuid".into(), v["id"].as_str()?.into());
+        m.insert("alterId".into(), num("aid").unwrap_or(0).into());
+        m.insert("network".into(), v["net"].as_str().unwrap_or("tcp").into());
+        if v["net"] == "ws" {
+            let mut ws = Mapping::new();
+            ws.insert("path".into(), v["path"].as_str().unwrap_or("/").into());
+            if let Some(host) = v["host"].as_str().filter(|s| !s.is_empty()) {
+                let mut headers = Mapping::new();
+                headers.insert("Host".into(), host.into());
+                ws.insert("headers".into(), headers.into());
+            }
+            m.insert("ws-opts".into(), ws.into());
+        }
+        match v["tls"].as_str().unwrap_or("") {
+            "tls" => {
+                m.insert("tls".into(), true.into());
+                if let Some(sni) = v["sni"].as_str().filter(|s| !s.is_empty()) {
+                    m.insert("sni".into(), sni.into());
+                }
+            }
+            "" | "none" => (),
+            _ => return None,
+        }
+        return Some(m);
+    }
     let url = Url::parse(line).ok()?;
-    if !matches!(url.path(), "" | "/") || (url.scheme() != "juicity" && url.query().is_some()) {
+    if !matches!(url.path(), "" | "/")
+        || (matches!(url.scheme(), "ss" | "socks5" | "http" | "https") && url.query().is_some())
+    {
         return None;
     }
     let kind = match url.scheme() {
-        "ss" | "trojan" | "socks5" | "juicity" => url.scheme(),
+        "ss" | "trojan" | "socks5" | "juicity" | "vless" | "vmess" | "hysteria2" | "tuic" => {
+            url.scheme()
+        }
+        "hy2" => "hysteria2",
         "http" | "https" => "http",
         _ => return None,
     };
@@ -70,6 +119,28 @@ fn link(line: &str, index: usize) -> Option<Mapping> {
     put("type", kind.into());
     put("server", host.into());
     put("port", port.into());
+    if kind != "juicity" {
+        let mut seen = std::collections::HashSet::new();
+        for (key, value) in url.query_pairs() {
+            if !seen.insert(key.clone()) {
+                return None;
+            }
+            match (key.as_ref(), value.as_ref()) {
+                ("security", "tls") => put("tls", true.into()),
+                ("security" | "encryption", "none")
+                | ("type", "tcp")
+                | ("allowInsecure" | "insecure", "0" | "false") => (),
+                ("sni" | "flow" | "obfs" | "obfs-password", s) => put(&key, s.into()),
+                ("congestion_control", s) => put("congestion-controller", s.into()),
+                ("udp_relay_mode", s) => put("udp-relay-mode", s.into()),
+                ("alpn", s) => put(
+                    "alpn",
+                    Value::Sequence(s.split(',').map(Value::from).collect()),
+                ),
+                _ => return None,
+            }
+        }
+    }
     let user = decoded(url.username())?;
     let pass = url.password().map(decoded);
     match kind {
@@ -88,7 +159,15 @@ fn link(line: &str, index: usize) -> Option<Mapping> {
             put("cipher", cipher.into());
             put("password", password.into());
         }
-        "trojan" => {
+        "vmess" | "vless" | "tuic" => {
+            if kind == "tuic" {
+                put("password", pass??.into());
+            } else if pass.is_some() {
+                return None;
+            }
+            put("uuid", user.into());
+        }
+        "trojan" | "hysteria2" => {
             if pass.is_some() || user.is_empty() {
                 return None;
             }
