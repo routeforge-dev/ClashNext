@@ -144,7 +144,7 @@ rules:
             cn_json_free(trace_raw);
             assert!(!trace_text.contains("hidden-old-password"));
             let trace_val: serde_json::Value = serde_json::from_str(&trace_text).unwrap();
-            assert_eq!(trace_val["schema_version"], 2);
+            assert_eq!(trace_val["schema_version"], 3);
             assert_eq!(trace_val["origin"], "offline_profile");
             assert_eq!(trace_val["status"], "ok");
             assert_eq!(trace_val["rule_step"]["target"], "Main");
@@ -178,7 +178,7 @@ rules:
             assert!(!diff_text.contains("hidden-old-password"));
             assert!(!diff_text.contains("hidden-new-password"));
             let diff_val: serde_json::Value = serde_json::from_str(&diff_text).unwrap();
-            assert_eq!(diff_val["schema_version"], 2);
+            assert_eq!(diff_val["schema_version"], 3);
             assert_eq!(diff_val["origin"], "offline_profile");
             assert_eq!(diff_val["status"], "ok");
             assert_eq!(diff_val["nodes"]["added"][0]["name"], "s-new");
@@ -335,13 +335,15 @@ rules: []
         assert_eq!(stats.bytes_uploaded, 7);
         assert_eq!(stats.bytes_downloaded, 7);
 
-        // Verify Contract v2 runtime snapshot & trace JSON FFI functions
+        // Verify Contract v3 runtime snapshot & trace JSON FFI functions
         assert!(unsafe { cn_runtime_snapshot_json(std::ptr::null()) }.is_null());
         assert!(
             unsafe { cn_runtime_trace_json(std::ptr::null(), b"a.org".as_ptr(), 5, 443) }.is_null()
         );
         assert!(unsafe { cn_runtime_trace_json(handle, b"".as_ptr(), 0, 443) }.is_null());
 
+        assert_eq!(unsafe { cn_runtime_set_capabilities(handle, 6) }, 0);
+        assert_eq!(unsafe { cn_runtime_set_capabilities(handle, 4) }, 1);
         let snap_raw = unsafe { cn_runtime_snapshot_json(handle) };
         assert!(!snap_raw.is_null());
         let snap_val: serde_json::Value = serde_json::from_str(
@@ -351,7 +353,8 @@ rules: []
         )
         .unwrap();
         unsafe { cn_json_free(snap_raw) };
-        assert_eq!(snap_val["schema_version"], 2);
+        assert_eq!(snap_val["schema_version"], 3);
+        assert_eq!(snap_val["takeover"]["mode"], "system_proxy");
         assert_eq!(snap_val["origin"], "live_runtime");
         assert_eq!(snap_val["takeover"]["proxy_listening"], true);
         assert_eq!(snap_val["takeover"]["tun_active"], false);
@@ -369,7 +372,7 @@ rules: []
         )
         .unwrap();
         unsafe { cn_json_free(trace_raw) };
-        assert_eq!(trace_val["schema_version"], 2);
+        assert_eq!(trace_val["schema_version"], 3);
         assert_eq!(trace_val["origin"], "live_runtime");
         assert_eq!(trace_val["rule_step"]["rule_index"], 0);
         assert_eq!(trace_val["final_action"], "reject");

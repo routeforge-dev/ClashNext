@@ -79,7 +79,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private sample(): void {
     this.consume();
     const result = JSON.parse(core.snapshot()) as Snapshot;
-    if (result.schema_version !== 2 || result.status !== 'ok' || result.origin !== 'live_runtime' || !result.takeover.tun_active) {
+    if ((result.schema_version !== 2 && result.schema_version !== 3) || result.status !== 'ok' || result.origin !== 'live_runtime' || !result.takeover.tun_active) {
       throw new Error('TUN snapshot unavailable');
     }
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(project(result, this.session, this.replyId, this.reply)));

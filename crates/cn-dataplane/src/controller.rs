@@ -921,11 +921,13 @@ rules:
         assert_eq!(code, 200);
         assert_eq!(mem["evicted"], 1);
 
-        // Verify Contract v2 endpoints (`/v2/snapshot`, `/v2/trace`, `/v2/probe`)
+        // Verify Contract v3 endpoints (`/v2/snapshot`, `/v2/trace`, `/v2/probe`)
         let (v2_snap_code, v2_snap) =
             http_call(addr, "GET", "/v2/snapshot", Some("s3cr3t-token"), None).await;
         assert_eq!(v2_snap_code, 200);
-        assert_eq!(v2_snap["schema_version"], 2);
+        assert_eq!(v2_snap["schema_version"], 3);
+        assert_eq!(v2_snap["capabilities"]["traffic_history"], true);
+        assert_eq!(v2_snap["capabilities"]["takeover"]["tun"], false);
         assert_eq!(v2_snap["origin"], "live_runtime");
 
         let (v2_trace_code, v2_trace) = http_call(
@@ -937,7 +939,7 @@ rules:
         )
         .await;
         assert_eq!(v2_trace_code, 200);
-        assert_eq!(v2_trace["schema_version"], 2);
+        assert_eq!(v2_trace["schema_version"], 3);
         assert_eq!(v2_trace["final_action"], "direct");
 
         let (v2_probe_code, v2_probe) = http_call(
@@ -949,7 +951,7 @@ rules:
         )
         .await;
         assert_eq!(v2_probe_code, 200);
-        assert_eq!(v2_probe["schema_version"], 2);
+        assert_eq!(v2_probe["schema_version"], 3);
         assert!(v2_probe["results"]["DIRECT"].is_object());
         let _ = stop_tx.send(());
         task.await.unwrap().unwrap();

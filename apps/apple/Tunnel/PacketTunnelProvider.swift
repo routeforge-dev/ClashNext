@@ -368,7 +368,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }()
             guard let owned else {
                 return Self.jsonBytes([
-                    "schema_version": 2,
+                    "schema_version": 3,
                     "origin": "live_runtime",
                     "status": "error",
                     "error": ["category": "invalid_query"]

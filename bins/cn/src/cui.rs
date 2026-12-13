@@ -21,7 +21,7 @@ pub(crate) struct CuiArgs {
     /// Probe timeout in milliseconds (`t`).
     #[arg(long, default_value_t = 4000)]
     pub timeout_ms: u64,
-    /// Emit structured Contract v2 JSON confirmation after selection.
+    /// Emit structured Contract v3 JSON confirmation after selection.
     #[arg(long)]
     pub json: bool,
 }
@@ -1125,7 +1125,14 @@ mod imp {
             );
 
             RuntimeSnapshotV2 {
-                schema_version: 2,
+                schema_version: cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
+                capabilities: cn_client::Capabilities::for_host(
+                    cn_client::TakeoverCapabilities {
+                        local_port: true,
+                        ..Default::default()
+                    },
+                    true,
+                ),
                 origin: "live_runtime".to_owned(),
                 status: "ok".to_owned(),
                 sampled_unix_ms: 1_700_000_001_000,
@@ -1133,6 +1140,8 @@ mod imp {
                 engine: "rust-native".to_owned(),
                 rule_count: 4,
                 takeover: TakeoverSnapshotV2 {
+                    mode: cn_client::TakeoverMode::LocalPort,
+                    available: vec![cn_client::TakeoverMode::LocalPort],
                     proxy_listening: true,
                     listen_addr: Some("127.0.0.1:7890".to_owned()),
                     tun_active: false,

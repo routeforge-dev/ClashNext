@@ -34,7 +34,7 @@ class FixtureInstrumentation : Instrumentation() {
                 .contract(2, "offline_profile")
             check(trace.getJSONObject("input").getString("target") == "example.org")
             check(Tunnel.state.value.phase == Phase.Offline && Tunnel.session == null)
-            val diagnosticInput = org.json.JSONObject("""{"schema_version":2,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
+            val diagnosticInput = org.json.JSONObject("""{"schema_version":3,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
             val report = diagnostics(VpnState(Phase.Live, diagnosticInput))
             check("mode_changed" in report && "fixture-private" !in report)
             val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))

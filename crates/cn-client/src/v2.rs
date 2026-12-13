@@ -1,4 +1,4 @@
-//! Client Contract v2: shared runtime snapshot, route trace (offline & live),
+//! Client Contract v3: shared runtime snapshot, route trace (offline & live),
 //! and static profile diff schemas consumed by CLI, CUI/TUI, HTTP controller, and FFI.
 
 use crate::MAX_PROFILE_BYTES;
@@ -20,7 +20,73 @@ use std::{
     path::Path,
 };
 
-pub const RUNTIME_CONTRACT_SCHEMA_VERSION: u32 = 2;
+pub const RUNTIME_CONTRACT_SCHEMA_VERSION: u32 = 3;
+pub const RUNTIME_CONTRACT_MIN_SUPPORTED: u32 = 2;
+
+fn runtime_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(d)?;
+    if (RUNTIME_CONTRACT_MIN_SUPPORTED..=RUNTIME_CONTRACT_SCHEMA_VERSION).contains(&version) {
+        Ok(version)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "unsupported runtime schema_version {version}"
+        )))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeoverMode {
+    Tun,
+    SystemProxy,
+    LocalPort,
+    #[default]
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeoverCapabilities {
+    pub tun: bool,
+    pub system_proxy: bool,
+    pub local_port: bool,
+}
+
+impl TakeoverCapabilities {
+    pub fn available(self) -> Vec<TakeoverMode> {
+        [
+            self.tun.then_some(TakeoverMode::Tun),
+            self.system_proxy.then_some(TakeoverMode::SystemProxy),
+            self.local_port.then_some(TakeoverMode::LocalPort),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub takeover: TakeoverCapabilities,
+    pub requests: bool,
+    pub modules: bool,
+    pub rewrite: bool,
+    pub scripts: bool,
+    pub mitm: bool,
+    pub subscriptions: bool,
+    pub traffic_history: bool,
+    pub path_probe: bool,
+}
+
+impl Capabilities {
+    /// Declare verified host support, never inferred from OS or edition alone.
+    pub fn for_host(takeover: TakeoverCapabilities, traffic_history: bool) -> Self {
+        Self {
+            takeover,
+            traffic_history,
+            ..Self::default()
+        }
+    }
+}
 
 const MAX_GROUP_HOPS: usize = 32;
 const MAX_DIALER_HOPS: usize = 8;
@@ -73,6 +139,8 @@ pub struct FakeIpPoolSnapshotV2 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeoverSnapshotV2 {
+    pub mode: TakeoverMode,
+    pub available: Vec<TakeoverMode>,
     pub proxy_listening: bool,
     pub listen_addr: Option<String>,
     pub tun_active: bool,
@@ -157,13 +225,17 @@ pub struct ConnectionSnapshotV2 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSnapshotV2 {
+    #[serde(deserialize_with = "runtime_version")]
     pub schema_version: u32,
+    #[serde(default)]
+    pub capabilities: Capabilities,
     pub origin: String,
     pub status: String,
     pub sampled_unix_ms: u64,
     pub mode: String,
     pub engine: String,
     pub rule_count: u32,
+    #[serde(deserialize_with = "read_takeover")]
     pub takeover: TakeoverSnapshotV2,
     pub traffic: TrafficSnapshotV2,
     pub counts: CountsSnapshotV2,
@@ -172,6 +244,22 @@ pub struct RuntimeSnapshotV2 {
     pub nodes: BTreeMap<String, RuntimeNodeSnapshotV2>,
     pub connections: Vec<ConnectionSnapshotV2>,
     pub events: Vec<RuntimeEvent>,
+}
+
+fn read_takeover<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TakeoverSnapshotV2, D::Error> {
+    let mut value = Value::deserialize(d)?;
+    if let Some(fields) = value.as_object_mut() {
+        let mode = if fields.get("tun_active") == Some(&Value::Bool(true)) {
+            TakeoverMode::Tun
+        } else if fields.get("proxy_listening") == Some(&Value::Bool(true)) {
+            TakeoverMode::LocalPort
+        } else {
+            TakeoverMode::Off
+        };
+        fields.entry("mode").or_insert_with(|| json!(mode));
+        fields.entry("available").or_insert_with(|| json!([]));
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +312,7 @@ pub struct TraceOutboundHopV2 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteTraceV2 {
+    #[serde(deserialize_with = "runtime_version")]
     pub schema_version: u32,
     pub origin: String,
     pub status: String,
@@ -316,6 +405,7 @@ pub struct TargetRouteChangeV2 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileDiffV2 {
+    #[serde(deserialize_with = "runtime_version")]
     pub schema_version: u32,
     pub origin: String,
     pub status: String,
@@ -1091,6 +1181,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_capabilities_require_explicit_support() {
+        for (host, tun, local_port) in [
+            ("apple", true, false),
+            ("android", true, false),
+            ("harmony", true, false),
+            ("windows", false, true),
+            ("linux", false, true),
+            ("cli", false, true),
+        ] {
+            let takeover = TakeoverCapabilities {
+                tun,
+                local_port,
+                system_proxy: false,
+            };
+            let caps = Capabilities::for_host(takeover, true);
+            assert_eq!(
+                caps,
+                Capabilities {
+                    takeover,
+                    traffic_history: true,
+                    ..Default::default()
+                },
+                "{host}"
+            );
+            assert_eq!(
+                takeover.available(),
+                if tun {
+                    vec![TakeoverMode::Tun]
+                } else {
+                    vec![TakeoverMode::LocalPort]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_snapshot_derives_mode_without_granting_capabilities() {
+        let mut doc = json!({
+            "schema_version":2, "origin":"live_runtime", "status":"ok", "sampled_unix_ms":0,
+            "mode":"rule", "engine":"rust", "rule_count":0,
+            "takeover":{"network_scope":"local", "dns_enabled":false, "sniff_enabled":false},
+            "traffic":{"up_bps":0,"down_bps":0,"bytes_uploaded":0,"bytes_downloaded":0,"history":[]},
+            "counts":{"active_connections":0,"total_connections":0,"direct_connections":0,"proxied_connections":0,"rejected_connections":0},
+            "groups":{},"group_order":[],"nodes":{},"connections":[],"events":[]
+        });
+        for (tun, listening, mode) in [
+            (false, false, TakeoverMode::Off),
+            (false, true, TakeoverMode::LocalPort),
+            (true, true, TakeoverMode::Tun),
+        ] {
+            doc["takeover"]["tun_active"] = json!(tun);
+            doc["takeover"]["proxy_listening"] = json!(listening);
+            let mut snap: RuntimeSnapshotV2 = serde_json::from_value(doc.clone()).unwrap();
+            assert_eq!(snap.capabilities, Capabilities::default());
+            assert_eq!(snap.takeover.mode, mode);
+            assert!(snap.takeover.available.is_empty());
+            snap.schema_version = 3;
+            assert_eq!(
+                serde_json::from_value::<RuntimeSnapshotV2>(json!(snap)).unwrap(),
+                snap
+            );
+        }
+        for version in [1, 4] {
+            doc["schema_version"] = json!(version);
+            assert!(serde_json::from_value::<RuntimeSnapshotV2>(doc.clone()).is_err());
+        }
+    }
+
+    #[test]
     fn offline_trace_follows_groups_dialer_proxy_chains_and_global_direct_modes_without_leaking_secrets(
     ) {
         let yaml = b"\
@@ -1129,7 +1288,7 @@ rules:
             ..Query::default()
         };
         let trace = trace_offline("clash", yaml, &q_chain);
-        assert_eq!(trace["schema_version"], 2);
+        assert_eq!(trace["schema_version"], 3);
         assert_eq!(trace["origin"], "offline_profile");
         assert_eq!(trace["status"], "ok");
         assert_eq!(trace["mode"], "rule");
@@ -1240,7 +1399,7 @@ rules:
             "other.example".to_string(),
         ];
         let diff = diff_profiles("clash", old_yaml, "clash", new_yaml, &samples);
-        assert_eq!(diff["schema_version"], 2);
+        assert_eq!(diff["schema_version"], 3);
         assert_eq!(diff["status"], "ok");
         assert_eq!(diff["nodes"]["added"][0]["name"], "jp-1");
         assert_eq!(diff["nodes"]["removed"][0]["name"], "sg-1");

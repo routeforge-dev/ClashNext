@@ -68,10 +68,16 @@ public sealed class Runtime : IDisposable
     {
         if (!Running) throw new InvalidOperationException();
         var result = JsonNode.Parse(await controller!.GetStringAsync(resource))!.AsObject();
-        if ((int?)result["schema_version"] != 2 || (string?)result["origin"] != "live_runtime" ||
+        if ((int?)result["schema_version"] is not (2 or 3) || (string?)result["origin"] != "live_runtime" ||
             (string?)result["status"] != "ok") throw new InvalidDataException();
         return result;
     }
+
+    public record TakeoverCapabilities(bool tun, bool system_proxy, bool local_port);
+    public record RuntimeCapabilities(TakeoverCapabilities takeover, bool requests, bool modules,
+        bool rewrite, bool scripts, bool mitm, bool subscriptions, bool traffic_history, bool path_probe);
+    public static RuntimeCapabilities? Capabilities(JsonObject snapshot) =>
+        snapshot["capabilities"]?.Deserialize<RuntimeCapabilities>();
 
     public Task<JsonObject> Snapshot() => Live("v2/snapshot");
     public Task<JsonObject> Trace(string host)

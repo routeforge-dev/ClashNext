@@ -125,7 +125,7 @@ struct InspectedProfile: Sendable, Equatable {
     let compiledRuleCount: UInt32?
 }
 
-// MARK: - Client Contract v2 Runtime Snapshot
+// MARK: - Client Contract v3 Runtime Snapshot
 
 struct ExitObservationV2: Codable, Sendable, Equatable {
     let exit_ip: String
@@ -151,7 +151,17 @@ struct FakeIpPoolSnapshotV2: Codable, Sendable, Equatable {
     let ipv6_capacity: Int
 }
 
+struct RuntimeCapabilities: Codable, Sendable, Equatable {
+    struct Takeover: Codable, Sendable, Equatable {
+        let tun, system_proxy, local_port: Bool
+    }
+    let takeover: Takeover
+    let requests, modules, rewrite, scripts, mitm, subscriptions, traffic_history, path_probe: Bool
+}
+
 struct TakeoverSnapshotV2: Codable, Sendable, Equatable {
+    let mode: String?
+    let available: [String]?
     let proxy_listening: Bool
     let listen_addr: String?
     let tun_active: Bool
@@ -268,6 +278,7 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let engine: String
     let rule_count: UInt32
     let takeover: TakeoverSnapshotV2
+    let capabilities: RuntimeCapabilities?
     let traffic: TrafficSnapshotV2
     let counts: CountsSnapshotV2
     let groups: [String: GroupSnapshotV2]
@@ -293,7 +304,7 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     }
 }
 
-// MARK: - Client Contract v2 Route Trace & Profile Diff
+// MARK: - Client Contract v3 Route Trace & Profile Diff
 
 struct ContractErrorV2: Codable, Sendable, Equatable {
     let category: String

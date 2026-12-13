@@ -260,7 +260,7 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
         "stream.corp.test",
         "--json",
     ]);
-    assert_eq!(diff_json["schema_version"], 2);
+    assert_eq!(diff_json["schema_version"], 3);
     assert_eq!(diff_json["origin"], "offline_profile");
     assert_eq!(diff_json["status"], "ok");
     assert_eq!(diff_json["nodes"]["added"][0]["name"], "s2-chained");
@@ -294,7 +294,7 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
         "443",
         "--json",
     ]);
-    assert_eq!(trace_off["schema_version"], 2);
+    assert_eq!(trace_off["schema_version"], 3);
     assert_eq!(trace_off["origin"], "offline_profile");
     assert_eq!(trace_off["dns_step"]["status"], "estimated");
     assert_eq!(trace_off["rule_step"]["rule_index"], 0);
@@ -387,7 +387,7 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
         "s31-secret",
         "--json",
     ]);
-    assert_eq!(nodes_doc["schema_version"], 2);
+    assert_eq!(nodes_doc["schema_version"], 3);
     let s2_node = &nodes_doc["nodes"]["s2-chained"];
     assert_eq!(s2_node["healthy"], true);
     assert!(s2_node["handshake_rtt_ms"].as_u64().is_some());
@@ -491,7 +491,13 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
         "s31-secret",
         "--json",
     ]);
-    assert_eq!(status_doc["schema_version"], 2);
+    assert_eq!(status_doc["schema_version"], 3);
+    assert_eq!(status_doc["capabilities"]["takeover"]["local_port"], true);
+    assert_eq!(status_doc["takeover"]["mode"], "local_port");
+    assert_eq!(
+        status_doc["takeover"]["available"],
+        serde_json::json!(["local_port"])
+    );
     assert_eq!(status_doc["takeover"]["proxy_listening"], true);
     assert_eq!(status_doc["counts"]["active_connections"], 1);
     assert!(
