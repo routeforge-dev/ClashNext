@@ -1,6 +1,7 @@
 mod cui;
 mod doctor;
 mod live_cli;
+mod module;
 mod sub;
 mod tui;
 mod update_rules;
@@ -53,6 +54,9 @@ enum Command {
     /// Update or list subscription providers.
     #[command(subcommand)]
     Sub(sub::Action),
+    /// Inspect Surge `.sgmodule` / Egern modules or apply them to a profile.
+    #[command(subcommand)]
+    Module(module::Action),
     /// Inspect profile integrity, DNS, TLS, outbounds, and the running controller.
     Doctor(doctor::Args),
     /// Explain, compile, or update routing rules.
@@ -682,6 +686,7 @@ async fn serve_control(
 fn run() -> Result<Option<Value>, String> {
     match Cli::parse().command {
         Command::Sub(action) => sub::run(action).map(Some),
+        Command::Module(action) => module::run(action),
         Command::Doctor(args) => doctor::run(args).map(Some),
         Command::Rules(RulesAction::Update(args)) => update_rules::run(args).map(Some),
         Command::Rules(RulesAction::Explain(args)) => {

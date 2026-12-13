@@ -1,6 +1,7 @@
 pub mod clash;
 pub mod export;
 pub mod model;
+pub mod modules;
 pub mod overrides;
 pub mod providers;
 pub mod singbox;
