@@ -169,6 +169,44 @@ enum ConnectionSortOrder: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+/// How the single connection switch takes over traffic. Chosen in Settings, persisted, and
+/// applied only when the user turns the switch on.
+enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
+    case tun
+    case localPort
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tun: "增强模式（系统 VPN）"
+        case .localPort: "仅本地端口"
+        }
+    }
+
+    var scope: String {
+        switch self {
+        case .tun: "范围：整台设备的流量都经过 ClashNext。"
+        case .localPort: "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。"
+        }
+    }
+}
+
+/// The five states of the one connection switch.
+enum ConnectionPhase: Equatable, Sendable {
+    case off, connecting, on, stopping, failed(String)
+
+    var label: String {
+        switch self {
+        case .off: "未连接"
+        case .connecting: "正在连接"
+        case .on: "已连接"
+        case .stopping: "正在断开"
+        case .failed: "连接失败"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ClashNextStore {
@@ -219,6 +257,13 @@ final class ClashNextStore {
     private(set) var isTunnelBusy = false
     private(set) var vpnEntitlementRequired = false
     private(set) var tunnelNotice: String?
+
+    // Single connection switch
+    private(set) var takeoverMethod: TakeoverMethod = {
+        let raw = UserDefaults.standard.string(forKey: "client.takeover") ?? ""
+        return TakeoverMethod(rawValue: raw) ?? .localPort
+    }()
+    private(set) var connectionFailure: String?
 
     // Feedback banners
     private(set) var statusBanner: String?
@@ -562,6 +607,61 @@ final class ClashNextStore {
     }
 
     // MARK: - Takeover Layer 1: In-Process Local Mixed Proxy (`CNRuntimeHandle`)
+
+    var connectionPhase: ConnectionPhase {
+        if let failure = connectionFailure { return .failed(failure) }
+        switch takeoverMethod {
+        case .localPort:
+            if isLocalRuntimeBusy { return isLocalRuntimeRunning ? .stopping : .connecting }
+            return isLocalRuntimeRunning ? .on : .off
+        case .tun:
+            switch vpnStatus {
+            case .connected: return .on
+            case .connecting, .reasserting: return .connecting
+            case .disconnecting: return .stopping
+            default: return isTunnelBusy ? .connecting : .off
+            }
+        }
+    }
+
+    var canToggleConnection: Bool {
+        switch takeoverMethod {
+        case .localPort: return !isLocalRuntimeBusy
+        case .tun: return canStopSystemTunnel || canStartSystemTunnel
+        }
+    }
+
+    /// The one connect/disconnect action. It starts only the takeover chosen in Settings.
+    func toggleConnection() async {
+        connectionFailure = nil
+        switch takeoverMethod {
+        case .localPort:
+            await toggleLocalRuntime()
+            if !isLocalRuntimeRunning, let error = errorBanner { connectionFailure = error }
+        case .tun:
+            if canStopSystemTunnel {
+                stopSystemTunnel()
+            } else {
+                await startSystemTunnel()
+                if vpnStatus != .connected, vpnStatus != .connecting, let notice = tunnelNotice,
+                   !notice.hasSuffix("requested.") {
+                    connectionFailure = notice
+                }
+            }
+        }
+    }
+
+    /// Saves the takeover method. A running connection is stopped and restarted with the new
+    /// method; otherwise it applies on the next connect.
+    func saveTakeoverMethod(_ method: TakeoverMethod) async {
+        guard method != takeoverMethod else { return }
+        let wasOn = connectionPhase == .on
+        if wasOn { await toggleConnection() }
+        takeoverMethod = method
+        UserDefaults.standard.set(method.rawValue, forKey: "client.takeover")
+        connectionFailure = nil
+        if wasOn { await toggleConnection() }
+    }
 
     func toggleLocalRuntime() async {
         if isLocalRuntimeRunning {

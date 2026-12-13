@@ -153,16 +153,11 @@ struct MacRouteStatusMenu: View {
             Text(local ? "本地代理 / 127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
             Text(store.systemTunnelStatusLabel)
             Text("下载 \(InstrumentFormat.rate(store.snapshot?.traffic.down_bps)) / 上传 \(InstrumentFormat.rate(store.snapshot?.traffic.up_bps))")
-            Button(local ? "停止本地代理" : "启动本地代理") {
-                Task { await store.toggleLocalRuntime() }
+            Text("\(store.connectionPhase.label) · \(store.takeoverMethod.title)")
+            Button(store.connectionPhase == .on ? "断开" : "连接") {
+                Task { await store.toggleConnection() }
             }
-            .disabled(store.isLocalRuntimeBusy)
-            if store.canStopSystemTunnel {
-                Button("断开系统隧道") { store.stopSystemTunnel() }
-            } else {
-                Button("连接系统隧道") { Task { await store.startSystemTunnel() } }
-                    .disabled(!store.canStartSystemTunnel)
-            }
+            .disabled(!store.canToggleConnection)
         }
 
         Section("路由") {

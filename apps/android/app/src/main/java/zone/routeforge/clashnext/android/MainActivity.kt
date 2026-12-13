@@ -313,6 +313,10 @@ private val Phase.label: String get() = when (this) {
                             }
                         }
                         Page.More -> {
+                            Panel("接管方式", "TAKEOVER") {
+                                Reading("系统 VPN（正在使用）")
+                                Text("范围：整台设备的流量都经过 ClashNext。Android 只支持系统 VPN 接管，首页的连接开关启动它。")
+                            }
                             Panel("外观", "APPEARANCE") {
                                 Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf("浅色", "深色", "跟随系统").forEach { name ->
@@ -363,7 +367,15 @@ private val Phase.label: String get() = when (this) {
                 Counter("活跃连接", counts?.field("active_connections") ?: "—", Modifier.weight(1f))
                 Counter("生效规则", snapshot?.field("rule_count") ?: "—", Modifier.weight(1f))
             }
-            Action(if (vpn.phase == Phase.Offline) "连接 VPN" else "断开 VPN", Modifier.fillMaxWidth(),
+            // The only connect control. A non-empty note after an attempt is a failure; the
+            // same button retries.
+            val failed = vpn.phase == Phase.Offline && vpn.note.isNotEmpty()
+            if (failed) Text("连接失败：${vpn.note}", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Action(when {
+                    failed -> "重试 连接 VPN"
+                    vpn.phase == Phase.Offline -> "连接 VPN"
+                    else -> "断开 VPN"
+                }, Modifier.fillMaxWidth(),
                 enabled = when (vpn.phase) {
                     Phase.Offline -> inspector.profile != null && inspector.comparison == null && !inspector.busy
                     Phase.Live, Phase.Starting -> true

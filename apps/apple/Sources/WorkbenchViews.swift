@@ -322,24 +322,33 @@ struct CoreStatusCard: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         let running = store.isLocalRuntimeRunning
+        let phase = store.connectionPhase
         InstrumentPlane(strongRule: true, padding: 16) {
-            InstrumentEyebrow("LOCAL RUNTIME")
-            Text(running ? "本地核心运行中" : "本地核心已停止")
+            InstrumentEyebrow("CONNECTION")
+            Text(phase.label)
                 .font(.title2.bold())
                 .foregroundStyle(palette.inkPrimary)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("connection-state")
+            Text(store.takeoverMethod.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.inkSecondary)
             if running {
                 Text("LISTENING 127.0.0.1:\(store.localProxyPort)")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(palette.inkSecondary)
                     .accessibilityIdentifier("local-runtime-active-badge")
             }
-            Button(running ? "停止核心" : "启动核心") {
-                Task { await store.toggleLocalRuntime() }
+            if case .failed(let reason) = phase {
+                Text(reason).font(.caption).foregroundStyle(palette.inkSecondary)
+            }
+            // The only connect control. The takeover method is chosen in Settings.
+            Button(Self.switchTitle(phase)) {
+                Task { await store.toggleConnection() }
             }
             .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-            .disabled(store.isLocalRuntimeBusy)
-            .accessibilityIdentifier("toggle-local-runtime")
+            .disabled(!store.canToggleConnection)
+            .accessibilityIdentifier(store.takeoverMethod == .localPort ? "toggle-local-runtime" : "connection-switch")
 
             InstrumentRule()
             VStack(alignment: .leading, spacing: 5) {
@@ -355,6 +364,18 @@ struct CoreStatusCard: View {
                         .foregroundStyle(palette.inkSecondary)
                 }
             }
+        }
+    }
+}
+
+extension CoreStatusCard {
+    static func switchTitle(_ phase: ConnectionPhase) -> String {
+        switch phase {
+        case .off: "连接"
+        case .connecting: "正在连接…"
+        case .on: "断开"
+        case .stopping: "正在断开…"
+        case .failed: "重试"
         }
     }
 }
@@ -411,15 +432,8 @@ struct TakeoverControlPlaneView: View {
                 if let notice = store.tunnelNotice {
                     Text(notice).font(.caption).foregroundStyle(.secondary)
                 }
-                InstrumentActionRow {
-                    Button("启动系统隧道") { Task { await store.startSystemTunnel() } }
-                        .buttonStyle(InstrumentButtonStyle())
-                        .disabled(!store.canStartSystemTunnel)
-                    if store.canStopSystemTunnel {
-                        Button("停止系统隧道") { store.stopSystemTunnel() }
-                            .buttonStyle(InstrumentButtonStyle())
-                    }
-                }
+                Text("在“设置 › 接管方式”中选择增强模式后，用首页的连接开关启动。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             #if os(macOS)
             InstrumentRule()
@@ -1061,6 +1075,7 @@ struct ClientSettingsView: View {
                 Toggle("菜单栏显示下载速率", isOn: $menuRate).toggleStyle(InstrumentToggleStyle())
                 #endif
             }
+            TakeoverSettingsPlane(store: store)
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "NETWORK STATUS", title: "网络状态")
                 LabeledContent("监听地址", value: store.snapshot?.takeover.listen_addr ?? "未观测")
@@ -1069,6 +1084,64 @@ struct ClientSettingsView: View {
                 InstrumentRule()
                 LabeledContent("网络范围", value: store.snapshot?.takeover.network_scope ?? "未观测")
             }
+        }
+    }
+}
+
+/// Settings › 接管方式. Picking an option is a draft; saving explains the impact first.
+@MainActor
+struct TakeoverSettingsPlane: View {
+    let store: ClashNextStore
+    @State private var draft: TakeoverMethod?
+    @State private var confirmReconnect = false
+
+    var body: some View {
+        let current = store.takeoverMethod
+        let selected = draft ?? current
+        InstrumentPlane {
+            InstrumentHeading(eyebrow: "TAKEOVER", title: "接管方式")
+            ForEach(TakeoverMethod.allCases) { method in
+                Button {
+                    draft = method == current ? nil : method
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(method.title + (method == current ? "（正在使用）" : ""))
+                        Text(method.scope).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(InstrumentButtonStyle(selected: selected == method))
+                .accessibilityAddTraits(selected == method ? .isSelected : [])
+                .accessibilityIdentifier("takeover-\(method.rawValue)")
+            }
+            if let draft {
+                InstrumentRule()
+                Text(store.connectionPhase == .on
+                     ? "保存后会断开并用新方式重新连接，约 2 秒中断。"
+                     : "保存后下次连接生效。")
+                    .font(.caption)
+                InstrumentActionRow {
+                    Button("保存") {
+                        if store.connectionPhase == .on {
+                            confirmReconnect = true
+                        } else {
+                            Task { await store.saveTakeoverMethod(draft); self.draft = nil }
+                        }
+                    }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .accessibilityIdentifier("takeover-save")
+                    Button("取消") { self.draft = nil }
+                        .buttonStyle(InstrumentButtonStyle())
+                }
+            }
+        }
+        .confirmationDialog("断开并重新连接？", isPresented: $confirmReconnect, titleVisibility: .visible) {
+            Button("断开并重连") {
+                if let draft { Task { await store.saveTakeoverMethod(draft); self.draft = nil } }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("切换接管方式会中断当前连接约 2 秒。")
         }
     }
 }
