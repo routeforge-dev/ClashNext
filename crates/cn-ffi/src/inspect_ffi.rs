@@ -24,6 +24,53 @@ pub(crate) fn json_result(
         .unwrap_or(ptr::null_mut())
 }
 
+/// # Safety
+/// Non-null pointers within the header's bounds must be readable for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_patch_json(
+    profile: *const u8,
+    len: usize,
+    key: *const u8,
+    key_len: usize,
+    value: *const u8,
+    value_len: usize,
+) -> *mut c_char {
+    json_result(|| {
+        if profile.is_null() || key.is_null() || value.is_null()
+            || !(1..=cn_ir::edit::EDIT_LIMIT).contains(&len)
+            || !(1..=16).contains(&key_len) || !(1..=16).contains(&value_len)
+        {
+            return None;
+        }
+        let source = str::from_utf8(unsafe { slice::from_raw_parts(profile, len) }).ok()?;
+        let field = str::from_utf8(unsafe { slice::from_raw_parts(key, key_len) }).ok()?;
+        let text = str::from_utf8(unsafe { slice::from_raw_parts(value, value_len) }).ok()?;
+        serde_json::to_value(cn_ir::edit::clash_patch(source, field, text).ok()?).ok()
+    })
+}
+
+#[test]
+fn offline_patch_returns_only_a_bounded_byte_edit() {
+    let source = "# 示例\r\nsecret: private\r\nmode: 'rule' # keep";
+    let call = |ptr, len, key: &[u8], value: &[u8]| unsafe {
+        cn_profile_patch_json(ptr, len, key.as_ptr(), key.len(), value.as_ptr(), value.len())
+    };
+    let ptr = source.as_ptr();
+    let len = source.len();
+    let raw = call(ptr, len, b"mode", b"global");
+    assert!(!raw.is_null());
+    let result = unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes();
+    let patch: Value = serde_json::from_slice(result).unwrap();
+    unsafe { cn_json_free(raw) };
+    let start = source.find("rule").unwrap();
+    assert_eq!(patch, json!({"start":start,"end":start+4,"replacement":"global"}));
+    assert!(call(ptr, len, b"secret", b"other").is_null());
+    assert!(call(ptr, len, b"mode", b"rule").is_null());
+    assert!(call(ptr, len, b"mode", &[0xff]).is_null());
+    assert!(call(ptr::null(), len, b"mode", b"global").is_null());
+    assert!(call(ptr, usize::MAX, b"mode", b"global").is_null());
+}
+
 fn format_slug(format: u32) -> &'static str {
     match format {
         CN_FORMAT_CLASH => "clash",

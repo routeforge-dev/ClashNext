@@ -14,6 +14,22 @@ fn report(profile: &Path, args: &[&str], success: bool) -> Value {
 }
 
 #[test]
+fn structured_patch_is_read_only_and_does_not_echo_the_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("draft.yaml");
+    let source = "# 示例\r\nsecret: private\r\nmixed-port: 7890 # keep";
+    fs::write(&profile, source).unwrap();
+    let patch = report(
+        &profile,
+        &["profile", "patch", "--field", "mixed-port", "--value", "8080"],
+        true,
+    );
+    let start = source.find("7890").unwrap();
+    assert_eq!(patch, json!({"start":start,"end":start+4,"replacement":"8080"}));
+    assert_eq!(fs::read_to_string(profile).unwrap(), source);
+}
+
+#[test]
 fn inspect_and_explain_replay_the_same_profile() {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../fixtures/client-contract/cases.json")).unwrap();
