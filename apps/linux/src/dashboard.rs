@@ -171,7 +171,7 @@ enum Message {
     Sample,
     Profile(bool),
     Preview(Result<(Source, String), String>),
-    Applied(Result<Source, String>),
+    Applied(Result<(Source, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
     ProbeUrl(String),
     ExitUrl(String),
     Probe(Option<String>),
@@ -198,6 +198,7 @@ struct Dashboard {
     ticks: u8,
     source: Source,
     preview: Option<Source>,
+    managed: Option<profile::Managed>,
     draft: Option<Draft>,
     starting: bool,
     search: String,
@@ -229,6 +230,7 @@ pub fn run(
     path: Option<PathBuf>,
     source: Source,
     dark: bool,
+    managed: Option<profile::Managed>,
 ) -> iced::Result {
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
         .default_font(CJK)
@@ -249,6 +251,7 @@ pub fn run(
                 runtime,
                 listener,
                 source,
+                managed,
                 preview: None,
                 draft: None,
                 starting: false,
@@ -684,12 +687,19 @@ impl Dashboard {
                 if let Some(source) = self.preview.take() {
                     self.reading = true;
                     let runtime = self.runtime.clone();
+                    let managed = self.draft.as_ref().and(self.managed.clone());
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 let ir = profile::parse(source.0, &source.1)?;
+                                if let Some(document) = managed {
+                                    let outcome = document.commit(&source.1, |verified| {
+                                        verified == &ir && runtime.reload_profile(verified).is_ok()
+                                    })?;
+                                    return Ok((source, Some(outcome)));
+                                }
                                 runtime.reload_profile(&ir).map_err(|_| "内核拒绝配置")?;
-                                Ok(source)
+                                Ok((source, None))
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()))
@@ -701,10 +711,30 @@ impl Dashboard {
             Message::Applied(result) => {
                 self.reading = false;
                 self.profile_report = match result {
-                    Ok(source) => {
+                    Ok((source, saved)) => {
+                        let notice = match saved {
+                            Some((revision, outcome)) => {
+                                if let Some(document) = self.managed.as_mut() {
+                                    document.advance(revision);
+                                }
+                                match outcome {
+                                    Ok(()) => "已保存并应用托管配置。",
+                                    Err(cn_client::profile_store::Error::AppliedWithoutCheckpoint) =>
+                                        "配置已生效，但无法保存恢复副本。",
+                                    Err(_) => {
+                                        self.profile_report = "配置已保存，未生效。当前会话仍使用原配置。".into();
+                                        return Task::none();
+                                    }
+                                }
+                            }
+                            None => {
+                                self.managed = None;
+                                "已应用预览的配置，仅本次会话。"
+                            }
+                        };
                         self.source = source;
                         self.draft = None;
-                        "已应用预览的配置".into()
+                        notice.into()
                     }
                     Err(e) => e,
                 };
@@ -1268,6 +1298,8 @@ impl Dashboard {
     }
 
     fn profile(&self) -> Column<'_, Message> {
+        let confirm = if self.managed.is_some() { "保存并应用" } else { "确认应用" };
+        let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Fields { offset, page, index, value }) = &self.draft {
             let ready = !self.reading && self.offline();
             let field = &page.fields[*index];
@@ -1312,7 +1344,7 @@ impl Dashboard {
                 caption(field_label(&field.path)), control,
                 row![action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
                     action("校验并比较", Tone::Panel, (ready && !value.is_empty()).then_some(Message::Profile(false))),
-                    action("确认应用", Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true)))].spacing(8),
+                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true)))].spacing(8),
                 mono(&self.profile_report),
             ].spacing(10);
         }
@@ -1323,9 +1355,9 @@ impl Dashboard {
                 self.draft_settings(),
                 row![
                     action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action("确认应用", Tone::Primary, ready.then_some(Message::Profile(true))),
+                    action(confirm, Tone::Primary, ready.then_some(Message::Profile(true))),
                 ].spacing(8),
-                caption(if self.reading { "处理中…" } else { "仅本次会话" }),
+                caption(if self.reading { "处理中…" } else { scope }),
                 mono(&self.profile_report),
             ].spacing(12);
         }
@@ -1336,9 +1368,9 @@ impl Dashboard {
                 row![
                     action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
                     action("校验并比较", Tone::Panel, ready.then_some(Message::Profile(false))),
-                    action("确认应用", Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true))),
+                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true))),
                 ].spacing(8),
-                caption(if self.reading { "处理中…" } else { "UTF-8 · 256 KiB · 仅本次会话" }),
+                caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 · 256 KiB · {scope}") }),
                 text_editor(content).height(300).font(CJK).on_action(Message::Edit),
                 mono(&self.profile_report),
             ].spacing(12);
@@ -1349,7 +1381,7 @@ impl Dashboard {
             panel(column![
                 heading("LOCAL PROFILE", "本地配置", 20),
                 action(
-                    if self.offline() { "编辑本次配置副本" } else { "断开后可编辑" },
+                    if !self.offline() { "断开后可编辑" } else if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" },
                     Tone::Panel,
                     (!self.reading && self.offline()).then_some(Message::BeginEdit),
                 ),
