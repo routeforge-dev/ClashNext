@@ -29,12 +29,14 @@ fn http_is_opt_in_and_bounded() {
     let get = "$httpClient.get('https://fixture.invalid', (err,res)=>$done(!!err && res===null))";
     let denied = dispatch(Event::Generic, get, "{}", None).unwrap();
     assert_eq!(denied["result"], true);
-    let handler = Box::new(|request: &serde_json::Value, deadline: std::time::Instant| {
-        assert!(deadline > std::time::Instant::now());
-        let expected = json!({"method":"POST","url":"https://fixture.invalid","body":"input"});
-        assert_eq!(request, &expected);
-        Some(json!({"status":201,"body":"fixture"}))
-    });
+    let handler = Box::new(
+        |request: &serde_json::Value, deadline: std::time::Instant| {
+            assert!(deadline > std::time::Instant::now());
+            let expected = json!({"method":"POST","url":"https://fixture.invalid","body":"input"});
+            assert_eq!(request, &expected);
+            Some(json!({"status":201,"body":"fixture"}))
+        },
+    );
     let post = r#"
         if ('__send' in globalThis) throw Error();
         $httpClient.post({url:'https://fixture.invalid',body:'input',method:'GET'},
