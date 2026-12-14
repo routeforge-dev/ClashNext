@@ -58,7 +58,8 @@ jobs:
           export AR_aarch64_linux_android="$tools/llvm-ar"
           rustup toolchain install 1.82.0 --profile minimal --target aarch64-linux-android
           cargo +stable generate-lockfile
-          cargo +1.82.0 build --release --locked --lib --target aarch64-linux-android
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$tools/../sysroot"
+          cargo +1.82.0 build --release --locked --lib --features bindgen --target aarch64-linux-android
           ls -l target/aarch64-linux-android/release/
 
   ohos:
@@ -91,7 +92,8 @@ jobs:
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-Clink-arg=--target=aarch64-linux-ohos -Clink-arg=--sysroot=$sysroot"
           rustup toolchain install 1.82.0 --profile minimal --target aarch64-unknown-linux-ohos
           cargo +stable generate-lockfile
-          cargo +1.82.0 build --release --locked --lib --target aarch64-unknown-linux-ohos
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=$sysroot"
+          cargo +1.82.0 build --release --locked --lib --features bindgen --target aarch64-unknown-linux-ohos
           ls -l target/aarch64-unknown-linux-ohos/release/
 
   ios:
@@ -107,6 +109,6 @@ jobs:
           rustup toolchain install 1.82.0 --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim
           cargo +stable generate-lockfile
           for t in aarch64-apple-ios aarch64-apple-ios-sim; do
-            cargo +1.82.0 build --release --locked --lib --target "$t"
+            cargo +1.82.0 build --release --locked --lib --features bindgen --target "$t"
             ls -l "target/$t/release/"
           done
