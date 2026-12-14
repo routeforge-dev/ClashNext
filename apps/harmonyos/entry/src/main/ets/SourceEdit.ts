@@ -1,4 +1,63 @@
 export const EDIT_LIMIT = 256 * 1024;
+export const PAGE_SIZE = 32;
+
+export interface EditField {
+  path: string;
+  kind: string;
+  label: string;
+}
+
+export interface FieldPage {
+  fields: EditField[];
+  total: number;
+  next: number | null;
+}
+
+function fieldInfo(path: string): EditField {
+  if (typeof path !== 'string' || path.length > 32) throw new Error('invalid path');
+  switch (path) {
+    case 'mode': return { path: path, kind: 'mode', label: '路由模式' };
+    case 'mixed-port': return { path: path, kind: 'port', label: '混合端口' };
+    case 'allow-lan': return { path: path, kind: 'bool', label: '局域网访问' };
+    case 'ipv6': return { path: path, kind: 'bool', label: 'IPv6' };
+    case 'log-level': return { path: path, kind: 'level', label: '日志级别' };
+    case 'dns.enable': return { path: path, kind: 'bool', label: 'DNS 开关' };
+    case 'dns.ipv6': return { path: path, kind: 'bool', label: 'DNS 解析 IPv6' };
+    case 'dns.enhanced-mode': return { path: path, kind: 'dns-mode', label: 'DNS 增强模式' };
+  }
+  const parts = path.split('.');
+  const n = Number(parts[1]);
+  if (!Number.isInteger(n) || n < 0 || n >= EDIT_LIMIT || String(n) !== parts[1]) throw new Error('invalid index');
+  if (path === `rule.${n}`) return { path: path, kind: 'rule', label: `第 ${n + 1} 条规则` };
+  if (path === `node.${n}.server` || path === `node.${n}.port`) {
+    return { path: path, kind: parts[2], label: `节点 ${n + 1} · ${parts[2] === 'port' ? '端口' : '地址'}` };
+  }
+  const m = Number(parts[3]);
+  if (Number.isInteger(m) && m >= 0 && m < EDIT_LIMIT && path === `group.${n}.member.${m}`) {
+    return { path: path, kind: 'member', label: `策略组 ${n + 1} · 成员 ${m + 1}` };
+  }
+  throw new Error('invalid path');
+}
+
+export function readFieldPage(json: string, offset: number): FieldPage {
+  const page = JSON.parse(json) as FieldPage;
+  if (!Number.isInteger(offset) || offset < 0 || offset % PAGE_SIZE !== 0 ||
+      !Number.isInteger(page.total) || page.total < offset || page.total > EDIT_LIMIT ||
+      (offset > 0 && page.total === offset) || !Array.isArray(page.fields) ||
+      page.fields.length !== Math.min(PAGE_SIZE, page.total - offset) ||
+      page.next !== (offset + PAGE_SIZE < page.total ? offset + PAGE_SIZE : null)) {
+    throw new Error('invalid page');
+  }
+  const fields: EditField[] = [];
+  const seen = new Set<string>();
+  for (const item of page.fields) {
+    const field = fieldInfo(item.path);
+    if (seen.has(field.path) || field.kind !== item.kind) throw new Error('invalid field');
+    seen.add(field.path);
+    fields.push(field);
+  }
+  return { fields: fields, total: page.total, next: page.next };
+}
 
 interface ScalarPatch {
   start: number;
@@ -7,10 +66,13 @@ interface ScalarPatch {
 }
 
 function validScalar(key: string, value: string): boolean {
-  if (key === 'mixed-port') return /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535;
-  if (key === 'mode') return ['rule', 'global', 'direct'].includes(value);
-  if (key === 'ipv6' || key === 'allow-lan') return value === 'true' || value === 'false';
-  return key === 'log-level' && ['debug', 'info', 'warning', 'error', 'silent'].includes(value);
+  const kind = fieldInfo(key).kind;
+  if (kind === 'port') return /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535;
+  if (kind === 'mode') return ['rule', 'global', 'direct'].includes(value);
+  if (kind === 'bool') return value === 'true' || value === 'false';
+  if (kind === 'level') return ['debug', 'info', 'warning', 'error', 'silent'].includes(value);
+  if (kind === 'dns-mode') return value === 'fake-ip' || value === 'redir-host';
+  return value.length > 0 && value.trim() === value && !/[\x00-\x1f\x7f-\x9f]/.test(value);
 }
 
 interface RuleCounts {
@@ -42,6 +104,9 @@ export class SourceEdit {
   private base: ArrayBuffer;
   private sample: boolean;
   private candidate: ArrayBuffer | null = null;
+  private revision: number = 0;
+  private pageText: string = '';
+  private paths: string[] = [];
 
   constructor(base: ArrayBuffer, sample: boolean) {
     if (base.byteLength > EDIT_LIMIT) throw new Error('size');
@@ -51,23 +116,57 @@ export class SourceEdit {
 
   invalidate(): void {
     this.candidate = null;
+    this.clearPage();
+  }
+
+  clearPage(): void {
+    this.revision++;
+    this.pageText = '';
+    this.paths = [];
+  }
+
+  page(text: string, offset: number, encode: (s: string) => ArrayBuffer, decode: (b: ArrayBuffer) => string,
+    request: (draft: ArrayBuffer, offset: number) => string): FieldPage {
+    this.clearPage();
+    const revision = this.revision;
+    if (!text.length || text.length > EDIT_LIMIT || !Number.isInteger(offset) || offset < 0 ||
+        offset > EDIT_LIMIT || offset % PAGE_SIZE !== 0) throw new Error('invalid page');
+    const draft = encode(text);
+    if (draft.byteLength > EDIT_LIMIT || decode(draft) !== text) throw new Error('encoding');
+    const page = readFieldPage(request(draft, offset), offset);
+    if (revision !== this.revision) throw new Error('stale page');
+    this.pageText = text;
+    this.paths = page.fields.map((field: EditField): string => field.path);
+    return page;
   }
 
   patch(text: string, key: string, value: string, encode: (s: string) => ArrayBuffer,
     decode: (b: ArrayBuffer) => string,
     request: (draft: ArrayBuffer, field: ArrayBuffer, scalar: ArrayBuffer) => string): string {
-    this.invalidate();
-    if (!text.length || text.length > EDIT_LIMIT || !validScalar(key, value)) throw new Error('invalid field');
+    this.candidate = null;
+    const revision = this.revision;
+    if ((key.includes('.') || this.pageText.length > 0) && (this.pageText !== text || !this.paths.includes(key))) {
+      throw new Error('stale page');
+    }
+    if (!text.length || text.length > EDIT_LIMIT || value.length > 1024 || !validScalar(key, value)) {
+      throw new Error('invalid field');
+    }
     const draft = encode(text);
     if (draft.byteLength > EDIT_LIMIT || decode(draft) !== text) throw new Error('encoding');
     const replacement = encode(value);
+    if (!replacement.byteLength || replacement.byteLength > 1024 || decode(replacement) !== value) {
+      throw new Error('invalid replacement');
+    }
     const result = JSON.parse(request(draft, encode(key), replacement)) as ScalarPatch;
+    if (revision !== this.revision) throw new Error('stale page');
     const start = result.start;
     const end = result.end;
     if (result.replacement !== value || !Number.isInteger(start) || !Number.isInteger(end) ||
-        start < 0 || end <= start || end > draft.byteLength || end - start > 16) throw new Error('invalid range');
+        start < 0 || end <= start || end > draft.byteLength) throw new Error('invalid range');
     const old = decode(draft.slice(start, end));
-    if (!validScalar(key, old) || old === value) throw new Error('invalid scalar');
+    if ((!key.includes('.') && !validScalar(key, old)) || /[\r\n]/.test(old) || old === value) {
+      throw new Error('invalid scalar');
+    }
     const size = draft.byteLength - (end - start) + replacement.byteLength;
     if (size > EDIT_LIMIT) throw new Error('size');
     const bytes = new Uint8Array(size);
@@ -76,11 +175,13 @@ export class SourceEdit {
     bytes.set(new Uint8Array(draft, end), start + replacement.byteLength);
     const updated = decode(bytes.buffer);
     if (!sameBytes(bytes.buffer, encode(updated))) throw new Error('encoding');
+    this.clearPage();
     return updated;
   }
 
   preview(data: ArrayBuffer, compare: (a: ArrayBuffer, b: ArrayBuffer) => string): string {
-    this.candidate = null;
+    this.invalidate();
+    const revision = this.revision;
     if (!data.byteLength || data.byteLength > EDIT_LIMIT || sameBytes(this.base, data)) {
       throw new Error('invalid draft');
     }
@@ -107,6 +208,7 @@ export class SourceEdit {
         if (pair[0] !== pair[1]) summary += `\n${key}  ${pair[0]} → ${pair[1]}`;
       }
     }
+    if (revision !== this.revision) throw new Error('stale edit');
     this.candidate = data;
     return summary;
   }
@@ -114,10 +216,12 @@ export class SourceEdit {
   resolve(apply: boolean, offline: boolean, current: ArrayBuffer | undefined,
     read: () => ArrayBuffer, publish: (data: ArrayBuffer, save: boolean) => void): void {
     if (apply) {
-      if (!offline || !this.candidate || current !== this.base ||
-          (!this.sample && !sameBytes(this.base, read()))) throw new Error('stale edit');
-      publish(this.candidate, !this.sample);
+      const candidate = this.candidate;
+      const revision = this.revision;
+      if (!offline || !candidate || current !== this.base || (!this.sample && !sameBytes(this.base, read())) ||
+          revision !== this.revision || candidate !== this.candidate) throw new Error('stale edit');
+      publish(candidate, !this.sample);
     }
-    this.candidate = null;
+    this.invalidate();
   }
 }

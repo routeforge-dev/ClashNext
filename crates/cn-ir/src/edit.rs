@@ -1,5 +1,8 @@
 //! Offline drafts only. Callers own session checks, review and publication.
 use crate::{clash::import_clash_yaml, model::RoutingMode};
+mod nested;
+mod fields;
+pub use fields::{clash_fields, FieldPage};
 
 pub const EDIT_LIMIT: usize = 256 * 1024;
 
@@ -45,6 +48,9 @@ impl ScalarPatch<'_> {
 pub fn clash_patch<'a>(source: &str, key: &str, value: &'a str) -> Result<ScalarPatch<'a>, EditError> {
     if source.len() > EDIT_LIMIT {
         return Err(EditError::TooLarge);
+    }
+    if key.len() <= 32 && key.contains('.') {
+        return nested::patch(source, key, value);
     }
     if value.len() > 16 || key.len() > 16 {
         return Err(EditError::Unsupported);

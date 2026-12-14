@@ -29,11 +29,18 @@ JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt
     release(env, b);
     return result(env, json);
 }
+JNIEXPORT jbyteArray JNICALL METHOD(fields)(JNIEnv *env, jobject self, jbyteArray profile, jint offset) {
+    if (offset < 0) return NULL;
+    Bytes p = borrow(env, profile, 256 * 1024);
+    char *json = p.ptr ? cn_profile_fields_json(p.ptr, p.len, (size_t)offset) : NULL;
+    release(env, p);
+    return result(env, json);
+}
 JNIEXPORT jbyteArray JNICALL METHOD(patch)(JNIEnv *env, jobject self, jbyteArray profile,
                                           jbyteArray key, jbyteArray value) {
     Bytes p = borrow(env, profile, 256 * 1024);
-    Bytes k = p.ptr ? borrow(env, key, 16) : (Bytes){0};
-    Bytes v = k.ptr ? borrow(env, value, 16) : (Bytes){0};
+    Bytes k = p.ptr ? borrow(env, key, 32) : (Bytes){0};
+    Bytes v = k.ptr ? borrow(env, value, 1024) : (Bytes){0};
     char *json = v.ptr ? cn_profile_patch_json(p.ptr, p.len, k.ptr, k.len, v.ptr, v.len) : NULL;
     release(env, v); release(env, k); release(env, p);
     return result(env, json);

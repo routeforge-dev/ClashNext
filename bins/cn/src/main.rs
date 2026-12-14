@@ -131,14 +131,25 @@ enum ProfileAction {
     Convert(Convert),
     /// Compare two static profiles (nodes, groups, rules, and sample target route changes).
     Diff(live_cli::ProfileDiffArgs),
+    /// List Clash YAML field paths and input kinds without printing values.
+    Fields {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
     /// Preview one Clash YAML setting as a UTF-8 byte range without writing the file.
     Patch {
         #[arg(long)]
         profile: PathBuf,
-        #[arg(long, value_parser = ["mode", "mixed-port", "allow-lan", "ipv6", "log-level"])]
-        field: String,
+        /// Setting name or a zero-based field path, e.g. node.0.port or rule.0.
         #[arg(long)]
-        value: String,
+        field: String,
+        #[arg(long, required_unless_present = "value_stdin")]
+        value: Option<String>,
+        /// Read the exact UTF-8 replacement from stdin, without a trailing newline.
+        #[arg(long, conflicts_with = "value")]
+        value_stdin: bool,
     },
     /// Print or save the annotated teaching sample profile (fictional nodes, no secrets).
     Sample {
@@ -519,6 +530,16 @@ fn profile_bytes(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn read_edit_source(path: &Path) -> Result<String, String> {
+    let mut source = String::new();
+    File::open(path)
+        .map_err(|_| "cannot open profile")?
+        .take(cn_ir::edit::EDIT_LIMIT as u64 + 1)
+        .read_to_string(&mut source)
+        .map_err(|_| "cannot read UTF-8 profile")?;
+    Ok(source)
+}
+
 fn read_profile(path: &Path) -> Result<String, String> {
     let bytes = profile_bytes(path)?;
     if bytes.len() as u64 > MAX_PROFILE_BYTES {
@@ -883,13 +904,21 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Diff(args)) => live_cli::run_profile_diff(args),
-        Command::Profile(ProfileAction::Patch { profile, field, value }) => {
-            let mut source = String::new();
-            File::open(profile)
-                .map_err(|_| "cannot open profile")?
-                .take(cn_ir::edit::EDIT_LIMIT as u64 + 1)
-                .read_to_string(&mut source)
-                .map_err(|_| "cannot read UTF-8 profile")?;
+        Command::Profile(ProfileAction::Fields { profile, offset }) => {
+            let page = cn_ir::edit::clash_fields(&read_edit_source(&profile)?, offset)
+                .map_err(|err| format!("cannot list settings: {err:?}"))?;
+            serde_json::to_value(page).map(Some).map_err(|e| e.to_string())
+        }
+        Command::Profile(ProfileAction::Patch { profile, field, value, value_stdin }) => {
+            let source = read_edit_source(&profile)?;
+            let value = if value_stdin {
+                let mut replacement = String::new();
+                io::stdin().lock().take(1025).read_to_string(&mut replacement)
+                    .map_err(|_| "cannot read replacement")?;
+                replacement
+            } else {
+                value.ok_or("missing replacement")?
+            };
             let patch = cn_ir::edit::clash_patch(&source, &field, &value)
                 .map_err(|err| format!("cannot edit setting: {err:?}"))?;
             serde_json::to_value(patch).map(Some).map_err(|e| e.to_string())

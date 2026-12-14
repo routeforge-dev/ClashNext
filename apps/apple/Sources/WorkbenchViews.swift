@@ -615,7 +615,8 @@ private struct ProfileSourceEditor: View {
                 .font(.callout)
                 .accessibilityIdentifier("source-feedback")
             if store.currentProfile?.format == .clash {
-                ClashDraftFields(store: store)
+                ClashDraftFields(store: store, revision: store.draftRevision)
+                    .id(store.draftRevision)
                     .disabled(store.isCheckingProfile || !store.offlineForEditing)
                     .privacySensitive()
                     .opacity(phase == .background ? 0 : 1)
@@ -636,7 +637,12 @@ private struct ProfileSourceEditor: View {
                 Button("放弃编辑") { store.updateSourceDraft(nil) }
                     .buttonStyle(InstrumentButtonStyle())
                     .accessibilityIdentifier("source-discard")
-                Button("校验并比较") { Task { await store.previewSourceEdit() } }
+                Button("校验并比较") {
+                    Task { [revision = store.draftRevision] in
+                        guard revision == store.draftRevision else { return }
+                        await store.previewSourceEdit()
+                    }
+                }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                     .disabled(!store.offlineForEditing)
                     .accessibilityIdentifier("source-preview")
@@ -653,48 +659,108 @@ private struct ProfileSourceEditor: View {
 @MainActor
 private struct ClashDraftFields: View {
     let store: ClashNextStore
-    @State private var key = "mode"
+    let revision: UUID
+    @State private var offset = 0
+    @State private var page: ProfileInspector.FieldPage?
+    @State private var failed = false
+    @State private var key = ""
     @State private var value = ""
 
-    private var valid: Bool {
-        if key == "mixed-port" {
+    private func valid(_ kind: String) -> Bool {
+        if kind == "port" {
             guard let port = UInt16(value), port > 0 else { return false }
             return String(port) == value
         }
-        return !value.isEmpty
+        return (1...1024).contains(value.utf8.count)
+            && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
+            && value.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    private func select(_ field: ProfileInspector.DraftField) {
+        key = field.path
+        value = field.kind == "bool" ? "false" : ""
+    }
+
+    private func move(to target: Int) {
+        page = nil
+        key = ""
+        value = ""
+        offset = target
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let page {
+                if page.total > ProfileInspector.FieldPage.size {
+                    HStack {
+                        Button("上一页", systemImage: "chevron.left") { move(to: offset - ProfileInspector.FieldPage.size) }
+                            .disabled(offset == 0)
+                        Spacer()
+                        Text("\(offset + 1)–\(offset + page.fields.count) / \(page.total)")
+                            .font(.caption.monospacedDigit())
+                        Spacer()
+                        Button("下一页", systemImage: "chevron.right") { if let next = page.next { move(to: next) } }
+                            .disabled(page.next == nil)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(InstrumentButtonStyle())
+                }
+                if let field = page.fields.first(where: { $0.path == key }) {
+                    controls(page, field: field)
+                } else {
+                    Text("草稿中暂无可选字段。").font(.callout)
+                }
+            } else if failed {
+                Text("无法读取字段，请检查草稿格式。").font(.callout)
+            } else {
+                ProgressView("读取字段")
+            }
+        }
+        .task(id: offset) { [offset] in
+            guard let snapshot = store.sourceDraft, revision == store.draftRevision else { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                ProfileInspector.clashFields(snapshot, offset: offset)
+            }.value
+            guard !Task.isCancelled, self.offset == offset, revision == store.draftRevision,
+                  store.sourceDraft?.utf8.elementsEqual(snapshot.utf8) == true else { return }
+            if let first = result?.fields.first { select(first) }
+            failed = result == nil
+            page = result
+        }
+    }
+
+    private func controls(_ page: ProfileInspector.FieldPage, field: ProfileInspector.DraftField) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             InstrumentActionRow {
-                Picker("顶层字段", selection: $key) {
-                    ForEach(["mode", "mixed-port", "allow-lan", "ipv6", "log-level"], id: \.self) {
-                        Text(verbatim: $0).tag($0)
+                Picker("草稿字段", selection: Binding(get: { key }, set: { path in
+                    if let item = page.fields.first(where: { $0.path == path }) { select(item) }
+                })) {
+                    ForEach(page.fields, id: \.path) { item in
+                        Text(verbatim: item.title ?? "").tag(item.path)
                     }
                 }
                 .pickerStyle(.menu)
-                .onChange(of: key) {
-                    value = (key == "allow-lan" || key == "ipv6") ? "false" : ""
-                }
                 .accessibilityIdentifier("source-field")
                 Button("写入草稿") {
-                    Task { [key, value] in
-                        await store.patchSourceDraft(key: key, value: value)
+                    Task { [key, value, offset] in
+                        guard self.offset == offset, self.key == key, self.value.utf8.elementsEqual(value.utf8) else { return }
+                        await store.patchSourceDraft(key: key, value: value, revision: revision)
                     }
                 }
                 .buttonStyle(InstrumentButtonStyle())
-                .disabled(!valid)
+                .disabled(!valid(field.kind))
                 .accessibilityIdentifier("source-field-write")
             }
             Group {
-                switch key {
-                case "mixed-port":
+                switch field.kind {
+                case "port":
                     TextField("新端口 1–65535", text: $value)
                         .font(.body.monospacedDigit())
                         #if os(iOS)
                         .keyboardType(.numberPad)
                         #endif
-                case "log-level":
+                case "level":
                     Picker("新日志级别", selection: $value) {
                         Text("请选择").tag("")
                         ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
@@ -710,13 +776,28 @@ private struct ClashDraftFields: View {
                         Text("直连").tag("direct")
                     }
                     .pickerStyle(.segmented)
-                default:
+                case "dns-mode":
+                    Picker("新解析模式", selection: $value) {
+                        Text("未选").tag("")
+                        Text("虚拟 IP").tag("fake-ip")
+                        Text("真实 IP").tag("redir-host")
+                    }
+                    .pickerStyle(.segmented)
+                case "bool":
                     Toggle(isOn: Binding(get: { value == "true" }, set: { value = String($0) })) {
-                        Text(key == "ipv6" ? "新值 · 启用 IPv6" : "新值 · 允许局域网访问")
+                        Text("新值 · \(field.title ?? "")")
                     }
                     .toggleStyle(.switch)
+                default:
+                    TextField(field.kind == "server" ? "新地址（域名或 IP）" :
+                              field.kind == "member" ? "新成员（节点名或策略组名）" : "新规则（完整单行）", text: $value)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
                 }
             }
+            .id(key)
             .accessibilityIdentifier("source-field-\(key)")
         }
     }

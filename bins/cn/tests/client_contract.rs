@@ -19,6 +19,10 @@ fn structured_patch_is_read_only_and_does_not_echo_the_profile() {
     let profile = dir.path().join("draft.yaml");
     let source = "# 示例\r\nsecret: private\r\nmixed-port: 7890 # keep";
     fs::write(&profile, source).unwrap();
+    let fields = report(&profile, &["profile", "fields"], true);
+    assert_eq!(fields, json!({
+        "fields": [{"path":"mixed-port", "kind":"port"}], "total":1, "next":null
+    }));
     let patch = report(
         &profile,
         &["profile", "patch", "--field", "mixed-port", "--value", "8080"],
@@ -26,6 +30,18 @@ fn structured_patch_is_read_only_and_does_not_echo_the_profile() {
     );
     let start = source.find("7890").unwrap();
     assert_eq!(patch, json!({"start":start,"end":start+4,"replacement":"8080"}));
+    assert_eq!(fs::read_to_string(profile).unwrap(), source);
+}
+
+#[test]
+fn structured_rule_patch_uses_the_source_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("rules.yaml");
+    let source = "rules:\r\n  - DOMAIN,example.org,DIRECT\r\n  - 'MATCH,DIRECT' # keep";
+    fs::write(&profile, source).unwrap();
+    let patch = report(&profile, &["profile", "patch", "--field", "rule.1", "--value", "MATCH,REJECT"], true);
+    let start = source.find("MATCH,DIRECT").unwrap();
+    assert_eq!(patch, json!({"start":start,"end":start+12,"replacement":"MATCH,REJECT"}));
     assert_eq!(fs::read_to_string(profile).unwrap(), source);
 }
 

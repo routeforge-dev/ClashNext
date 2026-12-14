@@ -57,6 +57,13 @@ public sealed partial class MainWindow
         var bytes = await File.ReadAllBytesAsync(fixture);
         var original = await ReadSource();
         var annotated = "# 示例\r\n" + original;
+        const string ruleDraft = "# 示例\r\nrules:\r\n  - MATCH,DIRECT # keep";
+        var listing = await WithDraft(ruleDraft, (path, _) => Tool("profile", "fields", "--profile", path));
+        if ((string?)listing["fields"]?[0]?["path"] != "rule.0" || FieldTitle("rule.0") != "规则 1")
+            throw new InvalidDataException("Missing rule selector");
+        var rule = await PatchDraft(ruleDraft, "rule.0", "MATCH,REJECT");
+        if (rule != ruleDraft.Replace("MATCH,DIRECT", "MATCH,REJECT") || await ReadSource() != original)
+            throw new InvalidDataException("Unexpected rule edit");
         var structured = await PatchDraft(annotated, "mode", "global");
         if (structured != annotated.Replace("mode: rule", "mode: global"))
             throw new InvalidDataException("Unexpected structured edit");

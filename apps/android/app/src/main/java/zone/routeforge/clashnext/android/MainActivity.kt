@@ -543,9 +543,74 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
 
 private val logLevels = listOf("debug", "info", "warning", "error", "silent")
 
+@Composable private fun NestedFields(inspector: ProfileInspector) {
+    val enabled = !inspector.busy
+    val page = inspector.fieldPage
+    if (page == null) {
+        Action("DNS、节点、策略组与规则", Modifier.fillMaxWidth(), enabled) { inspector.loadFields() }
+        return
+    }
+    if (page.nested.isEmpty()) {
+        Reading("草稿中没有可列出的嵌套字段。")
+        return
+    }
+    if (page.total > FIELD_PAGE_SIZE) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action("上一页", Modifier.weight(1f), enabled && page.offset > 0) {
+                inspector.loadFields(page.offset - FIELD_PAGE_SIZE, page)
+            }
+            Reading("${page.offset / FIELD_PAGE_SIZE + 1} / ${(page.total - 1) / FIELD_PAGE_SIZE + 1}")
+            Action("下一页", Modifier.weight(1f), enabled && page.next != null) {
+                page.next?.let { inspector.loadFields(it, page) }
+            }
+        }
+    }
+    var selected by remember(page) { mutableStateOf<DraftField?>(null) }
+    Box {
+        var expanded by remember(page) { mutableStateOf(false) }
+        Action(selected?.label ?: "选择 DNS、节点、策略组或规则", Modifier.fillMaxWidth(), enabled) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (field in page.nested) {
+                DropdownMenuItem(text = { Text(field.label) }, onClick = {
+                    expanded = false
+                    selected = field
+                })
+            }
+        }
+    }
+    val field = selected ?: return
+    fun write(value: String) = inspector.patchDraft(field.path, value, page)
+    when (field.kind) {
+        "bool", "dns-mode" -> {
+            val choices = if (field.kind == "bool") listOf("开启" to "true", "关闭" to "false")
+                else listOf("虚拟地址 · fake-ip" to "fake-ip", "真实地址 · redir-host" to "redir-host")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, value) in choices) Action(label, Modifier.weight(1f), enabled) { write(value) }
+            }
+        }
+        else -> {
+            var input by remember(field) { mutableStateOf("") }
+            val port = field.kind == "port"
+            val label = when (field.kind) {
+                "port" -> "新端口 · 1–65535"
+                "server" -> "新地址 · 域名或 IP"
+                "member" -> "新成员 · 节点或策略组名称"
+                else -> "新规则 · 完整规则表达式"
+            }
+            val valid = if (port) input.toIntOrNull()?.let { it in 1..65535 && it.toString() == input } == true
+                else input.isNotBlank() && input == input.trim() && input.none { it.isISOControl() }
+            OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
+                label = { Text(label) }, shape = Cut,
+                keyboardOptions = KeyboardOptions(keyboardType = if (port) KeyboardType.Number else KeyboardType.Text))
+            Action("写入草稿", Modifier.fillMaxWidth(), enabled && valid) { write(input) }
+        }
+    }
+}
+
 @Composable private fun ClashFields(inspector: ProfileInspector, modifier: Modifier) {
     val enabled = !inspector.busy
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        NestedFields(inspector)
         Text("模式 · mode")
         Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((value, label) in listOf("rule" to "规则", "global" to "全局", "direct" to "直连")) {

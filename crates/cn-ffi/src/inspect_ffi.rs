@@ -25,6 +25,23 @@ pub(crate) fn json_result(
 }
 
 /// # Safety
+/// Non-null profile must be readable for len bytes within the documented limit.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_fields_json(
+    profile: *const u8,
+    len: usize,
+    offset: usize,
+) -> *mut c_char {
+    json_result(|| {
+        if profile.is_null() || !(1..=cn_ir::edit::EDIT_LIMIT).contains(&len) {
+            return None;
+        }
+        let source = str::from_utf8(unsafe { slice::from_raw_parts(profile, len) }).ok()?;
+        serde_json::to_value(cn_ir::edit::clash_fields(source, offset).ok()?).ok()
+    })
+}
+
+/// # Safety
 /// Non-null pointers within the header's bounds must be readable for their lengths.
 #[no_mangle]
 pub unsafe extern "C" fn cn_profile_patch_json(
@@ -38,7 +55,7 @@ pub unsafe extern "C" fn cn_profile_patch_json(
     json_result(|| {
         if profile.is_null() || key.is_null() || value.is_null()
             || !(1..=cn_ir::edit::EDIT_LIMIT).contains(&len)
-            || !(1..=16).contains(&key_len) || !(1..=16).contains(&value_len)
+            || !(1..=32).contains(&key_len) || !(1..=1024).contains(&value_len)
         {
             return None;
         }
@@ -57,6 +74,12 @@ fn offline_patch_returns_only_a_bounded_byte_edit() {
     };
     let ptr = source.as_ptr();
     let len = source.len();
+    let page = unsafe { cn_profile_fields_json(ptr, len, 0) };
+    assert!(!page.is_null());
+    let fields: Value = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(page) }.to_bytes()).unwrap();
+    unsafe { cn_json_free(page) };
+    assert_eq!(fields, json!({"fields":[{"path":"mode","kind":"mode"}],"next":null,"total":1}));
+    assert!(unsafe { cn_profile_fields_json(ptr, len, usize::MAX) }.is_null());
     let raw = call(ptr, len, b"mode", b"global");
     assert!(!raw.is_null());
     let result = unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes();

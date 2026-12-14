@@ -1,5 +1,6 @@
 export const inspect: (profile: ArrayBuffer) => string;
 export const diff: (before: ArrayBuffer, after: ArrayBuffer) => string;
+export const fields: (draft: ArrayBuffer, offset: number) => string;
 export const patch: (draft: ArrayBuffer, key: ArrayBuffer, value: ArrayBuffer) => string;
 /** Shared teaching sample (Clash YAML, fictional nodes, no secrets). */
 export const sample: () => string;
