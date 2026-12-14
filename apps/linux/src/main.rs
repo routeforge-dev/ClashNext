@@ -10,10 +10,12 @@ use std::{env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::signal::unix::{signal, SignalKind};
 
 const USAGE: &str =
-    "clashnext-linux [--profile PATH] [--listen 127.0.0.1:PORT] [--headless] [--dark]";
+    "clashnext-linux [--profile PATH | --managed-dir DIR --managed-revision SHA256] [--listen 127.0.0.1:PORT] [--headless] [--dark]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut path = None;
+    let mut managed_dir = None;
+    let mut reviewed = None;
     let mut addr = SocketAddr::from(([127, 0, 0, 1], 0));
     let mut headless = false;
     let mut dark = false;
@@ -23,6 +25,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some("--headless") => headless = true,
             Some("--dark") => dark = true,
             Some("--profile") => path = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            Some("--managed-dir") => managed_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            Some("--managed-revision") => reviewed = Some(args.next().ok_or(USAGE)?.into_string().map_err(|_| USAGE)?),
             Some("--listen") => addr = args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.parse()?,
             Some("--help" | "-h") => {
                 println!("{USAGE}");
@@ -31,9 +35,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             _ => return Err(USAGE.into()),
         }
     }
-    let (format, bytes) = match path.as_deref() {
-        Some(path) => (profile::format(path), profile::read(path)?),
-        None => ("clash", profile::DEFAULT.to_vec()),
+    let mut managed = None;
+    let (format, bytes) = match (managed_dir, reviewed, path.as_deref()) {
+        (Some(dir), Some(revision), None) => {
+            let (document, bytes) = profile::Managed::open(&dir, revision)?;
+            managed = Some(document);
+            ("clash", bytes)
+        }
+        (None, None, Some(path)) => (profile::format(path), profile::read(path)?),
+        (None, None, None) => ("clash", profile::DEFAULT.to_vec()),
+        _ => return Err(USAGE.into()),
     };
     let ir = profile::parse(format, &bytes)?;
     let executor = tokio::runtime::Runtime::new()?;
@@ -44,6 +55,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await?;
         Ok::<_, io::Error>((runtime, server))
     })?;
+    if let Some(document) = &managed {
+        document.checkpoint(&ir)?;
+    }
     if headless {
         executor.block_on(async {
             let mut term = signal(SignalKind::terminate())?;
@@ -68,7 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         })?;
     } else {
         let listener = listener::Listener::new(&executor, server, runtime.clone())?;
-        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark)?;
+        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed)?;
     }
     Ok(())
 }
