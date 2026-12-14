@@ -56,7 +56,7 @@ def main():
         capture('profile-' + ('dark' if dark else 'light'), dark)
     fixture.choose('比较新配置', 'instrument-next.yaml')
     app('模式 rule → global')
-    click('保留当前配置')
+    click('保留当前配置', scroll=True)
     click('首页')
     fixture.roundtrip(observe=False)
     click('连接 VPN')
@@ -88,6 +88,8 @@ def main():
     click('首页')
     click('断开 VPN')
     app('VPN 已停止')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
+                 'normal connect action after disconnect')
     click('请求')
     app('连接 VPN 后可查看实时连接')
 
