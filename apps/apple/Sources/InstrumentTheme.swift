@@ -17,6 +17,9 @@ struct InstrumentPalette: Sendable {
     var inkSecondary: Color { Self.hex(isDark ? 0xA9ADB8 : 0x5E5A60) }
     var hairline: Color { Self.hex(isDark ? 0x3A3E4C : 0xCFCCC0) }
     var recessed: Color { Self.hex(isDark ? 0x262935 : 0xECEAE2) }
+    var directSeries: Color { Self.hex(isDark ? 0xC9A86A : 0xA88540) }
+    var proxySeries: Color { Self.hex(isDark ? 0x5A8CFF : 0x3E7BFA) }
+    var rejectSeries: Color { Self.hex(isDark ? 0x7D8A99 : 0x6E7A88) }
 
     var signal: Color { Self.hex(isDark ? 0xE6E100 : 0xEBE600) }
     static let onSignal = hex(0x161616)
