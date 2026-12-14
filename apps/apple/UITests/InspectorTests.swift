@@ -57,6 +57,18 @@ final class InspectorTests: XCTestCase {
 
         // 3. Start in-process Rust local Mixed runtime (`CNRuntimeHandle`) without VPN entitlements.
         try selectTab("首页", in: app)
+        let classification = app.staticTexts["home-classification"].firstMatch
+        XCTAssertTrue(classification.waitForExistence(timeout: 10))
+        XCTAssertEqual(classification.label, "本次连接分布 / 未采样")
+        let rules = app.buttons["home-规则"].firstMatch
+        tapMakingVisible(rules, in: app)
+        XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
+        try selectTab("首页", in: app)
+        XCTAssertTrue(rules.waitForExistence(timeout: 10))
+        XCTAssertEqual(rules.label, "规则 / 7")
+        XCTAssertEqual(app.buttons["home-策略组"].firstMatch.label, "策略组 / 4")
+        XCTAssertFalse(app.buttons["home-今日 DNS"].firstMatch.isEnabled)
+        capture("Compact-home-offline", app: app)
         let toggleRuntime = app.buttons["toggle-local-runtime"].firstMatch
         tapMakingVisible(toggleRuntime, in: app)
 
@@ -78,6 +90,9 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(modeReadout.label, "MODE: RULE")
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
+        tapMakingVisible(app.buttons["home-活跃连接"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
+        try selectTab("首页", in: app)
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
         try selectTab("配置", in: app)
