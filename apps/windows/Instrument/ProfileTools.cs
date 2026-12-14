@@ -12,6 +12,65 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow
 {
+    private string ManagedDirectory => smoke ? smokeDirectory : Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext", "Managed");
+    private readonly string smokeDirectory = Path.Combine(Path.GetTempPath(), "cn-" + Guid.NewGuid().ToString("N"));
+    private string ManagedPath => Path.Combine(ManagedDirectory, "profile.yaml");
+    private bool IsManaged(string path) => string.Equals(Path.GetFullPath(path), ManagedPath, StringComparison.OrdinalIgnoreCase);
+    private string? managedBase;
+
+    private async void OpenManagedClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        if (await Preview(ManagedPath)) ManagedStatus.Text = "托管副本已选中，尚未启动。";
+    });
+
+    private async void SaveManagedClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        try
+        {
+            await SaveManagedCopy(async message =>
+            {
+                var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+                    Title = "保存托管副本", Content = message, PrimaryButtonText = "确认保存",
+                    CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+                return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            });
+        }
+        catch (InvalidDataException) { ManagedStatus.Text = "保存未完成，请检查文件版本并重新打开托管副本。"; }
+    });
+
+    private async Task<bool> SaveManagedCopy(Func<string, Task<bool>> confirm)
+    {
+        if (profilePath == null || reviewedHash == null || hadRuntime || runtime.Running || quitting ||
+            ruleStore != null || IsManaged(profilePath) || Format(profilePath) != "clash") throw new InvalidOperationException();
+        var original = profilePath;
+        var expected = managedBase;
+        var hash = reviewedHash;
+        using var stable = File.OpenRead(original);
+        if (stable.Length is < 1 or > 8388608 || Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(stable)) != hash)
+            throw new InvalidDataException();
+        if (expected == null && File.Exists(ManagedPath))
+        {
+            ManagedStatus.Text = "已有托管副本，请先打开该副本再编辑。";
+            return false;
+        }
+        var label = expected == null ? "创建本机托管副本" : $"更新托管版本 {expected[..12]}";
+        if (!await confirm($"{label} → {hash[..12]}\n配置将以明文保存在本机应用目录，不会自动启动。")) return false;
+        if (profilePath != original || reviewedHash != hash || hadRuntime || runtime.Running || quitting)
+            throw new InvalidOperationException();
+        Directory.CreateDirectory(ManagedDirectory);
+        var args = new System.Collections.Generic.List<string> { "profile", "save", "--profile", original, "--state-dir", ManagedDirectory };
+        if (expected != null) { args.Add("--expected"); args.Add(expected); }
+        var result = await Tool(args.ToArray());
+        if ((string?)result["status"] != "saved" || (string?)result["revision"] != hash.ToLowerInvariant())
+            throw new InvalidDataException();
+        await PickProfile(ManagedPath, hash);
+        stable.Dispose();
+        ClearSubscription();
+        ManagedStatus.Text = $"已保存 {hash[..12]}，尚未启动。";
+        return true;
+    }
+
     private static string Format(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".conf" => "surge", ".json" => "singbox", ".yaml" or ".yml" => "clash", _ => throw new InvalidDataException()
@@ -76,7 +135,13 @@ public sealed partial class MainWindow
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
         }
         if (!await (confirm ?? ConfirmProfile)(summary)) return false;
+        var inherited = editing ? managedBase : null;
         await PickProfile(path);
+        if (inherited != null && !IsManaged(path))
+        {
+            managedBase = inherited;
+            ManagedStatus.Text = "已选中会话副本，托管文件尚未更新。";
+        }
         baseline?.Dispose();
         ClearSubscription(owned || string.Equals(subscriptionCache, path, StringComparison.OrdinalIgnoreCase) ? path : null);
         ConfigSummary.Text = summary; DoctorResult.Text = "等待检查";
