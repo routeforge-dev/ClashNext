@@ -39,6 +39,12 @@ class FixtureInstrumentation : Instrumentation() {
             check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload))
             model.beginEdit()
             check(model.draft == payload.decodeToString() && model.connectableProfile == null)
+            model.previewEdit()
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.feedback == "配置未修改。" && model.comparison == null)
+            check(model.draft == payload.decodeToString() && model.connectableProfile == null)
             model.updateDraft("proxies: [")
             model.previewEdit()
         }
