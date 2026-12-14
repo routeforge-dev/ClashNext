@@ -88,7 +88,7 @@ class InstrumentVpnService : VpnService() {
 
     private fun serve(s: Session) {
         var handle = 0L
-        var note = "Disconnected"
+        var note = ""
         try {
             if (s.stopping) return
             handle = NativeProfile.open(this, s.profile, MTU)
