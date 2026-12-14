@@ -85,6 +85,14 @@ jobs:
           test -n "$group"
           test "$group" = "$(plutil -extract CNKeychainGroup raw "$ext")"
           printf 'APP=%s\n' "$app" >> "$GITHUB_ENV"
+      - name: Check the Direct Edition system proxy lease (in-memory store)
+        if: env.APPLE_TARGET == 'aarch64-apple-darwin'
+        working-directory: apps/apple
+        run: |
+          xcrun swiftc -swift-version 6 -D CN_MACOS_DIRECT -strict-concurrency=complete -warnings-as-errors \
+            Sources/SystemProxyLease.swift Tests/SystemProxyLeaseCheck/main.swift -o "$RUNNER_TEMP/lease-check"
+          "$RUNNER_TEMP/lease-check" | tee "$RUNNER_TEMP/lease-check.txt"
+          grep -qx 'ALL OK' "$RUNNER_TEMP/lease-check.txt"
       - name: Compile and inspect the unsigned macOS Direct Edition
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         run: |

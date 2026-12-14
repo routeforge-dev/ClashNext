@@ -109,6 +109,8 @@ targets:
     sources: [Sources, Assets.xcassets]
     dependencies:
       - sdk: SystemExtensions.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: Security.framework
       - target: io.routeforge.clashnext.direct.tunnel
         embed: true
         codeSign: true

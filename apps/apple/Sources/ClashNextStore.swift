@@ -90,6 +90,14 @@ actor LocalRuntimeDriver {
         return cn_runtime_set_mode(handle, mode.rawValue) == 0
     }
 
+    /// Tell the core which takeover the host offers (bit 1 = system proxy) and whether it
+    /// is active (bit 2), so the contract snapshot reports the real mode.
+    func setSystemProxy(offered: Bool, active: Bool) -> Bool {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
+        let flags: UInt32 = (offered ? 2 : 0) | (offered && active ? 4 : 0)
+        return cn_runtime_set_capabilities(handle, flags) == 0
+    }
+
     func selectGroup(group: String, member: String) -> Bool {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
         let rc = Array(group.utf8).withUnsafeBufferPointer { gBuf in
@@ -174,6 +182,10 @@ enum ConnectionSortOrder: String, CaseIterable, Identifiable, Sendable {
 enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
     case tun
     case localPort
+    #if os(macOS) && CN_MACOS_DIRECT
+    /// Direct Edition only: point the system proxy at the local port.
+    case systemProxy
+    #endif
 
     var id: String { rawValue }
 
@@ -181,6 +193,9 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .tun: "增强模式（系统 VPN）"
         case .localPort: "仅本地端口"
+        #if os(macOS) && CN_MACOS_DIRECT
+        case .systemProxy: "系统代理"
+        #endif
         }
     }
 
@@ -188,6 +203,9 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .tun: "范围：整台设备的流量都经过 ClashNext。"
         case .localPort: "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。"
+        #if os(macOS) && CN_MACOS_DIRECT
+        case .systemProxy: "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
+        #endif
         }
     }
 }
@@ -272,6 +290,9 @@ final class ClashNextStore {
     @ObservationIgnored private let localDriver = LocalRuntimeDriver()
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var bootstrapped = false
+    #if os(macOS) && CN_MACOS_DIRECT
+    @ObservationIgnored private let proxyLease = SystemProxyLease(store: SCProxyStore())
+    #endif
 
     #if os(macOS) && CN_MACOS_DIRECT
     private let providerBundleID = Bundle.main.object(forInfoDictionaryKey: "CNProviderBundleIdentifier") as? String
@@ -390,6 +411,18 @@ final class ClashNextStore {
                 "profiles": .profiles, "advanced": .advanced, "settings": .settings
             ]
             if let page = pages[args[index + 1]] { selectedSection = page }
+        }
+        #endif
+        #if os(macOS) && CN_MACOS_DIRECT
+        proxyLease.restoreOnTermination()
+        do {
+            switch try proxyLease.recoverStale() {
+            case .restored: statusBanner = "上次未正常退出，已恢复原来的系统代理设置。"
+            case .skipped: statusBanner = "上次未正常退出；期间系统代理被修改过，已保留当前设置。"
+            case .clean: break
+            }
+        } catch {
+            errorBanner = "恢复上次的系统代理设置失败：\(error.localizedDescription)"
         }
         #endif
         await refreshTunnelPreferences()
@@ -614,6 +647,11 @@ final class ClashNextStore {
         case .localPort:
             if isLocalRuntimeBusy { return isLocalRuntimeRunning ? .stopping : .connecting }
             return isLocalRuntimeRunning ? .on : .off
+        #if os(macOS) && CN_MACOS_DIRECT
+        case .systemProxy:
+            if isLocalRuntimeBusy { return isLocalRuntimeRunning ? .stopping : .connecting }
+            return isLocalRuntimeRunning && proxyLease.needsRelease ? .on : .off
+        #endif
         case .tun:
             switch vpnStatus {
             case .connected: return .on
@@ -627,6 +665,9 @@ final class ClashNextStore {
     var canToggleConnection: Bool {
         switch takeoverMethod {
         case .localPort: return !isLocalRuntimeBusy
+        #if os(macOS) && CN_MACOS_DIRECT
+        case .systemProxy: return !isLocalRuntimeBusy
+        #endif
         case .tun: return canStopSystemTunnel || canStartSystemTunnel
         }
     }
@@ -638,6 +679,14 @@ final class ClashNextStore {
         case .localPort:
             await toggleLocalRuntime()
             if !isLocalRuntimeRunning, let error = errorBanner { connectionFailure = error }
+        #if os(macOS) && CN_MACOS_DIRECT
+        case .systemProxy:
+            if isLocalRuntimeRunning {
+                await stopLocalRuntime()
+            } else {
+                await startLocalRuntimeWithSystemProxy()
+            }
+        #endif
         case .tun:
             if canStopSystemTunnel {
                 stopSystemTunnel()
@@ -650,6 +699,29 @@ final class ClashNextStore {
             }
         }
     }
+
+    #if os(macOS) && CN_MACOS_DIRECT
+    /// Open the local port, then point the primary service's proxies at it.
+    private func startLocalRuntimeWithSystemProxy() async {
+        await startLocalRuntime()
+        guard isLocalRuntimeRunning, localProxyPort != 0 else {
+            if let error = errorBanner { connectionFailure = error }
+            return
+        }
+        do {
+            try proxyLease.acquire(port: UInt16(localProxyPort))
+            _ = await localDriver.setSystemProxy(offered: true, active: true)
+            await refreshLiveSnapshot()
+            statusBanner = "系统代理已指向 127.0.0.1:\(localProxyPort)，断开或退出时恢复原设置。"
+        } catch let failure {
+            // The install may have partly committed: restore before closing the port.
+            await stopLocalRuntime()
+            let reason = "无法启用系统代理：\(failure.localizedDescription)"
+            errorBanner = reason
+            connectionFailure = reason
+        }
+    }
+    #endif
 
     /// Saves the takeover method. A running connection is stopped and restarted with the new
     /// method; otherwise it applies on the next connect.
@@ -693,6 +765,9 @@ final class ClashNextStore {
         }
 
         _ = await localDriver.setMode(activeMode)
+        #if os(macOS) && CN_MACOS_DIRECT
+        _ = await localDriver.setSystemProxy(offered: true, active: false)
+        #endif
         localProxyPort = port
         isLocalRuntimeRunning = true
         ensurePollingState()
@@ -703,9 +778,33 @@ final class ClashNextStore {
 
     func stopLocalRuntime() async {
         guard !isLocalRuntimeBusy else { return }
+        statusBanner = nil
+        #if os(macOS) && CN_MACOS_DIRECT
+        // Restore the system proxy before the port closes; on failure keep the port open
+        // so nothing is left pointing at a dead listener.
+        do {
+            let outcome = try proxyLease.release()
+            _ = await localDriver.setSystemProxy(offered: true, active: false)
+            switch outcome {
+            case .clean: break
+            case .restored: statusBanner = "已恢复原来的系统代理设置。"
+            case .skipped: statusBanner = "系统代理在使用期间被修改过，已保留当前设置。"
+            }
+        } catch {
+            errorBanner = "系统代理恢复失败：\(error.localizedDescription) 本地端口保持开启，请再次断开。"
+            connectionFailure = errorBanner
+            return
+        }
+        #endif
+        await closeLocalRuntime()
+    }
+
+    private func closeLocalRuntime() async {
+        guard !isLocalRuntimeBusy else { return }
         isLocalRuntimeBusy = true
         defer { isLocalRuntimeBusy = false }
 
+        let note = statusBanner
         await localDriver.close()
         isLocalRuntimeRunning = false
         localProxyPort = 0
@@ -714,7 +813,7 @@ final class ClashNextStore {
         }
         ensurePollingState()
         await runTrace()
-        statusBanner = "Local Mixed proxy stopped."
+        statusBanner = note ?? "Local Mixed proxy stopped."
     }
 
     // MARK: - Routing Mode, Policy Groups, Trace & Memory Trim
