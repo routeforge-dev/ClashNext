@@ -4,6 +4,8 @@ pub mod runtime_ffi;
 pub use runtime_ffi::*;
 mod tun_ffi;
 pub use tun_ffi::*;
+mod network_ffi;
+pub use network_ffi::*;
 
 use cn_ir::{
     clash::import_clash_yaml, model::IrProfile, singbox::import_singbox_json,
@@ -307,7 +309,8 @@ rules: []
             unsafe { cn_runtime_memory_warning(handle, &mut evicted) },
             0
         );
-        assert_eq!(evicted, 2);
+        // Two Fake-IP mappings, plus a traffic sample if the listener's 1 s ticker already fired.
+        assert!((2..=3).contains(&evicted), "evicted {evicted}");
         assert_eq!(dns.fake_ip_count(), 0);
 
         // Exchange a real L3 IPv4+UDP packet over the FFI boundary

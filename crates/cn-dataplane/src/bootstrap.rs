@@ -449,7 +449,7 @@ impl BootstrapDns {
 
             for endpoint in &self.upstreams {
                 if scope == NetworkScope::LoopbackSandbox
-                    && !endpoint.socket_addr().ip().is_loopback()
+                    && !endpoint.socket_addr().is_some_and(|a| a.ip().is_loopback())
                 {
                     continue;
                 }

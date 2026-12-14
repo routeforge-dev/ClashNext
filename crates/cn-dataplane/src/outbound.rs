@@ -803,6 +803,8 @@ pub(crate) struct CompiledGroup {
     pub strategy: GroupStrategy,
     pub members: Vec<String>,
     pub test_url: String,
+    /// Network-aware group: a `Select` whose choice follows the host network context.
+    pub network: Option<cn_ir::network::NetworkPolicy>,
 }
 
 pub(crate) fn hash_target_addr(target: TargetAddr<'_>) -> u64 {
@@ -845,6 +847,25 @@ impl CompiledGroup {
                 "proxy group requires at least one member",
             ));
         }
+        if let Some(policy) = &group.network {
+            if group.kind != GroupKind::Select
+                || policy.invalid_matcher().is_some()
+                || policy.members().iter().any(|m| !group.proxies.contains(m))
+            {
+                return Err(ConfigError::new(
+                    format!("{prefix}.network"),
+                    "invalid network-aware group",
+                ));
+            }
+            return Ok(Self {
+                strategy: GroupStrategy::Select {
+                    default: policy.default.clone(),
+                },
+                members: group.proxies.clone(),
+                test_url: group.test_url.clone(),
+                network: Some(policy.clone()),
+            });
+        }
         let strategy = match group.kind {
             GroupKind::Select => {
                 let default = match &group.selected {
@@ -872,6 +893,7 @@ impl CompiledGroup {
             strategy,
             members: group.proxies.clone(),
             test_url: group.test_url.clone(),
+            network: None,
         })
     }
 }
@@ -909,6 +931,7 @@ impl OutboundTable {
                 },
                 members: vec!["DIRECT".to_string(), "REJECT".to_string()],
                 test_url: "https://www.gstatic.com/generate_204".to_string(),
+                network: None,
             },
         );
         table.group_order.push("GLOBAL".to_string());
@@ -1046,6 +1069,7 @@ impl OutboundTable {
                 strategy: GroupStrategy::Select { default },
                 members,
                 test_url: "https://www.gstatic.com/generate_204".to_owned(),
+                network: None,
             },
         );
     }
@@ -1282,6 +1306,20 @@ impl OutboundTable {
         }
     }
 
+    /// Selections of network-aware groups for `ctx`; unknown context selects each `default`.
+    pub(crate) fn network_selections(
+        &self,
+        ctx: Option<&cn_ir::network::NetworkContext>,
+    ) -> Vec<(String, String)> {
+        self.groups
+            .iter()
+            .filter_map(|(name, group)| {
+                let policy = group.network.as_ref()?;
+                Some((name.clone(), policy.select(ctx).to_owned()))
+            })
+            .collect()
+    }
+
     pub(crate) fn default_selections(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for (name, group) in &self.groups {
@@ -1299,7 +1337,7 @@ impl OutboundTable {
         let Some(group) = self.groups.get(group_name) else {
             return Err(SelectionError::UnknownGroup(group_name.to_owned()));
         };
-        if !matches!(group.strategy, GroupStrategy::Select { .. }) {
+        if !matches!(group.strategy, GroupStrategy::Select { .. }) || group.network.is_some() {
             return Err(SelectionError::NotSelectable(group_name.to_owned()));
         }
         if !group.members.iter().any(|m| m == member) {

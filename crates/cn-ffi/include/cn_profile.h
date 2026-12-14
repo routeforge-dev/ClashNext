@@ -106,6 +106,14 @@ uint32_t cn_runtime_set_mode(const CNRuntimeHandle *handle, uint32_t mode);
 /* Shrinks dynamic caches (such as Fake-IP mappings) under OS memory pressure. */
 uint32_t cn_runtime_memory_warning(const CNRuntimeHandle *handle, size_t *evicted_entries);
 
+/* Reports the host network to every runtime and TUN session, including ones opened later.
+ * `json` is NUL-terminated UTF-8:
+ *   {"ssid":"Home","bssid":"aa:bb:cc:dd:ee:ff","router":"192.168.1.1","kind":"wifi"}
+ * Every key is optional; `kind` is "wifi", "wired" or "cellular". Pass NULL, "null" or "{}"
+ * when the network is unknown: SUBNET rules then never match and ssid/subnet groups use
+ * their default policy. Returns 0 on success, 1 on invalid JSON, 2 on internal failure. */
+uint32_t cn_runtime_set_network_context(const char *json);
+
 #define CN_RUNTIME_CONTRACT_SCHEMA_VERSION 3
 #define CN_RUNTIME_CONTRACT_MIN_SUPPORTED 2
 #define CN_CAP_TUN 1u

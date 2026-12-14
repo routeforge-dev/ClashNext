@@ -1,8 +1,8 @@
 use crate::{
     normalize_domain,
     resolver::{
-        exchange_endpoint, query_first_ip, tls_connector_from_roots, webpki_root_store,
-        UpstreamEndpoint,
+        exchange_endpoint, parse_bootstrap_nameserver, query_first_ip, tls_connector_from_roots,
+        webpki_root_store, UpstreamEndpoint,
     },
     wire::{self, Action},
     DnsClassifier, DnsRoute, FakeIpAllocator, InvalidDomain, IpFamily,
@@ -39,11 +39,24 @@ fn invalid(reason: &'static str) -> io::Error {
 }
 
 // The listener uses the primary server only, never falling back across routes.
-fn primary(raw: &[String], tls: &TlsConnector) -> io::Result<UpstreamEndpoint> {
+fn primary(
+    raw: &[String],
+    tls: &TlsConnector,
+    bootstrap: &[SocketAddr],
+) -> io::Result<UpstreamEndpoint> {
     let Some(s) = raw.first() else {
         return Err(invalid("expected a DNS nameserver per route"));
     };
-    UpstreamEndpoint::parse(s, tls)
+    UpstreamEndpoint::parse_with_bootstrap(s, tls, bootstrap)
+}
+
+// A hostname upstream has no fixed address; it can only collide with the
+// listener after bootstrap resolution, which never targets the listener itself.
+fn targets(endpoints: &[Option<&UpstreamEndpoint>], addr: SocketAddr) -> bool {
+    endpoints
+        .iter()
+        .flatten()
+        .any(|e| e.socket_addr() == Some(addr))
 }
 
 struct Bypass {
@@ -97,6 +110,11 @@ impl ConfiguredDns {
         }
         let mut hosts = std::collections::BTreeMap::new();
         let tls_connector = tls_connector_from_roots(roots)?;
+        let bootstrap = c
+            .default_nameservers
+            .iter()
+            .map(|raw| parse_bootstrap_nameserver(raw))
+            .collect::<io::Result<Vec<_>>>()?;
         for (pattern, value) in c.hosts.iter().chain(&c.nameserver_policy) {
             let name = normalize_domain(pattern.strip_prefix("*.").unwrap_or(pattern))
                 .map_err(|_| invalid("invalid DNS host pattern"))?;
@@ -106,8 +124,11 @@ impl ConfiguredDns {
                 name.into_owned()
             };
             let target = if c.nameserver_policy.contains_key(pattern) {
-                let endpoint = UpstreamEndpoint::parse(value, &tls_connector)?;
-                if Some(endpoint.socket_addr()) == c.listen.parse().ok() {
+                let endpoint =
+                    UpstreamEndpoint::parse_with_bootstrap(value, &tls_connector, &bootstrap)?;
+                if endpoint.socket_addr().is_some()
+                    && endpoint.socket_addr() == c.listen.parse().ok()
+                {
                     return Err(invalid("DNS upstream points to listener"));
                 }
                 Host::Server(Box::new(endpoint))
@@ -132,19 +153,15 @@ impl ConfiguredDns {
         if !listen.ip().is_loopback() {
             return Err(invalid("DNS listener must be loopback"));
         }
-        let upstream = primary(&c.proxy_nameservers, &tls_connector)?;
-        let domestic = primary(&c.direct_nameservers, &tls_connector)?;
+        let upstream = primary(&c.proxy_nameservers, &tls_connector, &bootstrap)?;
+        let domestic = primary(&c.direct_nameservers, &tls_connector, &bootstrap)?;
         let magic = c
             .magic_nameserver
             .as_deref()
-            .map(|raw| UpstreamEndpoint::parse(raw, &tls_connector))
+            .map(|raw| UpstreamEndpoint::parse_with_bootstrap(raw, &tls_connector, &bootstrap))
             .transpose()?;
-        if [
-            Some(upstream.socket_addr()),
-            Some(domestic.socket_addr()),
-            magic.as_ref().map(UpstreamEndpoint::socket_addr),
-        ]
-        .contains(&Some(listen))
+        if targets(&[Some(&upstream), Some(&domestic), magic.as_ref()], listen)
+            || bootstrap.contains(&listen)
         {
             return Err(invalid("DNS upstream points to listener"));
         }
@@ -176,6 +193,7 @@ impl ConfiguredDns {
                 pool: Mutex::new(pool),
                 filters,
                 fake: c.fake_ip_enabled,
+                exclude_simple_hostnames: c.exclude_simple_hostnames,
                 ipv6: c.ipv6,
                 next_query_id: AtomicU16::new(1),
                 magic_lookup: Mutex::new(None),
@@ -230,6 +248,7 @@ struct SharedDnsInner {
     pool: Mutex<FakeIpAllocator>,
     filters: Vec<Bypass>,
     fake: bool,
+    exclude_simple_hostnames: bool,
     ipv6: bool,
     next_query_id: AtomicU16,
 }
@@ -437,7 +456,13 @@ impl SharedDns {
                 &self.0.classifier,
                 &mut pool,
                 self.0.ipv6,
-                |name| self.0.fake && !self.0.filters.iter().any(|f| f.matches(name)),
+                |name| {
+                    self.0.fake
+                        && !self.0.filters.iter().any(|f| f.matches(name))
+                        // Surge `exclude-simple-hostnames`: single-label names get real answers.
+                        && !(self.0.exclude_simple_hostnames
+                            && !name.trim_end_matches('.').contains('.'))
+                },
             )
         }
         .map_err(|_| invalid("invalid DNS request"))?;
@@ -532,12 +557,7 @@ fn listener_matches_upstream(
     domestic: &UpstreamEndpoint,
     magic: Option<&UpstreamEndpoint>,
 ) -> bool {
-    [
-        Some(upstream.socket_addr()),
-        Some(domestic.socket_addr()),
-        magic.map(UpstreamEndpoint::socket_addr),
-    ]
-    .contains(&Some(addr))
+    targets(&[Some(upstream), Some(domestic), magic], addr)
 }
 
 async fn bind_pair_checked(
@@ -798,6 +818,59 @@ mod hosts_tests {
         assert!(Message::from_vec(&reply).unwrap().answers().is_empty());
         c.nameserver_policy
             .insert("policy.example".into(), c.listen.clone());
+        assert!(SharedDns::from_config(&c).is_err());
+    }
+
+    #[tokio::test]
+    async fn exclude_simple_hostnames_skips_fake_ip_and_hostname_upstreams_need_bootstrap() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut c = DnsConfig {
+            ipv6: false,
+            exclude_simple_hostnames: true,
+            direct_nameservers: vec!["127.0.0.1:5353".into()],
+            proxy_nameservers: vec![socket.local_addr().unwrap().to_string()],
+            fake_ip_filter: Vec::new(),
+            ..Default::default()
+        };
+        let shared = SharedDns::from_config(&c).unwrap();
+        let task = tokio::spawn(async move {
+            let mut buf = [0; 512];
+            let (n, src) = socket.recv_from(&mut buf).await.unwrap();
+            let request = Message::from_vec(&buf[..n]).unwrap();
+            assert_eq!(request.queries()[0].name().to_ascii(), "printer.");
+            let response =
+                local_answer(&request, vec!["192.168.1.9".parse().unwrap()], true, true).unwrap();
+            socket.send_to(&response, src).await.unwrap();
+        });
+        let reply = shared
+            .resolve_packet(&query("printer", RecordType::A), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            Message::from_vec(&reply).unwrap().answers()[0]
+                .data()
+                .unwrap()
+                .to_string(),
+            "192.168.1.9"
+        );
+        task.await.unwrap();
+        assert_eq!(shared.fake_ip_count(), 0);
+        // Dotted names still receive Fake-IPs.
+        shared
+            .resolve_packet(&query("www.example.com", RecordType::A), None)
+            .await
+            .unwrap();
+        assert_eq!(shared.fake_ip_count(), 1);
+
+        c.proxy_nameservers = vec!["https://dns.example/dns-query".into()];
+        let err = SharedDns::from_config(&c).err().unwrap();
+        assert!(err.to_string().contains("default-nameserver"));
+        c.default_nameservers = vec!["127.0.0.1:5354".into()];
+        assert!(SharedDns::from_config(&c).is_ok());
+        c.nameserver_policy
+            .insert("corp.example".into(), "quic://dns.corp.example".into());
+        assert!(SharedDns::from_config(&c).is_ok());
+        c.default_nameservers = vec!["tls://1.1.1.1".into()];
         assert!(SharedDns::from_config(&c).is_err());
     }
 

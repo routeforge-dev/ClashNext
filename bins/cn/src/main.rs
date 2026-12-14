@@ -21,6 +21,7 @@ use cn_ir::{
     clash::import_clash_yaml,
     export::export_clash_yaml,
     model::IrProfile,
+    network::NetworkContext,
     singbox::{export_singbox_json, import_singbox_json},
     surge::import_surge_with_base,
 };
@@ -228,6 +229,10 @@ struct Explain {
     process: Option<String>,
     #[arg(long)]
     network: Option<String>,
+    /// Host network as JSON (`{"ssid":..,"bssid":..,"router":..,"kind":"wifi|wired|cellular"}`)
+    /// for `SUBNET` rules. Unknown when omitted: `SUBNET` rules never match.
+    #[arg(long, env = "CN_NETWORK_CONTEXT", value_parser = parse_network_context)]
+    network_context: Option<NetworkContext>,
     /// Optional base directory for local `rule-providers` files.
     #[arg(long, value_name = "DIR", conflicts_with = "cnrb")]
     rule_set_dir: Option<PathBuf>,
@@ -322,6 +327,11 @@ struct Proxy {
     /// Restrict `DIRECT` routes and bootstrap DNS fallback to loopback addresses for deterministic sandboxing.
     #[arg(long)]
     sandbox_loopback: bool,
+    /// Host network as JSON (`{"ssid":..,"bssid":..,"router":..,"kind":"wifi|wired|cellular"}`)
+    /// for `SUBNET` rules and `ssid`/`subnet` groups. Unknown when omitted: `SUBNET`
+    /// rules never match and network groups use their `default` policy.
+    #[arg(long, env = "CN_NETWORK_CONTEXT", value_parser = parse_network_context)]
+    network_context: Option<NetworkContext>,
     /// Optional periodic background health-check interval in seconds (`0` disables periodic probing).
     #[arg(long, default_value_t = 0)]
     health_check_interval_secs: u64,
@@ -434,6 +444,12 @@ fn load_root_store(ca_der_path: Option<&Path>) -> Result<RootCertStore, String> 
     load_root_store_and_der(ca_der_path).map(|(roots, _)| roots)
 }
 
+fn parse_network_context(raw: &str) -> Result<NetworkContext, String> {
+    NetworkContext::from_json(raw).map_err(|_| {
+        "expected network context JSON with optional ssid, bssid, router and kind".to_string()
+    })
+}
+
 fn rule_query(args: &Explain) -> Result<Query<'_>, String> {
     let literal = args.destination.parse::<IpAddr>().ok();
     if literal.is_some() && args.ip.is_some() && literal != args.ip {
@@ -448,6 +464,7 @@ fn rule_query(args: &Explain) -> Result<Query<'_>, String> {
         asn: args.asn,
         process_name: args.process.as_deref(),
         network: args.network.as_deref(),
+        network_context: args.network_context.as_ref(),
         ..Query::default()
     })
 }
@@ -1083,6 +1100,7 @@ fn run() -> Result<Option<Value>, String> {
                         if args.sandbox_loopback {
                             runtime.set_network_scope(cn_dataplane::NetworkScope::LoopbackSandbox);
                         }
+                        runtime.set_network_context(args.network_context.clone());
                         let shared_dns = if args.enable_dns {
                             let dns = SharedDns::from_config_with_roots(&ir.dns, roots)
                                 .map_err(io::Error::other)?;
@@ -1441,6 +1459,45 @@ mod tests {
             )["decision"],
             json!({"status":"matched","rule_index":1,"kind":"MATCH","target":"REJECT"})
         );
+    }
+
+    #[test]
+    fn network_context_flag_feeds_subnet_rules() {
+        let Command::Rules(RulesAction::Explain(args)) = Cli::try_parse_from([
+            "cn",
+            "rules",
+            "explain",
+            "example.org",
+            "--profile",
+            "input.yaml",
+            "--network-context",
+            r#"{"ssid":"Home","kind":"wifi"}"#,
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected rules explain")
+        };
+        let input = "rules: ['SUBNET,SSID:Home,DIRECT','MATCH,REJECT']";
+        assert_eq!(
+            cn_client::inspect(
+                &args.format,
+                input.as_bytes(),
+                Some(&rule_query(&args).unwrap())
+            )["decision"]["rule_index"],
+            json!(0)
+        );
+        assert!(Cli::try_parse_from([
+            "cn",
+            "rules",
+            "explain",
+            "example.org",
+            "--profile",
+            "input.yaml",
+            "--network-context",
+            r#"{"wifi":true}"#,
+        ])
+        .is_err());
     }
 
     #[test]

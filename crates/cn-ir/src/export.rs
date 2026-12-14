@@ -165,6 +165,24 @@ pub fn export_clash_yaml(profile: &IrProfile) -> Result<String, ExportError> {
     if let Some(magic_ns) = &profile.dns.magic_nameserver {
         put(&mut dns, "x-clashnext-magic-nameserver", magic_ns.clone());
     }
+    if !profile.dns.default_nameservers.is_empty() {
+        put(
+            &mut dns,
+            "default-nameserver",
+            Value::Sequence(
+                profile
+                    .dns
+                    .default_nameservers
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
+    if profile.dns.exclude_simple_hostnames {
+        put(&mut dns, "x-clashnext-exclude-simple-hostnames", true);
+    }
     root.insert(key("dns"), Value::Mapping(dns));
 
     // Proxies
@@ -211,6 +229,15 @@ pub fn export_clash_yaml(profile: &IrProfile) -> Result<String, ExportError> {
             }
             if group.tolerance_ms != default_tolerance() {
                 put(&mut g, "tolerance", u64::from(group.tolerance_ms));
+            }
+            if let Some(policy) = &group.network {
+                let value = serde_yaml::to_value(policy).map_err(|_| {
+                    ExportError::new(
+                        format!("proxy-groups.{}", group.name),
+                        "invalid network group",
+                    )
+                })?;
+                put(&mut g, "x-clashnext-network", value);
             }
             groups.push(Value::Mapping(g));
         }

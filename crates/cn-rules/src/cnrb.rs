@@ -4,8 +4,9 @@
 //! Header layout (`48` bytes, little-endian):
 //! - `0..4`:   magic `b"CNRB"`
 //! - `4..6`:   version `u16` (v2 adds predicate codes 15..22; v3 adds request-layer
-//!   codes 23..25 `PROTOCOL`, `URL-REGEX`, `USER-AGENT` and is only emitted when a rule,
-//!   including a logical leaf, uses them, so v2 readers keep loading every other table)
+//!   codes 23..25 `PROTOCOL`, `URL-REGEX`, `USER-AGENT` and code 26 `SUBNET`; v3 is only
+//!   emitted when a rule, including a logical leaf, uses them, so v2 readers keep loading
+//!   every other table)
 //! - `6..8`:   flags `u16` (`0`)
 //! - `8..12`:  `rule_count: u32`
 //! - `12..16`: `payload_len: u32`
@@ -15,7 +16,10 @@ use crate::{
     catalog::{GeositeRule, RuleCatalog, RuleSetEntry},
     CompileError, Decision, Query,
 };
-use cn_ir::model::{RuleSpec, RuleType};
+use cn_ir::{
+    model::{RuleSpec, RuleType},
+    network::NetworkMatcher,
+};
 use ipnet::IpNet;
 use memmap2::{Mmap, MmapOptions};
 use regex::Regex;
@@ -126,6 +130,7 @@ fn kind_to_code(kind: RuleType) -> Option<u8> {
         RuleType::Protocol => 23,
         RuleType::UrlRegex => 24,
         RuleType::UserAgent => 25,
+        RuleType::Subnet => 26,
         _ => return None,
     })
 }
@@ -158,19 +163,21 @@ fn code_to_kind(code: u8) -> Option<RuleType> {
         23 => RuleType::Protocol,
         24 => RuleType::UrlRegex,
         25 => RuleType::UserAgent,
+        26 => RuleType::Subnet,
         _ => return None,
     })
 }
 
-fn is_request_kind(kind: RuleType) -> bool {
+/// Predicates whose codes (23..26) only exist in CNRB v3.
+fn is_v3_kind(kind: RuleType) -> bool {
     matches!(
         kind,
-        RuleType::Protocol | RuleType::UrlRegex | RuleType::UserAgent
+        RuleType::Protocol | RuleType::UrlRegex | RuleType::UserAgent | RuleType::Subnet
     )
 }
 
-fn uses_request_kind(rule: &RuleSpec) -> bool {
-    is_request_kind(rule.rule_type) || rule.sub_rules.iter().any(uses_request_kind)
+fn uses_v3_kind(rule: &RuleSpec) -> bool {
+    is_v3_kind(rule.rule_type) || rule.sub_rules.iter().any(uses_v3_kind)
 }
 
 /// Case-insensitive anchored regex for a `USER-AGENT` `*` / `?` glob.
@@ -325,6 +332,13 @@ pub fn compile_cnrb_bytes_with_catalog(
                 vec![AtomicPredicate::Text {
                     kind: r.rule_type,
                     value: net.to_string(),
+                }]
+            }
+            RuleType::Subnet => {
+                NetworkMatcher::parse(v).ok_or_else(|| bad("invalid SUBNET matcher"))?;
+                vec![AtomicPredicate::Text {
+                    kind: r.rule_type,
+                    value: v.trim().to_owned(),
                 }]
             }
             RuleType::IpAsn => {
@@ -721,7 +735,7 @@ pub fn compile_cnrb_bytes_with_catalog(
 
     let mut blob = Vec::with_capacity(CNRB_HEADER_LEN + payload.len());
     blob.extend_from_slice(CNRB_MAGIC);
-    let version = if rules.iter().any(uses_request_kind) {
+    let version = if rules.iter().any(uses_v3_kind) {
         CNRB_VERSION
     } else {
         CNRB_VERSION_BASE
@@ -777,6 +791,7 @@ pub(crate) struct CnrbView {
     asns: BTreeMap<usize, u32>,
     /// Compiled `URL-REGEX` patterns and `USER-AGENT` globs keyed by general-table row.
     request_patterns: BTreeMap<usize, Regex>,
+    subnets: BTreeMap<usize, NetworkMatcher>,
     logical: BTreeMap<usize, Expression<CnrbView>>,
 }
 
@@ -953,6 +968,7 @@ impl CnrbView {
         let mut sources = BTreeMap::new();
         let mut asns = BTreeMap::new();
         let mut request_patterns = BTreeMap::new();
+        let mut subnets = BTreeMap::new();
         let mut logical = BTreeMap::new();
         for i in 0..gen_count {
             let base = gen_off + i * 16;
@@ -962,9 +978,9 @@ impl CnrbView {
             let b = read_u32(bytes, base + 8);
             let idx = read_u32(bytes, base + 12);
             check_idx(idx)?;
-            if is_request_kind(kind) && header.version < CNRB_VERSION {
+            if is_v3_kind(kind) && header.version < CNRB_VERSION {
                 return Err(LoadError::CorruptPayload(
-                    "request-layer predicate in pre-v3 CNRB",
+                    "v3-only predicate in pre-v3 CNRB",
                 ));
             }
             match kind {
@@ -1002,6 +1018,13 @@ impl CnrbView {
                         check_str(a, b)?
                             .parse()
                             .map_err(|_| LoadError::CorruptPayload("invalid source CIDR"))?,
+                    );
+                }
+                RuleType::Subnet => {
+                    subnets.insert(
+                        i,
+                        NetworkMatcher::parse(check_str(a, b)?)
+                            .ok_or(LoadError::CorruptPayload("invalid SUBNET matcher"))?,
                     );
                 }
                 RuleType::IpAsn => {
@@ -1057,6 +1080,7 @@ impl CnrbView {
             sources,
             asns,
             request_patterns,
+            subnets,
             logical,
         })
     }
@@ -1191,6 +1215,9 @@ impl CnrbView {
                 }
                 RuleType::SrcIp => q.src_ip.is_some_and(|ip| self.sources[&i].contains(&ip)),
                 RuleType::IpAsn => q.asn == Some(self.asns[&i]),
+                RuleType::Subnet => q
+                    .network_context
+                    .is_some_and(|ctx| self.subnets[&i].matches(ctx)),
                 RuleType::InPort => q
                     .in_port
                     .is_some_and(|p| (a as u16..=b as u16).contains(&p)),

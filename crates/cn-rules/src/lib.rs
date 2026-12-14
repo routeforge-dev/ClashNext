@@ -30,6 +30,9 @@ pub struct Query<'a> {
     pub url: Option<&'a str>,
     /// HTTP `User-Agent` header value.
     pub user_agent: Option<&'a str>,
+    /// Host-supplied network (SSID, BSSID, router, kind). `None` means unknown:
+    /// `SUBNET` rules then never match.
+    pub network_context: Option<&'a cn_ir::network::NetworkContext>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -239,6 +242,47 @@ fn request_layer_predicates_match_and_keep_cnrb_backward_compatible() {
         }];
         assert!(RuleTable::compile(&rules).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn subnet_rules_follow_network_context() {
+    use cn_ir::network::{NetworkContext, NetworkKind};
+    let p = cn_ir::clash::import_clash_yaml(
+        "rules: ['SUBNET,SSID:Home,DIRECT','OR,((SUBNET,TYPE:CELLULAR),(SUBNET,ROUTER:10.0.0.1)),REJECT','MATCH,REJECT-DROP']",
+    )
+    .unwrap();
+    assert!(cn_ir::clash::import_clash_yaml("rules: ['SUBNET,TYPE:LTE,DIRECT']").is_err());
+    let t = RuleTable::compile(&p.rules).unwrap();
+    let bytes = t.as_cnrb_bytes().to_vec();
+    let t = RuleTable::from_cnrb_bytes(bytes, true).unwrap();
+    let index = |ctx: Option<&NetworkContext>| match t.evaluate(&Query {
+        network_context: ctx,
+        ..Default::default()
+    }) {
+        Decision::Matched { index, .. } => index,
+        other => panic!("{other:?}"),
+    };
+    // Unknown network: no SUBNET rule matches.
+    assert_eq!(index(None), 2);
+    assert_eq!(index(Some(&NetworkContext::default())), 2);
+    let mut ctx = NetworkContext {
+        ssid: Some("Home".into()),
+        kind: Some(NetworkKind::Wifi),
+        ..Default::default()
+    };
+    assert_eq!(index(Some(&ctx)), 0);
+    ctx.ssid = None;
+    ctx.router = Some("10.0.0.1".parse().unwrap());
+    assert_eq!(index(Some(&ctx)), 1);
+    ctx.router = None;
+    ctx.kind = Some(NetworkKind::Cellular);
+    assert_eq!(index(Some(&ctx)), 1);
+
+    // SUBNET is a v3-only predicate: a v2 header must not smuggle it.
+    assert_eq!(t.header().version, cnrb::CNRB_VERSION);
+    let mut bytes = t.as_cnrb_bytes().to_vec();
+    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert!(RuleTable::from_cnrb_bytes(bytes, true).is_err());
 }
 
 #[cfg(test)]

@@ -987,7 +987,22 @@ fn group(mut f: Fields) -> Result<OutboundGroup> {
         "smart" | "smart-ewma" => GroupKind::SmartEwma,
         _ => return Err(error(format!("{}.type", f.path), "unsupported group type")),
     };
-    let proxies = f.optional("proxies")?.unwrap_or_default();
+    let mut proxies: Vec<String> = f.optional("proxies")?.unwrap_or_default();
+    // ClashNext extension carrying a Surge `ssid`/`subnet` group through Clash YAML.
+    let network: Option<crate::network::NetworkPolicy> = f.optional("x-clashnext-network")?;
+    if let Some(policy) = &network {
+        if ty != "select" || policy.invalid_matcher().is_some() {
+            return Err(error(
+                format!("{}.x-clashnext-network", f.path),
+                "invalid network-aware group",
+            ));
+        }
+        for member in policy.members() {
+            if !proxies.contains(&member) {
+                proxies.push(member);
+            }
+        }
+    }
     let all = f.optional("include-all")?.unwrap_or(false);
     let exclude_type = match f.optional::<Value>("exclude-type")? {
         None => Vec::new(),
@@ -1018,6 +1033,7 @@ fn group(mut f: Fields) -> Result<OutboundGroup> {
             .optional("tolerance")?
             .unwrap_or_else(super::model::default_tolerance),
         selected: None,
+        network,
     };
     f.finish()?;
     Ok(group)
@@ -1086,6 +1102,13 @@ fn parse_predicate(line: &str, path: &str, depth: usize) -> Result<RuleSpec> {
         if depth == 0 {
             parts.push(target);
         }
+    }
+    if rule_type == RuleType::Subnet
+        && parts
+            .get(1)
+            .map_or(true, |p| crate::network::NetworkMatcher::parse(p).is_none())
+    {
+        return Err(error(path, "invalid SUBNET matcher"));
     }
     let (payload, target, no_resolve) = match (rule_type, parts.as_slice()) {
         (RuleType::Match, _) if depth > 0 => return Err(error(path, "unexpected nested MATCH")),
@@ -1337,6 +1360,11 @@ pub(crate) fn import_mapping_cached(
         setting!("nameserver", proxy_nameservers);
         setting!("direct-nameserver", direct_nameservers);
         setting!("nameserver-policy", nameserver_policy);
+        setting!("default-nameserver", default_nameservers);
+        setting!(
+            "x-clashnext-exclude-simple-hostnames",
+            exclude_simple_hostnames
+        );
         setting!("x-clashnext-domestic-suffixes", domestic_suffixes);
         setting!("x-clashnext-magic-domain", tailscale_magic_domain);
         p.dns.magic_nameserver = dns.optional("x-clashnext-magic-nameserver")?;

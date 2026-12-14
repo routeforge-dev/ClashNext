@@ -2,18 +2,24 @@ use crate::{
     wire::{self, Action},
     DnsClassifier, DnsRoute, FakeIpAllocator,
 };
+use bytes::{Buf, Bytes};
 pub use hickory_proto::rr::RecordType;
 use hickory_proto::{
     op::{Header, Message, MessageType, OpCode, Query},
     rr::{DNSClass, Name, RData},
     serialize::binary::{BinDecodable, BinDecoder},
 };
+use parking_lot::Mutex;
+use quinn::crypto::rustls::QuicClientConfig;
 use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        atomic::{AtomicU16, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -38,94 +44,327 @@ pub fn tls_connector_from_roots(roots: RootCertStore) -> io::Result<TlsConnector
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
+fn invalid_input(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
+
+const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_BOOTSTRAP_TTL: Duration = Duration::from_secs(300);
+static BOOTSTRAP_QUERY_ID: AtomicU16 = AtomicU16::new(0x6b00);
+
+/// Where an upstream lives: a numeric socket address, or a hostname resolved
+/// through IP-only `default-nameserver` bootstrap servers (never through the
+/// profile's own resolvers, so lookups cannot loop).
+#[derive(Clone)]
+pub struct UpstreamAddr(AddrInner);
+
+#[derive(Clone)]
+enum AddrInner {
+    Fixed(SocketAddr),
+    Named(Arc<NamedHost>),
+}
+
+struct NamedHost {
+    host: String,
+    port: u16,
+    bootstrap: Vec<SocketAddr>,
+    cache: Mutex<Option<(SocketAddr, Instant)>>,
+}
+
+impl UpstreamAddr {
+    /// The numeric address, or `None` for a hostname upstream.
+    pub fn fixed(&self) -> Option<SocketAddr> {
+        match &self.0 {
+            AddrInner::Fixed(addr) => Some(*addr),
+            AddrInner::Named(_) => None,
+        }
+    }
+
+    /// The hostname of a hostname upstream.
+    pub fn hostname(&self) -> Option<&str> {
+        match &self.0 {
+            AddrInner::Fixed(_) => None,
+            AddrInner::Named(named) => Some(&named.host),
+        }
+    }
+
+    fn port(&self) -> u16 {
+        match &self.0 {
+            AddrInner::Fixed(addr) => addr.port(),
+            AddrInner::Named(named) => named.port,
+        }
+    }
+
+    async fn resolve(&self) -> io::Result<SocketAddr> {
+        let named = match &self.0 {
+            AddrInner::Fixed(addr) => return Ok(*addr),
+            AddrInner::Named(named) => named,
+        };
+        if let Some((addr, expires)) = *named.cache.lock() {
+            if expires > Instant::now() {
+                return Ok(addr);
+            }
+        }
+        let (ip, ttl) = bootstrap_lookup(&named.host, &named.bootstrap).await?;
+        let addr = SocketAddr::new(ip, named.port);
+        let ttl = Duration::from_secs(u64::from(ttl)).min(MAX_BOOTSTRAP_TTL);
+        *named.cache.lock() = Some((addr, Instant::now() + ttl));
+        Ok(addr)
+    }
+}
+
+// Resolves an upstream hostname through plain UDP/TCP bootstrap servers only.
+async fn bootstrap_lookup(host: &str, servers: &[SocketAddr]) -> io::Result<(IpAddr, u32)> {
+    let mut last = io::Error::new(
+        io::ErrorKind::NotFound,
+        "DNS upstream hostname did not resolve through default-nameserver",
+    );
+    for record_type in [RecordType::A, RecordType::AAAA] {
+        for server in servers {
+            let id = BOOTSTRAP_QUERY_ID.fetch_add(1, Ordering::Relaxed);
+            let (request, wire) = encode_query(host, record_type, id)?;
+            let reply = match timeout(BOOTSTRAP_TIMEOUT, exchange(*server, &wire, &request)).await {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(err)) => {
+                    last = err;
+                    continue;
+                }
+                Err(_) => {
+                    last = io::Error::new(io::ErrorKind::TimedOut, "bootstrap DNS timed out");
+                    continue;
+                }
+            };
+            let (ips, ttl) = decode_ips(&reply, record_type)?;
+            if let Some(ip) = ips.into_iter().next() {
+                return Ok((ip, ttl));
+            }
+        }
+    }
+    Err(last)
+}
+
+/// Parses an IP-only `default-nameserver` entry (`1.1.1.1`, `udp://1.1.1.1:53`).
+pub fn parse_bootstrap_nameserver(raw: &str) -> io::Result<SocketAddr> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("udp://").unwrap_or(raw);
+    if raw.contains("://") {
+        return Err(invalid_input(
+            "default-nameserver requires numeric UDP IP addresses",
+        ));
+    }
+    parse_numeric_endpoint(raw, 53, "default-nameserver")
+}
+
 #[derive(Clone)]
 pub enum UpstreamEndpoint {
     UdpTcp(SocketAddr),
     Tls {
-        addr: SocketAddr,
+        addr: UpstreamAddr,
         server_name: ServerName<'static>,
         connector: TlsConnector,
     },
     Https {
-        addr: SocketAddr,
+        addr: UpstreamAddr,
         server_name: ServerName<'static>,
         host_header: String,
         path: String,
         connector: TlsConnector,
     },
+    /// RFC 9250 DNS over dedicated QUIC connections (ALPN `doq`).
+    Quic {
+        addr: UpstreamAddr,
+        server_name: String,
+        config: quinn::ClientConfig,
+    },
+    /// RFC 8484 DNS over HTTP/3 (ALPN `h3`).
+    H3 {
+        addr: UpstreamAddr,
+        server_name: String,
+        authority: String,
+        path: String,
+        config: quinn::ClientConfig,
+    },
+}
+
+enum Authority<'a> {
+    Ip(SocketAddr),
+    Name(&'a str, u16),
+}
+
+fn parse_authority<'a>(
+    raw: &'a str,
+    default_port: u16,
+    label: &'static str,
+) -> io::Result<Authority<'a>> {
+    if let Ok(addr) = parse_numeric_endpoint(raw, default_port, label) {
+        return Ok(Authority::Ip(addr));
+    }
+    let (host, port) = match raw.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (
+            host,
+            port.parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| invalid_input("invalid DNS upstream port"))?,
+        ),
+        _ => (raw, default_port),
+    };
+    if host.starts_with('[')
+        || host.parse::<IpAddr>().is_ok()
+        || crate::normalize_domain(host).is_err()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{label} upstream requires a numeric IP endpoint or a valid hostname"),
+        ));
+    }
+    Ok(Authority::Name(host, port))
+}
+
+fn upstream_addr(authority: Authority<'_>, bootstrap: &[SocketAddr]) -> io::Result<UpstreamAddr> {
+    match authority {
+        Authority::Ip(addr) => Ok(UpstreamAddr(AddrInner::Fixed(addr))),
+        Authority::Name(_, _) if bootstrap.is_empty() => Err(invalid_input(
+            "DNS upstream hostname requires an IP-only default-nameserver (numeric UDP bootstrap)",
+        )),
+        Authority::Name(host, port) => Ok(UpstreamAddr(AddrInner::Named(Arc::new(NamedHost {
+            host: host.to_ascii_lowercase(),
+            port,
+            bootstrap: bootstrap.to_vec(),
+            cache: Mutex::new(None),
+        })))),
+    }
+}
+
+fn split_sni(rest: &str) -> (&str, Option<&str>) {
+    match rest.split_once('#') {
+        Some((a, s)) => (a, Some(s)),
+        None => (rest, None),
+    }
+}
+
+fn split_path<'a>(before_hash: &'a str, label: &'static str) -> io::Result<(&'a str, &'a str)> {
+    let (authority, path) = match before_hash.find('/') {
+        Some(idx) => (&before_hash[..idx], &before_hash[idx..]),
+        None => (before_hash, "/dns-query"),
+    };
+    if authority.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{label} upstream requires a numeric UDP/IP authority or a hostname"),
+        ));
+    }
+    if path.is_empty() || !path.starts_with('/') || path.bytes().any(|b| b <= b' ' || b >= 0x7f) {
+        return Err(invalid_input("invalid HTTPS DNS path"));
+    }
+    Ok((authority, path))
+}
+
+fn host_header(addr: &UpstreamAddr, sni: Option<&str>, default_port: u16) -> String {
+    let host = match (sni, addr.hostname(), addr.fixed()) {
+        (Some(sni), _, _) => sni.to_owned(),
+        (None, Some(name), _) => name.to_owned(),
+        (None, None, Some(SocketAddr::V6(v6))) => format!("[{}]", v6.ip()),
+        (None, None, Some(fixed)) => fixed.ip().to_string(),
+        (None, None, None) => unreachable!("upstream is fixed or named"),
+    };
+    if addr.port() == default_port {
+        host
+    } else {
+        format!("{host}:{}", addr.port())
+    }
+}
+
+fn quic_config(tls_connector: &TlsConnector, alpn: &[u8]) -> io::Result<quinn::ClientConfig> {
+    let mut tls = (**tls_connector.config()).clone();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let crypto = QuicClientConfig::try_from(tls)
+        .map_err(|_| invalid_input("TLS configuration cannot carry QUIC"))?;
+    Ok(quinn::ClientConfig::new(Arc::new(crypto)))
 }
 
 impl UpstreamEndpoint {
-    pub fn socket_addr(&self) -> SocketAddr {
+    /// The numeric upstream address; `None` for a hostname upstream.
+    pub fn socket_addr(&self) -> Option<SocketAddr> {
         match self {
-            Self::UdpTcp(addr) | Self::Tls { addr, .. } | Self::Https { addr, .. } => *addr,
+            Self::UdpTcp(addr) => Some(*addr),
+            Self::Tls { addr, .. }
+            | Self::Https { addr, .. }
+            | Self::Quic { addr, .. }
+            | Self::H3 { addr, .. } => addr.fixed(),
         }
     }
 
-    /// Parses a numeric UDP/TCP endpoint (`127.0.0.1:53`, `udp://127.0.0.1:53`),
-    /// an encrypted DNS-over-TLS endpoint (`tls://1.1.1.1:853#cloudflare-dns.com`),
-    /// or an encrypted RFC 8484 DNS-over-HTTPS endpoint (`https://1.1.1.1/dns-query#cloudflare-dns.com`).
+    /// Parses a numeric endpoint without hostname bootstrap. See [`Self::parse_with_bootstrap`].
     pub fn parse(raw: &str, tls_connector: &TlsConnector) -> io::Result<Self> {
+        Self::parse_with_bootstrap(raw, tls_connector, &[])
+    }
+
+    /// Parses a numeric UDP/TCP endpoint (`127.0.0.1:53`, `udp://127.0.0.1:53`),
+    /// DNS-over-TLS (`tls://1.1.1.1:853#cloudflare-dns.com`), RFC 8484 DNS-over-HTTPS
+    /// (`https://1.1.1.1/dns-query#cloudflare-dns.com`), RFC 9250 DNS-over-QUIC
+    /// (`quic://94.140.14.14:853#dns.adguard-dns.com`) or DNS-over-HTTP/3
+    /// (`h3://1.1.1.1/dns-query#cloudflare-dns.com`). Encrypted endpoints may name a
+    /// host (`tls://dns.example`), which is resolved through `bootstrap`, the IP-only
+    /// `default-nameserver` list; without bootstrap servers a hostname is an error.
+    pub fn parse_with_bootstrap(
+        raw: &str,
+        tls_connector: &TlsConnector,
+        bootstrap: &[SocketAddr],
+    ) -> io::Result<Self> {
         if let Some(rest) = raw.strip_prefix("tls://") {
-            let (addr_part, sni_part) = match rest.split_once('#') {
-                Some((a, s)) => (a, Some(s)),
-                None => (rest, None),
-            };
-            let addr = parse_numeric_endpoint(addr_part, 853, "TLS DNS")?;
-            let server_name = parse_tls_server_name(addr, sni_part)?;
+            let (addr_part, sni_part) = split_sni(rest);
+            let authority = parse_authority(addr_part, 853, "TLS DNS")?;
+            let addr = upstream_addr(authority, bootstrap)?;
+            let server_name = parse_tls_server_name(&addr, sni_part)?;
             return Ok(Self::Tls {
                 addr,
                 server_name,
                 connector: tls_connector.clone(),
             });
         }
-        if let Some(rest) = raw.strip_prefix("https://") {
-            let (before_hash, sni_part) = match rest.split_once('#') {
-                Some((a, s)) => (a, Some(s)),
-                None => (rest, None),
-            };
-            let (authority, path) = match before_hash.find('/') {
-                Some(idx) => (&before_hash[..idx], &before_hash[idx..]),
-                None => (before_hash, "/dns-query"),
-            };
-            if authority.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "HTTPS DNS upstream requires a numeric UDP/IP authority",
-                ));
-            }
-            if path.is_empty()
-                || !path.starts_with('/')
-                || path.bytes().any(|b| b <= b' ' || b >= 0x7f)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid HTTPS DNS path",
-                ));
-            }
-            let addr = parse_numeric_endpoint(authority, 443, "HTTPS/numeric UDP DNS")?;
-            let server_name = parse_tls_server_name(addr, sni_part)?;
-            let host_header = match sni_part {
-                Some(sni) if addr.port() == 443 => sni.to_owned(),
-                Some(sni) => format!("{sni}:{}", addr.port()),
-                None if addr.port() == 443 => match addr.ip() {
-                    IpAddr::V4(v4) => v4.to_string(),
-                    IpAddr::V6(v6) => format!("[{v6}]"),
-                },
-                None => addr.to_string(),
-            };
-            return Ok(Self::Https {
+        if let Some(rest) = raw.strip_prefix("quic://") {
+            let (addr_part, sni_part) = split_sni(rest);
+            let authority = parse_authority(addr_part, 853, "QUIC DNS")?;
+            let addr = upstream_addr(authority, bootstrap)?;
+            let server_name = server_name_text(&parse_tls_server_name(&addr, sni_part)?);
+            return Ok(Self::Quic {
                 addr,
                 server_name,
-                host_header,
-                path: path.to_owned(),
-                connector: tls_connector.clone(),
+                config: quic_config(tls_connector, b"doq")?,
+            });
+        }
+        for (scheme, label) in [("https://", "HTTPS DNS"), ("h3://", "HTTP/3 DNS")] {
+            let Some(rest) = raw.strip_prefix(scheme) else {
+                continue;
+            };
+            let (before_hash, sni_part) = split_sni(rest);
+            let (authority, path) = split_path(before_hash, label)?;
+            let authority = parse_authority(authority, 443, label)?;
+            let addr = upstream_addr(authority, bootstrap)?;
+            let server_name = parse_tls_server_name(&addr, sni_part)?;
+            let host_header = host_header(&addr, sni_part, 443);
+            return Ok(if scheme == "https://" {
+                Self::Https {
+                    addr,
+                    server_name,
+                    host_header,
+                    path: path.to_owned(),
+                    connector: tls_connector.clone(),
+                }
+            } else {
+                Self::H3 {
+                    addr,
+                    server_name: server_name_text(&server_name),
+                    authority: host_header,
+                    path: path.to_owned(),
+                    config: quic_config(tls_connector, b"h3")?,
+                }
             });
         }
         if raw.contains("://") && !raw.starts_with("udp://") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "DNS upstream requires numeric UDP, tls://ip[:port][#sni], or https://ip[:port]/path[#sni]",
+            return Err(invalid_input(
+                "DNS upstream requires numeric UDP, tls://, https://, quic:// or h3:// (host[:port][#sni])",
             ));
         }
         let raw = raw.strip_prefix("udp://").unwrap_or(raw);
@@ -134,22 +373,30 @@ impl UpstreamEndpoint {
     }
 }
 
+fn server_name_text(name: &ServerName<'static>) -> String {
+    match name {
+        ServerName::DnsName(dns) => dns.as_ref().to_owned(),
+        ServerName::IpAddress(ip) => IpAddr::from(*ip).to_string(),
+        _ => String::new(),
+    }
+}
+
 fn parse_tls_server_name(
-    addr: SocketAddr,
+    addr: &UpstreamAddr,
     sni_part: Option<&str>,
 ) -> io::Result<ServerName<'static>> {
-    match sni_part {
-        Some(sni) => {
+    match (sni_part, addr.hostname(), addr.fixed()) {
+        (Some(sni), _, _) => {
             if sni.is_empty() || sni.bytes().any(|b| b <= b' ' || b >= 0x7f) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "empty or invalid TLS server name after '#'",
-                ));
+                return Err(invalid_input("empty or invalid TLS server name after '#'"));
             }
             ServerName::try_from(sni.to_owned())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid TLS server name"))
+                .map_err(|_| invalid_input("invalid TLS server name"))
         }
-        None => Ok(ServerName::IpAddress(addr.ip().into())),
+        (None, Some(host), _) => ServerName::try_from(host.to_owned())
+            .map_err(|_| invalid_input("invalid TLS server name")),
+        (None, None, Some(fixed)) => Ok(ServerName::IpAddress(fixed.ip().into())),
+        (None, None, None) => Err(invalid_input("invalid TLS server name")),
     }
 }
 
@@ -233,7 +480,16 @@ pub(crate) async fn exchange_endpoint(
             addr,
             server_name,
             connector,
-        } => exchange_tls(*addr, server_name.clone(), connector, wire, request).await,
+        } => {
+            exchange_tls(
+                addr.resolve().await?,
+                server_name.clone(),
+                connector,
+                wire,
+                request,
+            )
+            .await
+        }
         UpstreamEndpoint::Https {
             addr,
             server_name,
@@ -242,7 +498,7 @@ pub(crate) async fn exchange_endpoint(
             connector,
         } => {
             exchange_https(
-                *addr,
+                addr.resolve().await?,
                 server_name.clone(),
                 host_header,
                 path,
@@ -252,16 +508,37 @@ pub(crate) async fn exchange_endpoint(
             )
             .await
         }
+        UpstreamEndpoint::Quic {
+            addr,
+            server_name,
+            config,
+        } => exchange_quic(addr.resolve().await?, server_name, config, wire, request).await,
+        UpstreamEndpoint::H3 {
+            addr,
+            server_name,
+            authority,
+            path,
+            config,
+        } => {
+            exchange_h3(
+                addr.resolve().await?,
+                server_name,
+                authority,
+                path,
+                config,
+                wire,
+                request,
+            )
+            .await
+        }
     }
 }
 
-pub async fn query_ips(
-    endpoint: &UpstreamEndpoint,
+fn encode_query(
     domain: &str,
     record_type: RecordType,
     query_id: u16,
-    deadline: Duration,
-) -> io::Result<(Vec<IpAddr>, u32)> {
+) -> io::Result<(Message, Vec<u8>)> {
     let normalized = crate::normalize_domain(domain)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid DNS hostname"))?;
     let fqdn = format!("{normalized}.");
@@ -277,12 +554,11 @@ pub async fn query_ips(
     let wire = req
         .to_vec()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cannot encode DNS query"))?;
+    Ok((req, wire))
+}
 
-    let reply_bytes = timeout(deadline, exchange_endpoint(endpoint, &wire, &req))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS resolver timed out"))??;
-
-    let mut decoder = BinDecoder::new(&reply_bytes);
+fn decode_ips(reply_bytes: &[u8], record_type: RecordType) -> io::Result<(Vec<IpAddr>, u32)> {
+    let mut decoder = BinDecoder::new(reply_bytes);
     let msg = Message::read(&mut decoder)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid DNS response"))?;
     let mut ips = Vec::new();
@@ -308,6 +584,20 @@ pub async fn query_ips(
     Ok((ips, min_ttl.unwrap_or(60)))
 }
 
+pub async fn query_ips(
+    endpoint: &UpstreamEndpoint,
+    domain: &str,
+    record_type: RecordType,
+    query_id: u16,
+    deadline: Duration,
+) -> io::Result<(Vec<IpAddr>, u32)> {
+    let (req, wire) = encode_query(domain, record_type, query_id)?;
+    let reply_bytes = timeout(deadline, exchange_endpoint(endpoint, &wire, &req))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS resolver timed out"))??;
+    decode_ips(&reply_bytes, record_type)
+}
+
 pub(crate) async fn query_first_ip(
     endpoint: &UpstreamEndpoint,
     domain: &str,
@@ -317,6 +607,171 @@ pub(crate) async fn query_first_ip(
 ) -> io::Result<Option<IpAddr>> {
     let (ips, _) = query_ips(endpoint, domain, record_type, query_id, deadline).await?;
     Ok(ips.into_iter().next())
+}
+
+fn quic_error<E>(_: E) -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "QUIC DNS exchange failed")
+}
+
+async fn quic_connect(
+    remote: SocketAddr,
+    server_name: &str,
+    config: &quinn::ClientConfig,
+) -> io::Result<(quinn::Endpoint, quinn::Connection)> {
+    let local = match remote {
+        SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+    };
+    let endpoint = quinn::Endpoint::client(local)?;
+    let connection = endpoint
+        .connect_with(config.clone(), remote, server_name)
+        .map_err(quic_error)?
+        .await
+        .map_err(quic_error)?;
+    Ok((endpoint, connection))
+}
+
+// RFC 9250 §4.2: one query per stream, 2-byte length prefix, DNS message ID 0.
+async fn exchange_quic(
+    remote: SocketAddr,
+    server_name: &str,
+    config: &quinn::ClientConfig,
+    query: &[u8],
+    request: &Message,
+) -> io::Result<Vec<u8>> {
+    let len = u16::try_from(query.len())
+        .ok()
+        .filter(|_| query.len() >= 12)
+        .ok_or_else(|| invalid_input("invalid DoQ query length"))?;
+    let (endpoint, connection) = quic_connect(remote, server_name, config).await?;
+    let result = async {
+        let (mut send, mut recv) = connection.open_bi().await.map_err(quic_error)?;
+        let mut framed = Vec::with_capacity(query.len() + 2);
+        framed.extend_from_slice(&len.to_be_bytes());
+        framed.extend_from_slice(&[0, 0]);
+        framed.extend_from_slice(&query[2..]);
+        send.write_all(&framed).await.map_err(quic_error)?;
+        send.finish().map_err(quic_error)?;
+        let mut prefix = [0u8; 2];
+        recv.read_exact(&mut prefix).await.map_err(quic_error)?;
+        let mut reply = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+        recv.read_exact(&mut reply).await.map_err(quic_error)?;
+        if reply.len() < 12 || reply[..2] != [0, 0] {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid DoQ DNS response",
+            ));
+        }
+        reply[..2].copy_from_slice(&query[..2]);
+        if !matches_reply(&reply, request) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid DoQ DNS response",
+            ));
+        }
+        Ok(reply)
+    }
+    .await;
+    connection.close(0u32.into(), b"");
+    drop(endpoint);
+    result
+}
+
+// RFC 8484 POST carried over HTTP/3.
+async fn exchange_h3(
+    remote: SocketAddr,
+    server_name: &str,
+    authority: &str,
+    path: &str,
+    config: &quinn::ClientConfig,
+    query: &[u8],
+    request: &Message,
+) -> io::Result<Vec<u8>> {
+    if query.is_empty() || query.len() > MAX_DOH_BODY_BYTES {
+        return Err(invalid_input("invalid DoH query length"));
+    }
+    let uri = http::Uri::builder()
+        .scheme("https")
+        .authority(authority)
+        .path_and_query(path)
+        .build()
+        .map_err(|_| invalid_input("invalid HTTP/3 DNS URI"))?;
+    let http_request = http::Request::builder()
+        .method(http::Method::POST)
+        .uri(uri)
+        .header(http::header::ACCEPT, "application/dns-message")
+        .header(http::header::CONTENT_TYPE, "application/dns-message")
+        .header(http::header::CONTENT_LENGTH, query.len())
+        .body(())
+        .map_err(|_| invalid_input("invalid HTTP/3 DNS request"))?;
+    let (endpoint, connection) = quic_connect(remote, server_name, config).await?;
+    let result = async {
+        let (mut driver, mut sender): (_, h3::client::SendRequest<_, Bytes>) =
+            h3::client::new(h3_quinn::Connection::new(connection.clone()))
+                .await
+                .map_err(quic_error)?;
+        let drive = tokio::spawn(async move {
+            let _ = driver.wait_idle().await;
+        });
+        let exchange = async {
+            let mut stream = sender
+                .send_request(http_request)
+                .await
+                .map_err(quic_error)?;
+            stream
+                .send_data(Bytes::copy_from_slice(query))
+                .await
+                .map_err(quic_error)?;
+            stream.finish().await.map_err(quic_error)?;
+            let response = stream.recv_response().await.map_err(quic_error)?;
+            let media_ok = response
+                .headers()
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(';')
+                        .next()
+                        .unwrap_or(v)
+                        .trim()
+                        .eq_ignore_ascii_case("application/dns-message")
+                });
+            if response.status() != http::StatusCode::OK || !media_ok {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DoH3 upstream returned a non-DNS response",
+                ));
+            }
+            let mut body = Vec::new();
+            while let Some(mut chunk) = stream.recv_data().await.map_err(quic_error)? {
+                if body.len() + chunk.remaining() > MAX_DOH_BODY_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "DoH body exceeds limit",
+                    ));
+                }
+                while chunk.has_remaining() {
+                    let part = chunk.chunk();
+                    body.extend_from_slice(part);
+                    let n = part.len();
+                    chunk.advance(n);
+                }
+            }
+            if !matches_reply(&body, request) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid DoH3 DNS response",
+                ));
+            }
+            Ok(body)
+        }
+        .await;
+        drive.abort();
+        exchange
+    }
+    .await;
+    connection.close(0u32.into(), b"");
+    drop(endpoint);
+    result
 }
 
 pub(crate) async fn exchange(
@@ -989,5 +1444,226 @@ mod tests {
         assert!(empty.is_empty());
         assert_eq!(default_ttl, 60);
         serve.await.unwrap();
+    }
+
+    fn answer(req: &Message, ip: Ipv4Addr) -> Vec<u8> {
+        let mut resp = Message::new();
+        resp.set_id(req.id())
+            .set_message_type(MessageType::Response)
+            .set_recursion_desired(true)
+            .set_recursion_available(true)
+            .add_query(req.queries()[0].clone())
+            .add_answer(hickory_proto::rr::Record::from_rdata(
+                req.queries()[0].name().clone(),
+                60,
+                RData::A(hickory_proto::rr::rdata::A(ip)),
+            ));
+        resp.to_vec().unwrap()
+    }
+
+    fn quic_server(chain: &crate::test_pki::TestCertChain, alpn: &[u8]) -> quinn::Endpoint {
+        let mut tls = (*chain.server_config()).clone();
+        tls.alpn_protocols = vec![alpn.to_vec()];
+        let config = quinn::ServerConfig::with_crypto(Arc::new(
+            quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+        ));
+        quinn::Endpoint::server(config, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap()
+    }
+
+    #[tokio::test]
+    async fn doq_upstream_uses_rfc9250_framing_and_verifies_certificate() {
+        let chain = issue_localhost_chain("doq.internal.test", [71u8; 32], [72u8; 32]);
+        let server = quic_server(&chain, b"doq");
+        let addr = server.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut prefix = [0u8; 2];
+            recv.read_exact(&mut prefix).await.unwrap();
+            let mut query = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+            recv.read_exact(&mut query).await.unwrap();
+            // RFC 9250 section 4.2.1: the DNS message ID on the wire is 0.
+            assert_eq!(&query[..2], &[0, 0]);
+            let req = Message::from_vec(&query).unwrap();
+            let reply = answer(&req, Ipv4Addr::new(192, 0, 2, 91));
+            let mut framed = (reply.len() as u16).to_be_bytes().to_vec();
+            framed.extend_from_slice(&reply);
+            send.write_all(&framed).await.unwrap();
+            send.finish().unwrap();
+            let _ = conn.closed().await;
+            // The second connection presents the same certificate for the wrong name.
+            if let Some(incoming) = server.accept().await {
+                let _ = incoming.await;
+            }
+        });
+        let connector = tls_connector_from_roots(chain.root_store()).unwrap();
+        let ok = UpstreamEndpoint::parse(&format!("quic://{addr}#doq.internal.test"), &connector)
+            .unwrap();
+        assert_eq!(ok.socket_addr(), Some(addr));
+        let ip = query_first_ip(
+            &ok,
+            "doq.example.org",
+            RecordType::A,
+            0x4321,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ip, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 91))));
+        let bad =
+            UpstreamEndpoint::parse(&format!("quic://{addr}#wrong.internal.test"), &connector)
+                .unwrap();
+        assert!(query_first_ip(
+            &bad,
+            "doq.example.org",
+            RecordType::A,
+            1,
+            Duration::from_secs(3)
+        )
+        .await
+        .is_err());
+        serve.abort();
+    }
+
+    #[tokio::test]
+    async fn doh3_upstream_posts_dns_message_over_http3() {
+        let chain = issue_localhost_chain("doh3.internal.test", [81u8; 32], [82u8; 32]);
+        let server = quic_server(&chain, b"h3");
+        let addr = server.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let mut h3: h3::server::Connection<_, Bytes> = h3::server::builder()
+                .build(h3_quinn::Connection::new(conn))
+                .await
+                .unwrap();
+            let resolver = h3.accept().await.unwrap().unwrap();
+            let (request, mut stream) = resolver.resolve_request().await.unwrap();
+            assert_eq!(request.method(), http::Method::POST);
+            assert_eq!(request.uri().path(), "/dns-query");
+            assert_eq!(request.uri().host(), Some("doh3.internal.test"));
+            assert_eq!(
+                request.headers()[http::header::CONTENT_TYPE],
+                "application/dns-message"
+            );
+            let mut body = Vec::new();
+            while let Some(mut chunk) = stream.recv_data().await.unwrap() {
+                while chunk.has_remaining() {
+                    let n = chunk.chunk().len();
+                    body.extend_from_slice(chunk.chunk());
+                    chunk.advance(n);
+                }
+            }
+            let req = Message::from_vec(&body).unwrap();
+            let reply = answer(&req, Ipv4Addr::new(198, 51, 100, 93));
+            stream
+                .send_response(
+                    http::Response::builder()
+                        .status(200)
+                        .header(http::header::CONTENT_TYPE, "application/dns-message")
+                        .body(())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            stream.send_data(Bytes::from(reply)).await.unwrap();
+            stream.finish().await.unwrap();
+            while let Ok(Some(_)) = h3.accept().await {}
+        });
+        let connector = tls_connector_from_roots(chain.root_store()).unwrap();
+        let ep = UpstreamEndpoint::parse(
+            &format!("h3://{addr}/dns-query#doh3.internal.test"),
+            &connector,
+        )
+        .unwrap();
+        let ip = query_first_ip(
+            &ep,
+            "doh3.example.org",
+            RecordType::A,
+            0x2222,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ip, Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 93))));
+        serve.abort();
+    }
+
+    #[tokio::test]
+    async fn hostname_upstream_resolves_only_through_ip_bootstrap() {
+        let chain = issue_localhost_chain("dns.internal.test", [91u8; 32], [92u8; 32]);
+        let acceptor = TlsAcceptor::from(chain.server_config());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bootstrap = socket().await;
+        let bootstrap_addr = bootstrap.local_addr().unwrap();
+        let boot = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let (n, peer) = bootstrap.recv_from(&mut buf).await.unwrap();
+            let req = Message::from_vec(&buf[..n]).unwrap();
+            assert_eq!(req.queries()[0].name().to_ascii(), "dns.internal.test.");
+            bootstrap
+                .send_to(&answer(&req, Ipv4Addr::LOCALHOST), peer)
+                .await
+                .unwrap();
+        });
+        let dot = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (conn, _) = listener.accept().await.unwrap();
+                let mut tls = acceptor.accept(conn).await.unwrap();
+                let len = usize::from(tls.read_u16().await.unwrap());
+                let mut q = vec![0u8; len];
+                tls.read_exact(&mut q).await.unwrap();
+                let reply = answer(
+                    &Message::from_vec(&q).unwrap(),
+                    Ipv4Addr::new(203, 0, 113, 7),
+                );
+                tls.write_u16(reply.len() as u16).await.unwrap();
+                tls.write_all(&reply).await.unwrap();
+                let _ = tls.shutdown().await;
+            }
+        });
+        let connector = tls_connector_from_roots(chain.root_store()).unwrap();
+        let raw = format!("tls://dns.internal.test:{port}");
+        let err = UpstreamEndpoint::parse(&raw, &connector).err().unwrap();
+        assert!(err.to_string().contains("default-nameserver"));
+        assert!(parse_bootstrap_nameserver("https://1.1.1.1/dns-query").is_err());
+        let ep =
+            UpstreamEndpoint::parse_with_bootstrap(&raw, &connector, &[bootstrap_addr]).unwrap();
+        assert_eq!(ep.socket_addr(), None);
+        // The second query reuses the cached bootstrap answer.
+        for id in [0x5001, 0x5002] {
+            let ip = query_first_ip(
+                &ep,
+                "named.example.org",
+                RecordType::A,
+                id,
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+            assert_eq!(ip, Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7))));
+        }
+        boot.await.unwrap();
+        dot.await.unwrap();
+        for raw in [
+            "https://dns.internal.test/dns-query",
+            "quic://dns.internal.test",
+            "h3://dns.internal.test:8443/q",
+        ] {
+            assert!(
+                UpstreamEndpoint::parse_with_bootstrap(raw, &connector, &[bootstrap_addr])
+                    .is_ok_and(|ep| ep.socket_addr().is_none())
+            );
+        }
+        for bad in [
+            "tls://-bad-",
+            "quic://dns..example",
+            "udp://dns.example",
+            "ftp://1.1.1.1",
+        ] {
+            assert!(
+                UpstreamEndpoint::parse_with_bootstrap(bad, &connector, &[bootstrap_addr]).is_err()
+            );
+        }
     }
 }

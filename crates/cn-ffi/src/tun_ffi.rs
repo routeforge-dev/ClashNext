@@ -184,6 +184,7 @@ pub unsafe extern "C" fn cn_tun_open_with_protect(
             }
         }
         runtime.set_sniff_enabled(sniff == 1);
+        crate::network_ffi::register_runtime(&runtime);
         #[cfg(unix)]
         if let Some(cb) = protect_fn {
             let ctx_addr = protect_ctx as usize;
