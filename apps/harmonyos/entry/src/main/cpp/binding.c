@@ -30,6 +30,17 @@ static napi_value inspect(napi_env env, napi_callback_info info) {
     return owned_json(env, cn_profile_inspect_json(CN_FORMAT_CLASH, bytes, length, NULL, 0));
 }
 
+static napi_value diff(napi_env env, napi_callback_info info) {
+    napi_value args[2];
+    size_t count = 2, old_len, new_len;
+    void *before, *after;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        !profile_arg(env, args[0], &before, &old_len) ||
+        !profile_arg(env, args[1], &after, &new_len)) return error(env, "Invalid comparison");
+    return owned_json(env, cn_profile_diff_json(CN_FORMAT_CLASH, before, old_len,
+                                                CN_FORMAT_CLASH, after, new_len));
+}
+
 static napi_value sample(napi_env env, napi_callback_info info) {
     (void)info;
     napi_value value;
@@ -112,6 +123,7 @@ static napi_value stop(napi_env env, napi_callback_info info) {
 static napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         { .utf8name = "inspect", .method = inspect },
+        { .utf8name = "diff", .method = diff },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
         { .utf8name = "start", .method = start },

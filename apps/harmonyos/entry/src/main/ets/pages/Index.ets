@@ -6,6 +6,7 @@ import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, M
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
+import { EDIT_LIMIT, sameBytes, SourceEdit } from '../SourceEdit';
 import { OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from '../Profile';
 
 interface Counts {
@@ -14,6 +15,7 @@ interface Counts {
   nodes: number;
 }
 interface Inspection {
+  origin: string;
   status: string;
   counts: Counts;
 }
@@ -112,6 +114,11 @@ struct Index {
   private titles: string[] = ['运行总览', '路由策略', '请求与实时连接', '配置管理'];
   private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'REQUESTS', 'PROFILE MANAGEMENT'];
   @State imported: boolean = false;
+  @State sampleOnly: boolean = false;
+  @State editing: boolean = false;
+  @State draft: string = '';
+  @State comparison: string = '';
+  private edit: SourceEdit | null = null;
   @State busy: boolean = false;
   @State host: string = '';
   @State decision: string = '';
@@ -158,15 +165,16 @@ struct Index {
     clearInterval(this.timer);
   }
 
-  private accept(data: ArrayBuffer, save: boolean): void {
+  private accept(data: ArrayBuffer, save: boolean, sample: boolean = false): void {
     const result = JSON.parse(core.inspect(data)) as Inspection;
-    if (result.status !== 'ok') {
+    if (result.origin !== 'offline_profile' || result.status !== 'ok') {
       throw new Error('Profile rejected');
     }
     if (save) {
       replaceFile(this.context.cacheDir + PROFILE, data);
     }
     this.profile = data;
+    this.sampleOnly = sample;
     this.profileCounts = result.counts;
     this.imported = true;
     this.decision = '';
@@ -174,14 +182,86 @@ struct Index {
     this.summary = `${result.counts.rules} 条规则 / ${result.counts.groups} 个策略组 / ${result.counts.nodes} 个节点`;
   }
 
+  private offline(): boolean {
+    this.refresh();
+    try {
+      return !this.busy && !this.view && !this.vpnAction && !fs.accessSync(this.context.cacheDir + LIVE);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private beginEdit(): void {
+    if (!this.profile || this.editing || !this.offline()) {
+      this.feedback = '请先确认 VPN 已断开。';
+      return;
+    }
+    try {
+      const edit = new SourceEdit(this.profile, this.sampleOnly);
+      const text = util.TextDecoder.create('utf-8', { fatal: true, ignoreBOM: true })
+        .decodeToString(new Uint8Array(this.profile));
+      if (!sameBytes(this.profile, new util.TextEncoder().encodeInto(text).buffer)) throw new Error('encoding');
+      this.edit = edit;
+      this.draft = text;
+      this.editing = true;
+      this.feedback = this.sampleOnly ? '示例仅在内存中修改。' : '确认后更新应用缓存，不修改原文件。';
+    } catch (_) {
+      this.feedback = '仅支持 256 KiB 以内的 UTF-8 配置。';
+    }
+  }
+
+  private previewEdit(): void {
+    if (!this.edit || !this.profile || this.comparison) return;
+    if (!this.offline()) {
+      this.feedback = '请先确认 VPN 已断开。';
+      return;
+    }
+    try {
+      const data = new util.TextEncoder().encodeInto(this.draft).buffer;
+      if (!this.draft.trim() || data.byteLength > EDIT_LIMIT) {
+        this.feedback = '配置不能为空或超过 256 KiB。';
+        return;
+      }
+      if (sameBytes(this.profile, data)) {
+        this.feedback = '配置未修改。';
+        return;
+      }
+      this.comparison = this.edit.preview(data, (a: ArrayBuffer, b: ArrayBuffer): string => {
+        const result = JSON.parse(core.inspect(b)) as Inspection;
+        if (result.origin !== 'offline_profile' || result.status !== 'ok') throw new Error('invalid');
+        return core.diff(a, b);
+      });
+      this.feedback = this.sampleOnly ? '仅替换内存中的示例。' : '仅替换应用内的 VPN 配置。';
+    } catch (_) {
+      this.feedback = '校验失败，已保留草稿和原配置。';
+    }
+  }
+
+  private resolveEdit(apply: boolean): void {
+    if (!this.edit) return;
+    try {
+      this.edit.resolve(apply, apply && this.offline(), this.profile,
+        (): ArrayBuffer => readProfile(this.context.cacheDir + PROFILE),
+        (data: ArrayBuffer, save: boolean): void => this.accept(data, save, !save));
+      this.edit = null;
+      this.editing = false;
+      this.comparison = '';
+      this.draft = '';
+      this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
+    } catch (_) {
+      this.feedback = '无法应用，请检查连接状态和本地配置。';
+    }
+  }
+
   // The teaching sample is held in memory only: it is never written over the saved profile
   // and never starts the VPN.
   private openSample(): void {
+    if (this.editing || this.busy || this.imported) return;
     try {
       const bytes: Uint8Array = new util.TextEncoder().encodeInto(core.sample());
       const data: ArrayBuffer = new ArrayBuffer(bytes.length);
       new Uint8Array(data).set(bytes);
-      this.accept(data, false);
+      this.accept(data, false, true);
       this.feedback = '已打开示例配置：节点是虚构的，不会连接，也不会保存为当前配置。';
     } catch (_) {
       this.feedback = '示例配置不可用。';
@@ -189,6 +269,7 @@ struct Index {
   }
 
   private async choose(): Promise<void> {
+    if (this.editing || this.busy) return;
     this.busy = true;
     try {
       const selected = await new picker.DocumentViewPicker(this.context).select({ maxSelectNumber: 1 });
@@ -275,6 +356,7 @@ struct Index {
   }
 
   private async changeVpn(start: boolean): Promise<void> {
+    if (this.busy || (start && (this.editing || this.sampleOnly || !this.imported))) return;
     this.vpnAction = start ? '正在连接' : '正在断开';
     this.vpnDeadline = 0;
     this.vpnError = '';
@@ -452,9 +534,10 @@ struct Index {
         Text(this.vpnStatus()).fontSize(28).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink'))
         EfAction({ label: this.vpnError ? '重试' : this.vpnAction || (this.view ? '断开' : '连接'),
-          actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) && (this.imported || this.view !== null),
+          actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) &&
+            (this.view !== null || (this.imported && !this.sampleOnly && !this.editing)),
           primary: !this.view, onPress: () => { this.changeVpn(!this.view); } }).id('connection-switch')
-        Detail({ value: this.imported ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
+        Detail({ value: this.editing ? '配置编辑中。' : this.imported && !this.sampleOnly ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
         if (this.vpnError) { Detail({ value: this.vpnError }) }
         this.shortcuts()
         Divider().strokeWidth(1).color($r('app.color.edge'))
@@ -596,6 +679,8 @@ struct Index {
         EfAction({ label: '工具与设置', onPress: () => { this.showTools = true; } })
         if (this.imported) {
           Detail({ value: this.summary })
+          EfAction({ label: '编辑源文本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+            onPress: () => { this.beginEdit(); } })
         } else {
           this.emptyState('通过检查的本地配置会显示在这里。')
         }
@@ -607,6 +692,28 @@ struct Index {
         if (this.feedback) { Detail({ value: this.feedback }) }
       }.alignItems(HorizontalAlign.Start).panel()
     }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+  }
+
+  @Builder
+  sourceEditor() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: this.comparison ? '替换预览' : '编辑源文本', label: 'CLASH YAML' })
+      Detail({ value: this.feedback })
+      if (this.comparison) {
+        Detail({ value: this.comparison })
+        EfAction({ label: '确认应用', primary: true, onPress: () => { this.resolveEdit(true); } })
+        EfAction({ label: '保留原配置', onPress: () => { this.resolveEdit(false); } })
+      } else {
+        Row({ space: 8 }) {
+          EfAction({ label: '放弃编辑', onPress: () => { this.resolveEdit(false); } }).layoutWeight(1)
+          EfAction({ label: '校验并比较', primary: true, onPress: () => { this.previewEdit(); } }).layoutWeight(1)
+        }.width('100%')
+        TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily('monospace')
+          .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
+          .privacySensitive(true).accessibilityText('配置源文本')
+          .onChange((text: string) => { this.draft = text; })
+      }
+    }.padding(16).width('100%').height('100%').constraintSize({ maxWidth: 720 })
   }
 
   @Builder
@@ -672,7 +779,9 @@ struct Index {
           Scroll() { this.connections() }.align(Alignment.Top)
         }.tabBar(this.tab(2, '请求', 'REQUESTS'))
         TabContent() {
-          if (this.showTools) {
+          if (this.editing) {
+            this.sourceEditor()
+          } else if (this.showTools) {
             Scroll() { this.tools() }.align(Alignment.Top)
           } else {
             Scroll() { this.profilePage() }.align(Alignment.Top)
