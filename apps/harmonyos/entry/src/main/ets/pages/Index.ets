@@ -173,7 +173,10 @@ struct Index {
   // and never starts the VPN.
   private openSample(): void {
     try {
-      this.accept(new util.TextEncoder().encodeInto(core.sample()).buffer, false);
+      const bytes: Uint8Array = new util.TextEncoder().encodeInto(core.sample());
+      const data: ArrayBuffer = new ArrayBuffer(bytes.length);
+      new Uint8Array(data).set(bytes);
+      this.accept(data, false);
       this.feedback = '已打开示例配置：节点是虚构的，不会连接，也不会保存为当前配置。';
     } catch (_) {
       this.feedback = '示例配置不可用。';
