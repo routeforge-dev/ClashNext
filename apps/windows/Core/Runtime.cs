@@ -17,7 +17,7 @@ public sealed class Runtime : IDisposable
     public bool Running => process is { HasExited: false } && controller != null;
     public string? Listener { get; private set; }
 
-    public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null)
+    public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null, string? managedRevision = null)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -34,6 +34,14 @@ public sealed class Runtime : IDisposable
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
             "--listen", $"127.0.0.1:{port}", "--http-controller", "127.0.0.1:0", "--controller-secret", token })
             start.ArgumentList.Add(arg);
+        if (managedRevision != null)
+        {
+            if (ruleStore != null || format != "clash") throw new InvalidOperationException();
+            start.ArgumentList.Add("--state-dir");
+            start.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(profile))!);
+            start.ArgumentList.Add("--managed-revision");
+            start.ArgumentList.Add(managedRevision);
+        }
         if (ruleStore != null) { start.ArgumentList.Add("--rule-state-dir"); start.ArgumentList.Add(ruleStore); }
         if (sandbox) start.ArgumentList.Add("--sandbox-loopback");
         try
@@ -46,6 +54,8 @@ public sealed class Runtime : IDisposable
             var ready = JsonNode.Parse(await process.StandardOutput.ReadLineAsync(deadline.Token) ?? "")!;
             _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             Listener = Endpoint(ready["listening"]);
+            if (managedRevision != null && (string?)ready["applied_revision"] != managedRevision)
+                throw new InvalidDataException();
             controller = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
             {
                 BaseAddress = new Uri($"http://{Endpoint(ready["http_controller"])}/"),

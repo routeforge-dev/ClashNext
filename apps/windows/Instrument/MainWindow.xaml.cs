@@ -70,15 +70,19 @@ public sealed partial class MainWindow : Window
         catch { Notice.Text = GuardClient.Pending ? "系统代理等待恢复。请检查 Windows 代理设置后重试。" : "操作失败，请检查配置或重试。"; }
         finally { busy = false; PaintControls(); }
     }
-    private async Task PickProfile(string path)
+    private async Task PickProfile(string path, string? requiredHash = null)
     {
         // Hold a read-only share across hashing and startup in StartVerified too.
         using var file = File.OpenRead(path);
         if (file.Length is < 1 or > 8388608) throw new InvalidDataException();
         var hash = Convert.ToHexString(await SHA256.HashDataAsync(file));
+        if (requiredHash != null && !string.Equals(requiredHash, hash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException();
         var label = $"{Format(path)} · SHA-256 {hash[..12]}";
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         reviewedHash = hash;
+        managedBase = IsManaged(path) ? hash.ToLowerInvariant() : null;
+        ManagedStatus.Text = IsManaged(path) ? "托管副本已选中，尚未启动。" : "";
         identity = label;
         ruleStore = null; RuleReceipt.Text = "尚未为此配置启用签名规则。";
         profilePath = path; Profile.Text = identity;
@@ -95,7 +99,11 @@ public sealed partial class MainWindow : Window
         using var stable = File.OpenRead(profilePath!);
         if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
         if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
-        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore); hadRuntime = true;
+        var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
+        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore, revision);
+        hadRuntime = true;
+        if (IsManaged(profilePath!)) ManagedStatus.Text = revision == null
+            ? "已使用签名规则启动，未更新恢复副本。" : $"托管版本 {revision[..12]} 已生效。";
         await Refresh();
     }
     // The single connect control. It starts the loopback runtime and, when Settings › 接管方式
@@ -187,6 +195,9 @@ public sealed partial class MainWindow : Window
         if (connectionFailure != null && !hadRuntime) Status.Text = "连接失败：" + connectionFailure;
         Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; Port.IsEnabled = !busy && !hadRuntime;
         Install.IsEnabled = !busy && profilePath != null && !hadRuntime;
+        OpenManaged.IsEnabled = !busy && !hadRuntime && File.Exists(ManagedPath);
+        SaveManaged.IsEnabled = !busy && !hadRuntime && ruleStore == null && profilePath != null
+            && !IsManaged(profilePath) && Format(profilePath) == "clash";
         ApplyMode.IsEnabled = ApplyMember.IsEnabled = TraceButton.IsEnabled = Modes.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
         RoutingControls.IsHitTestVisible = !busy && sample != null;
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;

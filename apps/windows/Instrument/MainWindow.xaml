@@ -172,6 +172,11 @@
                 <TextBlock x:Name="Profile" Style="{StaticResource Reading}" Text="尚未选择配置"/>
                 <TextBlock x:Name="ConfigSummary" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
                 <Button x:Name="EditCopy" Content="编辑本次覆写…" Style="{StaticResource CutButton}" Click="EditProfile"/>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="SaveManaged" Content="保存托管副本" Style="{StaticResource CutButton}" Click="SaveManagedClick"/>
+                  <Button x:Name="OpenManaged" Content="打开托管副本" Style="{StaticResource CutButton}" Click="OpenManagedClick"/>
+                </StackPanel>
+                <TextBlock x:Name="ManagedStatus" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
                 <Button x:Name="Pick" Content="选择配置文件…" Style="{StaticResource PrimaryButton}" Click="Choose"/>
                 <Button x:Name="OpenSample" Content="打开示例配置" Style="{StaticResource CutButton}" Click="ChooseSample"
                         ToolTipService.ToolTip="虚构节点的教学示例，说明各项设置对应配置里的哪一行；不会连接，也不会自动替换当前配置。"/>
