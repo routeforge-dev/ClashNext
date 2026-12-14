@@ -43,7 +43,27 @@ done
 echo "$items"
 [[ $items == *clashnext* ]]
 # Click the desktop Settings rail entry and verify its distinctive content in pixels.
-xdotool windowactivate --sync "$window" mousemove --window "$window" 58 400 click 1
+# Settings is the last rail destination. Exclude the command bar, scrollbar
+# and footer; group headings make the old fixed y coordinate hit Profiles.
+xdotool windowactivate --sync "$window"
+for attempt in {1..30}; do
+  import -window "$window" "$work/rail.png"
+  if y=$(/usr/bin/python3 - "$work/rail.png" <<'PY'
+from PIL import Image
+import sys
+rail = Image.open(sys.argv[1]).convert('L')
+pixels = rail.load()
+for y in range(rail.height - 100, 300, -1):
+    if pixels[5, y] < 80 and 4 <= sum(pixels[x, y] > 150 for x in range(20, 150)) < 110:
+        print(y - 6)
+        break
+else:
+    sys.exit(1)
+PY
+  ); then break; fi
+  sleep .25
+done
+xdotool mousemove --window "$window" 58 "${y:?Settings not rendered}" click 1
 for attempt in {1..15}; do
   import -window "$window" "$work/settings.png"
   text=$(tesseract "$work/settings.png" stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
