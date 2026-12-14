@@ -21,6 +21,7 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
+    external fun fields(profile: ByteArray, offset: Int): ByteArray?
     external fun patch(profile: ByteArray, key: ByteArray, value: ByteArray): ByteArray?
     /** Shared teaching sample (fictional nodes, no secrets); never connects on its own. */
     external fun sample(): ByteArray?
@@ -75,13 +76,59 @@ internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONOb
 private class InputFailure(val feedback: String) : Exception()
 private const val LIMIT = 8 * 1024 * 1024
 internal const val EDIT_LIMIT = 256 * 1024
+internal const val FIELD_PAGE_SIZE = 32
+private val rootKinds = mapOf("mode" to "mode", "mixed-port" to "port", "allow-lan" to "bool",
+    "ipv6" to "bool", "log-level" to "level")
+
+internal class DraftField(val path: String, val kind: String, val label: String)
+internal class FieldPage(val offset: Int, val total: Int, val next: Int?, val nested: List<DraftField>)
+
+private fun nestedField(item: JSONObject): DraftField? {
+    val path = item.get("path") as String
+    val kind = item.get("kind") as String
+    require(path.length in 1..32)
+    rootKinds[path]?.let { require(kind == it); return null }
+    val parts = path.split('.')
+    fun ordinal(i: Int): Int {
+        val n = parts[i].toInt()
+        require(n in 0 until EDIT_LIMIT && n.toString() == parts[i])
+        return n + 1
+    }
+    val label = when {
+        path == "dns.enable" && kind == "bool" -> "DNS 开关"
+        path == "dns.ipv6" && kind == "bool" -> "DNS · IPv6 开关"
+        path == "dns.enhanced-mode" && kind == "dns-mode" -> "DNS 增强模式"
+        parts.size == 3 && parts[0] == "node" && parts[2] == kind && kind in listOf("server", "port") ->
+            "节点 ${ordinal(1)} · ${if (kind == "server") "服务器地址" else "端口"}"
+        parts.size == 4 && parts[0] == "group" && parts[2] == "member" && kind == "member" ->
+            "策略组 ${ordinal(1)} · 成员 ${ordinal(3)}"
+        parts.size == 2 && parts[0] == "rule" && kind == "rule" -> "规则 ${ordinal(1)}"
+        else -> error("Invalid field")
+    }
+    return DraftField(path, kind, label)
+}
+
+internal fun draftFields(source: String, offset: Int): FieldPage {
+    require(source.length in 1..EDIT_LIMIT && offset >= 0)
+    val bytes = source.encodeToByteArray(throwOnInvalidSequence = true)
+    require(bytes.size <= EDIT_LIMIT)
+    val raw = checkNotNull(NativeProfile.fields(bytes, offset))
+    val page = JSONObject(raw.decodeToString(throwOnInvalidSequence = true))
+    val total = page.get("total") as Int
+    val fields = page.getJSONArray("fields")
+    require(offset <= total && fields.length() == minOf(FIELD_PAGE_SIZE, total - offset))
+    val end = offset + fields.length()
+    val next = if (end < total) end else null
+    require(page.get("next") == (next ?: JSONObject.NULL))
+    return FieldPage(offset, total, next, fields.objects().mapNotNull(::nestedField))
+}
 
 internal fun patchedDraft(source: String, key: String, value: String): String {
-    require(source.length in 1..EDIT_LIMIT && key.length in 1..16 && value.length in 1..16)
+    require(source.length in 1..EDIT_LIMIT && key.length in 1..32 && value.length in 1..1024)
     val bytes = source.encodeToByteArray(throwOnInvalidSequence = true)
     val field = key.encodeToByteArray(throwOnInvalidSequence = true)
     val replacement = value.encodeToByteArray(throwOnInvalidSequence = true)
-    require(bytes.size <= EDIT_LIMIT && field.size <= 16 && replacement.size <= 16)
+    require(bytes.size <= EDIT_LIMIT && field.size <= 32 && replacement.size <= 1024)
     val json = checkNotNull(NativeProfile.patch(bytes, field, replacement))
     val patch = JSONObject(json.decodeToString(throwOnInvalidSequence = true))
     val start = patch.get("start") as Int
@@ -186,6 +233,8 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
 
     var draft by mutableStateOf<String?>(null)
         private set
+    var fieldPage by mutableStateOf<FieldPage?>(null)
+        private set
 
     val connectableProfile: Profile?
         get() = if (busy || draft != null || comparison != null) null else profile
@@ -207,11 +256,29 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
             feedback = "源文本编辑上限为 256 KiB。"
             return
         }
+        fieldPage = null
         draft = value
         feedback = if (value == null) "已放弃编辑。" else "仅编辑当前会话，不修改原文件。"
     }
 
-    fun patchDraft(key: String, value: String) = work {
+    fun loadFields(offset: Int = 0, from: FieldPage? = null) = work {
+        val old = profile ?: return@work
+        val source = draft ?: return@work
+        if (old.format != 0 || comparison != null || Tunnel.session != null || from !== fieldPage) return@work
+        if (from == null && offset != 0) return@work
+        if (from != null && offset != from.next && offset != from.offset - FIELD_PAGE_SIZE) return@work
+        val page = withContext(Dispatchers.Default) {
+            try { draftFields(source, offset) }
+            catch (_: Exception) { throw InputFailure("无法读取字段，请检查草稿格式。") }
+        }
+        if (profile !== old || draft != source || comparison != null || Tunnel.session != null || from !== fieldPage) return@work
+        if (from != null && from.total != page.total) return@work
+        fieldPage = page
+        feedback = "仅编辑当前会话，不修改原文件。"
+    }
+
+    fun patchDraft(key: String, value: String, page: FieldPage? = null) = work {
+        if (key !in rootKinds && (page == null || page !== fieldPage || page.nested.none { it.path == key })) return@work
         val old = profile ?: return@work
         val source = draft ?: return@work
         if (old.format != 0 || comparison != null || Tunnel.session != null) return@work
@@ -220,6 +287,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
             catch (_: Exception) { throw InputFailure("字段缺失、值未变化或无法安全替换，草稿已保留。") }
         }
         if (profile !== old || draft != source || comparison != null || Tunnel.session != null) return@work
+        fieldPage = null
         draft = next
         feedback = "已更新草稿，请校验并比较。"
     }
@@ -237,6 +305,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         if (profile !== old || draft != source || comparison != null || Tunnel.session != null) return@work
         candidate = next
         comparison = diff
+        fieldPage = null
         draft = null
         feedback = "配置已校验，等待确认。仅替换当前会话配置。"
     }
