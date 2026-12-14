@@ -94,6 +94,7 @@ struct ClashNextRootView: View {
 #if os(macOS)
 @MainActor
 struct DesktopWorkbenchView: View {
+    @AppStorage("client.appearance") private var appearance = ClientAppearance.system
     @Bindable var store: ClashNextStore
     let onOpenProfile: () -> Void
     let onOpenDiffFile: () -> Void
@@ -126,8 +127,56 @@ struct DesktopWorkbenchView: View {
                 }
                 .id(store.selectedSection)
             }
+            InstrumentRule()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    modeAndTools
+                    Spacer(minLength: 0)
+                    runtimeReadout.fixedSize()
+                    Spacer(minLength: 0)
+                    appearancePicker
+                }
+                VStack(spacing: 4) {
+                    HStack { modeAndTools; Spacer(); appearancePicker }
+                    runtimeReadout
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(palette.plane)
         }
         .frame(minWidth: 640, minHeight: 440)
+    }
+
+    private var modeAndTools: some View {
+        HStack {
+            RoutingModeSelectorStrip(store: store)
+            Button { store.selectedSection = .advanced } label: {
+                Label("追踪与诊断", systemImage: "wrench.and.screwdriver")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(InstrumentButtonStyle(selected: store.selectedSection == .advanced))
+            .help("追踪与诊断")
+        }
+        .fixedSize()
+    }
+
+    private var runtimeReadout: some View {
+        let traffic = store.snapshot?.traffic
+        return Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
+            .font(.caption.monospacedDigit())
+            .accessibilityIdentifier("workbench-runtime-readout")
+    }
+
+    private var appearancePicker: some View {
+        Picker("外观", selection: $appearance) {
+            ForEach(ClientAppearance.allCases, id: \.self) { option in
+                Text(option.rawValue).tag(option)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
     }
 
     @ViewBuilder private var sectionContent: some View {
@@ -138,7 +187,6 @@ struct DesktopWorkbenchView: View {
                     .buttonStyle(InstrumentButtonStyle())
             }
         case .policies:
-            RoutingModeSelectorStrip(store: store)
             PolicyGroupsPlaneView(store: store)
         case .connections:
             LiveConnectionsPlaneView(store: store)
@@ -156,10 +204,12 @@ struct DesktopWorkbenchView: View {
     private var sidebarRail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                InstrumentHeading(eyebrow: "WORKSPACE", title: "工作区")
-                    .padding(.horizontal, 9)
-                    .padding(.bottom, 12)
-                ForEach(WorkbenchSection.allCases) { section in
+                ForEach([WorkbenchSection.overview, .connections, .policies, .profiles, .advanced, .settings]) { section in
+                    if let group = section.groupHeading {
+                        Text(group).font(.caption.bold()).foregroundStyle(.secondary)
+                            .padding(.leading, 9).padding(.top, 10)
+                            .accessibilityAddTraits(.isHeader)
+                    }
                     let selected = section == store.selectedSection
                     Button {
                         store.selectedSection = section
@@ -185,6 +235,16 @@ struct DesktopWorkbenchView: View {
 }
 
 private extension WorkbenchSection {
+    var groupHeading: String? {
+        switch self {
+        case .overview: "运行"
+        case .connections: nil
+        case .policies: "路由"
+        case .profiles: "配置"
+        case .advanced: "工具"
+        case .settings: "设置"
+        }
+    }
     var isWide: Bool { self == .overview || self == .connections }
     var title: String { self == .overview ? "运行总览" : rawValue }
     var eyebrow: String {
@@ -220,9 +280,6 @@ struct TopSignalHeaderView: View {
                 .lineLimit(1)
                 .foregroundStyle(InstrumentPalette.commandInk)
             #if os(macOS)
-            if store.selectedSection != .overview && store.selectedSection != .policies {
-                RoutingModeSelectorStrip(store: store, command: true)
-            }
             if let onOpenProfile {
                 Button(action: onOpenProfile) {
                     Label("打开配置…", systemImage: "folder")
@@ -354,7 +411,9 @@ struct CoreStatusCard: View {
             InstrumentRule()
             VStack(alignment: .leading, spacing: 5) {
                 Text("路由模式").font(.subheadline.weight(.semibold))
+                #if os(iOS)
                 RoutingModeSelectorStrip(store: store)
+                #endif
                 Text("MODE: \(store.activeMode.upperLabel)")
                     .font(.caption.weight(.semibold).width(.expanded))
                     .foregroundStyle(palette.inkSecondary)
