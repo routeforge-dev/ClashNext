@@ -189,6 +189,11 @@ public sealed partial class MainWindow : Window
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
         if (takeoverReady) PaintTakeover();
         Integration.Text = owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
+        string state = live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接";
+        string scope = owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
+        QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
+        foreach (var button in QuickModes.Children.OfType<Button>())
+            button.IsEnabled = ApplyMode.IsEnabled && (string)button.Tag != (string?)sample?["mode"];
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];
         tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
@@ -196,6 +201,10 @@ public sealed partial class MainWindow : Window
     }
     internal Task TrayMode(string mode) => Action(async () => { await runtime.Mode(mode); Modes.SelectedItem = mode; Route.Text = "等待查询"; await Refresh(); });
     internal Task TrayMember(string group, string key) => Action(async () => { await runtime.Select(group, key); Route.Text = "等待查询"; await Refresh(); MembersForGroup(true); });
+    private async void QuickMode(object sender, RoutedEventArgs e)
+    {
+        if (!busy && sample != null && sender is Button { Tag: string mode }) await TrayMode(mode);
+    }
     private async void ChangeMode(object sender, RoutedEventArgs e) => await Action(async () =>
     { if (Modes.SelectedItem is string mode) { await runtime.Mode(mode); Route.Text = "等待查询"; await Refresh(); } });
     private async void SelectMember(object sender, RoutedEventArgs e) => await Action(async () =>
