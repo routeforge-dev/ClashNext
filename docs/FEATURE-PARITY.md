@@ -108,9 +108,9 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Feature | Surge / Egern | ClashNext | Phase |
 | --- | --- | --- | --- |
 | Menu bar / tray panel | Yes / Yes | **Have** on macOS, Windows, and Linux | — |
-| Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Partial.** Android home-screen widget (phase, routing mode, one observed exit sample; 未采样 when no live snapshot) and HarmonyOS 2×2 / 2×4 service card (phase, policy, same-session rates; opens the app, never starts the VPN). iOS / macOS widgets pending. | F7 |
-| Control Center control, Android quick-settings tile | Yes / Yes | **Partial.** Android Quick Settings tile toggles the VPN; without permission or an in-memory profile it opens the app. iOS Control Center control pending. | F7 |
-| Shortcuts / App Intents | Yes / Yes | **Missing** | F7 |
+| Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Partial.** Apple store builds (iOS, macOS): `ClashNextWidgets` status widget (small / medium, iOS lock-screen rectangular) with the real `NEVPNStatus` phase and an interactive toggle; opens the app when the configuration is missing or unauthorized; not in macOS Direct. Android home-screen widget (phase, routing mode, one observed exit sample; 未采样 without a live snapshot). HarmonyOS 2×2 / 2×4 service card (phase, policy, same-session rates; opens the app, never starts the VPN). Windows / Linux: not applicable. | F7 |
+| Control Center control, Android quick-settings tile | Yes / Yes | **Yes (mobile).** iOS 18+ Control Center toggle (`ControlWidgetToggle`, fails with "open ClashNext" when unauthorized; no macOS control). Android Quick Settings tile toggles the VPN, or opens the app without permission or an in-memory profile. | F7 |
+| Shortcuts / App Intents | Yes / Yes | **Partial.** Apple (iOS, macOS store, Direct): Connect / Disconnect / Toggle / Status intents and Chinese Siri phrases; act only on the installed, enabled ClashNext configuration, otherwise continue in the app. Other platforms: missing. Evidence: `apps/apple/Sources/Intents/`. | F7 |
 | User-owned encrypted backup / sync | Yes / Yes | **Partial.** [WebDAV and S3](SYNC.md) profile push, pull and status in `cn`; conditional writes and conflict copies. No app UI. | F7 |
 | iCloud Drive / OneDrive / Google Drive | Yes / Yes | **Missing in core.** Host-side document providers; no native integration here. | F7 |
 

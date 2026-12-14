@@ -36,6 +36,32 @@ targetTemplates:
         CODE_SIGN_ENTITLEMENTS: Tunnel/ios.entitlements
         'CODE_SIGN_ENTITLEMENTS[sdk=macosx*]': Tunnel/macosx.entitlements
 
+  Widgets:
+    attributes:
+      SystemCapabilities: *tunnelCapabilities
+    type: app-extension
+    sources:
+      - Widgets/ClashNextWidgets.swift
+      - Sources/Intents/TunnelControl.swift
+      - Sources/Intents/ConnectionIntents.swift
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AppIntents.framework
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        PRODUCT_MODULE_NAME: ClashNextWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.widgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) CN_WIDGET_EXTENSION
+        INFOPLIST_FILE: Widgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        OTHER_LDFLAGS: ""
+        CODE_SIGN_ENTITLEMENTS: Widgets/ios.entitlements
+        'CODE_SIGN_ENTITLEMENTS[sdk=macosx*]': Widgets/macosx.entitlements
+
   Host:
     attributes:
       SystemCapabilities: *tunnelCapabilities
@@ -72,10 +98,21 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.tunnel
+  ClashNextWidgets-iOS:
+    templates: [Widgets]
+    platform: iOS
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+  ClashNextWidgets-macOS:
+    templates: [Widgets]
+    platform: macOS
   ClashNext-iOS:
     templates: [Host]
     dependencies:
       - target: Tunnel-iOS
+        embed: true
+      - target: ClashNextWidgets-iOS
         embed: true
     type: application
     platform: iOS
@@ -94,6 +131,8 @@ targets:
     templates: [Host]
     dependencies:
       - target: Tunnel-macOS
+        embed: true
+      - target: ClashNextWidgets-macOS
         embed: true
     type: application
     platform: macOS
@@ -157,12 +196,14 @@ schemes:
     build:
       targets:
         ClashNext-iOS: all
+        ClashNextWidgets-iOS: all
     test:
       targets: [InspectorUITests]
   ClashNext-macOS:
     build:
       targets:
         ClashNext-macOS: all
+        ClashNextWidgets-macOS: all
   ClashNext-macOS-Direct:
     build:
       targets:

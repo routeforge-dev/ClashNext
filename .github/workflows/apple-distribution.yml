@@ -437,7 +437,9 @@ jobs:
           [[ ${#apps[@]} == 1 ]]
           codesign --verify --deep --strict "${apps[0]}"
           extensions=("${apps[0]}"/PlugIns/*.appex)
-          [[ ${#extensions[@]} == 1 ]]
+          [[ ${#extensions[@]} == 2 ]]
+          test -d "${apps[0]}/PlugIns/Tunnel-iOS.appex"
+          test -d "${apps[0]}/PlugIns/ClashNextWidgets-iOS.appex"
           for bundle in "${apps[@]}" "${extensions[@]}"; do
             details=$(codesign -dv --verbose=4 "$bundle" 2>&1)
             grep -Eq '^Authority=(Apple Distribution|iPhone Distribution):' <<< "$details"
@@ -501,7 +503,7 @@ jobs:
                   profile = subprocess.check_output(["security", "cms", "-D", "-i", str(path)])
                   ent = plistlib.loads(profile)["Entitlements"]
                   ident = ent.get("application-identifier", "").partition(".")[2]
-                  if ident in (host, host + ".tunnel"):
+                  if ident in (host, host + ".tunnel", host + ".widgets"):
                       present = group in ent.get("com.apple.security.application-groups", [])
                       print(f"{ident} profile authorizes {group}: {present}")
           PY

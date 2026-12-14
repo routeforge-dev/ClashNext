@@ -72,15 +72,20 @@ jobs:
           if [[ "$scheme" == ClashNext-macOS ]]; then
             info="$app/Contents/Info.plist"
             ext="$app/Contents/PlugIns/Tunnel-macOS.appex/Contents/Info.plist"
+            widgets="$app/Contents/PlugIns/ClashNextWidgets-macOS.appex/Contents/Info.plist"
           else
             info="$app/Info.plist"
             ext="$app/PlugIns/Tunnel-iOS.appex/Info.plist"
+            widgets="$app/PlugIns/ClashNextWidgets-iOS.appex/Info.plist"
           fi
           host_id=$(plutil -extract CFBundleIdentifier raw "$info")
           test "$host_id" = io.routeforge.clashnext
           test "$(plutil -extract CFBundleIdentifier raw "$ext")" = "$host_id.tunnel"
           test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$ext")" = com.apple.networkextension.packet-tunnel
           test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$ext")" = CNPacketTunnel.PacketTunnelProvider
+          test "$(plutil -extract CFBundleIdentifier raw "$widgets")" = "$host_id.widgets"
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$widgets")" = com.apple.widgetkit-extension
+          test "$(plutil -extract CNProviderBundleIdentifier raw "$widgets")" = "$host_id.tunnel"
           group=$(plutil -extract CNKeychainGroup raw "$info")
           test -n "$group"
           test "$group" = "$(plutil -extract CNKeychainGroup raw "$ext")"
@@ -113,6 +118,7 @@ jobs:
           mkdir -p "$HOME/Applications"
           ditto "$APP" "$installed"
           codesign --force --sign - "$installed/Contents/PlugIns/Tunnel-macOS.appex"
+          codesign --force --sign - "$installed/Contents/PlugIns/ClashNextWidgets-macOS.appex"
           codesign --force --sign - "$installed"
           mkdir -p "$RUNNER_TEMP/macos-screens"
           for theme in Light Dark; do

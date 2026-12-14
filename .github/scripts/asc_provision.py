@@ -35,6 +35,7 @@ HOST_ID = "io.routeforge.clashnext"
 APPLE_BUNDLES = [
     (HOST_ID, "Clash Next", "UNIVERSAL"),
     (f"{HOST_ID}.tunnel", "Clash Next Packet Tunnel", "UNIVERSAL"),
+    (f"{HOST_ID}.widgets", "Clash Next Widgets", "UNIVERSAL"),
 ]
 DIRECT_HOST_ID = f"{HOST_ID}.direct"
 DIRECT_BUNDLES = [
