@@ -1,4 +1,5 @@
-use cn_script::{run_hosted, Error, Event, Host, Store};
+use chrono::DateTime;
+use cn_script::{run_hosted, CronJob, Error, Event, Host, Schedule, Store};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -30,6 +31,26 @@ impl Host for Fixture {
 
 const WRITE: &str = "$persistentStore.write('new','key'); $notification.post('ok'); $done()";
 const READ: &str = "$done($persistentStore.read('key'))";
+
+#[test]
+fn local_cron_claims_each_absolute_minute_once() {
+    let mut host = Fixture::default();
+    let schedule = Schedule::parse("30 1 * * 0").unwrap();
+    let mut job = CronJob::new("a".into(), schedule);
+    let mut tick = |time: &str, source: &str| {
+        let now = DateTime::parse_from_rfc3339(time).unwrap();
+        job.tick(&mut host, now, source, "{}", None)
+    };
+    let first = "2026-11-01T01:30:00-04:00";
+    let second = "2026-11-01T01:30:00-05:00";
+    assert_eq!(tick("2026-11-01T01:29:59-04:00", WRITE), Ok(None));
+    assert_eq!(tick(first, "throw Error()"), Err(Error::Execution));
+    assert_eq!(tick("2026-11-01T01:30:59-04:00", WRITE), Ok(None));
+    assert!(tick(second, WRITE).unwrap().is_some());
+    assert_eq!(tick(first, WRITE), Ok(None));
+    assert_eq!(tick(second, WRITE), Ok(None));
+    assert_eq!(host.notices.len(), 1);
+}
 
 #[test]
 fn scoped_commit_before_delivery() {
