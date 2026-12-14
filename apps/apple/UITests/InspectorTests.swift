@@ -63,6 +63,17 @@ final class InspectorTests: XCTestCase {
         let unchanged = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
             "source-feedback", "配置未修改。" )).firstMatch
         XCTAssertTrue(unchanged.waitForExistence(timeout: 10))
+        if isPad {
+            let editor = app.textViews["source-text"].firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 10))
+            let initialText = try XCTUnwrap(editor.value as? String)
+            XCTAssertFalse(initialText.isEmpty)
+            for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+                XCUIDevice.shared.orientation = orientation
+                XCTAssertTrue(unchanged.waitForExistence(timeout: 10))
+                XCTAssertTrue(editor.value as? String == initialText)
+            }
+        }
         app.buttons["source-discard"].firstMatch.tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
