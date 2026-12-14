@@ -131,6 +131,21 @@ enum ProfileAction {
     Convert(Convert),
     /// Compare two static profiles (nodes, groups, rules, and sample target route changes).
     Diff(live_cli::ProfileDiffArgs),
+    /// Show the saved and last successfully applied revisions in a private directory.
+    Revisions {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+    /// Save a validated Clash copy without activating it. Create-only unless --expected is supplied.
+    Save {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long)]
+        state_dir: PathBuf,
+        /// SHA-256 of the previously reviewed managed file.
+        #[arg(long)]
+        expected: Option<String>,
+    },
     /// List Clash YAML field paths and input kinds without printing values.
     Fields {
         #[arg(long)]
@@ -904,6 +919,24 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Diff(args)) => live_cli::run_profile_diff(args),
+        Command::Profile(ProfileAction::Revisions { state_dir }) => {
+            let store = cn_client::profile_store::ProfileStore::open(&state_dir)
+                .map_err(|e| format!("profile store: {e:?}"))?;
+            let saved = store.saved().map_err(|e| format!("saved profile: {e:?}"))?;
+            let applied = store.last_applied().map_err(|e| format!("profile checkpoint: {e:?}"))?;
+            Ok(Some(json!({
+                "saved": saved.as_ref().map(|s| s.revision()),
+                "last_applied": applied.as_ref().map(|s| s.revision()),
+            })))
+        }
+        Command::Profile(ProfileAction::Save { profile, state_dir, expected }) => {
+            let store = cn_client::profile_store::ProfileStore::open(&state_dir)
+                .map_err(|e| format!("profile store: {e:?}"))?;
+            let bytes = profile_bytes(&profile)?;
+            let revision = store.save(expected.as_deref(), &bytes)
+                .map_err(|e| format!("profile save: {e:?}"))?;
+            Ok(Some(json!({"status":"saved", "revision":revision})))
+        }
         Command::Profile(ProfileAction::Fields { profile, offset }) => {
             let page = cn_ir::edit::clash_fields(&read_edit_source(&profile)?, offset)
                 .map_err(|err| format!("cannot list settings: {err:?}"))?;

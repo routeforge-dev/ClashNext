@@ -9,6 +9,7 @@ license.workspace = true
 cn-ir.workspace = true
 cn-rules.workspace = true
 hex.workspace = true
+fs2 = { workspace = true, optional = true }
 ring.workspace = true
 reqwest = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
@@ -16,5 +17,6 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
+profile-store = ["dep:fs2", "dep:tempfile"]
 # Network refresh of proxy providers. Desktop CLI only; the Store Edition C ABI leaves it off.
 subscription-fetch = ["dep:reqwest", "dep:tempfile"]
