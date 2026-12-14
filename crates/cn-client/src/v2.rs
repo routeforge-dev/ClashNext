@@ -459,6 +459,8 @@ pub struct ProfileDiffV2 {
     pub old_mode: Option<String>,
     pub new_mode: Option<String>,
     pub mode_changed: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setting_changes: BTreeMap<String, [String; 2]>,
     pub nodes: Option<NodesDiffSummaryV2>,
     pub groups: Option<GroupsDiffSummaryV2>,
     pub rules: Option<RulesDiffSummaryV2>,
@@ -947,6 +949,7 @@ fn failed_diff(old_id: Option<String>, new_id: Option<String>, category: &str) -
         old_mode: None,
         new_mode: None,
         mode_changed: false,
+        setting_changes: BTreeMap::new(),
         nodes: None,
         groups: None,
         rules: None,
@@ -974,6 +977,27 @@ pub fn diff_profiles(
             "error": { "category": "serialization_failed" }
         })
     })
+}
+
+fn setting_changes(old: &IrProfile, new: &IrProfile) -> BTreeMap<String, [String; 2]> {
+    let mut changes = BTreeMap::new();
+    for (key, before, after) in [
+        ("mixed-port", old.mixed_port.to_string(), new.mixed_port.to_string()),
+        ("allow-lan", old.allow_lan.to_string(), new.allow_lan.to_string()),
+        ("ipv6", old.ipv6.to_string(), new.ipv6.to_string()),
+    ] {
+        if before != after {
+            changes.insert(key.to_owned(), [before, after]);
+        }
+    }
+    if old.log_level != new.log_level {
+        let levels = [&old.log_level, &new.log_level].map(|level| match level.as_str() {
+            "debug" | "info" | "warning" | "error" | "silent" => level.clone(),
+            _ => "unknown".to_owned(),
+        });
+        changes.insert("log-level".to_owned(), levels);
+    }
+    changes
 }
 
 fn diff_profiles_typed(
@@ -1231,6 +1255,7 @@ fn diff_profiles_typed(
         old_mode: Some(routing_mode_slug(old_ir.mode).to_string()),
         new_mode: Some(routing_mode_slug(new_ir.mode).to_string()),
         mode_changed: old_ir.mode != new_ir.mode,
+        setting_changes: setting_changes(&old_ir, &new_ir),
         nodes: Some(NodesDiffSummaryV2 {
             added: nodes_added,
             removed: nodes_removed,
@@ -1517,6 +1542,21 @@ rules: ['MATCH,REJECT']
         assert_eq!(direct_trace["mode"], "direct");
         assert_eq!(direct_trace["rule_step"]["status"], "bypassed_by_mode");
         assert_eq!(direct_trace["final_action"], "direct");
+    }
+
+    #[test]
+    fn offline_settings_are_allowlisted_and_legacy_diffs_still_decode() {
+        let old = b"mixed-port: 7890\nallow-lan: false\nsecret: private\nlog-level: private";
+        let new = b"mixed-port: 7891\nallow-lan: true\nsecret: other\nlog-level: info";
+        let mut report = diff_profiles("clash", old, "clash", new, &[]);
+        assert_eq!(report["setting_changes"], json!({
+            "mixed-port":["7890","7891"], "allow-lan":["false","true"],
+            "log-level":["unknown","info"]
+        }));
+        assert!(!report.to_string().contains("private"));
+        report.as_object_mut().unwrap().remove("setting_changes");
+        let legacy: ProfileDiffV2 = serde_json::from_value(report).unwrap();
+        assert!(legacy.setting_changes.is_empty());
     }
 
     #[test]

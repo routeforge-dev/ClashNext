@@ -131,6 +131,15 @@ enum ProfileAction {
     Convert(Convert),
     /// Compare two static profiles (nodes, groups, rules, and sample target route changes).
     Diff(live_cli::ProfileDiffArgs),
+    /// Preview one Clash YAML setting as a UTF-8 byte range without writing the file.
+    Patch {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long, value_parser = ["mode", "mixed-port", "allow-lan", "ipv6", "log-level"])]
+        field: String,
+        #[arg(long)]
+        value: String,
+    },
     /// Print or save the annotated teaching sample profile (fictional nodes, no secrets).
     Sample {
         /// Write to this file instead of stdout; refuses to replace an existing file.
@@ -874,6 +883,17 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Diff(args)) => live_cli::run_profile_diff(args),
+        Command::Profile(ProfileAction::Patch { profile, field, value }) => {
+            let mut source = String::new();
+            File::open(profile)
+                .map_err(|_| "cannot open profile")?
+                .take(cn_ir::edit::EDIT_LIMIT as u64 + 1)
+                .read_to_string(&mut source)
+                .map_err(|_| "cannot read UTF-8 profile")?;
+            let patch = cn_ir::edit::clash_patch(&source, &field, &value)
+                .map_err(|err| format!("cannot edit setting: {err:?}"))?;
+            serde_json::to_value(patch).map(Some).map_err(|e| e.to_string())
+        }
         Command::Latency(args) => live_cli::run_latency(args),
         Command::Trace(args) => live_cli::run_trace(args),
         Command::Path(args) => path_cli::run_path(args),
