@@ -14,6 +14,34 @@ fn report(profile: &Path, args: &[&str], success: bool) -> Value {
 }
 
 #[test]
+fn recovery_does_not_overwrite_a_damaged_profile_or_an_existing_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let store = cn_client::profile_store::ProfileStore::open(root.path()).unwrap();
+    let recover = || Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["profile", "recover", "--state-dir"]).arg(root.path()).output().unwrap();
+    let missing = recover();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("MissingCheckpoint"));
+    let source = b"# original\r\nmode: rule\r\nsecret: private\r\n";
+    let revision = store.save(None, source).unwrap();
+    store.apply(&revision, |_| true).unwrap();
+    let current = root.path().join("profile.yaml");
+    fs::write(&current, b"rules: [").unwrap();
+    let output = recover();
+    assert!(output.status.success());
+    let name = format!("recovered-{revision}.yaml");
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"status":"recovered_copy", "revision":revision, "file":name}));
+    let copy = root.path().join(name);
+    assert_eq!(fs::read(&copy).unwrap(), source);
+    fs::write(&copy, b"manual edits").unwrap();
+    assert!(!recover().status.success());
+    assert_eq!(fs::read(&copy).unwrap(), b"manual edits");
+    assert_eq!(fs::read(&current).unwrap(), b"rules: [");
+    assert_eq!(store.last_applied().unwrap().unwrap().bytes(), source);
+}
+
+#[test]
 fn managed_save_preserves_imports_and_rejects_stale_writes() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
