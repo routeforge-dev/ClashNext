@@ -58,7 +58,7 @@ public sealed partial class MainWindow
         finally { if (created && profilePath != staged) ReleaseCache(staged); }
     }
 
-    private async Task<string> PatchDraft(string draft, string field, string value)
+    private async Task<T> WithDraft<T>(string draft, Func<string, byte[], Task<T>> operation)
     {
         if (profilePath == null || Format(profilePath) != "clash" || hadRuntime || runtime.Running || quitting)
             throw new InvalidOperationException();
@@ -72,14 +72,32 @@ public sealed partial class MainWindow
             created = true;
             await file.WriteAsync(bytes);
             await file.FlushAsync();
-            var patch = await Tool("profile", "patch", "--profile", path, "--field", field, "--value", value);
+            return await operation(path, bytes);
+        }
+        finally { if (created) ReleaseCache(path); }
+    }
+
+    private Task<string> PatchDraft(string draft, string field, string value) =>
+        WithDraft(draft, async (path, bytes) =>
+        {
+            if (StrictUtf8.GetByteCount(value) is < 1 or > 1024) throw new InvalidDataException();
+            var patch = await ToolInput(StrictUtf8.GetBytes(value), "profile", "patch", "--profile", path, "--field", field, "--value-stdin");
             int start = patch["start"]!.GetValue<int>(), end = patch["end"]!.GetValue<int>();
             if (start < 0 || end <= start || end > bytes.Length || (string?)patch["replacement"] != value ||
                 hadRuntime || runtime.Running || quitting) throw new InvalidDataException();
             return StrictUtf8.GetString(bytes, 0, start) + value + StrictUtf8.GetString(bytes, end, bytes.Length - end);
-        }
-        finally { if (created) ReleaseCache(path); }
-    }
+        });
+
+    private static string FieldTitle(string path) => path.Split('.') switch
+    {
+        ["mode"] => "路由模式", ["mixed-port"] => "混合端口", ["allow-lan"] => "允许局域网访问",
+        ["ipv6"] => "IPv6", ["log-level"] => "日志级别", ["dns", "enable"] => "启用 DNS",
+        ["dns", "ipv6"] => "DNS IPv6", ["dns", "enhanced-mode"] => "DNS 模式",
+        ["node", var n, var key] => $"节点 {int.Parse(n) + 1} · {(key == "port" ? "端口" : "地址")}",
+        ["group", var g, "member", var m] => $"策略组 {int.Parse(g) + 1} · 成员 {int.Parse(m) + 1}",
+        ["rule", var r] => $"规则 {int.Parse(r) + 1}",
+        _ => throw new InvalidDataException()
+    };
 
     private async void EditProfile(object sender, RoutedEventArgs e) => await Action(async () =>
     {
@@ -92,30 +110,94 @@ public sealed partial class MainWindow
         var displayed = editor.Text;
         var exact = source;
         var panel = new StackPanel { Spacing = 8 };
-        var fields = new[] { "mode", "mixed-port", "allow-lan", "ipv6", "log-level" };
-        var picker = new ComboBox { Header = "设置项", ItemsSource = new[] { "路由模式", "混合端口", "允许局域网访问", "IPv6", "日志级别" }, SelectedIndex = 0 };
+        var fields = new List<(string Path, string Kind)>();
+        var picker = new ComboBox { Header = "设置项", MaxWidth = 196 };
+        var textValue = new TextBox { Header = "新值", IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, MaxLength = 1024 };
+        var back = new Button { Content = new SymbolIcon(Symbol.Back), IsEnabled = false };
+        var next = new Button { Content = new SymbolIcon(Symbol.Forward), IsEnabled = false };
+        ToolTipService.SetToolTip(back, "上一页");
+        ToolTipService.SetToolTip(next, "下一页");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, "上一页");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(next, "下一页");
+        var reload = new Button { Content = "读取设置" };
+        var page = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         var choice = new ComboBox { Header = "目标值", MinWidth = 110 };
         var port = new NumberBox { Header = "端口", Minimum = 1, Maximum = 65535, Width = 125 };
         void UpdateOptions()
         {
-            choice.ItemsSource = picker.SelectedIndex switch
+            var kind = picker.SelectedIndex >= 0 && picker.SelectedIndex < fields.Count ? fields[picker.SelectedIndex].Kind : "";
+            choice.ItemsSource = kind switch
             {
-                0 => new[] { "rule", "global", "direct" },
-                4 => new[] { "info", "warning", "error", "debug", "silent" },
+                "mode" => new[] { "rule", "global", "direct" },
+                "level" => new[] { "info", "warning", "error", "debug", "silent" },
+                "dns-mode" => new[] { "fake-ip", "redir-host" },
                 _ => new[] { "false", "true" }
             };
             choice.SelectedIndex = -1;
-            port.Visibility = picker.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
-            choice.Visibility = picker.SelectedIndex == 1 ? Visibility.Collapsed : Visibility.Visible;
+            port.Value = double.NaN;
+            textValue.Text = "";
+            port.Visibility = kind == "port" ? Visibility.Visible : Visibility.Collapsed;
+            choice.Visibility = kind is "mode" or "level" or "dns-mode" or "bool" ? Visibility.Visible : Visibility.Collapsed;
+            textValue.Visibility = kind is "server" or "member" or "rule" ? Visibility.Visible : Visibility.Collapsed;
         }
         picker.SelectionChanged += (_, _) => UpdateOptions();
         UpdateOptions();
         bool clash = Format(profilePath!) == "clash";
+        string DraftText() => editor.Text == displayed ? exact : editor.Text.ReplaceLineEndings("\n");
+        string? snapshot = null;
+        int offset = 0;
+        bool loading = false;
+        async Task LoadPage(int start)
+        {
+            if (loading) return;
+            loading = true;
+            back.IsEnabled = next.IsEnabled = reload.IsEnabled = picker.IsEnabled = false;
+            snapshot = null;
+            var draft = DraftText();
+            try
+            {
+                var result = await WithDraft(draft, (path, _) => Tool("profile", "fields", "--profile", path, "--offset", start.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                if (draft != DraftText() || hadRuntime || runtime.Running || quitting) return;
+                var labels = new List<string>();
+                picker.SelectedIndex = -1;
+                fields.Clear();
+                foreach (var entry in result["fields"]!.AsArray())
+                {
+                    var key = entry!["path"]!.GetValue<string>();
+                    fields.Add((key, entry["kind"]!.GetValue<string>()));
+                    labels.Add(FieldTitle(key));
+                }
+                offset = start;
+                snapshot = draft;
+                picker.ItemsSource = labels;
+                picker.IsEnabled = fields.Count > 0;
+                if (fields.Count > 0) picker.SelectedIndex = 0;
+                back.IsEnabled = start > 0;
+                next.IsEnabled = result["next"] != null;
+                page.Text = fields.Count == 0 ? "无可编辑项" : $"{start + 1}–{start + fields.Count} / {result["total"]}";
+            }
+            catch (Exception) { page.Text = "读取失败"; }
+            finally { loading = false; reload.IsEnabled = true; }
+        }
         if (clash)
         {
+            reload.Click += async (_, _) => await LoadPage(0);
+            back.Click += async (_, _) => await LoadPage(Math.Max(0, offset - 32));
+            next.Click += async (_, _) => await LoadPage(offset + fields.Count);
+            editor.TextChanged += (_, _) => {
+                if (snapshot == null || DraftText() == snapshot) return;
+                snapshot = null;
+                picker.IsEnabled = back.IsEnabled = next.IsEnabled = false;
+                page.Text = "草稿已变更";
+            };
+            var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            toolbar.Children.Add(reload); toolbar.Children.Add(back); toolbar.Children.Add(next); toolbar.Children.Add(page);
+            panel.Children.Add(toolbar);
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             row.Children.Add(picker); row.Children.Add(choice); row.Children.Add(port);
             panel.Children.Add(row);
+            panel.Children.Add(textValue);
+            await LoadPage(0);
         }
         panel.Children.Add(editor);
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "编辑本次配置副本",
@@ -125,17 +207,25 @@ public sealed partial class MainWindow
         {
             var result = await dialog.ShowAsync();
             if (result == ContentDialogResult.None) return;
-            var draft = editor.Text == displayed ? exact : editor.Text.ReplaceLineEndings("\n");
+            var draft = DraftText();
             try
             {
                 if (result == ContentDialogResult.Secondary)
                 {
-                    string? value = picker.SelectedIndex == 1 ? port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : choice.SelectedItem as string;
+                    if (loading || snapshot != draft || picker.SelectedIndex < 0)
+                    { editor.Header = "请重新读取当前草稿的设置。"; continue; }
+                    var field = fields[picker.SelectedIndex];
+                    string? value = field.Kind switch {
+                        "port" => port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "server" or "member" or "rule" => textValue.Text,
+                        _ => choice.SelectedItem as string
+                    };
                     if (value == null) { editor.Header = "请选择目标值。"; continue; }
-                    exact = await PatchDraft(draft, fields[picker.SelectedIndex], value);
+                    exact = await PatchDraft(draft, field.Path, value);
                     editor.Text = exact;
                     displayed = editor.Text;
-                    editor.Header = $"已写入草稿：{picker.SelectedItem} → {value}";
+                    editor.Header = $"已写入草稿：{FieldTitle(field.Path)}";
+                    await LoadPage(offset);
                     continue;
                 }
                 if (draft == source) { editor.Header = "配置未修改。"; continue; }
