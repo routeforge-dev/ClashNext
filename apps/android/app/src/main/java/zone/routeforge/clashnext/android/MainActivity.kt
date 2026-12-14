@@ -658,6 +658,9 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                 SectionTitle("编辑源文本", "SOURCE")
                 Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (inspector.canUndoField) {
+                        Action("撤销", onClick = inspector::undoLastField)
+                    }
                     Action("放弃编辑", Modifier.weight(1f), enabled = !inspector.busy) { inspector.updateDraft(null) }
                     Action("校验并比较", Modifier.weight(1f), enabled = !inspector.busy, primary = true,
                         onClick = inspector::previewEdit)
