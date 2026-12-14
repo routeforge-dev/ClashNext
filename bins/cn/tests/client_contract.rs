@@ -30,6 +30,18 @@ fn structured_patch_is_read_only_and_does_not_echo_the_profile() {
 }
 
 #[test]
+fn structured_rule_patch_uses_the_source_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("rules.yaml");
+    let source = "rules:\r\n  - DOMAIN,example.org,DIRECT\r\n  - 'MATCH,DIRECT' # keep";
+    fs::write(&profile, source).unwrap();
+    let patch = report(&profile, &["profile", "patch", "--field", "rule.1", "--value", "MATCH,REJECT"], true);
+    let start = source.find("MATCH,DIRECT").unwrap();
+    assert_eq!(patch, json!({"start":start,"end":start+12,"replacement":"MATCH,REJECT"}));
+    assert_eq!(fs::read_to_string(profile).unwrap(), source);
+}
+
+#[test]
 fn inspect_and_explain_replay_the_same_profile() {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../fixtures/client-contract/cases.json")).unwrap();

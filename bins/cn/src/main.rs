@@ -135,7 +135,8 @@ enum ProfileAction {
     Patch {
         #[arg(long)]
         profile: PathBuf,
-        #[arg(long, value_parser = ["mode", "mixed-port", "allow-lan", "ipv6", "log-level"])]
+        /// Setting name or a zero-based field path, e.g. node.0.port or rule.0.
+        #[arg(long)]
         field: String,
         #[arg(long)]
         value: String,
