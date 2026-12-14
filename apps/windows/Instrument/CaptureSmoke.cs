@@ -28,7 +28,11 @@ public sealed partial class MainWindow
             };
             await PickProfile(args[2]);
             await ExerciseSourceEdit(args[2]);
+            await ExerciseManagedCopy(args[2]);
             await StartVerified(true);
+            var versions = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
+            if ((string?)versions["last_applied"] != managedBase || managedBase == null)
+                throw new InvalidDataException("Missing managed startup checkpoint");
             try { await ReadSource(); throw new InvalidDataException("Live editing allowed"); }
             catch (InvalidOperationException) { }
             if (!WinRT.Interop.WindowNative.GetWindowHandle(this).Equals(IntPtr.Zero) && sample != null)
@@ -50,6 +54,31 @@ public sealed partial class MainWindow
         }
         catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
         finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
+    }
+
+    private async Task ExerciseManagedCopy(string fixture)
+    {
+        var source = await ReadSource();
+        if (await SaveManagedCopy(_ => Task.FromResult(false)) || File.Exists(ManagedPath))
+            throw new InvalidDataException("Cancelled save created a profile");
+        if (!await SaveManagedCopy(_ => Task.FromResult(true)) || profilePath != ManagedPath || await ReadSource() != source)
+            throw new InvalidDataException("Missing managed copy");
+        if (!await PreviewEdit(source, source + "\n# local\n", _ => Task.FromResult(true)))
+            throw new InvalidDataException("Missing managed edit");
+        var staged = profilePath;
+        var external = source + "\n# external\n";
+        await File.WriteAllTextAsync(ManagedPath, external, StrictUtf8);
+        try
+        {
+            await SaveManagedCopy(_ => Task.FromResult(true));
+            throw new InvalidOperationException("Stale update accepted");
+        }
+        catch (InvalidDataException) { }
+        if (profilePath != staged || await File.ReadAllTextAsync(ManagedPath) != external ||
+            await File.ReadAllTextAsync(fixture) != source || !await Preview(ManagedPath, confirm: _ => Task.FromResult(true)))
+            throw new InvalidDataException("Managed conflict damaged source or selection");
+        if (!await PreviewEdit(external, source, _ => Task.FromResult(true)) || !await SaveManagedCopy(_ => Task.FromResult(true)))
+            throw new InvalidDataException("Managed retry failed");
     }
 
     private async Task ExerciseSourceEdit(string fixture)
