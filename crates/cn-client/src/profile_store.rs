@@ -21,6 +21,7 @@ pub enum Error {
     Io,
     Rejected,
     AppliedWithoutCheckpoint,
+    MissingCheckpoint,
 }
 
 pub struct Snapshot {
@@ -98,6 +99,21 @@ impl ProfileStore {
 
     pub fn last_applied(&self) -> Result<Option<Snapshot>, Error> {
         read(&self.0.join(APPLIED))?.map(Snapshot::parse).transpose()
+    }
+
+    /// Export a validated checkpoint into a new file beside the managed profile.
+    /// This remains usable when the live document is missing or no longer parses.
+    pub fn recover_copy(&self) -> Result<(PathBuf, String), Error> {
+        let _lock = self.lock()?;
+        let snapshot = self.last_applied()?.ok_or(Error::MissingCheckpoint)?;
+        let path = self.0.join(format!("recovered-{}.yaml", snapshot.revision()));
+        self.stage(snapshot.bytes())?.persist_noclobber(&path).map_err(|e| {
+            match e.error.kind() {
+                ErrorKind::AlreadyExists => Error::Conflict,
+                _ => Error::Io,
+            }
+        })?;
+        Ok((path, snapshot.revision))
     }
 
     /// `None` is create-only. Never overwrite an imported source document.

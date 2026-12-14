@@ -131,6 +131,11 @@ enum ProfileAction {
     Convert(Convert),
     /// Compare two static profiles (nodes, groups, rules, and sample target route changes).
     Diff(live_cli::ProfileDiffArgs),
+    /// Copy the last applied profile to a new private file without activating it.
+    Recover {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
     /// Show the saved and last successfully applied revisions in a private directory.
     Revisions {
         #[arg(long)]
@@ -922,6 +927,17 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Diff(args)) => live_cli::run_profile_diff(args),
+        Command::Profile(ProfileAction::Recover { state_dir }) => {
+            let store = cn_client::profile_store::ProfileStore::open(&state_dir)
+                .map_err(|e| format!("profile store: {e:?}"))?;
+            let (path, revision) = store.recover_copy()
+                .map_err(|e| format!("profile recovery: {e:?}"))?;
+            Ok(Some(json!({
+                "status": "recovered_copy",
+                "revision": revision,
+                "file": path.file_name().and_then(|name| name.to_str()),
+            })))
+        }
         Command::Profile(ProfileAction::Revisions { state_dir }) => {
             let store = cn_client::profile_store::ProfileStore::open(&state_dir)
                 .map_err(|e| format!("profile store: {e:?}"))?;
