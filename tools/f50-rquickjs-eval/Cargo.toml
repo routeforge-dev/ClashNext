@@ -1,0 +1,28 @@
+# Standalone evaluation crate for roadmap F5.0 (not a workspace member).
+[package]
+name = "f50-rquickjs-eval"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+rquickjs = { version = "=0.10.0", default-features = false, features = ["futures", "loader", "macro"] }
+
+[lib]
+name = "f50_rquickjs_eval"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "f50-rquickjs-eval"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
