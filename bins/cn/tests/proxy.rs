@@ -91,6 +91,41 @@ fn spawn_proxy_with_status(cfg: &Profile, extra_args: &[&str]) -> (Server, Value
     (server, serde_json::from_str(&line).unwrap())
 }
 
+#[test]
+fn managed_startup_checkpoints_only_the_reviewed_revision_after_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = cn_client::profile_store::ProfileStore::open(dir.path()).unwrap();
+    let cfg = Profile(dir.path().join("profile.yaml"));
+    let first = store.save(None, b"mode: rule\nrules: [\"MATCH,DIRECT\"]\n").unwrap();
+    let state = dir.path().to_str().unwrap();
+    let (server, ready) = spawn_proxy_with_status(&cfg, &[
+        "--listen", "127.0.0.1:0", "--state-dir", state, "--managed-revision", &first,
+    ]);
+    assert_eq!(ready["applied_revision"], first);
+    assert_eq!(store.last_applied().unwrap().unwrap().revision(), first);
+    drop(server);
+    let second = store.save(Some(&first), b"mode: direct\nrules: [\"MATCH,DIRECT\"]\n").unwrap();
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied = busy.local_addr().unwrap().to_string();
+    for (rev, addr) in [(&first, "127.0.0.1:0"), (&second, occupied.as_str())] {
+        let mut process = Server(Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["proxy", "serve", "--sandbox-loopback", "--profile"]).arg(&cfg.0)
+            .args(["--state-dir", state, "--listen", addr, "--managed-revision", rev])
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                assert!(!status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "unexpected managed startup");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(store.last_applied().unwrap().unwrap().revision(), first);
+        assert_eq!(store.saved().unwrap().unwrap().revision(), second);
+    }
+}
+
 fn socks5_connect(proxy: SocketAddr, atyp_and_addr: &[u8], port: u16) -> (TcpStream, u8) {
     let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
