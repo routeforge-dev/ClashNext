@@ -107,11 +107,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val Signal = Color(0xFFFFFA00)
+private val Signal: Color @Composable get() = MaterialTheme.colorScheme.tertiaryContainer
 private val CommandInk = Color(0xFF161616)
-private val CommandText = Color(0xFFEDEDED)
-private val CommandMuted = Color(0xFFB8B8B8)
-private val Cut = CutCornerShape(bottomEnd = 6.dp)
+private val CommandText = Color(0xFFECEDEF)
+private val CommandMuted = Color(0xFFB4B7BF)
+private val Cut = CutCornerShape(bottomEnd = 5.dp)
 private val Mechanical = CubicBezierEasing(0.7f, 0f, 0.2f, 1f)
 
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
@@ -122,20 +122,22 @@ private fun saira(weight: Int, width: Float) = FontFamily(Font(R.font.saira,
 private val LabelFace = saira(600, 125f)
 private val NumberFace = saira(700, 112f)
 private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWeight.SemiBold,
-    fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 1.54.sp)
+    fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp)
 
 @Composable private fun EndfieldTheme(dark: Boolean, content: @Composable () -> Unit) {
     val square = CutCornerShape(0.dp)
     val scheme = if (dark) darkColorScheme(
-        background = Color(0xFF191919), surface = Color(0xFF222222), surfaceContainer = Color(0xFF222222),
+        background = Color(0xFF15161C), surface = Color(0xFF1D1F27), surfaceContainer = Color(0xFF1D1F27),
+        tertiaryContainer = Color(0xFFE6E100), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF2C2F3B),
         onBackground = CommandText, onSurface = CommandText, primary = CommandText, onPrimary = CommandInk,
-        onSurfaceVariant = Color(0xFFA3A3A3), outline = Color(0xFF737373),
-        outlineVariant = Color(0xFF353535), surfaceVariant = Color(0xFF2E2E2E), error = CommandText,
+        onSurfaceVariant = Color(0xFFA9ADB8), outline = Color(0xFF7D8190),
+        outlineVariant = Color(0xFF3A3E4C), surfaceVariant = Color(0xFF262935), error = CommandText,
     ) else lightColorScheme(
-        background = Color(0xFFF4F4F2), surface = Color.White, surfaceContainer = Color.White,
-        onBackground = CommandInk, onSurface = CommandInk, primary = CommandInk, onPrimary = Color.White,
-        onSurfaceVariant = Color(0xFF5C5C5C), outline = Color(0xFF858581),
-        outlineVariant = Color(0xFFD9D9D6), surfaceVariant = Color(0xFFE4E4E0), error = CommandInk,
+        background = Color(0xFFF6F5F0), surface = Color.White, surfaceContainer = Color.White,
+        tertiaryContainer = Color(0xFFEBE600), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF33353D),
+        onBackground = Color(0xFF1E2027), onSurface = Color(0xFF1E2027), primary = Color(0xFF1E2027), onPrimary = Color.White,
+        onSurfaceVariant = Color(0xFF5E5A60), outline = Color(0xFF8E8A86),
+        outlineVariant = Color(0xFFCFCCC0), surfaceVariant = Color(0xFFECEAE2), error = CommandInk,
     )
     MaterialTheme(colorScheme = scheme, shapes = Shapes(square, square, square, square, square), content = content)
 }
@@ -204,17 +206,21 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     Box(modifier.heightIn(min = 48.dp).clip(Cut).drawBehind {
         drawRect(fill)
         drawRect(text.copy(alpha = .12f), size = Size(size.width * wipe, size.height))
-    }.then(if (focused) Modifier.border(2.dp, text, Cut) else Modifier).then(input)
+    }.then(if (focused) Modifier.border(2.dp, text, Cut) else if (accented) Modifier.border(1.5.dp, CommandInk, Cut) else Modifier).then(input)
         .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         Text(label, color = text, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge,
             fontWeight = if (primary || selected == true) FontWeight.Bold else FontWeight.Medium)
     }
 }
 
+internal fun requestSummary(row: JSONObject): String = listOf(
+    "#" + row.field("connection_id"), row.field("protocol").uppercase(), row.field("method"), row.field("status")
+).joinToString(" / ")
+
 private enum class Page(val tab: String, val english: String, val title: String, val section: String) {
     Home("首页", "HOME", "运行总览", "OVERVIEW"),
     Policy("策略", "POLICY", "路由策略", "ROUTING POLICY"),
-    Connections("连接", "LINKS", "实时连接", "LIVE CONNECTIONS"),
+    Connections("请求", "REQUESTS", "请求与实时连接", "REQUESTS"),
     Profile("配置", "PROFILE", "配置管理", "PROFILE MANAGEMENT"),
     More("更多", "MORE", "工具与设置", "TOOLS & SETTINGS"),
 }
@@ -227,7 +233,7 @@ private val Phase.label: String get() = when (this) {
 }
 
 @Composable private fun CommandBar(vpn: VpnState) {
-    Row(Modifier.fillMaxWidth().background(CommandInk).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.inverseSurface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
         .padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text("ClashNext", Modifier.weight(1f), color = CommandText, fontFamily = LabelFace,
@@ -250,21 +256,21 @@ private val Phase.label: String get() = when (this) {
         Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .widthIn(max = 720.dp).fillMaxWidth().align(Alignment.CenterHorizontally).selectableGroup().padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            Page.entries.forEach { tab ->
-                val selected = page == tab
+            listOf(Page.Home, Page.Policy, Page.Connections, Page.Profile).forEach { tab ->
+                val selected = page == tab || (page == Page.More && tab == Page.Profile)
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
                 val foreground = if (selected) CommandInk else colors.onSurface
                 val fill = if (selected) Signal else if (pressed) colors.surfaceVariant else colors.surface
                 Column(Modifier.weight(1f).heightIn(min = 56.dp).clip(Cut).background(fill)
-                    .then(if (focused) Modifier.border(2.dp, foreground, Cut) else Modifier)
+                    .then(if (focused) Modifier.border(2.dp, foreground, Cut) else if (selected) Modifier.border(1.5.dp, foreground, Cut) else Modifier)
                     .selectable(selected, interaction, indication = null, role = Role.Tab) { onChange(tab) }
                     .clearAndSetSemantics { contentDescription = tab.tab }
                     .padding(horizontal = 2.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text(tab.english, Modifier.clearAndSetSemantics {}, color = foreground,
-                        style = EyebrowStyle.copy(fontSize = 9.sp, letterSpacing = .45.sp), textAlign = TextAlign.Center)
+                        style = EyebrowStyle.copy(fontSize = 9.sp), textAlign = TextAlign.Center)
                     Text(tab.tab, color = foreground, style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, textAlign = TextAlign.Center)
                 }
@@ -276,6 +282,7 @@ private val Phase.label: String get() = when (this) {
 @Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, theme: String, setTheme: (String) -> Unit,
                                    open: () -> Unit, connect: () -> Unit, share: (String) -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    androidx.activity.compose.BackHandler(enabled = page == Page.More) { page = Page.Profile }
     val session = Tunnel.session
     val command: (Command) -> Unit = { session?.commands?.offer(it) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -291,8 +298,21 @@ private val Phase.label: String get() = when (this) {
                         Page.Home -> Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
                             openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy })
                         Page.Policy -> { Routes(vpn, command); Metrics(vpn.snapshot) }
-                        Page.Connections -> Connections(vpn, command)
+                        Page.Connections -> {
+                            val sample = vpn.snapshot
+                            if (sample?.optJSONObject("capabilities")?.optBoolean("requests") == true) {
+                                Panel("最近请求", "RECENT REQUESTS") {
+                                    val rows = sample.optJSONArray("requests")?.objects().orEmpty().takeLast(12)
+                                    if (rows.isEmpty()) EmptyState("未采样")
+                                    rows.asReversed().forEach { row ->
+                                        Reading(requestSummary(row))
+                                    }
+                                }
+                            }
+                            Connections(vpn, command)
+                        }
                         Page.Profile -> Panel("本地配置", "LOCAL PROFILE") {
+                            Action("工具与设置") { page = Page.More }
                             Text(inspector.feedback)
                             inspector.profile?.let { profile ->
                                 Text(listOf("Clash YAML", "Surge conf", "sing-box JSON")[profile.format])
@@ -313,6 +333,7 @@ private val Phase.label: String get() = when (this) {
                             }
                         }
                         Page.More -> {
+                            Action("返回配置") { page = Page.Profile }
                             Panel("接管方式", "TAKEOVER") {
                                 Reading("系统 VPN（正在使用）")
                                 Text("范围：整台设备的流量都经过 ClashNext。Android 只支持系统 VPN 接管，首页的连接开关启动它。")
