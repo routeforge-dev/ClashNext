@@ -24,7 +24,9 @@ export interface Connection {
   rule: string; chains: string[]; upload: number; download: number;
 }
 export interface ConnectionRow extends Connection { exit: string }
+interface RequestSample { protocol: string; method?: string | null; status?: number | null; connection_id: number }
 export interface View {
+  recentRequests?: string[];
   session: string; sampled: number; mode: string; groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
@@ -43,6 +45,7 @@ interface Counts { active_connections: number }
 export interface Snapshot {
   schema_version: number; origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
   capabilities?: RuntimeCapabilities;
+  requests?: RequestSample[];
   rule_count: number; traffic: Traffic; counts: Counts; mode: string; groups: Record<string, RawGroup>; group_order: string[];
   nodes: Record<string, RawNode>; connections: Connection[];
 }
@@ -63,9 +66,15 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
     return { id: c.id, host: c.host, destination_ip: c.destination_ip, destination_port: c.destination_port,
       network: c.network, rule: c.rule, chains: c.chains, upload: c.upload, download: c.download, exit: exit };
   });
-  return { session: session, sampled: s.sampled_unix_ms, mode: s.mode, groups: groups,
+  const view: View = { session: session, sampled: s.sampled_unix_ms, mode: s.mode, groups: groups,
     connections: connections, active: s.counts.active_connections, rules: s.rule_count,
     uploaded: s.traffic.bytes_uploaded, downloaded: s.traffic.bytes_downloaded, replyId: replyId, reply: reply };
+  if (s.capabilities?.requests) {
+    view.recentRequests = s.requests?.slice(-12).reverse().map((r: RequestSample): string => {
+      return '#' + r.connection_id + ' / ' + r.protocol.toUpperCase() + ' / ' + (r.method ?? '—') + ' / ' + (r.status ?? '—');
+    }) ?? [];
+  }
+  return view;
 }
 
 interface TraceInput { connection_id: number }

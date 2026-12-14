@@ -53,7 +53,9 @@ def check_project():
     ui = (MAIN / f'ets/{page}.ets').read_text()
     assert f"loadContent('{page}')" in entry and '@Entry' in ui and '@Component' in ui
     tabs = re.findall(r"\.tabBar\(this\.tab\((\d), '([^']+)', '[^']+'\)\)", ui)
-    assert tabs == list(zip('01234', ['首页', '策略', '连接', '配置', '更多']))
+    assert tabs == list(zip('0123', ['首页', '策略', '请求', '配置']))
+    assert 'this.tools()' in ui and 'this.showTools = true' in ui and 'this.connections()' in ui
+    assert 'this.view.recentRequests' in ui and 's.capabilities?.requests' in (MAIN / 'ets/Live.ets').read_text()
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']
     colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui))

@@ -1,15 +1,16 @@
 {
   "color": [
-    { "name": "launch_bg", "value": "#F4F4F2" },
+    { "name": "launch_bg", "value": "#F6F5F0" },
     { "name": "surface", "value": "#FFFFFF" },
-    { "name": "ink", "value": "#161616" },
-    { "name": "secondary", "value": "#5C5C5C" },
-    { "name": "accent", "value": "#FFFA00" },
-    { "name": "tint", "value": "#E4E4E0" },
-    { "name": "edge", "value": "#D9D9D6" },
+    { "name": "ink", "value": "#1E2027" },
+    { "name": "secondary", "value": "#5E5A60" },
+    { "name": "accent", "value": "#EBE600" },
+    { "name": "tint", "value": "#ECEAE2" },
+    { "name": "edge", "value": "#CFCCC0" },
+    { "name": "graphite", "value": "#33353D" },
     { "name": "command", "value": "#161616" },
-    { "name": "command_text", "value": "#EDEDED" },
-    { "name": "command_muted", "value": "#B8B8B8" },
-    { "name": "outline", "value": "#858581" }
+    { "name": "command_text", "value": "#ECEDEF" },
+    { "name": "command_muted", "value": "#B4B7BF" },
+    { "name": "outline", "value": "#8E8A86" }
   ]
 }
