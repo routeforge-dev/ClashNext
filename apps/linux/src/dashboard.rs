@@ -30,6 +30,10 @@ const PAGES: [(Page, &str, &str); 6] = [
 ];
 type Source = (&'static str, Arc<Vec<u8>>);
 
+fn start_allowed(reading: bool, draft: Option<&Draft>, starting: bool) -> bool {
+    !reading && draft.is_none() && !starting
+}
+
 enum Draft {
     Source { content: text_editor::Content, initial: String },
     Setting(&'static str, String),
@@ -404,7 +408,12 @@ impl Dashboard {
         }
     }
     fn offline(&self) -> bool {
-        !self.starting && !self.proxy_on && matches!(&*self.listener.state.borrow(), Ok(None))
+        !self.starting && !self.proxy_on && !self.proxy_confirm
+            && matches!(&*self.listener.state.borrow(), Ok(None))
+    }
+
+    fn can_start(&self) -> bool {
+        start_allowed(self.reading, self.draft.as_ref(), self.starting)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -436,7 +445,7 @@ impl Dashboard {
                 }
             }
             Message::SystemDark(dark) => self.system_dark = dark,
-            Message::Listener(enable) if self.draft.is_none() && !self.starting => {
+            Message::Listener(enable) if self.can_start() || (!enable && self.listener_running()) => {
                 if !enable && self.proxy_on {
                     // Never leave the desktop pointing at a closed port.
                     self.drop_system_proxy();
@@ -742,7 +751,7 @@ impl Dashboard {
                 self.routing_note = result;
                 self.sample = self.runtime.snapshot_v2_typed(false);
             }
-            Message::Service(service::Action::Start) if self.draft.is_some() => {}
+            Message::Service(service::Action::Start) if !self.can_start() => {}
             Message::Service(action) if !self.service_busy => {
                 self.service_busy = true;
                 return Task::perform(service::control(action), Message::ServiceDone);
@@ -751,10 +760,10 @@ impl Dashboard {
                 self.service_state = result;
                 self.service_busy = false;
             }
-            Message::SystemProxy(Some(true)) if self.proxy_backend.is_supported() => {
+            Message::SystemProxy(Some(true)) if self.proxy_backend.is_supported() && self.can_start() => {
                 self.proxy_confirm = true;
             }
-            Message::SystemProxy(None) if self.proxy_confirm => {
+            Message::SystemProxy(None) if self.proxy_confirm && self.can_start() => {
                 self.proxy_confirm = false;
                 self.enable_system_proxy();
             }
@@ -896,7 +905,7 @@ impl Dashboard {
                         "连接"
                     },
                     Tone::Primary,
-                    (self.draft.is_none() && !self.starting).then_some(Message::Listener(!running))
+                    (running || self.can_start()).then_some(Message::Listener(!running))
                 )
             ]
             .spacing(12)
@@ -1483,7 +1492,7 @@ impl Dashboard {
         let system = action(
             "系统代理",
             Tone::PanelChoice(self.proxy_on),
-            (supported && !self.proxy_on && !busy).then_some(Message::SystemProxy(Some(true))),
+            (supported && !self.proxy_on && !busy && self.can_start()).then_some(Message::SystemProxy(Some(true))),
         );
         let scope = if self.proxy_on {
             "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
@@ -1501,7 +1510,7 @@ impl Dashboard {
             ));
             body = body.push(
                 row![
-                    action("确认启用", Tone::Panel, Some(Message::SystemProxy(None))),
+                    action("确认启用", Tone::Panel, self.can_start().then_some(Message::SystemProxy(None))),
                     action("取消", Tone::Panel, Some(Message::SystemProxyCancel)),
                 ]
                 .spacing(8),
@@ -1534,7 +1543,8 @@ impl Dashboard {
             action(
                 label,
                 Tone::Panel,
-                (!self.service_busy).then_some(Message::Service(service_action)),
+                (!self.service_busy && (service_action != service::Action::Start || self.can_start()))
+                    .then_some(Message::Service(service_action)),
             )
         };
         let state = if self.service_busy {
@@ -1602,6 +1612,16 @@ mod source_tests {
         assert!(edit_candidate("old", " \n".into()).is_err());
         assert!(edit_candidate("old", "界".repeat(EDIT_LIMIT / 3 + 1)).is_err());
         assert!(edit_candidate("old", "a".repeat(EDIT_LIMIT)).is_ok());
+    }
+
+    #[test]
+    fn startup_is_blocked_before_a_field_page_arrives_and_until_discard() {
+        let draft = Draft::Setting("mode", "global".into());
+        assert!(start_allowed(false, None, false));
+        assert!(!start_allowed(true, None, false));
+        assert!(!start_allowed(false, Some(&draft), false));
+        assert!(!start_allowed(true, Some(&draft), false));
+        assert!(!start_allowed(false, None, true));
     }
 
     #[test]
