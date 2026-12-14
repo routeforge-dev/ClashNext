@@ -41,14 +41,28 @@ static napi_value diff(napi_env env, napi_callback_info info) {
                                                 CN_FORMAT_CLASH, after, new_len));
 }
 
+static napi_value fields(napi_env env, napi_callback_info info) {
+    napi_value args[3];
+    size_t count = 3, length;
+    void *bytes;
+    double offset;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        !profile_arg(env, args[0], &bytes, &length) || length > 262144 ||
+        napi_get_value_double(env, args[1], &offset) != napi_ok ||
+        !(offset >= 0 && offset <= 262144) || offset != (size_t)offset) {
+        return error(env, "Invalid field page");
+    }
+    return owned_json(env, cn_profile_fields_json(bytes, length, (size_t)offset));
+}
+
 static napi_value patch(napi_env env, napi_callback_info info) {
     napi_value args[4];
     size_t count = 4, length, key_len, value_len;
     void *bytes, *key, *value;
     if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 3 ||
         !profile_arg(env, args[0], &bytes, &length) || length > 262144 ||
-        !profile_arg(env, args[1], &key, &key_len) || key_len > 16 ||
-        !profile_arg(env, args[2], &value, &value_len) || value_len > 16) {
+        !profile_arg(env, args[1], &key, &key_len) || key_len > 32 ||
+        !profile_arg(env, args[2], &value, &value_len) || value_len > 1024) {
         return error(env, "Invalid field edit");
     }
     return owned_json(env, cn_profile_patch_json(bytes, length, key, key_len, value, value_len));
@@ -137,6 +151,7 @@ static napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         { .utf8name = "inspect", .method = inspect },
         { .utf8name = "diff", .method = diff },
+        { .utf8name = "fields", .method = fields },
         { .utf8name = "patch", .method = patch },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
