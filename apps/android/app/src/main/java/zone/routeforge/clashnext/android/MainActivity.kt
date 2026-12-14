@@ -292,13 +292,14 @@ private val Phase.label: String get() = when (this) {
                 Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    SectionTitle(page.title, page.section, large = true)
+                    if (page != Page.Home) SectionTitle(page.title, page.section, large = true)
                     if (vpn.note.isNotEmpty() && (page != Page.Home || vpn.phase != Phase.Offline)) {
                         Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     when (page) {
                         Page.Home -> Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
-                            openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy })
+                            openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy },
+                            openRequests = { page = Page.Connections })
                         Page.Policy -> { Routes(vpn, command); Metrics(vpn.snapshot) }
                         Page.Connections -> {
                             val sample = vpn.snapshot
@@ -373,23 +374,67 @@ private val Phase.label: String get() = when (this) {
     }
 }
 
+private fun JSONObject.countValue(key: String) = opt(key)?.toString()?.toLongOrNull()?.takeIf { it >= 0 }
+
+internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
+    var total = 0L
+    val values = listOf("direct_connections", "proxied_connections", "rejected_connections").map { key ->
+        val value = counts?.countValue(key) ?: return null
+        if (value > Long.MAX_VALUE - total) return null
+        total += value
+        value
+    }
+    return values.takeIf { total > 0 }
+}
+
+@Composable private fun SessionDistribution(counts: JSONObject?) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background == Color(0xFF15161C)
+    val palette = if (dark) listOf(Color(0xFFC9A86A), Color(0xFF5A8CFF), Color(0xFF7D8A99))
+        else listOf(Color(0xFFA88540), Color(0xFF3E7BFA), Color(0xFF6E7A88))
+    val values = classifiedCounts(counts).orEmpty()
+    val total = values.sum()
+    val sampled = total > 0
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("便携\n终端", Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Black,
+            fontSize = 38.sp, lineHeight = 42.sp)
+        if (sampled) Canvas(Modifier.size(88.dp).padding(4.dp)) {
+            var start = -90f
+            values.forEachIndexed { index, value ->
+                val sweep = (360.0 * value / total).toFloat()
+                if (value > 0) drawArc(palette[index], start, sweep, false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(5.dp.toPx()))
+                start += sweep
+            }
+        }
+    }
+    if (!sampled) {
+        Reading("本次连接分布 / 未采样")
+        return
+    }
+    Reading("本次连接分布 / 已分类 $total 次")
+    listOf("直连", "代理", "拒绝").forEachIndexed { index, label ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(9.dp).background(palette[index]))
+            val percent = String.format(java.util.Locale.ROOT, "%.1f%%", 100.0 * values[index] / total)
+            Reading("$label / ${values[index]} 次 / $percent")
+        }
+    }
+}
+
 @Composable private fun Console(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
-                                disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit) {
+                                disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
+                                openRequests: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val snapshot = vpn.snapshot
     val counts = snapshot?.optJSONObject("counts")
     Column(Modifier.fillMaxWidth().background(colors.surface)) {
         Box(Modifier.width(52.dp).height(4.dp).background(colors.onSurface))
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Eyebrow("SYSTEM TUNNEL")
+            SessionDistribution(counts)
             Text(vpn.phase.label, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            HorizontalDivider(color = colors.outlineVariant)
-            Reading("路由模式 / ${snapshot?.field("mode") ?: "未运行"}")
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Counter("活跃连接", counts?.field("active_connections") ?: "—", Modifier.weight(1f))
-                Counter("生效规则", snapshot?.field("rule_count") ?: "—", Modifier.weight(1f))
-            }
             // The only connect control. A non-empty note after an attempt is a failure; the
             // same button retries.
             val failed = vpn.phase == Phase.Offline && vpn.note.isNotEmpty()
@@ -406,9 +451,29 @@ private val Phase.label: String get() = when (this) {
                 }, primary = vpn.phase == Phase.Offline,
                 onClick = if (vpn.phase == Phase.Offline) connect else disconnect)
             if (vpn.phase == Phase.Offline) Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            val profile = inspector.profile?.counts
+            val groups = snapshot?.optJSONArray("group_order")?.length()?.toLong() ?: profile?.countValue("groups")
+            val active = counts?.countValue("active_connections")?.toString() ?: "未采样"
+            val rules = snapshot?.countValue("rule_count") ?: profile?.countValue("rules")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("查看策略", Modifier.weight(1f), onClick = openPolicy)
-                Action(if (inspector.profile == null) "导入配置" else "查看配置", Modifier.weight(1f), onClick = openProfile)
+                Action("策略组 / ${groups ?: "未采样"}", Modifier.weight(1f), onClick = openPolicy)
+                Action("活跃连接 / $active", Modifier.weight(1f), onClick = openRequests)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("规则 / ${rules ?: "未采样"}", Modifier.weight(1f), onClick = openProfile)
+                Action("今日 DNS / 未采样", Modifier.weight(1f), enabled = false, onClick = {})
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action(if (profile == null) "导入配置" else "节点 / ${profile.countValue("nodes") ?: "未采样"}",
+                    Modifier.weight(1f), onClick = openProfile)
+                Action("订阅 / 未采样", Modifier.weight(1f), enabled = false, onClick = {})
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            val mode = if (snapshot == null) "未运行" else snapshot.opt("mode") as? String ?: "未采样"
+            Reading("路由模式 / $mode")
+            snapshot?.optJSONArray("group_order")?.optString(0)?.takeIf { it.isNotEmpty() }?.let { group ->
+                val member = snapshot.optJSONObject("groups")?.optJSONObject(group)?.opt("now") as? String
+                Reading("策略组 $group / 当前成员 ${member?.takeIf { it.isNotBlank() } ?: "未采样"}")
             }
         }
     }
