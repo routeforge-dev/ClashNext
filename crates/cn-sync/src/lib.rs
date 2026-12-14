@@ -6,7 +6,10 @@
 //! 19 MiB of memory, two passes, and one lane. These settings are fixed by the
 //! format version.
 
+#[cfg(feature = "http")]
 pub mod backend;
+#[cfg(feature = "http")]
+pub mod profile;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, AeadInPlace, Payload};

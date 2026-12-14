@@ -1,4 +1,4 @@
-//! Zero-knowledge atomic file and HTTPS (`PUT` / `GET`) sync backends for `CNS1` encrypted vaults.
+//! Zero-knowledge atomic file, hosted HTTPS, and user-owned WebDAV backends for `CNS1` vaults.
 
 use crate::{decrypt, encrypt, VaultError, MAX_VAULT_LEN, MIN_VAULT_LEN, PREFIX};
 use parking_lot::Mutex;
@@ -17,13 +17,40 @@ use std::{
 };
 use thiserror::Error;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+        BufReader,
+    },
     net::{TcpListener, TcpStream},
     task::JoinSet,
     time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use url::Url;
+
+mod s3;
+mod webdav;
+pub use s3::S3Client;
+pub use webdav::{WebDavAuth, WebDavClient, WebDavEtag as Etag};
+
+/// Blocking, conditional ciphertext storage. Use outside an async runtime.
+pub trait RemoteVault {
+    fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError>;
+    fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError>;
+}
+
+fn run_request<T, F: Future<Output = Result<T, SyncError>>>(
+    mut request: impl FnMut() -> F,
+) -> Result<T, SyncError> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| SyncError::Io)?;
+    match rt.block_on(request()) {
+        Err(SyncError::Io) => rt.block_on(request()),
+        result => result,
+    }
+}
 
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const SYNC_IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,10 +69,18 @@ pub enum SyncError {
     Unauthorized,
     #[error("non-loopback sync requires https:// transport")]
     InsecureTransport,
+    #[error("WebDAV sync requires https:// transport")]
+    WebDavRequiresHttps,
+    #[error("server does not provide a usable strong ETag; cannot sync safely")]
+    Unversioned,
     #[error("invalid sync endpoint or option")]
     InvalidEndpoint,
     #[error("sync HTTP server returned status {0}")]
     HttpStatus(u16),
+    #[error("invalid profile or unsafe sync settings")]
+    InvalidProfile,
+    #[error("invalid or mismatched sync state")]
+    InvalidState,
     #[error("sync I/O failed")]
     Io,
 }
@@ -59,10 +94,15 @@ pub fn webpki_roots() -> RootCertStore {
 /// Validates that `vault` has a well-formed `CNS1\x01` envelope within size bounds
 /// and returns its lowercase SHA-256 hex digest.
 pub fn verify_vault_envelope(vault: &[u8]) -> Result<String, SyncError> {
+    validate_vault_envelope(vault)?;
+    Ok(hex::encode(Sha256::digest(vault)))
+}
+
+fn validate_vault_envelope(vault: &[u8]) -> Result<(), SyncError> {
     if !(MIN_VAULT_LEN..=MAX_VAULT_LEN).contains(&vault.len()) || !vault.starts_with(PREFIX) {
         return Err(SyncError::InvalidVault);
     }
-    Ok(hex::encode(Sha256::digest(vault)))
+    Ok(())
 }
 
 /// Atomic local-disk / shared-container store for `CNS1` encrypted vaults.
@@ -185,32 +225,20 @@ impl LocalVaultStore {
     }
 }
 
-/// Zero-knowledge HTTPS (or loopback-only HTTP) `PUT` / `GET` vault sync client.
-pub struct HttpVaultClient {
+struct HttpEndpoint {
     connect_host: String,
     connect_port: u16,
     host_header: String,
     request_path: String,
     tls: Option<(ServerName<'static>, TlsConnector)>,
-    bearer_token: Option<String>,
 }
 
-impl HttpVaultClient {
-    pub fn new(url: &str, bearer_token: Option<String>) -> Result<Self, SyncError> {
-        Self::with_roots(url, bearer_token, webpki_roots())
-    }
-
-    pub fn with_roots(
-        raw_url: &str,
-        bearer_token: Option<String>,
+impl HttpEndpoint {
+    fn new(
+        parsed: Url,
         roots: RootCertStore,
+        allow_loopback_http: bool,
     ) -> Result<Self, SyncError> {
-        if let Some(tok) = &bearer_token {
-            if tok.is_empty() || tok.bytes().any(|b| b == b'\r' || b == b'\n') {
-                return Err(SyncError::InvalidEndpoint);
-            }
-        }
-        let parsed = Url::parse(raw_url).map_err(|_| SyncError::InvalidEndpoint)?;
         let host_raw = parsed.host_str().ok_or(SyncError::InvalidEndpoint)?;
         let connect_host = host_raw
             .strip_prefix('[')
@@ -240,7 +268,7 @@ impl HttpVaultClient {
                     .with_no_client_auth();
                 Some((server_name, TlsConnector::from(Arc::new(cfg))))
             }
-            "http" => {
+            "http" if allow_loopback_http => {
                 let ip: IpAddr = connect_host
                     .parse()
                     .map_err(|_| SyncError::InsecureTransport)?;
@@ -249,6 +277,7 @@ impl HttpVaultClient {
                 }
                 None
             }
+            "http" => return Err(SyncError::WebDavRequiresHttps),
             _ => return Err(SyncError::InvalidEndpoint),
         };
 
@@ -271,13 +300,10 @@ impl HttpVaultClient {
             host_header,
             request_path,
             tls,
-            bearer_token,
         })
     }
 
-    async fn open_stream(
-        &self,
-    ) -> Result<Box<dyn AsyncStream>, SyncError> {
+    async fn open_stream(&self) -> Result<Box<dyn AsyncStream>, SyncError> {
         let addr_spec = if self.connect_host.contains(':') {
             format!("[{}]:{}", self.connect_host, self.connect_port)
         } else {
@@ -297,6 +323,35 @@ impl HttpVaultClient {
             None => Ok(Box::new(tcp)),
         }
     }
+}
+
+/// Zero-knowledge HTTPS (or loopback-only HTTP) `PUT` / `GET` hosted vault sync client.
+pub struct HttpVaultClient {
+    endpoint: HttpEndpoint,
+    bearer_token: Option<String>,
+}
+
+impl HttpVaultClient {
+    pub fn new(url: &str, bearer_token: Option<String>) -> Result<Self, SyncError> {
+        Self::with_roots(url, bearer_token, webpki_roots())
+    }
+
+    pub fn with_roots(
+        raw_url: &str,
+        bearer_token: Option<String>,
+        roots: RootCertStore,
+    ) -> Result<Self, SyncError> {
+        if let Some(tok) = &bearer_token {
+            if tok.is_empty() || tok.bytes().any(|b| b == b'\r' || b == b'\n') {
+                return Err(SyncError::InvalidEndpoint);
+            }
+        }
+        let parsed = Url::parse(raw_url).map_err(|_| SyncError::InvalidEndpoint)?;
+        Ok(Self {
+            endpoint: HttpEndpoint::new(parsed, roots, true)?,
+            bearer_token,
+        })
+    }
 
     pub async fn put_vault(
         &self,
@@ -305,11 +360,11 @@ impl HttpVaultClient {
     ) -> Result<String, SyncError> {
         let sha = verify_vault_envelope(vault)?;
         timeout(SYNC_IO_TIMEOUT, async {
-            let mut stream = self.open_stream().await?;
+            let mut stream = self.endpoint.open_stream().await?;
             let mut head = format!(
                 "PUT {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nX-ClashNext-Vault-SHA256: {}\r\nConnection: close\r\n",
-                self.request_path,
-                self.host_header,
+                self.endpoint.request_path,
+                self.endpoint.host_header,
                 vault.len(),
                 sha
             );
@@ -345,10 +400,10 @@ impl HttpVaultClient {
 
     pub async fn get_vault(&self) -> Result<(Vec<u8>, String), SyncError> {
         timeout(SYNC_IO_TIMEOUT, async {
-            let mut stream = self.open_stream().await?;
+            let mut stream = self.endpoint.open_stream().await?;
             let mut head = format!(
                 "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-                self.request_path, self.host_header
+                self.endpoint.request_path, self.endpoint.host_header
             );
             if let Some(tok) = &self.bearer_token {
                 head.push_str("Authorization: Bearer ");
@@ -357,7 +412,10 @@ impl HttpVaultClient {
             }
             head.push_str("\r\n");
 
-            stream.write_all(head.as_bytes()).await.map_err(|_| SyncError::Io)?;
+            stream
+                .write_all(head.as_bytes())
+                .await
+                .map_err(|_| SyncError::Io)?;
             stream.flush().await.map_err(|_| SyncError::Io)?;
 
             let (code, server_sha, body) = read_http_response(&mut stream).await?;
@@ -400,36 +458,48 @@ impl HttpVaultClient {
 trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
 
+async fn read_http_head(stream: &mut (impl AsyncBufRead + Unpin)) -> Result<Vec<u8>, SyncError> {
+    let mut head = Vec::with_capacity(512);
+    let mut bounded = stream.take(MAX_HTTP_HEADER_BYTES as u64);
+    loop {
+        let start = head.len();
+        bounded
+            .read_until(b'\n', &mut head)
+            .await
+            .map_err(|_| SyncError::Io)?;
+        if !head[start..].ends_with(b"\r\n") {
+            return Err(SyncError::Io);
+        }
+        if head.ends_with(b"\r\n\r\n") {
+            return Ok(head);
+        }
+    }
+}
+
+fn http_status(line: &[u8]) -> Result<u16, SyncError> {
+    let mut parts = line.split(|&b| b == b' ');
+    match (parts.next(), parts.next()) {
+        (Some(b"HTTP/1.0" | b"HTTP/1.1"), Some(code))
+            if code.len() == 3 && code.iter().all(u8::is_ascii_digit) =>
+        {
+            let code = code.iter().fold(0, |n, &b| n * 10 + u16::from(b - b'0'));
+            if (100..=599).contains(&code) {
+                return Ok(code);
+            }
+        }
+        _ => {}
+    }
+    Err(SyncError::Io)
+}
+
 async fn read_http_response(
     stream: &mut Box<dyn AsyncStream>,
 ) -> Result<(u16, Option<String>, Vec<u8>), SyncError> {
-    let mut buf = Vec::with_capacity(512);
-    let mut chunk = [0u8; 2048];
-    let header_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if buf.len() >= MAX_HTTP_HEADER_BYTES {
-            return Err(SyncError::Io);
-        }
-        let n = stream.read(&mut chunk).await.map_err(|_| SyncError::Io)?;
-        if n == 0 {
-            return Err(SyncError::Io);
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-
-    let head = std::str::from_utf8(&buf[..header_end]).map_err(|_| SyncError::Io)?;
+    let mut stream = BufReader::new(stream);
+    let buf = read_http_head(&mut stream).await?;
+    let head = std::str::from_utf8(&buf).map_err(|_| SyncError::Io)?;
     let mut lines = head.split("\r\n");
-    let status_line = lines.next().ok_or(SyncError::Io)?;
-    let mut parts = status_line.split_whitespace();
-    let ver = parts.next().unwrap_or("");
-    let code: u16 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .filter(|_| ver.starts_with("HTTP/1."))
-        .ok_or(SyncError::Io)?;
-
+    let code = http_status(lines.next().ok_or(SyncError::Io)?.as_bytes())?;
     let mut content_length: Option<usize> = None;
     let mut sha_hdr: Option<String> = None;
     for line in lines {
@@ -451,39 +521,31 @@ async fn read_http_response(
         }
     }
 
-    let mut body = buf[header_end..].to_vec();
-    match content_length {
-        Some(expected_len) => {
-            if body.len() > expected_len {
-                body.truncate(expected_len);
-            } else {
-                while body.len() < expected_len {
-                    let need = (expected_len - body.len()).min(chunk.len());
-                    let n = stream
-                        .read(&mut chunk[..need])
-                        .await
-                        .map_err(|_| SyncError::Io)?;
-                    if n == 0 {
-                        return Err(SyncError::Io);
-                    }
-                    body.extend_from_slice(&chunk[..n]);
-                }
-            }
-        }
-        None => {
-            while body.len() <= MAX_VAULT_LEN {
-                let n = stream.read(&mut chunk).await.map_err(|_| SyncError::Io)?;
-                if n == 0 {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..n]);
-            }
-            if body.len() > MAX_VAULT_LEN {
-                return Err(SyncError::InvalidVault);
-            }
-        }
-    }
+    let body = read_vault_body(&mut stream, content_length).await?;
     Ok((code, sha_hdr, body))
+}
+
+async fn read_vault_body(
+    stream: &mut (impl AsyncRead + Unpin),
+    content_length: Option<usize>,
+) -> Result<Vec<u8>, SyncError> {
+    let limit = content_length.unwrap_or(MAX_VAULT_LEN + 1);
+    if content_length.is_some_and(|n| n > MAX_VAULT_LEN) {
+        return Err(SyncError::InvalidVault);
+    }
+    let mut body = Vec::new();
+    stream
+        .take(limit as u64)
+        .read_to_end(&mut body)
+        .await
+        .map_err(|_| SyncError::Io)?;
+    if body.len() > MAX_VAULT_LEN {
+        return Err(SyncError::InvalidVault);
+    }
+    if content_length.is_some_and(|n| n != body.len()) {
+        return Err(SyncError::Io);
+    }
+    Ok(body)
 }
 
 /// Zero-knowledge `CNS1` vault server refusing non-encrypted payloads and enforcing
@@ -510,7 +572,13 @@ impl VaultSyncServer {
         bearer_token: Option<String>,
         server_config: Arc<ServerConfig>,
     ) -> io::Result<Self> {
-        Self::bind_internal(addr, store, bearer_token, Some(TlsAcceptor::from(server_config))).await
+        Self::bind_internal(
+            addr,
+            store,
+            bearer_token,
+            Some(TlsAcceptor::from(server_config)),
+        )
+        .await
     }
 
     async fn bind_internal(
@@ -602,7 +670,13 @@ async fn serve_vault_conn(
             break pos + 4;
         }
         if buf.len() >= MAX_HTTP_HEADER_BYTES {
-            let _ = send_vault_reply(&mut stream, "431 Request Header Fields Too Large", None, &[]).await;
+            let _ = send_vault_reply(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                None,
+                &[],
+            )
+            .await;
             return;
         }
         let Ok(n) = stream.read(&mut chunk).await else {
@@ -720,7 +794,8 @@ async fn serve_vault_conn(
                     let _ = send_vault_reply(&mut stream, "200 OK", Some(&new_sha), &[]).await;
                 }
                 Err(SyncError::Conflict) => {
-                    let _ = send_vault_reply(&mut stream, "412 Precondition Failed", None, &[]).await;
+                    let _ =
+                        send_vault_reply(&mut stream, "412 Precondition Failed", None, &[]).await;
                 }
                 Err(_) => {
                     let _ =
@@ -764,10 +839,8 @@ mod tests {
 
     #[tokio::test]
     async fn https_zero_knowledge_sync_round_trips_and_enforces_cas_auth_and_envelope_bounds() {
-        let vault_file = std::env::temp_dir().join(format!(
-            "clashnext-sync-test-{}.cns",
-            std::process::id()
-        ));
+        let vault_file =
+            std::env::temp_dir().join(format!("clashnext-sync-test-{}.cns", std::process::id()));
         let _ = fs::remove_file(&vault_file);
         let store = Arc::new(LocalVaultStore::new(&vault_file));
 
@@ -794,10 +867,11 @@ mod tests {
 
         // Note: connect to 127.0.0.1 over HTTPS using IP SAN in `issue_localhost_chain`!
         let url = format!("https://127.0.0.1:{}/v1/vault", addr.port());
-        let unauth_client =
-            HttpVaultClient::with_roots(&url, None, chain.root_store()).unwrap();
+        let unauth_client = HttpVaultClient::with_roots(&url, None, chain.root_store()).unwrap();
         assert!(matches!(
-            unauth_client.push_plaintext(b"secret-profile", b"pw-1", None).await,
+            unauth_client
+                .push_plaintext(b"secret-profile", b"pw-1", None)
+                .await,
             Err(SyncError::Unauthorized)
         ));
 
@@ -810,7 +884,11 @@ mod tests {
 
         // Initial push with `expected_prev_sha256 = Some("")` (require empty store)
         let rev1 = client
-            .push_plaintext(b"proxies: []\nrules: ['MATCH,DIRECT']\n", b"master-pass", Some(""))
+            .push_plaintext(
+                b"proxies: []\nrules: ['MATCH,DIRECT']\n",
+                b"master-pass",
+                Some(""),
+            )
             .await
             .unwrap();
         assert_eq!(rev1.len(), 64);
@@ -834,7 +912,11 @@ mod tests {
         // Stale CAS revision fails with `SyncError::Conflict` (`412 Precondition Failed`)
         assert!(matches!(
             client
-                .push_plaintext(b"updated", b"master-pass", Some("0000000000000000000000000000000000000000000000000000000000000000"))
+                .push_plaintext(
+                    b"updated",
+                    b"master-pass",
+                    Some("0000000000000000000000000000000000000000000000000000000000000000")
+                )
                 .await,
             Err(SyncError::Conflict)
         ));
