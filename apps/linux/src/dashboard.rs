@@ -1,6 +1,7 @@
 use crate::{desktop, listener::Listener, profile, service, system_proxy};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
+use cn_ir::edit::{clash_mode, EditError, EDIT_LIMIT};
 use cn_ir::model::RoutingMode;
 use iced::widget::{column, container, row, scrollable, text, text_editor, Column};
 use iced::{Element, Font, Length, Size, Task};
@@ -29,11 +30,21 @@ const PAGES: [(Page, &str, &str); 6] = [
 ];
 type Source = (&'static str, Arc<Vec<u8>>);
 
-const EDIT_LIMIT: usize = 256 * 1024;
+enum Draft {
+    Source { content: text_editor::Content, initial: String },
+    Mode(RoutingMode),
+}
 
-struct Draft {
-    content: text_editor::Content,
-    initial: String,
+fn mode_candidate(old: &Source, mode: RoutingMode) -> Result<Vec<u8>, String> {
+    if old.0 != "clash" {
+        return Err("仅支持 Clash YAML。".into());
+    }
+    let source = std::str::from_utf8(&old.1).map_err(|_| "只能编辑 UTF-8 配置。")?;
+    clash_mode(source, mode).map(String::into_bytes).map_err(|e| match e {
+        EditError::Unchanged => "配置未修改。".into(),
+        EditError::TooLarge => "编辑上限为 256 KiB。".into(),
+        _ => "无法安全替换顶层 mode，请使用源文本编辑。".into(),
+    })
 }
 
 fn edit_candidate(initial: &str, draft: String) -> Result<Vec<u8>, String> {
@@ -122,6 +133,7 @@ enum Message {
     Trace(Option<u64>),
     Path(String),
     BeginEdit,
+    DraftMode(RoutingMode),
     Edit(text_editor::Action),
     DiscardEdit,
     Sample,
@@ -473,18 +485,24 @@ impl Dashboard {
                     self.profile_report = "编辑上限为 256 KiB。".into();
                 } else if let Ok(source) = std::str::from_utf8(&self.source.1) {
                     let content = text_editor::Content::with_text(source);
-                    self.draft = Some(Draft { initial: content.text(), content });
+                    self.draft = Some(Draft::Source { initial: content.text(), content });
                 } else {
                     self.profile_report = "只能编辑 UTF-8 配置。".into();
                 }
             }
+            Message::DraftMode(mode) if !self.reading && self.offline()
+                && self.source.0 == "clash" && !matches!(&self.draft, Some(Draft::Source { .. })) => {
+                self.draft = Some(Draft::Mode(mode));
+                self.profile_report.clear();
+                return self.update(Message::Profile(false));
+            }
             Message::Edit(action) if !self.reading => {
-                if let Some(draft) = self.draft.as_mut() {
+                if let Some(Draft::Source { content, .. }) = self.draft.as_mut() {
                     if action.is_edit() {
                         self.preview = None;
                         self.profile_report.clear();
                     }
-                    draft.content.perform(action);
+                    content.perform(action);
                 }
             }
             Message::DiscardEdit if !self.reading && self.draft.is_some() => {
@@ -520,18 +538,35 @@ impl Dashboard {
                 if self.draft.is_some() && !self.offline() {
                     return Task::none();
                 }
-                let draft = self.draft.as_ref().map(|d| edit_candidate(&d.initial, d.content.text()));
-                self.reading = true;
+                enum Input {
+                    File(PathBuf),
+                    Text(Vec<u8>),
+                    Mode(RoutingMode),
+                }
                 self.preview = None;
-                let path = PathBuf::from(&self.path);
+                let input = match &self.draft {
+                    Some(Draft::Source { initial, content }) => {
+                        match edit_candidate(initial, content.text()) {
+                            Ok(bytes) => Input::Text(bytes),
+                            Err(error) => {
+                                self.profile_report = error;
+                                return Task::none();
+                            }
+                        }
+                    }
+                    Some(Draft::Mode(mode)) => Input::Mode(*mode),
+                    None => Input::File(PathBuf::from(&self.path)),
+                };
+                self.reading = true;
                 let old = self.source.clone();
                 let target = self.target.clone();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let (fmt, bytes) = match draft {
-                                Some(result) => (old.0, result?),
-                                None => (profile::format(&path), profile::read(&path)?),
+                            let (fmt, bytes) = match input {
+                                Input::Text(bytes) => (old.0, bytes),
+                                Input::Mode(mode) => (old.0, mode_candidate(&old, mode)?),
+                                Input::File(path) => (profile::format(&path), profile::read(&path)?),
                             };
                             compare_source(&old, fmt, bytes, target)
                         })
@@ -1116,8 +1151,30 @@ impl Dashboard {
         .spacing(12)]
     }
 
+    fn draft_modes(&self) -> Element<'_, Message> {
+        let ready = !self.reading && self.offline();
+        let choice = |label, mode| action(label,
+            Tone::PanelChoice(matches!(&self.draft, Some(Draft::Mode(m)) if *m == mode)),
+            ready.then_some(Message::DraftMode(mode)));
+        row![choice("规则", RoutingMode::Rule), choice("全局", RoutingMode::Global),
+            choice("直连", RoutingMode::Direct)].spacing(4).into()
+    }
+
     fn profile(&self) -> Column<'_, Message> {
-        if let Some(draft) = &self.draft {
+        if let Some(Draft::Mode(_)) = &self.draft {
+            let ready = !self.reading && self.offline() && self.preview.is_some();
+            return column![
+                heading("PROFILE MODE", "配置副本 · 路由模式", 20),
+                self.draft_modes(),
+                row![
+                    action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
+                    action("确认应用", Tone::Primary, ready.then_some(Message::Profile(true))),
+                ].spacing(8),
+                caption(if self.reading { "处理中…" } else { "仅本次会话" }),
+                mono(&self.profile_report),
+            ].spacing(12);
+        }
+        if let Some(Draft::Source { content, .. }) = &self.draft {
             let ready = !self.reading && self.offline();
             return column![
                 heading("SOURCE", "编辑本次配置副本", 20),
@@ -1127,7 +1184,7 @@ impl Dashboard {
                     action("确认应用", Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true))),
                 ].spacing(8),
                 caption(if self.reading { "处理中…" } else { "UTF-8 · 256 KiB · 仅本次会话" }),
-                text_editor(&draft.content).height(300).font(CJK).on_action(Message::Edit),
+                text_editor(content).height(300).font(CJK).on_action(Message::Edit),
                 mono(&self.profile_report),
             ].spacing(12);
         }
@@ -1141,6 +1198,9 @@ impl Dashboard {
                     Tone::Panel,
                     (!self.reading && self.offline()).then_some(Message::BeginEdit),
                 ),
+                column![].push_maybe((self.source.0 == "clash").then(|| {
+                    column![caption("配置副本 · 路由模式"), self.draft_modes()].spacing(4)
+                })),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
                 ui::with_submit(
                     input("本地配置文件", &self.path).on_input(Message::Path),
@@ -1395,6 +1455,20 @@ mod source_tests {
         assert!(edit_candidate("old", " \n".into()).is_err());
         assert!(edit_candidate("old", "界".repeat(EDIT_LIMIT / 3 + 1)).is_err());
         assert!(edit_candidate("old", "a".repeat(EDIT_LIMIT)).is_ok());
+    }
+
+    #[test]
+    fn structured_preview_preserves_session_and_line_endings() {
+        let bytes = b"mode: 'rule' # original\r\nallow-lan: false".to_vec();
+        let old = ("clash", Arc::new(bytes.clone()));
+        let candidate = mode_candidate(&old, RoutingMode::Global).unwrap();
+        let (preview, report) = compare_source(&old, old.0, candidate, String::new()).unwrap();
+        assert_eq!(preview.1.as_slice(), b"mode: 'global' # original\r\nallow-lan: false");
+        assert!(report.contains("\"new_mode\": \"global\""));
+        drop(preview);
+        assert_eq!(old.1.as_slice(), bytes.as_slice());
+        assert!(mode_candidate(&old, RoutingMode::Rule).is_err());
+        assert!(mode_candidate(&("surge", old.1), RoutingMode::Direct).is_err());
     }
 
     #[test]
