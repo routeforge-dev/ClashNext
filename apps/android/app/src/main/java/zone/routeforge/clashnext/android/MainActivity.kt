@@ -289,17 +289,22 @@ private val Phase.label: String get() = when (this) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CommandBar(vpn)
             key(page) {
-                Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                val viewport = Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                if (page == Page.Home) {
+                    BoxWithConstraints(viewport.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
+                            openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy },
+                            openRequests = { page = Page.Connections }, wide = maxWidth >= 900.dp)
+                    }
+                } else Column(viewport
                     .widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (page != Page.Home) SectionTitle(page.title, page.section, large = true)
-                    if (vpn.note.isNotEmpty() && (page != Page.Home || vpn.phase != Phase.Offline)) {
+                    SectionTitle(page.title, page.section, large = true)
+                    if (vpn.note.isNotEmpty()) {
                         Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     when (page) {
-                        Page.Home -> Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
-                            openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy },
-                            openRequests = { page = Page.Connections })
+                        Page.Home -> Unit
                         Page.Policy -> { Routes(vpn, command); Metrics(vpn.snapshot) }
                         Page.Connections -> {
                             val sample = vpn.snapshot
@@ -425,7 +430,46 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
 
 @Composable private fun Console(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
                                 disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
-                                openRequests: () -> Unit) {
+                                openRequests: () -> Unit, wide: Boolean) {
+    val controls: @Composable () -> Unit = {
+        if (vpn.note.isNotEmpty() && vpn.phase != Phase.Offline) {
+            Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        ConnectionControls(inspector, vpn, connect, disconnect, openProfile, openPolicy, openRequests)
+    }
+    val traffic: @Composable ColumnScope.() -> Unit = {
+        val snapshot = vpn.snapshot
+        if (snapshot == null) EmptyState("连接后显示隧道流量与速率曲线。") else SnapshotSummary(snapshot)
+    }
+    if (wide) {
+        Row(Modifier.widthIn(max = 1440.dp).fillMaxSize().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            HomePane("隧道控制", "TUNNEL", Modifier.weight(1f)) { controls() }
+            HomePane("实时流量", "LIVE TRAFFIC", Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), content = traffic)
+            }
+        }
+    } else {
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            controls()
+            Panel("实时流量", "LIVE TRAFFIC", content = traffic)
+        }
+    }
+}
+
+@Composable private fun HomePane(title: String, label: String, modifier: Modifier, content: @Composable () -> Unit) {
+    Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionTitle(title, label)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+    }
+}
+
+@Composable private fun ConnectionControls(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
+                                          disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
+                                          openRequests: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val snapshot = vpn.snapshot
     val counts = snapshot?.optJSONObject("counts")
@@ -476,9 +520,6 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
                 Reading("策略组 $group / 当前成员 ${member?.takeIf { it.isNotBlank() } ?: "未采样"}")
             }
         }
-    }
-    Panel("实时流量", "LIVE TRAFFIC") {
-        if (snapshot == null) EmptyState("连接后显示隧道流量与速率曲线。") else SnapshotSummary(snapshot)
     }
 }
 

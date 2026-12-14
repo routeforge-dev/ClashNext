@@ -60,6 +60,12 @@ def check_project():
     assert all(f's.counts.{kind}_connections' in live for kind in ('direct', 'proxied', 'rejected'))
     assert 'classifiedTotal(values) > 0' in live and '本次连接分布 / 未采样' in ui
     assert ui.count(".id('connection-switch')") == 1 and 'this.shortcuts()' in ui
+    assert 'this.wideHome = Number(area.width) >= 900' in ui
+    home = ui.split('  console() {', 1)[1].split('  homeControls() {', 1)[0]
+    wide, narrow = home.split('} else {', 1)
+    assert wide.count('Scroll()') == 2 and narrow.count('Scroll()') == 1
+    for section in ('this.homeControls()', 'this.homeReadings()'):
+        assert wide.count(section) == narrow.count(section) == 1
     assert all(f'this.active = {index};' in ui for index in (1, 2, 3))
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']

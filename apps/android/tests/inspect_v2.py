@@ -1,5 +1,6 @@
 """Run from the repository root with the debug APKs and a disposable API 35 emulator."""
 import io
+import re
 import subprocess
 import sys
 import time
@@ -29,6 +30,41 @@ def open_tools():
     fixture.click('配置')
     fixture.click('工具与设置')
     fixture.app('返回配置')
+
+
+def check_home_width(dp):
+    fixture.adb('shell', 'wm', 'size', f'{dp * 2}x2400')
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        labels = [fixture.label(n) for n in nodes]
+        if labels.count('断开 VPN') != 1 or '策略组 / 3' not in labels:
+            continue
+        bounds = {fixture.label(n): list(map(int, re.findall(r'\d+', n.get('bounds')))) for n in nodes}
+        if dp < 900:
+            if '隧道控制' not in labels and '本次连接分布 / 已分类' in ' '.join(labels):
+                return
+        elif '隧道控制' in labels and '实时流量' in labels:
+            left, right = bounds['隧道控制'], bounds['实时流量']
+            if (left[2] < dp <= right[0] and left[1] == right[1] and bounds['断开 VPN'][2] < dp
+                    and any('B/s' in name and box[0] >= dp for name, box in bounds.items())):
+                return
+    raise RuntimeError(f'Unexpected live home layout at {dp}dp: {labels}')
+
+
+def exercise_breakpoint():
+    try:
+        fixture.adb('shell', 'wm', 'density', '320')
+        check_home_width(899)
+        check_home_width(900)
+        capture('home-wide-live-dark', True)
+        fixture.click('策略组 / 3')
+        fixture.app('路由模式 · rule')
+        fixture.click('首页')
+        check_home_width(899)
+    finally:
+        fixture.adb('shell', 'wm', 'size', '1080x2400')
+        fixture.adb('shell', 'wm', 'density', '360')
 
 
 def main():
@@ -104,6 +140,7 @@ def main():
     app('策略组 GLOBAL / 当前成员 A', scroll=True)
     click('请求')
     click('首页')
+    exercise_breakpoint()
     click('断开 VPN')
     app('VPN 已停止')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
