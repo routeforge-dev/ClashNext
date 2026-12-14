@@ -202,6 +202,7 @@ private extension WorkbenchSection {
 
 @MainActor
 struct TopSignalHeaderView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let store: ClashNextStore
     var onOpenProfile: (() -> Void)? = nil
 
@@ -209,7 +210,7 @@ struct TopSignalHeaderView: View {
         HStack(spacing: 12) {
             Text("ClashNext")
                 .font(.headline.weight(.heavy).width(.expanded))
-                .tracking(0.8)
+                .tracking(0)
                 .lineLimit(1)
                 .foregroundStyle(InstrumentPalette.commandInk)
                 .layoutPriority(1)
@@ -235,7 +236,7 @@ struct TopSignalHeaderView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .frame(minHeight: InstrumentLayout.minimumTarget)
-        .background { InstrumentPalette.command }
+        .background { InstrumentPalette(isDark: colorScheme == .dark).command }
         .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) { InstrumentPalette.commandRule.frame(height: 1).allowsHitTesting(false) }
     }
@@ -462,7 +463,7 @@ struct StatusBannersView: View {
                     .font(.caption.weight(.bold))
                     .frame(width: 24, height: 24)
                     .foregroundStyle(warning ? InstrumentPalette.onSignal : palette.inkPrimary)
-                    .background(warning ? InstrumentPalette.signal : palette.recessed)
+                    .background(warning ? palette.signal : palette.recessed)
                     .accessibilityHidden(true)
                 Text(message).font(.subheadline).foregroundStyle(palette.inkPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -737,6 +738,17 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionList: some View {
         InstrumentPlane {
+            if let snapshot = store.snapshot, snapshot.capabilities?.requests == true {
+                InstrumentHeading(eyebrow: "RECENT REQUESTS", title: "最近请求")
+                let recent = Array((snapshot.requests ?? []).suffix(12).reversed())
+                if recent.isEmpty {
+                    Text("未采样").foregroundStyle(.secondary)
+                }
+                ForEach(recent, id: \.seq) { row in
+                    Text(row.label).font(.subheadline.monospacedDigit())
+                }
+                InstrumentRule()
+            }
             InstrumentHeading(eyebrow: "LIVE CONNECTIONS", title: "实时连接")
             if let counts = store.snapshot?.counts {
                 Text("活跃 \(counts.active_connections) / 代理 \(counts.proxied_connections) / 直连 \(counts.direct_connections) / 拒绝 \(counts.rejected_connections)")
