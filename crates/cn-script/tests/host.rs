@@ -68,7 +68,10 @@ fn scoped_commit_before_delivery() {
 fn failed_invocations_do_not_publish() {
     let mut host = Fixture::default();
     let mut run = |src: &str| run_hosted(&mut host, "a", Event::Generic, src, "{}", None);
-    assert_eq!(run(&format!("{WRITE}; throw Error()")), Err(Error::Execution));
+    assert_eq!(
+        run(&format!("{WRITE}; throw Error()")),
+        Err(Error::Execution)
+    );
     assert!(host.stores.is_empty());
     host.fail = true;
     let result = run_hosted(&mut host, "a", Event::Cron, WRITE, "{}", None);

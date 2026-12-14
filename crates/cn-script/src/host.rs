@@ -46,7 +46,9 @@ pub fn run_hosted(
     let mut out = dispatch(event, source, &data.to_string(), http)?;
     let writes: Store =
         serde_json::from_value(out["writes"].take()).map_err(|_| Error::InvalidOutput)?;
-    let notices = out["notifications"].as_array().ok_or(Error::InvalidOutput)?;
+    let notices = out["notifications"]
+        .as_array()
+        .ok_or(Error::InvalidOutput)?;
     if !writes.is_empty() {
         store.extend(writes);
         snapshot(&store)?;
