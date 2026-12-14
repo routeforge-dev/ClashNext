@@ -26,6 +26,7 @@ export interface Connection {
 export interface ConnectionRow extends Connection { exit: string }
 interface RequestSample { protocol: string; method?: string | null; status?: number | null; connection_id: number }
 export interface View {
+  classified?: number[];
   recentRequests?: string[];
   session: string; sampled: number; mode: string; groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
@@ -41,7 +42,16 @@ export interface RuntimeCapabilities {
   scripts: boolean; mitm: boolean; subscriptions: boolean; traffic_history: boolean; path_probe: boolean;
 }
 interface Traffic { bytes_uploaded: number; bytes_downloaded: number }
-interface Counts { active_connections: number }
+interface Counts {
+  active_connections: number;
+  direct_connections?: number; proxied_connections?: number; rejected_connections?: number;
+}
+
+export function classifiedTotal(values: number[]): number {
+  if (values.length !== 3 || !values.every((n: number): boolean => Number.isSafeInteger(n) && n >= 0)) return 0;
+  const total = values[0] + values[1] + values[2];
+  return Number.isSafeInteger(total) ? total : 0;
+}
 export interface Snapshot {
   schema_version: number; origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
   capabilities?: RuntimeCapabilities;
@@ -69,6 +79,9 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   const view: View = { session: session, sampled: s.sampled_unix_ms, mode: s.mode, groups: groups,
     connections: connections, active: s.counts.active_connections, rules: s.rule_count,
     uploaded: s.traffic.bytes_uploaded, downloaded: s.traffic.bytes_downloaded, replyId: replyId, reply: reply };
+  const values: number[] = [s.counts.direct_connections ?? -1, s.counts.proxied_connections ?? -1,
+    s.counts.rejected_connections ?? -1];
+  if (classifiedTotal(values) > 0) view.classified = values;
   if (s.capabilities?.requests) {
     view.recentRequests = s.requests?.slice(-12).reverse().map((r: RequestSample): string => {
       return '#' + r.connection_id + ' / ' + r.protocol.toUpperCase() + ' / ' + (r.method ?? '—') + ' / ' + (r.status ?? '—');
