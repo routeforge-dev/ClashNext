@@ -281,7 +281,11 @@ final class ClashNextStore {
         guard !isLocalRuntimeRunning, !isLocalRuntimeBusy, !isTunnelBusy else { return false }
         switch tunnelPreferences {
         case .empty: return true
-        case .installed: return vpnStatus == .invalid || vpnStatus == .disconnected
+        case .installed(let manager):
+            // A widget may have started the tunnel before our status notification arrives.
+            let current = manager.connection.status
+            return (current == .invalid || current == .disconnected)
+                && (vpnStatus == .invalid || vpnStatus == .disconnected)
         case .unavailable:
             #if targetEnvironment(simulator)
             return vpnStatus == nil || vpnStatus == .invalid || vpnStatus == .disconnected
