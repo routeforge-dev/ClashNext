@@ -31,12 +31,18 @@ struct CompactPhoneInstrumentView: View {
             TopSignalHeaderView(store: store)
             TabView(selection: $store.selectedCompactTab) {
                 page(0) {
-                    OverviewConsole(store: store) {
-                        Button { store.selectedCompactTab = 3 } label: {
-                            Label(store.currentProfile?.sourceName ?? "配置来源", systemImage: "folder")
-                        }
-                        .buttonStyle(InstrumentButtonStyle())
+                    SessionDistribution(counts: store.snapshot?.counts)
+                    CoreStatusCard(store: store, inlineMode: true)
+                    StatusBannersView(store: store)
+                    PendingDiffBannerView(store: store)
+                    homeShortcuts
+                    ThroughputCard(store: store)
+                    TakeoverControlPlaneView(store: store)
+                    RuntimeSummaryCard(store: store)
+                    Button { store.selectedCompactTab = 3 } label: {
+                        Label(store.currentProfile?.sourceName ?? "配置来源", systemImage: "folder")
                     }
+                    .buttonStyle(InstrumentButtonStyle())
                 }
                 page(1) {
                     InstrumentPlane {
@@ -73,6 +79,33 @@ struct CompactPhoneInstrumentView: View {
             .toolbar(.hidden, for: .tabBar)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { tabBar }
+    }
+
+    private var homeShortcuts: some View {
+        let profile = store.currentProfile?.report.counts
+        let live = store.snapshot
+        let columns = Array(repeating: GridItem(.flexible()), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns, spacing: 8) {
+            shortcut("策略组", live?.orderedGroups.count ?? profile?.groups, tab: 1)
+            shortcut("活跃连接", live?.counts.active_connections, tab: 2)
+            shortcut("规则", live.map { Int($0.rule_count) } ?? profile?.rules, tab: 3)
+            shortcut("今日 DNS", nil, tab: nil)
+            shortcut("节点", profile?.nodes, tab: 3)
+            shortcut("订阅", nil, tab: nil)
+        }
+    }
+
+    private func shortcut(_ name: String, _ count: Int?, tab: Int?) -> some View {
+        Button {
+            if let tab { store.selectedCompactTab = tab }
+        } label: {
+            Text(verbatim: "\(name) / \(count.map { String($0) } ?? "未采样")")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(InstrumentButtonStyle())
+        .disabled(tab == nil)
+        .accessibilityIdentifier("home-\(name)")
     }
 
     private var tabBar: some View {
@@ -122,7 +155,9 @@ struct CompactPhoneInstrumentView: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    InstrumentHeading(eyebrow: destination.eyebrow, title: destination.title, page: true)
+                    if index != 0 {
+                        InstrumentHeading(eyebrow: destination.eyebrow, title: destination.title, page: true)
+                    }
                     content()
                 }
                 .frame(maxWidth: index == 0 || index == 2 ? 1050 : InstrumentLayout.readingWidth, alignment: .leading)
@@ -135,6 +170,58 @@ struct CompactPhoneInstrumentView: View {
         }
         .tabItem { Label(destination.tab, systemImage: destination.symbol) }
         .tag(index)
+    }
+}
+
+private struct SessionDistribution: View {
+    let counts: CountsSnapshotV2?
+    @Environment(\.colorScheme) private var scheme
+
+    private var values: [UInt64] {
+        guard let counts else { return [] }
+        let values = [counts.direct_connections, counts.proxied_connections, counts.rejected_connections]
+        var total: UInt64 = 0
+        for value in values {
+            guard value <= UInt64.max - total else { return [] }
+            total += value
+        }
+        return total > 0 ? values : []
+    }
+
+    var body: some View {
+        let samples = values
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let colors = [palette.directSeries, palette.proxySeries, palette.rejectSeries]
+        let names = ["直连", "代理", "拒绝"]
+        let total = samples.reduce(0, +)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 16) {
+                Text("便携\n终端").font(.largeTitle.weight(.black))
+                    .accessibilityLabel("便携终端").accessibilityAddTraits(.isHeader)
+                if total > 0 {
+                    ZStack {
+                        ForEach(samples.indices, id: \.self) { i in
+                            let start = samples.prefix(i).reduce(0, +)
+                            Circle().trim(from: CGFloat(start) / CGFloat(total),
+                                          to: CGFloat(start + samples[i]) / CGFloat(total))
+                                .stroke(colors[i], lineWidth: 5)
+                        }
+                    }
+                    .rotationEffect(.degrees(-90)).frame(width: 83, height: 83)
+                    .padding(3).accessibilityHidden(true)
+                }
+            }
+            Text(total == 0 ? "本次连接分布 / 未采样" : "本次连接分布 / 已分类 \(total)")
+                .font(.subheadline.bold()).accessibilityIdentifier("home-classification")
+            ForEach(samples.indices, id: \.self) { i in
+                let share = Double(samples[i]) / Double(total)
+                HStack {
+                    Rectangle().fill(colors[i]).frame(width: 9, height: 9).accessibilityHidden(true)
+                    Text("\(names[i]) / \(samples[i]) / \(share, format: .percent.precision(.fractionLength(1)))")
+                        .font(.caption.monospacedDigit())
+                }
+            }
+        }.foregroundStyle(palette.inkPrimary)
     }
 }
 #endif
