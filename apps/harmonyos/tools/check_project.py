@@ -25,7 +25,19 @@ def check_project():
     assert project['modules'][0]['name'] == module['name'] == 'entry'
     assert module['type'] == 'entry' and module['mainElement'] == 'EntryAbility'
     ability, = module['abilities']
-    extension, = module['extensionAbilities']
+    extensions = module['extensionAbilities']
+    assert len(extensions) == 2
+    extension, = (e for e in extensions if e['type'] == 'vpn')
+    provider, = (e for e in extensions if e['type'] == 'form')
+    assert provider['name'] == 'ConnectionFormAbility' and not provider['exported']
+    assert f"class {provider['name']} extends FormExtensionAbility" in (MAIN / provider['srcEntry']).read_text()
+    form_meta, = provider['metadata']
+    assert form_meta == {'name': 'ohos.extension.form', 'resource': '$profile:form_config'}
+    card, = load(MAIN / 'resources/base/profile/form_config.json')['forms']
+    assert card['uiSyntax'] == 'arkts' and set(card['supportDimensions']) == {'2*2', '2*4'}
+    card_source = (MAIN / card['src']).read_text()
+    # The card only opens the app; it never starts or stops the VPN itself.
+    assert "abilityName: 'EntryAbility'" in card_source and 'core.' not in card_source
     entry = (MAIN / ability['srcEntry']).read_text()
     service = (MAIN / extension['srcEntry']).read_text()
     assert ability['name'] == module['mainElement'] and ability['exported']

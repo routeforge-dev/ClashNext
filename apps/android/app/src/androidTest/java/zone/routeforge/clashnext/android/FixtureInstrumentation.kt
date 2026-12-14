@@ -30,6 +30,14 @@ class FixtureInstrumentation : Instrumentation() {
             val service = targetContext.packageManager.getServiceInfo(
                 android.content.ComponentName(targetContext, InstrumentVpnService::class.java), 0)
             check(!service.exported && service.permission == android.Manifest.permission.BIND_VPN_SERVICE)
+            val tile = targetContext.packageManager.getServiceInfo(
+                android.content.ComponentName(targetContext, ConnectionTileService::class.java), 0)
+            check(tile.exported && tile.permission == android.Manifest.permission.BIND_QUICK_SETTINGS_TILE)
+            check(Phase.entries.map(::tileLabel) == listOf("未连接", "正在连接", "已连接", "正在断开"))
+            // The widget never invents data: no live snapshot means "未采样".
+            check(widgetReading(VpnState()) == WidgetReading(Phase.Offline, "未采样", "未采样"))
+            val liveSnapshot = org.json.JSONObject("""{"mode":"rule","connections":[{"chains":["n1"]}],"nodes":{"n1":{"exit_observation":{"exit_ip":"203.0.113.9","observed_unix_ms":1}}}}""")
+            check(widgetReading(VpnState(Phase.Live, liveSnapshot)) == WidgetReading(Phase.Live, "rule", "203.0.113.9"))
             val trace = NativeProfile.estimate(0, payload, "example.org".encodeToByteArray(), 443, false)
                 .contract(2, "offline_profile")
             check(trace.getJSONObject("input").getString("target") == "example.org")

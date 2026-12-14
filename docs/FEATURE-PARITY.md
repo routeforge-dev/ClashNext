@@ -107,8 +107,8 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Feature | Surge / Egern | ClashNext | Phase |
 | --- | --- | --- | --- |
 | Menu bar / tray panel | Yes / Yes | **Have** on macOS, Windows, and Linux | — |
-| Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Missing** | F7 |
-| Control Center control, Android quick-settings tile | Yes / Yes | **Missing** | F7 |
+| Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Partial.** Android home-screen widget (phase, routing mode, one observed exit sample; 未采样 when no live snapshot) and HarmonyOS 2×2 / 2×4 service card (phase, policy, same-session rates; opens the app, never starts the VPN). iOS / macOS widgets pending. | F7 |
+| Control Center control, Android quick-settings tile | Yes / Yes | **Partial.** Android Quick Settings tile toggles the VPN; without permission or an in-memory profile it opens the app. iOS Control Center control pending. | F7 |
 | Shortcuts / App Intents | Yes / Yes | **Missing** | F7 |
 | iCloud / sync | Yes / Yes | **Partial.** The `cn-sync` encrypted vault (file and HTTPS) is not wired into any app. | F7 |
 

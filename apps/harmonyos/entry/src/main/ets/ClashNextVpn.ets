@@ -5,6 +5,7 @@ import core from 'libclashnext.so';
 import { BUNDLE, OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from './Profile';
 
 import fs from '@ohos.file.fs';
+import { CardPublisher } from './form/CardPublisher';
 import util from '@ohos.util';
 import { COMMAND, Command, LIVE, fresh, Snapshot, describeRoute, project } from './Live';
 
@@ -16,9 +17,11 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private closing: boolean = false;
   private timer: number = -1;
   private started: boolean = false;
+  private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
   onCreate(_want: Want): void {
+    this.cards.state(this.context.filesDir, this.context.cacheDir, '正在连接');
     this.setup = this.connect();
   }
 
@@ -82,7 +85,13 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     if ((result.schema_version !== 2 && result.schema_version !== 3) || result.status !== 'ok' || result.origin !== 'live_runtime' || !result.takeover.tun_active) {
       throw new Error('TUN snapshot unavailable');
     }
-    replaceFile(this.context.cacheDir + LIVE, JSON.stringify(project(result, this.session, this.replyId, this.reply)));
+    const view = project(result, this.session, this.replyId, this.reply);
+    replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
+    try {
+      this.cards.sample(this.context.filesDir, this.context.cacheDir, view);
+    } catch (_) {
+      // Card display errors must not trigger the VPN failure path.
+    }
     this.record(`TUN sampled | ${result.rule_count} rules | ${result.traffic.bytes_uploaded} B up | ${result.traffic.bytes_downloaded} B down`);
   }
 
@@ -95,6 +104,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
 
   private async release(message: string): Promise<void> {
     clearInterval(this.timer);
+    this.cards.state(this.context.filesDir, this.context.cacheDir, '正在断开');
+    let phase: string = '未采样';
     try {
       const path = this.context.cacheDir + LIVE;
       if (fs.accessSync(path)) fs.unlinkSync(path);
@@ -108,11 +119,13 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     try {
       if (this.connection) {
         await this.connection.destroy();
+        phase = '未连接';
       }
     } catch (_) {
       message += ' System teardown failed.';
     }
     this.connection = undefined;
+    this.cards.state(this.context.filesDir, this.context.cacheDir, phase);
     try {
       this.record(message);
     } catch (_) {
