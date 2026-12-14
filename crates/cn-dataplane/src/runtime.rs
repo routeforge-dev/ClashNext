@@ -15,6 +15,7 @@ use crate::{
         hash_target_addr, ConfigError, DialFailure, OutboundTable, RouteAction, SelectionError,
         Socks5UdpSession, TargetAddr, TargetHost, MAX_CHAIN_HOPS,
     },
+    path_probe::{HopSender, PathProbeConfig, PathResult},
     prober::ProbeError,
     protocols::{
         bind_udp_matching, BoxStream, ShadowsocksUdpSession, ShadowsocksUpstream, TrojanUdpSession,
@@ -36,8 +37,9 @@ use arc_swap::ArcSwap;
 use cn_dns::{configured::SharedDns, resolver::webpki_root_store};
 use cn_ir::model::{IrProfile, RoutingMode, RuleType};
 use cn_rules::{
-    cnrb::LoadError as CnrbLoadError, CatalogError, CompileError as RuleCompileError, Decision,
-    Query, RuleCatalog, RuleTable,
+    asn::{summarize, AsnTable, PathSummary},
+    cnrb::LoadError as CnrbLoadError,
+    CatalogError, CompileError as RuleCompileError, Decision, Query, RuleCatalog, RuleTable,
 };
 use parking_lot::RwLock;
 use rustls::RootCertStore;
@@ -106,6 +108,21 @@ const fn decode_engine_backend(raw: u8) -> EngineBackend {
         3 => EngineBackend::Xray,
         _ => EngineBackend::RustNative,
     }
+}
+
+/// Why [`ProxyRuntime::probe_node_path`] produced no path. Nothing is cached on error.
+#[derive(Debug, Error)]
+pub enum PathProbeError {
+    #[error("unknown proxy node `{0}`")]
+    UnknownNode(String),
+    #[error(
+        "node `{0}` is reached through dialer-proxy `{1}`; its entrance is not on the direct path"
+    )]
+    Detour(String, String),
+    #[error("cannot resolve node server `{0}`: {1}")]
+    Resolve(String, String),
+    #[error("path probe unsupported: {0}")]
+    Unsupported(String),
 }
 
 #[derive(Debug, Error)]
@@ -281,6 +298,9 @@ pub struct ProxyRuntime {
     sniff_enabled: AtomicBool,
     signed_rule_source: AtomicBool,
     supervised_outbounds: AtomicBool,
+    path_probe_enabled: AtomicBool,
+    asn_table: RwLock<Arc<AsnTable>>,
+    node_paths: RwLock<BTreeMap<String, (PathSummary, u64)>>,
 }
 impl ProxyRuntime {
     pub fn new(rules: Arc<RuleTable>, outbounds: Arc<OutboundTable>) -> Arc<Self> {
@@ -312,6 +332,9 @@ impl ProxyRuntime {
             sniff_enabled: AtomicBool::new(false),
             signed_rule_source: AtomicBool::new(false),
             supervised_outbounds: AtomicBool::new(false),
+            path_probe_enabled: AtomicBool::new(false),
+            asn_table: RwLock::new(Arc::new(AsnTable::default())),
+            node_paths: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -707,6 +730,99 @@ impl ProxyRuntime {
         self.telemetry.set_request_log_enabled(enabled);
     }
 
+    /// Host opt-in for `capabilities.path_probe`; effective only where
+    /// [`crate::path_probe::supported`]. Returns the effective value.
+    pub fn set_path_probe_enabled(&self, enabled: bool) -> bool {
+        let on = enabled && crate::path_probe::supported();
+        self.path_probe_enabled.store(on, Ordering::Release);
+        on
+    }
+
+    pub fn path_probe_enabled(&self) -> bool {
+        self.path_probe_enabled.load(Ordering::Acquire)
+    }
+
+    /// Replace the offline IP→ASN table from CNAS bytes. Without a table every hop is
+    /// unmapped and the verdict stays `unknown`.
+    pub fn set_asn_table(&self, bytes: &[u8]) -> io::Result<()> {
+        *self.asn_table.write() = Arc::new(AsnTable::decode(bytes)?);
+        Ok(())
+    }
+
+    /// Last cached path and its probe time (Unix ms) for `node`.
+    pub fn node_path(&self, node: &str) -> Option<(PathSummary, u64)> {
+        self.node_paths.read().get(node).cloned()
+    }
+
+    /// Measure the visible route to `node`'s server with the platform backend and cache it.
+    pub async fn probe_node_path(&self, node: &str) -> Result<PathSummary, PathProbeError> {
+        let (ip, cfg) = self.path_target(node).await?;
+        let result = crate::path_probe::probe_path(ip, cfg).await;
+        self.record_path(node, result)
+    }
+
+    /// Same as [`Self::probe_node_path`] with a caller-supplied hop sender (tests, hosts
+    /// that own the probe sockets).
+    pub async fn probe_node_path_with<S: HopSender + Send>(
+        &self,
+        node: &str,
+        sender: &mut S,
+    ) -> Result<PathSummary, PathProbeError> {
+        let (ip, cfg) = self.path_target(node).await?;
+        let result = crate::path_probe::probe_with(ip, cfg, sender).await;
+        self.record_path(node, result)
+    }
+
+    async fn path_target(&self, node: &str) -> Result<(IpAddr, PathProbeConfig), PathProbeError> {
+        let endpoint = self
+            .policy
+            .load()
+            .outbounds
+            .node_upstream_endpoint(node)
+            .cloned()
+            .ok_or_else(|| PathProbeError::UnknownNode(node.to_owned()))?;
+        let (ip, port) = match endpoint {
+            UpstreamEndpoint::Direct(addr) => (addr.ip(), addr.port()),
+            UpstreamEndpoint::DirectDomain { domain, port } => {
+                let ips = self
+                    .bootstrap_dns()
+                    .resolve(&domain, self.network_scope())
+                    .await
+                    .map_err(|e| PathProbeError::Resolve(domain.clone(), e.to_string()))?;
+                let ip = ips.first().copied().ok_or_else(|| {
+                    PathProbeError::Resolve(domain.clone(), "no addresses".into())
+                })?;
+                (ip, port)
+            }
+            UpstreamEndpoint::Detour { via, .. } => {
+                return Err(PathProbeError::Detour(node.to_owned(), via))
+            }
+        };
+        let cfg = PathProbeConfig {
+            port,
+            ..PathProbeConfig::default()
+        };
+        Ok((ip.to_canonical(), cfg))
+    }
+
+    fn record_path(&self, node: &str, result: PathResult) -> Result<PathSummary, PathProbeError> {
+        let rows = match result {
+            PathResult::Hops(rows) => rows,
+            PathResult::Unsupported { reason } => return Err(PathProbeError::Unsupported(reason)),
+        };
+        let hops: Vec<_> = rows.iter().map(|h| (h.addr, h.rtt_ms)).collect();
+        // The IR has no dedicated subscription line-label field, so the verdict is
+        // always the observed one.
+        let summary = summarize(&hops, &self.asn_table.read());
+        let policy = self.policy.load();
+        let mut paths = self.node_paths.write();
+        paths.retain(|name, _| policy.outbounds.node_upstream_endpoint(name).is_some());
+        if policy.outbounds.node_upstream_endpoint(node).is_some() {
+            paths.insert(node.to_owned(), (summary.clone(), now_unix_ms()));
+        }
+        Ok(summary)
+    }
+
     pub fn active_connections(&self) -> Vec<ConnectionSnapshot> {
         self.telemetry.active_connections_list()
     }
@@ -1047,7 +1163,12 @@ impl ProxyRuntime {
         let (group_order, groups) = policy
             .outbounds
             .snapshot_groups_v2(&snap.selections, &self.telemetry);
-        let nodes = policy.outbounds.snapshot_nodes_v2(&snap);
+        let mut nodes = policy.outbounds.snapshot_nodes_v2(&snap);
+        for (name, (path, _)) in self.node_paths.read().iter() {
+            if let Some(node) = nodes.get_mut(name) {
+                node.path = Some(path.clone());
+            }
+        }
         let connections = self
             .telemetry
             .active_connections_list()
@@ -1085,6 +1206,7 @@ impl ProxyRuntime {
         cn_client::RuntimeSnapshotV2 {
             capabilities: cn_client::Capabilities {
                 requests: requests_enabled,
+                path_probe: self.path_probe_enabled(),
                 ..cn_client::Capabilities::for_host(takeover, true)
             },
             schema_version: cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
@@ -3774,5 +3896,107 @@ rules:
         assert_eq!(snap_v2["groups"]["Main"]["now"], "DIRECT");
         assert!(snap_v2["nodes"]["hop-entry"]["handshake_rtt_ms"].is_number());
         assert!(!snap_v2["events"].as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod path_probe_tests {
+    use super::*;
+    use crate::path_probe::{Attempt, Reply as HopReply};
+    use cn_ir::clash::import_clash_yaml;
+    use cn_rules::asn::LineVerdict;
+
+    /// Answers TTL 1..=2 from fixed loopback routers, then reaches the target at TTL 3.
+    struct Fake;
+
+    impl HopSender for Fake {
+        async fn send(&mut self, a: Attempt) -> io::Result<Option<HopReply>> {
+            let reached = a.ttl == 3;
+            Ok(Some(HopReply {
+                addr: if reached {
+                    a.target
+                } else {
+                    IpAddr::from([127, 0, 0, 10 + a.ttl])
+                },
+                reached,
+                elapsed: Duration::from_millis(u64::from(a.ttl)),
+            }))
+        }
+    }
+
+    fn runtime() -> Arc<ProxyRuntime> {
+        let profile = import_clash_yaml(
+            "proxies:
+  - { name: hk, type: socks5, server: 127.0.0.9, port: 1080 }
+  - { name: chained, type: socks5, server: 127.0.0.8, port: 1080, dialer-proxy: hk }
+proxy-groups:
+  - { name: pick, type: select, proxies: [hk, chained] }
+rules: ['MATCH,pick']
+",
+        )
+        .unwrap();
+        ProxyRuntime::from_profile(&profile).unwrap()
+    }
+
+    #[tokio::test]
+    async fn probed_path_is_cached_and_reported_in_the_snapshot() {
+        let rt = runtime();
+        assert!(rt.snapshot_v2_typed(false).nodes["hk"].path.is_none());
+        assert!(!rt.snapshot_v2_typed(false).capabilities.path_probe);
+        assert_eq!(
+            rt.set_path_probe_enabled(true),
+            crate::path_probe::supported()
+        );
+        assert_eq!(
+            rt.snapshot_v2_typed(false).capabilities.path_probe,
+            crate::path_probe::supported()
+        );
+
+        // Without a table every hop is unmapped and nothing is guessed.
+        let s = rt.probe_node_path_with("hk", &mut Fake).await.unwrap();
+        assert_eq!(s.hops, 3);
+        assert_eq!(s.unmapped_hops, 3);
+        assert_eq!(s.verdict, LineVerdict::Unknown);
+        assert_eq!(s.details[2].addr, Some(IpAddr::from([127, 0, 0, 9])));
+
+        let csv = b"127.0.0.11,127.0.0.11,4134,Net\n127.0.0.12,127.0.0.12,4809,CN2\n";
+        let table = AsnTable::from_csv(&csv[..]).unwrap();
+        rt.set_asn_table(&table.encode()).unwrap();
+        assert!(rt.set_asn_table(b"junk").is_err());
+        let s = rt.probe_node_path_with("hk", &mut Fake).await.unwrap();
+        assert_eq!(s.verdict, LineVerdict::Optimized("CN2 GT".into()));
+
+        let snap = rt.snapshot_v2_typed(false);
+        assert_eq!(snap.nodes["hk"].path.as_ref(), Some(&s));
+        assert!(snap.nodes["chained"].path.is_none());
+        assert!(rt.node_path("hk").is_some_and(|(_, at)| at > 0));
+        assert!(serde_json::to_value(&snap).unwrap()["nodes"]["hk"]["path"]["hops"] == 3);
+    }
+
+    #[tokio::test]
+    async fn unknown_detoured_or_unsupported_nodes_store_nothing() {
+        let rt = runtime();
+        assert!(matches!(
+            rt.probe_node_path_with("missing", &mut Fake).await,
+            Err(PathProbeError::UnknownNode(_))
+        ));
+        assert!(matches!(
+            rt.probe_node_path_with("DIRECT", &mut Fake).await,
+            Err(PathProbeError::UnknownNode(_))
+        ));
+        assert!(matches!(
+            rt.probe_node_path_with("chained", &mut Fake).await,
+            Err(PathProbeError::Detour(..))
+        ));
+        assert!(matches!(
+            rt.record_path("hk", PathResult::Unsupported { reason: "x".into() }),
+            Err(PathProbeError::Unsupported(r)) if r == "x"
+        ));
+        assert!(rt.node_path("hk").is_none());
+        assert!(rt
+            .snapshot_v2_typed(false)
+            .nodes
+            .values()
+            .all(|n| n.path.is_none()));
     }
 }
