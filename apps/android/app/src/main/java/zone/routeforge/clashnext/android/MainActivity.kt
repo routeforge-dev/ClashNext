@@ -293,7 +293,9 @@ private val Phase.label: String get() = when (this) {
                     .widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SectionTitle(page.title, page.section, large = true)
-                    if (vpn.note.isNotEmpty()) Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (vpn.note.isNotEmpty() && (page != Page.Home || vpn.phase != Phase.Offline)) {
+                        Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                     when (page) {
                         Page.Home -> Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
                             openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy })
