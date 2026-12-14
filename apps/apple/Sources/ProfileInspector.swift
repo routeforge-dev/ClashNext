@@ -148,6 +148,65 @@ enum ProfileInspector {
         )
     }
 
+    struct DraftField: Decodable, Sendable {
+        let path: String
+        let kind: String
+
+        // Never display ABI strings directly, even for an unexpected response.
+        var title: String? {
+            switch (path, kind) {
+            case ("mode", "mode"): return "代理模式"
+            case ("mixed-port", "port"): return "混合端口"
+            case ("allow-lan", "bool"): return "允许局域网访问"
+            case ("ipv6", "bool"): return "启用 IPv6"
+            case ("log-level", "level"): return "日志级别"
+            case ("dns.enable", "bool"): return "启用 DNS"
+            case ("dns.ipv6", "bool"): return "DNS 解析 IPv6"
+            case ("dns.enhanced-mode", "dns-mode"): return "DNS 解析模式"
+            default: break
+            }
+            let parts = path.split(separator: ".", omittingEmptySubsequences: false)
+            func ordinal(_ raw: Substring) -> Int? {
+                guard let n = Int(raw), (0..<262144).contains(n), String(n) == raw else { return nil }
+                return n + 1
+            }
+            guard parts.count >= 2, let n = ordinal(parts[1]) else { return nil }
+            switch (parts[0], parts.count, kind) {
+            case ("node", 3, "server") where parts[2] == "server": return "节点 \(n) · 地址"
+            case ("node", 3, "port") where parts[2] == "port": return "节点 \(n) · 端口"
+            case ("group", 4, "member") where parts[2] == "member":
+                guard let m = ordinal(parts[3]) else { return nil }
+                return "策略组 \(n) · 成员 \(m)"
+            case ("rule", 2, "rule"): return "规则 \(n)"
+            default: return nil
+            }
+        }
+    }
+
+    struct FieldPage: Decodable, Sendable {
+        static let size = 32
+        let fields: [DraftField]
+        let total: Int
+        let next: Int?
+    }
+
+    static func clashFields(_ text: String, offset: Int) -> FieldPage? {
+        guard (1...262144).contains(text.utf8.count), (0...262144).contains(offset) else { return nil }
+        let pointer = Array(text.utf8).withUnsafeBufferPointer {
+            cn_profile_fields_json($0.baseAddress, $0.count, offset)
+        }
+        guard let pointer else { return nil }
+        defer { cn_json_free(pointer) }
+        let length = strnlen(pointer, 4096)
+        guard length < 4096, let page = try? JSONDecoder().decode(FieldPage.self,
+            from: Data(bytes: pointer, count: length)), (offset...262144).contains(page.total),
+              page.fields.count == min(FieldPage.size, page.total - offset),
+              page.next == (page.total > offset + FieldPage.size ? offset + FieldPage.size : nil),
+              Set(page.fields.map(\.path)).count == page.fields.count,
+              page.fields.allSatisfy({ $0.title != nil }) else { return nil }
+        return page
+    }
+
     struct ScalarPatch: Decodable, Sendable {
         let start: Int
         let end: Int
@@ -155,7 +214,7 @@ enum ProfileInspector {
 
         func applying(to source: [UInt8], requested: String) -> String? {
             guard start >= 0, start < end, end <= source.count,
-                  (1...16).contains(requested.utf8.count),
+                  (1...1024).contains(requested.utf8.count),
                   replacement.utf8.elementsEqual(requested.utf8),
                   source.count - (end - start) + replacement.utf8.count <= 256 * 1024,
                   !source[start..<end].elementsEqual(replacement.utf8) else { return nil }
@@ -167,8 +226,8 @@ enum ProfileInspector {
     }
 
     static func patchClashDraft(_ text: String, key: String, value: String) -> String? {
-        guard (1...262144).contains(text.utf8.count), (1...16).contains(key.utf8.count),
-              (1...16).contains(value.utf8.count) else { return nil }
+        guard (1...262144).contains(text.utf8.count), (1...32).contains(key.utf8.count),
+              (1...1024).contains(value.utf8.count) else { return nil }
         let source = Array(text.utf8)
         let pointer = source.withUnsafeBufferPointer { bytes in
             Array(key.utf8).withUnsafeBufferPointer { field in
@@ -180,8 +239,8 @@ enum ProfileInspector {
         }
         guard let pointer else { return nil }
         defer { cn_json_free(pointer) }
-        let length = strnlen(pointer, 256)
-        guard length < 256, let patch = try? JSONDecoder().decode(ScalarPatch.self,
+        let length = strnlen(pointer, 8192)
+        guard length < 8192, let patch = try? JSONDecoder().decode(ScalarPatch.self,
             from: Data(bytes: pointer, count: length)) else { return nil }
         return patch.applying(to: source, requested: value)
     }
