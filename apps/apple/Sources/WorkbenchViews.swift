@@ -120,21 +120,23 @@ struct DesktopWorkbenchView: View {
                     .frame(width: 186)
                     .background(palette.plane)
                 palette.hairline.frame(width: 1).accessibilityHidden(true)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        InstrumentHeading(eyebrow: store.selectedSection.eyebrow, title: store.selectedSection.title, page: true)
-                        if store.selectedSection != .overview {
+                if store.selectedSection == .overview {
+                    OverviewConsole(store: store)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            InstrumentHeading(eyebrow: store.selectedSection.eyebrow, title: store.selectedSection.title, page: true)
                             StatusBannersView(store: store)
                             PendingDiffBannerView(store: store)
+                            sectionContent
                         }
-                        sectionContent
+                        .frame(maxWidth: store.selectedSection.isWide ? 1100 : InstrumentLayout.readingWidth, alignment: .leading)
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: store.selectedSection.isWide ? 1100 : InstrumentLayout.readingWidth, alignment: .leading)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 24)
-                    .frame(maxWidth: .infinity)
+                    .id(store.selectedSection)
                 }
-                .id(store.selectedSection)
             }
             InstrumentRule()
             ViewThatFits(in: .horizontal) {
@@ -191,10 +193,7 @@ struct DesktopWorkbenchView: View {
     @ViewBuilder private var sectionContent: some View {
         switch store.selectedSection {
         case .overview:
-            OverviewConsole(store: store, inlineMode: false) {
-                Button("查看策略组") { store.selectedSection = .policies }
-                    .buttonStyle(InstrumentButtonStyle())
-            }
+            EmptyView()
         case .policies:
             PolicyGroupsPlaneView(store: store)
         case .connections:
@@ -347,38 +346,59 @@ struct RoutingModeSelectorStrip: View {
 // MARK: - Runtime console
 
 @MainActor
-struct OverviewConsole<Shortcut: View>: View {
+struct OverviewConsole: View {
     let store: ClashNextStore
-    var inlineMode = true
-    @ViewBuilder let shortcut: () -> Shortcut
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if typeSize.isAccessibilitySize {
-                stackedHero
+        GeometryReader { area in
+            if area.size.width >= 900 && !typeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: 16) {
+                    pane("连接控制", id: "overview-controls") { controls }
+                    pane("流量与运行状态", id: "overview-readings") { readings }
+                }
+                .frame(maxWidth: 1100)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 1) {
-                        CoreStatusCard(store: store, inlineMode: inlineMode).frame(minWidth: 310)
-                        ThroughputCard(store: store).frame(minWidth: 290)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        InstrumentHeading(eyebrow: WorkbenchSection.overview.eyebrow, title: WorkbenchSection.overview.title, page: true)
+                        controls
+                        readings
                     }
-                    stackedHero
+                    .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
+                    .padding(24)
+                    .frame(maxWidth: .infinity)
                 }
             }
-            StatusBannersView(store: store)
-            PendingDiffBannerView(store: store)
-            TakeoverControlPlaneView(store: store)
-            RuntimeSummaryCard(store: store)
-            shortcut()
         }
     }
 
-    private var stackedHero: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            CoreStatusCard(store: store, inlineMode: inlineMode)
-            ThroughputCard(store: store)
+    private func pane<Content: View>(_ title: String, id: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) { content() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var controls: some View {
+        CoreStatusCard(store: store, inlineMode: false)
+        StatusBannersView(store: store)
+        PendingDiffBannerView(store: store)
+        TakeoverControlPlaneView(store: store)
+        Button("查看策略组") { store.selectedSection = .policies }
+            .buttonStyle(InstrumentButtonStyle())
+    }
+
+    @ViewBuilder private var readings: some View {
+        ThroughputCard(store: store)
+        RuntimeSummaryCard(store: store)
     }
 }
 
