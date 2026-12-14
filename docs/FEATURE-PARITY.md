@@ -17,7 +17,7 @@ This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and w
 | System proxy | Yes / Yes | **Yes (desktop).** Leased takeover: settings are journaled before writing, restored on disconnect/quit only if still ours, and a crash journal is restored on next start. Windows WinINet; macOS Direct Edition via SystemConfiguration (primary service HTTP/HTTPS/SOCKS); Linux GNOME (gsettings) and KDE Plasma (kwriteconfig5/6). Not offered on store builds or other Linux desktops. | `apps/windows/Core/ProxyLease.cs`, `apps/apple/Sources/SystemProxyLease.swift`, `apps/linux/src/system_proxy.rs` | F2.2c |
 | Local mixed port (SOCKS5 + HTTP) | Yes / Yes | **Have**, including SOCKS5 UDP. | `cn-dataplane/src/lib.rs:93,309` | — |
 | Rule / Global / Direct modes | Yes / Yes | **Have.** | S2.2 #79 | — |
-| On-demand connect, exclude simple hostnames, cellular fallback | Yes / Partial | **Missing.** | — | F6 |
+| On-demand connect, exclude simple hostnames, cellular fallback | Yes / Partial | **Partial.** Surge `exclude-simple-hostnames` is imported, exported, and applied by the ClashNext DNS listener: single-label names get real answers, not Fake-IPs. ClashNext has no system-proxy bypass list to apply it to. On-demand connect and cellular fallback are still missing. | `cn-ir/src/surge.rs`, `cn-dns/src/configured.rs` | F6 |
 
 ## 2. Rules
 
@@ -36,7 +36,7 @@ This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and w
 | PROCESS-NAME / PATH | Mac / Mac | **Have** (desktop) | `cnrb.rs:103-104` | — |
 | PROTOCOL (HTTP/HTTPS/TCP/UDP/QUIC) | Yes / Yes | **Partial.** Clash and Surge import/export; TCP flows are classified as HTTP (HTTP/1.x head), HTTPS (TLS ClientHello) or TCP, and UDP flows as UDP. QUIC parses and compiles but no flow is classified as QUIC yet. | `cn-rules/src/cnrb.rs` (CNRB v3 codes 23–25), `cn-dataplane/src/http_head.rs` | F3.1 |
 | URL-REGEX, USER-AGENT | Yes / Yes | **Have (HTTP/1.x).** Matched against the first request head on Mixed/SOCKS5/HTTP CONNECT, absolute-form HTTP proxy requests and TUN TCP. USER-AGENT is a case-insensitive `*`/`?` glob. HTTPS exposes only SNI, so URL-REGEX sees `https://<sni>/` and USER-AGENT never matches without MITM. | `cn-dataplane/src/http_head.rs`, `cn-rules/src/cnrb.rs` | F3.1 |
-| SUBNET / SSID (network aware) | Yes / Yes | **Missing** | — | F6 |
+| SUBNET / SSID (network aware) | Yes / Yes | **Have.** Surge `SUBNET,SSID:…`, `BSSID:…`, `ROUTER:…` and `TYPE:WIFI\|WIRED\|CELLULAR` are supported, including inside `AND`/`OR`/`NOT`. The host reports the network through `cn_runtime_set_network_context`, `PUT /v2/network-context`, or `--network-context` / `CN_NETWORK_CONTEXT`. Until it does, the network is unknown and `SUBNET` rules never match. | `cn-ir/src/network.rs`, `cn-rules/src/cnrb.rs` (CNRB v3 code 26) | F6 |
 | AND / OR / NOT | Yes / Yes | **Missing.** The Surge importer rejects `AND`. | `surge.rs:449` | F1 |
 | SCRIPT rule | Yes / Yes | **Missing** | — | F5 |
 | MATCH / FINAL | Yes / Yes | **Have** | `surge.rs:240` | — |
@@ -47,7 +47,7 @@ This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and w
 | --- | --- | --- | --- | --- |
 | select / url-test / fallback / load-balance | Yes / Yes | **Have.** Smart EWMA is also available. Surge supports the first three of these four group types. | `model.rs`, `surge.rs` | F1 (Surge) |
 | Relay group | Yes / Yes | **Partial.** Relay chains compile to `dialer-proxy` hops. They require at least two members and plain downstream nodes. | `cn-ir/src/providers.rs` | F1.3 |
-| Subnet / SSID group | Yes / Partial | **Missing** | — | F6 |
+| Subnet / SSID group | Yes / Partial | **Have.** Surge `ssid` groups (`default`, `cellular` and quoted SSIDs) and `subnet` groups import as select groups with `x-clashnext-network`. They round-trip through `cn convert --to clash` and select by the host-reported network; while the network is unknown, they use `default`. They cannot be selected manually and cannot be exported to sing-box. | `cn-ir/src/network.rs`, `cn-dataplane/src/outbound.rs` | F6 |
 | Group filter, regex selection, include-all | Yes / Yes | **Have.** Clash name and type exclusions, include-all variants and `use`; Surge `policy-regex-filter`, `include-all-proxies` and `include-other-group`. Membership resolves at compile time. | `cn-ir/src/providers.rs`, `clash.rs`, `surge.rs` | F1.3 |
 | Remote node subscription with auto-update | Yes / Yes | **Have (CLI).** `cn sub update` populates the cache, `cn sub list` reports age and usage, and `cn proxy serve --refresh-providers` refreshes due providers. Compilation stays offline. | `bins/cn/src/sub.rs`, `cn-client/src/providers.rs` | F1.3 |
 | proxy-providers | N/A / Yes | **Partial.** HTTP and file providers support Clash YAML, Surge node lists and plain or base64 URI lists. Health-check settings are metadata only. | `cn-ir/src/model.rs`, `cn-ir/src/providers.rs` | F1.3 |
@@ -62,8 +62,8 @@ Use the same `--state-dir DIR` with `cn sub list`, `cn profile inspect`, `cn tra
 | Feature | Surge / Egern | ClashNext | Evidence | Phase |
 | --- | --- | --- | --- | --- |
 | UDP / TCP, DoT, DoH (HTTP/1.1) | Yes / Yes | **Have.** Upstreams must be IP addresses. | `cn-dns/src/resolver.rs:43-128` | — |
-| DoQ, DoH3, hostname upstreams | Yes / Yes | **Missing** | `resolver.rs:125` | F6 |
-| Per-domain nameserver | Yes / Yes | **Partial.** A fixed three-way split: proxy, direct, and tailnet. | `cn-dns/src/configured.rs:116-133` | F6 |
+| DoQ, DoH3, hostname upstreams | Yes / Yes | **Have.** Supported upstreams are `quic://host[:853]` (RFC 9250 DoQ) and `h3://host[:443]/path` (DoH over HTTP/3, using the workspace h3/h3-quinn). `tls://` and `https://` upstreams may also name a host. Hostnames resolve only through the IP-only `default-nameserver` list; a hostname upstream without one is rejected at load. Surge imports plain `dns-server` IPs as that bootstrap list. Each DoQ or DoH3 query opens a new QUIC connection; connections are not pooled yet. | `cn-dns/src/resolver.rs` | F6 |
+| Per-domain nameserver | Yes / Yes | **Have.** `nameserver-policy` and Surge `[Host] server:` accept every upstream type, including DoQ, DoH3 and hostname upstreams. The three-way proxy / direct / tailnet split remains the default. | `cn-dns/src/configured.rs` | F6 |
 | Fake-IP range and exclusions | Yes / Yes | **Have** | `configured.rs:134-157` | — |
 | `[Host]` local mapping | Yes / Yes | **Missing.** The field exists, but the listener rejects it. | `configured.rs:105` | F1 |
 

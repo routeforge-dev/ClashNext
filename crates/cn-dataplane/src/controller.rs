@@ -509,6 +509,11 @@ async fn dispatch_request(
         ("GET", "/v2/snapshot") => ("200 OK", Some(runtime.snapshot_v2(false))),
         ("GET", "/v2/trace") => handle_v2_trace(req.query.as_deref(), runtime),
         ("POST", "/v2/probe") => handle_v2_probe(&req.body, runtime).await,
+        ("GET", "/v2/network-context") => (
+            "200 OK",
+            Some(json!({ "network_context": runtime.network_context().as_deref() })),
+        ),
+        ("PUT", "/v2/network-context") => handle_network_context(&req.body, runtime),
         _ => ("404 Not Found", Some(json!({"message": "Not Found"}))),
     }
 }
@@ -686,6 +691,25 @@ fn handle_patch_configs(raw_body: &[u8], runtime: &ProxyRuntime) -> (&'static st
         );
     };
     runtime.set_routing_mode(mode);
+    ("204 No Content", None)
+}
+
+/// `PUT /v2/network-context` with `{"ssid":..,"bssid":..,"router":..,"kind":..}`,
+/// or `null` / `{}` to mark the network unknown.
+fn handle_network_context(
+    raw_body: &[u8],
+    runtime: &ProxyRuntime,
+) -> (&'static str, Option<Value>) {
+    let parsed = match serde_json::from_slice::<Option<cn_ir::network::NetworkContext>>(raw_body) {
+        Ok(context) => context,
+        Err(_) => {
+            return (
+                "400 Bad Request",
+                Some(json!({"message": "Invalid network context JSON"})),
+            )
+        }
+    };
+    runtime.set_network_context(parsed);
     ("204 No Content", None)
 }
 

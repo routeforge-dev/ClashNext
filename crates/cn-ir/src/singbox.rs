@@ -295,6 +295,7 @@ fn parse_singbox_group(kind: &str, tag: String, f: &mut JsonFields) -> ImportRes
                 interval_secs: default_probe_interval(),
                 tolerance_ms: default_tolerance(),
                 selected,
+                network: None,
             })
         }
         "urltest" => {
@@ -316,6 +317,7 @@ fn parse_singbox_group(kind: &str, tag: String, f: &mut JsonFields) -> ImportRes
                 interval_secs,
                 tolerance_ms,
                 selected: None,
+                network: None,
             })
         }
         _ => unreachable!(),
@@ -2140,6 +2142,12 @@ fn export_singbox_transport(
 }
 
 fn export_singbox_group(group: &OutboundGroup, index: usize) -> Result<Value, ExportError> {
+    if group.network.is_some() {
+        return Err(ExportError::new(
+            format!("proxy-groups[{index}].type"),
+            "network-aware group cannot be exported to Sing-box JSON",
+        ));
+    }
     match group.kind {
         GroupKind::Select => {
             let mut m = Map::new();

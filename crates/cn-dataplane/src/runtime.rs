@@ -35,6 +35,7 @@ use crate::{
 use arc_swap::ArcSwap;
 use cn_dns::{configured::SharedDns, resolver::webpki_root_store};
 use cn_ir::model::{IrProfile, RoutingMode, RuleType};
+use cn_ir::network::NetworkContext;
 use cn_rules::{
     cnrb::LoadError as CnrbLoadError, CatalogError, CompileError as RuleCompileError, Decision,
     Query, RuleCatalog, RuleTable,
@@ -267,6 +268,7 @@ pub(crate) fn udp_target(host: &Host, port: u16) -> TargetAddr<'_> {
 pub struct ProxyRuntime {
     policy: ArcSwap<CompiledPolicy>,
     selections: RwLock<BTreeMap<String, String>>,
+    network_context: RwLock<Option<Arc<NetworkContext>>>,
     dns: RwLock<Option<SharedDns>>,
     bootstrap: RwLock<Arc<BootstrapDns>>,
     scope: RwLock<NetworkScope>,
@@ -298,6 +300,7 @@ impl ProxyRuntime {
         Arc::new(Self {
             policy: ArcSwap::from_pointee(CompiledPolicy::new(rules, outbounds)),
             selections: RwLock::new(selections),
+            network_context: RwLock::new(None),
             dns: RwLock::new(None),
             bootstrap: RwLock::new(Arc::new(BootstrapDns::empty())),
             scope: RwLock::new(NetworkScope::Standard),
@@ -355,6 +358,24 @@ impl ProxyRuntime {
 
     pub fn network_scope(&self) -> NetworkScope {
         *self.scope.read()
+    }
+
+    /// Replaces the host-reported network (SSID, BSSID, router, kind) used by
+    /// `SUBNET` rules and network-aware groups. `None` or an empty context means
+    /// unknown: `SUBNET` rules never match and network groups use their default.
+    pub fn set_network_context(&self, context: Option<NetworkContext>) {
+        let context = context.filter(|c| !c.is_unknown()).map(Arc::new);
+        // Policy writers serialize on the selections lock.
+        let mut selections = self.selections.write();
+        let outbounds = Arc::clone(&self.policy.load().outbounds);
+        for (group, member) in outbounds.network_selections(context.as_deref()) {
+            selections.insert(group, member);
+        }
+        *self.network_context.write() = context;
+    }
+
+    pub fn network_context(&self) -> Option<Arc<NetworkContext>> {
+        self.network_context.read().clone()
     }
 
     pub fn set_socket_protector(&self, protector: Option<SocketProtector>) {
@@ -642,6 +663,8 @@ impl ProxyRuntime {
                     }
                 }
             }
+            let context = self.network_context();
+            next.extend(outbounds.network_selections(context.as_deref()));
             *selections = next;
             *self.bootstrap.write() = next_bootstrap;
             self.set_routing_mode(profile.mode);
@@ -769,6 +792,7 @@ impl ProxyRuntime {
             return false;
         }
         let policy = self.policy.load();
+        let net_ctx = self.network_context();
         if mode == RoutingMode::Rule && !policy.can_drop {
             return false;
         }
@@ -796,6 +820,7 @@ impl ProxyRuntime {
                     dst_port: Some(destination.port()),
                     src_port: Some(src_port),
                     network: Some(network),
+                    network_context: net_ctx.as_deref(),
                     ..Query::default()
                 }) else {
                     return false;
@@ -856,6 +881,7 @@ impl ProxyRuntime {
             src_ip: guard.src_ip,
             in_port: guard.in_port,
             network: Some("tcp"),
+            network_context: self.network_context().as_deref(),
             ..Query::default()
         });
         let Decision::Matched { index, target, .. } = decision else {
@@ -1178,6 +1204,7 @@ impl ProxyRuntime {
 
         let policy = self.policy.load();
         let selections = self.selections.read().clone();
+        let net_ctx = self.network_context();
         let dns = self.dns.read().clone();
         let mode = self.routing_mode();
         let mode_str = cn_client::routing_mode_slug(mode).to_string();
@@ -1401,6 +1428,7 @@ impl ProxyRuntime {
                     dst_port: port,
                     process_name: process,
                     network: Some(net_str),
+                    network_context: net_ctx.as_deref(),
                     ..Query::default()
                 };
                 match policy.rules.evaluate(&q) {
@@ -1537,6 +1565,7 @@ impl ProxyRuntime {
     ) -> Result<(BoxStream, Option<SocketAddr>), Reply> {
         let policy = self.policy.load_full();
         let dns = self.dns.read().clone();
+        let net_ctx = self.network_context();
 
         // Step 1: Recover Fake-IP domain first; otherwise enrich raw-IP connections with
         // sniffed TLS SNI / HTTP Host while preserving the original IP for CIDR/Direct.
@@ -1602,6 +1631,7 @@ impl ProxyRuntime {
                     protocol: Some(protocol),
                     url: request_url.as_deref(),
                     user_agent,
+                    network_context: net_ctx.as_deref(),
                     ..Query::default()
                 });
 
@@ -1628,6 +1658,7 @@ impl ProxyRuntime {
                                 protocol: Some(protocol),
                                 url: request_url.as_deref(),
                                 user_agent,
+                                network_context: net_ctx.as_deref(),
                                 ..Query::default()
                             });
                         }
@@ -2575,6 +2606,7 @@ impl ProxyRuntime {
             RoutingMode::Global => return Ok((effective_host, destination, "GLOBAL")),
             RoutingMode::Rule => {}
         }
+        let net_ctx = self.network_context();
         let mut decision = policy.rules.evaluate(&Query {
             domain,
             destination,
@@ -2582,6 +2614,7 @@ impl ProxyRuntime {
             src_port: Some(src_port),
             network: Some("udp"),
             protocol: Some("udp"),
+            network_context: net_ctx.as_deref(),
             ..Query::default()
         });
 
@@ -2600,6 +2633,7 @@ impl ProxyRuntime {
                         src_port: Some(src_port),
                         network: Some("udp"),
                         protocol: Some("udp"),
+                        network_context: net_ctx.as_deref(),
                         ..Query::default()
                     });
                 }
@@ -3774,5 +3808,52 @@ rules:
         assert_eq!(snap_v2["groups"]["Main"]["now"], "DIRECT");
         assert!(snap_v2["nodes"]["hop-entry"]["handshake_rtt_ms"].is_number());
         assert!(!snap_v2["events"].as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod network_context_tests {
+    use super::*;
+    use cn_ir::{
+        clash::import_clash_yaml,
+        network::{NetworkContext, NetworkKind},
+    };
+
+    #[test]
+    fn subnet_rules_and_network_groups_follow_host_context() {
+        let profile = import_clash_yaml(
+            "proxy-groups:\n  - name: Net\n    type: select\n    proxies: [REJECT, DIRECT]\n    x-clashnext-network: {default: REJECT, rules: [{when: 'SSID:Home', policy: DIRECT}]}\nrules: ['SUBNET,TYPE:CELLULAR,REJECT-DROP', 'MATCH,Net']\n",
+        )
+        .unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let trace = |rt: &ProxyRuntime| {
+            let t = rt.trace_live_typed("example.org", None, Some(443), Some("tcp"), None, None);
+            (
+                t.rule_step.and_then(|s| s.rule_index),
+                t.group_hops.first().map(|h| h.selected.clone()),
+            )
+        };
+        // Unknown network: SUBNET falls through and the group uses its default.
+        assert_eq!(trace(&runtime), (Some(1), Some("REJECT".into())));
+        assert!(matches!(
+            runtime.select_group("Net", "DIRECT"),
+            Err(SelectionError::NotSelectable(_))
+        ));
+        runtime.set_network_context(Some(NetworkContext {
+            ssid: Some("Home".into()),
+            kind: Some(NetworkKind::Wifi),
+            ..Default::default()
+        }));
+        assert_eq!(trace(&runtime), (Some(1), Some("DIRECT".into())));
+        runtime.reload_profile(&profile).unwrap();
+        assert_eq!(trace(&runtime), (Some(1), Some("DIRECT".into())));
+        runtime.set_network_context(Some(NetworkContext {
+            kind: Some(NetworkKind::Cellular),
+            ..Default::default()
+        }));
+        assert_eq!(trace(&runtime).0, Some(0));
+        runtime.set_network_context(Some(NetworkContext::default()));
+        assert!(runtime.network_context().is_none());
+        assert_eq!(trace(&runtime), (Some(1), Some("REJECT".into())));
     }
 }

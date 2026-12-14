@@ -82,6 +82,7 @@ pub unsafe extern "C" fn cn_runtime_open(
             let dns = SharedDns::from_config(&ir.dns).ok()?;
             proxy_runtime.attach_dns(Some(dns));
         }
+        crate::network_ffi::register_runtime(&proxy_runtime);
 
         let tokio_rt = Builder::new_multi_thread()
             .worker_threads(1)

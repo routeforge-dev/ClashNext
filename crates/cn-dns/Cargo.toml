@@ -7,7 +7,13 @@ license.workspace = true
 description = "Bounded Fake-IP mappings and split DNS classification"
 
 [dependencies]
+bytes.workspace = true
 cn-ir.workspace = true
+# DoH3 reuses cn-dataplane's HTTP/3 stack (same pinned h3 revision via [patch]).
+h3 = "=0.0.8"
+h3-quinn = "0.0.10"
+http = "1"
+quinn.workspace = true
 ring.workspace = true
 hickory-proto.workspace = true
 ipnet.workspace = true

@@ -209,7 +209,7 @@ fn invalid_listeners_and_encrypted_transports_fail_before_readiness() {
         (
             "127.0.0.1:1053",
             "https://private.example/query",
-            "numeric UDP",
+            "default-nameserver",
         ),
         ("127.0.0.1:1053", "127.0.0.1:1053", "points to listener"),
     ] {

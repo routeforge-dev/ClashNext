@@ -2,8 +2,9 @@
 //! Host (addresses, aliases and DNS policies), Proxy (HTTP/S, SOCKS5, SS, VMess,
 //! Trojan, Hysteria2, TUIC v5, Snell and single-peer WireGuard sections), Proxy
 //! Group (select/url-test/fallback, policy-regex-filter, include-all-proxies,
-//! include-other-group, cached HTTP/file policy-path and relay), underlying-proxy chains,
-//! and Rule (including text providers).
+//! include-other-group, cached HTTP/file policy-path, relay, and network-aware
+//! `ssid`/`subnet` groups), underlying-proxy chains, and Rule (including text
+//! providers and `SUBNET` network rules).
 //! Double-quoted option values can include commas and equals. TFO is mapped;
 //! test-url, ecn, no-error-alert, per-node DNS, managed configuration metadata
 //! and unmapped General keys generate warnings. Other unsupported options fail.
@@ -121,6 +122,76 @@ fn insert_option(map: &mut Mapping, key: &str, value: Value, path: &str) -> Resu
     Ok(())
 }
 
+// Surge `ssid` (`default = A, cellular = B, "Home" = C`) and `subnet`
+// (`default = A, "SSID:Home" = C, "TYPE:CELLULAR" = B`) groups become a select
+// group whose choice follows the host network context.
+fn network_group(name: &str, kind: &str, options: &[&str], path: &str) -> Result<Mapping> {
+    let mut default = None;
+    let mut rules = Vec::new();
+    let mut members = Vec::new();
+    for part in options {
+        let (key, value) = match part.strip_prefix('"') {
+            Some(rest) => {
+                let (key, tail) = rest
+                    .split_once('"')
+                    .ok_or_else(|| error(path, "unclosed quote"))?;
+                let value = tail
+                    .trim()
+                    .strip_prefix('=')
+                    .ok_or_else(|| error(path, "expected key = policy"))?;
+                (key, value)
+            }
+            None => part
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v))
+                .ok_or_else(|| error(path, "expected key = policy"))?,
+        };
+        let policy = name_text(value, path)?.to_owned();
+        if key.is_empty() || key.chars().any(char::is_control) {
+            return Err(error(path, "invalid network group key"));
+        }
+        let when = match (kind, key) {
+            (_, "default") => {
+                if default.replace(policy.clone()).is_some() {
+                    return Err(error(path, "duplicate or conflicting option"));
+                }
+                None
+            }
+            ("ssid", "cellular") => Some("TYPE:CELLULAR".to_owned()),
+            ("ssid", ssid) => Some(format!("SSID:{ssid}")),
+            (_, matcher) => {
+                if crate::network::NetworkMatcher::parse(matcher).is_none() {
+                    return Err(error(path, "invalid subnet group matcher"));
+                }
+                Some(matcher.to_owned())
+            }
+        };
+        if !members.contains(&policy) {
+            members.push(policy.clone());
+        }
+        if let Some(when) = when {
+            let mut rule = Mapping::new();
+            put(&mut rule, "when", when);
+            put(&mut rule, "policy", policy);
+            rules.push(Value::Mapping(rule));
+        }
+    }
+    let default = default.ok_or_else(|| error(format!("{path}.default"), "default required"))?;
+    let mut network = Mapping::new();
+    put(&mut network, "default", default);
+    put(&mut network, "rules", Value::Sequence(rules));
+    let mut map = Mapping::new();
+    put(&mut map, "name", name);
+    put(&mut map, "type", "select");
+    put(
+        &mut map,
+        "proxies",
+        Value::Sequence(members.into_iter().map(Value::from).collect()),
+    );
+    put(&mut map, "x-clashnext-network", Value::Mapping(network));
+    Ok(map)
+}
+
 fn group(
     line: &str,
     path: &str,
@@ -130,6 +201,9 @@ fn group(
     let (name, body) = assignment(line, path)?;
     let parts = proxies::split(body, path)?;
     let kind = parts[0];
+    if matches!(kind, "ssid" | "subnet") {
+        return network_group(name, kind, &parts[1..], path);
+    }
     if !matches!(kind, "select" | "url-test" | "fallback" | "relay") {
         return Err(error(format!("{path}.type"), "unsupported group type"));
     }
@@ -285,6 +359,7 @@ fn rule(line: &str, path: &str, providers: &mut Mapping) -> Result<(String, bool
                 | "IN-PORT"
                 | "DST-PORT"
                 | "SRC-PORT"
+                | "SUBNET"
         )
     {
         return Err(error(path, "unsupported rule type"));
@@ -435,6 +510,7 @@ pub fn import_surge_cached(
     let mut map = Mapping::new();
     let mut dns = Mapping::new();
     let mut general = BTreeMap::new();
+    let mut bootstrap = Vec::new();
     for line in sections.remove("General").unwrap_or_default() {
         let (key, raw) = assignment(line, "General")?;
         if general.insert(key, raw.trim()).is_some() {
@@ -465,6 +541,13 @@ pub fn import_surge_cached(
                     "ignored {key} listener distinction; only one mixed port is available"
                 ));
             }
+            "exclude-simple-hostnames" => {
+                put(
+                    &mut dns,
+                    "x-clashnext-exclude-simple-hostnames",
+                    boolean(raw, key)?,
+                );
+            }
             "dns-server" | "encrypted-dns-server" => {
                 let mut servers = Vec::new();
                 for server in proxies::split(raw, key)? {
@@ -474,10 +557,15 @@ pub fn import_surge_cached(
                         continue;
                     }
                     if key == "encrypted-dns-server"
-                        && !s.starts_with("https://")
-                        && !s.starts_with("tls://")
+                        && !["https://", "tls://", "quic://", "h3://"]
+                            .iter()
+                            .any(|scheme| s.starts_with(scheme))
                     {
-                        return Err(error(key, "expected HTTPS or TLS resolver"));
+                        return Err(error(key, "expected HTTPS, TLS, QUIC or HTTP/3 resolver"));
+                    }
+                    // Plain dns-server addresses bootstrap hostname encrypted resolvers.
+                    if key == "dns-server" && s.parse::<std::net::IpAddr>().is_ok() {
+                        bootstrap.push(Value::from(s));
                     }
                     servers.push(Value::from(s));
                 }
@@ -498,6 +586,9 @@ pub fn import_surge_cached(
             "internet-test-url" | "proxy-test-url" => http_url(proxies::scalar(raw, key)?, key)?,
             _ => warnings.push(format!("ignored General.{key}")),
         }
+    }
+    if !bootstrap.is_empty() {
+        put(&mut dns, "default-nameserver", Value::Sequence(bootstrap));
     }
     let mut hosts = Mapping::new();
     let mut policy = Mapping::new();
@@ -573,6 +664,51 @@ mod tests {
     use super::*;
     use crate::model::{GroupKind, OutboundSettings, RuleSpec, RuleType};
     const FIXTURE: &str = include_str!("../tests/fixtures/surge.conf");
+
+    #[test]
+    fn network_rules_groups_and_dns_options_round_trip() {
+        let (p, warnings) = import_surge_with_base(
+            "[General]\nexclude-simple-hostnames = true\ndns-server = 192.0.2.53\nencrypted-dns-server = quic://dns.example, h3://dns.example/dns-query\n\
+             [Proxy]\nEdge = socks5, 192.0.2.10, 1080\n\
+             [Proxy Group]\nHome = ssid, default = Edge, cellular = REJECT, \"My Wi-Fi\" = DIRECT\n\
+             Office = subnet, default = Edge, \"ROUTER:192.168.1.1\" = DIRECT, \"TYPE:WIRED\" = REJECT\n\
+             [Rule]\nSUBNET,SSID:My Wi-Fi,DIRECT\nSUBNET,TYPE:CELLULAR,REJECT\nSUBNET,BSSID:aa:bb:cc:dd:ee:ff,Edge\nFINAL,Home\n",
+            None,
+        )
+        .unwrap();
+        assert!(!warnings.join(" ").contains("exclude-simple-hostnames"));
+        assert!(p.dns.exclude_simple_hostnames);
+        assert_eq!(p.dns.default_nameservers, ["192.0.2.53"]);
+        assert_eq!(p.dns.proxy_nameservers[0], "quic://dns.example");
+        let home = p.find_group("Home").unwrap();
+        assert_eq!(home.kind, GroupKind::Select);
+        assert_eq!(home.proxies, ["Edge", "REJECT", "DIRECT"]);
+        let net = home.network.as_ref().unwrap();
+        assert_eq!(net.default, "Edge");
+        assert_eq!(
+            net.rules
+                .iter()
+                .map(|r| r.when.as_str())
+                .collect::<Vec<_>>(),
+            ["TYPE:CELLULAR", "SSID:My Wi-Fi"]
+        );
+        let office = p.find_group("Office").unwrap().network.as_ref().unwrap();
+        assert_eq!(office.rules[0].when, "ROUTER:192.168.1.1");
+        assert_eq!(p.rules[0].rule_type, RuleType::Subnet);
+        assert_eq!(p.rules[0].to_clash_line(), "SUBNET,SSID:My Wi-Fi,DIRECT");
+        // `cn convert --to clash` keeps everything through the Clash importer.
+        let yaml = crate::export::export_clash_yaml(&p).unwrap();
+        assert_eq!(crate::clash::import_clash_yaml(&yaml).unwrap(), p);
+        for bad in [
+            "[Proxy Group]\nA = ssid, cellular = DIRECT\n[Rule]\nFINAL,A",
+            "[Proxy Group]\nA = subnet, default = DIRECT, \"IFACE:en0\" = REJECT\n[Rule]\nFINAL,A",
+            "[Rule]\nSUBNET,TYPE:LTE,DIRECT\nFINAL,DIRECT",
+            "[Rule]\nSUBNET,Home,DIRECT\nFINAL,DIRECT",
+            "[General]\nexclude-simple-hostnames = yes\n[Rule]\nFINAL,DIRECT",
+        ] {
+            assert!(import_surge_conf(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn node_names_may_start_with_a_bracket() {

@@ -845,6 +845,9 @@ pub struct OutboundGroup {
     pub tolerance_ms: u16,
     #[serde(default)]
     pub selected: Option<String>,
+    /// Network-aware selection (Surge `ssid`/`subnet` group); `proxies` lists every member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::network::NetworkPolicy>,
 }
 
 pub(crate) fn default_probe_url() -> String {
@@ -889,6 +892,7 @@ pub enum RuleType {
     UserAgent,
     RuleSet,
     TailscaleMagic,
+    Subnet,
     Match,
 }
 
@@ -987,6 +991,12 @@ pub struct DnsConfig {
     pub hosts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nameserver_policy: BTreeMap<String, String>,
+    /// IP-only bootstrap servers that resolve hostname DNS upstreams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_nameservers: Vec<String>,
+    /// Surge `exclude-simple-hostnames`: single-label names never get Fake-IPs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_simple_hostnames: bool,
 }
 
 impl Default for DnsConfig {
@@ -1006,6 +1016,8 @@ impl Default for DnsConfig {
             domestic_suffixes: Vec::new(),
             hosts: BTreeMap::new(),
             nameserver_policy: BTreeMap::new(),
+            default_nameservers: Vec::new(),
+            exclude_simple_hostnames: false,
         }
     }
 }
