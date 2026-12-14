@@ -177,7 +177,7 @@ jobs:
             -keystorePwd "$HARMONY_DEBUG_KEYSTORE_PASSWORD" -keyPwd "$HARMONY_DEBUG_KEY_PASSWORD" \
             -appCertFile "$signing/chain.pem" -profileFile "$signing/debug.p7b" -inFile "$unsigned" -outFile "$hap"
           unset HARMONY_DEBUG_KEY_ALIAS HARMONY_DEBUG_KEY_PASSWORD HARMONY_DEBUG_KEYSTORE_PASSWORD
-          "${signer[@]}" verify-app -inFile "$hap" -outCertchain "$signing/signer.pem" -outProfile "$signing/embedded.p7b"
+          "${signer[@]}" verify-app -inFile "$hap" -outCertChain "$signing/signer.pem" -outProfile "$signing/embedded.p7b"
           cmp -- "$signing/debug.p7b" "$signing/embedded.p7b"
           "${signer[@]}" verify-profile -inFile "$signing/embedded.p7b" -outFile "$signing/profile.json"
           openssl x509 -in "$signing/signer.pem" -checkend 0 -noout
