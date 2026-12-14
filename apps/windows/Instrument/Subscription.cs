@@ -58,6 +58,29 @@ public sealed partial class MainWindow
         finally { if (created && profilePath != staged) ReleaseCache(staged); }
     }
 
+    private async Task<string> PatchDraft(string draft, string field, string value)
+    {
+        if (profilePath == null || Format(profilePath) != "clash" || hadRuntime || runtime.Running || quitting)
+            throw new InvalidOperationException();
+        if (StrictUtf8.GetByteCount(draft) is < 1 or > EditLimit) throw new InvalidDataException();
+        var bytes = StrictUtf8.GetBytes(draft);
+        var path = CachePath("yaml");
+        bool created = false;
+        try
+        {
+            await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+            created = true;
+            await file.WriteAsync(bytes);
+            await file.FlushAsync();
+            var patch = await Tool("profile", "patch", "--profile", path, "--field", field, "--value", value);
+            int start = patch["start"]!.GetValue<int>(), end = patch["end"]!.GetValue<int>();
+            if (start < 0 || end <= start || end > bytes.Length || (string?)patch["replacement"] != value ||
+                hadRuntime || runtime.Running || quitting) throw new InvalidDataException();
+            return StrictUtf8.GetString(bytes, 0, start) + value + StrictUtf8.GetString(bytes, end, bytes.Length - end);
+        }
+        finally { if (created) ReleaseCache(path); }
+    }
+
     private async void EditProfile(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         string source;
@@ -66,21 +89,63 @@ public sealed partial class MainWindow
         { Notice.Text = "请重新导入未变更的 UTF-8 配置，编辑上限为 256 KiB。"; return; }
         var editor = new TextBox { Text = source, AcceptsReturn = true, IsSpellCheckEnabled = false,
             IsTextPredictionEnabled = false, TextWrapping = TextWrapping.NoWrap, Height = 320, MinWidth = 360 };
-        var original = editor.Text;
-        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "编辑本次配置副本",
-            Content = editor, PrimaryButtonText = "预览差异", CloseButtonText = "放弃编辑", DefaultButton = ContentDialogButton.Close };
-        while (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        var displayed = editor.Text;
+        var exact = source;
+        var panel = new StackPanel { Spacing = 8 };
+        var fields = new[] { "mode", "mixed-port", "allow-lan", "ipv6", "log-level" };
+        var picker = new ComboBox { Header = "设置项", ItemsSource = new[] { "路由模式", "混合端口", "允许局域网访问", "IPv6", "日志级别" }, SelectedIndex = 0 };
+        var choice = new ComboBox { Header = "目标值", MinWidth = 110 };
+        var port = new NumberBox { Header = "端口", Minimum = 1, Maximum = 65535, Width = 125 };
+        void UpdateOptions()
         {
-            if (editor.Text == original) { editor.Header = "配置未修改。"; continue; }
-            var draft = editor.Text.ReplaceLineEndings("\n");
+            choice.ItemsSource = picker.SelectedIndex switch
+            {
+                0 => new[] { "rule", "global", "direct" },
+                4 => new[] { "info", "warning", "error", "debug", "silent" },
+                _ => new[] { "false", "true" }
+            };
+            choice.SelectedIndex = -1;
+            port.Visibility = picker.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            choice.Visibility = picker.SelectedIndex == 1 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        picker.SelectionChanged += (_, _) => UpdateOptions();
+        UpdateOptions();
+        bool clash = Format(profilePath!) == "clash";
+        if (clash)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            row.Children.Add(picker); row.Children.Add(choice); row.Children.Add(port);
+            panel.Children.Add(row);
+        }
+        panel.Children.Add(editor);
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "编辑本次配置副本",
+            Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "预览差异", SecondaryButtonText = clash ? "写入草稿" : "",
+            CloseButtonText = "放弃编辑", DefaultButton = ContentDialogButton.Close };
+        while (true)
+        {
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.None) return;
+            var draft = editor.Text == displayed ? exact : editor.Text.ReplaceLineEndings("\n");
             try
             {
+                if (result == ContentDialogResult.Secondary)
+                {
+                    string? value = picker.SelectedIndex == 1 ? port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : choice.SelectedItem as string;
+                    if (value == null) { editor.Header = "请选择目标值。"; continue; }
+                    exact = await PatchDraft(draft, fields[picker.SelectedIndex], value);
+                    editor.Text = exact;
+                    displayed = editor.Text;
+                    editor.Header = $"已写入草稿：{picker.SelectedItem} → {value}";
+                    continue;
+                }
+                if (draft == source) { editor.Header = "配置未修改。"; continue; }
                 if (StrictUtf8.GetByteCount(draft) is < 1 or > EditLimit)
                 { editor.Header = "配置不能为空或超过 256 KiB。"; continue; }
-                if (await PreviewEdit(original, draft)) return;
+                if (await PreviewEdit(source, draft)) return;
                 editor.Header = "已保留原配置。";
             }
-            catch (Exception) { editor.Header = "校验或应用失败，已保留草稿。"; }
+            catch (Exception) { editor.Header = result == ContentDialogResult.Secondary
+                ? "请检查字段是否存在、值是否有效且有变化。已保留草稿。" : "校验或应用失败，已保留草稿。"; }
         }
     });
     private static readonly HttpClient subscriptionClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
