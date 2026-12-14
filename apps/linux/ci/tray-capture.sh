@@ -43,32 +43,20 @@ done
 echo "$items"
 [[ $items == *clashnext* ]]
 # Click the desktop Settings rail entry and verify its distinctive content in pixels.
-# Settings is the last rail destination. Exclude the command bar, scrollbar
-# and footer; group headings make the old fixed y coordinate hit Profiles.
+# Scroll to the final destination, then scan the lower rail in steps smaller
+# than the 52px button. Confirm the destination by its content, not its color.
 xdotool windowactivate --sync "$window"
-for attempt in {1..30}; do
-  import -window "$window" "$work/rail.png"
-  if y=$(/usr/bin/python3 - "$work/rail.png" <<'PY'
-from PIL import Image
-import sys
-rail = Image.open(sys.argv[1]).convert('L')
-pixels = rail.load()
-for y in range(rail.height - 100, 300, -1):
-    if pixels[5, y] < 80 and 4 <= sum(pixels[x, y] > 150 for x in range(20, 150)) < 110:
-        print(y - 6)
-        break
-else:
-    sys.exit(1)
-PY
-  ); then break; fi
-  sleep .25
-done
-xdotool mousemove --window "$window" 58 "${y:?Settings not rendered}" click 1
-for attempt in {1..15}; do
+height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
+xdotool mousemove --window "$window" 58 300 click --repeat 6 5
+text=''
+for ((y=height-90; y>=300; y-=24)); do
+  xdotool mousemove --window "$window" 58 "$y" click 1
+  sleep .35
   import -window "$window" "$work/settings.png"
-  text=$(tesseract "$work/settings.png" stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
+  text=$(convert "$work/settings.png" -crop "2000x$((height-160))+184+58" +repage -resize 150% png:- | \
+    tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
+  echo "rail y=$y: $text"
   [[ $text == *网络监听* || $text == *跟随系统* ]] && break
-  sleep .3
 done
 echo "$text"
 [[ $text == *网络监听* || $text == *跟随系统* ]]
