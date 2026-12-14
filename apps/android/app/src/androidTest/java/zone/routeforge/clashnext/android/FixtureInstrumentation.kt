@@ -91,6 +91,9 @@ class FixtureInstrumentation : Instrumentation() {
         awaitIdle()
         runOnMainSync {
             check(model.draft == paged.replaceFirst("false", "true") && model.fieldPage == null)
+            check(model.canUndoField)
+            model.undoLastField()
+            check(!model.canUndoField && model.draft == paged && model.fieldPage == null)
             check(model.comparison == null && model.connectableProfile == null)
             model.loadFields()
         }
