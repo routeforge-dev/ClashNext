@@ -131,6 +131,13 @@ enum ProfileAction {
     Convert(Convert),
     /// Compare two static profiles (nodes, groups, rules, and sample target route changes).
     Diff(live_cli::ProfileDiffArgs),
+    /// List Clash YAML field paths and input kinds without printing values.
+    Fields {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
     /// Preview one Clash YAML setting as a UTF-8 byte range without writing the file.
     Patch {
         #[arg(long)]
@@ -520,6 +527,16 @@ fn profile_bytes(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn read_edit_source(path: &Path) -> Result<String, String> {
+    let mut source = String::new();
+    File::open(path)
+        .map_err(|_| "cannot open profile")?
+        .take(cn_ir::edit::EDIT_LIMIT as u64 + 1)
+        .read_to_string(&mut source)
+        .map_err(|_| "cannot read UTF-8 profile")?;
+    Ok(source)
+}
+
 fn read_profile(path: &Path) -> Result<String, String> {
     let bytes = profile_bytes(path)?;
     if bytes.len() as u64 > MAX_PROFILE_BYTES {
@@ -884,13 +901,13 @@ fn run() -> Result<Option<Value>, String> {
             }
         }
         Command::Profile(ProfileAction::Diff(args)) => live_cli::run_profile_diff(args),
+        Command::Profile(ProfileAction::Fields { profile, offset }) => {
+            let page = cn_ir::edit::clash_fields(&read_edit_source(&profile)?, offset)
+                .map_err(|err| format!("cannot list settings: {err:?}"))?;
+            serde_json::to_value(page).map(Some).map_err(|e| e.to_string())
+        }
         Command::Profile(ProfileAction::Patch { profile, field, value }) => {
-            let mut source = String::new();
-            File::open(profile)
-                .map_err(|_| "cannot open profile")?
-                .take(cn_ir::edit::EDIT_LIMIT as u64 + 1)
-                .read_to_string(&mut source)
-                .map_err(|_| "cannot read UTF-8 profile")?;
+            let source = read_edit_source(&profile)?;
             let patch = cn_ir::edit::clash_patch(&source, &field, &value)
                 .map_err(|err| format!("cannot edit setting: {err:?}"))?;
             serde_json::to_value(patch).map(Some).map_err(|e| e.to_string())
