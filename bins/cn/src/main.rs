@@ -3,6 +3,7 @@ mod doctor;
 mod live_cli;
 mod module;
 mod sub;
+mod sync_cli;
 mod tui;
 mod update_rules;
 
@@ -344,6 +345,12 @@ struct Proxy {
 }
 #[derive(Subcommand)]
 enum SyncAction {
+    /// Sync a Clash YAML profile to a user-owned WebDAV object.
+    #[command(subcommand)]
+    Webdav(sync_cli::Command<sync_cli::Webdav>),
+    /// Sync a Clash YAML profile to S3 or compatible storage.
+    #[command(subcommand)]
+    S3(sync_cli::Command<sync_cli::S3>),
     /// Encrypt a local file into a `CNS1` vault and push to a local path or `https://` endpoint.
     Push {
         #[arg(long)]
@@ -1284,6 +1291,8 @@ fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn run_sync(action: SyncAction) -> Result<Option<Value>, String> {
     match action {
+        SyncAction::Webdav(cmd) => sync_cli::run(cmd).map(Some),
+        SyncAction::S3(cmd) => sync_cli::run(cmd).map(Some),
         SyncAction::Push {
             input,
             target,

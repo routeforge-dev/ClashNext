@@ -110,7 +110,8 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Partial.** Android home-screen widget (phase, routing mode, one observed exit sample; 未采样 when no live snapshot) and HarmonyOS 2×2 / 2×4 service card (phase, policy, same-session rates; opens the app, never starts the VPN). iOS / macOS widgets pending. | F7 |
 | Control Center control, Android quick-settings tile | Yes / Yes | **Partial.** Android Quick Settings tile toggles the VPN; without permission or an in-memory profile it opens the app. iOS Control Center control pending. | F7 |
 | Shortcuts / App Intents | Yes / Yes | **Missing** | F7 |
-| iCloud / sync | Yes / Yes | **Partial.** The `cn-sync` encrypted vault (file and HTTPS) is not wired into any app. | F7 |
+| User-owned encrypted backup / sync | Yes / Yes | **Partial.** [WebDAV and S3](SYNC.md) profile push, pull and status in `cn`; conditional writes and conflict copies. No app UI. | F7 |
+| iCloud Drive / OneDrive / Google Drive | Yes / Yes | **Missing in core.** Host-side document providers; no native integration here. | F7 |
 
 ## 9. Won't do
 

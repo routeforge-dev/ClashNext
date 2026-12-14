@@ -6,20 +6,33 @@ rust-version.workspace = true
 license.workspace = true
 description = "Offline authenticated encryption for ClashNext vaults"
 
+[features]
+default = ["http"]
+http = ["dep:base64", "dep:chrono", "dep:cn-ir", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:tempfile", "dep:tokio", "dep:tokio-rustls", "dep:url", "dep:rustls", "dep:webpki-roots"]
+
 [dependencies]
+# ICU 1.x otherwise selects utf16_iter 1.1 / utf_types, requiring Rust 1.83.
+utf16_iter = "=1.0.5"
+base64 = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+cn-ir = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+serde_yaml = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 argon2 = { workspace = true, features = ["zeroize"] }
 chacha20poly1305.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 ring.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, optional = true }
 sha2.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tokio-rustls.workspace = true
-url.workspace = true
-webpki-roots.workspace = true
+tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 zeroize = "1.8"
 
 [dev-dependencies]
