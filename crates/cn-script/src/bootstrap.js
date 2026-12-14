@@ -259,6 +259,35 @@
   const notification = create(null);
   notification.post = post;
 
+  const send = G.__send;
+  delete G.__send;
+  const client = create(null);
+  let calls = 0;
+  for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
+    client[method.toLowerCase()] = (options, callback) => {
+      requireOpen();
+      if (typeof callback !== "function" || ++calls > 8) fail("Invalid HTTP invocation");
+      let reply;
+      busy = true;
+      try {
+        const req = typeof options === "string" ? create(null) : copy(options, true);
+        if (typeof options === "string") req.url = options;
+        if (!record(req) || typeof req.url !== "string" || !req.url.length || req.url.length > 8192)
+          fail("Invalid request");
+        req.method = method;
+        const raw = send && send(stringify(req));
+        if (raw) reply = copy(parse(raw), false);
+      } finally {
+        busy = false;
+      }
+      if (!record(reply) || !integer(reply.status) || reply.status < 100 || reply.status > 599)
+        callback("HTTP unavailable", null, null);
+      else callback(null, reply, reply.body);
+    };
+  }
+  expose("$httpClient", freeze(client));
+  expose("$script", freeze({type: input.event}));
+
   // Missing public inputs are undefined. Explicit null is preserved.
   // These exposed values are copies, detached from the input data.
   expose("$request", input.request, true);
