@@ -1,8 +1,45 @@
 use cn_ir::{clash::import_clash_yaml, model::IrProfile, singbox, surge};
 use cn_rules::Query;
+use cn_client::profile_store::{Error as StoreError, ProfileStore};
+use std::sync::Arc;
 use std::{fs::File, io::Read, path::Path};
 
 pub const DEFAULT: &[u8] = include_bytes!("../default.yaml");
+
+#[derive(Clone)]
+pub struct Managed {
+    store: Arc<ProfileStore>,
+    revision: String,
+}
+
+impl Managed {
+    pub fn open(dir: &Path, revision: String) -> Result<(Self, Vec<u8>), &'static str> {
+        let store = Arc::new(ProfileStore::open(dir).map_err(|_| "Invalid managed directory")?);
+        let saved = store.saved().map_err(|_| "Invalid managed profile")?
+            .ok_or("Missing managed profile")?;
+        if saved.revision() != revision { return Err("Managed profile changed"); }
+        Ok((Self { store, revision }, saved.bytes().to_vec()))
+    }
+
+    pub fn checkpoint(&self, ir: &IrProfile) -> Result<(), &'static str> {
+        self.store.apply(&self.revision, |verified| verified == ir)
+            .map_err(|_| "Cannot checkpoint managed profile")
+    }
+
+    pub fn commit(&self, bytes: &[u8], reload: impl FnOnce(&IrProfile) -> bool)
+        -> Result<(String, Result<(), StoreError>), String>
+    {
+        let revision = self.store.save(Some(&self.revision), bytes).map_err(|err| match err {
+            StoreError::Conflict => "托管文件已变化，未覆盖外部修改。请重新核对版本。",
+            StoreError::Busy => "托管文件正在写入，请稍后重试。",
+            _ => "保存失败，已保留草稿。",
+        })?;
+        let outcome = self.store.apply(&revision, reload);
+        Ok((revision, outcome))
+    }
+
+    pub fn advance(&mut self, revision: String) { self.revision = revision; }
+}
 
 pub fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
     let file = File::open(path).map_err(|_| "Cannot open profile")?;
@@ -61,6 +98,39 @@ mod tests {
     use cn_dataplane::runtime::ProxyRuntime;
     use cn_ir::model::RoutingMode;
     use serde_json::Value;
+
+    #[test]
+    fn managed_rejection_preserves_checkpoint_and_allows_corrected_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let first = store.save(None, DEFAULT).unwrap();
+        assert!(Managed::open(dir.path(), "stale".into()).is_err());
+        let (mut doc, bytes) = Managed::open(dir.path(), first.clone()).unwrap();
+        assert_eq!(bytes, DEFAULT);
+        doc.checkpoint(&parse("clash", &bytes).unwrap()).unwrap();
+        let (second, result) = doc.commit(b"mode: global", |_| false).unwrap();
+        assert_eq!(result, Err(StoreError::Rejected));
+        assert_eq!(store.last_applied().unwrap().unwrap().revision(), first);
+        assert_eq!(store.saved().unwrap().unwrap().revision(), second);
+        doc.advance(second);
+        let (third, result) = doc.commit(b"mode: direct", |ir| ir.mode == RoutingMode::Direct).unwrap();
+        result.unwrap();
+        assert_eq!(store.last_applied().unwrap().unwrap().revision(), third);
+    }
+
+    #[test]
+    fn external_changes_never_reach_reload_or_get_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let first = store.save(None, DEFAULT).unwrap();
+        let (doc, bytes) = Managed::open(dir.path(), first.clone()).unwrap();
+        assert!(doc.commit(b"rules: [", |_| panic!()).is_err());
+        let next = store.save(Some(&first), b"mode: global").unwrap();
+        assert!(doc.checkpoint(&parse("clash", &bytes).unwrap()).is_err());
+        assert!(doc.commit(b"mode: direct", |_| panic!()).is_err());
+        assert_eq!(store.saved().unwrap().unwrap().revision(), next);
+        assert!(store.last_applied().unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn checking_disk_profile_does_not_change_live_selection_or_mode() {

@@ -12,7 +12,7 @@ publish = false
 resolver = "2"
 
 [dependencies]
-cn-client = { path = "../../crates/cn-client" }
+cn-client = { path = "../../crates/cn-client", features = ["profile-store"] }
 cn-dataplane = { path = "../../crates/cn-dataplane" }
 cn-ir = { path = "../../crates/cn-ir" }
 cn-rules = { path = "../../crates/cn-rules" }
@@ -23,6 +23,9 @@ tokio = { version = "1.40", features = ["rt-multi-thread", "process", "time", "s
 # Cargo only honors patches in the active workspace root. Match ../../Cargo.toml.
 [patch.crates-io]
 h3 = { git = "https://github.com/hyperium/h3", rev = "0e54a16df76102809ad99b03663b559dfc203917" }
+
+[dev-dependencies]
+tempfile = "=3.15.0"
 
 [profile.release]
 strip = "symbols"
