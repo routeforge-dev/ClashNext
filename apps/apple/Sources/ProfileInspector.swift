@@ -148,6 +148,44 @@ enum ProfileInspector {
         )
     }
 
+    struct ScalarPatch: Decodable, Sendable {
+        let start: Int
+        let end: Int
+        let replacement: String
+
+        func applying(to source: [UInt8], requested: String) -> String? {
+            guard start >= 0, start < end, end <= source.count,
+                  (1...16).contains(requested.utf8.count),
+                  replacement.utf8.elementsEqual(requested.utf8),
+                  source.count - (end - start) + replacement.utf8.count <= 256 * 1024,
+                  !source[start..<end].elementsEqual(replacement.utf8) else { return nil }
+            var result = source
+            result.replaceSubrange(start..<end, with: replacement.utf8)
+            // Strict decoding also rejects offsets inside a multi-byte scalar.
+            return String(bytes: result, encoding: .utf8)
+        }
+    }
+
+    static func patchClashDraft(_ text: String, key: String, value: String) -> String? {
+        guard (1...262144).contains(text.utf8.count), (1...16).contains(key.utf8.count),
+              (1...16).contains(value.utf8.count) else { return nil }
+        let source = Array(text.utf8)
+        let pointer = source.withUnsafeBufferPointer { bytes in
+            Array(key.utf8).withUnsafeBufferPointer { field in
+                Array(value.utf8).withUnsafeBufferPointer { target in
+                    cn_profile_patch_json(bytes.baseAddress, bytes.count, field.baseAddress,
+                                          field.count, target.baseAddress, target.count)
+                }
+            }
+        }
+        guard let pointer else { return nil }
+        defer { cn_json_free(pointer) }
+        let length = strnlen(pointer, 256)
+        guard length < 256, let patch = try? JSONDecoder().decode(ScalarPatch.self,
+            from: Data(bytes: pointer, count: length)) else { return nil }
+        return patch.applying(to: source, requested: value)
+    }
+
     static func evaluateReport(
         _ data: Data,
         format: ProfileFormat,

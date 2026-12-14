@@ -315,8 +315,29 @@ final class ClashNextStore {
             sourceFeedback = "源文本编辑上限为 256 KiB。"
             return
         }
+        if let text, sourceDraft?.utf8.elementsEqual(text.utf8) == false {
+            lastProfileDiff = nil
+        }
         sourceDraft = text
         sourceFeedback = ""
+    }
+
+    func patchSourceDraft(key: String, value: String) async {
+        guard !isCheckingProfile, offlineForEditing, pendingReplacementProfile == nil,
+              let base = currentProfile, base.format == .clash, let snapshot = sourceDraft else { return }
+        isCheckingProfile = true
+        let result = await Task.detached(priority: .userInitiated) {
+            ProfileInspector.patchClashDraft(snapshot, key: key, value: value)
+        }.value
+        isCheckingProfile = false
+        guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil,
+              sourceDraft?.utf8.elementsEqual(snapshot.utf8) == true else { return }
+        guard let result else {
+            sourceFeedback = "未更改草稿。请检查顶层字段是否存在、值是否有效且有变化。"
+            return
+        }
+        updateSourceDraft(result)
+        sourceFeedback = "草稿已更新，待校验并比较。"
     }
 
     func previewSourceEdit() async {
@@ -341,7 +362,8 @@ final class ClashNextStore {
                 }
                 return (candidate, diff)
             }.value
-            guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil else {
+            guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil,
+                  sourceDraft?.utf8.elementsEqual(data) == true else {
                 sourceFeedback = "连接或配置已变化，请重新检查。"
                 return
             }
