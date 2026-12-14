@@ -242,7 +242,26 @@ final class ClashNextStore {
 
     // Navigation & UI filters
     var selectedSection: WorkbenchSection = .overview
-    var selectedCompactTab: Int = 0
+    var selectedCompactTab: Int {
+        get {
+            switch selectedSection {
+            case .overview: 0
+            case .policies: 1
+            case .connections: 2
+            case .profiles: 3
+            case .advanced, .settings: 4
+            }
+        }
+        set {
+            switch newValue {
+            case 1: selectedSection = .policies
+            case 2: selectedSection = .connections
+            case 3: selectedSection = .profiles
+            case 4: if selectedSection != .settings { selectedSection = .advanced }
+            default: selectedSection = .overview
+            }
+        }
+    }
     var connectionSearch: String = ""
     var connectionSort: ConnectionSortOrder = .throughput
     var peakWaveformOnly: Bool = false

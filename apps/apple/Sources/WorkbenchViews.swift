@@ -25,23 +25,33 @@ struct ClashNextRootView: View {
         showingImporter = true
     }
 
+    private var workbench: some View {
+        DesktopWorkbenchView(
+            store: store,
+            onOpenProfile: { presentImporter(for: .profile) },
+            onOpenDiffFile: { presentImporter(for: .comparison) },
+            onExportDiagnostics: triggerDiagnosticsExport
+        )
+    }
+
     var body: some View {
         let palette = InstrumentPalette(isDark: colorScheme == .dark)
         Group {
             #if os(macOS)
-            DesktopWorkbenchView(
-                store: store,
-                onOpenProfile: { presentImporter(for: .profile) },
-                onOpenDiffFile: { presentImporter(for: .comparison) },
-                onExportDiagnostics: triggerDiagnosticsExport
-            )
+            workbench
             #else
-            CompactPhoneInstrumentView(
-                store: store,
-                onOpenProfile: { presentImporter(for: .profile) },
-                onOpenDiffFile: { presentImporter(for: .comparison) },
-                onExportDiagnostics: triggerDiagnosticsExport
-            )
+            GeometryReader { geometry in
+                if geometry.size.width >= 900 {
+                    workbench
+                } else {
+                    CompactPhoneInstrumentView(
+                        store: store,
+                        onOpenProfile: { presentImporter(for: .profile) },
+                        onOpenDiffFile: { presentImporter(for: .comparison) },
+                        onExportDiagnostics: triggerDiagnosticsExport
+                    )
+                }
+            }
             #endif
         }
         .foregroundStyle(palette.inkPrimary)
@@ -91,7 +101,6 @@ struct ClashNextRootView: View {
 
 // MARK: - Workbench and command bar
 
-#if os(macOS)
 @MainActor
 struct DesktopWorkbenchView: View {
     @AppStorage("client.appearance") private var appearance = ClientAppearance.system
@@ -182,7 +191,7 @@ struct DesktopWorkbenchView: View {
     @ViewBuilder private var sectionContent: some View {
         switch store.selectedSection {
         case .overview:
-            OverviewConsole(store: store) {
+            OverviewConsole(store: store, inlineMode: false) {
                 Button("查看策略组") { store.selectedSection = .policies }
                     .buttonStyle(InstrumentButtonStyle())
             }
@@ -216,7 +225,7 @@ struct DesktopWorkbenchView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: section.symbol).frame(width: 18)
-                            Text(section.rawValue)
+                            Text(section == .connections ? "请求" : section.rawValue)
                             Spacer(minLength: 2)
                             if section == .connections, let count = store.snapshot?.counts.active_connections, count > 0 {
                                 Text("\(count)").monospacedDigit()
@@ -224,6 +233,7 @@ struct DesktopWorkbenchView: View {
                         }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .navigation, selected: selected, horizontalPadding: 9))
+                    .accessibilityIdentifier(section == .advanced ? "更多" : (section == .connections ? "请求" : section.rawValue))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     InstrumentRule()
                 }
@@ -246,19 +256,18 @@ private extension WorkbenchSection {
         }
     }
     var isWide: Bool { self == .overview || self == .connections }
-    var title: String { self == .overview ? "运行总览" : rawValue }
+    var title: String { self == .overview ? "运行总览" : (self == .connections ? "请求与实时连接" : rawValue) }
     var eyebrow: String {
         switch self {
         case .overview: "OVERVIEW"
         case .policies: "POLICIES"
-        case .connections: "CONNECTIONS"
+        case .connections: "REQUESTS"
         case .profiles: "PROFILES"
         case .advanced: "ADVANCED"
         case .settings: "SETTINGS"
         }
     }
 }
-#endif
 
 @MainActor
 struct TopSignalHeaderView: View {
@@ -340,6 +349,7 @@ struct RoutingModeSelectorStrip: View {
 @MainActor
 struct OverviewConsole<Shortcut: View>: View {
     let store: ClashNextStore
+    var inlineMode = true
     @ViewBuilder let shortcut: () -> Shortcut
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -350,7 +360,7 @@ struct OverviewConsole<Shortcut: View>: View {
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 1) {
-                        CoreStatusCard(store: store).frame(minWidth: 310)
+                        CoreStatusCard(store: store, inlineMode: inlineMode).frame(minWidth: 310)
                         ThroughputCard(store: store).frame(minWidth: 290)
                     }
                     stackedHero
@@ -366,7 +376,7 @@ struct OverviewConsole<Shortcut: View>: View {
 
     private var stackedHero: some View {
         VStack(alignment: .leading, spacing: 1) {
-            CoreStatusCard(store: store)
+            CoreStatusCard(store: store, inlineMode: inlineMode)
             ThroughputCard(store: store)
         }
     }
@@ -375,6 +385,7 @@ struct OverviewConsole<Shortcut: View>: View {
 @MainActor
 struct CoreStatusCard: View {
     let store: ClashNextStore
+    let inlineMode: Bool
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -411,9 +422,7 @@ struct CoreStatusCard: View {
             InstrumentRule()
             VStack(alignment: .leading, spacing: 5) {
                 Text("路由模式").font(.subheadline.weight(.semibold))
-                #if os(iOS)
-                RoutingModeSelectorStrip(store: store)
-                #endif
+                if inlineMode { RoutingModeSelectorStrip(store: store) }
                 Text("MODE: \(store.activeMode.upperLabel)")
                     .font(.caption.weight(.semibold).width(.expanded))
                     .foregroundStyle(palette.inkSecondary)
@@ -785,7 +794,6 @@ struct LiveConnectionsPlaneView: View {
                     Task {
                         await store.runTrace(connectionID: conn.id)
                         store.selectedSection = .advanced
-                        store.selectedCompactTab = 4
                     }
                 }
                 .buttonStyle(InstrumentButtonStyle(treatment: .primary))

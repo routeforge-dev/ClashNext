@@ -157,7 +157,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/screens"
           for family in iPhone iPad; do
-            device=$(xcrun simctl list devices available -j | jq -er --arg family "$family" '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith($family))][0].udid')
+            # Exclude large iPads that already use the wide workbench in portrait.
+            device=$(xcrun simctl list devices available -j | jq -er --arg family "$family" '
+              [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+               | select(.name | startswith($family))
+               | select($family != "iPad" or (.name | test("12[.]9|13-inch") | not))][0].udid')
             xcrun simctl bootstatus "$device" -b
             xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$RUNNER_TEMP/screens/$family"
