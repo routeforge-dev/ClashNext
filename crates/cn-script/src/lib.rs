@@ -3,8 +3,10 @@ use rquickjs::{Context, Runtime};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+mod cron;
 mod host;
 mod schedule;
+pub use cron::CronJob;
 pub use host::{run_hosted, Host, Store};
 pub use schedule::Schedule;
 
