@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -539,6 +541,47 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
+private val logLevels = listOf("debug", "info", "warning", "error", "silent")
+
+@Composable private fun ClashFields(inspector: ProfileInspector, modifier: Modifier) {
+    val enabled = !inspector.busy
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("模式 · mode")
+        Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((value, label) in listOf("rule" to "规则", "global" to "全局", "direct" to "直连")) {
+                Action(label, Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft("mode", value) }
+            }
+        }
+        var port by remember { mutableStateOf("") }
+        val valid = port.toIntOrNull()?.let { it in 1..65535 && it.toString() == port } == true
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(port, { port = it }, Modifier.weight(1f), enabled = enabled, singleLine = true,
+                label = { Text("mixed-port · 1–65535") }, shape = Cut,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            Action("写入端口", enabled = enabled && valid) { inspector.patchDraft("mixed-port", port) }
+        }
+        for ((key, label) in listOf("allow-lan" to "允许局域网访问", "ipv6" to "IPv6")) {
+            Text("$label · $key")
+            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("开启", Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft(key, "true") }
+                Action("关闭", Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft(key, "false") }
+            }
+        }
+        Box {
+            var expanded by remember { mutableStateOf(false) }
+            Action("选择日志级别 · log-level", Modifier.fillMaxWidth(), enabled) { expanded = true }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                for (level in logLevels) {
+                    DropdownMenuItem(text = { Text(level) }, onClick = {
+                        expanded = false
+                        inspector.patchDraft("log-level", level)
+                    })
+                }
+            }
+        }
+    }
+}
+
 @Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
     Dialog(onDismissRequest = {}, properties = DialogProperties(
         dismissOnBackPress = false, dismissOnClickOutside = false,
@@ -554,7 +597,15 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
                     Action("校验并比较", Modifier.weight(1f), enabled = !inspector.busy, primary = true,
                         onClick = inspector::previewEdit)
                 }
-                OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
+                var fields by remember(source) { mutableStateOf(false) }
+                if (inspector.profile?.format == 0) {
+                    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("源文本", Modifier.weight(1f), !inspector.busy, selected = !fields) { fields = false }
+                        Action("修改字段", Modifier.weight(1f), !inspector.busy, selected = fields) { fields = true }
+                    }
+                }
+                if (fields) ClashFields(inspector, Modifier.weight(1f).fillMaxWidth())
+                else OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
                     readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
                     label = { Text("配置源文本") })
             }
@@ -562,9 +613,26 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
+internal fun settingChanges(diff: JSONObject): List<String> {
+    val changes = diff.optJSONObject("setting_changes") ?: return emptyList()
+    return listOf("mixed-port", "allow-lan", "ipv6", "log-level").mapNotNull { key ->
+        val pair = changes.optJSONArray(key) ?: return@mapNotNull null
+        if (pair.length() != 2) return@mapNotNull null
+        val old = pair.opt(0) as? String ?: return@mapNotNull null
+        val next = pair.opt(1) as? String ?: return@mapNotNull null
+        fun valid(value: String) = when (key) {
+            "mixed-port" -> value.toIntOrNull()?.let { it in 0..65535 && it.toString() == value } == true
+            "log-level" -> value in logLevels
+            else -> value == "true" || value == "false"
+        }
+        if (old != next && valid(old) && valid(next)) "$key $old → $next" else null
+    }
+}
+
 @Composable private fun Diff(d: JSONObject) {
     SectionTitle("导入前差异预览", "IMPORT DIFF")
     Reading("模式 ${d.field("old_mode")} → ${d.field("new_mode")}")
+    for (change in settingChanges(d)) Reading(change)
     for (key in listOf("nodes", "groups")) {
         val delta = d.getJSONObject(key)
         Reading("${if (key == "nodes") "节点" else "策略组"}  +${delta.getJSONArray("added").length()}  −${delta.getJSONArray("removed").length()}  修改 ${delta.getJSONArray("changed").length()}")

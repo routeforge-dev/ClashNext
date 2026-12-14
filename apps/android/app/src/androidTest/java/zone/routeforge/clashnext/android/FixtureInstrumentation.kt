@@ -34,7 +34,8 @@ class FixtureInstrumentation : Instrumentation() {
             model.inspect(uri)
         }
         awaitIdle()
-        val changed = "mode: global\n" + payload.decodeToString()
+        val manual = "# 手工修改\r\nmode: 'rule' # keep\r\n" + payload.decodeToString()
+        val changed = manual.replaceFirst("'rule'", "'global'")
         runOnMainSync {
             check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload))
             model.beginEdit()
@@ -52,11 +53,22 @@ class FixtureInstrumentation : Instrumentation() {
         runOnMainSync {
             check(model.draft == "proxies: [" && model.comparison == null)
             check(model.feedback == "配置校验失败，原配置未更改。")
+            model.patchDraft("mode", "global")
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.draft == "proxies: [" && model.comparison == null)
+            check(model.connectableProfile == null && !model.feedback.contains("proxies"))
         }
         for (apply in listOf(false, true)) {
             runOnMainSync {
                 if (model.draft == null) model.beginEdit()
-                model.updateDraft(changed)
+                model.updateDraft(manual)
+                model.patchDraft("mode", "global")
+            }
+            awaitIdle()
+            runOnMainSync {
+                check(model.draft == changed && model.comparison == null && model.connectableProfile == null)
                 model.previewEdit()
             }
             awaitIdle()
@@ -70,6 +82,36 @@ class FixtureInstrumentation : Instrumentation() {
             }
         }
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
+    }
+
+    private fun exerciseFields() {
+        val prefix = "# 草稿 🔒\r\nmode: \"rule\"  # keep\r\nmixed-port: 7890\r\n"
+        val tail = "allow-lan: false\r\nipv6: false\r\nlog-level: 'info'\r\ndns:\r\n  ipv6: false"
+        var source = prefix + tail
+        for ((key, old, value) in listOf(
+            Triple("mode", "rule", "direct"), Triple("mixed-port", "7890", "65535"),
+            Triple("allow-lan", "false", "true"), Triple("ipv6", "false", "true"),
+            Triple("log-level", "info", "warning"),
+        )) {
+            val next = patchedDraft(source, key, value)
+            check(next == source.replaceFirst(old, value))
+            check(runCatching { patchedDraft(next, key, value) }.isFailure)
+            source = next
+        }
+        val diff = NativeProfile.diff(0, (prefix + tail).encodeToByteArray(), 0, source.encodeToByteArray())
+            .contract(2, "offline_profile")
+        check(settingChanges(diff) == listOf("mixed-port 7890 → 65535", "allow-lan false → true",
+            "ipv6 false → true", "log-level info → warning"))
+        check(settingChanges(org.json.JSONObject()).isEmpty())
+        val invalidChanges = org.json.JSONObject("""{"secret":["a","b"],"ipv6":[false,true],"log-level":["info","private"]}""")
+        check(settingChanges(org.json.JSONObject().put("setting_changes", invalidChanges)).isEmpty())
+        for (port in listOf("0", "01", "65536", "1\nsecret: x")) {
+            check(runCatching { patchedDraft(source, "mixed-port", port) }.isFailure)
+        }
+        for (invalid in listOf(tail, "mode: rule\nmode: rule", "# \uD800\nmode: rule",
+            "mode: rule #" + "界".repeat(EDIT_LIMIT / 2))) {
+            check(runCatching { patchedDraft(invalid, "mode", "global") }.isFailure)
+        }
     }
 
     override fun onStart() {
@@ -97,6 +139,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(classifiedCounts(sample.put("rejected_connections", -1)) == null)
             check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
+                exerciseFields()
                 val old = Profile(0, payload.copyOf(), org.json.JSONObject())
                 val text = payload.decodeToString()
                 val (next, diff) = editedProfile(old, "mode: global\n$text")
