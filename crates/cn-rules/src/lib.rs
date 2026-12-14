@@ -1,6 +1,7 @@
 //! Ordered evaluation and zero-copy `CNRB` v1 binary indexing of routing predicates,
 //! without network I/O.
 
+pub mod asn;
 pub mod catalog;
 pub mod cnrb;
 

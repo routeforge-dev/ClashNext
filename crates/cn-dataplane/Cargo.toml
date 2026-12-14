@@ -64,3 +64,7 @@ zeroize = "1"
 hickory-proto.workspace = true
 # Enable the upstream classic AEAD server for the ShadowTLS test peer.
 shadowsocks = { version = "=1.22.0", default-features = false, features = ["aead-cipher"] }
+
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))'.dependencies]
+# Path probe: setsockopt / recvmsg(MSG_ERRQUEUE) / poll. Already in the lockfile via boringtun.
+libc = "0.2"
