@@ -74,6 +74,17 @@ When querying a precompiled `CNRB` v1 binary rule blob without raw source profil
 - C ABI: `const char *cn_profile_sample(void)` returns static UTF-8 that must not be freed. It is available in the Store Edition.
 - Hosts open it as a separate, labelled profile through their normal import preview. Opening it never connects, never enables a VPN or system proxy, and never replaces the current profile without the user confirming the preview. Runtime readings (latency, traffic, exit IP) are never pre-filled from it.
 
+## 3.2 Managed Clash documents
+
+Use a dedicated, existing, absolute private directory. Files here can contain plaintext
+credentials. Do not use a shared folder or the source subscription directory.
+
+- `cn profile fields --profile FILE --offset 0` lists up to 32 paths and input kinds, without values. Follow `next` until null. Indices refer to the source, not synthetic runtime nodes.
+- `cn profile patch --profile FILE --field node.0.port --value 443` returns a half-open UTF-8 byte range and replacement for that exact draft. Use `--value-stdin` instead of `--value` to keep the replacement out of process arguments. This command never writes the file. Review the candidate offline before saving.
+- `cn profile save --state-dir DIR --profile FILE` creates `DIR/profile.yaml`. Subsequent saves require `--expected SHA256` from the reviewed version. The lock coordinates cooperating writers; an unrelated external editor does not participate in this lock.
+- `cn profile revisions --state-dir DIR` reports `saved` and `last_applied` separately. `cn proxy serve --state-dir DIR --profile DIR/profile.yaml --managed-revision SHA256` verifies the reviewed bytes and checkpoints them after binding listeners. The checkpoint describes startup, not subsequent runtime overrides.
+- `cn profile recover --state-dir DIR` creates `recovered-SHA256.yaml` from the validated checkpoint even if `profile.yaml` is broken. It never replaces an existing copy, changes the saved document or starts a listener. Review the copy before explicitly importing it.
+
 ## 4. Shared Cross-Platform Replay Fixture
 
 [`fixtures/client-contract/cases.json`](../fixtures/client-contract/cases.json) is replayed identically across:
