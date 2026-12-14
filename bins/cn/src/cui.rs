@@ -1500,6 +1500,7 @@ mod imp {
                         asn: Some("AS13335".to_owned()),
                         observed_unix_ms: 1_700_000_000_000,
                     }),
+                    path: None,
                 },
             );
             nodes.insert(
@@ -1525,6 +1526,7 @@ mod imp {
                         asn: Some("AS2516".to_owned()),
                         observed_unix_ms: 1_700_000_000_500,
                     }),
+                    path: None,
                 },
             );
 

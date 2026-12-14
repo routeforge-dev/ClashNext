@@ -184,7 +184,11 @@ pub struct GroupSnapshotV2 {
     pub url: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Visible route to a node entrance with offline ASN classification (`nodes[].path`).
+/// Same wire shape as `cn_rules::asn::PathSummary`.
+pub use cn_rules::asn::PathSummary as PathSummaryV2;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeNodeSnapshotV2 {
     pub name: String,
     pub protocol: String,
@@ -201,6 +205,10 @@ pub struct RuntimeNodeSnapshotV2 {
     pub last_error: Option<String>,
     pub last_sample_unix_ms: Option<u64>,
     pub exit_observation: Option<ExitObservation>,
+    /// Last measured path to the node entrance. Absent until a path probe ran on a host
+    /// with `capabilities.path_probe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathSummaryV2>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,7 +262,7 @@ pub struct RequestSnapshotV2 {
     pub download: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeSnapshotV2 {
     #[serde(deserialize_with = "runtime_version")]
     pub schema_version: u32,
@@ -1353,6 +1361,42 @@ mod tests {
         let mut empty = snap.clone();
         empty.requests.clear();
         assert!(json!(empty).get("requests").is_none());
+    }
+
+    #[test]
+    fn node_path_is_optional_and_round_trips() {
+        let node = json!({
+            "name":"hk","protocol":"trojan","udp":true,"dialer_proxy":null,
+            "active_connections":0,"success_count":0,"failure_count":0,"healthy":true,
+            "handshake_rtt_ms":null,"probe_rtt_ms":null,"last_rtt_ms":null,"ewma_rtt_ms":null,
+            "last_error":null,"last_sample_unix_ms":null,"exit_observation":null
+        });
+        let plain: RuntimeNodeSnapshotV2 = serde_json::from_value(node.clone()).unwrap();
+        assert!(plain.path.is_none());
+        assert!(json!(plain).get("path").is_none());
+        assert_eq!(json!(plain), node);
+
+        let table = cn_rules::asn::AsnTable::from_csv(
+            &b"127.0.0.1,127.0.0.1,4134,Net\n127.0.0.2,127.0.0.2,4809,CN2\n"[..],
+        )
+        .unwrap();
+        let ip = |i| Some(IpAddr::from([127, 0, 0, i]));
+        let path =
+            cn_rules::asn::summarize(&[(ip(1), Some(1.5)), (None, None), (ip(2), None)], &table);
+        let with = RuntimeNodeSnapshotV2 {
+            path: Some(path),
+            ..plain
+        };
+        let wire = json!(with);
+        assert_eq!(wire["path"]["hops"], 3);
+        assert_eq!(wire["path"]["verdict"]["kind"], "optimized");
+        assert_eq!(wire["path"]["verdict"]["label"], "CN2 GT");
+        assert_eq!(wire["path"]["details"][1]["addr"], Value::Null);
+        assert_eq!(wire["path"]["segments"][0]["class"], "backbone");
+        assert_eq!(
+            serde_json::from_value::<RuntimeNodeSnapshotV2>(wire).unwrap(),
+            with
+        );
     }
 
     #[test]
