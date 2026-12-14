@@ -45,22 +45,7 @@ final class InspectorTests: XCTestCase {
 
         // 1. Verify initial Signal Instrument dashboard renders and document picker opens/cancels cleanly.
         try selectTab("配置", in: app)
-        let openProfile = app.buttons["open-profile-button"].firstMatch
-        let cancelButton = app.buttons["Cancel"].firstMatch
-        tapMakingVisible(openProfile, in: app)
-        if !cancelButton.waitForExistence(timeout: 8), openProfile.isHittable {
-            // A tap can miss before the profile page finishes its transition.
-            openProfile.tap()
-        }
-        // The system Files view can cover the app before it exposes its Cancel button.
-        guard cancelButton.waitForExistence(timeout: 40) else {
-            capture("Document-picker-timeout", app: app)
-            XCTFail("Missing document picker Cancel button\n\(app.debugDescription)")
-            return
-        }
-        capture("Document-picker", app: app)
-        cancelButton.tap()
-        XCTAssertTrue(openProfile.waitForExistence(timeout: 10))
+        guard exercisePicker(in: app, captureName: "Document-picker") else { return }
 
         // 2. Load the shared teaching sample profile and verify profile counts render.
         let loadSample = app.buttons["load-sample-profile"].firstMatch
@@ -123,15 +108,44 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertTrue(ruleSummary.label.contains("流媒体"))
             capture("Wide-live-route-trace", app: app)
+            let observedRule = ruleSummary.label
+            app.buttons["配置"].firstMatch.tap()
+            guard exercisePicker(in: app, captureName: "Wide-document-picker") else { return }
+            XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
+            XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+            app.buttons["更多"].firstMatch.tap()
+            XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
+            XCTAssertEqual(ruleSummary.label, observedRule)
             XCUIDevice.shared.orientation = .portrait
             XCTAssertTrue(app.buttons["返回配置"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertFalse(readout.exists)
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
-            XCTAssertTrue(ruleSummary.label.contains("流媒体"))
+            XCTAssertEqual(ruleSummary.label, observedRule)
         }
 
         // 6. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
         XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func exercisePicker(in app: XCUIApplication, captureName: String) -> Bool {
+        let openProfile = app.buttons["open-profile-button"].firstMatch
+        let cancelButton = app.buttons["Cancel"].firstMatch
+        tapMakingVisible(openProfile, in: app)
+        // A tap can miss before the profile page finishes its transition.
+        if !cancelButton.waitForExistence(timeout: 8), openProfile.isHittable {
+            openProfile.tap()
+        }
+        guard cancelButton.waitForExistence(timeout: 40) else {
+            capture("\(captureName)-timeout", app: app)
+            XCTFail("Missing document picker Cancel button\n\(app.debugDescription)")
+            return false
+        }
+        capture(captureName, app: app)
+        cancelButton.tap()
+        XCTAssertTrue(cancelButton.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(openProfile.waitForExistence(timeout: 10))
+        return true
     }
 }
