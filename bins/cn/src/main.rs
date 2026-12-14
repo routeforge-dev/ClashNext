@@ -323,6 +323,9 @@ struct Convert {
 
 #[derive(clap::Args)]
 struct Proxy {
+    /// Start the reviewed profile.yaml from a private --state-dir and checkpoint after binding.
+    #[arg(long, requires = "state_dir", conflicts_with_all = ["refresh_providers", "cnrb", "rule_state_dir"])]
+    managed_revision: Option<String>,
     #[arg(long)]
     state_dir: Option<PathBuf>,
     /// Refresh due subscriptions and reload the profile in the background.
@@ -1018,12 +1021,27 @@ fn run() -> Result<Option<Value>, String> {
                 .state_dir
                 .clone()
                 .unwrap_or_else(|| profile_dir(&args.profile).to_owned());
-            let ir = load_cached(
-                args.format,
-                &read_profile(&args.profile)?,
-                &args.profile,
-                &state,
-            )?;
+            let managed = if let Some(revision) = args.managed_revision.as_deref() {
+                if !matches!(args.format, Format::Clash) || args.profile != state.join("profile.yaml") {
+                    return Err("managed mode requires the private Clash profile.yaml".into());
+                }
+                let store = cn_client::profile_store::ProfileStore::open(&state)
+                    .map_err(|_| "invalid managed directory")?;
+                let snapshot = store.saved().map_err(|_| "invalid managed profile")?
+                    .ok_or("missing managed profile")?;
+                if snapshot.revision() != revision {
+                    return Err("managed profile changed before startup".into());
+                }
+                Some((store, snapshot))
+            } else {
+                None
+            };
+            let ir = if let Some((_, snapshot)) = &managed {
+                let text = std::str::from_utf8(snapshot.bytes()).map_err(|_| "invalid managed profile")?;
+                cn_ir::clash::import_clash_yaml(text).map_err(|_| "invalid managed profile")?
+            } else {
+                load_cached(args.format, &read_profile(&args.profile)?, &args.profile, &state)?
+            };
             let rule_set_dir = args.rule_set_dir.as_deref().or_else(|| {
                 matches!(args.format, Format::Surge).then(|| profile_dir(&args.profile))
             });
@@ -1281,6 +1299,12 @@ fn run() -> Result<Option<Value>, String> {
                             None => None,
                         };
                         let mut ready = serde_json::Map::new();
+                        if let Some((store, snapshot)) = &managed {
+                            // Publish only after every requested listener has bound, before readiness.
+                            store.apply(snapshot.revision(), |verified| verified == &ir)
+                                .map_err(|e| io::Error::other(format!("managed startup: {e:?}")))?;
+                            ready.insert("applied_revision".into(), json!(snapshot.revision()));
+                        }
                         ready.insert(
                             "listening".to_string(),
                             Value::String(proxy_bound.to_string()),
