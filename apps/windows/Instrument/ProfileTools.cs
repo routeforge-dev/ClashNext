@@ -69,7 +69,8 @@ public sealed partial class MainWindow
             if ((string?)diff["old_mode"] != (string?)diff["new_mode"])
                 summary += $"\n路由模式 {diff["old_mode"]} → {diff["new_mode"]}";
             if (diff["setting_changes"] is JsonObject settings)
-                foreach (var (key, label) in new[] { ("mixed-port", "混合端口"), ("allow-lan", "允许局域网访问"), ("ipv6", "IPv6"), ("log-level", "日志级别") })
+                foreach (var (key, label) in new[] { ("mixed-port", "混合端口"), ("allow-lan", "允许局域网访问"), ("ipv6", "IPv6"), ("log-level", "日志级别"),
+                    ("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS IPv6"), ("dns.enhanced-mode", "DNS 模式") })
                     if (settings[key] is JsonArray { Count: 2 } change)
                         summary += $"\n{label} {change[0]} → {change[1]}";
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
