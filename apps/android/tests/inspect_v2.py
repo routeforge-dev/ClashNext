@@ -12,7 +12,7 @@ import android_inspect as fixture
 
 
 def capture(name, dark):
-    colors = [(25, 25, 25), (34, 34, 34)] if dark else [(244, 244, 242), (255, 255, 255)]
+    colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
     for _ in range(10):
         png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
         with Image.open(io.BytesIO(png)) as image:
@@ -22,7 +22,13 @@ def capture(name, dark):
             (fixture.OUTPUT / f'{name}.png').write_bytes(png)
             return
         time.sleep(.5)
-    raise RuntimeError(f'Missing v2 surfaces for {name}')
+    raise RuntimeError(f'Missing v4 surfaces for {name}')
+
+
+def open_tools():
+    fixture.click('配置')
+    fixture.click('工具与设置')
+    fixture.app('返回配置')
 
 
 def main():
@@ -36,9 +42,12 @@ def main():
     fixture.publish(fixture.FIXTURE, 0)
     fixture.publish('mode: global\n' + fixture.FIXTURE, 1)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
-    click('更多')
+    open_tools()
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    app('本地配置')
+    click('工具与设置')
     click('跟随系统')
-    click('配置')
+    click('返回配置')
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
     for dark in (False, True):
@@ -65,20 +74,21 @@ def main():
     click('DIRECT')
     app('当前成员 DIRECT')
     for name, dark in [('浅色', False), ('深色', True)]:
-        click('更多')
+        open_tools()
         click(name)
         click('策略')
         app('HTTP(S) 探测 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
-    click('更多')
+    open_tools()
     app('group_selected', scroll=True)
-    click('连接')
+    click('请求')
+    app('请求与实时连接')
     fixture.roundtrip()
     click('首页')
     click('断开 VPN')
     app('VPN 已停止')
-    click('连接')
+    click('请求')
     app('连接 VPN 后可查看实时连接')
 
 
