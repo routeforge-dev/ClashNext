@@ -19,6 +19,10 @@ fn structured_patch_is_read_only_and_does_not_echo_the_profile() {
     let profile = dir.path().join("draft.yaml");
     let source = "# 示例\r\nsecret: private\r\nmixed-port: 7890 # keep";
     fs::write(&profile, source).unwrap();
+    let fields = report(&profile, &["profile", "fields"], true);
+    assert_eq!(fields, json!({
+        "fields": [{"path":"mixed-port", "kind":"port"}], "total":1, "next":null
+    }));
     let patch = report(
         &profile,
         &["profile", "patch", "--field", "mixed-port", "--value", "8080"],

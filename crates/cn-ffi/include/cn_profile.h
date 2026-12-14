@@ -44,6 +44,11 @@ char *cn_profile_trace_json(uint32_t format, const uint8_t *profile, size_t len,
 char *cn_profile_diff_json(uint32_t old_format, const uint8_t *old_ptr, size_t old_len,
                            uint32_t new_format, const uint8_t *new_ptr, size_t new_len);
 
+/* Up to 32 field paths and types, no profile values. Offset is zero-based.
+ * Returns owned {fields:[{path,kind}],total,next}; next is null on the last page.
+ * Pass 1..262144 UTF-8 bytes. Invalid input returns NULL. Free with cn_json_free. */
+char *cn_profile_fields_json(const uint8_t *profile, size_t len, size_t offset);
+
 /* Offline Clash YAML only (1..262144 bytes). Key 1..32, value 1..1024 UTF-8 bytes.
  * Keys: mode, mixed-port, allow-lan, ipv6, log-level, dns.enable, dns.ipv6,
  * dns.enhanced-mode, node.N.port, node.N.server, group.N.member.M and rule.N.

@@ -1,6 +1,8 @@
 //! Offline drafts only. Callers own session checks, review and publication.
 use crate::{clash::import_clash_yaml, model::RoutingMode};
 mod nested;
+mod fields;
+pub use fields::{clash_fields, FieldPage};
 
 pub const EDIT_LIMIT: usize = 256 * 1024;
 
