@@ -857,6 +857,7 @@ mod imp {
         let prefix = match kind {
             "optimized" | "premium" | "优化线路" => "优化线路",
             "ordinary" | "normal" | "普通线路" => "普通线路",
+            "subscription" => "订阅标注",
             "dedicated" | "iplc" | "iepl" => "专线（订阅标注）",
             _ => "",
         };
@@ -912,8 +913,10 @@ mod imp {
             " {hops} │ {route} │ {}",
             verdict(&path["verdict"])
         ))];
-        if let Some(ttl) = path["silent_from"].as_u64() {
+        if let Some(ttl) = path["silent_tail_from"].as_u64() {
             rows.push(Line::from(format!(" 第 {ttl} 跳起无响应")));
+        } else if let Some(ttl) = path["silent_from"].as_u64() {
+            rows.push(Line::from(format!(" 第 {ttl} 跳首次无响应")));
         }
         if !bands.is_empty() {
             rows.push(Line::from(bands));
@@ -1911,10 +1914,18 @@ mod imp {
             raw["connection_state"] = json!("disconnecting");
             raw["traffic"]["today"] = json!({"bytes_uploaded": 128, "by_policy": {"Main": 256}});
             raw["nodes"]["s1"]["path"] = json!({
-                "hops": 9, "silent_from": 8,
-                "segments": [{"asn":4812}, {"asn":"AS4812"}, {"asn":4134}, {"asn":4809}],
-                "details": [{"ttl":1,"addr":"192.0.2.1","asn":4812,"rtt_ms":1.5},
-                            {"ttl":8,"addr":null}],
+                "hops": 9, "silent_from": 2, "silent_tail_from": 8,
+                "silent_hops": 3, "unmapped_hops": 0,
+                "segments": [
+                    {"asn":4812,"class":"metro","hops":1,"first_ttl":1},
+                    {"asn":4812,"class":"metro","hops":1,"first_ttl":3},
+                    {"asn":4134,"class":"backbone","hops":2,"first_ttl":4},
+                    {"asn":4809,"class":"premium","hops":2,"first_ttl":6}
+                ],
+                "details": [{"ttl":1,"addr":"192.0.2.1","asn":4812,"class":"metro","rtt_ms":1.5},
+                            {"ttl":8,"addr":null,"class":"unknown"}],
+                "observed_verdict":{"kind":"optimized","label":"CN2 GT"},
+                "verdict_source":"可见 ASN 启发式", "note":"",
                 "verdict":{"kind":"optimized","label":"CN2 GT"}
             });
             let mut st = TuiState::new(Sample::try_from(raw).unwrap(), String::new());
@@ -1929,6 +1940,9 @@ mod imp {
             let body = rows.iter().map(line_text).collect::<Vec<_>>().join("\n");
             assert!(body.contains("9 跳 │ AS4812 › AS4134 › AS4809 │ 优化线路 CN2 GT"));
             assert!(body.contains("第 8 跳起无响应"));
+            let gap = json!({"silent_from":2,"silent_tail_from":null});
+            let gap_rows = hop_rows(&gap, &st.theme);
+            assert_eq!(line_text(&gap_rows[1]).trim(), "第 2 跳首次无响应");
             assert!(body.contains("* * *") && body.contains("1.5ms"));
             assert_eq!(verification(&json!({"exit_status":"verified"}), 8), Some(0));
             assert_eq!(
