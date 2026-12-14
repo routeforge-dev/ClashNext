@@ -86,7 +86,11 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'diff', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert 'cn_profile_diff_json(' in (CPP / 'binding.c').read_text()
+    assert 'this.edit.resolve(apply, apply && this.offline()' in ui
+    assert 'this.editing || this.sampleOnly || !this.imported' in ui
+    assert 'this.accept(data, false, true)' in ui and 'this.accept(data, save, !save)' in ui
     print('Stage entry, ArkUI tabs, VPN scope and N-API registration agree')
 
 
