@@ -542,20 +542,21 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
 @Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
     Dialog(onDismissRequest = {}, properties = DialogProperties(
         dismissOnBackPress = false, dismissOnClickOutside = false,
-        securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false)) {
+        securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionTitle("编辑源文本", "SOURCE")
                 Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
-                    readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
-                    label = { Text("配置源文本") })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Action("放弃编辑", Modifier.weight(1f), enabled = !inspector.busy) { inspector.updateDraft(null) }
                     Action("校验并比较", Modifier.weight(1f), enabled = !inspector.busy, primary = true,
                         onClick = inspector::previewEdit)
                 }
+                OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
+                    readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                    label = { Text("配置源文本") })
             }
         }
     }
