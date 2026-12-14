@@ -104,6 +104,7 @@ struct EfAction {
 struct Index {
   @StorageLink('appearance') appearance: string = 'system';
   @State active: number = 0;
+  @State wideHome: boolean = false;
   @State summary: string = '';
   @State profileCounts: Counts | null = null;
   @State feedback: string = '';
@@ -423,7 +424,29 @@ struct Index {
 
   @Builder
   console() {
-    Column({ space: 16 }) {
+    if (this.wideHome) {
+      Row({ space: 16 }) {
+        Column({ space: 12 }) {
+          SectionTitle({ title: '隧道控制', label: 'TUNNEL' })
+          Scroll() { this.homeControls() }.align(Alignment.Top).layoutWeight(1).width('100%')
+        }.alignItems(HorizontalAlign.Start).height('100%').layoutWeight(1)
+        Column({ space: 12 }) {
+          SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
+          Scroll() { this.homeReadings() }.align(Alignment.Top).layoutWeight(1).width('100%')
+        }.alignItems(HorizontalAlign.Start).height('100%').layoutWeight(1)
+      }.width('100%').constraintSize({ maxWidth: 1440 }).height('100%').padding(16)
+    } else {
+      Scroll() {
+        Column({ space: 16 }) {
+          this.homeControls()
+          this.homeReadings()
+        }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+      }.align(Alignment.Top)
+    }
+  }
+
+  @Builder
+  homeControls() {
       Column({ space: 12 }) {
         this.distribution(this.view?.classified ?? [], classifiedTotal(this.view?.classified ?? []))
         Text(this.vpnStatus()).fontSize(28).fontWeight(FontWeight.Bold)
@@ -440,8 +463,15 @@ struct Index {
           Detail({ value: `策略组 ${this.view.groups[0].name} / 当前成员 ${this.view.groups[0].now || '未采样'}` })
         }
       }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
+  homeReadings() {
+    Column({ space: 16 }) {
       Column({ space: 10 }) {
-        SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
+        if (!this.wideHome) {
+          SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
+        }
         if (this.view) {
           Row({ space: 14 }) {
             EfCounter({ label: '累计上传', value: this.count(this.view.uploaded, ' B') }).layoutWeight(1)
@@ -457,7 +487,7 @@ struct Index {
         Detail({ value: '记录可能早于本次启动。流量为采样时的累计字节数。' })
         EfAction({ label: '刷新记录', onPress: () => this.refresh() })
       }.alignItems(HorizontalAlign.Start).panel()
-    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+    }.width('100%')
   }
 
   @Builder
@@ -629,7 +659,11 @@ struct Index {
       }
       Tabs({ barPosition: BarPosition.End, index: this.active }) {
         TabContent() {
-          Scroll() { this.console() }.align(Alignment.Top)
+          Stack({ alignContent: Alignment.Top }) { this.console() }
+            .width('100%').height('100%')
+            .onAreaChange((_old: Area, area: Area) => {
+              this.wideHome = Number(area.width) >= 900;
+            })
         }.tabBar(this.tab(0, '首页', 'HOME'))
         TabContent() {
           Scroll() { this.strategy() }.align(Alignment.Top)
