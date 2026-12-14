@@ -10,6 +10,7 @@ pub const DEFAULT: &[u8] = include_bytes!("../default.yaml");
 pub struct Managed {
     store: Arc<ProfileStore>,
     revision: String,
+    saved: Arc<Vec<u8>>,
 }
 
 impl Managed {
@@ -18,7 +19,8 @@ impl Managed {
         let saved = store.saved().map_err(|_| "Invalid managed profile")?
             .ok_or("Missing managed profile")?;
         if saved.revision() != revision { return Err("Managed profile changed"); }
-        Ok((Self { store, revision }, saved.bytes().to_vec()))
+        let bytes = saved.bytes().to_vec();
+        Ok((Self { store, revision, saved: Arc::new(bytes.clone()) }, bytes))
     }
 
     pub fn checkpoint(&self, ir: &IrProfile) -> Result<(), &'static str> {
@@ -38,7 +40,12 @@ impl Managed {
         Ok((revision, outcome))
     }
 
-    pub fn advance(&mut self, revision: String) { self.revision = revision; }
+    pub fn saved_bytes(&self) -> Arc<Vec<u8>> { self.saved.clone() }
+
+    pub fn advance(&mut self, revision: String, bytes: Arc<Vec<u8>>) {
+        self.revision = revision;
+        self.saved = bytes;
+    }
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -112,7 +119,8 @@ mod tests {
         assert_eq!(result, Err(StoreError::Rejected));
         assert_eq!(store.last_applied().unwrap().unwrap().revision(), first);
         assert_eq!(store.saved().unwrap().unwrap().revision(), second);
-        doc.advance(second);
+        doc.advance(second, Arc::new(b"mode: global".to_vec()));
+        assert_eq!(doc.saved_bytes().as_slice(), b"mode: global");
         let (third, result) = doc.commit(b"mode: direct", |ir| ir.mode == RoutingMode::Direct).unwrap();
         result.unwrap();
         assert_eq!(store.last_applied().unwrap().unwrap().revision(), third);
