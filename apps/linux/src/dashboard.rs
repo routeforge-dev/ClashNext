@@ -410,6 +410,13 @@ impl Dashboard {
             Err(e) => format!("监听失败 · {e}"),
         }
     }
+    fn edit_base(&self) -> Source {
+        match &self.managed {
+            Some(doc) => ("clash", doc.saved_bytes()),
+            None => self.source.clone(),
+        }
+    }
+
     fn offline(&self) -> bool {
         !self.starting && !self.proxy_on && !self.proxy_confirm
             && matches!(&*self.listener.state.borrow(), Ok(None))
@@ -521,9 +528,10 @@ impl Dashboard {
             Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() => {
                 self.preview = None;
                 self.profile_report.clear();
-                if self.source.1.len() > EDIT_LIMIT {
+                let (_, bytes) = self.edit_base();
+                if bytes.len() > EDIT_LIMIT {
                     self.profile_report = "编辑上限为 256 KiB。".into();
-                } else if let Ok(source) = std::str::from_utf8(&self.source.1) {
+                } else if let Ok(source) = std::str::from_utf8(&bytes) {
                     let content = text_editor::Content::with_text(source);
                     self.draft = Some(Draft::Source { initial: content.text(), content });
                 } else {
@@ -534,7 +542,7 @@ impl Dashboard {
                 && matches!(&self.draft, None | Some(Draft::Fields { .. })) => {
                 self.preview = None;
                 self.profile_report.clear();
-                let bytes = self.source.1.clone();
+                let (_, bytes) = self.edit_base();
                 self.reading = true;
                 return Task::perform(async move {
                     tokio::task::spawn_blocking(move || {
@@ -651,13 +659,14 @@ impl Dashboard {
                 };
                 self.reading = true;
                 let old = self.source.clone();
+                let base = self.edit_base();
                 let target = self.target.clone();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             let (fmt, bytes) = match input {
                                 Input::Text(bytes) => (old.0, bytes),
-                                Input::Setting(key, value) => (old.0, setting_candidate(&old, &key, &value)?),
+                                Input::Setting(key, value) => (base.0, setting_candidate(&base, &key, &value)?),
                                 Input::File(path) => (profile::format(&path), profile::read(&path)?),
                             };
                             compare_source(&old, fmt, bytes, target)
@@ -715,7 +724,7 @@ impl Dashboard {
                         let notice = match saved {
                             Some((revision, outcome)) => {
                                 if let Some(document) = self.managed.as_mut() {
-                                    document.advance(revision);
+                                    document.advance(revision, source.1.clone());
                                 }
                                 match outcome {
                                     Ok(()) => "已保存并应用托管配置。",
@@ -1644,6 +1653,24 @@ mod source_tests {
         assert!(edit_candidate("old", " \n".into()).is_err());
         assert!(edit_candidate("old", "界".repeat(EDIT_LIMIT / 3 + 1)).is_err());
         assert!(edit_candidate("old", "a".repeat(EDIT_LIMIT)).is_ok());
+    }
+
+    #[test]
+    fn rejected_save_is_the_next_edit_base_but_not_the_active_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = cn_client::profile_store::ProfileStore::open(dir.path()).unwrap();
+        let first = store.save(None, profile::DEFAULT).unwrap();
+        let (mut document, bytes) = profile::Managed::open(dir.path(), first).unwrap();
+        let active = ("clash", Arc::new(bytes));
+        let saved = Arc::new(setting_candidate(&active, "mode", "global").unwrap());
+        let (revision, result) = document.commit(&saved, |_| false).unwrap();
+        assert!(result.is_err());
+        document.advance(revision, saved);
+        let next = setting_candidate(&("clash", document.saved_bytes()), "allow-lan", "true").unwrap();
+        let ir = profile::parse("clash", &next).unwrap();
+        assert_eq!(ir.mode, RoutingMode::Global);
+        assert!(ir.allow_lan);
+        assert_eq!(active.1.as_slice(), profile::DEFAULT);
     }
 
     #[test]
