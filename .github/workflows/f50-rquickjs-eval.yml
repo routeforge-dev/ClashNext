@@ -92,7 +92,7 @@ jobs:
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-Clink-arg=--target=aarch64-linux-ohos -Clink-arg=--sysroot=$sysroot"
           rustup toolchain install 1.82.0 --profile minimal --target aarch64-unknown-linux-ohos
           cargo +stable generate-lockfile
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=$sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=$sysroot -isystem $sysroot/usr/include/aarch64-linux-ohos"
           cargo +1.82.0 build --release --locked --lib --features bindgen --target aarch64-unknown-linux-ohos
           ls -l target/aarch64-unknown-linux-ohos/release/
 
@@ -108,6 +108,9 @@ jobs:
         run: |
           rustup toolchain install 1.82.0 --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim
           cargo +stable generate-lockfile
+          # bindgen's clang rejects the Rust "-sim" triple; give it the clang spelling and SDK.
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios14.0-simulator -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)"
           for t in aarch64-apple-ios aarch64-apple-ios-sim; do
             cargo +1.82.0 build --release --locked --lib --features bindgen --target "$t"
             ls -l "target/$t/release/"
