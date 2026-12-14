@@ -168,6 +168,16 @@ pub async fn probe_with<S: HopSender + Send>(
     PathResult::Hops(rows)
 }
 
+/// Whether this build has a platform path probe backend (Linux non-OHOS or macOS).
+/// Even when true, a probe may still return `Unsupported` at runtime (for example when
+/// sockets are sandboxed); callers report that reason instead of fabricating hops.
+pub const fn supported() -> bool {
+    cfg!(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos"
+    ))
+}
+
 /// Probe the path to `target` with the platform backend.
 pub async fn probe_path(target: IpAddr, cfg: PathProbeConfig) -> PathResult {
     #[cfg(any(

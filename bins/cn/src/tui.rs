@@ -1168,6 +1168,7 @@ mod imp {
                     last_error: None,
                     last_sample_unix_ms: Some(9_000),
                     exit_observation: None,
+                    path: None,
                 },
             );
             RuntimeSnapshotV2 {
