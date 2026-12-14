@@ -124,6 +124,20 @@ final class InspectorTests: XCTestCase {
             XCTAssertTrue(ruleSummary.label.contains("流媒体"))
             capture("Wide-live-route-trace", app: app)
             let observedRule = ruleSummary.label
+            app.buttons["首页"].firstMatch.tap()
+            XCTAssertTrue(runtimeBadge.waitForExistence(timeout: 10))
+            XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
+            let controls = app.staticTexts["overview-controls"].firstMatch
+            let readings = app.staticTexts["overview-readings"].firstMatch
+            if app.frame.width - 187 >= 900 {
+                XCTAssertTrue(controls.waitForExistence(timeout: 10))
+                XCTAssertTrue(readings.waitForExistence(timeout: 10))
+                XCTAssertLessThan(controls.frame.maxX, readings.frame.minX)
+            } else {
+                XCTAssertFalse(controls.exists)
+                XCTAssertFalse(readings.exists)
+            }
+            capture("Wide-live-home", app: app)
             app.buttons["配置"].firstMatch.tap()
             guard exercisePicker(in: app, captureName: "Wide-document-picker") else { return }
             XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
