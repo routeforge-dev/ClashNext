@@ -140,6 +140,9 @@ test('malformed patches, invalid encoding and overflow leave no publishable draf
 test('review shows only known scalar changes and rejects unsafe values', () => {
   const edit = new SourceEdit(base, false);
   const review = changes => edit.preview(next, () => JSON.stringify({ ...JSON.parse(compare()), setting_changes: changes }));
+  assert.equal(review({ 'dns.ipv6': ['false', 'true'], 'dns.enhanced-mode': ['fake-ip', 'redir-host'] }),
+    '模式 rule → global · 规则 2 → 3\ndns.ipv6  false → true\ndns.enhanced-mode  fake-ip → redir-host');
+  assert.throws(() => review({ 'dns.enhanced-mode': ['fake-ip', 'unexpected'] }));
   assert.equal(review({ 'log-level': ['info', 'warning'], ipv6: ['false', 'true'], secret: ['a', 'b'],
     'mixed-port': ['7890', '8080'], 'allow-lan': ['false', 'true'] }),
     '模式 rule → global · 规则 2 → 3\nmixed-port  7890 → 8080\nallow-lan  false → true\nipv6  false → true\nlog-level  info → warning');
