@@ -43,8 +43,10 @@ pub fn dispatch(
         Event::Generic => "generic",
         Event::Rule => "rule",
     };
-    if matches!(event, Event::HttpRequest | Event::HttpResponse | Event::Rule)
-        && !fields.get("request").is_some_and(Value::is_object)
+    if matches!(
+        event,
+        Event::HttpRequest | Event::HttpResponse | Event::Rule
+    ) && !fields.get("request").is_some_and(Value::is_object)
     {
         return Err(Error::InvalidInput);
     }
@@ -64,7 +66,9 @@ pub fn dispatch(
         Event::Rule if !result.is_boolean() && !result["matched"].is_boolean() => {
             Err(Error::InvalidOutput)
         }
-        Event::HttpRequest | Event::HttpResponse if !result.is_object() => Err(Error::InvalidOutput),
+        Event::HttpRequest | Event::HttpResponse if !result.is_object() => {
+            Err(Error::InvalidOutput)
+        }
         _ => Ok(out),
     }
 }
@@ -99,14 +103,15 @@ fn invoke(
     let result = context.with(|ctx| -> rquickjs::Result<String> {
         ctx.globals().set("__input", ctx.json_parse(input)?)?;
         if let Some(handler) = http {
-            let send = rquickjs::Function::new(ctx.clone(), move |raw: String| -> Option<String> {
-                if raw.len() > MAX_BYTES || Instant::now() >= deadline {
-                    return None;
-                }
-                let request = serde_json::from_str(&raw).ok()?;
-                let reply = handler(&request, deadline)?.to_string();
-                (reply.len() <= MAX_BYTES && Instant::now() < deadline).then_some(reply)
-            })?;
+            let send =
+                rquickjs::Function::new(ctx.clone(), move |raw: String| -> Option<String> {
+                    if raw.len() > MAX_BYTES || Instant::now() >= deadline {
+                        return None;
+                    }
+                    let request = serde_json::from_str(&raw).ok()?;
+                    let reply = handler(&request, deadline)?.to_string();
+                    (reply.len() <= MAX_BYTES && Instant::now() < deadline).then_some(reply)
+                })?;
             ctx.globals().set("__send", send)?;
         }
         ctx.eval::<(), _>(bootstrap)?;
