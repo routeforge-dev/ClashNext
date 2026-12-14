@@ -74,7 +74,8 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
-    click('策略组 / 2', scroll=True)
+    # The live runtime prepends GLOBAL to the two imported groups, A and B.
+    click('策略组 / 3', scroll=True)
     click('直连')
     app('路由模式 · direct')
     click('规则')
@@ -100,7 +101,7 @@ def main():
         app(label + ' / ')
     capture('home-live-dark', True)
     app('路由模式 / rule', scroll=True)
-    app('策略组 A / 当前成员 DIRECT', scroll=True)
+    app('策略组 GLOBAL / 当前成员 A', scroll=True)
     click('请求')
     click('首页')
     click('断开 VPN')
