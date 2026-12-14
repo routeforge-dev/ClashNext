@@ -44,6 +44,15 @@ char *cn_profile_trace_json(uint32_t format, const uint8_t *profile, size_t len,
 char *cn_profile_diff_json(uint32_t old_format, const uint8_t *old_ptr, size_t old_len,
                            uint32_t new_format, const uint8_t *new_ptr, size_t new_len);
 
+/* Offline Clash YAML only (1..262144 bytes). Key and value are 1..16 UTF-8
+ * bytes each. Keys: mode, mixed-port, allow-lan, ipv6, log-level. Returns
+ * {start,end,replacement}, a half-open UTF-8 byte range in this exact snapshot.
+ * NULL means invalid, unsupported, or unchanged. Free with cn_json_free.
+ * Never publish without checking the original snapshot and confirming a diff. */
+char *cn_profile_patch_json(const uint8_t *profile, size_t len,
+                            const uint8_t *key, size_t key_len,
+                            const uint8_t *value, size_t value_len);
+
 /* Free an unmodified JSON result exactly once. NULL is accepted. */
 void cn_json_free(char *json);
 

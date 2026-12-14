@@ -22,11 +22,67 @@ fn name(mode: RoutingMode) -> &'static str {
 /// Replace one explicit block-style root scalar, preserving even its quote style.
 /// Never serialize the profile back to YAML: the IR does not retain source trivia.
 pub fn clash_mode(source: &str, mode: RoutingMode) -> Result<String, EditError> {
+    let patch = clash_patch(source, "mode", name(mode))?;
+    Ok(patch.apply(source))
+}
+
+/// UTF-8 byte offsets into the exact input snapshot, never character indices.
+#[derive(Debug, serde::Serialize)]
+pub struct ScalarPatch<'a> {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: &'a str,
+}
+
+impl ScalarPatch<'_> {
+    fn apply(&self, source: &str) -> String {
+        let mut candidate = source.to_owned();
+        candidate.replace_range(self.start..self.end, self.replacement);
+        candidate
+    }
+}
+
+pub fn clash_patch<'a>(source: &str, key: &str, value: &'a str) -> Result<ScalarPatch<'a>, EditError> {
     if source.len() > EDIT_LIMIT {
         return Err(EditError::TooLarge);
     }
+    if value.len() > 16 || key.len() > 16 {
+        return Err(EditError::Unsupported);
+    }
     let mut expected = import_clash_yaml(source).map_err(|_| EditError::Invalid)?;
-    let old = name(expected.mode);
+    let old = match key {
+        "mode" => {
+            let original = name(expected.mode);
+            expected.mode = match value {
+                "rule" => RoutingMode::Rule,
+                "global" => RoutingMode::Global,
+                "direct" => RoutingMode::Direct,
+                _ => return Err(EditError::Invalid),
+            };
+            original.to_owned()
+        }
+        "mixed-port" => {
+            let port = value.parse::<u16>().map_err(|_| EditError::Invalid)?;
+            if port == 0 || port.to_string() != value {
+                return Err(EditError::Invalid);
+            }
+            std::mem::replace(&mut expected.mixed_port, port).to_string()
+        }
+        "allow-lan" | "ipv6" => {
+            let flag = value.parse::<bool>().map_err(|_| EditError::Invalid)?;
+            let field = if key == "ipv6" { &mut expected.ipv6 } else { &mut expected.allow_lan };
+            std::mem::replace(field, flag).to_string()
+        }
+        "log-level" => {
+            let valid = |s: &str| matches!(s, "debug" | "info" | "warning" | "error" | "silent");
+            if !valid(value) || !valid(&expected.log_level) {
+                return Err(EditError::Invalid);
+            }
+            std::mem::replace(&mut expected.log_level, value.to_owned())
+        }
+        _ => return Err(EditError::Unsupported),
+    };
+    let prefix = format!("{key}:");
     let mut offset = 0;
     let mut found = None;
     for line in source.split_inclusive('\n') {
@@ -37,7 +93,7 @@ pub fn clash_mode(source: &str, mode: RoutingMode) -> Result<String, EditError> 
             line
         };
         offset = end;
-        let Some(value) = body.strip_prefix("mode:") else {
+        let Some(value) = body.strip_prefix(prefix.as_str()) else {
             continue;
         };
         let token = value.trim_start_matches([' ', '\t']);
@@ -48,7 +104,7 @@ pub fn clash_mode(source: &str, mode: RoutingMode) -> Result<String, EditError> 
         };
         let tail = token
             .strip_prefix(quote)
-            .and_then(|s| s.strip_prefix(old))
+            .and_then(|s| s.strip_prefix(old.as_str()))
             .and_then(|s| s.strip_prefix(quote))
             .ok_or(EditError::Unsupported)?;
         let rest = tail.trim_start_matches([' ', '\t']);
@@ -60,24 +116,44 @@ pub fn clash_mode(source: &str, mode: RoutingMode) -> Result<String, EditError> 
         }
     }
     let start = found.ok_or(EditError::Unsupported)?;
-    if expected.mode == mode {
+    if value == old {
         return Err(EditError::Unchanged);
     }
-    if source.len() - old.len() + name(mode).len() > EDIT_LIMIT {
+    if source.len() - old.len() + value.len() > EDIT_LIMIT {
         return Err(EditError::TooLarge);
     }
-    let mut candidate = source.to_owned();
-    candidate.replace_range(start..start + old.len(), name(mode));
-    expected.mode = mode;
+    let patch = ScalarPatch { start, end: start + old.len(), replacement: value };
+    let candidate = patch.apply(source);
     if import_clash_yaml(&candidate).map_err(|_| EditError::Invalid)? != expected {
         return Err(EditError::Unsupported);
     }
-    Ok(candidate)
+    Ok(patch)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_typed_settings_can_change() {
+        let source = "# 示例\r\nmixed-port: 7890 # keep\r\nallow-lan: false\r\nipv6: false\r\nlog-level: 'info'\r\ndns:\r\n  ipv6: false";
+        for (key, value, old, new) in [
+            ("mixed-port", "65535", "7890", "65535"),
+            ("allow-lan", "true", "allow-lan: false", "allow-lan: true"),
+            ("ipv6", "true", "ipv6: false", "ipv6: true"),
+            ("log-level", "warning", "'info'", "'warning'"),
+        ] {
+            let patch = clash_patch(source, key, value).unwrap();
+            assert_eq!(patch.apply(source), source.replacen(old, new, 1));
+        }
+        for (key, value) in [
+            ("mixed-port", "0"), ("mixed-port", "65536"), ("mixed-port", "+1"),
+            ("allow-lan", "yes"), ("ipv6", "true\nsecret: x"), ("secret", "x"),
+            ("log-level", "info #"), ("mode", "global"),
+        ] {
+            assert!(clash_patch(source, key, value).is_err());
+        }
+    }
 
     #[test]
     fn only_changes_scalar_bytes() {
