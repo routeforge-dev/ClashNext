@@ -6,7 +6,7 @@ import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, M
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { EDIT_LIMIT, sameBytes, SourceEdit } from '../SourceEdit';
+import { EDIT_LIMIT, EditField, PAGE_SIZE, sameBytes, SourceEdit } from '../SourceEdit';
 import { OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from '../Profile';
 
 interface Counts {
@@ -118,7 +118,13 @@ struct Index {
   @State editing: boolean = false;
   @State draft: string = '';
   @State fieldView: boolean = false;
-  @State portInput: string = '';
+  @State fields: EditField[] = [];
+  @State fieldOffset: number = 0;
+  @State fieldTotal: number = 0;
+  @State fieldInput: string = '';
+  @State selectedPath: string = '';
+  @State pageVersion: number = 0;
+  @State undoText: string = '';
   @State comparison: string = '';
   private edit: SourceEdit | null = null;
   @State busy: boolean = false;
@@ -217,38 +223,95 @@ struct Index {
     }
   }
 
+  private resetFields(): void {
+    this.pageVersion++;
+    this.edit?.clearPage();
+    this.fields = [];
+    this.fieldOffset = 0;
+    this.fieldTotal = 0;
+    this.fieldInput = '';
+    this.selectedPath = '';
+  }
+
+  private showPage(offset: number): void {
+    const edit = this.edit;
+    if (!edit || this.comparison) return;
+    const snapshot = this.draft;
+    this.resetFields();
+    const version = this.pageVersion;
+    this.fieldView = true;
+    try {
+      if (!this.offline()) throw new Error('online');
+      const page = edit.page(snapshot, offset,
+        (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
+        (b: ArrayBuffer): string => this.decodeDraft(b),
+        (data: ArrayBuffer, start: number): string => core.fields(data, start));
+      if (version !== this.pageVersion || this.edit !== edit || snapshot !== this.draft) return;
+      if (!this.offline()) throw new Error('online');
+      this.fields = page.fields;
+      this.fieldOffset = offset;
+      this.fieldTotal = page.total;
+      this.feedback = page.total ? '按源文件顺序编号。' : '草稿中没有可编辑字段。';
+    } catch (_) {
+      if (version !== this.pageVersion || this.edit !== edit) return;
+      this.resetFields();
+      this.fieldView = false;
+      this.feedback = '无法读取字段，请检查源文本并确认 VPN 已断开。';
+    }
+  }
+
   private changeDraft(text: string): void {
     if (!this.edit || text === this.draft) return;
     this.edit.invalidate();
+    if (this.fieldView) this.resetFields();
+    this.undoText = '';
     this.comparison = '';
     this.draft = text;
     this.feedback = this.sampleOnly ? '示例草稿已修改，仅在内存中生效。' : '草稿已修改，尚未应用。';
   }
 
-  private patchField(key: string, value: string): void {
+  private undoField(): void {
+    if (!this.edit || !this.undoText || this.comparison || !this.offline()) return;
+    const offset = this.fieldOffset;
+    this.changeDraft(this.undoText);
+    if (this.fieldView) this.showPage(offset);
+    else this.pageVersion++;
+    this.feedback = '已撤销上一次字段修改。';
+  }
+
+  private patchField(field: EditField, value: string, version: number): void {
     const edit = this.edit;
     const snapshot = this.draft;
-    if (!edit || !this.fieldView || this.comparison) return;
+    if (!edit || !this.fieldView || this.comparison || version !== this.pageVersion ||
+        field.path !== this.selectedPath) return;
+    const offset = this.fieldOffset;
     if (!this.offline()) {
       this.feedback = '请先确认 VPN 已断开。';
       return;
     }
     try {
-      const updated = edit.patch(snapshot, key, value,
+      const updated = edit.patch(snapshot, field.path, value,
         (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
         (b: ArrayBuffer): string => this.decodeDraft(b),
-        (data: ArrayBuffer, field: ArrayBuffer, scalar: ArrayBuffer): string => core.patch(data, field, scalar));
-      if (this.edit !== edit || this.draft !== snapshot || !this.offline()) throw new Error('stale');
+        (data: ArrayBuffer, path: ArrayBuffer, scalar: ArrayBuffer): string => core.patch(data, path, scalar));
+      if (this.edit !== edit || this.draft !== snapshot || version !== this.pageVersion || !this.offline()) {
+        throw new Error('stale');
+      }
       this.changeDraft(updated);
-      this.feedback = `${key} 已写入${this.sampleOnly ? '示例' : ''}草稿，尚未应用。`;
-      if (key === 'mixed-port') this.portInput = '';
+      this.undoText = snapshot;
+      this.showPage(offset);
+      this.feedback = `${field.label} 已写入${this.sampleOnly ? '示例' : ''}草稿，尚未应用。`;
     } catch (_) {
-      this.feedback = '未改动草稿。请检查顶层字段是否存在、新值是否合法且与原值不同。';
+      if (version === this.pageVersion) this.feedback = '草稿未改动。请检查新值是否有效且与原值不同，复杂写法请编辑源文本。';
     }
   }
 
   private previewEdit(): void {
     if (!this.edit || !this.profile || this.comparison) return;
+    if (this.fieldInput) {
+      this.feedback = '新值尚未写入，请先写入草稿或返回列表。';
+      return;
+    }
     if (!this.offline()) {
       this.feedback = '请先确认 VPN 已断开。';
       return;
@@ -264,11 +327,20 @@ struct Index {
         this.feedback = '配置未修改。';
         return;
       }
-      this.comparison = this.edit.preview(data, (a: ArrayBuffer, b: ArrayBuffer): string => {
+      this.resetFields();
+      this.fieldView = false;
+      const edit = this.edit;
+      const version = this.pageVersion;
+      const summary = edit.preview(data, (a: ArrayBuffer, b: ArrayBuffer): string => {
         const result = JSON.parse(core.inspect(b)) as Inspection;
         if (result.origin !== 'offline_profile' || result.status !== 'ok') throw new Error('invalid');
         return core.diff(a, b);
       });
+      if (version !== this.pageVersion || edit !== this.edit || !this.offline()) {
+        edit.invalidate();
+        throw new Error('stale');
+      }
+      this.comparison = summary + '\n摘要不含 DNS、节点、策略组成员和规则正文。';
       this.feedback = this.sampleOnly ? '仅替换内存中的示例。' : '仅替换应用内的 VPN 配置。';
     } catch (_) {
       this.feedback = '校验失败，已保留草稿和原配置。';
@@ -284,7 +356,8 @@ struct Index {
       this.edit = null;
       this.editing = false;
       this.fieldView = false;
-      this.portInput = '';
+      this.resetFields();
+      this.undoText = '';
       this.comparison = '';
       this.draft = '';
       this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
@@ -735,41 +808,92 @@ struct Index {
   }
 
   @Builder
-  flagField(label: string, key: string) {
+  fieldControl(field: EditField, version: number) {
+    Column({ space: 12 }) {
+      SectionTitle({ title: field.label })
+      if (field.kind === 'bool') {
+        Row({ space: 4 }) {
+          EfAction({ label: '开启', onPress: () => this.patchField(field, 'true', version) }).layoutWeight(1)
+          EfAction({ label: '关闭', onPress: () => this.patchField(field, 'false', version) }).layoutWeight(1)
+        }.width('100%')
+      } else if (field.kind === 'mode') {
+        Row({ space: 4 }) {
+          EfAction({ label: '规则', onPress: () => this.patchField(field, 'rule', version) }).layoutWeight(1)
+          EfAction({ label: '全局', onPress: () => this.patchField(field, 'global', version) }).layoutWeight(1)
+          EfAction({ label: '直连', onPress: () => this.patchField(field, 'direct', version) }).layoutWeight(1)
+        }.width('100%')
+      } else if (field.kind === 'dns-mode') {
+        EfAction({ label: '虚拟地址（fake-ip）', onPress: () => this.patchField(field, 'fake-ip', version) })
+        EfAction({ label: '真实地址（redir-host）', onPress: () => this.patchField(field, 'redir-host', version) })
+      } else if (field.kind === 'level') {
+        Select([{ value: 'debug' }, { value: 'info' }, { value: 'warning' }, { value: 'error' }, { value: 'silent' }])
+          .value('写入新级别').fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
+          .onSelect((index: number, value?: string) => { if (value) this.patchField(field, value, version); })
+      } else {
+        TextInput({ text: this.fieldInput, placeholder: field.kind === 'port' ? '1–65535' :
+          field.kind === 'server' ? '域名或 IP 地址' : field.kind === 'member' ? '节点或策略组名称' : '完整的单行规则' })
+          .fieldStyle().type(field.kind === 'port' ? InputType.Number : InputType.Normal)
+          .privacySensitive(true).accessibilityText(field.label + '新值')
+          .onChange((s: string) => {
+            if (version === this.pageVersion && field.path === this.selectedPath) this.fieldInput = s;
+          })
+        EfAction({ label: '写入草稿', actionEnabled: this.fieldInput.length > 0,
+          onPress: () => this.patchField(field, this.fieldInput, version) })
+      }
+      EfAction({ label: '返回列表', onPress: () => {
+        if (version === this.pageVersion) this.showPage(this.fieldOffset);
+      } })
+    }.width('100%')
+  }
+
+  @Builder
+  fieldEntry(field: EditField, version: number) {
+    EfAction({ label: field.label, onPress: () => {
+      if (version !== this.pageVersion || this.selectedPath) return;
+      this.selectedPath = field.path;
+      this.feedback = '新值仅写入草稿。';
+    } })
+  }
+
+  @Builder
+  pageNavigation(version: number) {
     Row({ space: 8 }) {
-      Detail({ value: label }).layoutWeight(1)
-      EfAction({ label: '开启', onPress: () => this.patchField(key, 'true') }).layoutWeight(1)
-      EfAction({ label: '关闭', onPress: () => this.patchField(key, 'false') }).layoutWeight(1)
+      EfAction({ label: '上一页', actionEnabled: this.fieldOffset > 0, onPress: () => {
+        if (version === this.pageVersion && !this.selectedPath) this.showPage(this.fieldOffset - PAGE_SIZE);
+      } }).layoutWeight(1)
+      Detail({ value: `${this.fieldOffset / PAGE_SIZE + 1} / ${Math.ceil(this.fieldTotal / PAGE_SIZE)}` })
+      EfAction({ label: '下一页', actionEnabled: this.fieldOffset + PAGE_SIZE < this.fieldTotal, onPress: () => {
+        if (version === this.pageVersion && !this.selectedPath) this.showPage(this.fieldOffset + PAGE_SIZE);
+      } }).layoutWeight(1)
     }.width('100%')
   }
 
   @Builder
   fieldEditor() {
-    Scroll() {
-      Column({ space: 12 }) {
-        Detail({ value: '路由模式' })
-        Row({ space: 4 }) {
-          EfAction({ label: '规则', onPress: () => this.patchField('mode', 'rule') }).layoutWeight(1)
-          EfAction({ label: '全局', onPress: () => this.patchField('mode', 'global') }).layoutWeight(1)
-          EfAction({ label: '直连', onPress: () => this.patchField('mode', 'direct') }).layoutWeight(1)
+    if (this.selectedPath) {
+      Scroll() {
+        Column() {
+          ForEach(this.fields, (item: EditField) => {
+            if (item.path === this.selectedPath) {
+              this.fieldControl(item, this.pageVersion)
+            }
+          }, (item: EditField): string => `${this.pageVersion}:${item.path}`)
         }.width('100%')
-        Detail({ value: '混合端口' })
-        Row({ space: 8 }) {
-          TextInput({ text: this.portInput, placeholder: '1–65535' }).fieldStyle().type(InputType.Number)
-            .layoutWeight(1).accessibilityText('新混合端口').onChange((s: string) => { this.portInput = s; })
-          EfAction({ label: '写入草稿', actionEnabled: this.portInput.length > 0,
-            onPress: () => this.patchField('mixed-port', this.portInput) }).layoutWeight(1)
-        }.width('100%')
-        this.flagField('局域网访问', 'allow-lan')
-        this.flagField('IPv6', 'ipv6')
-        Row({ space: 8 }) {
-          Detail({ value: '日志级别' }).layoutWeight(1)
-          Select([{ value: 'debug' }, { value: 'info' }, { value: 'warning' }, { value: 'error' }, { value: 'silent' }])
-            .value('写入新级别').fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-            .onSelect((index: number, value?: string) => { if (value) this.patchField('log-level', value); })
-        }.width('100%')
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }.layoutWeight(1).width('100%')
+      }.layoutWeight(1).width('100%')
+    } else {
+      if (this.fieldTotal > PAGE_SIZE) {
+        ForEach([this.pageVersion], (version: number) => {
+          this.pageNavigation(version)
+        }, (version: number): string => String(version))
+      }
+      List({ space: 6 }) {
+        ForEach(this.fields, (item: EditField) => {
+          ListItem() {
+            this.fieldEntry(item, this.pageVersion)
+          }
+        }, (item: EditField): string => `${this.pageVersion}:${item.path}`)
+      }.width('100%').layoutWeight(1)
+    }
   }
 
   @Builder
@@ -795,17 +919,24 @@ struct Index {
         }.width('100%')
         Row({ space: 4 }) {
           EfAction({ label: '源文本', selected: !this.fieldView,
-            onPress: () => { this.fieldView = false; this.portInput = ''; } }).layoutWeight(1)
-          EfAction({ label: '顶层字段', selected: this.fieldView,
-            onPress: () => { this.fieldView = true; } }).layoutWeight(1)
+            onPress: () => { if (this.fieldView) { this.fieldView = false; this.resetFields(); } } }).layoutWeight(1)
+          EfAction({ label: '字段', selected: this.fieldView,
+            onPress: () => { if (!this.fieldView) this.showPage(0); } }).layoutWeight(1)
+          if (this.undoText) {
+            EfAction({ label: '撤销', onPress: () => this.undoField() }).layoutWeight(1)
+          }
         }.width('100%')
         if (this.fieldView) {
           this.fieldEditor()
         } else {
-          TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily('monospace')
-            .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
-            .privacySensitive(true).accessibilityText('配置源文本')
-            .onChange((text: string) => { this.changeDraft(text); })
+          ForEach([this.pageVersion], (version: number) => {
+            TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily('monospace')
+              .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
+              .privacySensitive(true).accessibilityText('配置源文本')
+              .onChange((text: string) => {
+                if (version === this.pageVersion && !this.fieldView && !this.comparison) this.changeDraft(text);
+              })
+          }, (version: number): string => String(version))
         }
       }
     }.padding(16).width('100%').height('100%').constraintSize({ maxWidth: 720 })

@@ -60,6 +60,48 @@ class FixtureInstrumentation : Instrumentation() {
             check(model.draft == "proxies: [" && model.comparison == null)
             check(model.connectableProfile == null && !model.feedback.contains("proxies"))
         }
+        val paged = "# 手工修改\r\nsecret: private\r\ndns:\r\n  ipv6: false\r\nrules:\r\n" +
+            "  - DOMAIN,private.example,DIRECT\r\n".repeat(33)
+        lateinit var first: FieldPage
+        runOnMainSync {
+            model.updateDraft(paged)
+            model.loadFields()
+        }
+        awaitIdle()
+        runOnMainSync {
+            first = checkNotNull(model.fieldPage)
+            check(first.total == 34 && first.next == 32 && first.nested.first().label == "DNS · IPv6 开关")
+            check(first.nested.none { it.label.contains("private") || it.path.contains("private") })
+            model.loadFields(32, first)
+        }
+        awaitIdle()
+        runOnMainSync {
+            val last = checkNotNull(model.fieldPage)
+            check(last.next == null && last.nested.map { it.label } == listOf("规则 32", "规则 33"))
+            model.patchDraft("dns.ipv6", "true", first)
+            check(!model.busy && model.draft == paged)
+            model.loadFields(0, last)
+        }
+        awaitIdle()
+        runOnMainSync {
+            val fresh = checkNotNull(model.fieldPage)
+            check(fresh !== first)
+            model.patchDraft("dns.ipv6", "true", fresh)
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.draft == paged.replaceFirst("false", "true") && model.fieldPage == null)
+            check(model.comparison == null && model.connectableProfile == null)
+            model.loadFields()
+        }
+        awaitIdle()
+        runOnMainSync {
+            val stale = checkNotNull(model.fieldPage)
+            model.updateDraft(manual)
+            model.loadFields(32, stale)
+            model.patchDraft("rule.0", "MATCH,DIRECT", stale)
+            check(model.fieldPage == null && model.draft == manual && !model.busy)
+        }
         for (apply in listOf(false, true)) {
             runOnMainSync {
                 if (model.draft == null) model.beginEdit()
@@ -85,6 +127,28 @@ class FixtureInstrumentation : Instrumentation() {
     }
 
     private fun exerciseFields() {
+        val sample = checkNotNull(NativeProfile.sample()).decodeToString(throwOnInvalidSequence = true)
+        val paths = generateSequence(draftFields(sample, 0)) { page ->
+            page.next?.let { draftFields(sample, it) }
+        }.flatMap { it.nested.asSequence() }.map { it.path }.toSet()
+        for ((key, before, after) in listOf(
+            Triple("dns.enable", "true", "false"), Triple("dns.enhanced-mode", "fake-ip", "redir-host"),
+            Triple("node.1.port", "8443", "8444"),
+            Triple("node.0.server", "tokyo.sample.example", "edge.sample.example"),
+            Triple("group.0.member.0", "自动选择", "REJECT"),
+            Triple("rule.0", "DOMAIN-SUFFIX,ads.sample.example,REJECT", "DOMAIN-SUFFIX,ads.sample.example,DIRECT"),
+        )) {
+            check(key in paths)
+            val next = patchedDraft(sample, key, after)
+            check(patchedDraft(next, key, before) == sample)
+        }
+        check(NativeProfile.fields(sample.encodeToByteArray(), -1) == null)
+        check(runCatching { draftFields(sample, Int.MAX_VALUE) }.isFailure)
+        check(runCatching { draftFields("# \uD800\nmode: rule", 0) }.isFailure)
+        for ((key, value) in listOf("node.0.password" to "private", "node.0.port" to "65536",
+            "rule.0" to "MATCH,DIRECT\nsecret: x", "group.0.member.0" to "界".repeat(342))) {
+            check(runCatching { patchedDraft(sample, key, value) }.isFailure)
+        }
         val prefix = "# 草稿 🔒\r\nmode: \"rule\"  # keep\r\nmixed-port: 7890\r\n"
         val tail = "allow-lan: false\r\nipv6: false\r\nlog-level: 'info'\r\ndns:\r\n  ipv6: false"
         var source = prefix + tail

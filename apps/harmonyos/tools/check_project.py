@@ -86,9 +86,13 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'diff', 'patch', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
-    assert 'owned_json(env, cn_profile_patch_json(' in (CPP / 'binding.c').read_text()
-    assert 'cn_profile_diff_json(' in (CPP / 'binding.c').read_text()
+    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    binding = (CPP / 'binding.c').read_text()
+    for method in ('fields', 'patch', 'diff'):
+        assert f'owned_json(env, cn_profile_{method}_json(' in binding
+    assert 'key_len > 32' in binding and 'value_len > 1024' in binding
+    assert 'offset != (size_t)offset' in binding and binding.count('length > 262144') >= 2
+    assert 'fields: (draft: ArrayBuffer, offset: number) => string' in (package_path / package['types']).read_text()
     assert 'this.edit.resolve(apply, apply && this.offline()' in ui
     assert 'this.editing || this.sampleOnly || !this.imported' in ui
     assert 'this.accept(data, false, true)' in ui and 'this.accept(data, save, !save)' in ui

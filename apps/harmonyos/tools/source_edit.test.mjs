@@ -11,6 +11,86 @@ const unexpected = () => assert.fail('unexpected cache access');
 
 const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 
+const page = (fields, total = fields.length, next = null) => JSON.stringify({ fields, total, next });
+const rule = i => ({ path: `rule.${i}`, kind: 'rule' });
+
+test('field pages are bounded, sanitized and tied to the current draft and revision', () => {
+  const edit = new SourceEdit(base, false);
+  const text = 'rules:\n' + '  - MATCH,DIRECT\n'.repeat(33);
+  const first = page(Array.from({ length: 32 }, (_, i) => rule(i)), 33, 32);
+  const last = page([{ ...rule(32), label: 'private', value: 'private' }], 33);
+  const load = (offset, json) => edit.page(text, offset, bytes, decode, (draft, start) => {
+    assert.deepEqual(draft, bytes(text));
+    assert.equal(start, offset);
+    return json;
+  });
+  assert.equal(load(0, first).next, 32);
+  assert.deepEqual(load(32, last).fields, [{ ...rule(32), label: '第 33 条规则' }]);
+  const stale = (draft, key) => assert.throws(() => edit.patch(draft, key, 'MATCH,REJECT', bytes, decode, unexpected), /stale page/);
+  stale(text, 'rule.0');
+  stale(text + '# changed', 'rule.32');
+  edit.invalidate();
+  stale(text, 'rule.32');
+  assert.throws(() => edit.page(text, 0, bytes, decode, () => {
+    load(32, last);
+    return first;
+  }), /stale page/);
+  assert.throws(() => edit.patch(text, 'rule.32', 'MATCH,REJECT', bytes, decode, () => {
+    edit.invalidate();
+    return '{}';
+  }), /stale page/);
+  for (const bad of [page([rule(0)], 33, 1), page([rule(0)], 1, 1), page([rule(0), rule(0)]),
+    page([rule('01')]), page([rule(262144)]), page([{ path: 'node.0.password', kind: 'server' }]),
+    page([{ path: 'dns.enable', kind: 'port' }]), page([rule(0)], 0.5), '{']) {
+    assert.throws(() => load(0, bad));
+  }
+  assert.throws(() => edit.page('\ud800', 0, bytes, decode, unexpected), /encoding/);
+  assert.throws(() => edit.page(text, -1, bytes, decode, unexpected), /invalid page/);
+});
+
+test('nested values replace one UTF-8 span, preserving manual changes and rejecting invalid input', () => {
+  const edit = new SourceEdit(base, true);
+  for (const [path, kind, old, value, bad] of [
+    ['dns.enable', 'bool', 'true', 'false', 'yes'], ['dns.ipv6', 'bool', 'false', 'true', '1'],
+    ['dns.enhanced-mode', 'dns-mode', 'fake-ip', 'redir-host', 'auto'],
+    ['node.0.port', 'port', '8443', '443', '65536'],
+    ['node.0.server', 'server', 'long.example.invalid', 'edge.example.invalid', '\ud800'],
+    ['group.0.member.0', 'member', '自动选择🌍', '香港节点', '界'.repeat(342)],
+    ['rule.0', 'rule', 'DOMAIN-SUFFIX,example.invalid,REJECT', 'MATCH,DIRECT', 'MATCH,DIRECT\nsecret: x']
+  ]) {
+    const prefix = '\uFEFF# 手改 🌍\r\n  - "';
+    const suffix = '" # keep\r\n';
+    const text = prefix + old + suffix;
+    const start = bytes(prefix).byteLength;
+    edit.page(text, 0, bytes, decode, () => page([{ path, kind }]));
+    assert.throws(() => edit.patch(text, path, bad, bytes, decode, unexpected), /invalid/);
+    assert.throws(() => edit.patch(text, path, value, bytes, decode, () => JSON.stringify({
+      start: 1, end: start + bytes(old).byteLength, replacement: value })));
+    const result = edit.patch(text, path, value, bytes, decode, (draft, key, scalar) => {
+      assert.deepEqual(draft, bytes(text));
+      assert.equal(decode(key), path);
+      assert.equal(decode(scalar), value);
+      return JSON.stringify({ start, end: start + bytes(old).byteLength, replacement: value });
+    });
+    assert.equal(result, prefix + value + suffix);
+    assert.throws(() => edit.patch(text, path, value, bytes, decode, unexpected), /stale page/);
+  }
+});
+
+test('draft invalidation during comparison or final cache check prevents publication', () => {
+  const edit = new SourceEdit(base, false);
+  assert.throws(() => edit.preview(next, () => {
+    edit.invalidate();
+    return compare();
+  }), /stale edit/);
+  assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
+  edit.preview(next, compare);
+  assert.throws(() => edit.resolve(true, true, base, () => {
+    edit.invalidate();
+    return base;
+  }, unexpected), /stale edit/);
+});
+
 test('field edits patch the latest UTF-8 snapshot only, invalidating any preview', () => {
   const edit = new SourceEdit(base, true);
   let text = '\uFEFF# 手改 🌍\r\nmode: "rule" # keep\r\nmixed-port: 7890\r\nallow-lan: false\r\nipv6: false\r\nlog-level: info\r\ndns:\r\n  ipv6: false';
