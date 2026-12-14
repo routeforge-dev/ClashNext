@@ -580,6 +580,9 @@ struct PendingDiffBannerView: View {
                 if let old = diff.old_mode, let new = diff.new_mode, old != new {
                     Text("模式 \(old) → \(new)")
                 }
+                ForEach(diff.settingChangeRows, id: \.self) { row in
+                    Text(verbatim: row).font(.callout.monospacedDigit()).privacySensitive()
+                }
                 let addedNodes = diff.nodes?.added.count ?? 0
                 let removedNodes = diff.nodes?.removed.count ?? 0
                 let changedNodes = diff.nodes?.changed.count ?? 0
@@ -611,6 +614,13 @@ private struct ProfileSourceEditor: View {
             Text(store.offlineForEditing ? store.sourceFeedback : "请先断开连接。")
                 .font(.callout)
                 .accessibilityIdentifier("source-feedback")
+            if store.currentProfile?.format == .clash {
+                ClashDraftFields(store: store)
+                    .disabled(store.isCheckingProfile || !store.offlineForEditing)
+                    .privacySensitive()
+                    .opacity(phase == .background ? 0 : 1)
+                InstrumentRule()
+            }
             TextEditor(text: Binding(get: { store.sourceDraft ?? "" }, set: { store.updateSourceDraft($0) }))
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
@@ -637,6 +647,78 @@ private struct ProfileSourceEditor: View {
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 720, minHeight: 420, idealHeight: 560)
         #endif
+    }
+}
+
+@MainActor
+private struct ClashDraftFields: View {
+    let store: ClashNextStore
+    @State private var key = "mode"
+    @State private var value = ""
+
+    private var valid: Bool {
+        if key == "mixed-port" {
+            guard let port = UInt16(value), port > 0 else { return false }
+            return String(port) == value
+        }
+        return !value.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            InstrumentActionRow {
+                Picker("顶层字段", selection: $key) {
+                    ForEach(["mode", "mixed-port", "allow-lan", "ipv6", "log-level"], id: \.self) {
+                        Text(verbatim: $0).tag($0)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: key) {
+                    value = (key == "allow-lan" || key == "ipv6") ? "false" : ""
+                }
+                .accessibilityIdentifier("source-field")
+                Button("写入草稿") {
+                    Task { [key, value] in
+                        await store.patchSourceDraft(key: key, value: value)
+                    }
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(!valid)
+                .accessibilityIdentifier("source-field-write")
+            }
+            Group {
+                switch key {
+                case "mixed-port":
+                    TextField("新端口 1–65535", text: $value)
+                        .font(.body.monospacedDigit())
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                case "log-level":
+                    Picker("新日志级别", selection: $value) {
+                        Text("请选择").tag("")
+                        ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
+                            Text(verbatim: $0).tag($0)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                case "mode":
+                    Picker("新模式", selection: $value) {
+                        Text("未选").tag("")
+                        Text("规则").tag("rule")
+                        Text("全局").tag("global")
+                        Text("直连").tag("direct")
+                    }
+                    .pickerStyle(.segmented)
+                default:
+                    Toggle(isOn: Binding(get: { value == "true" }, set: { value = String($0) })) {
+                        Text(key == "ipv6" ? "新值 · 启用 IPv6" : "新值 · 允许局域网访问")
+                    }
+                    .toggleStyle(.switch)
+                }
+            }
+            .accessibilityIdentifier("source-field-\(key)")
+        }
     }
 }
 
