@@ -1,0 +1,194 @@
+import Foundation
+import NetworkExtension
+import WidgetKit
+
+/// Real system-tunnel phase as reported by NetworkExtension. Shared by the
+/// app (App Intents) and the ClashNextWidgets extension; never synthesised.
+enum TunnelPhase: String, Sendable, CaseIterable {
+    /// No ClashNext VPN configuration is installed (or VPN access was not authorized).
+    case notConfigured
+    /// The configuration exists but is not the enabled VPN configuration.
+    case disabled
+    /// Preferences could not be read or more than one ClashNext configuration exists.
+    case unavailable
+    case invalid
+    case disconnected
+    case connecting
+    case connected
+    case reasserting
+    case disconnecting
+
+    init(status: NEVPNStatus) {
+        switch status {
+        case .connected: self = .connected
+        case .connecting: self = .connecting
+        case .reasserting: self = .reasserting
+        case .disconnecting: self = .disconnecting
+        case .disconnected: self = .disconnected
+        case .invalid: self = .invalid
+        @unknown default: self = .invalid
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .notConfigured: "未授权"
+        case .disabled: "未启用"
+        case .unavailable: "状态不可用"
+        case .invalid: "配置无效"
+        case .disconnected: "未连接"
+        case .connecting: "正在连接"
+        case .connected: "已连接"
+        case .reasserting: "正在重连"
+        case .disconnecting: "正在断开"
+        }
+    }
+
+    /// The tunnel is up or on its way up; toggling means "disconnect".
+    var isActive: Bool {
+        self == .connected || self == .connecting || self == .reasserting
+    }
+
+    /// Only the app can fix this state (install/authorize/enable the VPN configuration).
+    var requiresApp: Bool {
+        self == .notConfigured || self == .disabled || self == .unavailable || self == .invalid
+    }
+}
+
+/// Drives the installed ClashNext `NETunnelProviderManager` directly. It never
+/// creates or saves a VPN configuration: authorization stays in the app.
+actor TunnelControl {
+    static let shared = TunnelControl()
+
+    enum Failure: Error, Equatable, CustomLocalizedStringResourceConvertible {
+        case notConfigured
+        case notEnabled
+        case invalidConfiguration
+        case multipleConfigurations
+        case directRequiresApp
+        case preferences(String)
+        case start(String)
+
+        /// The fix is in the app (VPN authorization / configuration), so callers must open it.
+        var requiresApp: Bool {
+            switch self {
+            case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp:
+                true
+            case .preferences, .start:
+                false
+            }
+        }
+
+        var localizedStringResource: LocalizedStringResource {
+            switch self {
+            case .notConfigured:
+                "尚未安装或授权 ClashNext VPN 配置。请打开 ClashNext 连接一次以完成授权。"
+            case .notEnabled:
+                "ClashNext VPN 配置未启用。请打开 ClashNext 重新连接。"
+            case .invalidConfiguration:
+                "ClashNext VPN 配置无效。请打开 ClashNext 重新连接。"
+            case .multipleConfigurations:
+                "存在多个 ClashNext VPN 配置。请打开 ClashNext 检查 VPN 设置。"
+            case .directRequiresApp:
+                "Direct 版需要在 ClashNext 中启动系统扩展。请打开 ClashNext 连接。"
+            case .preferences(let message):
+                "无法读取 VPN 配置：\(message)"
+            case .start(let message):
+                "无法启动系统隧道：\(message)"
+            }
+        }
+    }
+
+    private struct LoadedManagers: @unchecked Sendable {
+        let values: [NETunnelProviderManager]
+    }
+
+    /// Provider bundle identifier of the ClashNext packet tunnel. Direct Edition
+    /// and the widget extension declare it in Info.plist; the store app derives it.
+    nonisolated static func providerBundleIdentifier(in bundle: Bundle = .main) -> String? {
+        if let explicit = bundle.object(forInfoDictionaryKey: "CNProviderBundleIdentifier") as? String,
+           !explicit.isEmpty {
+            return explicit
+        }
+        return bundle.bundleIdentifier.map { $0 + ".tunnel" }
+    }
+
+    /// Ask every system surface (widgets, Control Center controls) to re-read the real state.
+    nonisolated static func reloadSurfaces() {
+        WidgetCenter.shared.reloadAllTimelines()
+        #if os(iOS)
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadAllControls()
+        }
+        #endif
+    }
+
+    func phase() async -> TunnelPhase {
+        do {
+            guard let manager = try await installedManager() else { return .notConfigured }
+            let phase = TunnelPhase(status: manager.connection.status)
+            if !manager.isEnabled && !phase.isActive { return .disabled }
+            return phase
+        } catch {
+            return .unavailable
+        }
+    }
+
+    func connect() async throws -> TunnelPhase {
+        let manager = try await requireManager()
+        let current = TunnelPhase(status: manager.connection.status)
+        if current.isActive { return current }
+        if current == .invalid { throw Failure.invalidConfiguration }
+        guard manager.isEnabled else { throw Failure.notEnabled }
+        #if os(macOS) && CN_MACOS_DIRECT
+        // The system extension needs the profile bytes handed over by the app.
+        throw Failure.directRequiresApp
+        #else
+        do {
+            try manager.connection.startVPNTunnel()
+        } catch {
+            throw Failure.start(error.localizedDescription)
+        }
+        return TunnelPhase(status: manager.connection.status)
+        #endif
+    }
+
+    func disconnect() async throws -> TunnelPhase {
+        guard let manager = try await installedManager() else { return .notConfigured }
+        let current = TunnelPhase(status: manager.connection.status)
+        guard current.isActive else { return current }
+        manager.connection.stopVPNTunnel()
+        return TunnelPhase(status: manager.connection.status)
+    }
+
+    func toggle() async throws -> TunnelPhase {
+        let current = await phase()
+        return current.isActive ? try await disconnect() : try await connect()
+    }
+
+    private func requireManager() async throws -> NETunnelProviderManager {
+        guard let manager = try await installedManager() else { throw Failure.notConfigured }
+        return manager
+    }
+
+    private func installedManager() async throws -> NETunnelProviderManager? {
+        guard let providerID = Self.providerBundleIdentifier() else { throw Failure.notConfigured }
+        let loaded: Result<LoadedManagers, Failure> = await withCheckedContinuation { continuation in
+            NETunnelProviderManager.loadAllFromPreferences { @Sendable managers, error in
+                if let error {
+                    continuation.resume(returning: .failure(.preferences(error.localizedDescription)))
+                } else {
+                    continuation.resume(returning: .success(LoadedManagers(values: managers ?? [])))
+                }
+            }
+        }
+        let matches = try loaded.get().values.filter {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID
+        }
+        switch matches.count {
+        case 0: return nil
+        case 1: return matches[0]
+        default: throw Failure.multipleConfigurations
+        }
+    }
+}

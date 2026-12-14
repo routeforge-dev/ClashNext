@@ -1,0 +1,90 @@
+import AppIntents
+import Foundation
+
+// Compiled into the app targets and the ClashNextWidgets extension
+// (CN_WIDGET_EXTENSION). In the app, a state only the app can fix
+// (VPN not installed/authorized/enabled) asks the system to continue in the
+// foreground; it never creates or authorizes a VPN configuration itself.
+
+#if CN_WIDGET_EXTENSION
+protocol TunnelControlIntent: AppIntent {}
+#else
+protocol TunnelControlIntent: ForegroundContinuableIntent {}
+#endif
+
+extension TunnelControlIntent {
+    func runTunnelAction(
+        _ action: @Sendable () async throws -> TunnelPhase
+    ) async throws -> TunnelPhase {
+        defer { TunnelControl.reloadSurfaces() }
+        do {
+            return try await action()
+        } catch let failure as TunnelControl.Failure where failure.requiresApp {
+            #if CN_WIDGET_EXTENSION
+            throw failure
+            #else
+            throw needsToContinueInForegroundError(IntentDialog(failure.localizedStringResource))
+            #endif
+        }
+    }
+}
+
+struct ConnectIntent: TunnelControlIntent {
+    static let title: LocalizedStringResource = "连接 ClashNext"
+    static let description = IntentDescription("使用已授权的 ClashNext VPN 配置启动系统隧道。")
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let phase = try await runTunnelAction { try await TunnelControl.shared.connect() }
+        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+    }
+}
+
+struct DisconnectIntent: TunnelControlIntent {
+    static let title: LocalizedStringResource = "断开 ClashNext"
+    static let description = IntentDescription("停止 ClashNext 系统隧道。")
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let phase = try await runTunnelAction { try await TunnelControl.shared.disconnect() }
+        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+    }
+}
+
+struct ToggleConnectionIntent: TunnelControlIntent {
+    static let title: LocalizedStringResource = "切换 ClashNext 连接"
+    static let description = IntentDescription("已连接时断开，未连接时连接 ClashNext 系统隧道。")
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let phase = try await runTunnelAction { try await TunnelControl.shared.toggle() }
+        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+    }
+}
+
+struct ConnectionStatusIntent: AppIntent {
+    static let title: LocalizedStringResource = "ClashNext 连接状态"
+    static let description = IntentDescription("返回 ClashNext 系统隧道的当前状态，例如已连接、未连接或正在连接。")
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let phase = await TunnelControl.shared.phase()
+        return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+    }
+}
+
+/// Backs the iOS 18 Control Center toggle; the system sets `value` to the requested state.
+@available(iOS 18.0, macOS 15.0, *)
+struct SetConnectionIntent: SetValueIntent, TunnelControlIntent {
+    static let title: LocalizedStringResource = "设置 ClashNext 连接"
+    static let isDiscoverable = false
+
+    @Parameter(title: "已连接")
+    var value: Bool
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        let connect = value
+        _ = try await runTunnelAction {
+            connect ? try await TunnelControl.shared.connect() : try await TunnelControl.shared.disconnect()
+        }
+        return .result()
+    }
+}

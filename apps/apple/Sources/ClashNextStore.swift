@@ -948,7 +948,9 @@ final class ClashNextStore {
 
     func updateTunnelStatus() {
         let connection = installedTunnelManager?.connection
+        let previousStatus = vpnStatus
         vpnStatus = connection?.status
+        if vpnStatus != previousStatus { TunnelControl.reloadSurfaces() }
         ensurePollingState()
         if isSystemTunnelConnected {
             tunnelNotice = nil
