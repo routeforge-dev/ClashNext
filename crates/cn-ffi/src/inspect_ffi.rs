@@ -38,7 +38,7 @@ pub unsafe extern "C" fn cn_profile_patch_json(
     json_result(|| {
         if profile.is_null() || key.is_null() || value.is_null()
             || !(1..=cn_ir::edit::EDIT_LIMIT).contains(&len)
-            || !(1..=16).contains(&key_len) || !(1..=16).contains(&value_len)
+            || !(1..=32).contains(&key_len) || !(1..=1024).contains(&value_len)
         {
             return None;
         }
