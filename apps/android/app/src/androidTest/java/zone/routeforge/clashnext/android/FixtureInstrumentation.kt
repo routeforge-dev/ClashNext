@@ -33,6 +33,10 @@ class FixtureInstrumentation : Instrumentation() {
             val tile = targetContext.packageManager.getServiceInfo(
                 android.content.ComponentName(targetContext, ConnectionTileService::class.java), 0)
             check(tile.exported && tile.permission == android.Manifest.permission.BIND_QUICK_SETTINGS_TILE)
+            val request = org.json.JSONObject().put("connection_id", 42).put("protocol", "https")
+                .put("url", "https://fixture.invalid/private").put("user_agent", "hidden")
+            check(requestSummary(request) == "#42 / HTTPS / — / —")
+            check(requestSummary(request.put("method", "GET").put("status", 204)) == "#42 / HTTPS / GET / 204")
             check(Phase.entries.map(::tileLabel) == listOf("未连接", "正在连接", "已连接", "正在断开"))
             // The widget never invents data: no live snapshot means "未采样".
             check(widgetReading(VpnState()) == WidgetReading(Phase.Offline, "未采样", "未采样"))

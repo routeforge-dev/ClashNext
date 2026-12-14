@@ -29,7 +29,7 @@ PersistentStorage.persistProp('appearance', 'system');
 
 @Builder function eyebrow(label: string) {
   Text(`// ${label}`).fontFamily('Saira').fontWeight(FontWeight.Bold).fontSize(11)
-    .letterSpacing(1.54).fontColor($r('app.color.secondary')).accessibilityLevel('no')
+    .letterSpacing(0).fontColor($r('app.color.secondary')).accessibilityLevel('no')
 }
 
 @Builder function cutCorner() {
@@ -47,7 +47,7 @@ struct SectionTitle {
     Column({ space: 2 }) {
       if (this.label) {
         Text(`// ${this.label}`).fontFamily('Saira').fontWeight(FontWeight.Bold).fontSize(11)
-          .letterSpacing(1.54).fontColor($r('app.color.secondary')).accessibilityLevel('no')
+          .letterSpacing(0).fontColor($r('app.color.secondary')).accessibilityLevel('no')
       }
       Text(this.title).fontSize(this.large ? 30 : 19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -91,6 +91,7 @@ struct EfAction {
         .borderRadius(0).fontSize(14).fontWeight(this.primary || this.selected ? FontWeight.Bold : FontWeight.Medium)
         .backgroundColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.accent') : $r('app.color.tint'))
         .fontColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.ink'))
+        .border({ width: this.actionEnabled && (this.primary || this.selected) ? 1.5 : 0, color: $r('app.color.command') })
         .accessibilityText(this.label + (this.selected ? '，已选中' : ''))
         .enabled(this.actionEnabled).onClick(() => this.onPress())
       cutCorner()
@@ -105,8 +106,9 @@ struct Index {
   @State active: number = 0;
   @State summary: string = '';
   @State feedback: string = '';
-  private titles: string[] = ['运行总览', '路由策略', '实时连接', '配置管理', '工具与设置'];
-  private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'LIVE CONNECTIONS', 'PROFILE MANAGEMENT', 'TOOLS & SETTINGS'];
+  @State showTools: boolean = false;
+  private titles: string[] = ['运行总览', '路由策略', '请求与实时连接', '配置管理'];
+  private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'REQUESTS', 'PROFILE MANAGEMENT'];
   @State imported: boolean = false;
   @State busy: boolean = false;
   @State host: string = '';
@@ -338,12 +340,13 @@ struct Index {
   tab(index: number, title: string, label: string) {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column({ space: 2 }) {
-        Text(label).fontSize(9).fontFamily('Saira').letterSpacing(0.7).fontWeight(FontWeight.Bold)
+        Text(label).fontSize(9).fontFamily('Saira').letterSpacing(0).fontWeight(FontWeight.Bold)
           .fontColor(this.active === index ? $r('app.color.command') : $r('app.color.secondary'))
           .accessibilityLevel('no').textAlign(TextAlign.Center)
         Text(title).fontSize(14).fontWeight(this.active === index ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.active === index ? $r('app.color.command') : $r('app.color.ink')).textAlign(TextAlign.Center)
       }.justifyContent(FlexAlign.Center).width('100%').height('100%').padding({ left: 2, right: 2 })
+        .border({ width: this.active === index ? 1.5 : 0, color: $r('app.color.command') })
         .backgroundColor(this.active === index ? $r('app.color.accent') : $r('app.color.surface'))
       cutCorner()
     }.width('100%').height('100%').padding(3)
@@ -354,12 +357,12 @@ struct Index {
   commandBar() {
     Row({ space: 12 }) {
       Text('ClashNext').layoutWeight(1).fontSize(18).fontWeight(FontWeight.Bold).fontFamily('Saira')
-        .letterSpacing(1).fontColor($r('app.color.command_text'))
+        .letterSpacing(0).fontColor($r('app.color.command_text'))
       Text(this.vpnStatus()).fontSize(12).fontColor($r('app.color.command_text'))
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .border({ width: 1, color: $r('app.color.command_muted') })
     }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
-      .backgroundColor($r('app.color.command'))
+      .backgroundColor($r('app.color.graphite'))
   }
 
   private count(value: number | undefined, unit: string = ''): string {
@@ -462,6 +465,15 @@ struct Index {
   connections() {
     Column({ space: 16 }) {
       if (this.view) {
+        if (this.view.recentRequests) {
+          Column({ space: 8 }) {
+            SectionTitle({ title: '最近请求', label: 'RECENT REQUESTS' })
+            if (!this.view.recentRequests.length) { this.emptyState('未采样') }
+            ForEach(this.view.recentRequests, (line: string) => {
+              Detail({ value: line })
+            }, (line: string, index: number) => index.toString() + ':' + line)
+          }.alignItems(HorizontalAlign.Start).panel()
+        }
         if (this.inspecting && this.reply) {
           Column({ space: 8 }) {
             SectionTitle({ title: `路由详情 / #${this.inspecting}`, label: 'ROUTE DETAILS' })
@@ -499,6 +511,7 @@ struct Index {
     Column() {
       Column({ space: 12 }) {
         SectionTitle({ title: '本地 Clash YAML', label: 'LOCAL CLASH YAML' })
+        EfAction({ label: '工具与设置', onPress: () => { this.showTools = true; } })
         if (this.imported) {
           Detail({ value: this.summary })
         } else {
@@ -522,6 +535,7 @@ struct Index {
   @Builder
   tools() {
     Column({ space: 16 }) {
+      EfAction({ label: '返回配置', onPress: () => { this.showTools = false; } })
       Column({ space: 12 }) {
         SectionTitle({ title: '接管方式', label: 'TAKEOVER' })
         Text('系统 VPN').fontColor($r('app.color.ink'))
@@ -556,7 +570,8 @@ struct Index {
     Column() {
       this.commandBar()
       Column() {
-        SectionTitle({ title: this.titles[this.active], label: this.sections[this.active], large: true })
+        SectionTitle({ title: this.showTools ? '工具与设置' : this.titles[this.active],
+          label: this.showTools ? 'TOOLS & SETTINGS' : this.sections[this.active], large: true })
       }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 16, bottom: 2 })
       Tabs({ barPosition: BarPosition.End, index: this.active }) {
         TabContent() {
@@ -567,17 +582,19 @@ struct Index {
         }.tabBar(this.tab(1, '策略', 'POLICY'))
         TabContent() {
           Scroll() { this.connections() }.align(Alignment.Top)
-        }.tabBar(this.tab(2, '连接', 'LINKS'))
+        }.tabBar(this.tab(2, '请求', 'REQUESTS'))
         TabContent() {
-          Scroll() { this.profilePage() }.align(Alignment.Top)
+          if (this.showTools) {
+            Scroll() { this.tools() }.align(Alignment.Top)
+          } else {
+            Scroll() { this.profilePage() }.align(Alignment.Top)
+          }
         }.tabBar(this.tab(3, '配置', 'PROFILE'))
-        TabContent() {
-          Scroll() { this.tools() }.align(Alignment.Top)
-        }.tabBar(this.tab(4, '更多', 'MORE'))
       }.layoutWeight(1).barMode(BarMode.Fixed).barHeight(60).animationDuration(0)
         .barBackgroundColor($r('app.color.surface')).divider({ strokeWidth: 1, color: $r('app.color.edge') })
         .onChange((index: number) => {
           this.active = index;
+          this.showTools = false;
           if (index <= 2) { this.refresh(); }
         })
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
