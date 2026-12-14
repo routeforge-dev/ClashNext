@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class InspectorTests: XCTestCase {
@@ -32,6 +33,12 @@ final class InspectorTests: XCTestCase {
 
     @MainActor
     func testInstrumentWorkbenchDocumentPickerSampleRuntimeAndLiveTrace() throws {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let initialOrientation = XCUIDevice.shared.orientation
+        if isPad { XCUIDevice.shared.orientation = .portrait }
+        defer {
+            if isPad && initialOrientation != .unknown { XCUIDevice.shared.orientation = initialOrientation }
+        }
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -105,6 +112,23 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(ruleSummary.label.contains("流媒体"))
 
         capture("Live-route-trace", app: app)
+
+        if isPad {
+            let readout = app.staticTexts["workbench-runtime-readout"].firstMatch
+            XCTAssertLessThan(app.frame.width, 900)
+            XCTAssertFalse(readout.exists)
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(readout.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(app.frame.width, 900)
+            XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
+            XCTAssertTrue(ruleSummary.label.contains("流媒体"))
+            capture("Wide-live-route-trace", app: app)
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(app.buttons["返回配置"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(readout.exists)
+            XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
+            XCTAssertTrue(ruleSummary.label.contains("流媒体"))
+        }
 
         // 6. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
