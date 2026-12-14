@@ -37,6 +37,11 @@ jobs:
           persist-credentials: false
       - name: Check Stage project and ArkTS bindings
         run: python3 -I apps/harmonyos/tools/check_project.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify offline source edit transactions
+        run: node --experimental-strip-types --test apps/harmonyos/tools/source_edit.test.mjs
       - name: Install OpenHarmony 5.0.0.71 native SDK
         working-directory: ${{ runner.temp }}
         run: |
