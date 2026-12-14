@@ -75,8 +75,11 @@ public sealed partial class MainWindow : Window
         // Hold a read-only share across hashing and startup in StartVerified too.
         using var file = File.OpenRead(path);
         if (file.Length is < 1 or > 8388608) throw new InvalidDataException();
-        reviewedHash = Convert.ToHexString(await SHA256.HashDataAsync(file));
-        identity = $"{Format(path)} · SHA-256 {reviewedHash[..12]}";
+        var hash = Convert.ToHexString(await SHA256.HashDataAsync(file));
+        var label = $"{Format(path)} · SHA-256 {hash[..12]}";
+        if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
+        reviewedHash = hash;
+        identity = label;
         ruleStore = null; RuleReceipt.Text = "尚未为此配置启用签名规则。";
         profilePath = path; Profile.Text = identity;
     }

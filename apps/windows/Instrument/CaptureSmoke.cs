@@ -26,7 +26,11 @@ public sealed partial class MainWindow
             {
                 "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => throw new ArgumentException()
             };
-            await PickProfile(args[2]); await StartVerified(true);
+            await PickProfile(args[2]);
+            await ExerciseSourceEdit(args[2]);
+            await StartVerified(true);
+            try { await ReadSource(); throw new InvalidDataException("Live editing allowed"); }
+            catch (InvalidOperationException) { }
             if (!WinRT.Interop.WindowNative.GetWindowHandle(this).Equals(IntPtr.Zero) && sample != null)
             {
                 Target.Text = "localhost";
@@ -45,7 +49,44 @@ public sealed partial class MainWindow
             else throw new InvalidOperationException();
         }
         catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
-        finally { runtime.Dispose(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
+        finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
+    }
+
+    private async Task ExerciseSourceEdit(string fixture)
+    {
+        var bytes = await File.ReadAllBytesAsync(fixture);
+        var original = await ReadSource();
+        var changed = original + "\n# reviewed copy\n";
+        foreach (var invalid in new[] { original, "", "rules: [", new string('界', EditLimit / 3 + 1) })
+        {
+            try
+            {
+                await PreviewEdit(original, invalid, _ => throw new InvalidOperationException("Invalid draft reached confirmation"));
+                throw new InvalidOperationException("Accepted invalid draft");
+            }
+            catch (InvalidDataException) { }
+        }
+        if (await PreviewEdit(original, changed, _ => Task.FromResult(false)) || profilePath != fixture || subscriptionCache != null)
+            throw new InvalidDataException("Cancelled draft replaced profile");
+        if (!await PreviewEdit(original, changed, summary => Task.FromResult(summary.Contains("规则"))) ||
+            subscriptionCache == null || profilePath != subscriptionCache || await ReadSource() != changed)
+            throw new InvalidDataException("Confirmed copy missing");
+
+        var prior = subscriptionCache;
+        var hash = reviewedHash;
+        ruleStore = "smoke-only";
+        try
+        {
+            await PreviewEdit(changed, original, _ => { hadRuntime = true; return Task.FromResult(true); });
+            throw new InvalidDataException("Published after connection state changed");
+        }
+        catch (InvalidOperationException) when (hadRuntime) { }
+        finally { hadRuntime = false; }
+        if (profilePath != prior || subscriptionCache != prior || reviewedHash != hash || ruleStore != "smoke-only" || await ReadSource() != changed)
+            throw new InvalidDataException("Failed switch damaged previous profile");
+        if (!await Preview(fixture, confirm: _ => Task.FromResult(true)) || File.Exists(prior) ||
+            ruleStore != null || subscriptionCache != null || profilePath != fixture || !bytes.SequenceEqual(await File.ReadAllBytesAsync(fixture)))
+            throw new InvalidDataException("Profile ownership mismatch");
     }
     // Exercise the actual proxy so the captured chart contains measured transfer rates.
     private async Task SampleLoopbackTraffic()
