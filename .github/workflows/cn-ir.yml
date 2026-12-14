@@ -48,7 +48,15 @@ jobs:
     steps: &apple_steps
       - uses: actions/checkout@v4
       - run: rustup target add --toolchain stable ${{ env.APPLE_TARGET }}
-      - run: cargo +stable build --workspace --target ${{ env.APPLE_TARGET }}
+      - name: Build workspace with target SDK for QuickJS bindings
+        run: |
+          case "$APPLE_TARGET" in
+            aarch64-apple-ios)
+              export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)" ;;
+            aarch64-apple-ios-sim)
+              export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios14.0-simulator -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)" ;;
+          esac
+          cargo +stable build --workspace --target "$APPLE_TARGET"
       - name: Exercise signed rule updates and diagnostics on macOS
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         run: cargo +stable test -p cn --test doctor --test update_rules

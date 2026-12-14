@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cn-ir", "crates/cn-rules", "crates/cn-dns", "crates/cn-sync", "crates/cn-ffi", "crates/cn-dataplane", "crates/cn-mesh", "crates/cn-updater", "crates/cn-client", "bins/cn"]
+members = ["crates/cn-ir", "crates/cn-rules", "crates/cn-dns", "crates/cn-sync", "crates/cn-script", "crates/cn-ffi", "crates/cn-dataplane", "crates/cn-mesh", "crates/cn-updater", "crates/cn-client", "bins/cn"]
 exclude = ["third_party/rustls-shadowtls", "third_party/tokio-rustls-reality"]
 
 [workspace.package]

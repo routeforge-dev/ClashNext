@@ -1,0 +1,13 @@
+[package]
+name = "cn-script"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+rquickjs = { version = "=0.10.0", default-features = false }
+
+[target.'cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))'.dependencies]
+rquickjs = { version = "=0.10.0", default-features = false, features = ["bindgen"] }
