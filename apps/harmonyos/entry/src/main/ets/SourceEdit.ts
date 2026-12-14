@@ -196,7 +196,7 @@ export class SourceEdit {
     const changes = result.setting_changes;
     if (changes !== undefined) {
       if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error('invalid diff');
-      for (const key of ['mixed-port', 'allow-lan', 'ipv6', 'log-level']) {
+      for (const key of ['mixed-port', 'allow-lan', 'ipv6', 'log-level', 'dns.enable', 'dns.ipv6', 'dns.enhanced-mode']) {
         const pair = changes[key];
         if (pair === undefined) continue;
         if (!Array.isArray(pair) || pair.length !== 2) throw new Error('invalid diff');

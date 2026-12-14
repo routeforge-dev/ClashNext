@@ -167,6 +167,10 @@ class FixtureInstrumentation : Instrumentation() {
         check(settingChanges(diff) == listOf("mixed-port 7890 → 65535", "allow-lan false → true",
             "ipv6 false → true", "log-level info → warning"))
         check(settingChanges(org.json.JSONObject()).isEmpty())
+        val dnsDraft = patchedDraft(source, "dns.ipv6", "true")
+        val dnsDiff = NativeProfile.diff(0, source.encodeToByteArray(), 0, dnsDraft.encodeToByteArray())
+            .contract(2, "offline_profile")
+        check(settingChanges(dnsDiff) == listOf("dns.ipv6 false → true"))
         val invalidChanges = org.json.JSONObject("""{"secret":["a","b"],"ipv6":[false,true],"log-level":["info","private"]}""")
         check(settingChanges(org.json.JSONObject().put("setting_changes", invalidChanges)).isEmpty())
         for (port in listOf("0", "01", "65536", "1\nsecret: x")) {
