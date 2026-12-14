@@ -58,6 +58,12 @@ public sealed partial class MainWindow
         {
             var diff = await Tool("profile", "diff", "--old", profilePath, "--new", path, "--old-format", Format(profilePath), "--new-format", Format(path), "--json");
             if ((string?)diff["status"] != "ok") throw new InvalidDataException();
+            if ((string?)diff["old_mode"] != (string?)diff["new_mode"])
+                summary += $"\n路由模式 {diff["old_mode"]} → {diff["new_mode"]}";
+            if (diff["setting_changes"] is JsonObject settings)
+                foreach (var (key, label) in new[] { ("mixed-port", "混合端口"), ("allow-lan", "允许局域网访问"), ("ipv6", "IPv6"), ("log-level", "日志级别") })
+                    if (settings[key] is JsonArray { Count: 2 } change)
+                        summary += $"\n{label} {change[0]} → {change[1]}";
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
         }
         if (!await (confirm ?? ConfirmProfile)(summary)) return false;
