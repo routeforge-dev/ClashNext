@@ -19,6 +19,7 @@ mod cli_test_support;
 pub mod controller;
 mod grpc;
 mod http2;
+pub mod http_head;
 mod hysteria1;
 mod hysteria2;
 mod hysteria_cc;
@@ -265,7 +266,14 @@ async fn serve_client(
             mut upstream,
         }))) => {
             let prefixed = PrefixedStream::new(initial_client_bytes, client);
-            let mut counted_client = guard.wrap_session_stream(prefixed);
+            // Read-only taps: log the first request head / ClientHello and the response
+            // status without altering a single forwarded byte.
+            let status = Arc::new(std::sync::atomic::AtomicU16::new(0));
+            if runtime.telemetry().request_log_enabled() {
+                upstream = Box::new(http_head::StatusTap::new(upstream, Arc::clone(&status)));
+            }
+            let tapped = guard.request_tap(prefixed, status);
+            let mut counted_client = guard.wrap_session_stream(tapped);
             let mut cancel_rx = guard.cancel_receiver();
             // EOF shuts down the opposite write half while the reverse copy continues;
             // controller `DELETE /connections` cancels the relay immediately.
@@ -434,26 +442,43 @@ async fn handshake_socks5(
         Ok(Socks5Command::Connect(request)) => {
             let should_sniff = runtime.sniff_enabled()
                 && matches!(&request.host, Host::Ip(ip) if !runtime.is_fake_ip(*ip));
-            let (mut prefix, mut sniffed) = (Vec::new(), None);
+            let want_ctx = runtime.wants_request_context();
+            let (mut prefix, mut sniffed, mut request_ctx) = (Vec::new(), None, None);
             let mut acknowledged = false;
-            if should_sniff {
-                let (defer_reply, require_prefix) =
-                    runtime.sniff_reply_policy(&request, src_port, guard);
+            if should_sniff || want_ctx {
+                let (defer_reply, require_prefix) = if should_sniff {
+                    runtime.sniff_reply_policy(&request, src_port, guard)
+                } else {
+                    (false, false)
+                };
                 if !defer_reply {
                     send_reply(client, Reply::Succeeded, None).await?;
                     acknowledged = true;
                 } else if require_prefix && client.peek(&mut [0; 1]).await? == 0 {
                     return Ok(None);
                 }
-                (prefix, sniffed) = sniff::peek_and_sniff(
-                    client,
-                    sniff::DEFAULT_SNIFF_MAX_BYTES,
-                    sniff::DEFAULT_SNIFF_TIMEOUT,
-                )
-                .await?;
+                if want_ctx {
+                    let (bytes, ctx) =
+                        http_head::peek_request(client, http_head::REQUEST_PEEK_TIMEOUT).await?;
+                    sniffed = should_sniff.then(|| sniff::sniff_domain(&bytes)).flatten();
+                    (prefix, request_ctx) = (bytes, Some(ctx));
+                } else {
+                    (prefix, sniffed) = sniff::peek_and_sniff(
+                        client,
+                        sniff::DEFAULT_SNIFF_MAX_BYTES,
+                        sniff::DEFAULT_SNIFF_TIMEOUT,
+                    )
+                    .await?;
+                }
             }
             match runtime
-                .connect_request_with_sniff(request, sniffed.as_deref(), src_port, guard)
+                .connect_request_with_context(
+                    request,
+                    sniffed.as_deref(),
+                    request_ctx.as_ref(),
+                    src_port,
+                    guard,
+                )
                 .await
             {
                 Ok((upstream, local)) => {
@@ -535,13 +560,24 @@ async fn handshake_http(
         return Ok(None);
     };
 
+    // Absolute-form proxy requests (`GET http://…`) already carry the full request head.
+    let forward_ctx = match http_head::parse_request_head(&buf[..header_end]) {
+        http_head::HeadStatus::Complete(head) => Some(http_head::RequestContext::http(head)),
+        _ => None,
+    };
     match parsed {
         ParsedHttpProxy::Connect { request, leftover } => {
             let is_raw_ip = matches!(&request.host, Host::Ip(ip) if !runtime.is_fake_ip(*ip));
+            let should_sniff = is_raw_ip && runtime.sniff_enabled();
+            let want_ctx = runtime.wants_request_context();
             let mut acknowledged = false;
-            let (prefix, sniffed) = if is_raw_ip && leftover.is_empty() && runtime.sniff_enabled() {
-                let (defer_reply, require_prefix) =
-                    runtime.sniff_reply_policy(&request, src_port, guard);
+            let mut request_ctx = None;
+            let (prefix, sniffed) = if leftover.is_empty() && (should_sniff || want_ctx) {
+                let (defer_reply, require_prefix) = if should_sniff {
+                    runtime.sniff_reply_policy(&request, src_port, guard)
+                } else {
+                    (false, false)
+                };
                 if !defer_reply {
                     client
                         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -551,22 +587,39 @@ async fn handshake_http(
                 } else if require_prefix && client.peek(&mut [0; 1]).await? == 0 {
                     return Ok(None);
                 }
-                sniff::peek_and_sniff(
-                    client,
-                    sniff::DEFAULT_SNIFF_MAX_BYTES,
-                    sniff::DEFAULT_SNIFF_TIMEOUT,
-                )
-                .await?
+                if want_ctx {
+                    let (bytes, ctx) =
+                        http_head::peek_request(client, http_head::REQUEST_PEEK_TIMEOUT).await?;
+                    request_ctx = Some(ctx);
+                    let domain = should_sniff.then(|| sniff::sniff_domain(&bytes)).flatten();
+                    (bytes, domain)
+                } else {
+                    sniff::peek_and_sniff(
+                        client,
+                        sniff::DEFAULT_SNIFF_MAX_BYTES,
+                        sniff::DEFAULT_SNIFF_TIMEOUT,
+                    )
+                    .await?
+                }
             } else {
                 let domain = if is_raw_ip {
                     sniff::sniff_domain(&leftover)
                 } else {
                     None
                 };
+                if want_ctx {
+                    request_ctx = Some(http_head::context_from_prefix(&leftover));
+                }
                 (leftover, domain)
             };
             match runtime
-                .connect_request_with_sniff(request, sniffed.as_deref(), src_port, guard)
+                .connect_request_with_context(
+                    request,
+                    sniffed.as_deref(),
+                    request_ctx.as_ref(),
+                    src_port,
+                    guard,
+                )
                 .await
             {
                 Ok((upstream, _)) => {
@@ -592,7 +645,10 @@ async fn handshake_http(
         ParsedHttpProxy::Forward {
             request,
             rewritten_payload,
-        } => match runtime.connect_request(request, src_port, guard).await {
+        } => match runtime
+            .connect_request_with_context(request, None, forward_ctx.as_ref(), src_port, guard)
+            .await
+        {
             Ok((upstream, _)) => Ok(Some(SessionMode::Stream {
                 initial_client_bytes: rewritten_payload,
                 upstream,
@@ -1000,6 +1056,82 @@ mod tests {
             client.read_to_end(&mut echoed).await.unwrap();
             assert_eq!(echoed.as_slice(), b"loopback echo");
             echo_task.await.unwrap();
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_rules_route_http_heads_and_log_requests_without_altering_bytes() {
+        timeout(TEST_TIMEOUT, async {
+            let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let port = origin.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = origin.accept().await {
+                    tokio::spawn(async move {
+                        let mut got = Vec::new();
+                        let _ = s.read_to_end(&mut got).await;
+                        let mut resp = b"HTTP/1.1 201 Created\r\n\r\n".to_vec();
+                        resp.extend_from_slice(&got);
+                        let _ = s.write_all(&resp).await;
+                        let _ = s.shutdown().await;
+                    });
+                }
+            });
+            let (proxy, runtime, stop, task) = start_profile_proxy(
+                "rules:\n  - 'USER-AGENT,curl/*,REJECT'\n  - 'URL-REGEX,^http://localhost(:[0-9]+)?/ads,REJECT'\n  - 'AND,((PROTOCOL,HTTP),(DOMAIN,localhost)),DIRECT'\n  - 'MATCH,REJECT'\n",
+            )
+            .await;
+            runtime.set_request_log_enabled(true);
+            let exchange = |payload: Vec<u8>, fragmented: bool| async move {
+                let mut client = negotiate(proxy).await;
+                let reply = request(&mut client, b"\x03\x09localhost", port).await;
+                assert_eq!(reply[1], 0);
+                // Fragment the request head across many small writes.
+                let split = if fragmented { payload.len().min(96) } else { 0 };
+                for chunk in payload[..split].chunks(7) {
+                    client.write_all(chunk).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                client.write_all(&payload[split..]).await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut out = Vec::new();
+                let _ = client.read_to_end(&mut out).await;
+                out
+            };
+
+            // Allowed: the origin echoes exactly the bytes the client sent (head + binary body).
+            let mut allowed =
+                b"POST /api?q=1 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Mozilla/5.0\r\n\r\n"
+                    .to_vec();
+            allowed.extend((0..=255u8).cycle().take(70_000));
+            let out = exchange(allowed.clone(), true).await;
+            let prefix = b"HTTP/1.1 201 Created\r\n\r\n";
+            assert_eq!(&out[..prefix.len()], prefix);
+            assert_eq!(&out[prefix.len()..], allowed.as_slice());
+
+            // USER-AGENT and URL-REGEX rules reject before any upstream dial.
+            let ua = b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: curl/8.4\r\n\r\n".to_vec();
+            assert!(exchange(ua, false).await.is_empty());
+            let ads = b"GET /ads/x HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec();
+            assert!(exchange(ads, false).await.is_empty());
+            // Non-HTTP bytes are plain TCP: PROTOCOL,HTTP misses and MATCH rejects.
+            assert!(exchange(b"\x00\x01binary".to_vec(), false).await.is_empty());
+
+            let logged = runtime.telemetry().requests_snapshot();
+            assert_eq!(logged.len(), 1, "{logged:?}");
+            assert_eq!(logged[0].method.as_deref(), Some("POST"));
+            assert_eq!(logged[0].url, "http://localhost/api?q=1");
+            assert_eq!(logged[0].user_agent.as_deref(), Some("Mozilla/5.0"));
+            assert_eq!(logged[0].rule, "AND[2]");
+            assert_eq!(logged[0].node.as_deref(), Some("DIRECT"));
+            assert_eq!(logged[0].status, Some(201));
+            assert!(logged[0].upload >= allowed.len() as u64);
+            let snap = runtime.snapshot_v2_typed(false);
+            assert!(snap.capabilities.requests);
+            assert_eq!(snap.requests.len(), 1);
             stop.send(()).unwrap();
             task.await.unwrap().unwrap();
         })

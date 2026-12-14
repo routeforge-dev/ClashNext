@@ -95,7 +95,8 @@ Readers support one previous version (`RUNTIME_CONTRACT_MIN_SUPPORTED = 2`). For
 | `capabilities.takeover.system_proxy` | bool | Host explicitly supports OS proxy integration and a listener is bound. Default false. |
 | `capabilities.takeover.local_port` | bool | A mixed listener is bound, including loopback `cn proxy`, Windows and Linux listener sessions. |
 | `capabilities.traffic_history` | bool | Live snapshots include the 60-sample `traffic.history` ring, even before the first sample. No persistence implied. |
-| `capabilities.requests`, `modules`, `rewrite`, `scripts`, `mitm`, `subscriptions`, `path_probe` | bool each | All false on every host and edition. Node latency probes do not imply path probing. |
+| `capabilities.requests` | bool | The runtime keeps the request log (`ProxyRuntime::set_request_log_enabled`). True for the desktop engine (`cn proxy serve`); false on FFI/mobile hosts. |
+| `capabilities.modules`, `rewrite`, `scripts`, `mitm`, `subscriptions`, `path_probe` | bool each | All false on every host and edition. Node latency probes do not imply path probing. |
 | `takeover.mode` | string | Active takeover, in priority order: `tun`, `system_proxy`, `local_port`, `off`. Independent of routing `mode`. |
 | `takeover.available` | string[] | Enabled takeover bits in the same order; excludes `off`. |
 
@@ -124,6 +125,7 @@ Returned by `ProxyRuntime::snapshot_v2(tun_active)`, `GET /v2/snapshot`, `--cont
   4. `exit_observation`: `{ "exit_ip", "country_code", "asn", "observed_unix_ms" }` (`Option<ExitObservation>`, IP-validated so arbitrary upstream bodies are never echoed).
 - `connections`: active sessions with real-time per-session `upload_bps` and `download_bps`, cumulative `upload`/`download`, `rule`, `rule_index`, `rule_kind`, `dns_status` (`"fake_ip_recovered" | "dns_resolved" | "numeric_ip" | "domain_passthrough"`), and `chains`.
 - `events`: bounded ring (max 128) of `{ "seq", "unix_ms", "kind", "subject", "detail" }` (`mode_changed`, `group_selected`, `profile_reloaded`, `rules_updated`, `node_failure`, `probe_completed`, `dns_error`, `memory_warning`) with credentials, UUIDs, PSKs, and bearer tokens stripped.
+- `requests`: present only when `capabilities.requests` is true. A bounded ring (default 256, oldest evicted first, oldest listed first) of `{ "seq", "unix_ms", "connection_id", "protocol" (`http`/`https`), "method", "url", "user_agent", "rule", "rule_kind", "chains", "node", "status", "upload", "download" }`. HTTPS entries record only the SNI host as `url` and have no method or User-Agent. HTTP URLs drop userinfo and fragments. `status` is the observed HTTP response code or null; `upload`/`download` are the carrying connection's counters. v2 readers ignore this field.
 
 ### 5.2 Hop-by-Hop Route Trace (`RouteTraceV2`)
 

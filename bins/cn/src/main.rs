@@ -79,6 +79,8 @@ enum Command {
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
     Connections(live_cli::ConnectionsArgs),
+    /// Show the bounded HTTP/HTTPS request log (method, URL, User-Agent, rule, policy, status).
+    Requests(live_cli::RequestsArgs),
     /// Display live upload/download rates, totals, and 60-second traffic history.
     Traffic(live_cli::TrafficArgs),
     /// Interactive fuzzy group & outbound selector (`Enter` switches and confirms, `Esc` cancels).
@@ -839,6 +841,7 @@ fn run() -> Result<Option<Value>, String> {
         Command::Groups(args) => live_cli::run_groups(args),
         Command::Nodes(args) => live_cli::run_nodes(args),
         Command::Connections(args) => live_cli::run_connections(args),
+        Command::Requests(args) => live_cli::run_requests(args),
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
         Command::Tui(args) => tui::run(args),
@@ -1063,6 +1066,8 @@ fn run() -> Result<Option<Value>, String> {
                             }
                         }
                         runtime.set_sniff_enabled(args.sniff);
+                        // The desktop engine keeps the bounded request log (`cn requests`).
+                        runtime.set_request_log_enabled(true);
                         runtime.set_rule_asset_paths(
                             rule_set_dir.map(Path::to_owned),
                             args.geoip.clone(),

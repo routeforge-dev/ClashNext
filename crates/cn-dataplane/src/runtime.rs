@@ -5,6 +5,7 @@ use crate::{
     bootstrap::{
         bind_protected_udp, connect_happy_eyeballs, BootstrapDns, NetworkScope, SocketProtector,
     },
+    http_head::RequestContext,
     hysteria1::Hysteria1Udp,
     hysteria2::Hysteria2Udp,
     juicity::JuicityUdp,
@@ -694,6 +695,18 @@ impl ProxyRuntime {
         self.sniff_enabled.load(Ordering::Relaxed)
     }
 
+    /// Whether TCP ingress should peek the client's first bytes for `PROTOCOL`,
+    /// `URL-REGEX` or `USER-AGENT` rules. CNRB v3 is only emitted when such a rule exists.
+    pub(crate) fn wants_request_context(&self) -> bool {
+        self.routing_mode() == RoutingMode::Rule
+            && self.policy.load().rules.header().version >= cn_rules::cnrb::CNRB_VERSION
+    }
+
+    /// Enables or disables the bounded HTTP request log reported as `capabilities.requests`.
+    pub fn set_request_log_enabled(&self, enabled: bool) {
+        self.telemetry.set_request_log_enabled(enabled);
+    }
+
     pub fn active_connections(&self) -> Vec<ConnectionSnapshot> {
         self.telemetry.active_connections_list()
     }
@@ -1068,8 +1081,12 @@ impl ProxyRuntime {
             })
             .collect();
 
+        let requests_enabled = self.telemetry.request_log_enabled();
         cn_client::RuntimeSnapshotV2 {
-            capabilities: cn_client::Capabilities::for_host(takeover, true),
+            capabilities: cn_client::Capabilities {
+                requests: requests_enabled,
+                ..cn_client::Capabilities::for_host(takeover, true)
+            },
             schema_version: cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
             origin: "live_runtime".to_string(),
             status: "ok".to_string(),
@@ -1115,6 +1132,11 @@ impl ProxyRuntime {
             nodes,
             connections,
             events: self.telemetry.events_snapshot(),
+            requests: if requests_enabled {
+                self.telemetry.requests_snapshot()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -1491,20 +1513,25 @@ impl ProxyRuntime {
         &self.telemetry
     }
 
+    #[cfg(test)]
     pub(crate) async fn connect_request(
         &self,
         request: Request,
         src_port: u16,
         guard: &mut SessionGuard,
     ) -> Result<(BoxStream, Option<SocketAddr>), Reply> {
-        self.connect_request_with_sniff(request, None, src_port, guard)
+        self.connect_request_with_context(request, None, None, src_port, guard)
             .await
     }
 
-    pub(crate) async fn connect_request_with_sniff(
+    /// Routes a TCP request. `sniffed_domain` enriches raw-IP flows; `request_ctx` feeds
+    /// request-layer facts (protocol, URL, User-Agent) from a read-only HTTP head / TLS
+    /// SNI peek to rule matching.
+    pub(crate) async fn connect_request_with_context(
         &self,
         request: Request,
         sniffed_domain: Option<&str>,
+        request_ctx: Option<&RequestContext>,
         src_port: u16,
         guard: &mut SessionGuard,
     ) -> Result<(BoxStream, Option<SocketAddr>), Reply> {
@@ -1556,6 +1583,14 @@ impl ProxyRuntime {
             RoutingMode::Direct => ("DIRECT", "DIRECT".to_string(), None, None),
             RoutingMode::Global => ("GLOBAL", "GLOBAL".to_string(), None, None),
             RoutingMode::Rule => {
+                let authority = match (domain, destination) {
+                    (Some(name), _) => format!("{name}:{}", request.port),
+                    (None, Some(ip)) => SocketAddr::new(ip, request.port).to_string(),
+                    (None, None) => String::new(),
+                };
+                let request_url = request_ctx.and_then(|c| c.url(&authority));
+                let protocol = request_ctx.and_then(|c| c.protocol).unwrap_or("tcp");
+                let user_agent = request_ctx.and_then(|c| c.user_agent.as_deref());
                 let mut decision = policy.rules.evaluate(&Query {
                     domain,
                     destination,
@@ -1564,6 +1599,9 @@ impl ProxyRuntime {
                     src_ip: guard.src_ip,
                     in_port: guard.in_port,
                     network: Some("tcp"),
+                    protocol: Some(protocol),
+                    url: request_url.as_deref(),
+                    user_agent,
                     ..Query::default()
                 });
 
@@ -1587,6 +1625,9 @@ impl ProxyRuntime {
                                 src_ip: guard.src_ip,
                                 in_port: guard.in_port,
                                 network: Some("tcp"),
+                                protocol: Some(protocol),
+                                url: request_url.as_deref(),
+                                user_agent,
                                 ..Query::default()
                             });
                         }
@@ -2540,6 +2581,7 @@ impl ProxyRuntime {
             dst_port: Some(request.port),
             src_port: Some(src_port),
             network: Some("udp"),
+            protocol: Some("udp"),
             ..Query::default()
         });
 
@@ -2557,6 +2599,7 @@ impl ProxyRuntime {
                         dst_port: Some(request.port),
                         src_port: Some(src_port),
                         network: Some("udp"),
+                        protocol: Some("udp"),
                         ..Query::default()
                     });
                 }

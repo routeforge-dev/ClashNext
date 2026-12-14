@@ -232,6 +232,9 @@ fn group(
 }
 
 fn rule(line: &str, path: &str, providers: &mut Mapping) -> Result<(String, bool)> {
+    if let Some(rule) = request_rule(line, path)? {
+        return Ok((rule, false));
+    }
     let mut parts = rule_fields(line, path)?;
     if matches!(parts[0], "AND" | "OR" | "NOT") {
         return Ok((line.to_owned(), false));
@@ -276,6 +279,7 @@ fn rule(line: &str, path: &str, providers: &mut Mapping) -> Result<(String, bool
                 | "DOMAIN-SUFFIX"
                 | "DOMAIN-KEYWORD"
                 | "PROCESS-NAME"
+                | "PROTOCOL"
                 | "DOMAIN-WILDCARD"
                 | "SRC-IP"
                 | "IN-PORT"
@@ -293,6 +297,35 @@ fn rule(line: &str, path: &str, providers: &mut Mapping) -> Result<(String, bool
     }
     // Arity, normalized rule parsing and target validation belong to clash.rs.
     Ok((parts.join(","), terminal))
+}
+
+// `URL-REGEX` and `USER-AGENT` payloads are regexes or globs that may contain commas,
+// brackets and backslashes, so the policy is the last field and the payload is the rest.
+// Surge options (`extended-matching`, ...) are not supported and fail closed.
+fn request_rule(line: &str, path: &str) -> Result<Option<String>> {
+    let Some((kind, rest)) = line.split_once(',') else {
+        return Ok(None);
+    };
+    let kind = kind.trim();
+    if !matches!(kind, "URL-REGEX" | "USER-AGENT") {
+        return Ok(None);
+    }
+    let (payload, policy) = rest
+        .rsplit_once(',')
+        .ok_or_else(|| error(path, "expected type,payload,policy"))?;
+    let payload = payload.trim();
+    let payload = payload
+        .strip_prefix('"')
+        .and_then(|p| p.strip_suffix('"'))
+        .unwrap_or(payload);
+    if payload.is_empty() || payload.chars().any(char::is_control) {
+        return Err(error(path, "invalid request rule payload"));
+    }
+    let policy = name_text(policy, path)?;
+    if policy.contains('=') || policy.eq_ignore_ascii_case("extended-matching") {
+        return Err(error(path, "unsupported rule option"));
+    }
+    Ok(Some(format!("{kind},{payload},{policy}")))
 }
 
 /// Imports the static Surge subset documented by this module.
@@ -699,6 +732,42 @@ FINAL, REJECT\n").unwrap();
         let p = import_surge_conf("[Rule]\nDOMAIN,example.org,DIRECT").unwrap();
         assert_eq!(p.rules.len(), 1);
         assert_eq!(p.rules[0].rule_type, RuleType::Domain);
+    }
+
+    #[test]
+    fn imports_request_layer_rules_and_round_trips_through_clash() {
+        let p = import_surge_conf(
+            "[Rule]\nPROTOCOL,HTTPS,DIRECT\nURL-REGEX,^https?://ads\\.test/(a|b),c{1,3},REJECT\n\
+             USER-AGENT,\"Mozilla/5.0 (iPhone*\",DIRECT\nAND,((PROTOCOL,HTTP),(USER-AGENT,curl*)),REJECT\n\
+             FINAL,DIRECT",
+        )
+        .unwrap();
+        let kinds: Vec<_> = p.rules.iter().map(|r| r.rule_type).collect();
+        assert_eq!(
+            kinds,
+            [
+                RuleType::Protocol,
+                RuleType::UrlRegex,
+                RuleType::UserAgent,
+                RuleType::And,
+                RuleType::Match
+            ]
+        );
+        assert_eq!(p.rules[1].payload, "^https?://ads\\.test/(a|b),c{1,3}");
+        assert_eq!(p.rules[1].target, "REJECT");
+        assert_eq!(p.rules[2].payload, "Mozilla/5.0 (iPhone*");
+        let yaml = crate::export::export_clash_yaml(&p).unwrap();
+        assert_eq!(
+            crate::clash::import_clash_yaml(&yaml).unwrap().rules,
+            p.rules
+        );
+        for bad in [
+            "[Rule]\nURL-REGEX,^http://a\nFINAL,DIRECT",
+            "[Rule]\nUSER-AGENT,curl*,DIRECT,extended-matching\nFINAL,DIRECT",
+            "[Rule]\nPROTOCOL,GOPHER,DIRECT\nFINAL,DIRECT",
+        ] {
+            assert!(import_surge_conf(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

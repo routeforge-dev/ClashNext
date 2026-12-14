@@ -3,7 +3,9 @@
 //!
 //! Header layout (`48` bytes, little-endian):
 //! - `0..4`:   magic `b"CNRB"`
-//! - `4..6`:   version `u16` (v2 adds predicate codes 15..22)
+//! - `4..6`:   version `u16` (v2 adds predicate codes 15..22; v3 adds request-layer
+//!   codes 23..25 `PROTOCOL`, `URL-REGEX`, `USER-AGENT` and is only emitted when a rule,
+//!   including a logical leaf, uses them, so v2 readers keep loading every other table)
 //! - `6..8`:   flags `u16` (`0`)
 //! - `8..12`:  `rule_count: u32`
 //! - `12..16`: `payload_len: u32`
@@ -29,7 +31,9 @@ use std::{
 use thiserror::Error;
 
 pub const CNRB_MAGIC: &[u8; 4] = b"CNRB";
-pub const CNRB_VERSION: u16 = 2;
+pub const CNRB_VERSION: u16 = 3;
+/// Version written when no request-layer predicate is present.
+const CNRB_VERSION_BASE: u16 = 2;
 pub const CNRB_HEADER_LEN: usize = 48;
 const SUBHEADER_LEN: usize = 32;
 
@@ -68,7 +72,7 @@ pub fn inspect_header(bytes: &[u8]) -> Result<CnrbHeader, LoadError> {
         return Err(LoadError::InvalidHeader("bad magic"));
     }
     let version = read_u16(bytes, 4);
-    if version != 1 && version != CNRB_VERSION {
+    if !(1..=CNRB_VERSION).contains(&version) {
         return Err(LoadError::InvalidHeader("unsupported CNRB version"));
     }
     let flags = read_u16(bytes, 6);
@@ -119,6 +123,9 @@ fn kind_to_code(kind: RuleType) -> Option<u8> {
         RuleType::And => 20,
         RuleType::Or => 21,
         RuleType::Not => 22,
+        RuleType::Protocol => 23,
+        RuleType::UrlRegex => 24,
+        RuleType::UserAgent => 25,
         _ => return None,
     })
 }
@@ -148,8 +155,31 @@ fn code_to_kind(code: u8) -> Option<RuleType> {
         20 => RuleType::And,
         21 => RuleType::Or,
         22 => RuleType::Not,
+        23 => RuleType::Protocol,
+        24 => RuleType::UrlRegex,
+        25 => RuleType::UserAgent,
         _ => return None,
     })
+}
+
+fn is_request_kind(kind: RuleType) -> bool {
+    matches!(
+        kind,
+        RuleType::Protocol | RuleType::UrlRegex | RuleType::UserAgent
+    )
+}
+
+fn uses_request_kind(rule: &RuleSpec) -> bool {
+    is_request_kind(rule.rule_type) || rule.sub_rules.iter().any(uses_request_kind)
+}
+
+/// Case-insensitive anchored regex for a `USER-AGENT` `*` / `?` glob.
+pub(crate) fn user_agent_glob(glob: &str) -> Option<Regex> {
+    let pattern = format!(
+        "(?i)^{}$",
+        regex::escape(glob).replace(r"\*", ".*").replace(r"\?", ".")
+    );
+    Regex::new(&pattern).ok()
 }
 
 pub(crate) fn port_range(value: &str) -> Option<(u16, u16)> {
@@ -480,6 +510,30 @@ pub fn compile_cnrb_bytes_with_catalog(
                 }
                 out
             }
+            RuleType::Protocol => {
+                let proto = v.to_ascii_lowercase();
+                if !matches!(proto.as_str(), "http" | "https" | "tcp" | "udp" | "quic") {
+                    return Err(bad("invalid PROTOCOL"));
+                }
+                vec![AtomicPredicate::Text {
+                    kind: RuleType::Protocol,
+                    value: proto,
+                }]
+            }
+            RuleType::UrlRegex => {
+                Regex::new(v).map_err(|_| bad("invalid URL regex"))?;
+                vec![AtomicPredicate::Text {
+                    kind: RuleType::UrlRegex,
+                    value: v.to_owned(),
+                }]
+            }
+            RuleType::UserAgent => {
+                user_agent_glob(v).ok_or_else(|| bad("invalid User-Agent glob"))?;
+                vec![AtomicPredicate::Text {
+                    kind: RuleType::UserAgent,
+                    value: v.to_owned(),
+                }]
+            }
             RuleType::Match if v.is_empty() => vec![AtomicPredicate::Match],
             _ => return Err(bad("unsupported rule predicate")),
         };
@@ -667,7 +721,12 @@ pub fn compile_cnrb_bytes_with_catalog(
 
     let mut blob = Vec::with_capacity(CNRB_HEADER_LEN + payload.len());
     blob.extend_from_slice(CNRB_MAGIC);
-    blob.extend_from_slice(&CNRB_VERSION.to_le_bytes());
+    let version = if rules.iter().any(uses_request_kind) {
+        CNRB_VERSION
+    } else {
+        CNRB_VERSION_BASE
+    };
+    blob.extend_from_slice(&version.to_le_bytes());
     blob.extend_from_slice(&0u16.to_le_bytes());
     blob.extend_from_slice(&rule_count.to_le_bytes());
     blob.extend_from_slice(&payload_len.to_le_bytes());
@@ -716,6 +775,8 @@ pub(crate) struct CnrbView {
     regexes: Vec<(usize, Regex)>,
     sources: BTreeMap<usize, IpNet>,
     asns: BTreeMap<usize, u32>,
+    /// Compiled `URL-REGEX` patterns and `USER-AGENT` globs keyed by general-table row.
+    request_patterns: BTreeMap<usize, Regex>,
     logical: BTreeMap<usize, Expression<CnrbView>>,
 }
 
@@ -891,6 +952,7 @@ impl CnrbView {
         let mut regexes = Vec::new();
         let mut sources = BTreeMap::new();
         let mut asns = BTreeMap::new();
+        let mut request_patterns = BTreeMap::new();
         let mut logical = BTreeMap::new();
         for i in 0..gen_count {
             let base = gen_off + i * 16;
@@ -900,7 +962,27 @@ impl CnrbView {
             let b = read_u32(bytes, base + 8);
             let idx = read_u32(bytes, base + 12);
             check_idx(idx)?;
+            if is_request_kind(kind) && header.version < CNRB_VERSION {
+                return Err(LoadError::CorruptPayload(
+                    "request-layer predicate in pre-v3 CNRB",
+                ));
+            }
             match kind {
+                RuleType::Protocol => {
+                    if !matches!(check_str(a, b)?, "http" | "https" | "tcp" | "udp" | "quic") {
+                        return Err(LoadError::CorruptPayload("invalid PROTOCOL in CNRB"));
+                    }
+                }
+                RuleType::UrlRegex => {
+                    let re = Regex::new(check_str(a, b)?)
+                        .map_err(|_| LoadError::CorruptPayload("invalid URL regex in CNRB"))?;
+                    request_patterns.insert(i, re);
+                }
+                RuleType::UserAgent => {
+                    let re = user_agent_glob(check_str(a, b)?)
+                        .ok_or(LoadError::CorruptPayload("invalid User-Agent glob in CNRB"))?;
+                    request_patterns.insert(i, re);
+                }
                 RuleType::DomainKeyword
                 | RuleType::ProcessName
                 | RuleType::ProcessPath
@@ -974,6 +1056,7 @@ impl CnrbView {
             regexes,
             sources,
             asns,
+            request_patterns,
             logical,
         })
     }
@@ -1129,6 +1212,14 @@ impl CnrbView {
                 }
                 RuleType::ProcessName => q.process_name == Some(self.arena_str(a, b)),
                 RuleType::ProcessPath => q.process_path == Some(self.arena_str(a, b)),
+                RuleType::Protocol => {
+                    let proto = self.arena_str(a, b);
+                    q.protocol.is_some_and(|p| p.eq_ignore_ascii_case(proto))
+                }
+                RuleType::UrlRegex => q.url.is_some_and(|u| self.request_patterns[&i].is_match(u)),
+                RuleType::UserAgent => q
+                    .user_agent
+                    .is_some_and(|ua| self.request_patterns[&i].is_match(ua)),
                 RuleType::DstPort => q
                     .dst_port
                     .is_some_and(|p| (a as u16..=b as u16).contains(&p)),

@@ -1,10 +1,12 @@
 //! Lock-free session counters, per-outbound 4-metric health/error telemetry,
 //! bounded live connection table with per-session bandwidth rates, redacted
-//! runtime event timeline, and 60s traffic ring buffer.
+//! runtime event timeline, 60s traffic ring buffer, and the bounded HTTP request log.
 
+use crate::http_head::RequestContext;
 use crate::Reply;
 pub use cn_client::{
-    ActionCounts, ExitObservation, RuntimeEvent, RuntimeEventKind, TraceGroupHopV2,
+    ActionCounts, ExitObservation, RequestSnapshotV2, RuntimeEvent, RuntimeEventKind,
+    TraceGroupHopV2,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
@@ -14,7 +16,7 @@ use std::{
     net::IpAddr,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     task::{Context, Poll},
@@ -29,6 +31,8 @@ const MAX_LIVE_CONNECTIONS: usize = 1024;
 const TRAFFIC_RING_CAP: usize = 60;
 const MAX_RUNTIME_EVENTS: usize = 128;
 const MAX_EVENT_FIELD_CHARS: usize = 160;
+/// Default capacity of the request log ring; the oldest entry is evicted first.
+pub const DEFAULT_REQUEST_LOG_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -302,6 +306,47 @@ impl LiveConnection {
     }
 }
 
+/// One logged request. Status and byte counters are shared with the carrying session and
+/// read when a snapshot is taken.
+#[derive(Debug)]
+struct RequestEntry {
+    seq: u64,
+    unix_ms: u64,
+    connection_id: u64,
+    protocol: String,
+    method: Option<String>,
+    url: String,
+    user_agent: Option<String>,
+    rule: String,
+    rule_kind: Option<String>,
+    chains: Vec<String>,
+    status: Arc<AtomicU16>,
+    upload: Arc<AtomicU64>,
+    download: Arc<AtomicU64>,
+}
+
+impl RequestEntry {
+    fn snapshot(&self) -> RequestSnapshotV2 {
+        let status = self.status.load(Ordering::Relaxed);
+        RequestSnapshotV2 {
+            seq: self.seq,
+            unix_ms: self.unix_ms,
+            connection_id: self.connection_id,
+            protocol: self.protocol.clone(),
+            method: self.method.clone(),
+            url: self.url.clone(),
+            user_agent: self.user_agent.clone(),
+            rule: self.rule.clone(),
+            rule_kind: self.rule_kind.clone(),
+            node: self.chains.first().cloned(),
+            chains: self.chains.clone(),
+            status: (status != 0).then_some(status),
+            upload: self.upload.load(Ordering::Relaxed),
+            download: self.download.load(Ordering::Relaxed),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct TrafficRingState {
     last_sample_at: Option<(Instant, u64, u64)>,
@@ -332,6 +377,10 @@ pub struct Telemetry {
     connections: RwLock<BTreeMap<u64, Arc<LiveConnection>>>,
     traffic_ring: Mutex<TrafficRingState>,
     events: Mutex<VecDeque<RuntimeEvent>>,
+    request_log_enabled: AtomicBool,
+    request_log_capacity: AtomicUsize,
+    next_request_seq: AtomicU64,
+    requests: Mutex<VecDeque<RequestEntry>>,
 }
 
 fn is_uuid_token(tok: &str) -> bool {
@@ -460,6 +509,8 @@ impl Telemetry {
             bytes_uploaded: Arc::new(AtomicU64::new(0)),
             bytes_downloaded: Arc::new(AtomicU64::new(0)),
             events: Mutex::new(VecDeque::with_capacity(MAX_RUNTIME_EVENTS)),
+            request_log_capacity: AtomicUsize::new(DEFAULT_REQUEST_LOG_CAPACITY),
+            next_request_seq: AtomicU64::new(1),
             ..Self::default()
         }
     }
@@ -569,6 +620,103 @@ impl Telemetry {
 
     pub fn events_snapshot(&self) -> Vec<RuntimeEvent> {
         self.events.lock().iter().cloned().collect()
+    }
+
+    /// Hosts opt in to the request log; it is off by default.
+    pub fn set_request_log_enabled(&self, enabled: bool) {
+        self.request_log_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn request_log_enabled(&self) -> bool {
+        self.request_log_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Resizes the request ring (minimum 1), evicting the oldest entries if needed.
+    pub fn set_request_log_capacity(&self, capacity: usize) {
+        let capacity = capacity.max(1);
+        self.request_log_capacity.store(capacity, Ordering::Relaxed);
+        let mut ring = self.requests.lock();
+        while ring.len() > capacity {
+            ring.pop_front();
+        }
+    }
+
+    /// Records the first request seen on session `connection_id`, attributing it to the
+    /// route already stored for that session.
+    pub(crate) fn record_request(
+        &self,
+        connection_id: u64,
+        ctx: &RequestContext,
+        status: Arc<AtomicU16>,
+    ) {
+        if !self.request_log_enabled() {
+            return;
+        }
+        let Some(protocol) = ctx.protocol else {
+            return;
+        };
+        let live = self.connections.read().get(&connection_id).cloned();
+        let (authority, rule, rule_kind, chains, upload, download) = match &live {
+            Some(conn) => {
+                let meta = conn.meta.read();
+                let host = if meta.host.is_empty() {
+                    meta.destination_ip.clone().unwrap_or_default()
+                } else {
+                    meta.host.clone()
+                };
+                let authority = if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]:{}", meta.destination_port)
+                } else {
+                    format!("{host}:{}", meta.destination_port)
+                };
+                (
+                    authority,
+                    meta.rule.clone(),
+                    meta.rule_kind.clone(),
+                    meta.chains.clone(),
+                    Arc::clone(&conn.upload),
+                    Arc::clone(&conn.download),
+                )
+            }
+            None => (
+                String::new(),
+                String::new(),
+                None,
+                Vec::new(),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicU64::new(0)),
+            ),
+        };
+        let entry = RequestEntry {
+            seq: self.next_request_seq.fetch_add(1, Ordering::Relaxed),
+            unix_ms: now_unix_ms(),
+            connection_id,
+            protocol: protocol.to_owned(),
+            method: ctx.method.clone(),
+            url: ctx.log_url(&authority),
+            user_agent: ctx.user_agent.clone(),
+            rule,
+            rule_kind,
+            chains,
+            status,
+            upload,
+            download,
+        };
+        let capacity = self.request_log_capacity.load(Ordering::Relaxed).max(1);
+        let mut ring = self.requests.lock();
+        while ring.len() >= capacity {
+            ring.pop_front();
+        }
+        ring.push_back(entry);
+    }
+
+    /// Logged requests, oldest first.
+    pub fn requests_snapshot(&self) -> Vec<RequestSnapshotV2> {
+        self.requests
+            .lock()
+            .iter()
+            .map(RequestEntry::snapshot)
+            .collect()
     }
 
     pub(crate) fn record_node_success(&self, name: &str, rtt: Duration) -> NodeLease {
@@ -935,6 +1083,24 @@ impl SessionGuard {
         }
     }
 
+    /// Wraps the client side so the first HTTP request head or TLS ClientHello flowing
+    /// through it is logged. Bytes pass through unchanged; `status` is filled by a
+    /// [`crate::http_head::StatusTap`] on the upstream side.
+    pub(crate) fn request_tap<S>(
+        &self,
+        stream: S,
+        status: Arc<AtomicU16>,
+    ) -> crate::http_head::RequestTap<S> {
+        crate::http_head::RequestTap::new(
+            stream,
+            self.telemetry
+                .request_log_enabled()
+                .then(|| Arc::clone(&self.telemetry)),
+            self.id,
+            status,
+        )
+    }
+
     pub(crate) fn cancel_receiver(&self) -> watch::Receiver<bool> {
         self.cancel_rx.clone()
     }
@@ -1023,6 +1189,54 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn request_log_is_opt_in_bounded_and_evicts_the_oldest_entry() {
+        let telemetry = Arc::new(Telemetry::new());
+        let guard = telemetry.enter_session();
+        guard.set_route_metadata_v2(
+            "tcp",
+            40000,
+            None,
+            443,
+            "secure.test",
+            "MATCH[3]".into(),
+            Some(3),
+            Some("MATCH".into()),
+            None,
+            Vec::new(),
+            vec!["edge-a".into(), "Proxy".into()],
+        );
+        let tls = RequestContext::tls(Some("secure.test".into()));
+        let status = || Arc::new(AtomicU16::new(0));
+        telemetry.record_request(guard.id(), &tls, status());
+        assert!(
+            telemetry.requests_snapshot().is_empty(),
+            "disabled by default"
+        );
+
+        telemetry.set_request_log_enabled(true);
+        for _ in 0..DEFAULT_REQUEST_LOG_CAPACITY + 1 {
+            telemetry.record_request(guard.id(), &tls, status());
+        }
+        let ring = telemetry.requests_snapshot();
+        assert_eq!(ring.len(), DEFAULT_REQUEST_LOG_CAPACITY);
+        // The 257th request evicted the first one.
+        assert_eq!(ring[0].seq, 2);
+        assert_eq!(ring.last().unwrap().seq, 257);
+        let last = ring.last().unwrap();
+        assert_eq!(last.url, "secure.test", "HTTPS logs only the host");
+        assert_eq!(last.protocol, "https");
+        assert_eq!(last.rule, "MATCH[3]");
+        assert_eq!(last.node.as_deref(), Some("edge-a"));
+        assert_eq!(last.chains, ["edge-a", "Proxy"]);
+        assert_eq!(last.status, None);
+
+        telemetry.record_request(guard.id(), &RequestContext::default(), status());
+        assert_eq!(telemetry.requests_snapshot().last().unwrap().seq, 257);
+        telemetry.set_request_log_capacity(2);
+        assert_eq!(telemetry.requests_snapshot().len(), 2);
+    }
 
     #[tokio::test]
     async fn tracks_four_node_metrics_per_connection_rates_action_counts_and_redacted_events() {

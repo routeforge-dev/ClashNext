@@ -528,7 +528,18 @@ async fn forward_tcp(
 
     let mut session = runtime.telemetry().enter_session();
     let destination = key.destination;
-    let (prefix, domain) = if runtime.sniff_enabled() && !runtime.is_fake_ip(destination.ip()) {
+    let should_sniff = runtime.sniff_enabled() && !runtime.is_fake_ip(destination.ip());
+    let mut request_ctx = None;
+    let (prefix, domain) = if runtime.wants_request_context() {
+        let (bytes, ctx) =
+            crate::http_head::peek_request(&mut client, crate::http_head::REQUEST_PEEK_TIMEOUT)
+                .await?;
+        request_ctx = Some(ctx);
+        let domain = should_sniff
+            .then(|| crate::sniff::sniff_domain(&bytes))
+            .flatten();
+        (bytes, domain)
+    } else if should_sniff {
         peek_and_sniff(&mut client, 8192, Duration::from_millis(250)).await?
     } else {
         (Vec::new(), None)
@@ -539,9 +550,10 @@ async fn forward_tcp(
     };
     let (mut upstream, _) = timeout(
         Duration::from_secs(10),
-        runtime.connect_request_with_sniff(
+        runtime.connect_request_with_context(
             request,
             domain.as_deref(),
+            request_ctx.as_ref(),
             key.source.port(),
             &mut session,
         ),
@@ -549,8 +561,16 @@ async fn forward_tcp(
     .await
     .map_err(|_| io::ErrorKind::TimedOut)?
     .map_err(|_| io::Error::other("TUN TCP outbound unavailable"))?;
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(0));
+    if runtime.telemetry().request_log_enabled() {
+        upstream = Box::new(crate::http_head::StatusTap::new(
+            upstream,
+            Arc::clone(&status),
+        ));
+    }
     let mut cancel = session.cancel_receiver();
-    let mut client = session.wrap_session_stream(PrefixedStream::new(prefix, client));
+    let tapped = session.request_tap(PrefixedStream::new(prefix, client), status);
+    let mut client = session.wrap_session_stream(tapped);
     tokio::select! {
         result = async_io::copy_bidirectional(&mut client, &mut upstream) => result.map(|_| ()),
         _ = cancel.changed() => Err(io::ErrorKind::Interrupted.into()),
