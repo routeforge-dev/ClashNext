@@ -748,6 +748,15 @@ impl LiveClient {
     }
 }
 
+/// One JSON-line request to a loopback `--control` socket.
+pub(crate) async fn control_request(
+    addr: SocketAddr,
+    payload: &Value,
+    wait: Duration,
+) -> Result<Value, String> {
+    LiveClient::control_call(addr, payload, wait).await
+}
+
 pub(crate) fn block_on_cli<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

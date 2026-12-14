@@ -2,6 +2,7 @@ mod cui;
 mod doctor;
 mod live_cli;
 mod module;
+mod path_cli;
 mod sub;
 mod sync_cli;
 mod tui;
@@ -70,6 +71,11 @@ enum Command {
     Latency(live_cli::LatencyArgs),
     /// Trace routing decisions hop-by-hop against an offline profile or live runtime.
     Trace(live_cli::TraceArgs),
+    /// Probe the visible hop-by-hop route to a node entrance and classify it by ASN.
+    Path(path_cli::PathArgs),
+    /// Build offline IP→ASN (`CNAS`) tables for `cn path`.
+    #[command(subcommand)]
+    Asn(path_cli::AsnAction),
     /// Inspect live runtime status, takeover state, traffic rates, session counts, and events.
     Status(live_cli::StatusArgs),
     /// Get or switch the live routing mode (`rule`, `global`, `direct`).
@@ -331,6 +337,9 @@ struct Proxy {
     /// Optional additional DER root CA certificate for `tls://` / `https://` upstreams.
     #[arg(long)]
     tls_ca_cert: Option<PathBuf>,
+    /// Offline CNAS IP→ASN table (`cn asn build`) used by the `path` control op.
+    #[arg(long, value_name = "FILE")]
+    asn_table: Option<PathBuf>,
     /// Outbound execution backend.
     #[arg(long, value_enum, default_value_t = CliEngine::RustNative)]
     engine: CliEngine,
@@ -563,6 +572,13 @@ async fn handle_control_client(
                     }
                 }
                 Some("snapshot") => runtime.snapshot_v2(false),
+                Some("path") => match cmd.get("node").and_then(Value::as_str) {
+                    Some(node) => match runtime.probe_node_path(node).await {
+                        Ok(path) => json!({"ok": true, "node": node, "path": path}),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
+                    None => json!({"ok": false, "error": "path requires string node"}),
+                },
                 Some("trace") => {
                     let target = cmd.get("target").and_then(Value::as_str).unwrap_or("");
                     let ip_res = match cmd.get("ip") {
@@ -843,6 +859,8 @@ fn run() -> Result<Option<Value>, String> {
         Command::Profile(ProfileAction::Diff(args)) => live_cli::run_profile_diff(args),
         Command::Latency(args) => live_cli::run_latency(args),
         Command::Trace(args) => live_cli::run_trace(args),
+        Command::Path(args) => path_cli::run_path(args),
+        Command::Asn(action) => path_cli::run_asn(action),
         Command::Status(args) => live_cli::run_status(args),
         Command::Mode(args) => live_cli::run_mode(args),
         Command::Groups(args) => live_cli::run_groups(args),
@@ -1075,6 +1093,13 @@ fn run() -> Result<Option<Value>, String> {
                         runtime.set_sniff_enabled(args.sniff);
                         // The desktop engine keeps the bounded request log (`cn requests`).
                         runtime.set_request_log_enabled(true);
+                        // Desktop hosts own the probe sockets; true only where a backend exists.
+                        runtime.set_path_probe_enabled(true);
+                        if let Some(path) = &args.asn_table {
+                            runtime
+                                .set_asn_table(&fs::read(path)?)
+                                .map_err(|e| io::Error::new(e.kind(), format!("CNAS: {e}")))?;
+                        }
                         runtime.set_rule_asset_paths(
                             rule_set_dir.map(Path::to_owned),
                             args.geoip.clone(),
