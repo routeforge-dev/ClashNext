@@ -33,7 +33,7 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
     internal fun selectedBytes(): ByteArray? {
         val activity = current?.get() ?: return null
         if (activity.isFinishing || activity.isDestroyed || activity.isChangingConfigurations) return null
-        return ViewModelProvider(activity)[ProfileInspector::class.java].profile?.bytes
+        return ViewModelProvider(activity)[ProfileInspector::class.java].connectableProfile?.bytes
             ?.takeIf { it.isNotEmpty() }
     }
 

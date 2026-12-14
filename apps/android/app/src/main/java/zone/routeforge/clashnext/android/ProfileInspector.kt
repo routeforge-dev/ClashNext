@@ -73,6 +73,16 @@ internal fun JSONObject.traceSummary(): String = buildList {
 internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject)
 private class InputFailure(val feedback: String) : Exception()
 private const val LIMIT = 8 * 1024 * 1024
+internal const val EDIT_LIMIT = 256 * 1024
+
+internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObject> {
+    require(source.isNotBlank() && source.length <= EDIT_LIMIT)
+    val bytes = source.encodeToByteArray(throwOnInvalidSequence = true)
+    require(bytes.size <= EDIT_LIMIT && !bytes.contentEquals(old.bytes))
+    val counts = NativeProfile.inspect(old.format, bytes).contract(1, "offline_profile").getJSONObject("counts")
+    val diff = NativeProfile.diff(old.format, old.bytes, old.format, bytes).contract(2, "offline_profile")
+    return Profile(old.format, bytes, counts) to diff
+}
 
 internal class ProfileInspector(application: Application) : AndroidViewModel(application) {
     var profile by mutableStateOf<Profile?>(null)
@@ -100,6 +110,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
     }
 
     fun inspect(uri: Uri) = work {
+        if (draft != null || comparison != null || Tunnel.session != null) return@work
         val old = profile
         val (next, diff) = withContext(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
@@ -137,6 +148,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
 
     /** Loads the teaching sample through the same diff-and-confirm path as a file import. */
     fun openSample() = work {
+        if (draft != null || comparison != null || Tunnel.session != null) return@work
         val old = profile
         val (next, diff) = withContext(Dispatchers.Default) {
             val bytes = NativeProfile.sample() ?: throw InputFailure("Sample profile unavailable.")
@@ -151,7 +163,52 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
             else "示例配置不会自动替换当前配置；确认差异后再应用。"
     }
 
+    var draft by mutableStateOf<String?>(null)
+        private set
+
+    val connectableProfile: Profile?
+        get() = if (busy || draft != null || comparison != null) null else profile
+
+    fun beginEdit() {
+        val old = profile ?: return
+        if (busy || draft != null || comparison != null || Tunnel.session != null) return
+        if (old.bytes.size > EDIT_LIMIT) {
+            feedback = "源文本编辑上限为 256 KiB。"
+            return
+        }
+        draft = runCatching { old.bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+        feedback = if (draft == null) "配置不是有效的 UTF-8 文本。" else "仅编辑当前会话，不修改原文件。"
+    }
+
+    fun updateDraft(value: String?) {
+        if (busy || draft == null) return
+        if (value != null && value.length > EDIT_LIMIT) {
+            feedback = "源文本编辑上限为 256 KiB。"
+            return
+        }
+        draft = value
+        feedback = if (value == null) "已放弃编辑。" else "仅编辑当前会话，不修改原文件。"
+    }
+
+    fun previewEdit() = work {
+        val old = profile ?: return@work
+        val source = draft ?: return@work
+        if (comparison != null || Tunnel.session != null) return@work
+        val (next, diff) = withContext(Dispatchers.Default) {
+            if (source.encodeToByteArray().size > EDIT_LIMIT) throw InputFailure("源文本编辑上限为 256 KiB。")
+            if (source == old.bytes.decodeToString()) throw InputFailure("配置未修改。")
+            try { editedProfile(old, source) }
+            catch (_: Exception) { throw InputFailure("配置校验失败，原配置未更改。") }
+        }
+        if (profile !== old || comparison != null || Tunnel.session != null) return@work
+        candidate = next
+        comparison = diff
+        draft = null
+        feedback = "配置已校验，等待确认。仅替换当前会话配置。"
+    }
+
     fun resolve(apply: Boolean) {
+        if (busy || comparison == null || (apply && Tunnel.session != null)) return
         if (apply) { profile = candidate ?: return; estimate = null }
         candidate = null
         comparison = null
