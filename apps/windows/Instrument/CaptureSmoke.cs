@@ -56,6 +56,15 @@ public sealed partial class MainWindow
     {
         var bytes = await File.ReadAllBytesAsync(fixture);
         var original = await ReadSource();
+        var annotated = "# 示例\r\n" + original;
+        var structured = await PatchDraft(annotated, "mode", "global");
+        if (structured != annotated.Replace("mode: rule", "mode: global"))
+            throw new InvalidDataException("Unexpected structured edit");
+        bool reviewed = false;
+        if (await PreviewEdit(original, structured, summary => {
+            reviewed = summary.Contains("rule → global");
+            return Task.FromResult(false);
+        }) || !reviewed || await ReadSource() != original) throw new InvalidDataException("Structured review changed profile");
         var changed = original + "\n# reviewed copy\n";
         foreach (var invalid in new[] { original, "", "rules: [", new string('界', EditLimit / 3 + 1) })
         {
