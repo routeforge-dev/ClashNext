@@ -3,7 +3,9 @@ use rquickjs::{Context, Runtime};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+mod host;
 mod schedule;
+pub use host::{run_hosted, Host, Store};
 pub use schedule::Schedule;
 
 /// Evaluate a script with JSON input. Only the caller can commit returned
@@ -82,6 +84,7 @@ pub enum Error {
     Execution,
     InvalidInput,
     InvalidOutput,
+    Storage,
 }
 
 fn invoke(
