@@ -40,7 +40,7 @@ mod imp {
         cursor::{Hide, MoveToColumn, MoveUp, Show},
         event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
         execute, queue,
-        style::{Color, ResetColor, SetBackgroundColor, SetForegroundColor},
+        style::{ResetColor, SetBackgroundColor, SetForegroundColor},
         terminal::{self, Clear, ClearType},
     };
     use serde_json::{json, Value};
@@ -81,48 +81,32 @@ mod imp {
         pub group_cursor: usize,
         pub candidate_cursor: usize,
         pub status_note: String,
-    }
-
-    fn char_display_width(ch: char) -> usize {
-        if ch.is_control() {
-            0
-        } else if ch.is_ascii() {
-            1
-        } else {
-            let cp = ch as u32;
-            if (0x1100..=0x115F).contains(&cp)
-                || (0x2E80..=0xA4CF).contains(&cp)
-                || (0xAC00..=0xD7A3).contains(&cp)
-                || (0xF900..=0xFAFF).contains(&cp)
-                || (0xFE10..=0xFE6F).contains(&cp)
-                || (0xFF01..=0xFF60).contains(&cp)
-                || (0xFFE0..=0xFFE6).contains(&cp)
-                || (0x1F300..=0x1FAFF).contains(&cp)
-            {
-                2
-            } else {
-                1
-            }
-        }
+        rule_page: Option<RulePage>,
     }
 
     pub(crate) fn truncate_to_cols(text: &str, max_cols: usize) -> String {
-        if max_cols == 0 {
-            return String::new();
-        }
-        let mut used = 0usize;
+        use ratatui::{style::Style, text::Span};
+        let span = Span::raw(text);
         let mut out = String::new();
-        for ch in text.chars() {
-            if ch == '\r' || ch == '\n' {
+        let mut left = max_cols;
+        for g in span.styled_graphemes(Style::default()) {
+            if g.symbol.chars().any(char::is_control) {
                 continue;
             }
-            let w = char_display_width(ch);
-            if used.saturating_add(w) > max_cols {
+            let width = Span::raw(g.symbol).width();
+            if width > left || left == 0 {
                 break;
             }
-            used += w;
-            out.push(ch);
+            left -= width;
+            out.push_str(g.symbol);
         }
+        out
+    }
+
+    fn field(s: &str, width: usize) -> String {
+        let mut out = truncate_to_cols(s, width);
+        let rest = width.saturating_sub(ratatui::text::Span::raw(out.as_str()).width());
+        out.push_str(&" ".repeat(rest));
         out
     }
 
@@ -224,11 +208,167 @@ mod imp {
         Ok(order[0].clone())
     }
 
-    fn format_opt_ms(v: Option<u64>) -> String {
-        match v {
-            Some(ms) => format!("{ms}ms"),
-            None => "-".to_owned(),
+    mod theme {
+        use crossterm::style::Color;
+        type Rgb = [u8; 3];
+        const INK: Rgb = [25, 25, 25];
+        const LIGHT: Rgb = [232, 239, 246];
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Tone {
+            Body,
+            Bar,
+            Current,
+            Data(Rgb),
         }
+
+        // Only the small sample marker is tinted. All data text stays high contrast.
+        pub(super) fn region(cc: &str) -> Tone {
+            Tone::Data(match cc {
+                "TW" => [36, 147, 135],
+                "US" => [91, 139, 179],
+                "KR" => [184, 86, 150],
+                "HK" => [213, 121, 61],
+                "JP" => [140, 111, 197],
+                "SG" => [94, 163, 123],
+                _ => [115, 128, 144],
+            })
+        }
+
+        fn xterm(i: u8) -> Rgb {
+            if i >= 232 {
+                return [8 + 10 * (i - 232); 3];
+            }
+            let j = usize::from(i - 16);
+            let cube = [0, 95, 135, 175, 215, 255];
+            [cube[j / 36], cube[j / 6 % 6], cube[j % 6]]
+        }
+
+        pub(super) fn color(rgb: Rgb, truecolor: bool) -> Color {
+            let [r, g, b] = rgb;
+            if truecolor {
+                return Color::Rgb { r, g, b };
+            }
+            // Entries 0..15 are user-defined, not stable RGB values.
+            let nearest = (16u8..=255).min_by_key(|&i| {
+                let [x, y, z] = xterm(i);
+                i32::from(x.abs_diff(r)).pow(2)
+                    + i32::from(y.abs_diff(g)).pow(2)
+                    + i32::from(z.abs_diff(b)).pow(2)
+            });
+            Color::AnsiValue(nearest.unwrap_or(16))
+        }
+
+        pub(super) struct Theme {
+            pub(super) enabled: bool,
+            truecolor: bool,
+            light: bool,
+        }
+
+        impl Theme {
+            pub(super) fn detect() -> Self {
+                use std::env;
+                let term = env::var("COLORTERM")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let bg = env::var("COLORFGBG")
+                    .ok()
+                    .and_then(|s| s.rsplit(';').next()?.trim().parse::<u8>().ok());
+                let light = match bg {
+                    Some(7 | 9..=15) => true,
+                    Some(i @ 16..=255) => {
+                        let [r, g, b] = xterm(i).map(u32::from);
+                        299 * r + 587 * g + 114 * b >= 128_000
+                    }
+                    _ => false,
+                };
+                Self {
+                    enabled: env::var_os("NO_COLOR").is_none(),
+                    truecolor: term.contains("truecolor") || term.contains("24bit"),
+                    light,
+                }
+            }
+
+            pub(super) fn colors(&self, tone: Tone) -> (Color, Color) {
+                let (fg, bg) = if self.light {
+                    (INK, [244, 240, 229])
+                } else {
+                    (LIGHT, [27, 34, 42])
+                };
+                let (fg, bg) = match tone {
+                    Tone::Body => (fg, bg),
+                    Tone::Bar => (LIGHT, [37, 46, 56]),
+                    Tone::Current => (INK, [235, 230, 0]),
+                    Tone::Data(c) => (c, bg),
+                };
+                (color(fg, self.truecolor), color(bg, self.truecolor))
+            }
+        }
+    }
+
+    use theme::{Theme, Tone};
+    type Row = Vec<(Tone, String)>;
+    const MISSING: &str = "未采样";
+
+    fn format_opt_ms(v: Option<u64>) -> String {
+        v.map(|ms| format!("{ms}ms"))
+            .unwrap_or_else(|| MISSING.into())
+    }
+
+    struct RulePage {
+        entries: Vec<String>,
+        cursor: usize,
+    }
+
+    impl RulePage {
+        fn from_json(raw: &Value) -> Self {
+            // Only a complete, ordered array can establish comparison order.
+            let entries = raw["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| {
+                    if let Some(s) = v.as_str().filter(|s| !s.trim().is_empty()) {
+                        return s.to_owned();
+                    }
+                    let parts: Vec<_> = ["type", "payload", "proxy"]
+                        .iter()
+                        .filter_map(|&k| v[k].as_str().filter(|s| !s.trim().is_empty()))
+                        .collect();
+                    if parts.is_empty() {
+                        MISSING.into()
+                    } else {
+                        parts.join(" │ ")
+                    }
+                })
+                .collect();
+            Self { entries, cursor: 0 }
+        }
+
+        fn up(&mut self) {
+            self.cursor = self.cursor.saturating_sub(1);
+        }
+
+        fn down(&mut self) {
+            self.cursor = self
+                .cursor
+                .saturating_add(1)
+                .min(self.entries.len().saturating_sub(1));
+        }
+    }
+
+    // RTT EWMA and lifetime success/failure counts are NOT EWMA success or drops.
+    // Optional *_rate fields are fractions, *_pct fields are percentages.
+    fn rate(v: &Value, key: &str) -> String {
+        let pct_key = format!("{key}_pct");
+        let pct = v[key]
+            .as_f64()
+            .filter(|r| (0.0..=1.0).contains(r))
+            .map(|r| 100.0 * r)
+            .or_else(|| v[pct_key.as_str()].as_f64());
+        pct.filter(|r| (0.0..=100.0).contains(r))
+            .map(|r| format!("{r:.1}%"))
+            .unwrap_or_else(|| MISSING.into())
     }
 
     fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> (String, String) {
@@ -236,11 +376,23 @@ mod imp {
         let hs = format_opt_ms(node.handshake_rtt_ms);
         let probe = format_opt_ms(node.probe_rtt_ms);
         let ewma = format_opt_ms(node.ewma_rtt_ms);
-        let stability = format!("{}/{}", node.success_count, node.failure_count);
-        let err = node.last_error.as_deref().unwrap_or("none");
+        let stability = if node.success_count == 0 && node.failure_count == 0 {
+            MISSING.to_owned()
+        } else {
+            format!("{}/{}", node.success_count, node.failure_count)
+        };
+        let err = node
+            .last_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(MISSING);
         let exit = match &node.exit_observation {
             Some(obs) => {
-                let mut s = obs.exit_ip.clone();
+                let mut s = if obs.exit_ip.trim().is_empty() {
+                    MISSING.to_owned()
+                } else {
+                    obs.exit_ip.trim().to_owned()
+                };
                 if let Some(cc) = obs.country_code.as_deref() {
                     if !cc.is_empty() {
                         s.push_str(&format!(" [{cc}]"));
@@ -253,7 +405,7 @@ mod imp {
                 }
                 s
             }
-            None => "-".to_owned(),
+            None => MISSING.to_owned(),
         };
         let metrics = format!(
             "[{}] {} hs={} probe={} ewma={} ok/fail={} err={}",
@@ -262,6 +414,58 @@ mod imp {
         (metrics, format!("    exit={exit}"))
     }
 
+    fn region_hint(name: &str) -> Option<&'static str> {
+        let upper = name.to_ascii_uppercase();
+        let mut found = None;
+        for (cc, aliases) in [
+            ("HK", "香港|🇭🇰|HONG KONG|HONGKONG"),
+            ("TW", "台湾|台灣|臺灣|🇹🇼|TAIWAN"),
+            ("SG", "新加坡|狮城|🇸🇬|SINGAPORE"),
+            ("JP", "日本|东京|東京|🇯🇵|JAPAN|TOKYO"),
+            ("US", "美国|美國|🇺🇸|UNITED STATES|USA"),
+            ("KR", "韩国|韓國|🇰🇷|KOREA"),
+            ("GB", "英国|英國|🇬🇧|UNITED KINGDOM|UK"),
+            ("DE", "德国|德國|🇩🇪|GERMANY"),
+            ("CA", "加拿大|🇨🇦|CANADA"),
+            ("FR", "法国|法國|🇫🇷|FRANCE"),
+            ("AU", "澳大利亚|澳洲|🇦🇺|AUSTRALIA"),
+            ("CN", "中国大陆|中国内地|🇨🇳|CHINA"),
+        ] {
+            // Match standalone country tags (including SG01), never substrings like US in RUSSIA.
+            let word = |tag: &str| {
+                upper
+                    .split(|ch: char| !ch.is_ascii_alphabetic())
+                    .any(|s| s == tag)
+            };
+            if word(cc)
+                || aliases.split('|').any(|s| {
+                    if s.bytes().all(|b| b.is_ascii_alphabetic()) {
+                        word(s)
+                    } else {
+                        upper.contains(s)
+                    }
+                })
+            {
+                if found.is_some() {
+                    return None; // ambiguous multi-region label
+                }
+                found = Some(cc);
+            }
+        }
+        found
+    }
+
+    fn viewport(len: usize, cursor: usize, n: usize) -> usize {
+        cursor.saturating_sub(n / 2).min(len.saturating_sub(n))
+    }
+
+    fn row(tone: Tone, label: &str, width: usize) -> Row {
+        vec![(tone, field(label, width))]
+    }
+
+    fn blank() -> String {
+        MISSING.to_owned()
+    }
     impl CuiModel {
         pub(crate) fn new(
             snapshot: RuntimeSnapshotV2,
@@ -279,6 +483,7 @@ mod imp {
                 selected_group_name: initial_group,
                 group_cursor: 0,
                 candidate_cursor: 0,
+                rule_page: None,
                 status_note:
                     "Type to filter | Tab/←/→ switch pane | ↑/↓ move | t probe | Enter apply | Esc cancel"
                         .to_owned(),
@@ -486,6 +691,34 @@ mod imp {
             if key.kind == KeyEventKind::Release {
                 return CuiCommand::None;
             }
+            if key.code == KeyCode::F(2) {
+                if key.kind != KeyEventKind::Press {
+                    return CuiCommand::None;
+                }
+                self.rule_page = if self.rule_page.is_some() {
+                    None
+                } else {
+                    let raw = serde_json::to_value(&self.snapshot).unwrap_or_default();
+                    Some(RulePage::from_json(&raw))
+                };
+                return CuiCommand::None;
+            }
+            if let Some(page) = &mut self.rule_page {
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => return CuiCommand::Cancel,
+                    KeyCode::Char('c' | 'C') if ctrl => return CuiCommand::Cancel,
+                    KeyCode::Up | KeyCode::Char('k') => page.up(),
+                    KeyCode::Down | KeyCode::Char('j') => page.down(),
+                    KeyCode::Char('p' | 'P') if ctrl => page.up(),
+                    KeyCode::Char('n' | 'N') if ctrl => page.down(),
+                    KeyCode::Home => page.cursor = 0,
+                    KeyCode::End => page.cursor = page.entries.len().saturating_sub(1),
+                    KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab => self.rule_page = None,
+                    _ => {}
+                }
+                return CuiCommand::None;
+            }
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 match key.code {
                     KeyCode::Char('c') | KeyCode::Char('C') => return CuiCommand::Cancel,
@@ -666,121 +899,303 @@ mod imp {
             }
         }
 
-        pub(crate) fn render_lines(&self, cols: u16, rows: u16) -> Vec<String> {
-            let max_cols = usize::from(cols.saturating_sub(1));
-            let max_rows = usize::from(rows.saturating_sub(1)).max(6);
-
-            let mut lines = Vec::new();
-            let mode_badge = format!("[{}]", self.snapshot.mode.to_ascii_uppercase());
-            let focus_label = match self.focus {
-                CuiFocus::Groups => "GROUPS",
-                CuiFocus::Candidates => "NODES",
-            };
-            lines.push(truncate_to_cols(
-                &format!(
-                    " // CLASHNEXT  /  {focus_label}  /  {mode_badge}  /  {}  /  {} ",
-                    self.snapshot.engine, self.endpoint
-                ),
-                max_cols,
-            ));
-
+        fn group_rows(&self, w: usize, h: usize) -> Vec<Row> {
+            let mut rows = Vec::new();
             let groups = self.filtered_groups();
-            let group_chips: Vec<String> = groups
-                .iter()
-                .enumerate()
-                .map(|(idx, gname)| {
-                    let kind = self
-                        .snapshot
-                        .groups
-                        .get(gname)
-                        .map(|g| g.kind.as_str())
-                        .unwrap_or("?");
-                    let now = self
-                        .snapshot
-                        .groups
-                        .get(gname)
-                        .map(|g| g.now.as_str())
-                        .unwrap_or("-");
-                    if gname == &self.selected_group_name {
-                        let marker = if self.focus == CuiFocus::Groups && idx == self.group_cursor {
-                            ">*"
-                        } else {
-                            "*"
-                        };
-                        format!("[{marker}{gname} ({kind} -> {now})]")
-                    } else {
-                        format!(" {gname} ({now}) ")
-                    }
-                })
-                .collect();
-            lines.push(truncate_to_cols(
-                &format!("// GROUPS ({})  /  {}", groups.len(), group_chips.join(" ")),
-                max_cols,
-            ));
-
-            let lock_tag = if self.filter_locked { " [LOCK]" } else { "" };
-            let search_line = match self.focus {
-                CuiFocus::Groups => format!("Search Groups{lock_tag}> {}_", self.group_query),
-                CuiFocus::Candidates => format!(
-                    "Search '{}' Nodes{lock_tag}> {}_",
-                    self.selected_group_name, self.candidate_query
-                ),
-            };
-            lines.push(truncate_to_cols(&search_line, max_cols));
-
-            let cands = self.filtered_candidates();
-            let group_now = self
-                .active_group()
-                .map(|g| g.now.as_str())
-                .unwrap_or_default();
-
-            let reserved = 4usize; // 3 header lines + 1 footer line
-            let list_budget = (max_rows.saturating_sub(reserved) / 2).clamp(1, 14);
-
-            if cands.is_empty() {
-                lines.push(truncate_to_cols("  (no matching candidates)", max_cols));
-            } else {
-                let start = if self.candidate_cursor >= list_budget {
-                    self.candidate_cursor + 1 - list_budget
-                } else {
-                    0
+            let order = ordered_group_names(&self.snapshot);
+            if h >= 2 {
+                let title = format!("// GROUPS 策略组 ({})", groups.len());
+                rows.push(row(Tone::Bar, &title, w));
+            }
+            let n = h - rows.len();
+            let start = viewport(groups.len(), self.group_cursor, n);
+            for (i, name) in groups.iter().enumerate().skip(start).take(n) {
+                let selected = name == &self.selected_group_name;
+                let focused = self.focus == CuiFocus::Groups && i == self.group_cursor;
+                let mark = match (focused, selected) {
+                    (true, true) => ">*",
+                    (true, false) => "> ",
+                    (false, true) => " *",
+                    _ => "  ",
                 };
-                let end = (start + list_budget).min(cands.len());
-                for (idx, member) in cands[start..end].iter().enumerate() {
-                    let abs_idx = start + idx;
-                    let cursor =
-                        if self.focus == CuiFocus::Candidates && abs_idx == self.candidate_cursor {
-                            ">"
-                        } else {
-                            " "
-                        };
-                    let active_tag = if member == group_now {
-                        "[ACTIVE]"
-                    } else {
-                        "        "
-                    };
-                    let (detail, exit) = if let Some(node) = self.snapshot.nodes.get(member) {
-                        format_node_metrics(node)
-                    } else if let Some(sub) = self.snapshot.groups.get(member) {
-                        (
-                            format!("[group:{} -> {}]", sub.kind, sub.now),
-                            String::new(),
-                        )
-                    } else {
-                        ("[builtin]".to_owned(), String::new())
-                    };
-                    lines.push(truncate_to_cols(
-                        &format!("{cursor} {active_tag} {member:<18} {detail}"),
-                        max_cols,
-                    ));
-                    if !exit.is_empty() {
-                        lines.push(truncate_to_cols(&exit, max_cols));
+                // Fuzzy ranking changes the viewport, not a group's order number.
+                let number = order
+                    .iter()
+                    .position(|s| s == name)
+                    .map(|i| format!("{:02}", i + 1))
+                    .unwrap_or_else(blank);
+                let detail = self
+                    .snapshot
+                    .groups
+                    .get(name)
+                    .map(|g| format!("{} -> {}", g.kind, g.now))
+                    .unwrap_or_else(blank);
+                let label = format!("{mark}{number} {name} ({detail})");
+                rows.push(row(
+                    if selected { Tone::Current } else { Tone::Body },
+                    &label,
+                    w,
+                ));
+            }
+            if groups.is_empty() && n > 0 {
+                rows.push(row(Tone::Body, "(no matching groups)", w));
+            }
+            rows
+        }
+
+        fn member_block(&self, i: usize, member: &str, w: usize) -> Vec<Row> {
+            let cursor = self.focus == CuiFocus::Candidates && i == self.candidate_cursor;
+            let tone = if cursor { Tone::Current } else { Tone::Body };
+            let marker = if cursor { ">" } else { " " };
+            let active = self.active_group().is_some_and(|g| g.now == member);
+            let tag = if active { "[ACTIVE] " } else { "" };
+            let label = format!("{marker} {tag}{member}");
+            let node = self.snapshot.nodes.get(member);
+            let hs = format_opt_ms(node.and_then(|n| n.handshake_rtt_ms));
+            let probe = format_opt_ms(node.and_then(|n| n.probe_rtt_ms));
+            let raw = node
+                .and_then(|n| serde_json::to_value(n).ok())
+                .unwrap_or_default();
+            let (success, drop_rate) = if raw["sample_count"].as_u64() == Some(0) {
+                (blank(), blank())
+            } else {
+                (rate(&raw, "ewma_success_rate"), rate(&raw, "drop_rate"))
+            };
+            let obs = node.and_then(|n| n.exit_observation.as_ref());
+            let cc = obs
+                .and_then(|x| x.country_code.as_deref())
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| {
+                    s.len() == 2
+                        && s.bytes().all(|b| b.is_ascii_alphabetic())
+                        && !matches!(s.as_str(), "XX" | "ZZ")
+                });
+            let exit = match cc.as_deref() {
+                Some(c) if region_hint(member).is_some_and(|hint| hint != c) => {
+                    format!("出口不符 {c}")
+                }
+                Some(c) => c.to_owned(),
+                None if obs.is_some_and(|x| !x.exit_ip.trim().is_empty()) => "实测 IP".into(),
+                None => blank(),
+            };
+            let (detail, address) = if let Some(n) = node {
+                format_node_metrics(n)
+            } else if let Some(g) = self.snapshot.groups.get(member) {
+                (format!("[group:{} -> {}]", g.kind, g.now), String::new())
+            } else {
+                ("[builtin]".to_owned(), String::new())
+            };
+            let mut rows = Vec::new();
+            let mut head = if w >= 72 {
+                vec![
+                    (tone, field(&label, w - 56)),
+                    (tone, field(&hs, 10)),
+                    (tone, field(&probe, 12)),
+                    (tone, field(&success, 13)),
+                    (tone, field(&drop_rate, 8)),
+                ]
+            } else if w >= 34 {
+                row(tone, &label, w - 13)
+            } else {
+                row(tone, &label, w)
+            };
+            if w >= 34 {
+                let chip = if cursor {
+                    tone
+                } else {
+                    cc.as_deref().map(theme::region).unwrap_or(tone)
+                };
+                head.push((chip, field(if cc.is_some() { "■" } else { "" }, 2)));
+                head.push((tone, field(&exit, 11)));
+            }
+            rows.push(head);
+            if w < 34 {
+                rows.push(row(Tone::Body, &format!("出口 {exit}"), w));
+            }
+            if w < 72 {
+                let fields = [
+                    format!("握手 RTT {hs}"),
+                    format!("端到端 RTT {probe}"),
+                    format!("EWMA 成功率 {success}"),
+                    format!("掉线 {drop_rate}"),
+                ];
+                if w >= 38 {
+                    for pair in fields.chunks_exact(2) {
+                        let mid = w / 2 + 1;
+                        rows.push(vec![
+                            (Tone::Body, field(&pair[0], mid)),
+                            (Tone::Body, field(&pair[1], w - mid)),
+                        ]);
                     }
+                } else {
+                    rows.extend(fields.iter().map(|s| row(Tone::Body, s, w)));
                 }
             }
+            if !address.is_empty() {
+                rows.push(row(Tone::Body, &address, w));
+            }
+            rows.push(row(Tone::Body, &detail, w));
+            rows
+        }
 
-            lines.push(truncate_to_cols(&self.status_note, max_cols));
+        fn member_rows(&self, w: usize, h: usize) -> Vec<Row> {
+            let mut rows = Vec::new();
+            let members = self.filtered_candidates();
+            if w >= 72 && h > 1 {
+                let mut title = Vec::new();
+                for (s, len) in [
+                    ("成员", w - 56),
+                    ("握手 RTT", 10),
+                    ("端到端 RTT", 12),
+                    ("EWMA 成功率", 13),
+                    ("掉线", 8),
+                    ("出口", 13),
+                ] {
+                    title.push((Tone::Bar, field(s, len)));
+                }
+                rows.push(title);
+            }
+            if members.is_empty() && rows.len() < h {
+                rows.push(row(Tone::Body, "  (no matching candidates)", w));
+                return rows;
+            }
+            let stride = match w {
+                72.. => 3,
+                38.. => 5,
+                34.. => 7,
+                _ => 8,
+            };
+            let n = ((h - rows.len()) / stride).max(1);
+            let start = viewport(members.len(), self.candidate_cursor, n);
+            for (i, name) in members.iter().enumerate().skip(start) {
+                if rows.len() >= h {
+                    break;
+                }
+                let free = h - rows.len();
+                rows.extend(self.member_block(i, name, w).into_iter().take(free));
+            }
+            rows
+        }
+        fn rule_rows(&self, page: &RulePage, w: usize, h: usize) -> Vec<Row> {
+            let mut lines = Vec::new();
+            if h >= 3 {
+                let title = format!(
+                    "// RULES 规则 {} │ 编号即比对顺序",
+                    self.snapshot.rule_count
+                );
+                lines.push(row(Tone::Bar, &title, w));
+            }
+            let n = h.saturating_sub(lines.len() + 1).max(1);
+            if page.entries.is_empty() {
+                lines.push(row(Tone::Body, "规则明细：未采样", w));
+            } else {
+                let start = viewport(page.entries.len(), page.cursor, n);
+                for (i, label) in page.entries.iter().enumerate().skip(start).take(n) {
+                    let (mark, tone) = if i == page.cursor {
+                        (">", Tone::Current)
+                    } else {
+                        (" ", Tone::Body)
+                    };
+                    lines.push(row(tone, &format!("{mark}{:04} │ {label}", i + 1), w));
+                }
+            }
+            if lines.len() < h {
+                lines.push(row(
+                    Tone::Bar,
+                    "F2 返回  ↑↓/jk 移动  Home/End 首尾  Esc 取消",
+                    w,
+                ));
+            }
             lines
+        }
+
+        fn frame(&self, cols: u16, rows: u16) -> Vec<Row> {
+            let w = usize::from(cols.saturating_sub(1));
+            let h = usize::from(rows.saturating_sub(1));
+            if w == 0 || h == 0 {
+                return Vec::new();
+            }
+            if let Some(page) = &self.rule_page {
+                return self.rule_rows(page, w, h);
+            }
+            let mut lines = Vec::new();
+            if h >= 4 {
+                let pane = if self.focus == CuiFocus::Groups {
+                    "GROUPS"
+                } else {
+                    "NODES"
+                };
+                let title = format!(
+                    " // CLASHNEXT  /  {pane}  /  [{}]  /  {}  /  {} ",
+                    self.snapshot.mode.to_ascii_uppercase(),
+                    self.snapshot.engine,
+                    self.endpoint
+                );
+                lines.push(row(Tone::Bar, &title, w));
+            }
+            if h >= 6 {
+                let lock = if self.filter_locked { " [LOCK]" } else { "" };
+                let query = match self.focus {
+                    CuiFocus::Groups => format!("Search Groups{lock}> {}_", self.group_query),
+                    CuiFocus::Candidates => format!(
+                        "Search '{}' Nodes{lock}> {}_",
+                        truncate_to_cols(&self.selected_group_name, w / 3),
+                        self.candidate_query
+                    ),
+                };
+                lines.push(row(Tone::Body, &query, w));
+            }
+            let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7);
+            if cols >= 100 {
+                let l = (w / 4).min(32);
+                let r = w - l - 3;
+                let left = self.group_rows(l, budget);
+                let right = self.member_rows(r, budget);
+                for i in 0..left.len().max(right.len()) {
+                    let mut pair = left
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| row(Tone::Body, "", l));
+                    pair.push((Tone::Body, " │ ".to_owned()));
+                    pair.extend(
+                        right
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_else(|| row(Tone::Body, "", r)),
+                    );
+                    lines.push(pair);
+                }
+            } else {
+                let group_h = if budget == 1 {
+                    usize::from(self.focus == CuiFocus::Groups)
+                } else {
+                    (budget / 3).max(1).min(self.snapshot.groups.len() + 1)
+                };
+                let groups = self.group_rows(w, group_h);
+                let remaining = budget - groups.len();
+                lines.extend(groups);
+                lines.extend(self.member_rows(w, remaining));
+            }
+            if h >= 7 {
+                lines.push(row(Tone::Body, &self.status_note, w));
+            }
+            if h >= 2 {
+                let help = match w {
+                    80.. => " F2 规则 │ Tab/←→ 切栏 │ ↑↓/jk 移动 │ / 筛选 │ Ctrl+U 清空 │ t 探测 │ Enter 应用 │ Esc 取消",
+                    43.. => "F2规则 Tab换栏 ↑↓移动 /筛 t测 Enter应用 Esc退",
+                    _ => "F2 Tab ↑↓ t Enter Esc",
+                };
+                lines.push(row(Tone::Bar, help, w));
+            }
+            lines
+        }
+
+        #[cfg(test)]
+        pub(crate) fn render_lines(&self, cols: u16, rows: u16) -> Vec<String> {
+            self.frame(cols, rows)
+                .into_iter()
+                .map(|r| r.into_iter().map(|(_, s)| s).collect::<String>())
+                .collect()
         }
     }
 
@@ -791,6 +1206,9 @@ mod imp {
             std::panic::set_hook(Box::new(move |info| {
                 let _ = terminal::disable_raw_mode();
                 let mut out = io::stdout();
+                if std::env::var_os("NO_COLOR").is_none() {
+                    let _ = queue!(out, ResetColor);
+                }
                 let _ = execute!(out, MoveToColumn(0), Show);
                 let _ = out.flush();
                 prev(info);
@@ -801,7 +1219,7 @@ mod imp {
     struct RawModeGuard {
         lines_drawn: usize,
         restored: bool,
-        color: bool,
+        theme: Theme,
     }
 
     impl RawModeGuard {
@@ -816,11 +1234,11 @@ mod imp {
             Ok(Self {
                 lines_drawn: 0,
                 restored: false,
-                color: std::env::var_os("NO_COLOR").is_none(),
+                theme: Theme::detect(),
             })
         }
 
-        fn draw(&mut self, lines: &[String]) -> Result<(), String> {
+        fn draw(&mut self, lines: &[Row]) -> Result<(), String> {
             let mut out = io::stdout().lock();
             if self.lines_drawn > 1 {
                 let up = u16::try_from(self.lines_drawn - 1).unwrap_or(u16::MAX);
@@ -832,34 +1250,17 @@ mod imp {
                 if idx > 0 {
                     out.write_all(b"\r\n").map_err(|e| e.to_string())?;
                 }
-                let focused = self.color && line.starts_with('>');
-                let header = self.color && idx == 0;
-                let ink = Color::Rgb {
-                    r: 22,
-                    g: 22,
-                    b: 22,
-                };
-                if focused {
-                    queue!(
-                        out,
-                        SetBackgroundColor(Color::Rgb {
-                            r: 255,
-                            g: 250,
-                            b: 0
-                        }),
-                        SetForegroundColor(ink)
-                    )
-                    .map_err(|e| e.to_string())?;
-                } else if header {
-                    queue!(
-                        out,
-                        SetBackgroundColor(ink),
-                        SetForegroundColor(Color::White)
-                    )
-                    .map_err(|e| e.to_string())?;
+                let mut style = None;
+                for (tone, text) in line {
+                    if self.theme.enabled && style != Some(*tone) {
+                        let (fg, bg) = self.theme.colors(*tone);
+                        queue!(out, SetBackgroundColor(bg), SetForegroundColor(fg))
+                            .map_err(|e| e.to_string())?;
+                        style = Some(*tone);
+                    }
+                    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
                 }
-                out.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
-                if focused || header {
+                if style.is_some() {
                     queue!(out, ResetColor).map_err(|e| e.to_string())?;
                 }
             }
@@ -877,6 +1278,9 @@ mod imp {
             if self.lines_drawn > 1 {
                 let up = u16::try_from(self.lines_drawn - 1).unwrap_or(u16::MAX);
                 let _ = queue!(out, MoveUp(up));
+            }
+            if self.theme.enabled {
+                let _ = queue!(out, ResetColor);
             }
             let _ = queue!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown), Show);
             let _ = out.flush();
@@ -904,7 +1308,7 @@ mod imp {
 
         loop {
             let (cols, rows) = terminal::size().unwrap_or((100, 24));
-            let lines = model.render_lines(cols, rows);
+            let lines = model.frame(cols, rows);
             guard.draw(&lines)?;
 
             if !event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())? {
@@ -935,7 +1339,7 @@ mod imp {
                     url_override,
                 } => {
                     let (cols, rows) = terminal::size().unwrap_or((100, 24));
-                    guard.draw(&model.render_lines(cols, rows))?;
+                    guard.draw(&model.frame(cols, rows))?;
                     let probe_url = url_override.as_deref().unwrap_or(&args.probe_url);
                     let probe_res = block_on_cli(async {
                         let res = client
@@ -1242,6 +1646,67 @@ mod imp {
             model.handle_key(key_press(KeyCode::Enter));
             assert_eq!(model.focus, CuiFocus::Candidates);
             assert_eq!(model.highlighted_candidate().as_deref(), Some("Main"));
+        }
+
+        #[test]
+        fn cui_rules_preserve_order_and_return_to_filter() {
+            let mut m = CuiModel::new(sample_snapshot(), "local".into(), None).unwrap();
+            m.handle_key(key_press(KeyCode::Char('s')));
+            m.handle_key(key_press(KeyCode::F(2)));
+            assert!(m
+                .render_lines(80, 12)
+                .join("\n")
+                .contains("规则明细：未采样"));
+            m.rule_page = Some(RulePage::from_json(&json!({"rules": [
+                "DOMAIN,z.example,Main", {"type":"MATCH","proxy":"DIRECT"}
+            ]})));
+            m.handle_key(key_press(KeyCode::End));
+            let page = m.render_lines(80, 12).join("\n");
+            assert!(page.contains("0001 │ DOMAIN,z.example,Main"));
+            assert!(page.contains(">0002 │ MATCH │ DIRECT"));
+            m.handle_key(key_press(KeyCode::F(2)));
+            assert!(m.rule_page.is_none());
+            assert_eq!(m.candidate_query, "s");
+        }
+
+        #[test]
+        fn cui_v4_missing_mismatch_and_bounds() {
+            let mut snap = sample_snapshot();
+            let mut node = snap.nodes.remove("s1-alpha").unwrap();
+            node.name = "日本 01".into();
+            node.handshake_rtt_ms = None;
+            node.success_count = 0;
+            snap.nodes.insert(node.name.clone(), node);
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.now = "日本 01".into();
+            group.all[0] = group.now.clone();
+            let mut m = CuiModel::new(snap, "local".into(), None).unwrap();
+            for (cols, rows) in [(48, 12), (99, 16), (100, 16), (120, 24)] {
+                let lines = m.render_lines(cols, rows);
+                assert!(lines.len() < usize::from(rows));
+                assert!(lines.iter().all(|line| {
+                    ratatui::text::Span::raw(line.as_str()).width() < usize::from(cols)
+                }));
+                let s = lines.join("\n");
+                assert!(s.contains("出口不符 SG"));
+                assert!(s.contains(MISSING));
+                assert!(!s.contains("ok/fail=0/0"));
+            }
+            assert!(m
+                .frame(120, 24)
+                .iter()
+                .flatten()
+                .any(|(tone, s)| { *tone == Tone::Current && s.contains("02 Main") }));
+            m.handle_key(key_press(KeyCode::Up));
+            assert!(m.render_lines(48, 12).join("\n").contains("> DIRECT"));
+            assert_eq!(region_hint("US → SG"), None);
+            assert_eq!(rate(&json!({"drop_rate": 0.0}), "drop_rate"), "0.0%");
+            assert_eq!(rate(&json!({"drop_rate": 1.5}), "drop_rate"), MISSING);
+            assert_eq!(
+                theme::color([235, 230, 0], false),
+                crossterm::style::Color::AnsiValue(184)
+            );
+            assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");
         }
     }
 }
