@@ -1,4 +1,4 @@
-use crate::{desktop, listener::Listener, profile, service};
+use crate::{desktop, listener::Listener, profile, service, system_proxy};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::model::RoutingMode;
@@ -95,6 +95,11 @@ enum Message {
     ProbeDone(String),
     Service(service::Action),
     ServiceDone(String),
+    /// `Some(true)` asks to enable (shows the confirmation), `None` confirms it,
+    /// `Some(false)` returns to local-port only.
+    SystemProxy(Option<bool>),
+    SystemProxyCancel,
+    Quit,
 }
 
 struct Dashboard {
@@ -125,6 +130,10 @@ struct Dashboard {
     routing_note: String,
     service_state: String,
     service_busy: bool,
+    proxy_backend: system_proxy::Backend,
+    proxy_on: bool,
+    proxy_confirm: bool,
+    proxy_note: String,
 }
 
 pub fn run(
@@ -139,12 +148,16 @@ pub fn run(
         .window(iced::window::Settings {
             size: Size::new(1160.0, 760.0),
             min_size: Some(Size::new(720.0, 520.0)),
+            // Close requests go through Message::Quit so the system proxy is restored first.
+            exit_on_close_request: false,
             ..Default::default()
         })
         .theme(|state: &Dashboard| ui::theme(state.dark()))
         .subscription(|_| subscriptions())
         .run_with(move || {
-            let state = Dashboard {
+            let proxy_backend = system_proxy::Backend::detect(&system_proxy::SystemRunner);
+            let proxy_note = startup_proxy_note(proxy_backend);
+            let mut state = Dashboard {
                 sample: runtime.snapshot_v2_typed(false),
                 runtime,
                 listener,
@@ -178,7 +191,12 @@ pub fn run(
                 routing_note: String::new(),
                 service_state: "等待查询".into(),
                 service_busy: false,
+                proxy_backend,
+                proxy_on: false,
+                proxy_confirm: false,
+                proxy_note: proxy_note.into(),
             };
+            state.publish_takeover();
             (
                 state,
                 Task::perform(desktop::system_dark(), Message::SystemDark),
@@ -190,6 +208,61 @@ impl Dashboard {
     fn dark(&self) -> bool {
         self.appearance == Appearance::Dark
             || self.appearance == Appearance::System && self.system_dark
+    }
+
+    /// Tell the runtime which takeover the host offers and which is active, so the
+    /// contract snapshot and the overview show the real mode.
+    fn publish_takeover(&mut self) {
+        self.runtime
+            .set_host_capabilities(false, self.proxy_backend.is_supported(), self.proxy_on);
+        self.sample = self.runtime.snapshot_v2_typed(false);
+    }
+
+    fn listener_port(&self) -> Option<u16> {
+        match &*self.listener.state.borrow() {
+            Ok(Some(addr)) => Some(addr.port()),
+            _ => None,
+        }
+    }
+
+    fn enable_system_proxy(&mut self) {
+        let Some(port) = self.listener_port() else {
+            self.proxy_note = "本地端口未在监听，无法启用系统代理。".into();
+            return;
+        };
+        let result = system_proxy::default_journal().and_then(|journal| {
+            system_proxy::acquire(
+                &system_proxy::SystemRunner,
+                self.proxy_backend,
+                port,
+                &journal,
+            )
+        });
+        match result {
+            Ok(()) => {
+                self.proxy_on = true;
+                self.proxy_note =
+                    format!("已把系统代理指向 127.0.0.1:{port}，断开或退出时恢复原设置。");
+            }
+            Err(e) => self.proxy_note = format!("启用失败：{e}"),
+        }
+        self.publish_takeover();
+    }
+
+    /// Restore the user's proxy settings. Safe to call when nothing is leased.
+    fn drop_system_proxy(&mut self) {
+        let result = system_proxy::default_journal()
+            .and_then(|journal| system_proxy::release(&system_proxy::SystemRunner, &journal));
+        self.proxy_note = match result {
+            Ok(system_proxy::Release::Clean) if !self.proxy_on => self.proxy_note.clone(),
+            Ok(system_proxy::Release::Skipped) => {
+                "系统代理在使用期间被修改过，已保留当前设置。".into()
+            }
+            Ok(_) => "已恢复原来的系统代理设置。".into(),
+            Err(e) => format!("恢复系统代理失败：{e}"),
+        };
+        self.proxy_on = false;
+        self.publish_takeover();
     }
 
     fn tick(&mut self) -> Task<Message> {
@@ -212,7 +285,7 @@ impl Dashboard {
         ));
         while let Ok(key) = self.tray.actions.try_recv() {
             let action = match key.as_str() {
-                "quit" => return iced::exit(),
+                "quit" => return self.update(Message::Quit),
                 "rule" => Some(Message::Mode(RoutingMode::Rule)),
                 "direct" => Some(Message::Mode(RoutingMode::Direct)),
                 "global" => Some(Message::Mode(RoutingMode::Global)),
@@ -272,6 +345,10 @@ impl Dashboard {
             }
             Message::SystemDark(dark) => self.system_dark = dark,
             Message::Listener(enable) => {
+                if !enable && self.proxy_on {
+                    // Never leave the desktop pointing at a closed port.
+                    self.drop_system_proxy();
+                }
                 let _ = self.listener.commands.try_send(enable);
             }
             Message::Doctor if !self.checking && !self.path.is_empty() => {
@@ -485,6 +562,19 @@ impl Dashboard {
             Message::ServiceDone(result) => {
                 self.service_state = result;
                 self.service_busy = false;
+            }
+            Message::SystemProxy(Some(true)) if self.proxy_backend.is_supported() => {
+                self.proxy_confirm = true;
+            }
+            Message::SystemProxy(None) if self.proxy_confirm => {
+                self.proxy_confirm = false;
+                self.enable_system_proxy();
+            }
+            Message::SystemProxy(Some(false)) => self.drop_system_proxy(),
+            Message::SystemProxyCancel => self.proxy_confirm = false,
+            Message::Quit => {
+                self.drop_system_proxy();
+                return iced::exit();
             }
             _ => {}
         }
@@ -1044,6 +1134,46 @@ impl Dashboard {
         .spacing(12)
     }
 
+    fn takeover_panel(&self) -> Element<'_, Message> {
+        let supported = self.proxy_backend.is_supported();
+        let busy = self.proxy_confirm;
+        let local = action(
+            "仅本地端口",
+            Tone::PanelChoice(!self.proxy_on),
+            (self.proxy_on && !busy).then_some(Message::SystemProxy(Some(false))),
+        );
+        let system = action(
+            "系统代理",
+            Tone::PanelChoice(self.proxy_on),
+            (supported && !self.proxy_on && !busy).then_some(Message::SystemProxy(Some(true))),
+        );
+        let scope = if self.proxy_on {
+            "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
+        } else {
+            "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。"
+        };
+        let mut body = column![
+            heading("TAKEOVER", "接管方式", 20),
+            row![local, system].spacing(8),
+            caption(scope),
+        ];
+        if self.proxy_confirm {
+            body = body.push(caption(
+                "启用后会修改当前桌面的系统代理（GNOME / KDE），把 HTTP、HTTPS、SOCKS 指向 127.0.0.1 本地端口；原设置会先记录，断开、退出或下次启动时恢复。",
+            ));
+            body = body.push(
+                row![
+                    action("确认启用", Tone::Panel, Some(Message::SystemProxy(None))),
+                    action("取消", Tone::Panel, Some(Message::SystemProxyCancel)),
+                ]
+                .spacing(8),
+            );
+        }
+        if !self.proxy_note.is_empty() {
+            body = body.push(caption(self.proxy_note.as_str()));
+        }
+        panel(body).into()
+    }
     fn service(&self) -> Column<'_, Message> {
         let control = |label, service_action| {
             action(
@@ -1075,11 +1205,7 @@ impl Dashboard {
                 .spacing(8),
                 caption(self.appearance_note),
             ]),
-            panel(column![
-                heading("TAKEOVER", "接管方式", 20),
-                figure("仅本地端口（正在使用）"),
-                caption("范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。系统代理接管将在后续版本提供。"),
-            ]),
+            self.takeover_panel(),
             panel(column![
                 heading("NETWORK LISTENER", "网络监听", 20),
                 figure(self.listener_label()),
@@ -1106,10 +1232,28 @@ impl Dashboard {
     }
 }
 
+/// Recover a lease left by a crash, then describe the backend for the settings page.
+fn startup_proxy_note(backend: system_proxy::Backend) -> String {
+    let recovered = system_proxy::default_journal()
+        .and_then(|journal| system_proxy::release(&system_proxy::SystemRunner, &journal));
+    match recovered {
+        Ok(system_proxy::Release::Restored) => "上次未正常退出，已恢复原来的系统代理设置。".into(),
+        Ok(system_proxy::Release::Skipped) => {
+            "上次未正常退出；期间系统代理被修改过，已保留当前设置。".into()
+        }
+        Err(e) => format!("恢复上次的系统代理设置失败：{e}"),
+        Ok(system_proxy::Release::Clean) if backend.is_supported() => String::new(),
+        Ok(system_proxy::Release::Clean) => {
+            "当前桌面不支持系统代理接管（需要 GNOME 或 KDE Plasma）。".into()
+        }
+    }
+}
+
 fn subscriptions() -> iced::Subscription<Message> {
     use iced::keyboard::{key::Named, Key};
     iced::Subscription::batch([
         iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+        iced::window::close_requests().map(|_| Message::Quit),
         iced::keyboard::on_key_press(|key, modifiers| match key {
             Key::Named(Named::Tab) => Some(Message::Focus(modifiers.shift())),
             Key::Character(key) if modifiers.alt() => key

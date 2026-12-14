@@ -3,6 +3,7 @@ mod desktop;
 mod listener;
 mod profile;
 mod service;
+mod system_proxy;
 
 use cn_dataplane::{runtime::ProxyRuntime, Limits, MixedServer};
 use std::{env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc};
