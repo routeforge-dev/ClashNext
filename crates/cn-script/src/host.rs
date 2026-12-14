@@ -14,7 +14,7 @@ pub trait Host {
     fn notify(&mut self, namespace: &str, notice: &Value);
 }
 
-fn snapshot(store: &Store) -> Result<Value, Error> {
+pub(crate) fn snapshot(store: &Store) -> Result<Value, Error> {
     if store.len() > 1024 {
         return Err(Error::Size);
     }

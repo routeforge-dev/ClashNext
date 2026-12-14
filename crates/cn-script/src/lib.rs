@@ -4,9 +4,11 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 mod cron;
+mod file_host;
 mod host;
 mod schedule;
 pub use cron::CronJob;
+pub use file_host::FileHost;
 pub use host::{run_hosted, Host, Store};
 pub use schedule::Schedule;
 
