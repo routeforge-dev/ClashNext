@@ -56,6 +56,11 @@ def check_project():
     assert tabs == list(zip('0123', ['首页', '策略', '请求', '配置']))
     assert 'this.tools()' in ui and 'this.showTools = true' in ui and 'this.connections()' in ui
     assert 'this.view.recentRequests' in ui and 's.capabilities?.requests' in (MAIN / 'ets/Live.ets').read_text()
+    live = (MAIN / 'ets/Live.ets').read_text()
+    assert all(f's.counts.{kind}_connections' in live for kind in ('direct', 'proxied', 'rejected'))
+    assert 'classifiedTotal(values) > 0' in live and '本次连接分布 / 未采样' in ui
+    assert ui.count(".id('connection-switch')") == 1 and 'this.shortcuts()' in ui
+    assert all(f'this.active = {index};' in ui for index in (1, 2, 3))
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']
     colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui))
