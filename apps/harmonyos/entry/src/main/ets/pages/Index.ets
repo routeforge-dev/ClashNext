@@ -2,7 +2,7 @@ import common from '@ohos.app.ability.common';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
@@ -105,6 +105,7 @@ struct Index {
   @StorageLink('appearance') appearance: string = 'system';
   @State active: number = 0;
   @State summary: string = '';
+  @State profileCounts: Counts | null = null;
   @State feedback: string = '';
   @State showTools: boolean = false;
   private titles: string[] = ['运行总览', '路由策略', '请求与实时连接', '配置管理'];
@@ -165,6 +166,7 @@ struct Index {
       replaceFile(this.context.cacheDir + PROFILE, data);
     }
     this.profile = data;
+    this.profileCounts = result.counts;
     this.imported = true;
     this.decision = '';
     this.feedback = '';
@@ -370,23 +372,73 @@ struct Index {
   }
 
   @Builder
+  seriesRow(label: string, value: number, total: number, color: Resource) {
+    Row({ space: 8 }) {
+      Blank().width(9).height(9).backgroundColor(color)
+      Text(`${label} / ${value} 次 / ${(100 * value / total).toFixed(1)}%`)
+        .fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
+  distribution(values: number[], total: number) {
+    Row() {
+      Text('便携\n终端').fontSize(38).lineHeight(42).fontWeight(FontWeight.Black)
+        .fontColor($r('app.color.ink')).layoutWeight(1)
+      if (total > 0) {
+        DataPanel({ values: values, max: total, type: DataPanelType.Circle })
+          .width(88).height(88).strokeWidth(5).closeEffect(true)
+          .valueColors([$r('app.color.direct_series'), $r('app.color.proxy_series'), $r('app.color.reject_series')])
+      }
+    }.width('100%')
+    if (total > 0) {
+      Detail({ value: `本次连接分布 / 已分类 ${total} 次` })
+      this.seriesRow('直连', values[0], total, $r('app.color.direct_series'))
+      this.seriesRow('代理', values[1], total, $r('app.color.proxy_series'))
+      this.seriesRow('拒绝', values[2], total, $r('app.color.reject_series'))
+    } else {
+      Detail({ value: '本次连接分布 / 未采样' })
+    }
+  }
+
+  @Builder
+  shortcuts() {
+    Row({ space: 8 }) {
+      EfAction({ label: `策略组 / ${this.view?.groups.length ?? this.profileCounts?.groups ?? '未采样'}`,
+        onPress: () => { this.active = 1; } }).layoutWeight(1)
+      EfAction({ label: `活跃连接 / ${this.view?.active ?? '未采样'}`,
+        onPress: () => { this.active = 2; } }).layoutWeight(1)
+    }.width('100%')
+    Row({ space: 8 }) {
+      EfAction({ label: `规则 / ${this.view?.rules ?? this.profileCounts?.rules ?? '未采样'}`,
+        onPress: () => { this.active = 3; } }).layoutWeight(1)
+      EfAction({ label: '今日 DNS / 未采样', actionEnabled: false }).layoutWeight(1)
+    }.width('100%')
+    Row({ space: 8 }) {
+      EfAction({ label: this.profileCounts ? `节点 / ${this.profileCounts.nodes}` : '导入配置',
+        onPress: () => { this.active = 3; } }).layoutWeight(1)
+      EfAction({ label: '订阅 / 未采样', actionEnabled: false }).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
   console() {
     Column({ space: 16 }) {
       Column({ space: 12 }) {
-        eyebrow('SYSTEM TUNNEL')
+        this.distribution(this.view?.classified ?? [], classifiedTotal(this.view?.classified ?? []))
         Text(this.vpnStatus()).fontSize(28).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink'))
-        Divider().strokeWidth(1).color($r('app.color.edge'))
-        Detail({ value: `路由模式 / ${this.view?.mode ?? '未采样'}` })
-        Row({ space: 14 }) {
-          EfCounter({ label: '活跃连接', value: this.count(this.view?.active) }).layoutWeight(1)
-          EfCounter({ label: '生效规则', value: this.count(this.view?.rules) }).layoutWeight(1)
-        }.width('100%').alignItems(VerticalAlign.Top)
         EfAction({ label: this.vpnError ? '重试' : this.vpnAction || (this.view ? '断开' : '连接'),
           actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) && (this.imported || this.view !== null),
           primary: !this.view, onPress: () => { this.changeVpn(!this.view); } }).id('connection-switch')
         Detail({ value: this.imported ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
         if (this.vpnError) { Detail({ value: this.vpnError }) }
+        this.shortcuts()
+        Divider().strokeWidth(1).color($r('app.color.edge'))
+        Detail({ value: `路由模式 / ${this.view?.mode ?? '未运行'}` })
+        if (this.view && this.view.groups.length > 0) {
+          Detail({ value: `策略组 ${this.view.groups[0].name} / 当前成员 ${this.view.groups[0].now || '未采样'}` })
+        }
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 10 }) {
         SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
@@ -569,10 +621,12 @@ struct Index {
   build() {
     Column() {
       this.commandBar()
-      Column() {
-        SectionTitle({ title: this.showTools ? '工具与设置' : this.titles[this.active],
-          label: this.showTools ? 'TOOLS & SETTINGS' : this.sections[this.active], large: true })
-      }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 16, bottom: 2 })
+      if (this.active !== 0) {
+        Column() {
+          SectionTitle({ title: this.showTools ? '工具与设置' : this.titles[this.active],
+            label: this.showTools ? 'TOOLS & SETTINGS' : this.sections[this.active], large: true })
+        }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 16, bottom: 2 })
+      }
       Tabs({ barPosition: BarPosition.End, index: this.active }) {
         TabContent() {
           Scroll() { this.console() }.align(Alignment.Top)
