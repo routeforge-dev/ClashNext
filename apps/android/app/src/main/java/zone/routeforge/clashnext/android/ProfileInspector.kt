@@ -250,6 +250,15 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         feedback = if (draft == null) "配置不是有效的 UTF-8 文本。" else "仅编辑当前会话，不修改原文件。"
     }
 
+    private var previousFieldDraft by mutableStateOf<String?>(null)
+    val canUndoField: Boolean get() = previousFieldDraft != null && draft != null && !busy && Tunnel.session == null
+
+    fun undoLastField() {
+        if (!canUndoField) return
+        updateDraft(previousFieldDraft ?: return)
+        feedback = "已撤销上次字段修改。"
+    }
+
     fun updateDraft(value: String?) {
         if (busy || draft == null) return
         if (value != null && value.length > EDIT_LIMIT) {
@@ -257,6 +266,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
             return
         }
         fieldPage = null
+        previousFieldDraft = null
         draft = value
         feedback = if (value == null) "已放弃编辑。" else "仅编辑当前会话，不修改原文件。"
     }
@@ -288,6 +298,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         }
         if (profile !== old || draft != source || comparison != null || Tunnel.session != null) return@work
         fieldPage = null
+        previousFieldDraft = source
         draft = next
         feedback = "已更新草稿，请校验并比较。"
     }
@@ -306,6 +317,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         candidate = next
         comparison = diff
         fieldPage = null
+        previousFieldDraft = null
         draft = null
         feedback = "配置已校验，等待确认。仅替换当前会话配置。"
     }
