@@ -86,11 +86,14 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(modeReadout.label, "MODE: RULE")
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
-        try selectTab("更多", in: app)
+        try selectTab("请求", in: app)
+        XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
+        try selectTab("配置", in: app)
+        tapMakingVisible(app.buttons["更多"].firstMatch, in: app)
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
         XCTAssertTrue(runTrace.waitForExistence(timeout: 10))
-        runTrace.tap()
+        tapMakingVisible(runTrace, in: app)
 
         let originBadge = app.staticTexts["trace-origin-badge"].firstMatch
         XCTAssertTrue(originBadge.waitForExistence(timeout: 10))

@@ -21,7 +21,7 @@ struct CompactPhoneInstrumentView: View {
     private static let destinations = [
         Destination(tab: "首页", eyebrow: "OVERVIEW", title: "运行总览", symbol: "house"),
         Destination(tab: "策略", eyebrow: "POLICIES", title: "策略", symbol: "slider.horizontal.3"),
-        Destination(tab: "连接", eyebrow: "CONNECTIONS", title: "连接", symbol: "point.3.connected.trianglepath.dotted"),
+        Destination(tab: "请求", eyebrow: "REQUESTS", title: "请求与实时连接", symbol: "point.3.connected.trianglepath.dotted"),
         Destination(tab: "配置", eyebrow: "PROFILES", title: "配置", symbol: "doc.on.doc"),
         Destination(tab: "更多", eyebrow: "TOOLS", title: "工具", symbol: "ellipsis")
     ]
@@ -49,12 +49,21 @@ struct CompactPhoneInstrumentView: View {
                     LiveConnectionsPlaneView(store: store)
                 }
                 page(3) {
+                    Button { store.selectedCompactTab = 4 } label: {
+                        Label("工具与设置", systemImage: "wrench.and.screwdriver")
+                    }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityIdentifier("更多")
                     StatusBannersView(store: store)
                     PendingDiffBannerView(store: store)
                     ProfileControlPlaneView(store: store, onOpenProfile: onOpenProfile)
                     ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
                 }
                 page(4) {
+                    Button { store.selectedCompactTab = 3 } label: {
+                        Label("返回配置", systemImage: "chevron.left")
+                    }
+                    .buttonStyle(InstrumentButtonStyle())
                     RouteTracePlaneView(store: store)
                     StatusBannersView(store: store)
                     ClientSettingsView(store: store)
@@ -73,13 +82,13 @@ struct CompactPhoneInstrumentView: View {
             if dynamicTypeSize.isAccessibilitySize {
                 ScrollView(.horizontal) {
                     HStack(spacing: 4) {
-                        ForEach(Self.destinations.indices, id: \.self) { tab($0, expands: false) }
+                        ForEach(0..<4, id: \.self) { tab($0, expands: false) }
                     }
                     .padding(6)
                 }
             } else {
                 HStack(spacing: 4) {
-                    ForEach(Self.destinations.indices, id: \.self) { tab($0, expands: true) }
+                    ForEach(0..<4, id: \.self) { tab($0, expands: true) }
                 }
                 .padding(6)
                 .frame(maxWidth: InstrumentLayout.readingWidth)
@@ -91,7 +100,7 @@ struct CompactPhoneInstrumentView: View {
 
     private func tab(_ index: Int, expands: Bool) -> some View {
         let destination = Self.destinations[index]
-        let selected = store.selectedCompactTab == index
+        let selected = store.selectedCompactTab == index || (index == 3 && store.selectedCompactTab == 4)
         return Button {
             store.selectedCompactTab = index
         } label: {
