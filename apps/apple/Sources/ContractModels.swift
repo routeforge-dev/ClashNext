@@ -269,6 +269,20 @@ struct ConnectionSnapshotV2: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+// Intentionally omit URLs, user agents and headers from the UI snapshot.
+struct RequestSummaryV2: Codable, Sendable, Equatable {
+    let seq: UInt64
+    let connection_id: UInt64
+    let `protocol`: String
+    let method: String?
+    let status: UInt16?
+
+    var label: String {
+        ["#\(connection_id)", self.protocol.uppercased(), method ?? "—", status.map { String($0) } ?? "—"]
+            .joined(separator: " / ")
+    }
+}
+
 struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let schema_version: UInt32
     let origin: String
@@ -285,6 +299,7 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let group_order: [String]
     let nodes: [String: RuntimeNodeSnapshotV2]
     let connections: [ConnectionSnapshotV2]
+    let requests: [RequestSummaryV2]?
     let events: [RuntimeEventV2]
 
     var orderedGroups: [GroupSnapshotV2] {
@@ -496,6 +511,24 @@ struct ProfileDiffV2: Codable, Sendable, Equatable {
     let old_mode: String?
     let new_mode: String?
     let mode_changed: Bool
+    let setting_changes: [String: [String]]?
+
+    var settingChangeRows: [String] {
+        ["mixed-port", "allow-lan", "ipv6", "log-level"].compactMap { key in
+            guard let pair = setting_changes?[key], pair.count == 2, pair[0] != pair[1] else { return nil }
+            let valid = pair.allSatisfy { value in
+                switch key {
+                case "mixed-port":
+                    guard let port = UInt16(value) else { return false }
+                    return String(port) == value
+                case "allow-lan", "ipv6": return value == "true" || value == "false"
+                case "log-level": return ["debug", "info", "warning", "error", "silent"].contains(value)
+                default: return false
+                }
+            }
+            return valid ? "\(key)  \(pair[0]) → \(pair[1])" : nil
+        }
+    }
     let nodes: NodesDiffSummaryV2?
     let groups: GroupsDiffSummaryV2?
     let rules: RulesDiffSummaryV2?

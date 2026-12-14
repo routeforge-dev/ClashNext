@@ -180,6 +180,18 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: Tunnel/SystemExtension/Direct.entitlements
 
+  EditorTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/EditorTests]
+    dependencies:
+      - target: ClashNext-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.editor-tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/ClashNext-iOS.app/ClashNext-iOS
+        BUNDLE_LOADER: $(TEST_HOST)
+
   InspectorUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -198,7 +210,7 @@ schemes:
         ClashNext-iOS: all
         ClashNextWidgets-iOS: all
     test:
-      targets: [InspectorUITests]
+      targets: [EditorTests, InspectorUITests]
   ClashNext-macOS:
     build:
       targets:

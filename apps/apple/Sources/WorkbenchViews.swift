@@ -25,27 +25,41 @@ struct ClashNextRootView: View {
         showingImporter = true
     }
 
+    private var workbench: some View {
+        DesktopWorkbenchView(
+            store: store,
+            onOpenProfile: { presentImporter(for: .profile) },
+            onOpenDiffFile: { presentImporter(for: .comparison) },
+            onExportDiagnostics: triggerDiagnosticsExport
+        )
+    }
+
     var body: some View {
         let palette = InstrumentPalette(isDark: colorScheme == .dark)
         Group {
             #if os(macOS)
-            DesktopWorkbenchView(
-                store: store,
-                onOpenProfile: { presentImporter(for: .profile) },
-                onOpenDiffFile: { presentImporter(for: .comparison) },
-                onExportDiagnostics: triggerDiagnosticsExport
-            )
+            workbench
             #else
-            CompactPhoneInstrumentView(
-                store: store,
-                onOpenProfile: { presentImporter(for: .profile) },
-                onOpenDiffFile: { presentImporter(for: .comparison) },
-                onExportDiagnostics: triggerDiagnosticsExport
-            )
+            GeometryReader { geometry in
+                if geometry.size.width >= 900 {
+                    workbench
+                } else {
+                    CompactPhoneInstrumentView(
+                        store: store,
+                        onOpenProfile: { presentImporter(for: .profile) },
+                        onOpenDiffFile: { presentImporter(for: .comparison) },
+                        onExportDiagnostics: triggerDiagnosticsExport
+                    )
+                }
+            }
             #endif
         }
         .foregroundStyle(palette.inkPrimary)
         .background(palette.canvas.ignoresSafeArea())
+        .sheet(isPresented: Binding(get: { store.sourceDraft != nil }, set: { _ in })) {
+            ProfileSourceEditor(store: store)
+                .interactiveDismissDisabled()
+        }
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: ProfileInspector.supportedContentTypes
@@ -91,9 +105,9 @@ struct ClashNextRootView: View {
 
 // MARK: - Workbench and command bar
 
-#if os(macOS)
 @MainActor
 struct DesktopWorkbenchView: View {
+    @AppStorage("client.appearance") private var appearance = ClientAppearance.system
     @Bindable var store: ClashNextStore
     let onOpenProfile: () -> Void
     let onOpenDiffFile: () -> Void
@@ -110,35 +124,81 @@ struct DesktopWorkbenchView: View {
                     .frame(width: 186)
                     .background(palette.plane)
                 palette.hairline.frame(width: 1).accessibilityHidden(true)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        InstrumentHeading(eyebrow: store.selectedSection.eyebrow, title: store.selectedSection.title, page: true)
-                        if store.selectedSection != .overview {
+                if store.selectedSection == .overview {
+                    OverviewConsole(store: store)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            InstrumentHeading(eyebrow: store.selectedSection.eyebrow, title: store.selectedSection.title, page: true)
                             StatusBannersView(store: store)
                             PendingDiffBannerView(store: store)
+                            sectionContent
                         }
-                        sectionContent
+                        .frame(maxWidth: store.selectedSection.isWide ? 1100 : InstrumentLayout.readingWidth, alignment: .leading)
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: store.selectedSection.isWide ? 1100 : InstrumentLayout.readingWidth, alignment: .leading)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 24)
-                    .frame(maxWidth: .infinity)
+                    .id(store.selectedSection)
                 }
-                .id(store.selectedSection)
             }
+            InstrumentRule()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    modeAndTools
+                    Spacer(minLength: 0)
+                    runtimeReadout.fixedSize()
+                    Spacer(minLength: 0)
+                    appearancePicker
+                }
+                VStack(spacing: 4) {
+                    HStack { modeAndTools; Spacer(); appearancePicker }
+                    runtimeReadout
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(palette.plane)
         }
         .frame(minWidth: 640, minHeight: 440)
+    }
+
+    private var modeAndTools: some View {
+        HStack {
+            RoutingModeSelectorStrip(store: store)
+            Button { store.selectedSection = .advanced } label: {
+                Label("追踪与诊断", systemImage: "wrench.and.screwdriver")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(InstrumentButtonStyle(selected: store.selectedSection == .advanced))
+            .help("追踪与诊断")
+        }
+        .fixedSize()
+    }
+
+    private var runtimeReadout: some View {
+        let traffic = store.snapshot?.traffic
+        return Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
+            .font(.caption.monospacedDigit())
+            .accessibilityIdentifier("workbench-runtime-readout")
+    }
+
+    private var appearancePicker: some View {
+        Picker("外观", selection: $appearance) {
+            ForEach(ClientAppearance.allCases, id: \.self) { option in
+                Text(option.rawValue).tag(option)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
     }
 
     @ViewBuilder private var sectionContent: some View {
         switch store.selectedSection {
         case .overview:
-            OverviewConsole(store: store) {
-                Button("查看策略组") { store.selectedSection = .policies }
-                    .buttonStyle(InstrumentButtonStyle())
-            }
+            EmptyView()
         case .policies:
-            RoutingModeSelectorStrip(store: store)
             PolicyGroupsPlaneView(store: store)
         case .connections:
             LiveConnectionsPlaneView(store: store)
@@ -156,17 +216,19 @@ struct DesktopWorkbenchView: View {
     private var sidebarRail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                InstrumentHeading(eyebrow: "WORKSPACE", title: "工作区")
-                    .padding(.horizontal, 9)
-                    .padding(.bottom, 12)
-                ForEach(WorkbenchSection.allCases) { section in
+                ForEach([WorkbenchSection.overview, .connections, .policies, .profiles, .advanced, .settings]) { section in
+                    if let group = section.groupHeading {
+                        Text(group).font(.caption.bold()).foregroundStyle(.secondary)
+                            .padding(.leading, 9).padding(.top, 10)
+                            .accessibilityAddTraits(.isHeader)
+                    }
                     let selected = section == store.selectedSection
                     Button {
                         store.selectedSection = section
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: section.symbol).frame(width: 18)
-                            Text(section.rawValue)
+                            Text(section == .connections ? "请求" : section.rawValue)
                             Spacer(minLength: 2)
                             if section == .connections, let count = store.snapshot?.counts.active_connections, count > 0 {
                                 Text("\(count)").monospacedDigit()
@@ -174,6 +236,7 @@ struct DesktopWorkbenchView: View {
                         }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .navigation, selected: selected, horizontalPadding: 9))
+                    .accessibilityIdentifier(section == .advanced ? "更多" : (section == .connections ? "请求" : section.rawValue))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     InstrumentRule()
                 }
@@ -185,23 +248,33 @@ struct DesktopWorkbenchView: View {
 }
 
 private extension WorkbenchSection {
+    var groupHeading: String? {
+        switch self {
+        case .overview: "运行"
+        case .connections: nil
+        case .policies: "路由"
+        case .profiles: "配置"
+        case .advanced: "工具"
+        case .settings: "设置"
+        }
+    }
     var isWide: Bool { self == .overview || self == .connections }
-    var title: String { self == .overview ? "运行总览" : rawValue }
+    var title: String { self == .overview ? "运行总览" : (self == .connections ? "请求与实时连接" : rawValue) }
     var eyebrow: String {
         switch self {
         case .overview: "OVERVIEW"
         case .policies: "POLICIES"
-        case .connections: "CONNECTIONS"
+        case .connections: "REQUESTS"
         case .profiles: "PROFILES"
         case .advanced: "ADVANCED"
         case .settings: "SETTINGS"
         }
     }
 }
-#endif
 
 @MainActor
 struct TopSignalHeaderView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let store: ClashNextStore
     var onOpenProfile: (() -> Void)? = nil
 
@@ -209,7 +282,7 @@ struct TopSignalHeaderView: View {
         HStack(spacing: 12) {
             Text("ClashNext")
                 .font(.headline.weight(.heavy).width(.expanded))
-                .tracking(0.8)
+                .tracking(0)
                 .lineLimit(1)
                 .foregroundStyle(InstrumentPalette.commandInk)
                 .layoutPriority(1)
@@ -219,9 +292,6 @@ struct TopSignalHeaderView: View {
                 .lineLimit(1)
                 .foregroundStyle(InstrumentPalette.commandInk)
             #if os(macOS)
-            if store.selectedSection != .overview && store.selectedSection != .policies {
-                RoutingModeSelectorStrip(store: store, command: true)
-            }
             if let onOpenProfile {
                 Button(action: onOpenProfile) {
                     Label("打开配置…", systemImage: "folder")
@@ -235,7 +305,7 @@ struct TopSignalHeaderView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .frame(minHeight: InstrumentLayout.minimumTarget)
-        .background { InstrumentPalette.command }
+        .background { InstrumentPalette(isDark: colorScheme == .dark).command }
         .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) { InstrumentPalette.commandRule.frame(height: 1).allowsHitTesting(false) }
     }
@@ -280,43 +350,66 @@ struct RoutingModeSelectorStrip: View {
 // MARK: - Runtime console
 
 @MainActor
-struct OverviewConsole<Shortcut: View>: View {
+struct OverviewConsole: View {
     let store: ClashNextStore
-    @ViewBuilder let shortcut: () -> Shortcut
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if typeSize.isAccessibilitySize {
-                stackedHero
+        GeometryReader { area in
+            if area.size.width >= 900 && !typeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: 16) {
+                    pane("连接控制", id: "overview-controls") { controls }
+                    pane("流量与运行状态", id: "overview-readings") { readings }
+                }
+                .frame(maxWidth: 1100)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 1) {
-                        CoreStatusCard(store: store).frame(minWidth: 310)
-                        ThroughputCard(store: store).frame(minWidth: 290)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        InstrumentHeading(eyebrow: WorkbenchSection.overview.eyebrow, title: WorkbenchSection.overview.title, page: true)
+                        controls
+                        readings
                     }
-                    stackedHero
+                    .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
+                    .padding(24)
+                    .frame(maxWidth: .infinity)
                 }
             }
-            StatusBannersView(store: store)
-            PendingDiffBannerView(store: store)
-            TakeoverControlPlaneView(store: store)
-            RuntimeSummaryCard(store: store)
-            shortcut()
         }
     }
 
-    private var stackedHero: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            CoreStatusCard(store: store)
-            ThroughputCard(store: store)
+    private func pane<Content: View>(_ title: String, id: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) { content() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private var controls: some View {
+        CoreStatusCard(store: store, inlineMode: false)
+        StatusBannersView(store: store)
+        PendingDiffBannerView(store: store)
+        TakeoverControlPlaneView(store: store)
+        Button("查看策略组") { store.selectedSection = .policies }
+            .buttonStyle(InstrumentButtonStyle())
+    }
+
+    @ViewBuilder private var readings: some View {
+        ThroughputCard(store: store)
+        RuntimeSummaryCard(store: store)
     }
 }
 
 @MainActor
 struct CoreStatusCard: View {
     let store: ClashNextStore
+    let inlineMode: Bool
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -353,7 +446,7 @@ struct CoreStatusCard: View {
             InstrumentRule()
             VStack(alignment: .leading, spacing: 5) {
                 Text("路由模式").font(.subheadline.weight(.semibold))
-                RoutingModeSelectorStrip(store: store)
+                if inlineMode { RoutingModeSelectorStrip(store: store) }
                 Text("MODE: \(store.activeMode.upperLabel)")
                     .font(.caption.weight(.semibold).width(.expanded))
                     .foregroundStyle(palette.inkSecondary)
@@ -462,7 +555,7 @@ struct StatusBannersView: View {
                     .font(.caption.weight(.bold))
                     .frame(width: 24, height: 24)
                     .foregroundStyle(warning ? InstrumentPalette.onSignal : palette.inkPrimary)
-                    .background(warning ? InstrumentPalette.signal : palette.recessed)
+                    .background(warning ? palette.signal : palette.recessed)
                     .accessibilityHidden(true)
                 Text(message).font(.subheadline).foregroundStyle(palette.inkPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -484,6 +577,12 @@ struct PendingDiffBannerView: View {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", title: "替换预览")
                 Text(next.sourceName).font(.headline)
+                if let old = diff.old_mode, let new = diff.new_mode, old != new {
+                    Text("模式 \(old) → \(new)")
+                }
+                ForEach(diff.settingChangeRows, id: \.self) { row in
+                    Text(verbatim: row).font(.callout.monospacedDigit()).privacySensitive()
+                }
                 let addedNodes = diff.nodes?.added.count ?? 0
                 let removedNodes = diff.nodes?.removed.count ?? 0
                 let changedNodes = diff.nodes?.changed.count ?? 0
@@ -495,6 +594,7 @@ struct PendingDiffBannerView: View {
                     Button("应用替换") { Task { await store.confirmPendingReplacement() } }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                         .accessibilityIdentifier("confirm-import-replacement")
+                        .disabled(store.pendingSourceEdit && !store.offlineForEditing)
                     Button("放弃替换") { store.discardPendingReplacement() }
                         .buttonStyle(InstrumentButtonStyle())
                         .accessibilityIdentifier("discard-import-replacement")
@@ -503,6 +603,125 @@ struct PendingDiffBannerView: View {
         }
     }
 }
+@MainActor
+private struct ProfileSourceEditor: View {
+    let store: ClashNextStore
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            InstrumentHeading(eyebrow: "SOURCE", title: "编辑源文本")
+            Text(store.offlineForEditing ? store.sourceFeedback : "请先断开连接。")
+                .font(.callout)
+                .accessibilityIdentifier("source-feedback")
+            if store.currentProfile?.format == .clash {
+                ClashDraftFields(store: store)
+                    .disabled(store.isCheckingProfile || !store.offlineForEditing)
+                    .privacySensitive()
+                    .opacity(phase == .background ? 0 : 1)
+                InstrumentRule()
+            }
+            TextEditor(text: Binding(get: { store.sourceDraft ?? "" }, set: { store.updateSourceDraft($0) }))
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .privacySensitive()
+                .opacity(phase == .background ? 0 : 1)
+                .disabled(store.isCheckingProfile || !store.offlineForEditing)
+                .accessibilityLabel("配置源文本")
+                .accessibilityIdentifier("source-text")
+            InstrumentActionRow {
+                Button("放弃编辑") { store.updateSourceDraft(nil) }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityIdentifier("source-discard")
+                Button("校验并比较") { Task { await store.previewSourceEdit() } }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .disabled(!store.offlineForEditing)
+                    .accessibilityIdentifier("source-preview")
+            }
+            .disabled(store.isCheckingProfile)
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 720, minHeight: 420, idealHeight: 560)
+        #endif
+    }
+}
+
+@MainActor
+private struct ClashDraftFields: View {
+    let store: ClashNextStore
+    @State private var key = "mode"
+    @State private var value = ""
+
+    private var valid: Bool {
+        if key == "mixed-port" {
+            guard let port = UInt16(value), port > 0 else { return false }
+            return String(port) == value
+        }
+        return !value.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            InstrumentActionRow {
+                Picker("顶层字段", selection: $key) {
+                    ForEach(["mode", "mixed-port", "allow-lan", "ipv6", "log-level"], id: \.self) {
+                        Text(verbatim: $0).tag($0)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: key) {
+                    value = (key == "allow-lan" || key == "ipv6") ? "false" : ""
+                }
+                .accessibilityIdentifier("source-field")
+                Button("写入草稿") {
+                    Task { [key, value] in
+                        await store.patchSourceDraft(key: key, value: value)
+                    }
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(!valid)
+                .accessibilityIdentifier("source-field-write")
+            }
+            Group {
+                switch key {
+                case "mixed-port":
+                    TextField("新端口 1–65535", text: $value)
+                        .font(.body.monospacedDigit())
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                case "log-level":
+                    Picker("新日志级别", selection: $value) {
+                        Text("请选择").tag("")
+                        ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
+                            Text(verbatim: $0).tag($0)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                case "mode":
+                    Picker("新模式", selection: $value) {
+                        Text("未选").tag("")
+                        Text("规则").tag("rule")
+                        Text("全局").tag("global")
+                        Text("直连").tag("direct")
+                    }
+                    .pickerStyle(.segmented)
+                default:
+                    Toggle(isOn: Binding(get: { value == "true" }, set: { value = String($0) })) {
+                        Text(key == "ipv6" ? "新值 · 启用 IPv6" : "新值 · 允许局域网访问")
+                    }
+                    .toggleStyle(.switch)
+                }
+            }
+            .accessibilityIdentifier("source-field-\(key)")
+        }
+    }
+}
+
 @MainActor
 struct ProfileControlPlaneView: View {
     let store: ClashNextStore
@@ -547,6 +766,14 @@ struct ProfileControlPlaneView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(store.isCheckingProfile)
                 .accessibilityIdentifier("load-sample-profile")
+            }
+            if store.currentProfile != nil && store.offlineForEditing && store.pendingReplacementProfile == nil {
+                Button(action: store.beginSourceEdit) {
+                    Label("编辑源文本", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(store.isCheckingProfile)
+                .accessibilityIdentifier("edit-profile-source")
             }
         }
     }
@@ -725,7 +952,6 @@ struct LiveConnectionsPlaneView: View {
                     Task {
                         await store.runTrace(connectionID: conn.id)
                         store.selectedSection = .advanced
-                        store.selectedCompactTab = 4
                     }
                 }
                 .buttonStyle(InstrumentButtonStyle(treatment: .primary))
@@ -737,6 +963,17 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionList: some View {
         InstrumentPlane {
+            if let snapshot = store.snapshot, snapshot.capabilities?.requests == true {
+                InstrumentHeading(eyebrow: "RECENT REQUESTS", title: "最近请求")
+                let recent = Array((snapshot.requests ?? []).suffix(12).reversed())
+                if recent.isEmpty {
+                    Text("未采样").foregroundStyle(.secondary)
+                }
+                ForEach(recent, id: \.seq) { row in
+                    Text(row.label).font(.subheadline.monospacedDigit())
+                }
+                InstrumentRule()
+            }
             InstrumentHeading(eyebrow: "LIVE CONNECTIONS", title: "实时连接")
             if let counts = store.snapshot?.counts {
                 Text("活跃 \(counts.active_connections) / 代理 \(counts.proxied_connections) / 直连 \(counts.direct_connections) / 拒绝 \(counts.rejected_connections)")

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class InspectorTests: XCTestCase {
@@ -32,28 +33,19 @@ final class InspectorTests: XCTestCase {
 
     @MainActor
     func testInstrumentWorkbenchDocumentPickerSampleRuntimeAndLiveTrace() throws {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let initialOrientation = XCUIDevice.shared.orientation
+        if isPad { XCUIDevice.shared.orientation = .portrait }
+        defer {
+            if isPad && initialOrientation != .unknown { XCUIDevice.shared.orientation = initialOrientation }
+        }
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
 
         // 1. Verify initial Signal Instrument dashboard renders and document picker opens/cancels cleanly.
         try selectTab("配置", in: app)
-        let openProfile = app.buttons["open-profile-button"].firstMatch
-        let cancelButton = app.buttons["Cancel"].firstMatch
-        tapMakingVisible(openProfile, in: app)
-        if !cancelButton.waitForExistence(timeout: 8), openProfile.isHittable {
-            // A tap can miss before the profile page finishes its transition.
-            openProfile.tap()
-        }
-        // The system Files view can cover the app before it exposes its Cancel button.
-        guard cancelButton.waitForExistence(timeout: 40) else {
-            capture("Document-picker-timeout", app: app)
-            XCTFail("Missing document picker Cancel button\n\(app.debugDescription)")
-            return
-        }
-        capture("Document-picker", app: app)
-        cancelButton.tap()
-        XCTAssertTrue(openProfile.waitForExistence(timeout: 10))
+        guard exercisePicker(in: app, captureName: "Document-picker") else { return }
 
         // 2. Load the shared teaching sample profile and verify profile counts render.
         let loadSample = app.buttons["load-sample-profile"].firstMatch
@@ -63,8 +55,44 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
         XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
 
+        let editSource = app.buttons["edit-profile-source"].firstMatch
+        tapMakingVisible(editSource, in: app)
+        let preview = app.buttons["source-preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        let unchanged = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+            "source-feedback", "配置未修改。" )).firstMatch
+        XCTAssertTrue(unchanged.waitForExistence(timeout: 10))
+        if isPad {
+            let editor = app.textViews["source-text"].firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 10))
+            let initialText = try XCTUnwrap(editor.value as? String)
+            XCTAssertFalse(initialText.isEmpty)
+            for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+                XCUIDevice.shared.orientation = orientation
+                XCTAssertTrue(unchanged.waitForExistence(timeout: 10))
+                XCTAssertTrue(editor.value as? String == initialText)
+            }
+        }
+        app.buttons["source-discard"].firstMatch.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+
         // 3. Start in-process Rust local Mixed runtime (`CNRuntimeHandle`) without VPN entitlements.
         try selectTab("首页", in: app)
+        let classification = app.staticTexts["home-classification"].firstMatch
+        XCTAssertTrue(classification.waitForExistence(timeout: 10))
+        XCTAssertEqual(classification.label, "本次连接分布 / 未采样")
+        let rules = app.buttons["home-规则"].firstMatch
+        tapMakingVisible(rules, in: app)
+        XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
+        try selectTab("首页", in: app)
+        XCTAssertTrue(rules.waitForExistence(timeout: 10))
+        XCTAssertEqual(rules.label, "规则 / 7")
+        XCTAssertEqual(app.buttons["home-策略组"].firstMatch.label, "策略组 / 4")
+        XCTAssertFalse(app.buttons["home-今日 DNS"].firstMatch.isEnabled)
+        capture("Compact-home-offline", app: app)
         let toggleRuntime = app.buttons["toggle-local-runtime"].firstMatch
         tapMakingVisible(toggleRuntime, in: app)
 
@@ -86,11 +114,17 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(modeReadout.label, "MODE: RULE")
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
-        try selectTab("更多", in: app)
+        tapMakingVisible(app.buttons["home-活跃连接"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
+        try selectTab("首页", in: app)
+        try selectTab("请求", in: app)
+        XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
+        try selectTab("配置", in: app)
+        tapMakingVisible(app.buttons["更多"].firstMatch, in: app)
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
         XCTAssertTrue(runTrace.waitForExistence(timeout: 10))
-        runTrace.tap()
+        tapMakingVisible(runTrace, in: app)
 
         let originBadge = app.staticTexts["trace-origin-badge"].firstMatch
         XCTAssertTrue(originBadge.waitForExistence(timeout: 10))
@@ -103,8 +137,68 @@ final class InspectorTests: XCTestCase {
 
         capture("Live-route-trace", app: app)
 
+        if isPad {
+            let readout = app.staticTexts["workbench-runtime-readout"].firstMatch
+            XCTAssertLessThan(app.frame.width, 900)
+            XCTAssertFalse(readout.exists)
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(readout.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(app.frame.width, 900)
+            XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
+            XCTAssertTrue(ruleSummary.label.contains("流媒体"))
+            capture("Wide-live-route-trace", app: app)
+            let observedRule = ruleSummary.label
+            app.buttons["首页"].firstMatch.tap()
+            XCTAssertTrue(runtimeBadge.waitForExistence(timeout: 10))
+            XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
+            let controls = app.staticTexts["overview-controls"].firstMatch
+            let readings = app.staticTexts["overview-readings"].firstMatch
+            if app.frame.width - 187 >= 900 {
+                XCTAssertTrue(controls.waitForExistence(timeout: 10))
+                XCTAssertTrue(readings.waitForExistence(timeout: 10))
+                XCTAssertLessThan(controls.frame.maxX, readings.frame.minX)
+            } else {
+                XCTAssertFalse(controls.exists)
+                XCTAssertFalse(readings.exists)
+            }
+            capture("Wide-live-home", app: app)
+            app.buttons["配置"].firstMatch.tap()
+            guard exercisePicker(in: app, captureName: "Wide-document-picker") else { return }
+            XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
+            XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+            app.buttons["更多"].firstMatch.tap()
+            XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
+            XCTAssertEqual(ruleSummary.label, observedRule)
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(app.buttons["返回配置"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(readout.exists)
+            XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
+            XCTAssertEqual(ruleSummary.label, observedRule)
+        }
+
         // 6. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
         XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func exercisePicker(in app: XCUIApplication, captureName: String) -> Bool {
+        let openProfile = app.buttons["open-profile-button"].firstMatch
+        let cancelButton = app.buttons["Cancel"].firstMatch
+        tapMakingVisible(openProfile, in: app)
+        // A tap can miss before the profile page finishes its transition.
+        if !cancelButton.waitForExistence(timeout: 8), openProfile.isHittable {
+            openProfile.tap()
+        }
+        guard cancelButton.waitForExistence(timeout: 40) else {
+            capture("\(captureName)-timeout", app: app)
+            XCTFail("Missing document picker Cancel button\n\(app.debugDescription)")
+            return false
+        }
+        capture(captureName, app: app)
+        cancelButton.tap()
+        XCTAssertTrue(cancelButton.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(openProfile.waitForExistence(timeout: 10))
+        return true
     }
 }

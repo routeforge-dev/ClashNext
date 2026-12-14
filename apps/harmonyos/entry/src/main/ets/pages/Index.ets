@@ -2,10 +2,11 @@ import common from '@ohos.app.ability.common';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
+import { EDIT_LIMIT, sameBytes, SourceEdit } from '../SourceEdit';
 import { OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from '../Profile';
 
 interface Counts {
@@ -14,6 +15,7 @@ interface Counts {
   nodes: number;
 }
 interface Inspection {
+  origin: string;
   status: string;
   counts: Counts;
 }
@@ -29,7 +31,7 @@ PersistentStorage.persistProp('appearance', 'system');
 
 @Builder function eyebrow(label: string) {
   Text(`// ${label}`).fontFamily('Saira').fontWeight(FontWeight.Bold).fontSize(11)
-    .letterSpacing(1.54).fontColor($r('app.color.secondary')).accessibilityLevel('no')
+    .letterSpacing(0).fontColor($r('app.color.secondary')).accessibilityLevel('no')
 }
 
 @Builder function cutCorner() {
@@ -47,7 +49,7 @@ struct SectionTitle {
     Column({ space: 2 }) {
       if (this.label) {
         Text(`// ${this.label}`).fontFamily('Saira').fontWeight(FontWeight.Bold).fontSize(11)
-          .letterSpacing(1.54).fontColor($r('app.color.secondary')).accessibilityLevel('no')
+          .letterSpacing(0).fontColor($r('app.color.secondary')).accessibilityLevel('no')
       }
       Text(this.title).fontSize(this.large ? 30 : 19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -91,6 +93,7 @@ struct EfAction {
         .borderRadius(0).fontSize(14).fontWeight(this.primary || this.selected ? FontWeight.Bold : FontWeight.Medium)
         .backgroundColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.accent') : $r('app.color.tint'))
         .fontColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.ink'))
+        .border({ width: this.actionEnabled && (this.primary || this.selected) ? 1.5 : 0, color: $r('app.color.command') })
         .accessibilityText(this.label + (this.selected ? '，已选中' : ''))
         .enabled(this.actionEnabled).onClick(() => this.onPress())
       cutCorner()
@@ -103,11 +106,21 @@ struct EfAction {
 struct Index {
   @StorageLink('appearance') appearance: string = 'system';
   @State active: number = 0;
+  @State wideHome: boolean = false;
   @State summary: string = '';
+  @State profileCounts: Counts | null = null;
   @State feedback: string = '';
-  private titles: string[] = ['运行总览', '路由策略', '实时连接', '配置管理', '工具与设置'];
-  private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'LIVE CONNECTIONS', 'PROFILE MANAGEMENT', 'TOOLS & SETTINGS'];
+  @State showTools: boolean = false;
+  private titles: string[] = ['运行总览', '路由策略', '请求与实时连接', '配置管理'];
+  private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'REQUESTS', 'PROFILE MANAGEMENT'];
   @State imported: boolean = false;
+  @State sampleOnly: boolean = false;
+  @State editing: boolean = false;
+  @State draft: string = '';
+  @State fieldView: boolean = false;
+  @State portInput: string = '';
+  @State comparison: string = '';
+  private edit: SourceEdit | null = null;
   @State busy: boolean = false;
   @State host: string = '';
   @State decision: string = '';
@@ -154,29 +167,141 @@ struct Index {
     clearInterval(this.timer);
   }
 
-  private accept(data: ArrayBuffer, save: boolean): void {
+  private accept(data: ArrayBuffer, save: boolean, sample: boolean = false): void {
     const result = JSON.parse(core.inspect(data)) as Inspection;
-    if (result.status !== 'ok') {
+    if (result.origin !== 'offline_profile' || result.status !== 'ok') {
       throw new Error('Profile rejected');
     }
     if (save) {
       replaceFile(this.context.cacheDir + PROFILE, data);
     }
     this.profile = data;
+    this.sampleOnly = sample;
+    this.profileCounts = result.counts;
     this.imported = true;
     this.decision = '';
     this.feedback = '';
     this.summary = `${result.counts.rules} 条规则 / ${result.counts.groups} 个策略组 / ${result.counts.nodes} 个节点`;
   }
 
+  private offline(): boolean {
+    this.refresh();
+    try {
+      return !this.busy && !this.view && !this.vpnAction && !fs.accessSync(this.context.cacheDir + LIVE);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private decodeDraft(data: ArrayBuffer): string {
+    const text = util.TextDecoder.create('utf-8', { fatal: true, ignoreBOM: true })
+      .decodeToString(new Uint8Array(data));
+    if (!sameBytes(data, new util.TextEncoder().encodeInto(text).buffer)) throw new Error('encoding');
+    return text;
+  }
+
+  private beginEdit(): void {
+    if (!this.profile || this.editing || !this.offline()) {
+      this.feedback = '请先确认 VPN 已断开。';
+      return;
+    }
+    try {
+      const edit = new SourceEdit(this.profile, this.sampleOnly);
+      const text = this.decodeDraft(this.profile);
+      this.edit = edit;
+      this.draft = text;
+      this.editing = true;
+      this.feedback = this.sampleOnly ? '示例仅在内存中修改。' : '确认后更新应用缓存，不修改原文件。';
+    } catch (_) {
+      this.feedback = '仅支持 256 KiB 以内的 UTF-8 配置。';
+    }
+  }
+
+  private changeDraft(text: string): void {
+    if (!this.edit || text === this.draft) return;
+    this.edit.invalidate();
+    this.comparison = '';
+    this.draft = text;
+    this.feedback = this.sampleOnly ? '示例草稿已修改，仅在内存中生效。' : '草稿已修改，尚未应用。';
+  }
+
+  private patchField(key: string, value: string): void {
+    const edit = this.edit;
+    const snapshot = this.draft;
+    if (!edit || !this.fieldView || this.comparison) return;
+    if (!this.offline()) {
+      this.feedback = '请先确认 VPN 已断开。';
+      return;
+    }
+    try {
+      const updated = edit.patch(snapshot, key, value,
+        (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
+        (b: ArrayBuffer): string => this.decodeDraft(b),
+        (data: ArrayBuffer, field: ArrayBuffer, scalar: ArrayBuffer): string => core.patch(data, field, scalar));
+      if (this.edit !== edit || this.draft !== snapshot || !this.offline()) throw new Error('stale');
+      this.changeDraft(updated);
+      this.feedback = `${key} 已写入${this.sampleOnly ? '示例' : ''}草稿，尚未应用。`;
+      if (key === 'mixed-port') this.portInput = '';
+    } catch (_) {
+      this.feedback = '未改动草稿。请检查顶层字段是否存在、新值是否合法且与原值不同。';
+    }
+  }
+
+  private previewEdit(): void {
+    if (!this.edit || !this.profile || this.comparison) return;
+    if (!this.offline()) {
+      this.feedback = '请先确认 VPN 已断开。';
+      return;
+    }
+    try {
+      const data = new util.TextEncoder().encodeInto(this.draft).buffer;
+      if (!this.draft.trim() || data.byteLength > EDIT_LIMIT) {
+        this.feedback = '配置不能为空或超过 256 KiB。';
+        return;
+      }
+      if (this.decodeDraft(data) !== this.draft) throw new Error('encoding');
+      if (sameBytes(this.profile, data)) {
+        this.feedback = '配置未修改。';
+        return;
+      }
+      this.comparison = this.edit.preview(data, (a: ArrayBuffer, b: ArrayBuffer): string => {
+        const result = JSON.parse(core.inspect(b)) as Inspection;
+        if (result.origin !== 'offline_profile' || result.status !== 'ok') throw new Error('invalid');
+        return core.diff(a, b);
+      });
+      this.feedback = this.sampleOnly ? '仅替换内存中的示例。' : '仅替换应用内的 VPN 配置。';
+    } catch (_) {
+      this.feedback = '校验失败，已保留草稿和原配置。';
+    }
+  }
+
+  private resolveEdit(apply: boolean): void {
+    if (!this.edit) return;
+    try {
+      this.edit.resolve(apply, apply && this.offline(), this.profile,
+        (): ArrayBuffer => readProfile(this.context.cacheDir + PROFILE),
+        (data: ArrayBuffer, save: boolean): void => this.accept(data, save, !save));
+      this.edit = null;
+      this.editing = false;
+      this.fieldView = false;
+      this.portInput = '';
+      this.comparison = '';
+      this.draft = '';
+      this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
+    } catch (_) {
+      this.feedback = '无法应用，请检查连接状态和本地配置。';
+    }
+  }
+
   // The teaching sample is held in memory only: it is never written over the saved profile
   // and never starts the VPN.
   private openSample(): void {
+    if (this.editing || this.busy || this.imported) return;
     try {
       const bytes: Uint8Array = new util.TextEncoder().encodeInto(core.sample());
       const data: ArrayBuffer = new ArrayBuffer(bytes.length);
       new Uint8Array(data).set(bytes);
-      this.accept(data, false);
+      this.accept(data, false, true);
       this.feedback = '已打开示例配置：节点是虚构的，不会连接，也不会保存为当前配置。';
     } catch (_) {
       this.feedback = '示例配置不可用。';
@@ -184,6 +309,7 @@ struct Index {
   }
 
   private async choose(): Promise<void> {
+    if (this.editing || this.busy) return;
     this.busy = true;
     try {
       const selected = await new picker.DocumentViewPicker(this.context).select({ maxSelectNumber: 1 });
@@ -270,6 +396,7 @@ struct Index {
   }
 
   private async changeVpn(start: boolean): Promise<void> {
+    if (this.busy || (start && (this.editing || this.sampleOnly || !this.imported))) return;
     this.vpnAction = start ? '正在连接' : '正在断开';
     this.vpnDeadline = 0;
     this.vpnError = '';
@@ -338,12 +465,13 @@ struct Index {
   tab(index: number, title: string, label: string) {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column({ space: 2 }) {
-        Text(label).fontSize(9).fontFamily('Saira').letterSpacing(0.7).fontWeight(FontWeight.Bold)
+        Text(label).fontSize(9).fontFamily('Saira').letterSpacing(0).fontWeight(FontWeight.Bold)
           .fontColor(this.active === index ? $r('app.color.command') : $r('app.color.secondary'))
           .accessibilityLevel('no').textAlign(TextAlign.Center)
         Text(title).fontSize(14).fontWeight(this.active === index ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.active === index ? $r('app.color.command') : $r('app.color.ink')).textAlign(TextAlign.Center)
       }.justifyContent(FlexAlign.Center).width('100%').height('100%').padding({ left: 2, right: 2 })
+        .border({ width: this.active === index ? 1.5 : 0, color: $r('app.color.command') })
         .backgroundColor(this.active === index ? $r('app.color.accent') : $r('app.color.surface'))
       cutCorner()
     }.width('100%').height('100%').padding(3)
@@ -354,12 +482,12 @@ struct Index {
   commandBar() {
     Row({ space: 12 }) {
       Text('ClashNext').layoutWeight(1).fontSize(18).fontWeight(FontWeight.Bold).fontFamily('Saira')
-        .letterSpacing(1).fontColor($r('app.color.command_text'))
+        .letterSpacing(0).fontColor($r('app.color.command_text'))
       Text(this.vpnStatus()).fontSize(12).fontColor($r('app.color.command_text'))
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .border({ width: 1, color: $r('app.color.command_muted') })
     }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
-      .backgroundColor($r('app.color.command'))
+      .backgroundColor($r('app.color.graphite'))
   }
 
   private count(value: number | undefined, unit: string = ''): string {
@@ -367,26 +495,106 @@ struct Index {
   }
 
   @Builder
+  seriesRow(label: string, value: number, total: number, color: Resource) {
+    Row({ space: 8 }) {
+      Blank().width(9).height(9).backgroundColor(color)
+      Text(`${label} / ${value} 次 / ${(100 * value / total).toFixed(1)}%`)
+        .fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
+  distribution(values: number[], total: number) {
+    Row() {
+      Text('便携\n终端').fontSize(38).lineHeight(42).fontWeight(FontWeight.Black)
+        .fontColor($r('app.color.ink')).layoutWeight(1)
+      if (total > 0) {
+        DataPanel({ values: values, max: total, type: DataPanelType.Circle })
+          .width(88).height(88).strokeWidth(5).closeEffect(true)
+          .valueColors([$r('app.color.direct_series'), $r('app.color.proxy_series'), $r('app.color.reject_series')])
+      }
+    }.width('100%')
+    if (total > 0) {
+      Detail({ value: `本次连接分布 / 已分类 ${total} 次` })
+      this.seriesRow('直连', values[0], total, $r('app.color.direct_series'))
+      this.seriesRow('代理', values[1], total, $r('app.color.proxy_series'))
+      this.seriesRow('拒绝', values[2], total, $r('app.color.reject_series'))
+    } else {
+      Detail({ value: '本次连接分布 / 未采样' })
+    }
+  }
+
+  @Builder
+  shortcuts() {
+    Row({ space: 8 }) {
+      EfAction({ label: `策略组 / ${this.view?.groups.length ?? this.profileCounts?.groups ?? '未采样'}`,
+        onPress: () => { this.active = 1; } }).layoutWeight(1)
+      EfAction({ label: `活跃连接 / ${this.view?.active ?? '未采样'}`,
+        onPress: () => { this.active = 2; } }).layoutWeight(1)
+    }.width('100%')
+    Row({ space: 8 }) {
+      EfAction({ label: `规则 / ${this.view?.rules ?? this.profileCounts?.rules ?? '未采样'}`,
+        onPress: () => { this.active = 3; } }).layoutWeight(1)
+      EfAction({ label: '今日 DNS / 未采样', actionEnabled: false }).layoutWeight(1)
+    }.width('100%')
+    Row({ space: 8 }) {
+      EfAction({ label: this.profileCounts ? `节点 / ${this.profileCounts.nodes}` : '导入配置',
+        onPress: () => { this.active = 3; } }).layoutWeight(1)
+      EfAction({ label: '订阅 / 未采样', actionEnabled: false }).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
   console() {
-    Column({ space: 16 }) {
+    if (this.wideHome) {
+      Row({ space: 16 }) {
+        Column({ space: 12 }) {
+          SectionTitle({ title: '隧道控制', label: 'TUNNEL' })
+          Scroll() { this.homeControls() }.align(Alignment.Top).layoutWeight(1).width('100%')
+        }.alignItems(HorizontalAlign.Start).height('100%').layoutWeight(1)
+        Column({ space: 12 }) {
+          SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
+          Scroll() { this.homeReadings() }.align(Alignment.Top).layoutWeight(1).width('100%')
+        }.alignItems(HorizontalAlign.Start).height('100%').layoutWeight(1)
+      }.width('100%').constraintSize({ maxWidth: 1440 }).height('100%').padding(16)
+    } else {
+      Scroll() {
+        Column({ space: 16 }) {
+          this.homeControls()
+          this.homeReadings()
+        }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+      }.align(Alignment.Top)
+    }
+  }
+
+  @Builder
+  homeControls() {
       Column({ space: 12 }) {
-        eyebrow('SYSTEM TUNNEL')
+        this.distribution(this.view?.classified ?? [], classifiedTotal(this.view?.classified ?? []))
         Text(this.vpnStatus()).fontSize(28).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink'))
-        Divider().strokeWidth(1).color($r('app.color.edge'))
-        Detail({ value: `路由模式 / ${this.view?.mode ?? '未采样'}` })
-        Row({ space: 14 }) {
-          EfCounter({ label: '活跃连接', value: this.count(this.view?.active) }).layoutWeight(1)
-          EfCounter({ label: '生效规则', value: this.count(this.view?.rules) }).layoutWeight(1)
-        }.width('100%').alignItems(VerticalAlign.Top)
         EfAction({ label: this.vpnError ? '重试' : this.vpnAction || (this.view ? '断开' : '连接'),
-          actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) && (this.imported || this.view !== null),
+          actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) &&
+            (this.view !== null || (this.imported && !this.sampleOnly && !this.editing)),
           primary: !this.view, onPress: () => { this.changeVpn(!this.view); } }).id('connection-switch')
-        Detail({ value: this.imported ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
+        Detail({ value: this.editing ? '配置编辑中。' : this.imported && !this.sampleOnly ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
         if (this.vpnError) { Detail({ value: this.vpnError }) }
+        this.shortcuts()
+        Divider().strokeWidth(1).color($r('app.color.edge'))
+        Detail({ value: `路由模式 / ${this.view?.mode ?? '未运行'}` })
+        if (this.view && this.view.groups.length > 0) {
+          Detail({ value: `策略组 ${this.view.groups[0].name} / 当前成员 ${this.view.groups[0].now || '未采样'}` })
+        }
       }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
+  homeReadings() {
+    Column({ space: 16 }) {
       Column({ space: 10 }) {
-        SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
+        if (!this.wideHome) {
+          SectionTitle({ title: '实时流量', label: 'LIVE TRAFFIC' })
+        }
         if (this.view) {
           Row({ space: 14 }) {
             EfCounter({ label: '累计上传', value: this.count(this.view.uploaded, ' B') }).layoutWeight(1)
@@ -402,7 +610,7 @@ struct Index {
         Detail({ value: '记录可能早于本次启动。流量为采样时的累计字节数。' })
         EfAction({ label: '刷新记录', onPress: () => this.refresh() })
       }.alignItems(HorizontalAlign.Start).panel()
-    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+    }.width('100%')
   }
 
   @Builder
@@ -462,6 +670,15 @@ struct Index {
   connections() {
     Column({ space: 16 }) {
       if (this.view) {
+        if (this.view.recentRequests) {
+          Column({ space: 8 }) {
+            SectionTitle({ title: '最近请求', label: 'RECENT REQUESTS' })
+            if (!this.view.recentRequests.length) { this.emptyState('未采样') }
+            ForEach(this.view.recentRequests, (line: string) => {
+              Detail({ value: line })
+            }, (line: string, index: number) => index.toString() + ':' + line)
+          }.alignItems(HorizontalAlign.Start).panel()
+        }
         if (this.inspecting && this.reply) {
           Column({ space: 8 }) {
             SectionTitle({ title: `路由详情 / #${this.inspecting}`, label: 'ROUTE DETAILS' })
@@ -499,8 +716,11 @@ struct Index {
     Column() {
       Column({ space: 12 }) {
         SectionTitle({ title: '本地 Clash YAML', label: 'LOCAL CLASH YAML' })
+        EfAction({ label: '工具与设置', onPress: () => { this.showTools = true; } })
         if (this.imported) {
           Detail({ value: this.summary })
+          EfAction({ label: '编辑源文本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+            onPress: () => { this.beginEdit(); } })
         } else {
           this.emptyState('通过检查的本地配置会显示在这里。')
         }
@@ -515,6 +735,83 @@ struct Index {
   }
 
   @Builder
+  flagField(label: string, key: string) {
+    Row({ space: 8 }) {
+      Detail({ value: label }).layoutWeight(1)
+      EfAction({ label: '开启', onPress: () => this.patchField(key, 'true') }).layoutWeight(1)
+      EfAction({ label: '关闭', onPress: () => this.patchField(key, 'false') }).layoutWeight(1)
+    }.width('100%')
+  }
+
+  @Builder
+  fieldEditor() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Detail({ value: '路由模式' })
+        Row({ space: 4 }) {
+          EfAction({ label: '规则', onPress: () => this.patchField('mode', 'rule') }).layoutWeight(1)
+          EfAction({ label: '全局', onPress: () => this.patchField('mode', 'global') }).layoutWeight(1)
+          EfAction({ label: '直连', onPress: () => this.patchField('mode', 'direct') }).layoutWeight(1)
+        }.width('100%')
+        Detail({ value: '混合端口' })
+        Row({ space: 8 }) {
+          TextInput({ text: this.portInput, placeholder: '1–65535' }).fieldStyle().type(InputType.Number)
+            .layoutWeight(1).accessibilityText('新混合端口').onChange((s: string) => { this.portInput = s; })
+          EfAction({ label: '写入草稿', actionEnabled: this.portInput.length > 0,
+            onPress: () => this.patchField('mixed-port', this.portInput) }).layoutWeight(1)
+        }.width('100%')
+        this.flagField('局域网访问', 'allow-lan')
+        this.flagField('IPv6', 'ipv6')
+        Row({ space: 8 }) {
+          Detail({ value: '日志级别' }).layoutWeight(1)
+          Select([{ value: 'debug' }, { value: 'info' }, { value: 'warning' }, { value: 'error' }, { value: 'silent' }])
+            .value('写入新级别').fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
+            .onSelect((index: number, value?: string) => { if (value) this.patchField('log-level', value); })
+        }.width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%')
+  }
+
+  @Builder
+  sourceEditor() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: this.comparison ? '替换预览' : '编辑草稿', label: 'CLASH YAML' })
+      Detail({ value: this.feedback })
+      if (this.comparison) {
+        Scroll() {
+          Detail({ value: this.comparison }).width('100%')
+        }.layoutWeight(1).width('100%')
+        EfAction({ label: '继续编辑', onPress: () => {
+          this.edit?.invalidate();
+          this.comparison = '';
+          this.feedback = '草稿尚未应用。';
+        } })
+        EfAction({ label: '确认应用', primary: true, onPress: () => { this.resolveEdit(true); } })
+        EfAction({ label: '保留原配置', onPress: () => { this.resolveEdit(false); } })
+      } else {
+        Row({ space: 8 }) {
+          EfAction({ label: '放弃编辑', onPress: () => { this.resolveEdit(false); } }).layoutWeight(1)
+          EfAction({ label: '校验并比较', primary: true, onPress: () => { this.previewEdit(); } }).layoutWeight(1)
+        }.width('100%')
+        Row({ space: 4 }) {
+          EfAction({ label: '源文本', selected: !this.fieldView,
+            onPress: () => { this.fieldView = false; this.portInput = ''; } }).layoutWeight(1)
+          EfAction({ label: '顶层字段', selected: this.fieldView,
+            onPress: () => { this.fieldView = true; } }).layoutWeight(1)
+        }.width('100%')
+        if (this.fieldView) {
+          this.fieldEditor()
+        } else {
+          TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily('monospace')
+            .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
+            .privacySensitive(true).accessibilityText('配置源文本')
+            .onChange((text: string) => { this.changeDraft(text); })
+        }
+      }
+    }.padding(16).width('100%').height('100%').constraintSize({ maxWidth: 720 })
+  }
+
+  @Builder
   themeOption(label: string, mode: string) {
     EfAction({ label: label, selected: this.appearance === mode, onPress: () => this.applyTheme(mode) }).layoutWeight(1)
   }
@@ -522,6 +819,7 @@ struct Index {
   @Builder
   tools() {
     Column({ space: 16 }) {
+      EfAction({ label: '返回配置', onPress: () => { this.showTools = false; } })
       Column({ space: 12 }) {
         SectionTitle({ title: '接管方式', label: 'TAKEOVER' })
         Text('系统 VPN').fontColor($r('app.color.ink'))
@@ -555,29 +853,40 @@ struct Index {
   build() {
     Column() {
       this.commandBar()
-      Column() {
-        SectionTitle({ title: this.titles[this.active], label: this.sections[this.active], large: true })
-      }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 16, bottom: 2 })
+      if (this.active !== 0) {
+        Column() {
+          SectionTitle({ title: this.showTools ? '工具与设置' : this.titles[this.active],
+            label: this.showTools ? 'TOOLS & SETTINGS' : this.sections[this.active], large: true })
+        }.width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 16, bottom: 2 })
+      }
       Tabs({ barPosition: BarPosition.End, index: this.active }) {
         TabContent() {
-          Scroll() { this.console() }.align(Alignment.Top)
+          Stack({ alignContent: Alignment.Top }) { this.console() }
+            .width('100%').height('100%')
+            .onAreaChange((_old: Area, area: Area) => {
+              this.wideHome = Number(area.width) >= 900;
+            })
         }.tabBar(this.tab(0, '首页', 'HOME'))
         TabContent() {
           Scroll() { this.strategy() }.align(Alignment.Top)
         }.tabBar(this.tab(1, '策略', 'POLICY'))
         TabContent() {
           Scroll() { this.connections() }.align(Alignment.Top)
-        }.tabBar(this.tab(2, '连接', 'LINKS'))
+        }.tabBar(this.tab(2, '请求', 'REQUESTS'))
         TabContent() {
-          Scroll() { this.profilePage() }.align(Alignment.Top)
+          if (this.editing) {
+            this.sourceEditor()
+          } else if (this.showTools) {
+            Scroll() { this.tools() }.align(Alignment.Top)
+          } else {
+            Scroll() { this.profilePage() }.align(Alignment.Top)
+          }
         }.tabBar(this.tab(3, '配置', 'PROFILE'))
-        TabContent() {
-          Scroll() { this.tools() }.align(Alignment.Top)
-        }.tabBar(this.tab(4, '更多', 'MORE'))
       }.layoutWeight(1).barMode(BarMode.Fixed).barHeight(60).animationDuration(0)
         .barBackgroundColor($r('app.color.surface')).divider({ strokeWidth: 1, color: $r('app.color.edge') })
         .onChange((index: number) => {
           this.active = index;
+          this.showTools = false;
           if (index <= 2) { this.refresh(); }
         })
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))

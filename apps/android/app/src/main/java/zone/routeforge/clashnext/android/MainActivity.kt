@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -44,6 +45,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
@@ -53,6 +57,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,7 +73,7 @@ class MainActivity : ComponentActivity() {
         else inspector.feedback = "VPN permission declined. Offline inspection is available."
     }
     private fun startAuthorized() {
-        val p = inspector.profile ?: return
+        val p = inspector.connectableProfile ?: return
         val session = Tunnel.begin(p.bytes) ?: return
         try { startForegroundService(Intent(this, InstrumentVpnService::class.java).setAction(InstrumentVpnService.START)) }
         catch (_: RuntimeException) { Tunnel.finish(session, "VPN could not start.") }
@@ -107,11 +112,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val Signal = Color(0xFFFFFA00)
+private val Signal: Color @Composable get() = MaterialTheme.colorScheme.tertiaryContainer
 private val CommandInk = Color(0xFF161616)
-private val CommandText = Color(0xFFEDEDED)
-private val CommandMuted = Color(0xFFB8B8B8)
-private val Cut = CutCornerShape(bottomEnd = 6.dp)
+private val CommandText = Color(0xFFECEDEF)
+private val CommandMuted = Color(0xFFB4B7BF)
+private val Cut = CutCornerShape(bottomEnd = 5.dp)
 private val Mechanical = CubicBezierEasing(0.7f, 0f, 0.2f, 1f)
 
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
@@ -122,20 +127,22 @@ private fun saira(weight: Int, width: Float) = FontFamily(Font(R.font.saira,
 private val LabelFace = saira(600, 125f)
 private val NumberFace = saira(700, 112f)
 private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWeight.SemiBold,
-    fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 1.54.sp)
+    fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp)
 
 @Composable private fun EndfieldTheme(dark: Boolean, content: @Composable () -> Unit) {
     val square = CutCornerShape(0.dp)
     val scheme = if (dark) darkColorScheme(
-        background = Color(0xFF191919), surface = Color(0xFF222222), surfaceContainer = Color(0xFF222222),
+        background = Color(0xFF15161C), surface = Color(0xFF1D1F27), surfaceContainer = Color(0xFF1D1F27),
+        tertiaryContainer = Color(0xFFE6E100), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF2C2F3B),
         onBackground = CommandText, onSurface = CommandText, primary = CommandText, onPrimary = CommandInk,
-        onSurfaceVariant = Color(0xFFA3A3A3), outline = Color(0xFF737373),
-        outlineVariant = Color(0xFF353535), surfaceVariant = Color(0xFF2E2E2E), error = CommandText,
+        onSurfaceVariant = Color(0xFFA9ADB8), outline = Color(0xFF7D8190),
+        outlineVariant = Color(0xFF3A3E4C), surfaceVariant = Color(0xFF262935), error = CommandText,
     ) else lightColorScheme(
-        background = Color(0xFFF4F4F2), surface = Color.White, surfaceContainer = Color.White,
-        onBackground = CommandInk, onSurface = CommandInk, primary = CommandInk, onPrimary = Color.White,
-        onSurfaceVariant = Color(0xFF5C5C5C), outline = Color(0xFF858581),
-        outlineVariant = Color(0xFFD9D9D6), surfaceVariant = Color(0xFFE4E4E0), error = CommandInk,
+        background = Color(0xFFF6F5F0), surface = Color.White, surfaceContainer = Color.White,
+        tertiaryContainer = Color(0xFFEBE600), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF33353D),
+        onBackground = Color(0xFF1E2027), onSurface = Color(0xFF1E2027), primary = Color(0xFF1E2027), onPrimary = Color.White,
+        onSurfaceVariant = Color(0xFF5E5A60), outline = Color(0xFF8E8A86),
+        outlineVariant = Color(0xFFCFCCC0), surfaceVariant = Color(0xFFECEAE2), error = CommandInk,
     )
     MaterialTheme(colorScheme = scheme, shapes = Shapes(square, square, square, square, square), content = content)
 }
@@ -204,17 +211,21 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     Box(modifier.heightIn(min = 48.dp).clip(Cut).drawBehind {
         drawRect(fill)
         drawRect(text.copy(alpha = .12f), size = Size(size.width * wipe, size.height))
-    }.then(if (focused) Modifier.border(2.dp, text, Cut) else Modifier).then(input)
+    }.then(if (focused) Modifier.border(2.dp, text, Cut) else if (accented) Modifier.border(1.5.dp, CommandInk, Cut) else Modifier).then(input)
         .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         Text(label, color = text, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge,
             fontWeight = if (primary || selected == true) FontWeight.Bold else FontWeight.Medium)
     }
 }
 
+internal fun requestSummary(row: JSONObject): String = listOf(
+    "#" + row.field("connection_id"), row.field("protocol").uppercase(), row.field("method"), row.field("status")
+).joinToString(" / ")
+
 private enum class Page(val tab: String, val english: String, val title: String, val section: String) {
     Home("首页", "HOME", "运行总览", "OVERVIEW"),
     Policy("策略", "POLICY", "路由策略", "ROUTING POLICY"),
-    Connections("连接", "LINKS", "实时连接", "LIVE CONNECTIONS"),
+    Connections("请求", "REQUESTS", "请求与实时连接", "REQUESTS"),
     Profile("配置", "PROFILE", "配置管理", "PROFILE MANAGEMENT"),
     More("更多", "MORE", "工具与设置", "TOOLS & SETTINGS"),
 }
@@ -227,7 +238,7 @@ private val Phase.label: String get() = when (this) {
 }
 
 @Composable private fun CommandBar(vpn: VpnState) {
-    Row(Modifier.fillMaxWidth().background(CommandInk).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.inverseSurface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
         .padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text("ClashNext", Modifier.weight(1f), color = CommandText, fontFamily = LabelFace,
@@ -250,21 +261,21 @@ private val Phase.label: String get() = when (this) {
         Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .widthIn(max = 720.dp).fillMaxWidth().align(Alignment.CenterHorizontally).selectableGroup().padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            Page.entries.forEach { tab ->
-                val selected = page == tab
+            listOf(Page.Home, Page.Policy, Page.Connections, Page.Profile).forEach { tab ->
+                val selected = page == tab || (page == Page.More && tab == Page.Profile)
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
                 val foreground = if (selected) CommandInk else colors.onSurface
                 val fill = if (selected) Signal else if (pressed) colors.surfaceVariant else colors.surface
                 Column(Modifier.weight(1f).heightIn(min = 56.dp).clip(Cut).background(fill)
-                    .then(if (focused) Modifier.border(2.dp, foreground, Cut) else Modifier)
+                    .then(if (focused) Modifier.border(2.dp, foreground, Cut) else if (selected) Modifier.border(1.5.dp, foreground, Cut) else Modifier)
                     .selectable(selected, interaction, indication = null, role = Role.Tab) { onChange(tab) }
                     .clearAndSetSemantics { contentDescription = tab.tab }
                     .padding(horizontal = 2.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text(tab.english, Modifier.clearAndSetSemantics {}, color = foreground,
-                        style = EyebrowStyle.copy(fontSize = 9.sp, letterSpacing = .45.sp), textAlign = TextAlign.Center)
+                        style = EyebrowStyle.copy(fontSize = 9.sp), textAlign = TextAlign.Center)
                     Text(tab.tab, color = foreground, style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, textAlign = TextAlign.Center)
                 }
@@ -276,23 +287,45 @@ private val Phase.label: String get() = when (this) {
 @Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, theme: String, setTheme: (String) -> Unit,
                                    open: () -> Unit, connect: () -> Unit, share: (String) -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    androidx.activity.compose.BackHandler(enabled = page == Page.More) { page = Page.Profile }
     val session = Tunnel.session
     val command: (Command) -> Unit = { session?.commands?.offer(it) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CommandBar(vpn)
             key(page) {
-                Column(Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                val viewport = Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                if (page == Page.Home) {
+                    BoxWithConstraints(viewport.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
+                            openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy },
+                            openRequests = { page = Page.Connections }, wide = maxWidth >= 900.dp)
+                    }
+                } else Column(viewport
                     .widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SectionTitle(page.title, page.section, large = true)
-                    if (vpn.note.isNotEmpty()) Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (vpn.note.isNotEmpty()) {
+                        Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                     when (page) {
-                        Page.Home -> Console(inspector, vpn, connect, { session?.let(Tunnel::stop) },
-                            openProfile = { page = Page.Profile }, openPolicy = { page = Page.Policy })
+                        Page.Home -> Unit
                         Page.Policy -> { Routes(vpn, command); Metrics(vpn.snapshot) }
-                        Page.Connections -> Connections(vpn, command)
+                        Page.Connections -> {
+                            val sample = vpn.snapshot
+                            if (sample?.optJSONObject("capabilities")?.optBoolean("requests") == true) {
+                                Panel("最近请求", "RECENT REQUESTS") {
+                                    val rows = sample.optJSONArray("requests")?.objects().orEmpty().takeLast(12)
+                                    if (rows.isEmpty()) EmptyState("未采样")
+                                    rows.asReversed().forEach { row ->
+                                        Reading(requestSummary(row))
+                                    }
+                                }
+                            }
+                            Connections(vpn, command)
+                        }
                         Page.Profile -> Panel("本地配置", "LOCAL PROFILE") {
+                            Action("工具与设置") { page = Page.More }
                             Text(inspector.feedback)
                             inspector.profile?.let { profile ->
                                 Text(listOf("Clash YAML", "Surge conf", "sing-box JSON")[profile.format])
@@ -303,16 +336,22 @@ private val Phase.label: String get() = when (this) {
                             if (inspector.comparison == null) {
                                 Action("打开示例配置", enabled = !inspector.busy && vpn.phase == Phase.Offline,
                                     onClick = inspector::openSample)
+                                if (inspector.profile != null && vpn.phase == Phase.Offline) {
+                                    Action("编辑源文本", enabled = !inspector.busy, onClick = inspector::beginEdit)
+                                    inspector.draft?.let { SourceEditor(inspector, it) }
+                                }
                             }
                             inspector.comparison?.let { diff ->
                                 Diff(diff)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Action("应用变更", Modifier.weight(1f), primary = true) { inspector.resolve(true) }
+                                    Action("应用变更", Modifier.weight(1f), primary = true,
+                                        enabled = !inspector.busy && vpn.phase == Phase.Offline) { inspector.resolve(true) }
                                     Action("保留当前配置", Modifier.weight(1f)) { inspector.resolve(false) }
                                 }
                             }
                         }
                         Page.More -> {
+                            Action("返回配置") { page = Page.Profile }
                             Panel("接管方式", "TAKEOVER") {
                                 Reading("系统 VPN（正在使用）")
                                 Text("范围：整台设备的流量都经过 ClashNext。Android 只支持系统 VPN 接管，首页的连接开关启动它。")
@@ -350,23 +389,106 @@ private val Phase.label: String get() = when (this) {
     }
 }
 
+private fun JSONObject.countValue(key: String) = opt(key)?.toString()?.toLongOrNull()?.takeIf { it >= 0 }
+
+internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
+    var total = 0L
+    val values = listOf("direct_connections", "proxied_connections", "rejected_connections").map { key ->
+        val value = counts?.countValue(key) ?: return null
+        if (value > Long.MAX_VALUE - total) return null
+        total += value
+        value
+    }
+    return values.takeIf { total > 0 }
+}
+
+@Composable private fun SessionDistribution(counts: JSONObject?) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background == Color(0xFF15161C)
+    val palette = if (dark) listOf(Color(0xFFC9A86A), Color(0xFF5A8CFF), Color(0xFF7D8A99))
+        else listOf(Color(0xFFA88540), Color(0xFF3E7BFA), Color(0xFF6E7A88))
+    val values = classifiedCounts(counts).orEmpty()
+    val total = values.sum()
+    val sampled = total > 0
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("便携\n终端", Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Black,
+            fontSize = 38.sp, lineHeight = 42.sp)
+        if (sampled) Canvas(Modifier.size(88.dp).padding(4.dp)) {
+            var start = -90f
+            values.forEachIndexed { index, value ->
+                val sweep = (360.0 * value / total).toFloat()
+                if (value > 0) drawArc(palette[index], start, sweep, false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(5.dp.toPx()))
+                start += sweep
+            }
+        }
+    }
+    if (!sampled) {
+        Reading("本次连接分布 / 未采样")
+        return
+    }
+    Reading("本次连接分布 / 已分类 $total 次")
+    listOf("直连", "代理", "拒绝").forEachIndexed { index, label ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(9.dp).background(palette[index]))
+            val percent = String.format(java.util.Locale.ROOT, "%.1f%%", 100.0 * values[index] / total)
+            Reading("$label / ${values[index]} 次 / $percent")
+        }
+    }
+}
+
 @Composable private fun Console(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
-                                disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit) {
+                                disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
+                                openRequests: () -> Unit, wide: Boolean) {
+    val controls: @Composable () -> Unit = {
+        if (vpn.note.isNotEmpty() && vpn.phase != Phase.Offline) {
+            Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        ConnectionControls(inspector, vpn, connect, disconnect, openProfile, openPolicy, openRequests)
+    }
+    val traffic: @Composable ColumnScope.() -> Unit = {
+        val snapshot = vpn.snapshot
+        if (snapshot == null) EmptyState("连接后显示隧道流量与速率曲线。") else SnapshotSummary(snapshot)
+    }
+    if (wide) {
+        Row(Modifier.widthIn(max = 1440.dp).fillMaxSize().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            HomePane("隧道控制", "TUNNEL", Modifier.weight(1f)) { controls() }
+            HomePane("实时流量", "LIVE TRAFFIC", Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), content = traffic)
+            }
+        }
+    } else {
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            controls()
+            Panel("实时流量", "LIVE TRAFFIC", content = traffic)
+        }
+    }
+}
+
+@Composable private fun HomePane(title: String, label: String, modifier: Modifier, content: @Composable () -> Unit) {
+    Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionTitle(title, label)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+    }
+}
+
+@Composable private fun ConnectionControls(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
+                                          disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
+                                          openRequests: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val snapshot = vpn.snapshot
     val counts = snapshot?.optJSONObject("counts")
     Column(Modifier.fillMaxWidth().background(colors.surface)) {
         Box(Modifier.width(52.dp).height(4.dp).background(colors.onSurface))
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Eyebrow("SYSTEM TUNNEL")
+            SessionDistribution(counts)
             Text(vpn.phase.label, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            HorizontalDivider(color = colors.outlineVariant)
-            Reading("路由模式 / ${snapshot?.field("mode") ?: "未运行"}")
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Counter("活跃连接", counts?.field("active_connections") ?: "—", Modifier.weight(1f))
-                Counter("生效规则", snapshot?.field("rule_count") ?: "—", Modifier.weight(1f))
-            }
             // The only connect control. A non-empty note after an attempt is a failure; the
             // same button retries.
             val failed = vpn.phase == Phase.Offline && vpn.note.isNotEmpty()
@@ -377,20 +499,37 @@ private val Phase.label: String get() = when (this) {
                     else -> "断开 VPN"
                 }, Modifier.fillMaxWidth(),
                 enabled = when (vpn.phase) {
-                    Phase.Offline -> inspector.profile != null && inspector.comparison == null && !inspector.busy
+                    Phase.Offline -> inspector.connectableProfile != null
                     Phase.Live, Phase.Starting -> true
                     Phase.Stopping -> false
                 }, primary = vpn.phase == Phase.Offline,
                 onClick = if (vpn.phase == Phase.Offline) connect else disconnect)
             if (vpn.phase == Phase.Offline) Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            val profile = inspector.profile?.counts
+            val groups = snapshot?.optJSONArray("group_order")?.length()?.toLong() ?: profile?.countValue("groups")
+            val active = counts?.countValue("active_connections")?.toString() ?: "未采样"
+            val rules = snapshot?.countValue("rule_count") ?: profile?.countValue("rules")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("查看策略", Modifier.weight(1f), onClick = openPolicy)
-                Action(if (inspector.profile == null) "导入配置" else "查看配置", Modifier.weight(1f), onClick = openProfile)
+                Action("策略组 / ${groups ?: "未采样"}", Modifier.weight(1f), onClick = openPolicy)
+                Action("活跃连接 / $active", Modifier.weight(1f), onClick = openRequests)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("规则 / ${rules ?: "未采样"}", Modifier.weight(1f), onClick = openProfile)
+                Action("今日 DNS / 未采样", Modifier.weight(1f), enabled = false, onClick = {})
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action(if (profile == null) "导入配置" else "节点 / ${profile.countValue("nodes") ?: "未采样"}",
+                    Modifier.weight(1f), onClick = openProfile)
+                Action("订阅 / 未采样", Modifier.weight(1f), enabled = false, onClick = {})
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            val mode = if (snapshot == null) "未运行" else snapshot.opt("mode") as? String ?: "未采样"
+            Reading("路由模式 / $mode")
+            snapshot?.optJSONArray("group_order")?.optString(0)?.takeIf { it.isNotEmpty() }?.let { group ->
+                val member = snapshot.optJSONObject("groups")?.optJSONObject(group)?.opt("now") as? String
+                Reading("策略组 $group / 当前成员 ${member?.takeIf { it.isNotBlank() } ?: "未采样"}")
             }
         }
-    }
-    Panel("实时流量", "LIVE TRAFFIC") {
-        if (snapshot == null) EmptyState("连接后显示隧道流量与速率曲线。") else SnapshotSummary(snapshot)
     }
 }
 
@@ -402,9 +541,98 @@ private val Phase.label: String get() = when (this) {
     }
 }
 
+private val logLevels = listOf("debug", "info", "warning", "error", "silent")
+
+@Composable private fun ClashFields(inspector: ProfileInspector, modifier: Modifier) {
+    val enabled = !inspector.busy
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("模式 · mode")
+        Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((value, label) in listOf("rule" to "规则", "global" to "全局", "direct" to "直连")) {
+                Action(label, Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft("mode", value) }
+            }
+        }
+        var port by remember { mutableStateOf("") }
+        val valid = port.toIntOrNull()?.let { it in 1..65535 && it.toString() == port } == true
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(port, { port = it }, Modifier.weight(1f), enabled = enabled, singleLine = true,
+                label = { Text("mixed-port · 1–65535") }, shape = Cut,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            Action("写入端口", enabled = enabled && valid) { inspector.patchDraft("mixed-port", port) }
+        }
+        for ((key, label) in listOf("allow-lan" to "允许局域网访问", "ipv6" to "IPv6")) {
+            Text("$label · $key")
+            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("开启", Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft(key, "true") }
+                Action("关闭", Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft(key, "false") }
+            }
+        }
+        Box {
+            var expanded by remember { mutableStateOf(false) }
+            Action("选择日志级别 · log-level", Modifier.fillMaxWidth(), enabled) { expanded = true }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                for (level in logLevels) {
+                    DropdownMenuItem(text = { Text(level) }, onClick = {
+                        expanded = false
+                        inspector.patchDraft("log-level", level)
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
+    Dialog(onDismissRequest = {}, properties = DialogProperties(
+        dismissOnBackPress = false, dismissOnClickOutside = false,
+        securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionTitle("编辑源文本", "SOURCE")
+                Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Action("放弃编辑", Modifier.weight(1f), enabled = !inspector.busy) { inspector.updateDraft(null) }
+                    Action("校验并比较", Modifier.weight(1f), enabled = !inspector.busy, primary = true,
+                        onClick = inspector::previewEdit)
+                }
+                var fields by remember(source) { mutableStateOf(false) }
+                if (inspector.profile?.format == 0) {
+                    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("源文本", Modifier.weight(1f), !inspector.busy, selected = !fields) { fields = false }
+                        Action("修改字段", Modifier.weight(1f), !inspector.busy, selected = fields) { fields = true }
+                    }
+                }
+                if (fields) ClashFields(inspector, Modifier.weight(1f).fillMaxWidth())
+                else OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
+                    readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                    label = { Text("配置源文本") })
+            }
+        }
+    }
+}
+
+internal fun settingChanges(diff: JSONObject): List<String> {
+    val changes = diff.optJSONObject("setting_changes") ?: return emptyList()
+    return listOf("mixed-port", "allow-lan", "ipv6", "log-level").mapNotNull { key ->
+        val pair = changes.optJSONArray(key) ?: return@mapNotNull null
+        if (pair.length() != 2) return@mapNotNull null
+        val old = pair.opt(0) as? String ?: return@mapNotNull null
+        val next = pair.opt(1) as? String ?: return@mapNotNull null
+        fun valid(value: String) = when (key) {
+            "mixed-port" -> value.toIntOrNull()?.let { it in 0..65535 && it.toString() == value } == true
+            "log-level" -> value in logLevels
+            else -> value == "true" || value == "false"
+        }
+        if (old != next && valid(old) && valid(next)) "$key $old → $next" else null
+    }
+}
+
 @Composable private fun Diff(d: JSONObject) {
     SectionTitle("导入前差异预览", "IMPORT DIFF")
     Reading("模式 ${d.field("old_mode")} → ${d.field("new_mode")}")
+    for (change in settingChanges(d)) Reading(change)
     for (key in listOf("nodes", "groups")) {
         val delta = d.getJSONObject(key)
         Reading("${if (key == "nodes") "节点" else "策略组"}  +${delta.getJSONArray("added").length()}  −${delta.getJSONArray("removed").length()}  修改 ${delta.getJSONArray("changed").length()}")

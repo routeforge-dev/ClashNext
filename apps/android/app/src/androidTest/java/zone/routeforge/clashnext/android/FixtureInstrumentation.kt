@@ -18,6 +18,102 @@ class FixtureInstrumentation : Instrumentation() {
         start()
     }
 
+    private fun exerciseEditor(uri: android.net.Uri) {
+        lateinit var model: ProfileInspector
+        fun awaitIdle() {
+            repeat(200) {
+                var idle = false
+                runOnMainSync { idle = !model.busy }
+                if (idle) return
+                Thread.sleep(50)
+            }
+            error("Offline profile operation timed out")
+        }
+        runOnMainSync {
+            model = ProfileInspector(targetContext.applicationContext as android.app.Application)
+            model.inspect(uri)
+        }
+        awaitIdle()
+        val manual = "# 手工修改\r\nmode: 'rule' # keep\r\n" + payload.decodeToString()
+        val changed = manual.replaceFirst("'rule'", "'global'")
+        runOnMainSync {
+            check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload))
+            model.beginEdit()
+            check(model.draft == payload.decodeToString() && model.connectableProfile == null)
+            model.previewEdit()
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.feedback == "配置未修改。" && model.comparison == null)
+            check(model.draft == payload.decodeToString() && model.connectableProfile == null)
+            model.updateDraft("proxies: [")
+            model.previewEdit()
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.draft == "proxies: [" && model.comparison == null)
+            check(model.feedback == "配置校验失败，原配置未更改。")
+            model.patchDraft("mode", "global")
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.draft == "proxies: [" && model.comparison == null)
+            check(model.connectableProfile == null && !model.feedback.contains("proxies"))
+        }
+        for (apply in listOf(false, true)) {
+            runOnMainSync {
+                if (model.draft == null) model.beginEdit()
+                model.updateDraft(manual)
+                model.patchDraft("mode", "global")
+            }
+            awaitIdle()
+            runOnMainSync {
+                check(model.draft == changed && model.comparison == null && model.connectableProfile == null)
+                model.previewEdit()
+            }
+            awaitIdle()
+            runOnMainSync {
+                check(model.draft == null && model.connectableProfile == null)
+                check(model.comparison?.getString("new_mode") == "global")
+                check(checkNotNull(model.profile).bytes.contentEquals(payload))
+                model.resolve(apply)
+                val expected = if (apply) changed.encodeToByteArray() else payload
+                check(checkNotNull(model.connectableProfile).bytes.contentEquals(expected))
+            }
+        }
+        check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
+    }
+
+    private fun exerciseFields() {
+        val prefix = "# 草稿 🔒\r\nmode: \"rule\"  # keep\r\nmixed-port: 7890\r\n"
+        val tail = "allow-lan: false\r\nipv6: false\r\nlog-level: 'info'\r\ndns:\r\n  ipv6: false"
+        var source = prefix + tail
+        for ((key, old, value) in listOf(
+            Triple("mode", "rule", "direct"), Triple("mixed-port", "7890", "65535"),
+            Triple("allow-lan", "false", "true"), Triple("ipv6", "false", "true"),
+            Triple("log-level", "info", "warning"),
+        )) {
+            val next = patchedDraft(source, key, value)
+            check(next == source.replaceFirst(old, value))
+            check(runCatching { patchedDraft(next, key, value) }.isFailure)
+            source = next
+        }
+        val diff = NativeProfile.diff(0, (prefix + tail).encodeToByteArray(), 0, source.encodeToByteArray())
+            .contract(2, "offline_profile")
+        check(settingChanges(diff) == listOf("mixed-port 7890 → 65535", "allow-lan false → true",
+            "ipv6 false → true", "log-level info → warning"))
+        check(settingChanges(org.json.JSONObject()).isEmpty())
+        val invalidChanges = org.json.JSONObject("""{"secret":["a","b"],"ipv6":[false,true],"log-level":["info","private"]}""")
+        check(settingChanges(org.json.JSONObject().put("setting_changes", invalidChanges)).isEmpty())
+        for (port in listOf("0", "01", "65536", "1\nsecret: x")) {
+            check(runCatching { patchedDraft(source, "mixed-port", port) }.isFailure)
+        }
+        for (invalid in listOf(tail, "mode: rule\nmode: rule", "# \uD800\nmode: rule",
+            "mode: rule #" + "界".repeat(EDIT_LIMIT / 2))) {
+            check(runCatching { patchedDraft(invalid, "mode", "global") }.isFailure)
+        }
+    }
+
     override fun onStart() {
         val resolver = targetContext.contentResolver
         val values = ContentValues().apply {
@@ -33,6 +129,29 @@ class FixtureInstrumentation : Instrumentation() {
             val tile = targetContext.packageManager.getServiceInfo(
                 android.content.ComponentName(targetContext, ConnectionTileService::class.java), 0)
             check(tile.exported && tile.permission == android.Manifest.permission.BIND_QUICK_SETTINGS_TILE)
+            val request = org.json.JSONObject().put("connection_id", 42).put("protocol", "https")
+                .put("url", "https://fixture.invalid/private").put("user_agent", "hidden")
+            val sample = org.json.JSONObject().put("direct_connections", 0).put("proxied_connections", 0)
+            check(classifiedCounts(sample) == null)
+            check(classifiedCounts(sample.put("rejected_connections", 0)) == null)
+            sample.put("direct_connections", 3).put("proxied_connections", 1).put("total_connections", 99)
+            check(classifiedCounts(sample) == listOf(3L, 1L, 0L))
+            check(classifiedCounts(sample.put("rejected_connections", -1)) == null)
+            check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
+            if (filename == "inspector-smoke.yaml") {
+                exerciseFields()
+                val old = Profile(0, payload.copyOf(), org.json.JSONObject())
+                val text = payload.decodeToString()
+                val (next, diff) = editedProfile(old, "mode: global\n$text")
+                check(next.format == old.format && next.counts.getInt("groups") == 2)
+                check(diff.getString("old_mode") == "rule" && diff.getString("new_mode") == "global")
+                for (invalid in listOf(text, " ", "proxies: [", "界".repeat(EDIT_LIMIT / 2))) {
+                    check(runCatching { editedProfile(old, invalid) }.isFailure)
+                }
+                check(old.bytes.contentEquals(payload))
+            }
+            check(requestSummary(request) == "#42 / HTTPS / — / —")
+            check(requestSummary(request.put("method", "GET").put("status", 204)) == "#42 / HTTPS / GET / 204")
             check(Phase.entries.map(::tileLabel) == listOf("未连接", "正在连接", "已连接", "正在断开"))
             // The widget never invents data: no live snapshot means "未采样".
             check(widgetReading(VpnState()) == WidgetReading(Phase.Offline, "未采样", "未采样"))
@@ -52,6 +171,7 @@ class FixtureInstrumentation : Instrumentation() {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 check(resolver.update(uri, values, null, null) == 1)
+                if (filename == "inspector-smoke.yaml") exerciseEditor(uri)
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e

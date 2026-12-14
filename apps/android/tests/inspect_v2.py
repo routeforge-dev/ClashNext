@@ -1,5 +1,6 @@
 """Run from the repository root with the debug APKs and a disposable API 35 emulator."""
 import io
+import re
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ import android_inspect as fixture
 
 
 def capture(name, dark):
-    colors = [(25, 25, 25), (34, 34, 34)] if dark else [(244, 244, 242), (255, 255, 255)]
+    colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
     for _ in range(10):
         png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
         with Image.open(io.BytesIO(png)) as image:
@@ -22,7 +23,48 @@ def capture(name, dark):
             (fixture.OUTPUT / f'{name}.png').write_bytes(png)
             return
         time.sleep(.5)
-    raise RuntimeError(f'Missing v2 surfaces for {name}')
+    raise RuntimeError(f'Missing v4 surfaces for {name}')
+
+
+def open_tools():
+    fixture.click('配置')
+    fixture.click('工具与设置')
+    fixture.app('返回配置')
+
+
+def check_home_width(dp):
+    fixture.adb('shell', 'wm', 'size', f'{dp * 2}x2400')
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        labels = [fixture.label(n) for n in nodes]
+        if labels.count('断开 VPN') != 1 or '策略组 / 3' not in labels:
+            continue
+        bounds = {fixture.label(n): list(map(int, re.findall(r'\d+', n.get('bounds')))) for n in nodes}
+        if dp < 900:
+            if '隧道控制' not in labels and '本次连接分布 / 已分类' in ' '.join(labels):
+                return
+        elif '隧道控制' in labels and '实时流量' in labels:
+            left, right = bounds['隧道控制'], bounds['实时流量']
+            if (left[2] < dp <= right[0] and left[1] == right[1] and bounds['断开 VPN'][2] < dp
+                    and any('B/s' in name and box[0] >= dp for name, box in bounds.items())):
+                return
+    raise RuntimeError(f'Unexpected live home layout at {dp}dp: {labels}')
+
+
+def exercise_breakpoint():
+    try:
+        fixture.adb('shell', 'wm', 'density', '320')
+        check_home_width(899)
+        check_home_width(900)
+        capture('home-wide-live-dark', True)
+        fixture.click('策略组 / 3')
+        fixture.app('路由模式 · rule')
+        fixture.click('首页')
+        check_home_width(899)
+    finally:
+        fixture.adb('shell', 'wm', 'size', '1080x2400')
+        fixture.adb('shell', 'wm', 'density', '360')
 
 
 def main():
@@ -36,18 +78,36 @@ def main():
     fixture.publish(fixture.FIXTURE, 0)
     fixture.publish('mode: global\n' + fixture.FIXTURE, 1)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
-    click('更多')
+    open_tools()
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    app('本地配置')
+    click('工具与设置')
     click('跟随系统')
-    click('配置')
+    click('返回配置')
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
     for dark in (False, True):
         adb('shell', 'cmd', 'uimode', 'night', 'yes' if dark else 'no')
         app('本地配置')
         capture('profile-' + ('dark' if dark else 'light'), dark)
+    click('编辑源文本', scroll=True)
+    click('校验并比较')
+    app('配置未修改。')
+    click('放弃编辑')
+    app('已放弃编辑。')
+    app('节点 1 · 策略组 2 · 规则 3')
     fixture.choose('比较新配置', 'instrument-next.yaml')
     app('模式 rule → global')
-    click('保留当前配置')
+    click('保留当前配置', scroll=True)
+    click('首页')
+    app('本次连接分布 / 未采样')
+    app('策略组 / 2')
+    app('节点 / 1', scroll=True)
+    click('规则 / 3', scroll=True)
+    app('本地配置')
+    click('首页')
+    click('活跃连接 / 未采样', scroll=True)
+    app('连接 VPN 后可查看实时连接')
     click('首页')
     fixture.roundtrip(observe=False)
     click('连接 VPN')
@@ -56,7 +116,8 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
-    click('策略')
+    # The live runtime prepends GLOBAL to the two imported groups, A and B.
+    click('策略组 / 3', scroll=True)
     click('直连')
     app('路由模式 · direct')
     click('规则')
@@ -65,20 +126,32 @@ def main():
     click('DIRECT')
     app('当前成员 DIRECT')
     for name, dark in [('浅色', False), ('深色', True)]:
-        click('更多')
+        open_tools()
         click(name)
         click('策略')
         app('HTTP(S) 探测 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
-    click('更多')
+    open_tools()
     app('group_selected', scroll=True)
-    click('连接')
+    click('请求')
+    app('请求与实时连接')
     fixture.roundtrip()
     click('首页')
+    app('本次连接分布 / 已分类')
+    for label in ('直连', '代理', '拒绝'):
+        app(label + ' / ')
+    capture('home-live-dark', True)
+    app('路由模式 / rule', scroll=True)
+    app('策略组 GLOBAL / 当前成员 A', scroll=True)
+    click('请求')
+    click('首页')
+    exercise_breakpoint()
     click('断开 VPN')
     app('VPN 已停止')
-    click('连接')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
+                 'normal connect action after disconnect')
+    click('请求')
     app('连接 VPN 后可查看实时连接')
 
 

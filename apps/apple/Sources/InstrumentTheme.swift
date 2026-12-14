@@ -11,18 +11,21 @@ import UIKit
 struct InstrumentPalette: Sendable {
     let isDark: Bool
 
-    var canvas: Color { Self.hex(isDark ? 0x191919 : 0xF4F4F2) }
-    var plane: Color { Self.hex(isDark ? 0x222222 : 0xFFFFFF) }
-    var inkPrimary: Color { Self.hex(isDark ? 0xEDEDED : 0x161616) }
-    var inkSecondary: Color { Self.hex(isDark ? 0xA3A3A3 : 0x5C5C5C) }
-    var hairline: Color { Self.hex(isDark ? 0x353535 : 0xD9D9D6) }
-    var recessed: Color { Self.hex(isDark ? 0x2E2E2E : 0xE4E4E0) }
+    var canvas: Color { Self.hex(isDark ? 0x15161C : 0xF6F5F0) }
+    var plane: Color { Self.hex(isDark ? 0x1D1F27 : 0xFFFFFF) }
+    var inkPrimary: Color { Self.hex(isDark ? 0xECEDEF : 0x1E2027) }
+    var inkSecondary: Color { Self.hex(isDark ? 0xA9ADB8 : 0x5E5A60) }
+    var hairline: Color { Self.hex(isDark ? 0x3A3E4C : 0xCFCCC0) }
+    var recessed: Color { Self.hex(isDark ? 0x262935 : 0xECEAE2) }
+    var directSeries: Color { Self.hex(isDark ? 0xC9A86A : 0xA88540) }
+    var proxySeries: Color { Self.hex(isDark ? 0x5A8CFF : 0x3E7BFA) }
+    var rejectSeries: Color { Self.hex(isDark ? 0x7D8A99 : 0x6E7A88) }
 
-    static let signal = hex(0xFFFA00)
+    var signal: Color { Self.hex(isDark ? 0xE6E100 : 0xEBE600) }
     static let onSignal = hex(0x161616)
-    static let command = hex(0x161616)
-    static let commandInk = hex(0xEDEDED)
-    static let commandRule = hex(0x353535)
+    var command: Color { Self.hex(isDark ? 0x2C2F3B : 0x33353D) }
+    static let commandInk = hex(0xECEDEF)
+    static let commandRule = hex(0x3A3E4C)
 
     private static func hex(_ value: UInt32) -> Color {
         Color(.sRGB, red: Double(value >> 16 & 0xFF) / 255,
@@ -34,7 +37,7 @@ enum SignalTone: Sendable {
     case neutral, healthy, degraded, blocked
 }
 enum InstrumentLayout {
-    static let cut: CGFloat = 6
+    static let cut: CGFloat = 5
     static let minimumTarget: CGFloat = 44
     static let readingWidth: CGFloat = 680
     static let press = Animation.timingCurve(0.7, 0, 0.2, 1, duration: 0.12)
@@ -67,7 +70,7 @@ struct InstrumentEyebrow: View {
     var body: some View {
         Text("// \(title)")
             .font(.system(size: size, weight: .semibold).width(.expanded))
-            .tracking(size * 0.14)
+            .tracking(0)
             .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkSecondary)
             .accessibilityHidden(true)
     }
@@ -108,7 +111,7 @@ struct InstrumentButtonStyle: ButtonStyle {
         let accented = isEnabled && (selected || treatment == .primary)
         let command = treatment == .command
         let foreground = accented ? InstrumentPalette.onSignal : (command ? InstrumentPalette.commandInk : palette.inkPrimary)
-        let fill = accented ? InstrumentPalette.signal
+        let fill = accented ? palette.signal
             : (command ? InstrumentPalette.commandRule : (treatment == .navigation ? Color.clear : palette.recessed))
         return configuration.label
             .font(.subheadline.weight(selected || treatment == .primary ? .bold : .semibold))
@@ -132,6 +135,19 @@ struct InstrumentButtonStyle: ButtonStyle {
                 }
             }
             .clipShape(InstrumentCut())
+            .overlay {
+                if accented {
+                    InstrumentCut().stroke(InstrumentPalette.onSignal, lineWidth: 1.5)
+                    InstrumentCut().stroke(foreground.opacity(0.2), lineWidth: 1).padding(4)
+                } else if command || (palette.isDark && treatment != .navigation) {
+                    InstrumentCut().stroke(InstrumentPalette.commandInk.opacity(0.65), lineWidth: 1)
+                }
+            }
+            .background {
+                if accented && !configuration.isPressed {
+                    InstrumentCut().fill(InstrumentPalette.onSignal).offset(x: 2, y: 2)
+                }
+            }
             .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.57)
             .animation(reduceMotion ? nil : InstrumentLayout.press, value: configuration.isPressed)

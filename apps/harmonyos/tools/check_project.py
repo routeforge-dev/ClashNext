@@ -53,7 +53,20 @@ def check_project():
     ui = (MAIN / f'ets/{page}.ets').read_text()
     assert f"loadContent('{page}')" in entry and '@Entry' in ui and '@Component' in ui
     tabs = re.findall(r"\.tabBar\(this\.tab\((\d), '([^']+)', '[^']+'\)\)", ui)
-    assert tabs == list(zip('01234', ['首页', '策略', '连接', '配置', '更多']))
+    assert tabs == list(zip('0123', ['首页', '策略', '请求', '配置']))
+    assert 'this.tools()' in ui and 'this.showTools = true' in ui and 'this.connections()' in ui
+    assert 'this.view.recentRequests' in ui and 's.capabilities?.requests' in (MAIN / 'ets/Live.ets').read_text()
+    live = (MAIN / 'ets/Live.ets').read_text()
+    assert all(f's.counts.{kind}_connections' in live for kind in ('direct', 'proxied', 'rejected'))
+    assert 'classifiedTotal(values) > 0' in live and '本次连接分布 / 未采样' in ui
+    assert ui.count(".id('connection-switch')") == 1 and 'this.shortcuts()' in ui
+    assert 'this.wideHome = Number(area.width) >= 900' in ui
+    home = ui.split('  console() {', 1)[1].split('  homeControls() {', 1)[0]
+    wide, narrow = home.split('} else {', 1)
+    assert wide.count('Scroll()') == 2 and narrow.count('Scroll()') == 1
+    for section in ('this.homeControls()', 'this.homeReadings()'):
+        assert wide.count(section) == narrow.count(section) == 1
+    assert all(f'this.active = {index};' in ui for index in (1, 2, 3))
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']
     colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui))
@@ -73,7 +86,12 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'diff', 'patch', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert 'owned_json(env, cn_profile_patch_json(' in (CPP / 'binding.c').read_text()
+    assert 'cn_profile_diff_json(' in (CPP / 'binding.c').read_text()
+    assert 'this.edit.resolve(apply, apply && this.offline()' in ui
+    assert 'this.editing || this.sampleOnly || !this.imported' in ui
+    assert 'this.accept(data, false, true)' in ui and 'this.accept(data, save, !save)' in ui
     print('Stage entry, ArkUI tabs, VPN scope and N-API registration agree')
 
 
