@@ -272,6 +272,84 @@ final class ClashNextStore {
     private(set) var pendingReplacementDiff: ProfileDiffV2?
     private(set) var lastProfileDiff: ProfileDiffV2?
     private(set) var isCheckingProfile = false
+    private(set) var sourceDraft: String?
+    private(set) var sourceFeedback = ""
+    private(set) var pendingSourceEdit = false
+    private static let sourceLimit = 256 * 1024
+
+    var offlineForEditing: Bool {
+        guard !isLocalRuntimeRunning, !isLocalRuntimeBusy, !isTunnelBusy else { return false }
+        switch tunnelPreferences {
+        case .empty: return true
+        case .installed: return vpnStatus == .invalid || vpnStatus == .disconnected
+        case .unavailable:
+            #if targetEnvironment(simulator)
+            return vpnStatus == nil || vpnStatus == .invalid || vpnStatus == .disconnected
+            #else
+            return providerBundleID == nil && vpnStatus == nil
+            #endif
+        case .unknown, .multiple: return false
+        }
+    }
+
+    func beginSourceEdit() {
+        guard offlineForEditing, !isCheckingProfile, sourceDraft == nil,
+              pendingReplacementProfile == nil, let profile = currentProfile else { return }
+        guard profile.bytes.count <= Self.sourceLimit,
+              let text = String(data: profile.bytes, encoding: .utf8) else {
+            errorBanner = "仅支持 256 KiB 以内的 UTF-8 配置。"
+            return
+        }
+        errorBanner = nil
+        sourceFeedback = "仅编辑当前会话，不修改原文件。"
+        sourceDraft = text
+    }
+
+    func updateSourceDraft(_ text: String?) {
+        guard !isCheckingProfile, sourceDraft != nil else { return }
+        guard (text?.utf8.count ?? 0) <= Self.sourceLimit else {
+            sourceFeedback = "源文本编辑上限为 256 KiB。"
+            return
+        }
+        sourceDraft = text
+        sourceFeedback = ""
+    }
+
+    func previewSourceEdit() async {
+        guard !isCheckingProfile, offlineForEditing, let base = currentProfile,
+              let text = sourceDraft, pendingReplacementProfile == nil else { return }
+        let data = Data(text.utf8)
+        guard data != base.bytes else { sourceFeedback = "配置未修改。"; return }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            sourceFeedback = "配置不能为空。"
+            return
+        }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            let (candidate, diff) = try await Task.detached(priority: .userInitiated) {
+                let candidate = try ProfileInspector.inspectBytes(data, sourceName: "会话编辑 · \(base.format.shortBadge)",
+                    format: base.format, cnrbOutputURL: nil)
+                let diff = try ProfileInspector.diffProfiles(oldData: base.bytes, oldFormat: base.format,
+                    newData: data, newFormat: base.format)
+                guard diff.origin == "offline_profile", diff.status == "ok" else {
+                    throw ProfileInspectionError.invalidResponse
+                }
+                return (candidate, diff)
+            }.value
+            guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil else {
+                sourceFeedback = "连接或配置已变化，请重新检查。"
+                return
+            }
+            pendingSourceEdit = true
+            pendingReplacementProfile = candidate
+            pendingReplacementDiff = diff
+            sourceDraft = nil
+            statusBanner = "配置已校验，等待确认。"
+        } catch {
+            sourceFeedback = "配置校验失败，原配置未更改。"
+        }
+    }
 
     // Runtime & Telemetry state
     private(set) var activeMode: RoutingModeOption = .rule
@@ -361,6 +439,7 @@ final class ClashNextStore {
     }
 
     var canStartSystemTunnel: Bool {
+        guard sourceDraft == nil, !pendingSourceEdit else { return false }
         guard currentProfile != nil, !isTunnelBusy, providerBundleID != nil else { return false }
         #if !(os(macOS) && CN_MACOS_DIRECT)
         guard keychain != nil else { return false }
@@ -477,6 +556,7 @@ final class ClashNextStore {
     // MARK: - Profile Import, Sample Subscription & Diff Preview
 
     func loadSampleProfile() async {
+        guard sourceDraft == nil, !pendingSourceEdit, !isCheckingProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
         defer { isCheckingProfile = false }
@@ -514,6 +594,7 @@ final class ClashNextStore {
     }
 
     func importProfileFile(at url: URL) async {
+        guard sourceDraft == nil, !pendingSourceEdit, !isCheckingProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
         statusBanner = nil
@@ -563,6 +644,12 @@ final class ClashNextStore {
 
     func confirmPendingReplacement() async {
         guard let next = pendingReplacementProfile else { return }
+        guard !pendingSourceEdit || offlineForEditing else {
+            errorBanner = "请先断开连接再应用编辑。"
+            return
+        }
+        if pendingSourceEdit { lastProfileDiff = pendingReplacementDiff }
+        pendingSourceEdit = false
         pendingReplacementProfile = nil
         pendingReplacementDiff = nil
         await applyProfile(next)
@@ -570,6 +657,8 @@ final class ClashNextStore {
     }
 
     func discardPendingReplacement() {
+        if pendingSourceEdit { statusBanner = "已保留当前配置。" }
+        pendingSourceEdit = false
         if let path = pendingReplacementProfile?.compiledCnrbPath {
             try? FileManager.default.removeItem(atPath: path)
         }
@@ -763,7 +852,7 @@ final class ClashNextStore {
     }
 
     func startLocalRuntime() async {
-        guard !isLocalRuntimeBusy else { return }
+        guard !isLocalRuntimeBusy, sourceDraft == nil, !pendingSourceEdit else { return }
         if currentProfile == nil {
             await loadSampleProfile()
         }

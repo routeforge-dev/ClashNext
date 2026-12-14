@@ -56,6 +56,10 @@ struct ClashNextRootView: View {
         }
         .foregroundStyle(palette.inkPrimary)
         .background(palette.canvas.ignoresSafeArea())
+        .sheet(isPresented: Binding(get: { store.sourceDraft != nil }, set: { _ in })) {
+            ProfileSourceEditor(store: store)
+                .interactiveDismissDisabled()
+        }
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: ProfileInspector.supportedContentTypes
@@ -573,6 +577,9 @@ struct PendingDiffBannerView: View {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", title: "替换预览")
                 Text(next.sourceName).font(.headline)
+                if let old = diff.old_mode, let new = diff.new_mode, old != new {
+                    Text("模式 \(old) → \(new)")
+                }
                 let addedNodes = diff.nodes?.added.count ?? 0
                 let removedNodes = diff.nodes?.removed.count ?? 0
                 let changedNodes = diff.nodes?.changed.count ?? 0
@@ -584,6 +591,7 @@ struct PendingDiffBannerView: View {
                     Button("应用替换") { Task { await store.confirmPendingReplacement() } }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                         .accessibilityIdentifier("confirm-import-replacement")
+                        .disabled(store.pendingSourceEdit && !store.offlineForEditing)
                     Button("放弃替换") { store.discardPendingReplacement() }
                         .buttonStyle(InstrumentButtonStyle())
                         .accessibilityIdentifier("discard-import-replacement")
@@ -592,6 +600,46 @@ struct PendingDiffBannerView: View {
         }
     }
 }
+@MainActor
+private struct ProfileSourceEditor: View {
+    let store: ClashNextStore
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            InstrumentHeading(eyebrow: "SOURCE", title: "编辑源文本")
+            Text(store.offlineForEditing ? store.sourceFeedback : "请先断开连接。")
+                .font(.callout)
+                .accessibilityIdentifier("source-feedback")
+            TextEditor(text: Binding(get: { store.sourceDraft ?? "" }, set: { store.updateSourceDraft($0) }))
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .privacySensitive()
+                .opacity(phase == .background ? 0 : 1)
+                .disabled(store.isCheckingProfile || !store.offlineForEditing)
+                .accessibilityLabel("配置源文本")
+                .accessibilityIdentifier("source-text")
+            InstrumentActionRow {
+                Button("放弃编辑") { store.updateSourceDraft(nil) }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityIdentifier("source-discard")
+                Button("校验并比较") { Task { await store.previewSourceEdit() } }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .disabled(!store.offlineForEditing)
+                    .accessibilityIdentifier("source-preview")
+            }
+            .disabled(store.isCheckingProfile)
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 720, minHeight: 420, idealHeight: 560)
+        #endif
+    }
+}
+
 @MainActor
 struct ProfileControlPlaneView: View {
     let store: ClashNextStore
@@ -636,6 +684,14 @@ struct ProfileControlPlaneView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(store.isCheckingProfile)
                 .accessibilityIdentifier("load-sample-profile")
+            }
+            if store.currentProfile != nil && store.offlineForEditing && store.pendingReplacementProfile == nil {
+                Button(action: store.beginSourceEdit) {
+                    Label("编辑源文本", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(store.isCheckingProfile)
+                .accessibilityIdentifier("edit-profile-source")
             }
         }
     }
