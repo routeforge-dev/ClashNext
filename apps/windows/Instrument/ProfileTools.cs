@@ -41,8 +41,13 @@ public sealed partial class MainWindow
         finally { if (!child.HasExited) child.Kill(true); }
     }
 
-    private async Task Preview(string path)
+    private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null, bool editing = false)
     {
+        if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
+        using var baseline = editing ? File.OpenRead(profilePath!) : null;
+        if (baseline != null && (baseline.Length > EditLimit ||
+            Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(baseline)) != reviewedHash))
+            throw new InvalidDataException();
         using var stable = File.OpenRead(path);
         if (stable.Length is < 1 or > 8388608) throw new InvalidDataException();
         var check = await Tool("profile", "inspect", "--profile", path, "--format", Format(path));
@@ -55,10 +60,19 @@ public sealed partial class MainWindow
             if ((string?)diff["status"] != "ok") throw new InvalidDataException();
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
         }
+        if (!await (confirm ?? ConfirmProfile)(summary)) return false;
+        await PickProfile(path);
+        baseline?.Dispose();
+        ClearSubscription(owned || string.Equals(subscriptionCache, path, StringComparison.OrdinalIgnoreCase) ? path : null);
+        ConfigSummary.Text = summary; DoctorResult.Text = "等待检查";
+        return true;
+    }
+
+    private async Task<bool> ConfirmProfile(string summary)
+    {
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "配置导入预览", Content = summary,
             PrimaryButtonText = "使用此配置", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        ClearSubscription(); await PickProfile(path); ConfigSummary.Text = summary; DoctorResult.Text = "等待检查";
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
     // The teaching sample (fictional nodes, no secrets) is written to its own file and goes
