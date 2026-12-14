@@ -1169,6 +1169,7 @@ mod imp {
                 nodes,
                 connections: Vec::new(),
                 events: Vec::new(),
+                requests: Vec::new(),
             }
         }
 

@@ -153,6 +153,18 @@ pub(crate) struct ConnectionsArgs {
 }
 
 #[derive(clap::Args)]
+pub(crate) struct RequestsArgs {
+    #[command(flatten)]
+    pub controller: ControllerArgs,
+    /// Show at most this many of the most recent requests.
+    #[arg(long, default_value_t = 50)]
+    pub limit: usize,
+    /// Emit structured JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(clap::Args)]
 pub(crate) struct TrafficArgs {
     #[command(flatten)]
     pub controller: ControllerArgs,
@@ -1524,6 +1536,81 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
         write_stdout(&buf)?;
         Ok(None)
     })?
+}
+
+pub(crate) fn run_requests(args: RequestsArgs) -> Result<Option<Value>, String> {
+    let client = LiveClient::from_args(&args.controller)?;
+    let snap = block_on_cli(client.snapshot())??;
+    let supported = snap["capabilities"]["requests"].as_bool().unwrap_or(false);
+    let all = snap["requests"].as_array().cloned().unwrap_or_default();
+    // Newest first, bounded by --limit.
+    let requests: Vec<Value> = all.into_iter().rev().take(args.limit).collect();
+
+    if args.json {
+        return Ok(Some(json!({
+            "schema_version": cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
+            "origin": "live_runtime",
+            "status": "ok",
+            "supported": supported,
+            "requests": requests,
+        })));
+    }
+
+    let mut buf = String::new();
+    buf.push_str("ClashNext Live Requests [OBSERVED / 已观测]\n");
+    if !supported {
+        buf.push_str(
+            "  The runtime does not keep a request log (capabilities.requests = false).\n",
+        );
+    } else if requests.is_empty() {
+        buf.push_str("  No requests recorded yet.\n");
+    } else {
+        buf.push_str(&format!(
+            "  {:<8} {:<7} {:<5} {:<44} {:<18} {}\n",
+            "SEQ", "METHOD", "CODE", "URL", "RULE", "POLICY"
+        ));
+        for r in &requests {
+            let method = r["method"]
+                .as_str()
+                .unwrap_or(r["protocol"].as_str().unwrap_or("-"));
+            let code = r["status"]
+                .as_u64()
+                .map_or_else(|| "-".to_string(), |c| c.to_string());
+            let chain = r["chains"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .rev()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" -> ")
+                })
+                .unwrap_or_default();
+            buf.push_str(&format!(
+                "  {:<8} {:<7} {:<5} {:<44} {:<18} {}\n",
+                r["seq"].as_u64().unwrap_or(0),
+                method,
+                code,
+                truncate_cell(r["url"].as_str().unwrap_or(""), 44),
+                truncate_cell(r["rule"].as_str().unwrap_or(""), 18),
+                chain,
+            ));
+            if let Some(ua) = r["user_agent"].as_str() {
+                buf.push_str(&format!("           UA: {}\n", truncate_cell(ua, 96)));
+            }
+        }
+    }
+    write_stdout(&buf)?;
+    Ok(None)
+}
+
+fn truncate_cell(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {

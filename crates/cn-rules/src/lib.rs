@@ -24,6 +24,12 @@ pub struct Query<'a> {
     pub process_name: Option<&'a str>,
     pub process_path: Option<&'a str>,
     pub network: Option<&'a str>,
+    /// Request protocol (`http`, `https`, `tcp`, `udp`, `quic`), compared case-insensitively.
+    pub protocol: Option<&'a str>,
+    /// Request URL. TLS flows only know SNI and pass `https://<host>/`.
+    pub url: Option<&'a str>,
+    /// HTTP `User-Agent` header value.
+    pub user_agent: Option<&'a str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -153,6 +159,85 @@ fn extended_predicates() {
             matches!(t.evaluate(&q), Decision::Matched { index: 1, .. }),
             expected
         );
+    }
+}
+
+#[test]
+fn request_layer_predicates_match_and_keep_cnrb_backward_compatible() {
+    let p = cn_ir::clash::import_clash_yaml(
+        r"rules:
+  - 'USER-AGENT,curl/*,REJECT'
+  - 'URL-REGEX,^http://api\.test/v[0-9]+/ads,REJECT'
+  - 'URL-REGEX,^https://secure\.test/,DIRECT'
+  - 'AND,((PROTOCOL,HTTP),(DST-PORT,8080)),DIRECT'
+  - 'PROTOCOL,QUIC,REJECT'
+  - 'MATCH,DIRECT'
+",
+    )
+    .unwrap();
+    let t = RuleTable::compile(&p.rules).unwrap();
+    assert_eq!(t.header().version, cnrb::CNRB_VERSION);
+    let hit = |q: &Query<'_>| match t.evaluate(q) {
+        Decision::Matched { index, .. } => index,
+        other => panic!("{other:?}"),
+    };
+    let mut q = Query {
+        protocol: Some("http"),
+        url: Some("http://api.test/v2/ads?x=1"),
+        user_agent: Some("CURL/8.4.0"),
+        dst_port: Some(8080),
+        ..Default::default()
+    };
+    assert_eq!(hit(&q), 0, "User-Agent glob is case-insensitive");
+    q.user_agent = Some("Mozilla/5.0");
+    assert_eq!(hit(&q), 1);
+    q.url = Some("http://api.test/home");
+    assert_eq!(hit(&q), 3);
+    // TLS flows only expose SNI, so URL-REGEX sees `https://<sni>/`.
+    q = Query {
+        protocol: Some("https"),
+        url: Some("https://secure.test/"),
+        ..Default::default()
+    };
+    assert_eq!(hit(&q), 2);
+    q.url = None;
+    q.protocol = Some("QUIC");
+    assert_eq!(hit(&q), 4);
+    q.protocol = None;
+    assert_eq!(hit(&q), 5, "missing request context never matches");
+
+    // Profiles without request-layer rules keep emitting CNRB v2.
+    let legacy = cn_ir::clash::import_clash_yaml("rules: ['NETWORK,tcp,DIRECT']").unwrap();
+    assert_eq!(
+        RuleTable::compile(&legacy.rules).unwrap().header().version,
+        2
+    );
+
+    // A v2 header must not smuggle v3 predicate codes (digest only covers the payload).
+    let mut bytes = t.as_cnrb_bytes().to_vec();
+    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert!(RuleTable::from_cnrb_bytes(bytes, true).is_err());
+    let reloaded = RuleTable::from_cnrb_bytes(t.as_cnrb_bytes().to_vec(), true).unwrap();
+    assert!(matches!(
+        reloaded.evaluate(&Query {
+            user_agent: Some("curl/1"),
+            ..Default::default()
+        }),
+        Decision::Matched { index: 0, .. }
+    ));
+    for bad in ["PROTOCOL,FTP,DIRECT", "URL-REGEX,(,DIRECT"] {
+        let rules = vec![RuleSpec {
+            rule_type: if bad.starts_with("PROTOCOL") {
+                RuleType::Protocol
+            } else {
+                RuleType::UrlRegex
+            },
+            payload: bad.split(',').nth(1).unwrap().into(),
+            target: "DIRECT".into(),
+            no_resolve: false,
+            sub_rules: Vec::new(),
+        }];
+        assert!(RuleTable::compile(&rules).is_err(), "{bad}");
     }
 }
 

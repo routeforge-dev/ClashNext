@@ -1252,6 +1252,7 @@ mod imp {
                     },
                 ],
                 events: Vec::new(),
+                requests: Vec::new(),
             }
         }
 

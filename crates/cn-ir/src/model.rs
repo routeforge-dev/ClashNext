@@ -881,6 +881,12 @@ pub enum RuleType {
     DstPort,
     SrcPort,
     Network,
+    /// Request protocol: `HTTP`, `HTTPS`, `TCP`, `UDP` or `QUIC`.
+    Protocol,
+    /// Regex over the request URL (`https://<sni>/` for TLS flows).
+    UrlRegex,
+    /// `*` / `?` glob over the HTTP `User-Agent` header.
+    UserAgent,
     RuleSet,
     TailscaleMagic,
     Match,

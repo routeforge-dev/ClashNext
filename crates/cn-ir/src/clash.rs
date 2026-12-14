@@ -1061,7 +1061,7 @@ fn parse_predicate(line: &str, path: &str, depth: usize) -> Result<RuleSpec> {
         .trim()
         .to_ascii_uppercase();
     let logical = matches!(kind.as_str(), "AND" | "OR" | "NOT");
-    let parts = if logical {
+    let mut parts = if logical {
         fields_at_depth_zero(line, path)?
     } else {
         line.split(',').map(str::trim).collect()
@@ -1071,6 +1071,22 @@ fn parse_predicate(line: &str, path: &str, depth: usize) -> Result<RuleSpec> {
     }
     let rule_type: RuleType = serde_yaml::from_value(Value::String(parts[0].to_ascii_uppercase()))
         .map_err(|_| error(path, "unsupported rule type"))?;
+    // URL regexes and User-Agent globs may contain commas; the policy is the last field.
+    if matches!(rule_type, RuleType::UrlRegex | RuleType::UserAgent) {
+        let rest = line.split_once(',').map_or("", |(_, r)| r);
+        let (payload, target) = match (depth, rest.rsplit_once(',')) {
+            (0, Some((payload, target))) => (payload.trim(), target.trim()),
+            (0, None) => return Err(error(path, "expected type,payload,target")),
+            _ => (rest.trim(), ""),
+        };
+        if payload.is_empty() || (depth == 0 && target.is_empty()) {
+            return Err(error(path, "empty rule field"));
+        }
+        parts = vec![parts[0], payload];
+        if depth == 0 {
+            parts.push(target);
+        }
+    }
     let (payload, target, no_resolve) = match (rule_type, parts.as_slice()) {
         (RuleType::Match, _) if depth > 0 => return Err(error(path, "unexpected nested MATCH")),
         (_, [_, payload]) if depth > 0 => (*payload, "", false),
@@ -1087,6 +1103,16 @@ fn parse_predicate(line: &str, path: &str, depth: usize) -> Result<RuleSpec> {
         (_, [_, payload, target, "no-resolve"]) => (*payload, *target, true),
         _ => return Err(error(path, "expected type,payload,target[,no-resolve]")),
     };
+    if rule_type == RuleType::Protocol
+        && !["HTTP", "HTTPS", "TCP", "UDP", "QUIC"]
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(payload))
+    {
+        return Err(error(
+            path,
+            "PROTOCOL expects HTTP, HTTPS, TCP, UDP or QUIC",
+        ));
+    }
     let mut sub_rules = Vec::new();
     if logical {
         let inner = |s: &str| {
@@ -1128,6 +1154,10 @@ fn extended_rule_syntax() {
         "AND,((DOMAIN-WILDCARD,*.test),(OR,((SRC-IP,::1/128),(NOT,((IN-PORT,80)))))),DIRECT",
         "DOMAIN-SET,sites,DIRECT",
         "IP-ASN,42,DIRECT",
+        "PROTOCOL,HTTPS,DIRECT",
+        "URL-REGEX,^http://a\\.test/(x|y)/.*\\?q=1,2,DIRECT",
+        "USER-AGENT,curl*,REJECT",
+        "AND,((PROTOCOL,HTTP),(USER-AGENT,Mozilla/5.0 *)),DIRECT",
     ] {
         assert_eq!(rule(line, "rule").unwrap().to_clash_line(), line);
     }
@@ -1136,6 +1166,9 @@ fn extended_rule_syntax() {
         "OR,((DOMAIN,a),DIRECT",
         "NOT,((DOMAIN,a),(DOMAIN,b)),DIRECT",
         "AND,((UNKNOWN,x)),DIRECT",
+        "PROTOCOL,FTP,DIRECT",
+        "URL-REGEX,^http://a,",
+        "USER-AGENT,curl",
     ] {
         assert!(rule(line, "rule").is_err());
     }

@@ -223,6 +223,37 @@ pub struct ConnectionSnapshotV2 {
     pub download_bps: u64,
 }
 
+/// One entry of the bounded request log (`capabilities.requests`). HTTPS entries only
+/// carry the SNI host in `url`; `status` is the HTTP response code when observed and
+/// `upload` / `download` are the carrying connection's byte counters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestSnapshotV2 {
+    pub seq: u64,
+    pub unix_ms: u64,
+    pub connection_id: u64,
+    /// `http` or `https`.
+    pub protocol: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    pub rule: String,
+    #[serde(default)]
+    pub rule_kind: Option<String>,
+    /// Policy chain, leaf node first.
+    #[serde(default)]
+    pub chains: Vec<String>,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub upload: u64,
+    #[serde(default)]
+    pub download: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSnapshotV2 {
     #[serde(deserialize_with = "runtime_version")]
@@ -244,6 +275,10 @@ pub struct RuntimeSnapshotV2 {
     pub nodes: BTreeMap<String, RuntimeNodeSnapshotV2>,
     pub connections: Vec<ConnectionSnapshotV2>,
     pub events: Vec<RuntimeEvent>,
+    /// Request log, oldest first. Absent in v2 snapshots and when `capabilities.requests`
+    /// is false.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<RequestSnapshotV2>,
 }
 
 fn read_takeover<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TakeoverSnapshotV2, D::Error> {
@@ -1275,6 +1310,7 @@ mod tests {
             assert_eq!(snap.capabilities, Capabilities::default());
             assert_eq!(snap.takeover.mode, mode);
             assert!(snap.takeover.available.is_empty());
+            assert!(snap.requests.is_empty());
             snap.schema_version = 3;
             assert_eq!(
                 serde_json::from_value::<RuntimeSnapshotV2>(json!(snap)).unwrap(),
@@ -1285,6 +1321,38 @@ mod tests {
             doc["schema_version"] = json!(version);
             assert!(serde_json::from_value::<RuntimeSnapshotV2>(doc.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn v3_snapshot_round_trips_the_request_log() {
+        let doc = json!({
+            "schema_version":3, "origin":"live_runtime", "status":"ok", "sampled_unix_ms":0,
+            "mode":"rule", "engine":"rust-native", "rule_count":1,
+            "capabilities":{"takeover":{"tun":false,"system_proxy":false,"local_port":true},
+                "requests":true,"modules":false,"rewrite":false,"scripts":false,"mitm":false,
+                "subscriptions":false,"traffic_history":true,"path_probe":false},
+            "takeover":{"network_scope":"standard","dns_enabled":false,"sniff_enabled":false,
+                "proxy_listening":true, "tun_active":false},
+            "traffic":{"up_bps":0,"down_bps":0,"bytes_uploaded":0,"bytes_downloaded":0,"history":[]},
+            "counts":{"active_connections":0,"total_connections":1,"direct_connections":1,"proxied_connections":0,"rejected_connections":0},
+            "groups":{},"group_order":[],"nodes":{},"connections":[],"events":[],
+            "requests":[{"seq":1,"unix_ms":5,"connection_id":2,"protocol":"https",
+                "url":"secure.test","rule":"MATCH[0]"}]
+        });
+        let snap: RuntimeSnapshotV2 = serde_json::from_value(doc).unwrap();
+        assert!(snap.capabilities.requests);
+        let req = &snap.requests[0];
+        assert_eq!(
+            (req.method.as_deref(), req.status, req.upload),
+            (None, None, 0)
+        );
+        assert_eq!(
+            serde_json::from_value::<RuntimeSnapshotV2>(json!(snap)).unwrap(),
+            snap
+        );
+        let mut empty = snap.clone();
+        empty.requests.clear();
+        assert!(json!(empty).get("requests").is_none());
     }
 
     #[test]

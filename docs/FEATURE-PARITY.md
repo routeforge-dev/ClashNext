@@ -34,8 +34,8 @@ This document compares ClashNext `main@44bfcdc` with Surge for iOS and Mac and w
 | SRC-IP, IN-PORT | Yes / Partial | **Missing** | — | F1 |
 | DST-PORT / SRC-PORT | Yes / Yes | **Have.** The Surge importer does not accept them. | `cnrb.rs:108-109` | F1 (Surge) |
 | PROCESS-NAME / PATH | Mac / Mac | **Have** (desktop) | `cnrb.rs:103-104` | — |
-| PROTOCOL (HTTP/HTTPS/TCP/UDP/QUIC) | Yes / Yes | **Partial.** NETWORK tcp/udp only. | `cnrb.rs:105` | F3 |
-| URL-REGEX, USER-AGENT | Yes / Yes | **Missing.** These need the HTTP engine. | — | F3 |
+| PROTOCOL (HTTP/HTTPS/TCP/UDP/QUIC) | Yes / Yes | **Partial.** Clash and Surge import/export; TCP flows are classified as HTTP (HTTP/1.x head), HTTPS (TLS ClientHello) or TCP, and UDP flows as UDP. QUIC parses and compiles but no flow is classified as QUIC yet. | `cn-rules/src/cnrb.rs` (CNRB v3 codes 23–25), `cn-dataplane/src/http_head.rs` | F3.1 |
+| URL-REGEX, USER-AGENT | Yes / Yes | **Have (HTTP/1.x).** Matched against the first request head on Mixed/SOCKS5/HTTP CONNECT, absolute-form HTTP proxy requests and TUN TCP. USER-AGENT is a case-insensitive `*`/`?` glob. HTTPS exposes only SNI, so URL-REGEX sees `https://<sni>/` and USER-AGENT never matches without MITM. | `cn-dataplane/src/http_head.rs`, `cn-rules/src/cnrb.rs` | F3.1 |
 | SUBNET / SSID (network aware) | Yes / Yes | **Missing** | — | F6 |
 | AND / OR / NOT | Yes / Yes | **Missing.** The Surge importer rejects `AND`. | `surge.rs:449` | F1 |
 | SCRIPT rule | Yes / Yes | **Missing** | — | F5 |
@@ -71,9 +71,9 @@ Use the same `--state-dir DIR` with `cn sub list`, `cn profile inspect`, `cn tra
 
 | Feature | Surge / Egern | ClashNext | Phase |
 | --- | --- | --- | --- |
-| HTTP engine (parse HTTP/1.1 and HTTP/2 requests flowing through the proxy) | Yes / Yes | **Missing** | F3 |
+| HTTP engine (parse HTTP/1.1 and HTTP/2 requests flowing through the proxy) | Yes / Yes | **Partial.** A read-only HTTP/1.x request-head parser (16 KiB cap, fragmented reads, 250 ms peek) feeds routing. It never alters forwarded bytes; parse failures and timeouts fall back to plain TCP. Only the first request on a connection is inspected. HTTP/2 is not parsed. | F3.1 / F3 |
 | MITM: generate CA, install guide, per-host enable, h2 decryption | Yes / Yes | **Missing** | F3 |
-| Request log: request, response, timing, policy used | Yes / Yes | **Partial.** Connections and a 128-event ring only, with no HTTP detail. | F3 |
+| Request log: request, response, timing, policy used | Yes / Yes | **Partial.** The desktop engine (`cn proxy serve`) keeps a 256-entry request ring (`requests` in the v3 snapshot, `capabilities.requests = true`, `cn requests [--json] [--limit N]`) with timestamp, method, URL (HTTPS: host only), User-Agent, rule, policy chain, node, response status and connection bytes. It records the first request per connection and does not time individual requests. Mobile/FFI hosts keep it off. | F3.1 / F3 |
 | URL rewrite (302 / reject / header) | Yes / Yes | **Missing** | F4 |
 | Header and body rewrite, including JSON | Yes / Yes | **Missing** | F4 |
 | Map Local | Yes / Yes | **Missing** | F4 |
