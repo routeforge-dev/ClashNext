@@ -17,20 +17,32 @@ public sealed partial class MainWindow
 {
     private static readonly string[] PageLabels = ["// OVERVIEW", "// ROUTING", "// CONNECTIONS", "// PROFILES", "// ADVANCED", "// SETTINGS"];
     private bool themeReady;
-    private int navigationColumns = 6;
+    private int navigationColumns;
 
     private void ResizeNavigation(object sender, SizeChangedEventArgs e)
     {
-        if (Nav == null) return;
-        int columns = e.NewSize.Width < 640 ? 3 : 6;
+        if (Nav == null || Rail == null) return;
+        bool wide = e.NewSize.Width >= 880;
+        int columns = wide ? 1 : e.NewSize.Width < 640 ? 3 : 6;
         if (columns == navigationColumns) return;
         navigationColumns = columns;
-        for (int i = 0; i < Nav.Children.Count; i++)
+        Grid.SetRow(Rail, wide ? 2 : 1);
+        Grid.SetColumnSpan(Rail, wide ? 1 : 2);
+        Rail.Width = wide ? 184 : double.NaN;
+        int[] railRows = [1, 4, 2, 6, 8, 9];
+        Nav.RowDefinitions.Clear();
+        for (int i = 0; i < (wide ? 10 : 6 / columns); i++)
+            Nav.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Nav.ColumnDefinitions.Clear();
+        for (int i = 0; i < columns; i++) Nav.ColumnDefinitions.Add(new ColumnDefinition());
+        foreach (var label in Nav.Children.OfType<TextBlock>())
+            label.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        // Tray and automation use child indices, not the visual row order.
+        for (int i = 0; i < railRows.Length; i++)
         {
-            Nav.ColumnDefinitions[i].Width = i < columns ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
             var item = (FrameworkElement)Nav.Children[i];
             Grid.SetColumn(item, i % columns);
-            Grid.SetRow(item, i / columns);
+            Grid.SetRow(item, wide ? railRows[i] : i / columns);
         }
     }
 

@@ -601,8 +601,20 @@ impl Dashboard {
         .padding([6, 18])
         .style(ui::command);
 
-        let mut nav = column![].spacing(10).padding(12).width(192);
-        for (page, english, chinese) in PAGES {
+        // Keep tray and screenshot indices independent of the visual order.
+        let mut nav = column![].spacing(6).padding(10).width(180);
+        for (index, group) in [
+            (0, "RUN / 运行"),
+            (2, ""),
+            (1, "ROUTING / 路由"),
+            (3, "PROFILES / 配置"),
+            (4, "TOOLS / 工具"),
+            (5, ""),
+        ] {
+            let (page, english, chinese) = PAGES[index];
+            if !group.is_empty() {
+                nav = nav.push(ui::command_label(group));
+            }
             nav = nav.push(ui::destination(
                 english,
                 chinese,
@@ -610,7 +622,10 @@ impl Dashboard {
                 Message::Page(page),
             ));
         }
-        let rail = container(nav).height(Length::Fill).style(ui::command);
+        let rail = container(scrollable(nav))
+            .width(184)
+            .height(Length::Fill)
+            .style(ui::command);
         let (_, english, chinese) = PAGES
             .iter()
             .find(|(page, _, _)| *page == self.page)
@@ -631,25 +646,43 @@ impl Dashboard {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        container(column![command, row![rail, body]])
+        let traffic = &self.sample.traffic;
+        let scope = if self.proxy_on { "系统代理" } else { "本地端口" };
+        let toolbar = row![
+            self.mode_controls(),
+            action("工具", Tone::Panel, Some(Message::Page(Page::Advanced))),
+            text(format!(
+                "{} │ {}\n↑ {} B/s  ↓ {} B/s",
+                self.connection_state(), scope, traffic.up_bps, traffic.down_bps
+            ))
+            .size(13)
+            .width(Length::Fill),
+            self.theme_controls(),
+        ]
+        .spacing(8)
+        .padding([6, 10])
+        .align_y(iced::Alignment::Center);
+        container(column![command, row![rail, body].height(Length::Fill), toolbar])
             .width(Length::Fill)
             .height(Length::Fill)
             .style(ui::surface)
             .into()
     }
 
+    fn connection_state(&self) -> &'static str {
+        match &*self.listener.state.borrow() {
+            Ok(Some(_)) => "已连接",
+            Ok(None) => "未连接",
+            Err(_) => "连接失败",
+        }
+    }
+
     fn status(&self) -> Column<'_, Message> {
         let s = &self.sample;
         let traffic = &s.traffic;
         let running = self.listener_running();
-        // The five states of the single connection switch. This build only offers the
-        // loopback port, so a quick start/stop has no visible connecting phase.
         let failed = self.listener.state.borrow().is_err();
-        let state = match &*self.listener.state.borrow() {
-            Ok(Some(_)) => "已连接",
-            Ok(None) => "未连接",
-            Err(_) => "连接失败",
-        };
+        let state = self.connection_state();
         let mode = s.mode.to_ascii_uppercase();
         let route_summary = s
             .connections
@@ -800,7 +833,7 @@ impl Dashboard {
         matches!(&*self.listener.state.borrow(), Ok(Some(_)))
     }
 
-    fn routing(&self) -> Column<'_, Message> {
+    fn mode_controls(&self) -> Element<'_, Message> {
         let s = &self.sample;
         let mode = |label, key, choice| {
             action(
@@ -809,15 +842,21 @@ impl Dashboard {
                 Some(Message::Mode(choice)),
             )
         };
+        row![
+            mode("规则", "rule", RoutingMode::Rule),
+            mode("全局", "global", RoutingMode::Global),
+            mode("直连", "direct", RoutingMode::Direct)
+        ]
+        .spacing(4)
+        .into()
+    }
+
+    fn routing(&self) -> Column<'_, Message> {
+        let s = &self.sample;
         let mut groups = column![
             heading("ROUTING MODE", "路由模式", 20),
             caption(format!("当前模式 / {}", s.mode)),
-            row![
-                mode("规则", "rule", RoutingMode::Rule),
-                mode("全局", "global", RoutingMode::Global),
-                mode("直连", "direct", RoutingMode::Direct)
-            ]
-            .spacing(8),
+            self.mode_controls(),
             heading("POLICY GROUPS", "策略组", 20),
         ]
         .spacing(10);
@@ -1174,19 +1213,29 @@ impl Dashboard {
         }
         panel(body).into()
     }
+    fn theme_controls(&self) -> Element<'_, Message> {
+        let theme = |label, choice| {
+            action(
+                label,
+                Tone::PanelChoice(self.appearance == choice),
+                Some(Message::Theme(choice)),
+            )
+        };
+        row![
+            theme("跟随系统", Appearance::System),
+            theme("浅色", Appearance::Light),
+            theme("深色", Appearance::Dark)
+        ]
+        .spacing(4)
+        .into()
+    }
+
     fn service(&self) -> Column<'_, Message> {
         let control = |label, service_action| {
             action(
                 label,
                 Tone::Panel,
                 (!self.service_busy).then_some(Message::Service(service_action)),
-            )
-        };
-        let theme = |label, choice| {
-            action(
-                label,
-                Tone::PanelChoice(self.appearance == choice),
-                Some(Message::Theme(choice)),
             )
         };
         let state = if self.service_busy {
@@ -1197,12 +1246,7 @@ impl Dashboard {
         column![
             panel(column![
                 heading("APPEARANCE", "外观", 20),
-                row![
-                    theme("跟随系统", Appearance::System),
-                    theme("浅色", Appearance::Light),
-                    theme("深色", Appearance::Dark)
-                ]
-                .spacing(8),
+                self.theme_controls(),
                 caption(self.appearance_note),
             ]),
             self.takeover_panel(),
