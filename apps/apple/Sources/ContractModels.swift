@@ -514,14 +514,15 @@ struct ProfileDiffV2: Codable, Sendable, Equatable {
     let setting_changes: [String: [String]]?
 
     var settingChangeRows: [String] {
-        ["mixed-port", "allow-lan", "ipv6", "log-level"].compactMap { key in
+        ["mixed-port", "allow-lan", "ipv6", "log-level", "dns.enable", "dns.ipv6", "dns.enhanced-mode"].compactMap { key in
             guard let pair = setting_changes?[key], pair.count == 2, pair[0] != pair[1] else { return nil }
             let valid = pair.allSatisfy { value in
                 switch key {
                 case "mixed-port":
                     guard let port = UInt16(value) else { return false }
                     return String(port) == value
-                case "allow-lan", "ipv6": return value == "true" || value == "false"
+                case "allow-lan", "ipv6", "dns.enable", "dns.ipv6": return value == "true" || value == "false"
+                case "dns.enhanced-mode": return value == "fake-ip" || value == "redir-host"
                 case "log-level": return ["debug", "info", "warning", "error", "silent"].contains(value)
                 default: return false
                 }
