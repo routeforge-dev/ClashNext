@@ -145,8 +145,11 @@ enum ProfileAction {
         /// Setting name or a zero-based field path, e.g. node.0.port or rule.0.
         #[arg(long)]
         field: String,
-        #[arg(long)]
-        value: String,
+        #[arg(long, required_unless_present = "value_stdin")]
+        value: Option<String>,
+        /// Read the exact UTF-8 replacement from stdin, without a trailing newline.
+        #[arg(long, conflicts_with = "value")]
+        value_stdin: bool,
     },
     /// Print or save the annotated teaching sample profile (fictional nodes, no secrets).
     Sample {
@@ -906,8 +909,16 @@ fn run() -> Result<Option<Value>, String> {
                 .map_err(|err| format!("cannot list settings: {err:?}"))?;
             serde_json::to_value(page).map(Some).map_err(|e| e.to_string())
         }
-        Command::Profile(ProfileAction::Patch { profile, field, value }) => {
+        Command::Profile(ProfileAction::Patch { profile, field, value, value_stdin }) => {
             let source = read_edit_source(&profile)?;
+            let value = if value_stdin {
+                let mut replacement = String::new();
+                io::stdin().lock().take(1025).read_to_string(&mut replacement)
+                    .map_err(|_| "cannot read replacement")?;
+                replacement
+            } else {
+                value.ok_or("missing replacement")?
+            };
             let patch = cn_ir::edit::clash_patch(&source, &field, &value)
                 .map_err(|err| format!("cannot edit setting: {err:?}"))?;
             serde_json::to_value(patch).map(Some).map_err(|e| e.to_string())

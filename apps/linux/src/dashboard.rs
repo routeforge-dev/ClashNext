@@ -33,6 +33,25 @@ type Source = (&'static str, Arc<Vec<u8>>);
 enum Draft {
     Source { content: text_editor::Content, initial: String },
     Setting(&'static str, String),
+    Fields { offset: usize, page: Arc<cn_ir::edit::FieldPage>, index: usize, value: String },
+}
+
+fn field_label(path: &str) -> String {
+    let ordinal = |s: &str| s.parse::<usize>().unwrap_or_default().saturating_add(1);
+    match path.split('.').collect::<Vec<_>>().as_slice() {
+        ["mode"] => "路由模式".into(),
+        ["mixed-port"] => "混合端口".into(),
+        ["allow-lan"] => "允许局域网访问".into(),
+        ["ipv6"] => "IPv6".into(),
+        ["log-level"] => "日志级别".into(),
+        ["dns", "enable"] => "启用 DNS".into(),
+        ["dns", "ipv6"] => "DNS IPv6".into(),
+        ["dns", "enhanced-mode"] => "DNS 模式".into(),
+        ["node", n, key] => format!("节点 {} · {}", ordinal(n), if *key == "port" { "端口" } else { "地址" }),
+        ["group", g, "member", m] => format!("策略组 {} · 成员 {}", ordinal(g), ordinal(m)),
+        ["rule", r] => format!("规则 {}", ordinal(r)),
+        _ => path.into(),
+    }
 }
 
 fn setting_candidate(old: &Source, key: &str, value: &str) -> Result<Vec<u8>, String> {
@@ -139,6 +158,10 @@ enum Message {
     BeginEdit,
     DraftSetting(&'static str, String),
     DraftPort(String),
+    LoadFields(usize),
+    LoadedFields(usize, Result<Arc<cn_ir::edit::FieldPage>, String>),
+    PickField(usize),
+    FieldValue(String),
     Edit(text_editor::Action),
     DiscardEdit,
     Sample,
@@ -495,6 +518,48 @@ impl Dashboard {
                     self.profile_report = "只能编辑 UTF-8 配置。".into();
                 }
             }
+            Message::LoadFields(offset) if !self.reading && self.offline() && self.source.0 == "clash"
+                && matches!(&self.draft, None | Some(Draft::Fields { .. })) => {
+                self.preview = None;
+                self.profile_report.clear();
+                let bytes = self.source.1.clone();
+                self.reading = true;
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let text = std::str::from_utf8(&bytes).map_err(|_| "只能编辑 UTF-8 配置。".to_string())?;
+                        cn_ir::edit::clash_fields(text, offset).map(Arc::new)
+                            .map_err(|_| "无法读取设置，请检查格式和 256 KiB 上限。".to_string())
+                    }).await.unwrap_or_else(|_| Err("读取设置失败。".into()))
+                }, move |result| Message::LoadedFields(offset, result));
+            }
+            Message::LoadedFields(offset, result) => {
+                self.reading = false;
+                match result {
+                    Ok(page) if self.offline() && !page.fields.is_empty() => {
+                        self.draft = Some(Draft::Fields { offset, page, index: 0, value: String::new() });
+                    }
+                    Ok(_) => self.profile_report = "当前无可编辑项。".into(),
+                    Err(error) => self.profile_report = error,
+                }
+            }
+            Message::PickField(next) if !self.reading && self.offline() => {
+                if let Some(Draft::Fields { page, index, value, .. }) = self.draft.as_mut() {
+                    if next < page.fields.len() {
+                        *index = next;
+                        value.clear();
+                        self.preview = None;
+                        self.profile_report.clear();
+                    }
+                }
+            }
+            Message::FieldValue(text) if !self.reading && self.offline() => {
+                if let Some(Draft::Fields { value, .. }) = self.draft.as_mut() {
+                    self.preview = None;
+                    self.profile_report.clear();
+                    if text.len() <= 1024 { *value = text; }
+                    else { self.profile_report = "设置值不能超过 1024 字节。".into(); }
+                }
+            }
             Message::DraftPort(port) if !self.reading && self.offline()
                 && self.source.0 == "clash" && !matches!(&self.draft, Some(Draft::Source { .. })) => {
                 self.preview = None;
@@ -553,7 +618,7 @@ impl Dashboard {
                 enum Input {
                     File(PathBuf),
                     Text(Vec<u8>),
-                    Setting(&'static str, String),
+                    Setting(String, String),
                 }
                 self.preview = None;
                 let input = match &self.draft {
@@ -566,7 +631,10 @@ impl Dashboard {
                             }
                         }
                     }
-                    Some(Draft::Setting(key, value)) => Input::Setting(key, value.clone()),
+                    Some(Draft::Setting(key, value)) => Input::Setting((*key).into(), value.clone()),
+                    Some(Draft::Fields { page, index, value, .. }) => {
+                        Input::Setting(page.fields[*index].path.clone(), value.clone())
+                    }
                     None => Input::File(PathBuf::from(&self.path)),
                 };
                 self.reading = true;
@@ -577,7 +645,7 @@ impl Dashboard {
                         tokio::task::spawn_blocking(move || {
                             let (fmt, bytes) = match input {
                                 Input::Text(bytes) => (old.0, bytes),
-                                Input::Setting(key, value) => (old.0, setting_candidate(&old, key, &value)?),
+                                Input::Setting(key, value) => (old.0, setting_candidate(&old, &key, &value)?),
                                 Input::File(path) => (profile::format(&path), profile::read(&path)?),
                             };
                             compare_source(&old, fmt, bytes, target)
@@ -1191,6 +1259,54 @@ impl Dashboard {
     }
 
     fn profile(&self) -> Column<'_, Message> {
+        if let Some(Draft::Fields { offset, page, index, value }) = &self.draft {
+            let ready = !self.reading && self.offline();
+            let field = &page.fields[*index];
+            let options: &[&str] = match field.kind {
+                "mode" => &["rule", "global", "direct"],
+                "dns-mode" => &["fake-ip", "redir-host"],
+                "level" => &["debug", "info", "warning", "error", "silent"],
+                "bool" => &["true", "false"],
+                _ => &[],
+            };
+            let control: Element<'_, Message> = if options.is_empty() {
+                let prompt = match field.kind {
+                    "port" => "端口 1–65535", "server" => "服务器地址", "member" => "成员名称",
+                    _ => "规则，例如 MATCH,DIRECT",
+                };
+                let mut editor = input(prompt, value);
+                if ready { editor = editor.on_input(Message::FieldValue); }
+                editor.into()
+            } else {
+                let mut choices = row![].spacing(4);
+                for &option in options {
+                    let label = match option {
+                        "true" => "开启", "false" => "关闭", "rule" => "规则", "global" => "全局",
+                        "direct" => "直连", _ => option,
+                    };
+                    choices = choices.push(action(label.to_owned(), Tone::PanelChoice(value == option),
+                        ready.then(|| Message::FieldValue(option.to_owned()))));
+                }
+                choices.into()
+            };
+            let mut list = column![].spacing(4);
+            for (i, item) in page.fields.iter().enumerate() {
+                list = list.push(action(field_label(&item.path), Tone::PanelChoice(i == *index),
+                    ready.then_some(Message::PickField(i))));
+            }
+            return column![
+                heading("PROFILE FIELDS", "配置副本 · 字段", 20),
+                row![action("上一页", Tone::Panel, (ready && *offset > 0).then(|| Message::LoadFields(offset.saturating_sub(32)))),
+                    caption(format!("{}–{} / {}", offset + 1, offset + page.fields.len(), page.total)),
+                    action("下一页", Tone::Panel, page.next.filter(|_| ready).map(Message::LoadFields))].spacing(8),
+                scrollable(list).height(160),
+                caption(field_label(&field.path)), control,
+                row![action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
+                    action("校验并比较", Tone::Panel, (ready && !value.is_empty()).then_some(Message::Profile(false))),
+                    action("确认应用", Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true)))].spacing(8),
+                mono(&self.profile_report),
+            ].spacing(10);
+        }
         if let Some(Draft::Setting(_, _)) = &self.draft {
             let ready = !self.reading && self.offline() && self.preview.is_some();
             return column![
@@ -1229,7 +1345,8 @@ impl Dashboard {
                     (!self.reading && self.offline()).then_some(Message::BeginEdit),
                 ),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
-                    column![caption("配置副本 · 通用设置"), self.draft_settings()].spacing(4)
+                    column![action("选择配置字段", Tone::Panel, (!self.reading && self.offline()).then_some(Message::LoadFields(0))),
+                        caption("配置副本 · 通用设置"), self.draft_settings()].spacing(4)
                 })),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
                 ui::with_submit(
@@ -1485,6 +1602,17 @@ mod source_tests {
         assert!(edit_candidate("old", " \n".into()).is_err());
         assert!(edit_candidate("old", "界".repeat(EDIT_LIMIT / 3 + 1)).is_err());
         assert!(edit_candidate("old", "a".repeat(EDIT_LIMIT)).is_ok());
+    }
+
+    #[test]
+    fn field_selection_matches_source_ordinals() {
+        assert_eq!(field_label("node.0.port"), "节点 1 · 端口");
+        assert_eq!(field_label("group.1.member.2"), "策略组 2 · 成员 3");
+        let original = b"rules:\r\n  - MATCH,DIRECT # keep";
+        let old = ("clash", Arc::new(original.to_vec()));
+        assert_eq!(setting_candidate(&old, "rule.0", "MATCH,REJECT").unwrap(),
+            b"rules:\r\n  - MATCH,REJECT # keep");
+        assert_eq!(old.1.as_slice(), original);
     }
 
     #[test]

@@ -18,16 +18,24 @@ public sealed partial class MainWindow
     };
 
     // Only structured counters and known diagnostic fields reach the UI.
-    private static async Task<JsonObject> Tool(params string[] arguments)
+    private static Task<JsonObject> Tool(params string[] arguments) => ToolInput(null, arguments);
+
+    private static async Task<JsonObject> ToolInput(byte[]? input, params string[] arguments)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
-        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = input != null,
+          RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
         using var child = Process.Start(start) ?? throw new IOException();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
         try
         {
+            if (input != null)
+            {
+                await child.StandardInput.BaseStream.WriteAsync(input, timeout.Token);
+                child.StandardInput.Close();
+            }
             using var output = new MemoryStream(); var buffer = new byte[8192]; int count;
             while ((count = await child.StandardOutput.BaseStream.ReadAsync(buffer, timeout.Token)) > 0)
             {
