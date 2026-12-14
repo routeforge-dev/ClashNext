@@ -44,7 +44,7 @@ mod imp {
     use ratatui::{
         backend::CrosstermBackend,
         layout::{Constraint, Direction, Layout, Rect},
-        style::{Color, Modifier, Style},
+        style::{Modifier, Style},
         text::{Line, Span},
         widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
         Frame, Terminal,
@@ -126,7 +126,36 @@ mod imp {
         TraceConnection(u64),
     }
 
+    use theme::{border_style, Theme};
+
+    // A transport that exposes the original JSON can use Sample::try_from(body)
+    // for both new() and update_snapshot(), with no second snapshot request.
+    pub(crate) struct Sample {
+        typed: RuntimeSnapshotV2,
+        raw: Value,
+    }
+
+    impl From<RuntimeSnapshotV2> for Sample {
+        fn from(typed: RuntimeSnapshotV2) -> Self {
+            // Only fields retained by the installed cn-client are recoverable here.
+            let raw = serde_json::to_value(&typed).unwrap_or(Value::Null);
+            Self { typed, raw }
+        }
+    }
+
+    impl TryFrom<Value> for Sample {
+        type Error = serde_json::Error;
+
+        fn try_from(raw: Value) -> Result<Self, Self::Error> {
+            let typed = serde_json::from_value(raw.clone())?;
+            Ok(Self { typed, raw })
+        }
+    }
+
     pub(crate) struct TuiState {
+        raw: Value,
+        theme: Theme,
+        overview_page: usize,
         pub snapshot: RuntimeSnapshotV2,
         pub endpoint: String,
         pub connected: bool,
@@ -143,8 +172,15 @@ mod imp {
     }
 
     impl TuiState {
-        pub(crate) fn new(snapshot: RuntimeSnapshotV2, endpoint: String) -> Self {
+        pub(crate) fn new(sample: impl Into<Sample>, endpoint: String) -> Self {
+            let Sample {
+                typed: snapshot,
+                raw,
+            } = sample.into();
             let mut st = Self {
+                raw,
+                theme: Theme::detect(),
+                overview_page: 0,
                 snapshot,
                 endpoint,
                 connected: true,
@@ -163,7 +199,9 @@ mod imp {
             st
         }
 
-        pub(crate) fn update_snapshot(&mut self, snap: RuntimeSnapshotV2) {
+        pub(crate) fn update_snapshot(&mut self, sample: impl Into<Sample>) {
+            let Sample { typed: snap, raw } = sample.into();
+            self.raw = raw;
             let selected = self.filtered_connections().get(self.conn_idx).map(|c| c.id);
             self.snapshot = snap;
             self.connected = true;
@@ -302,6 +340,18 @@ mod imp {
 
             match key.code {
                 KeyCode::Char('q') | KeyCode::Char('Q') => TuiAction::Quit,
+                KeyCode::PageDown if self.pane == TuiPane::Home => {
+                    self.overview_page = self.overview_page.saturating_add(1);
+                    TuiAction::None
+                }
+                KeyCode::PageUp if self.pane == TuiPane::Home => {
+                    self.overview_page = self.overview_page.saturating_sub(1);
+                    TuiAction::None
+                }
+                KeyCode::Home if self.pane == TuiPane::Home => {
+                    self.overview_page = 0;
+                    TuiAction::None
+                }
                 KeyCode::Char(ch @ '1'..='6') => {
                     self.pane = PAGES[(ch as u8 - b'1') as usize].0;
                     TuiAction::None
@@ -451,30 +501,119 @@ mod imp {
         }
     }
 
-    const COMMAND: Color = Color::Rgb(22, 22, 22);
-    const COMMAND_TEXT: Color = Color::Rgb(237, 237, 237);
-    const SIGNAL: Color = Color::Rgb(255, 250, 0);
+    mod theme {
+        use ratatui::style::{Color, Modifier, Style};
 
-    fn selected_style() -> Style {
-        let style = Style::default().add_modifier(Modifier::BOLD);
-        if std::env::var_os("NO_COLOR").is_some() {
-            style.add_modifier(Modifier::REVERSED)
-        } else {
-            style.fg(COMMAND).bg(SIGNAL)
+        type Rgb = (u8, u8, u8);
+        const INK: Rgb = (25, 25, 25);
+        const SIGNAL: Rgb = (235, 230, 0);
+        const DATA: [Rgb; 8] = [
+            (36, 147, 135),
+            (91, 139, 179),
+            (179, 143, 80),
+            (115, 128, 144),
+            (184, 86, 150),
+            (213, 121, 61),
+            (140, 111, 197),
+            (94, 163, 123),
+        ];
+
+        // The first sixteen ANSI slots are user-configurable. Match only
+        // the fixed xterm cube and grayscale ramp, by squared RGB distance.
+        fn palette(i: u8) -> Rgb {
+            if i >= 232 {
+                let v = 8 + 10 * (i - 232);
+                return (v, v, v);
+            }
+            let k = usize::from(i - 16);
+            let levels = [0, 95, 135, 175, 215, 255];
+            (levels[k / 36], levels[k / 6 % 6], levels[k % 6])
         }
-    }
 
-    fn command_style() -> Style {
-        if std::env::var_os("NO_COLOR").is_some() {
-            Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(COMMAND_TEXT).bg(COMMAND)
+        fn color((r, g, b): Rgb, truecolor: bool) -> Color {
+            if truecolor {
+                return Color::Rgb(r, g, b);
+            }
+            let sq = |a: u8, z: u8| (i32::from(a) - i32::from(z)).pow(2);
+            Color::Indexed(
+                (16..=255)
+                    .min_by_key(|&i| {
+                        let (x, y, z) = palette(i);
+                        sq(r, x) + sq(g, y) + sq(b, z)
+                    })
+                    .unwrap_or(16),
+            )
+        }
+
+        pub(super) struct Theme {
+            pub paper: Style,
+            pub command: Style,
+            pub selected: Style,
+            pub data: [Style; 8],
+        }
+
+        impl Theme {
+            pub(super) fn detect() -> Self {
+                let term = std::env::var("COLORTERM")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let bg = std::env::var("COLORFGBG")
+                    .ok()
+                    .and_then(|s| s.rsplit(';').next()?.trim().parse::<u8>().ok());
+                let light = match bg.unwrap_or(0) {
+                    7 | 9..=15 => true,
+                    0..=15 => false,
+                    i => {
+                        let (r, g, b) = palette(i);
+                        299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
+                    }
+                };
+                Self::build(
+                    std::env::var_os("NO_COLOR").is_some(),
+                    term.contains("truecolor") || term.contains("24bit"),
+                    light,
+                )
+            }
+
+            pub(super) fn build(plain: bool, truecolor: bool, light: bool) -> Self {
+                let base = Style::default();
+                let bold = base.add_modifier(Modifier::BOLD);
+                if plain {
+                    return Self {
+                        paper: base,
+                        command: bold,
+                        selected: bold.add_modifier(Modifier::REVERSED),
+                        data: [base; 8],
+                    };
+                }
+                let c = |rgb| color(rgb, truecolor);
+                let (paper, text) = if light {
+                    ((244, 240, 229), INK)
+                } else {
+                    ((27, 34, 42), (232, 239, 246))
+                };
+                Self {
+                    paper: base.bg(c(paper)).fg(c(text)),
+                    command: base.bg(c((37, 46, 56))).fg(c((232, 239, 246))),
+                    selected: bold.bg(c(SIGNAL)).fg(c(INK)),
+                    data: DATA.map(|rgb| base.fg(c(rgb))),
+                }
+            }
+        }
+
+        pub(super) fn border_style(active: bool) -> Style {
+            Style::default().add_modifier(if active {
+                Modifier::BOLD
+            } else {
+                Modifier::DIM
+            })
         }
     }
 
     pub(crate) fn draw_ui(frame: &mut Frame<'_>, state: &TuiState) {
         let area = frame.area();
-        if area.width < 12 || area.height < 4 {
+        frame.render_widget(Block::default().style(state.theme.paper), area);
+        if area.width < 12 || area.height < 10 {
             let tiny = Paragraph::new(format!("cn tui [{}]", state.snapshot.mode));
             frame.render_widget(tiny, area);
             return;
@@ -484,8 +623,8 @@ mod imp {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
-                Constraint::Length(4),
-                Constraint::Min(4),
+                Constraint::Length(if area.width < 58 { 4 } else { 3 }),
+                Constraint::Min(1),
                 Constraint::Length(2),
             ])
             .split(area);
@@ -493,17 +632,18 @@ mod imp {
         let tabs: Vec<_> = PAGES
             .iter()
             .enumerate()
+            .filter(|(i, _)| area.width >= 56 || *i == state.pane.page())
             .map(|(i, (_, name))| {
                 let style = if i == state.pane.page() {
-                    selected_style()
+                    state.theme.selected
                 } else {
-                    command_style()
+                    state.theme.command
                 };
                 Span::styled(format!(" {}:{} ", i + 1, name), style)
             })
             .collect();
         frame.render_widget(
-            Paragraph::new(Line::from(tabs)).style(command_style()),
+            Paragraph::new(Line::from(tabs)).style(state.theme.command),
             chunks[0],
         );
         render_header(frame, chunks[1], state);
@@ -511,73 +651,494 @@ mod imp {
         render_footer(frame, chunks[3], state);
     }
 
-    fn border_style(active: bool) -> Style {
-        if active {
-            Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().add_modifier(Modifier::DIM)
+    const NA: &str = "未采样";
+
+    fn text_of(v: &Value) -> Option<&str> {
+        v.as_str().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    fn runtime_state(raw: &Value, status: &str) -> &'static str {
+        // A successful controller poll (status=ok) says nothing about the tunnel.
+        let value = text_of(&raw["connection_state"])
+            .or_else(|| text_of(&raw["connection"]["state"]))
+            .unwrap_or(status);
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "disconnected" | "未连接" => "未连接",
+            "connecting" | "正在连接" => "正在连接",
+            "on" | "connected" | "已连接" => "已连接",
+            "stopping" | "disconnecting" | "正在断开" => "正在断开",
+            "failed" | "error" | "连接失败" => "连接失败",
+            _ => NA,
         }
     }
 
+    fn day(raw: &Value) -> &Value {
+        // Never substitute process-lifetime totals or a bounded request list.
+        &raw["traffic"]["today"]
+    }
+
+    fn bytes(v: &Value) -> String {
+        v.as_u64().map(format_bytes).unwrap_or_else(|| NA.into())
+    }
+
+    fn protocol_counts(s: &RuntimeSnapshotV2) -> (String, String) {
+        let mut tcp = 0usize;
+        let mut udp = 0usize;
+        for c in &s.connections {
+            if c.network.eq_ignore_ascii_case("tcp") {
+                tcp += 1;
+            } else if c.network.eq_ignore_ascii_case("udp") {
+                udp += 1;
+            }
+        }
+        if (tcp + udp) as u64 != s.counts.active_connections as u64
+            || tcp + udp != s.connections.len()
+        {
+            return (NA.into(), NA.into());
+        }
+        (tcp.to_string(), udp.to_string())
+    }
+
     fn render_header(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
-        let snap = &state.snapshot;
-        let conn_badge = if state.connected {
-            Span::styled(" CONNECTED ", command_style().add_modifier(Modifier::BOLD))
+        let s = &state.snapshot;
+        let raw = &state.raw;
+        let transport = if state.connected {
+            "CONNECTED"
         } else {
-            Span::styled(" RECONNECTING ", selected_style())
+            "RECONNECTING · 上次快照"
         };
-        let tun_tag = if snap.takeover.tun_active {
-            "TUN:ON"
+        let mode = text_of(&raw["takeover"]["mode"]).unwrap_or(NA);
+        let scope = match mode.to_ascii_lowercase().as_str() {
+            _ if s.takeover.tun_active => "TUN",
+            "localport" | "local_port" | "local-port" => "仅本地端口",
+            "systemproxy" | "system_proxy" | "system-proxy" => "系统代理",
+            _ => mode,
+        };
+        let command = format!(
+            " ClashNext  {} │ 模式 [{}] │ 接管 {} │ CTRL {} │ {}",
+            runtime_state(raw, &s.status),
+            s.mode.to_ascii_uppercase(),
+            scope,
+            transport,
+            state.endpoint
+        );
+        let (tcp, udp) = protocol_counts(s);
+        let available = if s.nodes.is_empty() {
+            NA.to_owned()
         } else {
-            "TUN:off"
+            s.nodes
+                .values()
+                .filter(|node| node.healthy)
+                .count()
+                .to_string()
         };
-        let proxy_tag = snap.takeover.listen_addr.as_deref().unwrap_or("proxy:off");
-        let dns_tag = match &snap.takeover.fake_ip_pool {
-            Some(p) => format!("FakeIP:{}/{}", p.ipv4_used, p.ipv4_capacity),
-            None if snap.takeover.dns_enabled => "DNS:ON".to_owned(),
-            None => "DNS:off".to_owned(),
+        let nodes = format!(
+            " 规则 {} │ 节点 可用/总 {available}/{}",
+            s.rule_count,
+            s.nodes.len()
+        );
+        let connections = format!(
+            "活动连接 {}  TCP {tcp} / UDP {udp}",
+            s.counts.active_connections
+        );
+        let mut lines = vec![Line::styled(command, state.theme.command)];
+        if rect.width < 58 {
+            lines.push(Line::from(nodes));
+            lines.push(Line::from(format!(" {connections}")));
+        } else {
+            lines.push(Line::from(format!("{nodes} │ {connections}")));
+        }
+        let today = day(raw);
+        let mut traffic = format!(
+            " 今日流量 ↑{} ↓{}",
+            bytes(&today["bytes_uploaded"]),
+            bytes(&today["bytes_downloaded"])
+        );
+        if rect.width >= 70 {
+            traffic.push_str(&format!(
+                " │ UP {}  DOWN {}",
+                format_rate(s.traffic.up_bps),
+                format_rate(s.traffic.down_bps)
+            ));
+            let history: Vec<u64> = s.traffic.history.iter().map(|p| p.down_bps).collect();
+            if !history.is_empty() {
+                traffic.push_str(&format!("  {}", sparkline(&history)));
+            }
+        }
+        lines.push(Line::from(traffic));
+        frame.render_widget(Paragraph::new(lines), rect);
+    }
+
+    fn verification(node: &Value, now: u64) -> Option<usize> {
+        if !node.is_object() {
+            return None;
+        }
+        let obs = &node["exit_observation"];
+        let status = text_of(&node["exit_status"])
+            .or_else(|| text_of(&obs["status"]))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match status.as_str() {
+            "expired" | "stale" | "已过期" => return Some(1),
+            "failed" | "error" | "核验失败" => return Some(2),
+            "unverified" | "未核验" => return Some(3),
+            _ => {}
+        }
+        if text_of(&node["exit_error"]).is_some() || text_of(&obs["error"]).is_some() {
+            return Some(2);
+        }
+        let expiry = obs["expires_unix_ms"].as_u64();
+        if expiry.is_some_and(|t| now >= t) {
+            return Some(1);
+        }
+        if matches!(status.as_str(), "verified" | "valid" | "已核验")
+            || (expiry.is_some() && text_of(&obs["exit_ip"]).is_some())
+        {
+            return Some(0);
+        }
+        // Missing evidence is distinct from a failed probe. An observation
+        // with no status or expiry is evidence of an IP, not of freshness.
+        (obs.is_null() && status.is_empty()).then_some(3)
+    }
+
+    fn exit_rows(state: &TuiState, selected: Option<&str>) -> Rows {
+        let s = &state.snapshot;
+        let mut counts = [0usize; 4];
+        let mut unknown = 0;
+        for name in s.nodes.keys() {
+            match verification(&state.raw["nodes"][name.as_str()], s.sampled_unix_ms) {
+                Some(k) => counts[k] += 1,
+                None => unknown += 1,
+            }
+        }
+        let values = counts.map(|count| {
+            if s.nodes.is_empty() || (unknown > 0 && count == 0) {
+                NA.to_owned()
+            } else if unknown > 0 {
+                format!("≥{count}")
+            } else {
+                count.to_string()
+            }
+        });
+        let mut lines = vec![
+            Line::from(format!(" 已核验 {} │ 已过期 {}", values[0], values[1])),
+            Line::from(format!(" 核验失败 {} │ 未核验 {}", values[2], values[3])),
+        ];
+        if unknown > 0 {
+            lines.push(Line::from(format!(" 状态未采样 {unknown}")));
+        }
+        if let Some(name) = selected {
+            if let Some(o) = s.nodes.get(name).and_then(|n| n.exit_observation.as_ref()) {
+                if !o.exit_ip.trim().is_empty() {
+                    lines.push(Line::from(format!(
+                        " {name} │ 实测 {} @{}",
+                        o.exit_ip, o.observed_unix_ms
+                    )));
+                }
+            }
+        }
+        lines
+    }
+
+    fn asn(v: &Value) -> Option<String> {
+        if let Some(n) = v.as_u64() {
+            return (n != 0).then(|| format!("AS{n}"));
+        }
+        let s = text_of(v)?.to_ascii_uppercase();
+        let id = s.strip_prefix("AS").unwrap_or(&s).trim();
+        id.parse::<u32>()
+            .ok()
+            .filter(|&n| n != 0)
+            .map(|n| format!("AS{n}"))
+    }
+
+    fn verdict(v: &Value) -> String {
+        let kind = text_of(&v["kind"]).unwrap_or_default();
+        let prefix = match kind {
+            "optimized" | "premium" | "优化线路" => "优化线路",
+            "ordinary" | "normal" | "普通线路" => "普通线路",
+            "dedicated" | "iplc" | "iepl" => "专线（订阅标注）",
+            _ => "",
         };
+        match text_of(&v["label"]) {
+            Some(label) if !prefix.is_empty() && !label.starts_with(prefix) => {
+                format!("{prefix} {label}")
+            }
+            Some(label) => label.into(),
+            None if !prefix.is_empty() => prefix.into(),
+            None if !kind.is_empty() => kind.into(),
+            None => NA.into(),
+        }
+    }
 
-        let hist_down: Vec<u64> = snap.traffic.history.iter().map(|s| s.down_bps).collect();
-        let spark = sparkline(&hist_down);
-
-        let line1 = Line::from(vec![
-            conn_badge,
-            Span::raw(" "),
-            Span::styled(
-                format!("[{}]", snap.mode.to_ascii_uppercase()),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(format!(
-                " engine={} {} {} {} ",
-                snap.engine, proxy_tag, tun_tag, dns_tag
-            )),
-            Span::styled(
-                format!(
-                    "UP {}  DOWN {}",
-                    format_rate(snap.traffic.up_bps),
-                    format_rate(snap.traffic.down_bps)
-                ),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-        ]);
-
-        let line2 = Line::from(format!(
-            "60s {} | conns={} (direct={} proxy={} reject={}) | total ^ {} v {}",
-            spark,
-            snap.counts.active_connections,
-            snap.counts.direct_connections,
-            snap.counts.proxied_connections,
-            snap.counts.rejected_connections,
-            format_bytes(snap.traffic.bytes_uploaded),
-            format_bytes(snap.traffic.bytes_downloaded),
+    fn hop_rows(path: &Value, theme: &Theme) -> Rows {
+        let segments = path["segments"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut chain: Vec<String> = Vec::new();
+        let mut bands = Vec::new();
+        for seg in segments {
+            let id = asn(&seg["asn"]).unwrap_or_else(|| NA.into());
+            if chain.last() != Some(&id) {
+                chain.push(id.clone());
+            }
+            let style = match text_of(&seg["class"]).unwrap_or_default() {
+                "metro" | "城域网" => theme.data[2],
+                "backbone" | "骨干网" => theme.data[1],
+                "premium" | "精品网" => theme.data[0],
+                "international" | "国际" => theme.data[6],
+                "exit" | "出口" => theme.data[5],
+                _ => Style::default(),
+            };
+            let name = text_of(&seg["name"]).unwrap_or(&id);
+            let hops = seg["hops"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| NA.into());
+            bands.push(Span::styled(" ▪ ", style));
+            bands.push(Span::raw(format!("{name}×{hops} ")));
+        }
+        let hops = path["hops"]
+            .as_u64()
+            .map(|n| format!("{n} 跳"))
+            .unwrap_or_else(|| NA.into());
+        let route = if chain.is_empty() {
+            NA.to_owned()
+        } else {
+            chain.join(" › ")
+        };
+        let mut rows = vec![Line::from(format!(
+            " {hops} │ {route} │ {}",
+            verdict(&path["verdict"])
+        ))];
+        if let Some(ttl) = path["silent_from"].as_u64() {
+            rows.push(Line::from(format!(" 第 {ttl} 跳起无响应")));
+        }
+        if !bands.is_empty() {
+            rows.push(Line::from(bands));
+        }
+        rows.push(Line::from(
+            " 跳   地址              ASN        RTT        网络 / 类型",
         ));
+        let details = path["details"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if details.is_empty() {
+            rows.push(Line::from(NA));
+        }
+        for hop in details {
+            let ttl = hop["ttl"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| NA.into());
+            let addr = text_of(&hop["addr"]).unwrap_or("*");
+            if matches!(addr, "*" | "* * *" | "-") {
+                rows.push(Line::from(format!(" {ttl:<4} * * *")));
+                continue;
+            }
+            let id = asn(&hop["asn"]).unwrap_or_else(|| NA.into());
+            let segment = segments
+                .iter()
+                .find(|seg| asn(&seg["asn"]).as_deref() == Some(id.as_str()));
+            let name = segment.and_then(|seg| text_of(&seg["name"])).unwrap_or(NA);
+            let class = text_of(&hop["class"])
+                .or_else(|| segment.and_then(|seg| text_of(&seg["class"])))
+                .unwrap_or(NA);
+            let rtt = hop["rtt_ms"]
+                .as_f64()
+                .filter(|n| *n >= 0.0)
+                .map(|n| format!("{n:.1}ms"))
+                .unwrap_or_else(|| NA.into());
+            rows.push(Line::from(format!(
+                " {ttl:<4} {addr:<17} {id:<10} {rtt:<10} {name} / {class}"
+            )));
+        }
+        rows
+    }
 
-        let block = Block::default()
-            .title(format!(" // CLASHNEXT  /  {} ", state.endpoint))
-            .borders(Borders::TOP | Borders::BOTTOM)
-            .border_style(border_style(false));
-        frame.render_widget(Paragraph::new(vec![line1, line2]).block(block), rect);
+    fn path_rows(state: &TuiState, preferred: Option<&str>) -> (String, Rows) {
+        let nodes = &state.raw["nodes"];
+        let has_path = |n: &Value| n["path"].as_object().is_some_and(|o| !o.is_empty());
+        let chosen = preferred
+            .filter(|name| has_path(&nodes[*name]))
+            .or_else(|| {
+                nodes
+                    .as_object()?
+                    .iter()
+                    .find(|(_, n)| has_path(n))
+                    .map(|(name, _)| name.as_str())
+            });
+        let Some(name) = chosen else {
+            return ("网络路径".into(), vec![Line::from("未探测")]);
+        };
+        let label = if preferred.is_some() && Some(name) != preferred {
+            "其他节点 "
+        } else {
+            ""
+        };
+        (
+            format!("网络路径 / {label}{name}"),
+            hop_rows(&nodes[name]["path"], &state.theme),
+        )
+    }
+
+    type Rows = Vec<Line<'static>>;
+
+    fn home_grid(rect: Rect) -> [Rect; 5] {
+        let wide = rect.width >= 100;
+        let slots = if wide { 3 } else { 5 };
+        let h = rect.height / slots;
+        let row = |i: u16| Rect::new(rect.x, rect.y + h * i, rect.width, h);
+        let pair = |i: u16| {
+            if !wide {
+                return (row(2 * i), row(2 * i + 1));
+            }
+            let r = row(i);
+            let w = r.width / 2;
+            (
+                Rect::new(r.x, r.y, w, h),
+                Rect::new(r.x + w, r.y, r.width - w, h),
+            )
+        };
+        let (a, b) = pair(0);
+        let (c, d) = pair(1);
+        let mut path = row(slots - 1);
+        path.height += rect.height % slots;
+        [a, b, c, d, path]
+    }
+
+    fn panel(frame: &mut Frame<'_>, r: Rect, name: &str, mut lines: Rows, page: usize) {
+        if r.height == 0 || r.width == 0 {
+            return;
+        }
+        if lines.is_empty() {
+            lines.push(Line::from(NA));
+        }
+        let size = usize::from(r.height.saturating_sub(1)).max(1);
+        let pages = lines.len().div_ceil(size);
+        let p = page % pages;
+        let title = if pages > 1 {
+            format!(" // {name}  {}/{pages} ", p + 1)
+        } else {
+            format!(" // {name} ")
+        };
+        let block = Block::default().borders(Borders::TOP).title(title);
+        let visible: Rows = lines.into_iter().skip(p * size).take(size).collect();
+        if r.height == 1 {
+            let mut line = Line::from(format!("{name} │ "));
+            if let Some(value) = visible.into_iter().next() {
+                line.spans.extend(value.spans);
+            }
+            frame.render_widget(Paragraph::new(line), r);
+        } else {
+            frame.render_widget(Paragraph::new(visible).block(block), r);
+        }
+    }
+
+    // Interpret only the captured chain, never today's group selection.
+    fn outbound<'a>(s: &RuntimeSnapshotV2, c: &'a ConnectionSnapshotV2) -> Option<&'a String> {
+        c.chains
+            .iter()
+            .rev()
+            .find(|n| s.nodes.contains_key(*n))
+            .or_else(|| {
+                c.chains
+                    .iter()
+                    .find(|n| matches!(n.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP"))
+            })
+    }
+
+    fn policies(state: &TuiState) -> Rows {
+        let Some(entries) = day(&state.raw)["by_policy"].as_object() else {
+            return vec![Line::from(NA)];
+        };
+        entries
+            .iter()
+            .map(|(name, value)| {
+                let series = match name.as_str() {
+                    "流媒体" => 0,
+                    "节点选择" => 1,
+                    "直连" | "DIRECT" => 2,
+                    "Apple" => 3,
+                    "AI 服务" => 4,
+                    "漏网之鱼" => 5,
+                    "自动选择" => 6,
+                    _ => 7,
+                };
+                let totals = if value.is_object() {
+                    format!(
+                        "↑{}  ↓{}",
+                        bytes(&value["bytes_uploaded"]),
+                        bytes(&value["bytes_downloaded"])
+                    )
+                } else {
+                    bytes(value)
+                };
+                Line::from(vec![
+                    Span::styled(" ▪ ", state.theme.data[series]),
+                    Span::raw(format!("{name}  {totals}")),
+                ])
+            })
+            .collect()
+    }
+
+    fn overview(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
+        let [live, daily, route, exit, path] = home_grid(rect);
+        let s = &state.snapshot;
+        let page = state.overview_page;
+        let list = state.filtered_connections();
+        let selected = list.get(state.conn_idx);
+        let node = selected.and_then(|c| outbound(s, c)).map(String::as_str);
+        let mut rows: Rows = list
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let label = format!(
+                    " #{} {}:{}  {}  ↓{}",
+                    c.id,
+                    c.host,
+                    c.destination_port,
+                    c.network,
+                    format_rate(c.download_bps)
+                );
+                if i == state.conn_idx {
+                    Line::styled(label, state.theme.selected)
+                } else {
+                    Line::from(label)
+                }
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(Line::from("No matching connection"));
+        }
+        panel(frame, live, "实时连接", rows, page);
+        panel(frame, daily, "今日按策略 / 字节", policies(state), page);
+        let route_rows = match selected {
+            Some(c) => vec![
+                Line::from(format!(
+                    " #{} {} │ 实际 {}",
+                    c.id,
+                    c.rule,
+                    node.unwrap_or(NA)
+                )),
+                Line::from(if c.chains.is_empty() {
+                    NA.into()
+                } else {
+                    c.chains.join(" › ")
+                }),
+                Line::from(format!(
+                    " {}:{} │ {}",
+                    c.host, c.destination_port, c.network
+                )),
+            ],
+            None => vec![Line::from(NA)],
+        };
+        panel(frame, route, "路由说明", route_rows, page);
+        panel(frame, exit, "出口核验", exit_rows(state, node), page);
+        let (title, rows) = path_rows(state, node);
+        panel(frame, path, &title, rows, page);
     }
 
     fn render_body(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
@@ -585,7 +1146,7 @@ mod imp {
         let (title, lines) = match state.pane {
             TuiPane::Groups | TuiPane::Nodes | TuiPane::Connections | TuiPane::TraceEvents => {
                 let policy = state.pane.page() == 1;
-                if rect.width >= 96 {
+                if rect.width >= 100 {
                     let left = if policy { 34 } else { 58 };
                     let cols = Layout::default()
                         .direction(Direction::Horizontal)
@@ -602,30 +1163,22 @@ mod imp {
                         render_trace_events_pane(frame, cols[1], state);
                     }
                 } else {
-                    match state.pane {
-                        TuiPane::Groups => render_groups_pane(frame, rect, state),
-                        TuiPane::Nodes => render_nodes_pane(frame, rect, state),
-                        TuiPane::Connections => render_connections_pane(frame, rect, state),
-                        _ => render_trace_events_pane(frame, rect, state),
+                    let first = rect.height / 2;
+                    let rows = [
+                        Rect::new(rect.x, rect.y, rect.width, first),
+                        Rect::new(rect.x, rect.y + first, rect.width, rect.height - first),
+                    ];
+                    if policy {
+                        render_groups_pane(frame, rows[0], state);
+                        render_nodes_pane(frame, rows[1], state);
+                    } else {
+                        render_connections_pane(frame, rows[0], state);
+                        render_trace_events_pane(frame, rows[1], state);
                     }
                 }
                 return;
             }
-            TuiPane::Home => (
-                "Runtime overview",
-                vec![
-                    format!("Status: {}   Engine: {}", snap.status, snap.engine),
-                    format!(
-                        "Active streams: {}   Total: {}",
-                        snap.counts.active_connections, snap.counts.total_connections
-                    ),
-                    format!(
-                        "Downloaded: {}   Uploaded: {}",
-                        format_bytes(snap.traffic.bytes_downloaded),
-                        format_bytes(snap.traffic.bytes_uploaded)
-                    ),
-                ],
-            ),
+            TuiPane::Home => return overview(frame, rect, state),
             TuiPane::Config => (
                 "Active configuration",
                 vec![
@@ -700,11 +1253,11 @@ mod imp {
             )
             .map(|(idx, gname)| {
                 let g = state.snapshot.groups.get(gname);
-                let now = g.map(|x| x.now.as_str()).unwrap_or("-");
+                let now = g.map(|x| x.now.as_str()).unwrap_or(NA);
                 let kind = g.map(|x| x.kind.as_str()).unwrap_or("?");
                 let prefix = if idx == state.group_idx { ">" } else { " " };
                 let style = if idx == state.group_idx {
-                    selected_style()
+                    state.theme.selected
                 } else {
                     Style::default()
                 };
@@ -746,19 +1299,19 @@ mod imp {
                     let hs = n
                         .handshake_rtt_ms
                         .map(|v| format!("{v}ms"))
-                        .unwrap_or_else(|| "-".into());
+                        .unwrap_or_else(|| NA.into());
                     let pr = n
                         .probe_rtt_ms
                         .map(|v| format!("{v}ms"))
-                        .unwrap_or_else(|| "-".into());
+                        .unwrap_or_else(|| NA.into());
                     let ew = n
                         .ewma_rtt_ms
                         .map(|v| format!("{v}ms"))
-                        .unwrap_or_else(|| "-".into());
+                        .unwrap_or_else(|| NA.into());
                     let age = n
                         .last_sample_unix_ms
                         .map(|ts| format_age_ms(now_ms.saturating_sub(ts)))
-                        .unwrap_or_else(|| "-".into());
+                        .unwrap_or_else(|| NA.into());
                     let exit = n
                         .exit_observation
                         .as_ref()
@@ -778,15 +1331,20 @@ mod imp {
                         .as_deref()
                         .map(|e| format!(" err={e}"))
                         .unwrap_or_default();
+                    let samples = if n.success_count == 0 && n.failure_count == 0 {
+                        NA.to_owned()
+                    } else {
+                        format!("{}/{}", n.success_count, n.failure_count)
+                    };
                     format!(
-                        "{} hs={} http={} ewma={} ok/fail={}/{} age={}{}{}",
-                        n.protocol, hs, pr, ew, n.success_count, n.failure_count, age, err, exit
+                        "{} hs={hs} http={pr} ewma={ew} ok/fail={samples} age={age}{err}{exit}",
+                        n.protocol
                     )
                 } else {
                     "policy/builtin".to_owned()
                 };
                 let style = if idx == state.node_idx {
-                    selected_style()
+                    state.theme.selected
                 } else if member == group_now {
                     Style::default().add_modifier(Modifier::BOLD)
                 } else {
@@ -818,7 +1376,7 @@ mod imp {
             .map(|(idx, c)| {
                 let cur = if idx == state.conn_idx { ">" } else { " " };
                 let chain = if c.chains.is_empty() {
-                    "-".to_owned()
+                    NA.to_owned()
                 } else {
                     c.chains.join("->")
                 };
@@ -834,7 +1392,7 @@ mod imp {
                     format_bytes(c.download),
                 );
                 let style = if idx == state.conn_idx {
-                    selected_style()
+                    state.theme.selected
                 } else {
                     Style::default()
                 };
@@ -865,7 +1423,7 @@ mod imp {
         let conns = state.filtered_connections();
         let selected = conns.get(state.conn_idx);
         if let Some(c) = selected {
-            let leaf = c.chains.first();
+            let leaf = outbound(&state.snapshot, c);
             lines.push(Line::from(format!(
                 "Route #{}  {}:{}",
                 c.id, c.host, c.destination_port
@@ -875,11 +1433,11 @@ mod imp {
                 c.rule,
                 c.rule_index
                     .map(|i| i.to_string())
-                    .unwrap_or_else(|| "-".into())
+                    .unwrap_or_else(|| NA.into())
             )));
             lines.push(Line::from(format!(
                 "Actual outbound: {}",
-                leaf.map(String::as_str).unwrap_or("-")
+                leaf.map(String::as_str).unwrap_or(NA)
             )));
             let observation = leaf
                 .and_then(|n| state.snapshot.nodes.get(n))
@@ -888,7 +1446,7 @@ mod imp {
                 Some(obs) => format!(
                     "Latest node probe: {}  ASN {}  @{}",
                     obs.exit_ip,
-                    obs.asn.as_deref().unwrap_or("-"),
+                    obs.asn.as_deref().unwrap_or(NA),
                     obs.observed_unix_ms
                 ),
                 None => "Latest node probe: unavailable".to_owned(),
@@ -907,7 +1465,7 @@ mod imp {
                 lines.push(Line::from(format!(
                     "target={} port={} net={} id={:?}",
                     inp.target,
-                    inp.port.unwrap_or(0),
+                    inp.port.map(|v| v.to_string()).unwrap_or_else(|| NA.into()),
                     inp.network,
                     inp.connection_id
                 )));
@@ -916,7 +1474,7 @@ mod imp {
                 lines.push(Line::from(format!(
                     "dns: {} ip={}",
                     dns.status,
-                    dns.resolved_ip.as_deref().unwrap_or("-")
+                    dns.resolved_ip.as_deref().unwrap_or(NA)
                 )));
             }
             if let Some(rule) = &tr.rule_step {
@@ -936,7 +1494,7 @@ mod imp {
             }
             lines.push(Line::from(format!(
                 "final: {}",
-                tr.final_action.as_deref().unwrap_or("-")
+                tr.final_action.as_deref().unwrap_or(NA)
             )));
         } else if selected.is_some() {
             lines.push(Line::from("[t/Enter] Load route trace"));
@@ -958,12 +1516,13 @@ mod imp {
             None => state.status_note.clone(),
         };
         let keys = match state.pane.page() {
+            0 => " [PgUp/PgDn]翻页 [Home]首屏",
             1 => " [h/l]Focus [j/k]Move [Enter]Select [t]Probe",
             2 => " [/]Filter [j/k]Move [h/l]Focus [s]Sort [t]Trace [x]Close",
             _ => "",
         };
         let text = format!(" [1-6/Tab]Page [m]Mode [q]Quit{keys}\n {note}");
-        frame.render_widget(Paragraph::new(text).style(command_style()), rect);
+        frame.render_widget(Paragraph::new(text).style(state.theme.command), rect);
     }
 
     struct TerminalGuard {
@@ -1016,7 +1575,11 @@ mod imp {
             block_on_cli(fut)?
         }
 
-        let initial = exec_cli(client.snapshot_typed())?;
+        let decode = |raw: Value| {
+            Sample::try_from(raw).map_err(|e| format!("invalid runtime snapshot: {e}"))
+        };
+        let snapshot = || exec_cli(client.snapshot()).and_then(decode);
+        let initial = snapshot()?;
 
         let mut guard = TerminalGuard::enter()?;
         let backend = CrosstermBackend::new(io::stdout());
@@ -1042,7 +1605,7 @@ mod imp {
                         TuiAction::CycleMode(mode) => match exec_cli(client.set_mode(&mode)) {
                             Ok(()) => {
                                 state.status_note = format!("Mode -> {mode}");
-                                if let Ok(s) = exec_cli(client.snapshot_typed()) {
+                                if let Ok(s) = snapshot() {
                                     state.update_snapshot(s);
                                 }
                             }
@@ -1052,7 +1615,7 @@ mod imp {
                             match exec_cli(client.select_group(&group, &member)) {
                                 Ok(()) => {
                                     state.status_note = format!("Selected {group} -> {member}");
-                                    if let Ok(s) = exec_cli(client.snapshot_typed()) {
+                                    if let Ok(s) = snapshot() {
                                         state.update_snapshot(s);
                                     }
                                 }
@@ -1069,7 +1632,7 @@ mod imp {
                             match res {
                                 Ok(_) => {
                                     state.status_note = format!("Probed {target}");
-                                    if let Ok(s) = exec_cli(client.snapshot_typed()) {
+                                    if let Ok(s) = snapshot() {
                                         state.update_snapshot(s);
                                     }
                                 }
@@ -1080,7 +1643,7 @@ mod imp {
                             match exec_cli(client.close_connection(id)) {
                                 Ok(()) => {
                                     state.status_note = format!("Closed connection #{id}");
-                                    if let Ok(s) = exec_cli(client.snapshot_typed()) {
+                                    if let Ok(s) = snapshot() {
                                         state.update_snapshot(s);
                                     }
                                 }
@@ -1115,7 +1678,9 @@ mod imp {
             }
 
             if Instant::now() >= next_tick {
-                match exec_cli(client.snapshot_with_timeout(Duration::from_millis(800))) {
+                match exec_cli(client.snapshot_value_with_timeout(Duration::from_millis(800)))
+                    .and_then(decode)
+                {
                     Ok(snap) => state.update_snapshot(snap),
                     Err(err) => state.mark_disconnected(err),
                 }
@@ -1300,6 +1865,84 @@ mod imp {
                 .map(|cell| cell.symbol())
                 .collect();
             assert!(screen.contains("RECONNECTING"));
+        }
+
+        fn line_text(l: &Line<'_>) -> String {
+            l.spans.iter().map(|s| s.content.as_ref()).collect()
+        }
+
+        #[test]
+        fn v4_layout_palette_and_missing_samples() {
+            use ratatui::style::Color;
+            let plain = Theme::build(true, true, false);
+            assert_eq!(plain.selected.fg, None);
+            assert_eq!(plain.selected.bg, None);
+            assert!(plain.selected.add_modifier.contains(Modifier::REVERSED));
+            for light in [false, true] {
+                let t = Theme::build(false, true, light);
+                assert_eq!(t.selected.bg, Some(Color::Rgb(235, 230, 0)));
+                assert_eq!(t.selected.fg, Some(Color::Rgb(25, 25, 25)));
+                assert_ne!(t.command.fg, t.selected.bg);
+                let indexed = Theme::build(false, false, light);
+                assert!(matches!(indexed.selected.bg, Some(Color::Indexed(_))));
+            }
+            let wide = home_grid(Rect::new(0, 4, 100, 23));
+            for (a, b) in [(0, 1), (2, 3)] {
+                assert_eq!(wide[a].y, wide[b].y);
+                assert_eq!(wide[a].height, wide[b].height);
+                assert_eq!(wide[a].x + wide[a].width, wide[b].x);
+            }
+            let narrow = home_grid(Rect::new(0, 4, 99, 23));
+            assert!(narrow.windows(2).all(|w| w[0].y + w[0].height == w[1].y));
+            let mut s = fixture_snapshot();
+            assert_eq!(protocol_counts(&s), ("2".to_owned(), "0".to_owned()));
+            s.connections.pop();
+            assert_eq!(protocol_counts(&s), (NA.to_owned(), NA.to_owned()));
+            let st = TuiState::new(s, String::new());
+            assert_eq!(runtime_state(&st.raw, "ok"), NA);
+            assert_eq!(bytes(&day(&st.raw)["bytes_uploaded"]), NA);
+            assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
+        }
+
+        #[test]
+        fn v4_raw_extensions_survive_single_envelope_decode() {
+            use serde_json::json;
+            let mut raw = serde_json::to_value(fixture_snapshot()).unwrap();
+            raw["connection_state"] = json!("disconnecting");
+            raw["traffic"]["today"] = json!({"bytes_uploaded": 128, "by_policy": {"Main": 256}});
+            raw["nodes"]["s1"]["path"] = json!({
+                "hops": 9, "silent_from": 8,
+                "segments": [{"asn":4812}, {"asn":"AS4812"}, {"asn":4134}, {"asn":4809}],
+                "details": [{"ttl":1,"addr":"192.0.2.1","asn":4812,"rtt_ms":1.5},
+                            {"ttl":8,"addr":null}],
+                "verdict":{"kind":"optimized","label":"CN2 GT"}
+            });
+            let mut st = TuiState::new(Sample::try_from(raw).unwrap(), String::new());
+            assert_eq!(runtime_state(&st.raw, &st.snapshot.status), "正在断开");
+            assert_eq!(bytes(&day(&st.raw)["bytes_uploaded"]), format_bytes(128));
+            assert_eq!(
+                outbound(&st.snapshot, &st.snapshot.connections[0]).map(String::as_str),
+                Some("s1")
+            );
+            let (title, rows) = path_rows(&st, None);
+            assert!(title.contains("s1"));
+            let body = rows.iter().map(line_text).collect::<Vec<_>>().join("\n");
+            assert!(body.contains("9 跳 │ AS4812 › AS4134 › AS4809 │ 优化线路 CN2 GT"));
+            assert!(body.contains("第 8 跳起无响应"));
+            assert!(body.contains("* * *") && body.contains("1.5ms"));
+            assert_eq!(verification(&json!({"exit_status":"verified"}), 8), Some(0));
+            assert_eq!(
+                verification(&json!({"exit_observation":{"expires_unix_ms":7}}), 8),
+                Some(1)
+            );
+            assert_eq!(verification(&json!({"exit_error":"timeout"}), 8), Some(2));
+            assert_eq!(verification(&json!({"last_error":"timeout"}), 8), Some(3));
+            assert_eq!(
+                verification(&json!({"exit_observation":{"exit_ip":"192.0.2.1"}}), 8),
+                None
+            );
+            st.update_snapshot(fixture_snapshot());
+            assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
         }
     }
 }
