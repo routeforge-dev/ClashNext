@@ -10,6 +10,10 @@ final class SourceEditTests: XCTestCase {
             return try JSONDecoder().decode(ProfileDiffV2.self, from: data).settingChangeRows
         }
         XCTAssertTrue(try rows().isEmpty)
+        payload["setting_changes"] = ["dns.ipv6": ["false", "true"], "dns.enable": ["true", "false"],
+                                      "dns.enhanced-mode": ["fake-ip", "redir-host"]]
+        XCTAssertEqual(try rows(), ["dns.enable  true → false", "dns.ipv6  false → true",
+                                    "dns.enhanced-mode  fake-ip → redir-host"])
         payload["setting_changes"] = ["mixed-port": ["7890", "8080"], "allow-lan": ["false", "true"],
             "ipv6": ["true", "false"], "log-level": ["info", "warning"], "secret": ["a", "b"]]
         XCTAssertEqual(try rows(), ["mixed-port  7890 → 8080", "allow-lan  false → true",
