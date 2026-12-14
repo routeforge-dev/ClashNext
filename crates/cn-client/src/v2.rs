@@ -981,10 +981,14 @@ pub fn diff_profiles(
 
 fn setting_changes(old: &IrProfile, new: &IrProfile) -> BTreeMap<String, [String; 2]> {
     let mut changes = BTreeMap::new();
+    let dns_mode = |fake_ip: bool| if fake_ip { "fake-ip" } else { "redir-host" };
     for (key, before, after) in [
         ("mixed-port", old.mixed_port.to_string(), new.mixed_port.to_string()),
         ("allow-lan", old.allow_lan.to_string(), new.allow_lan.to_string()),
         ("ipv6", old.ipv6.to_string(), new.ipv6.to_string()),
+        ("dns.enable", old.dns.enable.to_string(), new.dns.enable.to_string()),
+        ("dns.ipv6", old.dns.ipv6.to_string(), new.dns.ipv6.to_string()),
+        ("dns.enhanced-mode", dns_mode(old.dns.fake_ip_enabled).into(), dns_mode(new.dns.fake_ip_enabled).into()),
     ] {
         if before != after {
             changes.insert(key.to_owned(), [before, after]);
@@ -1542,6 +1546,18 @@ rules: ['MATCH,REJECT']
         assert_eq!(direct_trace["mode"], "direct");
         assert_eq!(direct_trace["rule_step"]["status"], "bypassed_by_mode");
         assert_eq!(direct_trace["final_action"], "direct");
+    }
+
+    #[test]
+    fn dns_review_distinguishes_root_ipv6_and_never_prints_resolvers() {
+        let old = b"ipv6: true\ndns: {enable: true, ipv6: false, enhanced-mode: fake-ip, nameserver: [192.0.2.53]}";
+        let new = b"ipv6: true\ndns: {enable: false, ipv6: true, enhanced-mode: redir-host}";
+        let report = diff_profiles("clash", old, "clash", new, &[]);
+        assert_eq!(report["setting_changes"], json!({
+            "dns.enable":["true","false"], "dns.ipv6":["false","true"],
+            "dns.enhanced-mode":["fake-ip","redir-host"]
+        }));
+        assert!(!report.to_string().contains("192.0.2.53"));
     }
 
     #[test]
