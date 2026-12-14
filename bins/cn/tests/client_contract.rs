@@ -14,6 +14,34 @@ fn report(profile: &Path, args: &[&str], success: bool) -> Value {
 }
 
 #[test]
+fn managed_save_preserves_imports_and_rejects_stale_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    fs::create_dir(&state).unwrap();
+    let imported = root.path().join("source.yaml");
+    let bytes = b"mode: rule\r\nsecret: private\r\n";
+    fs::write(&imported, bytes).unwrap();
+    let args = ["profile", "save", "--state-dir", state.to_str().unwrap()];
+    let saved = report(&imported, &args, true);
+    let rev = hex::encode(Sha256::digest(bytes));
+    assert_eq!(saved, json!({"status":"saved","revision":rev}));
+    let versions = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["profile", "revisions", "--state-dir"]).arg(&state).output().unwrap();
+    assert!(versions.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&versions.stdout).unwrap(),
+        json!({"saved":rev,"last_applied":null}));
+    let draft = root.path().join("draft.yaml");
+    fs::write(&draft, b"mode: global").unwrap();
+    let save = || Command::new(env!("CARGO_BIN_EXE_cn")).args(args)
+        .args(["--expected", &rev, "--profile"]).arg(&draft).output().unwrap();
+    assert!(save().status.success());
+    fs::write(&draft, b"mode: direct").unwrap();
+    assert!(!save().status.success());
+    assert_eq!(fs::read(state.join("profile.yaml")).unwrap(), b"mode: global");
+    assert_eq!(fs::read(imported).unwrap(), bytes);
+}
+
+#[test]
 fn structured_patch_is_read_only_and_does_not_echo_the_profile() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("draft.yaml");

@@ -1,0 +1,182 @@
+//! Managed Clash documents in a caller-owned private directory. Cooperating writers
+//! serialize on a stable lock file; an external editor must publish by atomic rename.
+use crate::MAX_PROFILE_BYTES;
+use cn_ir::{clash::import_clash_yaml, model::IrProfile};
+use ring::digest::{digest, SHA256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+const SAVED: &str = "profile.yaml";
+const APPLIED: &str = "last-applied.yaml";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Conflict,
+    Busy,
+    Io,
+    Rejected,
+    AppliedWithoutCheckpoint,
+}
+
+pub struct Snapshot {
+    bytes: Vec<u8>,
+    revision: String,
+}
+
+impl Snapshot {
+    pub fn bytes(&self) -> &[u8] { &self.bytes }
+    pub fn revision(&self) -> &str { &self.revision }
+
+    fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
+        validate(&bytes)?;
+        Ok(Self { revision: revision(&bytes), bytes })
+    }
+}
+
+fn revision(bytes: &[u8]) -> String {
+    hex::encode(digest(&SHA256, bytes).as_ref())
+}
+
+fn validate(bytes: &[u8]) -> Result<IrProfile, Error> {
+    if bytes.is_empty() || bytes.len() > MAX_PROFILE_BYTES { return Err(Error::Invalid); }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+    if text.trim().is_empty() { return Err(Error::Invalid); }
+    import_clash_yaml(text).map_err(|_| Error::Invalid)
+}
+
+fn regular(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(Error::Invalid),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Error::Io),
+    }
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    if !regular(path)? { return Ok(None); }
+    let mut bytes = Vec::new();
+    File::open(path).map_err(|_| Error::Io)?.take(MAX_PROFILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes).map_err(|_| Error::Io)?;
+    if bytes.len() > MAX_PROFILE_BYTES { return Err(Error::Invalid); }
+    Ok(Some(bytes))
+}
+
+pub struct ProfileStore(PathBuf);
+
+impl ProfileStore {
+    pub fn open(directory: &Path) -> Result<Self, Error> {
+        if !directory.is_absolute() || !fs::symlink_metadata(directory).is_ok_and(|m| m.is_dir()) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self(directory.to_owned()))
+    }
+
+    fn lock(&self) -> Result<File, Error> {
+        let path = self.0.join("profile.lock");
+        regular(&path)?;
+        let file = OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(path).map_err(|_| Error::Io)?;
+        fs2::FileExt::try_lock_exclusive(&file).map_err(|_| Error::Busy)?;
+        Ok(file)
+    }
+
+    fn stage(&self, bytes: &[u8]) -> Result<NamedTempFile, Error> {
+        let mut tmp = NamedTempFile::new_in(&self.0).map_err(|_| Error::Io)?;
+        tmp.write_all(bytes).and_then(|_| tmp.as_file().sync_all()).map_err(|_| Error::Io)?;
+        Ok(tmp)
+    }
+
+    pub fn saved(&self) -> Result<Option<Snapshot>, Error> {
+        read(&self.0.join(SAVED))?.map(Snapshot::parse).transpose()
+    }
+
+    pub fn last_applied(&self) -> Result<Option<Snapshot>, Error> {
+        read(&self.0.join(APPLIED))?.map(Snapshot::parse).transpose()
+    }
+
+    /// `None` is create-only. Never overwrite an imported source document.
+    pub fn save(&self, expected: Option<&str>, bytes: &[u8]) -> Result<String, Error> {
+        validate(bytes)?;
+        let _lock = self.lock()?;
+        let path = self.0.join(SAVED);
+        let tmp = self.stage(bytes)?;
+        if read(&path)?.as_deref().map(revision).as_deref() != expected {
+            return Err(Error::Conflict);
+        }
+        if expected.is_some() {
+            tmp.persist(path).map_err(|_| Error::Io)?;
+        } else {
+            tmp.persist_noclobber(path).map_err(|e| match e.error.kind() {
+                ErrorKind::AlreadyExists => Error::Conflict,
+                _ => Error::Io,
+            })?;
+        }
+        Ok(revision(bytes))
+    }
+
+    /// Caller must verify offline state and explicit confirmation before invoking.
+    /// A failed reload leaves the last successful checkpoint untouched.
+    pub fn apply(&self, expected: &str, reload: impl FnOnce(&IrProfile) -> bool) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let path = self.0.join(SAVED);
+        let bytes = read(&path)?.ok_or(Error::Conflict)?;
+        if revision(&bytes) != expected { return Err(Error::Conflict); }
+        let ir = validate(&bytes)?;
+        let checkpoint = self.0.join(APPLIED);
+        regular(&checkpoint)?;
+        let tmp = self.stage(&bytes)?;
+        if read(&path)?.as_deref() != Some(bytes.as_slice()) { return Err(Error::Conflict); }
+        if !reload(&ir) { return Err(Error::Rejected); }
+        tmp.persist(checkpoint).map_err(|_| Error::AppliedWithoutCheckpoint)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_and_restart_keep_the_last_applied_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let first = store.save(None, b"mode: rule\r\n").unwrap();
+        assert!(store.last_applied().unwrap().is_none());
+        store.apply(&first, |_| true).unwrap();
+        let second = store.save(Some(&first), b"mode: global").unwrap();
+        assert_eq!(store.apply(&second, |_| false), Err(Error::Rejected));
+        let reopened = ProfileStore::open(dir.path()).unwrap();
+        assert_eq!(reopened.saved().unwrap().unwrap().revision(), second);
+        assert_eq!(reopened.last_applied().unwrap().unwrap().bytes(), b"mode: rule\r\n");
+        assert_eq!(reopened.apply(&first, |_| panic!()), Err(Error::Conflict));
+        reopened.apply(&second, |_| true).unwrap();
+        assert_eq!(reopened.last_applied().unwrap().unwrap().revision(), second);
+    }
+
+    #[test]
+    fn invalid_external_changes_and_competing_writers_do_not_clobber_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let rev = store.save(None, b"mode: rule").unwrap();
+        store.apply(&rev, |_| true).unwrap();
+        let other = ProfileStore::open(dir.path()).unwrap();
+        let guard = store.lock().unwrap();
+        assert_eq!(other.save(Some(&rev), b"mode: direct"), Err(Error::Busy));
+        drop(guard);
+        assert_eq!(other.save(None, b"mode: direct"), Err(Error::Conflict));
+        assert_eq!(other.save(Some(&rev), b"rules: ["), Err(Error::Invalid));
+        let path = dir.path().join(SAVED);
+        store.stage(b"mode: global").unwrap().persist(&path).unwrap();
+        assert_eq!(other.save(Some(&rev), b"mode: direct"), Err(Error::Conflict));
+        assert_eq!(other.saved().unwrap().unwrap().bytes(), b"mode: global");
+        fs::write(&path, b"rules: [").unwrap();
+        assert!(matches!(other.saved(), Err(Error::Invalid)));
+        assert_eq!(other.last_applied().unwrap().unwrap().revision(), rev);
+    }
+}
