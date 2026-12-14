@@ -273,8 +273,13 @@ final class ClashNextStore {
     private(set) var lastProfileDiff: ProfileDiffV2?
     private(set) var isCheckingProfile = false
     private(set) var draftRevision = UUID()
+    private var previousFieldDraft: String?
+    var canUndoField: Bool { previousFieldDraft != nil && sourceDraft != nil && !isCheckingProfile && offlineForEditing }
     private(set) var sourceDraft: String? {
-        didSet { draftRevision = UUID() }
+        didSet {
+            draftRevision = UUID()
+            previousFieldDraft = nil
+        }
     }
     private(set) var sourceFeedback = ""
     private(set) var pendingSourceEdit = false
@@ -340,7 +345,14 @@ final class ClashNextStore {
             return
         }
         updateSourceDraft(result)
+        previousFieldDraft = snapshot
         sourceFeedback = "草稿已更新，待校验并比较。"
+    }
+
+    func undoLastField() {
+        guard canUndoField, let previous = previousFieldDraft else { return }
+        updateSourceDraft(previous)
+        sourceFeedback = "已撤销上次字段修改。"
     }
 
     func previewSourceEdit() async {

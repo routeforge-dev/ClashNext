@@ -634,6 +634,14 @@ private struct ProfileSourceEditor: View {
                 .accessibilityLabel("配置源文本")
                 .accessibilityIdentifier("source-text")
             InstrumentActionRow {
+                if store.canUndoField {
+                    Button { store.undoLastField() } label: {
+                        Image(systemName: "arrow.uturn.backward").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("撤销上次字段修改")
+                    .accessibilityIdentifier("source-undo-field")
+                    .help("撤销上次字段修改")
+                }
                 Button("放弃编辑") { store.updateSourceDraft(nil) }
                     .buttonStyle(InstrumentButtonStyle())
                     .accessibilityIdentifier("source-discard")
