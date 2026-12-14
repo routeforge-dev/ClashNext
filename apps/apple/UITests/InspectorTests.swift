@@ -55,6 +55,19 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
         XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
 
+        let editSource = app.buttons["edit-profile-source"].firstMatch
+        tapMakingVisible(editSource, in: app)
+        let preview = app.buttons["source-preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        preview.tap()
+        let unchanged = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+            "source-feedback", "配置未修改。" )).firstMatch
+        XCTAssertTrue(unchanged.waitForExistence(timeout: 10))
+        app.buttons["source-discard"].firstMatch.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+
         // 3. Start in-process Rust local Mixed runtime (`CNRuntimeHandle`) without VPN entitlements.
         try selectTab("首页", in: app)
         let classification = app.staticTexts["home-classification"].firstMatch
