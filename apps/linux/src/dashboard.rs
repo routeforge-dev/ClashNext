@@ -2,7 +2,7 @@ use crate::{desktop, listener::Listener, profile, service, system_proxy};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::model::RoutingMode;
-use iced::widget::{column, container, row, scrollable, text, Column};
+use iced::widget::{column, container, row, scrollable, text, text_editor, Column};
 use iced::{Element, Font, Length, Size, Task};
 #[path = "dashboard_ui.rs"]
 mod ui;
@@ -28,6 +28,44 @@ const PAGES: [(Page, &str, &str); 6] = [
     (Page::Settings, "SETTINGS", "设置"),
 ];
 type Source = (&'static str, Arc<Vec<u8>>);
+
+const EDIT_LIMIT: usize = 256 * 1024;
+
+struct Draft {
+    content: text_editor::Content,
+    initial: String,
+}
+
+fn edit_candidate(initial: &str, draft: String) -> Result<Vec<u8>, String> {
+    if draft == initial {
+        return Err("配置未修改。".into());
+    }
+    if draft.len() > EDIT_LIMIT || draft.trim().is_empty() {
+        return Err("配置不能为空或超过 256 KiB。".into());
+    }
+    Ok(draft.into_bytes())
+}
+
+fn compare_source(
+    old: &Source,
+    fmt: &'static str,
+    bytes: Vec<u8>,
+    target: String,
+) -> Result<(Source, String), String> {
+    let ir = profile::parse(fmt, &bytes)?;
+    let estimate = cn_rules::RuleCatalog::from_profile(&ir, None, None, None)
+        .ok()
+        .and_then(|catalog| cn_rules::RuleTable::compile_profile(&ir, &catalog).ok())
+        .map(|table| format!("{} B", table.as_cnrb_bytes().len()))
+        .unwrap_or_else(|| "无法估算".into());
+    let targets: Vec<_> = (!target.is_empty()).then_some(target).into_iter().collect();
+    let diff = cn_client::v2::diff_profiles(old.0, &old.1, fmt, &bytes, &targets);
+    if diff["status"] != "ok" {
+        return Err("差异分析失败".into());
+    }
+    let report = serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?;
+    Ok(((fmt, Arc::new(bytes)), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Appearance {
     System,
@@ -83,6 +121,9 @@ enum Message {
     Target(String),
     Trace(Option<u64>),
     Path(String),
+    BeginEdit,
+    Edit(text_editor::Action),
+    DiscardEdit,
     Sample,
     Profile(bool),
     Preview(Result<(Source, String), String>),
@@ -113,6 +154,8 @@ struct Dashboard {
     ticks: u8,
     source: Source,
     preview: Option<Source>,
+    draft: Option<Draft>,
+    starting: bool,
     search: String,
     sort: bool,
     expanded_group: Option<String>,
@@ -163,6 +206,8 @@ pub fn run(
                 listener,
                 source,
                 preview: None,
+                draft: None,
+                starting: false,
                 search: String::new(),
                 sort: false,
                 expanded_group: None,
@@ -318,7 +363,14 @@ impl Dashboard {
             Err(e) => format!("监听失败 · {e}"),
         }
     }
+    fn offline(&self) -> bool {
+        !self.starting && !self.proxy_on && matches!(&*self.listener.state.borrow(), Ok(None))
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.starting && matches!(self.listener.state.has_changed(), Ok(true)) {
+            self.starting = false;
+        }
         match message {
             Message::Tick => return self.tick(),
             Message::Focus(true) => return iced::widget::focus_previous(),
@@ -344,12 +396,17 @@ impl Dashboard {
                 }
             }
             Message::SystemDark(dark) => self.system_dark = dark,
-            Message::Listener(enable) => {
+            Message::Listener(enable) if self.draft.is_none() && !self.starting => {
                 if !enable && self.proxy_on {
                     // Never leave the desktop pointing at a closed port.
                     self.drop_system_proxy();
                 }
-                let _ = self.listener.commands.try_send(enable);
+                if enable && !self.listener_running() {
+                    self.listener.state.mark_unchanged();
+                    self.starting = self.listener.commands.try_send(true).is_ok();
+                } else if !enable {
+                    let _ = self.listener.commands.try_send(false);
+                }
             }
             Message::Doctor if !self.checking && !self.path.is_empty() => {
                 self.checking = true;
@@ -409,14 +466,40 @@ impl Dashboard {
                 );
                 self.trace = serde_json::to_string_pretty(&report).unwrap_or_default();
             }
-            Message::Path(path) if !self.reading => {
+            Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() => {
+                self.preview = None;
+                self.profile_report.clear();
+                if self.source.1.len() > EDIT_LIMIT {
+                    self.profile_report = "编辑上限为 256 KiB。".into();
+                } else if let Ok(source) = std::str::from_utf8(&self.source.1) {
+                    let content = text_editor::Content::with_text(source);
+                    self.draft = Some(Draft { initial: content.text(), content });
+                } else {
+                    self.profile_report = "只能编辑 UTF-8 配置。".into();
+                }
+            }
+            Message::Edit(action) if !self.reading => {
+                if let Some(draft) = self.draft.as_mut() {
+                    if action.is_edit() {
+                        self.preview = None;
+                        self.profile_report.clear();
+                    }
+                    draft.content.perform(action);
+                }
+            }
+            Message::DiscardEdit if !self.reading && self.draft.is_some() => {
+                self.draft = None;
+                self.preview = None;
+                self.profile_report.clear();
+            }
+            Message::Path(path) if !self.reading && self.draft.is_none() => {
                 self.path = path;
                 self.preview = None;
                 self.profile_report.clear();
             }
             // The teaching sample is written to its own file and then previewed like any other
             // profile; applying it still needs the explicit "应用此预览" action.
-            Message::Sample if !self.reading => {
+            Message::Sample if !self.reading && self.draft.is_none() => {
                 let written = Appearance::path()
                     .and_then(|p| p.parent().map(|dir| dir.join("samples")))
                     .and_then(|dir| {
@@ -434,6 +517,10 @@ impl Dashboard {
                 }
             }
             Message::Profile(false) if !self.reading => {
+                if self.draft.is_some() && !self.offline() {
+                    return Task::none();
+                }
+                let draft = self.draft.as_ref().map(|d| edit_candidate(&d.initial, d.content.text()));
                 self.reading = true;
                 self.preview = None;
                 let path = PathBuf::from(&self.path);
@@ -442,32 +529,11 @@ impl Dashboard {
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let bytes = profile::read(&path)?;
-                            let fmt = profile::format(&path);
-                            let ir = profile::parse(fmt, &bytes)?;
-                            let estimate =
-                                cn_rules::RuleCatalog::from_profile(&ir, None, None, None)
-                                    .ok()
-                                    .and_then(|catalog| {
-                                        cn_rules::RuleTable::compile_profile(&ir, &catalog).ok()
-                                    })
-                                    .map(|table| format!("{} B", table.as_cnrb_bytes().len()))
-                                    .unwrap_or_else(|| "无法估算".into());
-                            let targets: Vec<_> =
-                                (!target.is_empty()).then_some(target).into_iter().collect();
-                            let diff =
-                                cn_client::v2::diff_profiles(old.0, &old.1, fmt, &bytes, &targets);
-                            if diff["status"] == "error" {
-                                return Err("差异分析失败".to_string());
-                            }
-                            Ok((
-                                (fmt, Arc::new(bytes)),
-                                format!(
-                                    "{fmt} · CNRB 映像预估 {estimate}\n{}",
-                                    serde_json::to_string_pretty(&diff)
-                                        .map_err(|e| e.to_string())?
-                                ),
-                            ))
+                            let (fmt, bytes) = match draft {
+                                Some(result) => (old.0, result?),
+                                None => (profile::format(&path), profile::read(&path)?),
+                            };
+                            compare_source(&old, fmt, bytes, target)
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -486,6 +552,11 @@ impl Dashboard {
                 };
             }
             Message::Profile(true) if !self.reading => {
+                if self.draft.is_some() && !self.offline() {
+                    self.preview = None;
+                    self.profile_report = "请断开连接并重新比较。".into();
+                    return Task::none();
+                }
                 if let Some(source) = self.preview.take() {
                     self.reading = true;
                     let runtime = self.runtime.clone();
@@ -508,6 +579,7 @@ impl Dashboard {
                 self.profile_report = match result {
                     Ok(source) => {
                         self.source = source;
+                        self.draft = None;
                         "已应用预览的配置".into()
                     }
                     Err(e) => e,
@@ -555,6 +627,7 @@ impl Dashboard {
                 self.routing_note = result;
                 self.sample = self.runtime.snapshot_v2_typed(false);
             }
+            Message::Service(service::Action::Start) if self.draft.is_some() => {}
             Message::Service(action) if !self.service_busy => {
                 self.service_busy = true;
                 return Task::perform(service::control(action), Message::ServiceDone);
@@ -708,7 +781,7 @@ impl Dashboard {
                         "连接"
                     },
                     Tone::Primary,
-                    Some(Message::Listener(!running))
+                    (self.draft.is_none() && !self.starting).then_some(Message::Listener(!running))
                 )
             ]
             .spacing(12)
@@ -1044,11 +1117,30 @@ impl Dashboard {
     }
 
     fn profile(&self) -> Column<'_, Message> {
+        if let Some(draft) = &self.draft {
+            let ready = !self.reading && self.offline();
+            return column![
+                heading("SOURCE", "编辑本次配置副本", 20),
+                row![
+                    action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
+                    action("校验并比较", Tone::Panel, ready.then_some(Message::Profile(false))),
+                    action("确认应用", Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true))),
+                ].spacing(8),
+                caption(if self.reading { "处理中…" } else { "UTF-8 · 256 KiB · 仅本次会话" }),
+                text_editor(&draft.content).height(300).font(CJK).on_action(Message::Edit),
+                mono(&self.profile_report),
+            ].spacing(12);
+        }
         let ready = !self.reading && !self.path.is_empty();
         let preview = ready.then_some(Message::Profile(false));
         column![
             panel(column![
                 heading("LOCAL PROFILE", "本地配置", 20),
+                action(
+                    if self.offline() { "编辑本次配置副本" } else { "断开后可编辑" },
+                    Tone::Panel,
+                    (!self.reading && self.offline()).then_some(Message::BeginEdit),
+                ),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
                 ui::with_submit(
                     input("本地配置文件", &self.path).on_input(Message::Path),
@@ -1290,6 +1382,34 @@ fn startup_proxy_note(backend: system_proxy::Backend) -> String {
         Ok(system_proxy::Release::Clean) => {
             "当前桌面不支持系统代理接管（需要 GNOME 或 KDE Plasma）。".into()
         }
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn draft_limits_are_bytes_and_unchanged_text_is_not_a_candidate() {
+        assert!(edit_candidate("same", "same".into()).is_err());
+        assert!(edit_candidate("old", " \n".into()).is_err());
+        assert!(edit_candidate("old", "界".repeat(EDIT_LIMIT / 3 + 1)).is_err());
+        assert!(edit_candidate("old", "a".repeat(EDIT_LIMIT)).is_ok());
+    }
+
+    #[test]
+    fn comparison_keeps_active_bytes_and_uses_original_format() {
+        let old = ("clash", Arc::new(profile::DEFAULT.to_vec()));
+        let initial = std::str::from_utf8(profile::DEFAULT).unwrap();
+        let invalid = edit_candidate(initial, "rules: [".into()).unwrap();
+        assert!(compare_source(&old, old.0, invalid, String::new()).is_err());
+        let changed = initial.replace("mode: rule", "mode: global");
+        let bytes = edit_candidate(initial, changed.clone()).unwrap();
+        let (candidate, report) = compare_source(&old, old.0, bytes, String::new()).unwrap();
+        assert_eq!(candidate.0, old.0);
+        assert_eq!(candidate.1.as_slice(), changed.as_bytes());
+        assert!(report.contains("\"new_mode\": \"global\""));
+        assert_eq!(old.1.as_slice(), profile::DEFAULT);
     }
 }
 
