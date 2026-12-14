@@ -1,4 +1,6 @@
 //! Shared offline profile contract for the CLI and native clients.
+#[cfg(feature = "profile-store")]
+pub mod profile_store;
 #[cfg(feature = "subscription-fetch")]
 pub mod providers;
 pub mod v2;
