@@ -269,6 +269,20 @@ struct ConnectionSnapshotV2: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+// Intentionally omit URLs, user agents and headers from the UI snapshot.
+struct RequestSummaryV2: Codable, Sendable, Equatable {
+    let seq: UInt64
+    let connection_id: UInt64
+    let `protocol`: String
+    let method: String?
+    let status: UInt16?
+
+    var label: String {
+        ["#\(connection_id)", self.protocol.uppercased(), method ?? "—", status.map { String($0) } ?? "—"]
+            .joined(separator: " / ")
+    }
+}
+
 struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let schema_version: UInt32
     let origin: String
@@ -285,6 +299,7 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let group_order: [String]
     let nodes: [String: RuntimeNodeSnapshotV2]
     let connections: [ConnectionSnapshotV2]
+    let requests: [RequestSummaryV2]?
     let events: [RuntimeEventV2]
 
     var orderedGroups: [GroupSnapshotV2] {
