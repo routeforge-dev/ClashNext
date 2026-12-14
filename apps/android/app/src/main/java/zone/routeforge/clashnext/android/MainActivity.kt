@@ -680,7 +680,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
 
 internal fun settingChanges(diff: JSONObject): List<String> {
     val changes = diff.optJSONObject("setting_changes") ?: return emptyList()
-    return listOf("mixed-port", "allow-lan", "ipv6", "log-level").mapNotNull { key ->
+    return listOf("mixed-port", "allow-lan", "ipv6", "log-level", "dns.enable", "dns.ipv6", "dns.enhanced-mode").mapNotNull { key ->
         val pair = changes.optJSONArray(key) ?: return@mapNotNull null
         if (pair.length() != 2) return@mapNotNull null
         val old = pair.opt(0) as? String ?: return@mapNotNull null
@@ -688,6 +688,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
         fun valid(value: String) = when (key) {
             "mixed-port" -> value.toIntOrNull()?.let { it in 0..65535 && it.toString() == value } == true
             "log-level" -> value in logLevels
+            "dns.enhanced-mode" -> value == "fake-ip" || value == "redir-host"
             else -> value == "true" || value == "false"
         }
         if (old != next && valid(old) && valid(next)) "$key $old → $next" else null
