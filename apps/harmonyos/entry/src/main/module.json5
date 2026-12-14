@@ -37,6 +37,19 @@
         "type": "vpn",
         "srcEntry": "./ets/ClashNextVpn.ets",
         "exported": false
+      },
+      {
+        "name": "ConnectionFormAbility",
+        "type": "form",
+        "srcEntry": "./ets/form/ConnectionFormAbility.ets",
+        "exported": false,
+        "label": "$string:app_name",
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
       }
     ],
     "requestPermissions": [
