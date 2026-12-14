@@ -272,7 +272,10 @@ final class ClashNextStore {
     private(set) var pendingReplacementDiff: ProfileDiffV2?
     private(set) var lastProfileDiff: ProfileDiffV2?
     private(set) var isCheckingProfile = false
-    private(set) var sourceDraft: String?
+    private(set) var draftRevision = UUID()
+    private(set) var sourceDraft: String? {
+        didSet { draftRevision = UUID() }
+    }
     private(set) var sourceFeedback = ""
     private(set) var pendingSourceEdit = false
     private static let sourceLimit = 256 * 1024
@@ -322,18 +325,18 @@ final class ClashNextStore {
         sourceFeedback = ""
     }
 
-    func patchSourceDraft(key: String, value: String) async {
-        guard !isCheckingProfile, offlineForEditing, pendingReplacementProfile == nil,
+    func patchSourceDraft(key: String, value: String, revision: UUID) async {
+        guard revision == draftRevision, !isCheckingProfile, offlineForEditing, pendingReplacementProfile == nil,
               let base = currentProfile, base.format == .clash, let snapshot = sourceDraft else { return }
         isCheckingProfile = true
         let result = await Task.detached(priority: .userInitiated) {
             ProfileInspector.patchClashDraft(snapshot, key: key, value: value)
         }.value
         isCheckingProfile = false
-        guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil,
-              sourceDraft?.utf8.elementsEqual(snapshot.utf8) == true else { return }
+        guard !Task.isCancelled, revision == draftRevision, offlineForEditing, currentProfile == base,
+              pendingReplacementProfile == nil, sourceDraft?.utf8.elementsEqual(snapshot.utf8) == true else { return }
         guard let result else {
-            sourceFeedback = "未更改草稿。请检查顶层字段是否存在、值是否有效且有变化。"
+            sourceFeedback = "草稿未更改。请检查新值是否有效且有变化，或直接编辑源文本。"
             return
         }
         updateSourceDraft(result)

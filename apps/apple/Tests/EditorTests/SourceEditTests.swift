@@ -19,9 +19,56 @@ final class SourceEditTests: XCTestCase {
         XCTAssertTrue(try rows().isEmpty)
     }
 
+    func testFieldPagesUseSourceOrdinalsWithoutValues() throws {
+        let draft = "secret: private\ndns:\n  ipv6: false\nrules:\n"
+            + String(repeating: "  - DOMAIN,private.example,DIRECT\n", count: 33)
+        let first = try XCTUnwrap(ProfileInspector.clashFields(draft, offset: 0))
+        XCTAssertEqual(first.fields.count, 32)
+        XCTAssertEqual(first.total, 34)
+        XCTAssertEqual(first.next, 32)
+        XCTAssertEqual(first.fields.first?.title, "DNS 解析 IPv6")
+        let next = try XCTUnwrap(first.next)
+        let last = try XCTUnwrap(ProfileInspector.clashFields(draft, offset: next))
+        XCTAssertNil(last.next)
+        XCTAssertEqual(last.fields.map(\.path), ["rule.31", "rule.32"])
+        XCTAssertEqual(last.fields.compactMap(\.title), ["规则 32", "规则 33"])
+        for field in first.fields + last.fields {
+            XCTAssertFalse((field.path + field.kind + (field.title ?? "")).contains("private"))
+        }
+        XCTAssertNil(ProfileInspector.clashFields(draft, offset: -1))
+        XCTAssertNil(ProfileInspector.clashFields(draft, offset: 35))
+        XCTAssertNil(ProfileInspector.clashFields("rules: [", offset: 0))
+        XCTAssertNil(ProfileInspector.DraftField(path: "node.0.password", kind: "server").title)
+        XCTAssertNil(ProfileInspector.DraftField(path: "node.0.port", kind: "server").title)
+        XCTAssertEqual(ProfileInspector.DraftField(path: "group.2.member.10", kind: "member").title, "策略组 3 · 成员 11")
+    }
+
+    func testNestedPatchesRoundTripExactBytes() throws {
+        let source = "# 手工 e\u{301}\r\n" + SampleProfiles.primaryClashYAML
+        for (path, before, after) in [
+            ("dns.enable", "true", "false"), ("dns.enhanced-mode", "fake-ip", "redir-host"),
+            ("node.0.server", "tokyo.sample.example", "edge.sample.example"),
+            ("node.1.port", "8443", "8444"), ("group.0.member.0", "自动选择", "REJECT"),
+            ("rule.0", "DOMAIN-SUFFIX,ads.sample.example,REJECT", "DOMAIN-SUFFIX,ads.sample.example,DIRECT")
+        ] {
+            let changed = try XCTUnwrap(ProfileInspector.patchClashDraft(source, key: path, value: after), path)
+            let restored = try XCTUnwrap(ProfileInspector.patchClashDraft(changed, key: path, value: before), path)
+            XCTAssertTrue(restored.utf8.elementsEqual(source.utf8), path)
+        }
+        XCTAssertNil(ProfileInspector.patchClashDraft(source, key: "node.0.port", value: "65536"))
+        XCTAssertNil(ProfileInspector.patchClashDraft(source, key: "rule.0", value: "MATCH,DIRECT\nsecret: x"))
+        let longRule = "DOMAIN-KEYWORD," + String(repeating: "a", count: 300) + ",DIRECT"
+        let draft = "rules:\n  - MATCH,DIRECT # keep\r\n"
+        XCTAssertEqual(ProfileInspector.patchClashDraft(draft, key: "rule.0", value: longRule),
+                       "rules:\n  - \(longRule) # keep\r\n")
+    }
+
     func testInvalidScalarResponsesAreRejected() {
         typealias Patch = ProfileInspector.ScalarPatch
         let bytes = Array("界rule".utf8)
+        let limit = String(repeating: "界", count: 341) + "x"
+        XCTAssertNotNil(Patch(start: 3, end: 7, replacement: limit).applying(to: bytes, requested: limit))
+        XCTAssertNil(Patch(start: 3, end: 7, replacement: limit + "x").applying(to: bytes, requested: limit + "x"))
         for patch in [Patch(start: -1, end: 7, replacement: "global"),
                       Patch(start: 1, end: 7, replacement: "global"),
                       Patch(start: 3, end: 8, replacement: "global"),
@@ -43,14 +90,22 @@ final class SourceEditTests: XCTestCase {
         store.updateSourceDraft(prefix + "mode: 'rule' # keep\r\nmixed-port: 7890\r\nallow-lan: false\r\nipv6: false\r\nlog-level: info" + suffix)
         for (key, value) in [("mode", "direct"), ("mixed-port", "65535"), ("allow-lan", "true"),
                              ("ipv6", "true"), ("log-level", "warning")] {
-            await store.patchSourceDraft(key: key, value: value)
+            await store.patchSourceDraft(key: key, value: value, revision: store.draftRevision)
         }
         let expected = prefix + "mode: 'direct' # keep\r\nmixed-port: 65535\r\nallow-lan: true\r\nipv6: true\r\nlog-level: warning" + suffix
         XCTAssertTrue(store.sourceDraft?.utf8.elementsEqual(expected.utf8) == true)
         for (key, value) in [("mode", "direct"), ("mixed-port", "0"), ("ipv6", "yes"), ("log-level", "bad")] {
-            await store.patchSourceDraft(key: key, value: value)
+            await store.patchSourceDraft(key: key, value: value, revision: store.draftRevision)
             XCTAssertTrue(store.sourceDraft?.utf8.elementsEqual(expected.utf8) == true)
         }
+        let stale = store.draftRevision
+        store.updateSourceDraft(prefix + expected)
+        store.updateSourceDraft(expected)
+        await store.patchSourceDraft(key: "dns.ipv6", value: "true", revision: stale)
+        XCTAssertTrue(store.sourceDraft?.utf8.elementsEqual(expected.utf8) == true)
+        await store.patchSourceDraft(key: "dns.ipv6", value: "true", revision: store.draftRevision)
+        XCTAssertTrue(store.sourceDraft?.utf8.elementsEqual((String(expected.dropLast(5)) + "true").utf8) == true)
+        XCTAssertNil(store.lastProfileDiff)
         XCTAssertNil(store.pendingReplacementDiff)
         store.updateSourceDraft(nil)
         XCTAssertTrue(store.currentProfile == original)
@@ -64,6 +119,7 @@ final class SourceEditTests: XCTestCase {
         let original = try XCTUnwrap(store.currentProfile)
         let source = SampleProfiles.primaryClashYAML
         let changed = source.replacingOccurrences(of: "mode: rule", with: "mode: global")
+            .replacingOccurrences(of: "port: 8443", with: "port: 8444")
         XCTAssertNotEqual(changed, source)
         XCTAssertTrue(original.bytes == Data(source.utf8))
         store.beginSourceEdit()
@@ -83,7 +139,8 @@ final class SourceEditTests: XCTestCase {
         for confirm in [false, true] {
             if store.sourceDraft == nil { store.beginSourceEdit() }
             store.updateSourceDraft(source)
-            await store.patchSourceDraft(key: "mode", value: "global")
+            await store.patchSourceDraft(key: "mode", value: "global", revision: store.draftRevision)
+            await store.patchSourceDraft(key: "node.1.port", value: "8444", revision: store.draftRevision)
             XCTAssertTrue(store.sourceDraft?.utf8.elementsEqual(changed.utf8) == true)
             await store.previewSourceEdit()
             XCTAssertNil(store.sourceDraft)
