@@ -13,13 +13,13 @@ use iced::{
 
 use super::Message;
 
-const COMMAND: Color = color!(0x161616);
-pub(super) const COMMAND_INK: Color = color!(0xEDEDED);
-const COMMAND_CHIP: Color = color!(0x2E2E2E);
-const SIGNAL: Color = color!(0xFFFA00);
-const CUT: u16 = 6;
+const ON_SIGNAL: Color = color!(0x161616);
+pub(super) const COMMAND_INK: Color = color!(0xECEDEF);
+const CUT: u16 = 5;
 
 struct Palette {
+    command: Color,
+    signal: Color,
     paper: Color,
     panel: Color,
     ink: Color,
@@ -29,20 +29,24 @@ struct Palette {
 }
 
 const LIGHT: Palette = Palette {
-    paper: color!(0xF4F4F2),
+    command: color!(0x33353D),
+    signal: color!(0xEBE600),
+    paper: color!(0xF6F5F0),
     panel: color!(0xFFFFFF),
-    ink: color!(0x161616),
-    quiet: color!(0x5C5C5C),
-    rule: color!(0xD9D9D6),
-    chip: color!(0xE4E4E0),
+    ink: color!(0x1E2027),
+    quiet: color!(0x5E5A60),
+    rule: color!(0xCFCCC0),
+    chip: color!(0xECEAE2),
 };
 const DARK: Palette = Palette {
-    paper: color!(0x191919),
-    panel: color!(0x222222),
-    ink: color!(0xEDEDED),
-    quiet: color!(0xA3A3A3),
-    rule: color!(0x353535),
-    chip: color!(0x2E2E2E),
+    command: color!(0x2C2F3B),
+    signal: color!(0xE6E100),
+    paper: color!(0x15161C),
+    panel: color!(0x1D1F27),
+    ink: color!(0xECEDEF),
+    quiet: color!(0xA9ADB8),
+    rule: color!(0x3A3E4C),
+    chip: color!(0x262935),
 };
 
 pub(super) const CJK: Font = Font::with_name("Noto Sans CJK SC");
@@ -101,9 +105,9 @@ pub(super) fn surface(theme: &Theme) -> container::Style {
     }
 }
 
-pub(super) fn command(_: &Theme) -> container::Style {
+pub(super) fn command(theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(COMMAND.into()),
+        background: Some(palette(theme).command.into()),
         text_color: Some(COMMAND_INK),
         ..Default::default()
     }
@@ -228,9 +232,9 @@ impl Tone {
     fn colors(self, theme: &Theme, enabled: bool) -> (Color, Color, Color) {
         let p = palette(theme);
         match self {
-            Self::Destination(false) => (COMMAND_CHIP, COMMAND_INK, COMMAND_INK),
-            Self::Destination(true) => (SIGNAL, COMMAND, COMMAND),
-            Self::Primary | Self::PanelChoice(true) if enabled => (SIGNAL, COMMAND, COMMAND),
+            Self::Destination(false) => (p.command, COMMAND_INK, COMMAND_INK),
+            Self::Destination(true) | Self::Primary if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
+            Self::PanelChoice(true) if enabled => (p.ink, p.paper, p.ink),
             _ => (p.chip, if enabled { p.ink } else { p.quiet }, p.ink),
         }
     }
