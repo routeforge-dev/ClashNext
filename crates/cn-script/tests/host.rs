@@ -1,5 +1,5 @@
 use chrono::DateTime;
-use cn_script::{run_hosted, CronJob, Error, Event, Host, Schedule, Store};
+use cn_script::{run_hosted, CronJob, Error, Event, FileHost, Host, Schedule, Store};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -31,6 +31,54 @@ impl Host for Fixture {
 
 const WRITE: &str = "$persistentStore.write('new','key'); $notification.post('ok'); $done()";
 const READ: &str = "$done($persistentStore.read('key'))";
+
+#[test]
+fn file_host_reopens_isolated_namespaces() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "../profile/script";
+    let mut delivered = Vec::new();
+    {
+        let mut host = FileHost::new(root.path().into(), |name, notice| {
+            assert_eq!(name, id);
+            delivered.push(notice.clone());
+        })
+        .unwrap();
+        run_hosted(&mut host, id, Event::Generic, WRITE, "{}", None).unwrap();
+    }
+    assert_eq!(delivered[0]["title"], "ok");
+    let mut host = FileHost::new(root.path().into(), |_, _| {}).unwrap();
+    assert!(host.load("profile/script").unwrap().is_empty());
+    let mut store = host.load(id).unwrap();
+    assert_eq!(store["key"], "new");
+    store.insert("key".into(), "updated".into());
+    host.replace(id, &store).unwrap();
+    store.insert("key".into(), "x".repeat(131072));
+    assert_eq!(host.replace(id, &store), Err(Error::Size));
+    assert_eq!(host.load(id).unwrap()["key"], "updated");
+    assert_eq!(root.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn malformed_storage_is_not_reset_by_an_invocation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = FileHost::new(root.path().into(), |_, _| panic!()).unwrap();
+    host.replace("a", &Store::new()).unwrap();
+    let file = root.path().read_dir().unwrap().next().unwrap().unwrap();
+    let path = file.path();
+    std::fs::write(&path, "{").unwrap();
+    let result = run_hosted(&mut host, "a", Event::Generic, WRITE, "{}", None);
+    assert_eq!(result, Err(Error::Storage));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    std::fs::write(&path, vec![0; 131073]).unwrap();
+    assert_eq!(host.load("a"), Err(Error::Size));
+    #[cfg(unix)]
+    {
+        let target = root.path().join("other");
+        std::fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(target, path).unwrap();
+        assert_eq!(host.load("a"), Err(Error::Storage));
+    }
+}
 
 #[test]
 fn local_cron_claims_each_absolute_minute_once() {
