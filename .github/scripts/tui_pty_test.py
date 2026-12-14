@@ -495,7 +495,7 @@ rules:
                 # Visit each page, then inspect the connection established before the switch.
                 tui_sess = spawn_pty([cn, "tui", "--control", ctrl_addr, "--refresh-ms", "200"])
                 try:
-                    wait_screen(tui_sess, "Runtime overview")
+                    wait_screen(tui_sess, "实时连接")
                     for key, marker in ((b"\t", "s2-bravo"), (b"4", "Active configuration"),
                                         (b"5", "Runtime diagnostics"), (b"6", "Controller settings")):
                         tui_sess.send(key)
