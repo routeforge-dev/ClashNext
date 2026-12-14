@@ -28,6 +28,7 @@ mod masque;
 mod naive;
 pub mod outbound;
 pub mod packet;
+pub mod path_probe;
 pub mod prober;
 pub mod protocols;
 mod quic_obfs;

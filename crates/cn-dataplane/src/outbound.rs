@@ -1271,6 +1271,13 @@ impl OutboundTable {
             .filter_map(|(name, action)| action.upstream_endpoint().map(|_| name.as_str()))
     }
 
+    /// Configured server endpoint of a leaf proxy node (`None` for built-ins and unknowns).
+    pub(crate) fn node_upstream_endpoint(&self, name: &str) -> Option<&UpstreamEndpoint> {
+        self.nodes
+            .get(name)
+            .and_then(RouteAction::upstream_endpoint)
+    }
+
     /// Collects leaf proxy nodes referenced by automated health groups (`Fallback`,
     /// `UrlTest`, `LoadBalance`, `SmartEwma`) paired with their configured `test_url`.
     pub(crate) fn auto_probe_targets(&self) -> BTreeMap<String, String> {
@@ -1596,6 +1603,7 @@ impl OutboundTable {
                         .map(|e| e.as_str().to_string()),
                     last_sample_unix_ms: ns.and_then(|s| s.last_sample_unix_ms),
                     exit_observation: ns.and_then(|s| s.exit_observation.clone()),
+                    path: None,
                 },
             );
         }
