@@ -44,6 +44,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
@@ -68,7 +71,7 @@ class MainActivity : ComponentActivity() {
         else inspector.feedback = "VPN permission declined. Offline inspection is available."
     }
     private fun startAuthorized() {
-        val p = inspector.profile ?: return
+        val p = inspector.connectableProfile ?: return
         val session = Tunnel.begin(p.bytes) ?: return
         try { startForegroundService(Intent(this, InstrumentVpnService::class.java).setAction(InstrumentVpnService.START)) }
         catch (_: RuntimeException) { Tunnel.finish(session, "VPN could not start.") }
@@ -331,11 +334,16 @@ private val Phase.label: String get() = when (this) {
                             if (inspector.comparison == null) {
                                 Action("打开示例配置", enabled = !inspector.busy && vpn.phase == Phase.Offline,
                                     onClick = inspector::openSample)
+                                if (inspector.profile != null && vpn.phase == Phase.Offline) {
+                                    Action("编辑源文本", enabled = !inspector.busy, onClick = inspector::beginEdit)
+                                    inspector.draft?.let { SourceEditor(inspector, it) }
+                                }
                             }
                             inspector.comparison?.let { diff ->
                                 Diff(diff)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Action("应用变更", Modifier.weight(1f), primary = true) { inspector.resolve(true) }
+                                    Action("应用变更", Modifier.weight(1f), primary = true,
+                                        enabled = !inspector.busy && vpn.phase == Phase.Offline) { inspector.resolve(true) }
                                     Action("保留当前配置", Modifier.weight(1f)) { inspector.resolve(false) }
                                 }
                             }
@@ -489,7 +497,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
                     else -> "断开 VPN"
                 }, Modifier.fillMaxWidth(),
                 enabled = when (vpn.phase) {
-                    Phase.Offline -> inspector.profile != null && inspector.comparison == null && !inspector.busy
+                    Phase.Offline -> inspector.connectableProfile != null
                     Phase.Live, Phase.Starting -> true
                     Phase.Stopping -> false
                 }, primary = vpn.phase == Phase.Offline,
@@ -528,6 +536,28 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
         Reading(label)
         Text(value, style = TextStyle(fontFamily = NumberFace, fontWeight = FontWeight.Bold,
             fontSize = 32.sp, lineHeight = 38.sp, fontFeatureSettings = "tnum"))
+    }
+}
+
+@Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
+    Dialog(onDismissRequest = {}, properties = DialogProperties(
+        dismissOnBackPress = false, dismissOnClickOutside = false,
+        securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionTitle("编辑源文本", "SOURCE")
+                Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
+                    readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                    label = { Text("配置源文本") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Action("放弃编辑", Modifier.weight(1f), enabled = !inspector.busy) { inspector.updateDraft(null) }
+                    Action("校验并比较", Modifier.weight(1f), enabled = !inspector.busy, primary = true,
+                        onClick = inspector::previewEdit)
+                }
+            }
+        }
     }
 }
 

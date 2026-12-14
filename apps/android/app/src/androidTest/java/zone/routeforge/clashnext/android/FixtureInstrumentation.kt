@@ -18,6 +18,54 @@ class FixtureInstrumentation : Instrumentation() {
         start()
     }
 
+    private fun exerciseEditor(uri: android.net.Uri) {
+        lateinit var model: ProfileInspector
+        fun awaitIdle() {
+            repeat(200) {
+                var idle = false
+                runOnMainSync { idle = !model.busy }
+                if (idle) return
+                Thread.sleep(50)
+            }
+            error("Offline profile operation timed out")
+        }
+        runOnMainSync {
+            model = ProfileInspector(targetContext.applicationContext as android.app.Application)
+            model.inspect(uri)
+        }
+        awaitIdle()
+        val changed = "mode: global\n" + payload.decodeToString()
+        runOnMainSync {
+            check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload))
+            model.beginEdit()
+            check(model.draft == payload.decodeToString() && model.connectableProfile == null)
+            model.updateDraft("proxies: [")
+            model.previewEdit()
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.draft == "proxies: [" && model.comparison == null)
+            check(model.feedback == "配置校验失败，原配置未更改。")
+        }
+        for (apply in listOf(false, true)) {
+            runOnMainSync {
+                if (model.draft == null) model.beginEdit()
+                model.updateDraft(changed)
+                model.previewEdit()
+            }
+            awaitIdle()
+            runOnMainSync {
+                check(model.draft == null && model.connectableProfile == null)
+                check(model.comparison?.getString("new_mode") == "global")
+                check(checkNotNull(model.profile).bytes.contentEquals(payload))
+                model.resolve(apply)
+                val expected = if (apply) changed.encodeToByteArray() else payload
+                check(checkNotNull(model.connectableProfile).bytes.contentEquals(expected))
+            }
+        }
+        check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
+    }
+
     override fun onStart() {
         val resolver = targetContext.contentResolver
         val values = ContentValues().apply {
@@ -42,6 +90,17 @@ class FixtureInstrumentation : Instrumentation() {
             check(classifiedCounts(sample) == listOf(3L, 1L, 0L))
             check(classifiedCounts(sample.put("rejected_connections", -1)) == null)
             check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
+            if (filename == "inspector-smoke.yaml") {
+                val old = Profile(0, payload.copyOf(), org.json.JSONObject())
+                val text = payload.decodeToString()
+                val (next, diff) = editedProfile(old, "mode: global\n$text")
+                check(next.format == old.format && next.counts.getInt("groups") == 2)
+                check(diff.getString("old_mode") == "rule" && diff.getString("new_mode") == "global")
+                for (invalid in listOf(text, " ", "proxies: [", "界".repeat(EDIT_LIMIT / 2))) {
+                    check(runCatching { editedProfile(old, invalid) }.isFailure)
+                }
+                check(old.bytes.contentEquals(payload))
+            }
             check(requestSummary(request) == "#42 / HTTPS / — / —")
             check(requestSummary(request.put("method", "GET").put("status", 204)) == "#42 / HTTPS / GET / 204")
             check(Phase.entries.map(::tileLabel) == listOf("未连接", "正在连接", "已连接", "正在断开"))
@@ -63,6 +122,7 @@ class FixtureInstrumentation : Instrumentation() {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 check(resolver.update(uri, values, null, null) == 1)
+                if (filename == "inspector-smoke.yaml") exerciseEditor(uri)
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e
