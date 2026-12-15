@@ -186,7 +186,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       APPLE_TARGET: aarch64-apple-ios
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
@@ -197,7 +197,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       APPLE_TARGET: aarch64-apple-ios-sim
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
