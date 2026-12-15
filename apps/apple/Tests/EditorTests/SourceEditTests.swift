@@ -2,6 +2,85 @@ import XCTest
 @testable import ClashNext_iOS
 
 final class SourceEditTests: XCTestCase {
+    @MainActor
+    func testManagedClashCreateReopenEditAndConflict() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let external = root.appendingPathComponent("input.yaml")
+        let original = "mode: rule\nrules:\n  - MATCH,DIRECT\n"
+        let edited = original.replacingOccurrences(of: "mode: rule", with: "mode: direct")
+        try Data(original.utf8).write(to: external)
+        let copy = ManagedClashCopy(root: root)
+        let store = ClashNextStore(managedRoot: root)
+        await store.refreshTunnelPreferences()
+        await store.importProfileFile(at: external)
+        XCTAssertTrue(store.canSaveManaged)
+        let stale = store.sessionRevision
+        await store.confirmManagedSave(session: stale)
+        XCTAssertEqual(try copy.read(), Data(original.utf8))
+        XCTAssertFalse(store.updatingManaged)
+
+        let reopened = ClashNextStore(managedRoot: root)
+        await reopened.refreshTunnelPreferences()
+        await reopened.openManagedCopy()
+        XCTAssertTrue(reopened.updatingManaged)
+        XCTAssertFalse(reopened.canSaveManaged)
+        XCTAssertEqual(reopened.currentProfile?.bytes, Data(original.utf8))
+        await store.openManagedCopy()
+        XCTAssertTrue(store.pendingManagedOpen)
+        store.discardPendingReplacement()
+        XCTAssertFalse(store.updatingManaged)
+        await store.openManagedCopy()
+        await store.confirmPendingReplacement()
+        for editor in [store, reopened] {
+            editor.beginSourceEdit()
+            editor.updateSourceDraft(edited)
+            await editor.previewSourceEdit()
+            XCTAssertTrue(editor.pendingSourceEdit)
+            await editor.confirmPendingReplacement()
+            XCTAssertTrue(editor.canSaveManaged)
+            XCTAssertTrue(editor.updatingManaged)
+        }
+        await store.confirmManagedSave(session: stale)
+        XCTAssertEqual(try copy.read(), Data(original.utf8))
+        await store.confirmManagedSave(session: store.sessionRevision)
+        XCTAssertFalse(store.canSaveManaged)
+        XCTAssertEqual(try copy.read(), Data(edited.utf8))
+        XCTAssertEqual(try Data(contentsOf: external), Data(original.utf8))
+        await reopened.confirmManagedSave(session: reopened.sessionRevision)
+        XCTAssertTrue(reopened.errorBanner?.contains("版本") == true)
+        XCTAssertEqual(reopened.currentProfile?.bytes, Data(edited.utf8))
+        XCTAssertTrue(reopened.canSaveManaged)
+
+        await store.importProfileFile(at: external)
+        await store.confirmPendingReplacement()
+        XCTAssertFalse(store.updatingManaged)
+        await store.confirmManagedSave(session: store.sessionRevision)
+        XCTAssertTrue(store.errorBanner?.contains("版本") == true)
+        XCTAssertEqual(store.currentProfile?.bytes, Data(original.utf8))
+        XCTAssertEqual(try copy.read(), Data(edited.utf8))
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        XCTAssertFalse(store.isSystemTunnelConnected)
+    }
+
+    @MainActor
+    func testSampleEditsCannotCreateManagedCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = ClashNextStore(managedRoot: root)
+        await store.refreshTunnelPreferences()
+        await store.loadSampleProfile()
+        XCTAssertFalse(store.canSaveManaged)
+        await store.confirmManagedSave(session: store.sessionRevision)
+        store.beginSourceEdit()
+        store.updateSourceDraft("mode: rule\nrules:\n  - MATCH,DIRECT\n")
+        await store.previewSourceEdit()
+        XCTAssertTrue(store.pendingSourceEdit)
+        await store.confirmPendingReplacement()
+        XCTAssertFalse(store.canSaveManaged)
+        await store.confirmManagedSave(session: store.sessionRevision)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testSettingChangeRowsAcceptLegacyDiffAndFilterUnexpectedValues() throws {
         var payload: [String: Any] = ["schema_version": 2, "origin": "offline_profile", "status": "ok",
             "mode_changed": false, "evaluated_targets": 0, "target_changes": [String]()]

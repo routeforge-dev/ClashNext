@@ -21,3 +21,6 @@ cn-rules.workspace = true
 cn-dataplane.workspace = true
 cn-dns.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

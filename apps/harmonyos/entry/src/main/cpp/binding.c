@@ -2,6 +2,7 @@
 #include "cn_profile.h"
 #include "pump.h"
 #include <stdlib.h>
+#include <string.h>
 
 static napi_value error(napi_env env, const char *message) {
     napi_throw_error(env, NULL, message);
@@ -66,6 +67,24 @@ static napi_value patch(napi_env env, napi_callback_info info) {
         return error(env, "Invalid field edit");
     }
     return owned_json(env, cn_profile_patch_json(bytes, length, key, key_len, value, value_len));
+}
+
+static napi_value save_profile(napi_env env, napi_callback_info info) {
+    napi_value args[4];
+    size_t count = 4, dir_len, length, expected_len;
+    void *bytes;
+    char dir[4097], expected[65];
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 3 ||
+        napi_get_value_string_utf8(env, args[0], NULL, 0, &dir_len) != napi_ok ||
+        !dir_len || dir_len >= sizeof(dir) ||
+        napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &dir_len) != napi_ok ||
+        dir[0] != '/' || strlen(dir) != dir_len || !profile_arg(env, args[1], &bytes, &length) ||
+        napi_get_value_string_utf8(env, args[2], NULL, 0, &expected_len) != napi_ok ||
+        (expected_len && expected_len != 64) ||
+        napi_get_value_string_utf8(env, args[2], expected, sizeof(expected), &expected_len) != napi_ok ||
+        strspn(expected, "0123456789abcdef") != expected_len) return error(env, "Invalid save request");
+    return owned_json(env, cn_profile_save_json((const uint8_t *)dir, dir_len, bytes, length,
+        expected_len ? (const uint8_t *)expected : NULL, expected_len));
 }
 
 static napi_value sample(napi_env env, napi_callback_info info) {
@@ -153,6 +172,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "diff", .method = diff },
         { .utf8name = "fields", .method = fields },
         { .utf8name = "patch", .method = patch },
+        { .utf8name = "saveProfile", .method = save_profile },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
         { .utf8name = "start", .method = start },
