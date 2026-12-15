@@ -29,8 +29,9 @@ class FixtureInstrumentation : Instrumentation() {
             }
             error("Offline profile operation timed out")
         }
+        val directory = java.io.File(targetContext.cacheDir, "review-" + java.util.UUID.randomUUID())
         runOnMainSync {
-            model = ProfileInspector(targetContext.applicationContext as android.app.Application)
+            model = ProfileInspector(targetContext.applicationContext as android.app.Application, directory)
             model.inspect(uri)
         }
         awaitIdle()
@@ -126,6 +127,27 @@ class FixtureInstrumentation : Instrumentation() {
                 check(checkNotNull(model.connectableProfile).bytes.contentEquals(expected))
             }
         }
+        runOnMainSync { model.saveManaged(checkNotNull(model.profile)) }
+        awaitIdle()
+        val saved = java.io.File(directory, "profile.yaml")
+        check(saved.readBytes().contentEquals(changed.encodeToByteArray()))
+        runOnMainSync { model.openManaged() }
+        awaitIdle()
+        saved.writeBytes(payload)
+        runOnMainSync {
+            check(model.comparison != null)
+            model.resolve(true)
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.comparison == null && model.feedback.contains("重新比较"))
+            check(checkNotNull(model.connectableProfile).bytes.contentEquals(changed.encodeToByteArray()))
+            model.openManaged()
+        }
+        awaitIdle()
+        runOnMainSync { model.resolve(true) }
+        awaitIdle()
+        runOnMainSync { check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload)) }
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
     }
 
