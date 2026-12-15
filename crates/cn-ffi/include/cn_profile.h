@@ -17,6 +17,12 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+/* Blocking: use a worker thread and a trusted, private staging directory.
+ * Request is UTF-8 JSON (<= 64 KiB); never accept a request from a profile.
+ * Use cn_json_free on the returned status. NULL means invalid input/internal error. */
+char *cn_profile_sync_json(const uint8_t *directory, size_t directory_len,
+                           const uint8_t *request, size_t request_len);
+
 /* Returns the shared teaching sample profile (Clash YAML, fictional nodes, no secrets)
  * as static NUL-terminated UTF-8. Valid for the life of the process; do not free it.
  * Hosts load it as a separate profile named "示例配置 Sample" and never auto-connect. */

@@ -195,6 +195,9 @@ pub fn sync(
     }
     let equal = local.is_some() && local.as_deref() == plaintext.as_ref().map(|p| p.as_slice());
     if local_changed && remote_changed && !equal && local.is_some() {
+        if action == Action::Status {
+            return Ok(Status::Conflict);
+        }
         if let (Some(data), Some((_, tag))) = (&plaintext, &current) {
             return conflict(path, data, tag);
         }
@@ -296,6 +299,22 @@ mod tests {
             path: "https://example.invalid/vault".into(),
             credential_ref: "env:CN_WEBDAV_PASSWORD".into(),
         }
+    }
+
+    #[test]
+    fn conflict_status_does_not_materialize_remote_plaintext() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        std::fs::write(&file, b"mixed-port: 1234\n").unwrap();
+        let remote = Race {
+            changed: Cell::new(true),
+            winner: encrypt(b"mixed-port: 4321\n", b"pw").unwrap(),
+        };
+        assert_eq!(
+            sync(&remote, &file, settings(), b"pw", Action::Status).unwrap(),
+            Status::Conflict
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
