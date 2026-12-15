@@ -1,3 +1,5 @@
+mod script_ffi;
+pub use script_ffi::*;
 mod inspect_ffi;
 pub use inspect_ffi::*;
 pub mod runtime_ffi;

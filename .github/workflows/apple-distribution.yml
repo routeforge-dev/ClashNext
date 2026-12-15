@@ -348,6 +348,7 @@ jobs:
       - name: Build iOS Store Edition libcn_ffi.a and verify zero external bridge symbols
         run: |
           rustup target add --toolchain stable aarch64-apple-ios
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
           cargo +stable build --release --target aarch64-apple-ios -p cn-ffi
           ARCHIVE="target/aarch64-apple-ios/release/libcn_ffi.a"
           test -f "$ARCHIVE"

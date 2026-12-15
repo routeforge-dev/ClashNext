@@ -14,6 +14,7 @@ store_edition = []
 direct_edition = ["cn-dataplane/direct_edition"]
 
 [dependencies]
+cn-script = { path = "../cn-script" }
 cn-client.workspace = true
 serde_json.workspace = true
 cn-ir.workspace = true

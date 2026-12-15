@@ -44,6 +44,11 @@ char *cn_profile_trace_json(uint32_t format, const uint8_t *profile, size_t len,
 char *cn_profile_diff_json(uint32_t old_format, const uint8_t *old_ptr, size_t old_len,
                            uint32_t new_format, const uint8_t *new_ptr, size_t new_len);
 
+/* Offline self-test only. Pass an existing private scratch directory (1..4096
+ * UTF-8 bytes). No external source, transport or OS notification is invoked.
+ * Release the result with cn_json_free. */
+char *cn_script_self_test_json(const uint8_t *dir, size_t dir_len);
+
 /* Free an unmodified JSON result exactly once. NULL is accepted. */
 void cn_json_free(char *json);
 

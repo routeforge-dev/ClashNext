@@ -20,6 +20,14 @@ func inspect(_ profile: [UInt8], _ host: String? = nil, format: UInt32 = CN_FORM
     }
 }
 
+let scriptRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at: scriptRoot, withIntermediateDirectories: false)
+defer { try? FileManager.default.removeItem(at: scriptRoot) }
+let scriptCheck = Array(scriptRoot.path.utf8).withUnsafeBufferPointer {
+    readJSON(cn_script_self_test_json($0.baseAddress, $0.count))
+}
+precondition(scriptCheck["status"] as? String == "ok" && scriptCheck["notifications"] as? Int == 1)
+
 let fixturePath = CommandLine.arguments.dropFirst().first ?? "fixtures/client-contract/cases.json"
 let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: fixturePath))) as! [String: Any]
 let source = Array((fixture["profile_utf8"] as! String).utf8)

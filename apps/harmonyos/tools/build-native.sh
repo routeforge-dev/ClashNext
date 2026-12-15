@@ -18,6 +18,7 @@ done
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$out/clang"
 export CC_aarch64_unknown_linux_ohos="$out/clang" CXX_aarch64_unknown_linux_ohos="$out/clang++"
 export AR_aarch64_unknown_linux_ohos="$tools/llvm-ar" RANLIB_aarch64_unknown_linux_ohos="$tools/llvm-ranlib"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=$OHOS_NATIVE/sysroot -isystem $OHOS_NATIVE/sysroot/usr/include/aarch64-linux-ohos"
 args=(--locked -p cn-ffi --target "$target" --no-default-features --features store_edition)
 cargo +1.82.0 tree "${args[@]}" --edges normal,build --format '{p} {f}' > "$out/features.txt"
 if grep -w direct_edition "$out/features.txt"; then exit 1; fi

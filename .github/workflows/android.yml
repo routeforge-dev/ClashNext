@@ -45,6 +45,8 @@ jobs:
           export AR_x86_64_linux_android="$tools/llvm-ar"
           export RANLIB_aarch64_linux_android="$tools/llvm-ranlib"
           export RANLIB_x86_64_linux_android="$tools/llvm-ranlib"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$tools/../sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--sysroot=$tools/../sysroot"
           rustup target add aarch64-linux-android x86_64-linux-android
           for target in aarch64-linux-android x86_64-linux-android; do
             cargo build --release --target "$target" -p cn-ffi
@@ -54,7 +56,7 @@ jobs:
             symbols=$("$tools/llvm-nm" --defined-only --extern-only --format=just-symbols \
               "target/$target/release/libcn_ffi.a")
             for symbol in cn_profile_inspect_json cn_profile_trace_json cn_profile_diff_json cn_profile_sample \
-              cn_cnrb_query_json cn_compile_cnrb_file cn_json_free \
+              cn_cnrb_query_json cn_compile_cnrb_file cn_json_free cn_script_self_test_json \
               cn_runtime_open cn_runtime_select_group cn_runtime_get_mode \
               cn_runtime_set_mode cn_runtime_reload cn_runtime_stats \
               cn_runtime_memory_warning cn_runtime_snapshot_json cn_runtime_trace_json \
