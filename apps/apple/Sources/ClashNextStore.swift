@@ -707,7 +707,7 @@ final class ClashNextStore {
         if let index = args.firstIndex(of: "--review-page"), args.indices.contains(index + 1) {
             let pages: [String: WorkbenchSection] = [
                 "home": .overview, "policy": .policies, "connections": .connections,
-                "profiles": .profiles, "advanced": .advanced, "settings": .settings
+                "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .settings
             ]
             if let page = pages[args[index + 1]] { selectedSection = page }
         }
