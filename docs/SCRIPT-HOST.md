@@ -30,3 +30,12 @@ untrusted data, not actions or URLs to open. The ABI offers no network, file,
 process or notification callback. It does not auto-import scripts or provide
 background wakeups. A crash before the host commits can cause a replay; the
 entry point does not guarantee exactly-once delivery across crashes.
+
+## Apple development builds
+
+The Rust and Apple CI workflow builds the opt-in Apple settings surface. Use
+explicitly supplied script text and a five-field schedule. Execution is limited
+to the active settings page; it does not continue in the background. State is
+session-local and is not restored after the app exits. Notification delivery
+requires a separate user choice and system authorization. Release builds do not
+enable this experiment.

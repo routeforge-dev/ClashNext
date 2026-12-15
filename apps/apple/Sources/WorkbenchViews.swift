@@ -209,7 +209,11 @@ struct DesktopWorkbenchView: View {
             RouteTracePlaneView(store: store)
             DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
         case .settings:
+            #if CN_NATIVE_SCRIPTS
+            ClientSettingsView(store: store, isScriptSettingsSelected: { store.selectedSection == .settings })
+            #else
             ClientSettingsView(store: store)
+            #endif
         }
     }
 
@@ -1407,6 +1411,9 @@ struct DoctorDiagnosticsPlaneView: View {
 @MainActor
 struct ClientSettingsView: View {
     let store: ClashNextStore
+    #if CN_NATIVE_SCRIPTS
+    let isScriptSettingsSelected: @MainActor () -> Bool
+    #endif
     @AppStorage("client.appearance") private var appearance = ClientAppearance.system
     #if os(macOS)
     @AppStorage("client.menuRate") private var menuRate = false
@@ -1433,6 +1440,11 @@ struct ClientSettingsView: View {
             }
             ProfileSyncPlane(store: store)
             TakeoverSettingsPlane(store: store)
+            #if CN_NATIVE_SCRIPTS
+            if isScriptSettingsSelected() {
+                EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
+            }
+            #endif
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "NETWORK STATUS", title: "网络状态")
                 LabeledContent("监听地址", value: store.snapshot?.takeover.listen_addr ?? "未观测")
