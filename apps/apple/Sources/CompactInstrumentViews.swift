@@ -72,7 +72,11 @@ struct CompactPhoneInstrumentView: View {
                     .buttonStyle(InstrumentButtonStyle())
                     RouteTracePlaneView(store: store)
                     StatusBannersView(store: store)
+                    #if CN_NATIVE_SCRIPTS
+                    ClientSettingsView(store: store, isScriptSettingsSelected: { store.selectedCompactTab == 4 })
+                    #else
                     ClientSettingsView(store: store)
+                    #endif
                     DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
                 }
             }

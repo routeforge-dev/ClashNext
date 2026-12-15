@@ -61,7 +61,7 @@ jobs:
             aarch64-apple-ios-sim)
               export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--target=arm64-apple-ios14.0-simulator -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)" ;;
           esac
-          cargo +stable build --workspace --target "$APPLE_TARGET"
+          cargo +stable build --workspace --features cn-ffi/native_scripts --target "$APPLE_TARGET"
       - name: Exercise signed rule updates and diagnostics on macOS
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         run: cargo +stable test -p cn --test doctor --test update_rules
@@ -80,7 +80,7 @@ jobs:
             *sim) scheme=ClashNext-iOS; destination='generic/platform=iOS Simulator'; products=Debug-iphonesimulator;;
             *) scheme=ClashNext-iOS; destination='generic/platform=iOS'; products=Debug-iphoneos;;
           esac
-          xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme "$scheme" -configuration Debug -destination "$destination" -derivedDataPath "$RUNNER_TEMP/derived" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CN_RUST_LIB_DIR="$PWD/target/$TARGET/debug" build
+          xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme "$scheme" -configuration Debug -destination "$destination" -derivedDataPath "$RUNNER_TEMP/derived" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' CN_RUST_LIB_DIR="$PWD/target/$TARGET/debug" build
           app="$RUNNER_TEMP/derived/Build/Products/$products/$scheme.app"
           if [[ "$scheme" == ClashNext-macOS ]]; then
             info="$app/Contents/Info.plist"
@@ -164,7 +164,7 @@ jobs:
                | select(.name | startswith($family))
                | select($family != "iPad" or (.name | test("12[.]9|13-inch") | not))][0].udid')
             xcrun simctl bootstatus "$device" -b
-            xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
+            xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$RUNNER_TEMP/screens/$family"
             for theme in light dark; do
               xcrun simctl ui "$device" appearance "$theme"
