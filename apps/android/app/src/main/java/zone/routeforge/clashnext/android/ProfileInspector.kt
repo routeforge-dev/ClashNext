@@ -155,7 +155,9 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision) to diff
 }
 
-internal class ProfileInspector(application: Application) : AndroidViewModel(application) {
+internal class ProfileInspector internal constructor(application: Application, private val managedDir: File) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, File(application.noBackupFilesDir, "managed"))
+    private var reviewingManagedFile = false
     var profile by mutableStateOf<Profile?>(null)
         private set
     var comparison by mutableStateOf<JSONObject?>(null)
@@ -234,29 +236,32 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
             else "示例配置不会自动替换当前配置；确认差异后再应用。"
     }
 
-    private val managedDir get() = File(getApplication<Application>().noBackupFilesDir, "managed")
+    private fun readManaged(): ByteArray {
+        val file = File(managedDir, "profile.yaml")
+        if (!file.isFile || file.canonicalFile != file.absoluteFile)
+            throw InputFailure("没有可用的托管副本。")
+        return file.inputStream().use { input ->
+            val size = input.channel.size()
+            if (size !in 1L..LIMIT.toLong()) throw InputFailure("托管副本大小无效。")
+            val data = ByteArray(size.toInt())
+            java.io.DataInputStream(input).readFully(data)
+            if (input.read() != -1) throw InputFailure("托管副本已变化，请重试。")
+            data
+        }
+    }
 
     fun openManaged() = work {
         val old = profile
         if (draft != null || comparison != null || Tunnel.session != null) return@work
         val (next, diff) = withContext(Dispatchers.IO) {
-            val file = File(managedDir, "profile.yaml")
-            if (!file.isFile || file.canonicalFile != file.absoluteFile || file.length() !in 1L..LIMIT.toLong())
-                throw InputFailure("没有可用的托管副本。")
-            val bytes = file.inputStream().use { input ->
-                val size = input.channel.size()
-                if (size !in 1L..LIMIT.toLong()) throw InputFailure("托管副本大小无效。")
-                val data = ByteArray(size.toInt())
-                java.io.DataInputStream(input).readFully(data)
-                if (input.read() != -1) throw InputFailure("托管副本已变化，请重试。")
-                data
-            }
+            val bytes = readManaged()
             val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
             Profile(0, bytes, info.getJSONObject("counts"), managedRevision = info.getString("profile_id")) to old?.let {
                 NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
             }
         }
         if (profile !== old || Tunnel.session != null || draft != null || comparison != null) return@work
+        reviewingManagedFile = diff != null
         if (diff == null) { profile = next; estimate = null } else { candidate = next; comparison = diff }
         feedback = if (diff == null) "已打开托管副本。" else "请确认托管副本的差异。"
     }
@@ -377,6 +382,25 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
 
     fun resolve(apply: Boolean) {
         if (busy || comparison == null || (apply && Tunnel.session != null)) return
+        if (apply && reviewingManagedFile) {
+            val reviewed = candidate ?: return
+            val baseline = profile
+            work {
+                val matches = withContext(Dispatchers.IO) {
+                    try { readManaged().contentEquals(reviewed.bytes) } catch (_: Exception) { false }
+                }
+                if (candidate !== reviewed || profile !== baseline) return@work
+                val accepted = matches && Tunnel.session == null
+                finishReview(accepted)
+                if (!accepted) feedback = "托管副本或连接状态已变化，请重新比较。"
+            }
+            return
+        }
+        finishReview(apply)
+    }
+
+    private fun finishReview(apply: Boolean) {
+        reviewingManagedFile = false
         if (apply) { profile = candidate ?: return; estimate = null }
         candidate = null
         comparison = null
