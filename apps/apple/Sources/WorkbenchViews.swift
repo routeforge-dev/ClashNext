@@ -1433,6 +1433,9 @@ struct ClientSettingsView: View {
             #if CN_NATIVE_SCRIPTS
             if reviewScriptsFirst && isScriptSettingsSelected() {
                 EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
+                    .onAppear {
+                        FileHandle.standardOutput.write(Data("CN_SCRIPT_PANEL_READY\n".utf8))
+                    }
             }
             #endif
             InstrumentPlane {
