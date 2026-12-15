@@ -22,6 +22,7 @@ jobs:
       - name: Check isolated script runtime
         run: |
           cargo +stable clippy -p cn-script --all-targets --no-deps -- -D warnings
+          cargo +stable test -p cn-ffi --features native_scripts script_ffi::tests
           cargo +stable fmt -p cn-script -- --check
       - run: cargo +stable test -p cn-mesh --features direct_edition tail_control
       - uses: actions/setup-go@v5

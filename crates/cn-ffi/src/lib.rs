@@ -1,3 +1,7 @@
+#[cfg(feature = "native_scripts")]
+mod script_ffi;
+#[cfg(feature = "native_scripts")]
+pub use script_ffi::*;
 mod inspect_ffi;
 pub use inspect_ffi::*;
 pub mod runtime_ffi;
