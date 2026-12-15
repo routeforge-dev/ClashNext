@@ -379,6 +379,9 @@ struct Proxy {
     /// Restrict `DIRECT` routes and bootstrap DNS fallback to loopback addresses for deterministic sandboxing.
     #[arg(long)]
     sandbox_loopback: bool,
+    /// Run a local script for the first cleartext HTTP request to a loopback IP.
+    #[arg(long, requires = "sandbox_loopback")]
+    http_request_script: Option<PathBuf>,
     /// Host network as JSON (`{"ssid":..,"bssid":..,"router":..,"kind":"wifi|wired|cellular"}`)
     /// for `SUBNET` rules and `ssid`/`subnet` groups. Unknown when omitted: `SUBNET`
     /// rules never match and network groups use their `default` policy.
@@ -1037,6 +1040,10 @@ fn run() -> Result<Option<Value>, String> {
             Ok(None)
         }
         Command::Proxy(ProxyAction::Serve(args)) => {
+            if args.http_request_script.is_some() && args.engine != CliEngine::RustNative {
+                return Err("--http-request-script requires --engine rust-native".into());
+            }
+            let hook = args.http_request_script.as_deref().map(script::request_hook).transpose()?;
             let state = args
                 .state_dir
                 .clone()
@@ -1260,6 +1267,7 @@ fn run() -> Result<Option<Value>, String> {
                             Limits::default(),
                         )
                         .await?;
+                        let server = server.with_http_request_hook(hook);
                         let proxy_bound = server.local_addr()?;
                         let control_listener = match args.control {
                             Some(ctrl) => {

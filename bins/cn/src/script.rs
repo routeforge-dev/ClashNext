@@ -64,6 +64,34 @@ fn read(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
+pub(super) fn request_hook(path: &Path) -> Result<cn_dataplane::HttpRequestHook, String> {
+    let source = read(path)?;
+    let active = std::sync::Mutex::new(());
+    Ok(std::sync::Arc::new(move |method, host, port| {
+        let Ok(_permit) = active.try_lock() else {
+            return Vec::new();
+        };
+        let input = json!({"request": {"method": method, "host": host.to_string(), "port": port}});
+        let Ok(output) = cn_script::dispatch(cn_script::Event::HttpRequest, &source, &input.to_string(), None) else {
+            return Vec::new();
+        };
+        let Some(result) = output["result"].as_object() else {
+            return Vec::new();
+        };
+        if result.len() != 1 {
+            return Vec::new();
+        }
+        let Some(headers) = result.get("headers").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        if headers.len() > 8 {
+            return Vec::new();
+        }
+        headers.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect::<Option<Vec<_>>>().unwrap_or_default()
+    }))
+}
+
 struct Memory<'a> {
     store: Store,
     notices: &'a RefCell<Vec<Value>>,
