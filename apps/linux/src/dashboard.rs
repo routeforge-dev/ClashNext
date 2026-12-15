@@ -7,6 +7,8 @@ use iced::widget::{column, container, row, scrollable, text, text_editor, Column
 use iced::{Element, Font, Length, Size, Task};
 #[path = "dashboard_ui.rs"]
 mod ui;
+#[path = "profile_sync.rs"]
+mod sync;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{action, caption, empty, figure, heading, input, panel, record, title, Tone, CJK};
 
@@ -169,6 +171,11 @@ enum Message {
     Edit(text_editor::Action),
     DiscardEdit,
     Sample,
+    SyncField(usize, sync::Field),
+    SyncProvider(bool),
+    PathStyle(bool),
+    Sync(&'static str),
+    SyncDone(&'static str, Option<PathBuf>),
     Profile(bool),
     Preview(Result<(Source, String), String>),
     Applied(Result<(Source, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
@@ -198,6 +205,7 @@ struct Dashboard {
     ticks: u8,
     source: Source,
     preview: Option<Source>,
+    sync: sync::Form,
     managed: Option<profile::Managed>,
     draft: Option<Draft>,
     starting: bool,
@@ -253,6 +261,7 @@ pub fn run(
                 source,
                 managed,
                 preview: None,
+                sync: sync::Form::default(),
                 draft: None,
                 starting: false,
                 search: String::new(),
@@ -629,6 +638,27 @@ impl Dashboard {
                         return self.update(Message::Profile(false));
                     }
                     None => self.profile_report = "无法写出示例配置".into(),
+                }
+            }
+            Message::SyncField(index, value) if !self.reading => self.sync.fields[index] = value.0,
+            Message::SyncProvider(s3) if !self.reading => {
+                self.sync = sync::Form { s3, ..Default::default() };
+            }
+            Message::PathStyle(value) if !self.reading => self.sync.path_style = value,
+            Message::Sync(op) if !self.reading && self.draft.is_none() && self.offline() => {
+                self.reading = true;
+                self.preview = None;
+                self.profile_report.clear();
+                let source = (op == "push").then(|| self.source.1.clone());
+                let request = self.sync.take_request();
+                return Task::perform(request.run(op, source), |(note, path)| Message::SyncDone(note, path));
+            }
+            Message::SyncDone(note, path) => {
+                self.reading = false;
+                self.sync.note = note;
+                if let Some(path) = path.and_then(|p| p.into_os_string().into_string().ok()) {
+                    self.path = path;
+                    return self.update(Message::Profile(false));
                 }
             }
             Message::Profile(false) if !self.reading => {
@@ -1446,7 +1476,8 @@ impl Dashboard {
                 } else {
                     record(mono(&self.profile_report))
                 },
-            ])
+            ]),
+            self.sync.view(!self.reading && self.offline(), self.source.0 == "clash"),
         ]
         .spacing(12)
     }

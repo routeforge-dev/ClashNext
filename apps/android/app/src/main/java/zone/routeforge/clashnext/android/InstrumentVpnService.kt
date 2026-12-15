@@ -89,8 +89,10 @@ class InstrumentVpnService : VpnService() {
     private fun serve(s: Session) {
         var handle = 0L
         var note = ""
+        val underlay = UnderlayMonitor(this)
         try {
             if (s.stopping) return
+            underlay.refresh(SystemClock.elapsedRealtime())
             handle = NativeProfile.open(this, s.profile, MTU)
             check(handle != 0L)
             val first = snapshot(handle)
@@ -103,7 +105,7 @@ class InstrumentVpnService : VpnService() {
             if (s.stopping) return
             checkNotNull(builder.establish()).use { tun ->
                 Tunnel.publish(s, first, null, "")
-                pump(s, handle, tun.fileDescriptor)
+                pump(s, handle, tun.fileDescriptor, underlay)
             }
         } catch (failure: Exception) {
             // Record only the failure type and code location, never the profile or packet data.
@@ -113,6 +115,7 @@ class InstrumentVpnService : VpnService() {
         }
         catch (_: LinkageError) { note = "Native library unavailable." }
         finally {
+            underlay.stop()
             if (handle != 0L) NativeProfile.close(handle)
             main.post {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -127,7 +130,7 @@ class InstrumentVpnService : VpnService() {
     }
 
     // Each side retains one complete packet across EAGAIN. Short writes are fatal for L3.
-    private fun pump(s: Session, h: Long, fd: FileDescriptor) {
+    private fun pump(s: Session, h: Long, fd: FileDescriptor, underlay: UnderlayMonitor) {
         val up = ByteArray(MTU); val down = ByteArray(MTU)
         var send = 0; var write = 0; var nextSample = 0L
         var idleDelayMs = 1L
@@ -149,6 +152,7 @@ class InstrumentVpnService : VpnService() {
                 nextSample = 0
             }
             val now = SystemClock.elapsedRealtime()
+            underlay.refresh(now)
             if (now >= nextSample) { Tunnel.publish(s, snapshot(h), trace, note); nextSample = now + 1000 }
             var progressed = false
             if (send == 0) send = nonblocking { Os.read(fd, up, 0, up.size).also { check(it > 0) } }

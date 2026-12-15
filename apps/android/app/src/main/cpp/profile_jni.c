@@ -23,6 +23,25 @@ static jbyteArray result(JNIEnv *env, char *json) {
     cn_json_free(json);
     return out;
 }
+// Underlay JSON contains only ASCII transport names and numeric gateway addresses.
+JNIEXPORT jint JNICALL METHOD(setNetworkContext)(JNIEnv *env, jobject self, jstring json) {
+    if (!json) return (jint)cn_runtime_set_network_context(NULL);
+    const char *text = (*env)->GetStringUTFChars(env, json, NULL);
+    if (!text) return 2;
+    jint status = (jint)cn_runtime_set_network_context(text);
+    (*env)->ReleaseStringUTFChars(env, json, text);
+    return status;
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyteArray directory, jbyteArray request) {
+    Bytes dir = borrow(env, directory, 4096);
+    Bytes data = dir.ptr ? borrow(env, request, 65536) : (Bytes){0};
+    char *json = data.ptr ? cn_profile_sync_json(dir.ptr, dir.len, data.ptr, data.len) : NULL;
+    release(env, data);
+    release(env, dir);
+    return result(env, json);
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt, jbyteArray p) {
     Bytes b = borrow(env, p, CN_MAX_PROFILE_BYTES);
     char *json = b.ptr ? cn_profile_inspect_json(fmt, b.ptr, b.len, NULL, 0) : NULL;

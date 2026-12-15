@@ -3,6 +3,7 @@ package zone.routeforge.clashnext.android
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ContentValues
+import android.net.NetworkCapabilities.*
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Base64
@@ -16,6 +17,55 @@ class FixtureInstrumentation : Instrumentation() {
         payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
         filename = if (arguments?.getString("candidate") == "1") "instrument-next.yaml" else "inspector-smoke.yaml"
         start()
+    }
+
+    private fun exerciseUnderlay() {
+        check(underlayKind { it == TRANSPORT_WIFI } == "wifi")
+        check(underlayKind { it == TRANSPORT_ETHERNET } == "wired")
+        check(underlayKind { it == TRANSPORT_CELLULAR } == "cellular")
+        check(underlayKind { it == TRANSPORT_WIFI || it == TRANSPORT_VPN } == null)
+        check(underlayKind { it == TRANSPORT_WIFI || it == TRANSPORT_CELLULAR } == null)
+        check(underlayKind { false } == null)
+
+        val wifi = """{"kind":"wifi","router":"192.0.2.1"}"""
+        val mobile = """{"kind":"cellular"}"""
+        var current: String? = wifi
+        var attempts = 0
+        var removals = 0
+        lateinit var changed: () -> Unit
+        val sent = mutableListOf<String?>()
+        fun session() = UnderlayMonitor(register = { callback ->
+            if (++attempts == 1) throw SecurityException()
+            changed = callback
+            { removals += 1 }
+        }, sample = { current }, publish = { sent.add(it); 0 })
+        val first = session()
+        first.refresh(0); first.refresh(1)
+        check(attempts == 1 && sent == listOf(null))
+        first.refresh(5_000); first.refresh(5_001)
+        check(attempts == 2 && sent.last() == wifi)
+        val lateWifiEvent = changed
+        current = mobile
+        changed(); first.refresh(5_002)
+        lateWifiEvent(); first.refresh(5_003)
+        check(sent == listOf(null, wifi, mobile))
+        current = null
+        changed(); first.refresh(5_004)
+        check(sent.last() == null)
+        first.stop(); first.stop()
+        current = mobile
+        val second = session()
+        second.refresh(6_000)
+        lateWifiEvent(); first.refresh(60_000); first.stop()
+        check(attempts == 3 && removals == 1 && sent.last() == mobile)
+        second.stop(); second.stop()
+        check(removals == 2 && sent.last() == null)
+        try {
+            check(NativeProfile.setNetworkContext(wifi) == 0)
+            check(NativeProfile.setNetworkContext("""{"kind":"vpn"}""") == 1)
+        } finally {
+            check(NativeProfile.setNetworkContext(null) == 0)
+        }
     }
 
     private fun exerciseEditor(uri: android.net.Uri) {
@@ -280,6 +330,7 @@ class FixtureInstrumentation : Instrumentation() {
                 .contract(2, "offline_profile")
             check(trace.getJSONObject("input").getString("target") == "example.org")
             check(Tunnel.state.value.phase == Phase.Offline && Tunnel.session == null)
+            exerciseUnderlay()
             val diagnosticInput = org.json.JSONObject("""{"schema_version":3,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
             val report = diagnostics(VpnState(Phase.Live, diagnosticInput))
             check("mode_changed" in report && "fixture-private" !in report)

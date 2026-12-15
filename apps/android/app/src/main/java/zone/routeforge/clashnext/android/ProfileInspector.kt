@@ -22,6 +22,7 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
+    external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?
     external fun fields(profile: ByteArray, offset: Int): ByteArray?
     external fun patch(profile: ByteArray, key: ByteArray, value: ByteArray): ByteArray?
@@ -29,6 +30,7 @@ internal object NativeProfile {
     external fun sample(): ByteArray?
     external fun diff(oldFormat: Int, old: ByteArray, newFormat: Int, next: ByteArray): ByteArray?
     external fun estimate(format: Int, profile: ByteArray, target: ByteArray, port: Int, udp: Boolean): ByteArray?
+    external fun setNetworkContext(json: String?): Int
     external fun open(service: VpnService, profile: ByteArray, mtu: Int): Long
     external fun close(handle: Long)
     external fun send(handle: Long, packet: ByteArray, length: Int): Int
@@ -274,6 +276,55 @@ internal class ProfileInspector internal constructor(application: Application, p
         reviewingManagedFile = diff != null
         if (diff == null) { profile = next; estimate = null } else { candidate = next; comparison = diff }
         feedback = if (diff == null) "已打开托管副本。" else "请确认托管副本的差异。"
+    }
+
+    fun syncProfile(old: Profile, request: JSONObject) = work {
+        if (old !== connectableProfileIgnoringBusy() || old.sampleOnly || old.format != 0) return@work
+        val (status, bytes) = withContext(Dispatchers.IO) {
+            val identity = JSONArray(listOf("provider", "endpoint", "username", "region", "bucket", "key", "path_style")
+                .map { request.optString(it) }).toString().encodeToByteArray()
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity)
+            val dir = File(getApplication<Application>().noBackupFilesDir.canonicalFile,
+                "sync-" + hash.joinToString("") { "%02x".format(it) })
+            if ((!dir.isDirectory && !dir.mkdir()) || dir.canonicalFile != dir) throw InputFailure("同步目录不可用。")
+            val file = File(dir, "profile.yaml")
+            if (file.canonicalFile != file) throw InputFailure("同步副本无效。")
+            val temp = File.createTempFile("profile", ".tmp", dir)
+            try {
+                temp.writeBytes(old.bytes)
+                if (!temp.renameTo(file)) throw InputFailure("无法保存同步副本。")
+            } finally { temp.delete() }
+            val input = request.toString().encodeToByteArray()
+            val output = try { NativeProfile.syncProfile(dir.path.encodeToByteArray(), input) }
+                finally { input.fill(0) }
+            val state = output?.let { JSONObject(it.decodeToString()).optString("status") }.orEmpty()
+            val pulled = if (state == "pulled") {
+                if (file.length() !in 1L..LIMIT.toLong()) throw InputFailure("远端配置大小无效。")
+                file.readBytes()
+            } else null
+            state to pulled
+        }
+        if (old !== connectableProfileIgnoringBusy()) return@work
+        if (bytes != null) {
+            val (next, diff) = withContext(Dispatchers.Default) {
+                val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
+                Profile(0, bytes, info.getJSONObject("counts"), managedRevision = old.managedRevision) to
+                    NativeProfile.diff(0, old.bytes, 0, bytes).contract(2, "offline_profile")
+            }
+            if (old !== connectableProfileIgnoringBusy()) return@work
+            reviewingManagedFile = false
+            candidate = next
+            comparison = diff
+        }
+        feedback = when (status) {
+            "pulled" -> "请确认远端配置的差异。"
+            "pushed" -> "已推送加密副本。"
+            "conflict" -> "版本冲突，当前配置未变。"
+            "unchanged" -> "本地和远端版本一致。"
+            "local_changed" -> "本地版本有变更。"
+            "remote_changed" -> "远端版本有变更。"
+            else -> "同步失败，请检查地址、凭据和配置。"
+        }
     }
 
     fun saveManaged(reviewed: Profile) = work {

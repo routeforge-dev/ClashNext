@@ -198,6 +198,35 @@
                 <Button x:Name="Fetch" Content="获取更新并预览" Style="{StaticResource CutButton}" Click="FetchSubscription"/>
               </StackPanel>
             </Border>
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// PROFILE SYNC" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="手动同步" Style="{StaticResource Section}"/>
+                <TextBlock Text="仅 Clash YAML · 本机私有副本为明文，远端加密。拉取后待审阅。" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                <StackPanel x:Name="SyncFields" Spacing="8">
+                  <ComboBox x:Name="SyncProvider" SelectedIndex="0" SelectionChanged="SyncProviderChanged" Header="存储服务">
+                    <ComboBoxItem Content="WebDAV"/><ComboBoxItem Content="S3"/>
+                  </ComboBox>
+                  <TextBox x:Name="SyncTarget" Header="HTTPS 对象地址 / S3 端点（可留空）" PlaceholderText="https://"/>
+                  <TextBox x:Name="DavUser" Header="WebDAV 用户名"/>
+                  <StackPanel x:Name="S3Fields" Spacing="8" Visibility="Collapsed">
+                    <TextBox x:Name="SyncRegion" Header="区域"/>
+                    <TextBox x:Name="SyncBucket" Header="存储桶"/>
+                    <TextBox x:Name="SyncKey" Header="对象键"/>
+                    <CheckBox x:Name="PathStyle" Content="路径式寻址"/>
+                    <PasswordBox x:Name="AccessId" Header="Access Key ID"/>
+                  </StackPanel>
+                  <PasswordBox x:Name="StorageSecret" Header="WebDAV 密码 / S3 Secret Access Key"/>
+                  <PasswordBox x:Name="VaultPassword" Header="同步加密口令"/>
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="副本状态" Tag="status" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                    <Button Content="推送当前配置" Tag="push" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                    <Button Content="拉取并审阅" Tag="pull" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                  </StackPanel>
+                </StackPanel>
+                <TextBlock x:Name="SyncReport" Text="尚未同步" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
           <StackPanel x:Name="Advanced" Visibility="Collapsed" Spacing="12">
             <Border Style="{StaticResource Module}">

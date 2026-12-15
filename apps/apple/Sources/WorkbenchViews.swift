@@ -1431,6 +1431,7 @@ struct ClientSettingsView: View {
                 Toggle("菜单栏显示下载速率", isOn: $menuRate).toggleStyle(InstrumentToggleStyle())
                 #endif
             }
+            ProfileSyncPlane(store: store)
             TakeoverSettingsPlane(store: store)
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "NETWORK STATUS", title: "网络状态")
@@ -1470,6 +1471,30 @@ struct TakeoverSettingsPlane: View {
                 .accessibilityAddTraits(selected == method ? .isSelected : [])
                 .accessibilityIdentifier("takeover-\(method.rawValue)")
             }
+            if current == .tun && draft == nil {
+                InstrumentRule()
+                #if os(macOS) && CN_MACOS_DIRECT
+                Text("Direct 版需由 App 启动隧道，不支持按需连接。")
+                    .font(.caption).foregroundStyle(.secondary)
+                #else
+                Toggle("按需连接", isOn: Binding(
+                    get: { store.onDemandEnabled },
+                    set: { enabled in Task { await store.setOnDemand(enabled) } }
+                ))
+                .toggleStyle(InstrumentToggleStyle())
+                .disabled(store.savingOnDemand || store.isTunnelBusy || (!store.onDemandEnabled && !store.canEnableOnDemand))
+                .accessibilityIdentifier("tunnel-on-demand")
+                Text(store.savingOnDemand ? "正在核对系统规则…" : store.canEnableOnDemand || store.onDemandEnabled
+                     ? "所有网络 · 使用上次保存的 VPN 配置。手动断开或切换接管方式时关闭。"
+                     : "需先连接并授权系统 VPN，且不在编辑配置。")
+                    .font(.caption).foregroundStyle(.secondary)
+                #endif
+                if store.hasOnDemandRules && !store.onDemandEnabled {
+                    Button("清除现有按需规则") { Task { await store.setOnDemand(false) } }
+                        .buttonStyle(InstrumentButtonStyle())
+                        .disabled(store.savingOnDemand || store.isTunnelBusy)
+                }
+            }
             if let draft {
                 InstrumentRule()
                 Text(store.connectionPhase == .on
@@ -1485,6 +1510,7 @@ struct TakeoverSettingsPlane: View {
                         }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .disabled(store.savingOnDemand || store.isTunnelBusy)
                     .accessibilityIdentifier("takeover-save")
                     Button("取消") { self.draft = nil }
                         .buttonStyle(InstrumentButtonStyle())

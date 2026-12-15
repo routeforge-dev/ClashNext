@@ -1,4 +1,6 @@
 export const inspect: (profile: ArrayBuffer) => string;
+/** Blocking, taskpool only. Request contains session credentials. */
+export const syncProfile: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */
 export const saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string;
 export const diff: (before: ArrayBuffer, after: ArrayBuffer) => string;

@@ -9,6 +9,8 @@ import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit } from '../SourceEdit';
 import { OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from '../Profile';
+import taskpool from '@ohos.taskpool';
+import { SyncRequest, syncWorker } from '../ProfileSync';
 
 interface Counts {
   rules: number;
@@ -127,6 +129,19 @@ struct Index {
   @State imported: boolean = false;
   @State sampleOnly: boolean = false;
   @State managed: boolean = false;
+  @State openedSlot: string = '';
+  @State showSync: boolean = false;
+  @State slot: string = '';
+  @State syncMessage: string = '';
+  @State s3: boolean = false;
+  @State endpoint: string = '';
+  @State region: string = '';
+  @State bucket: string = '';
+  @State objectKey: string = '';
+  @State pathStyle: boolean = false;
+  @State syncUser: string = '';
+  @State syncSecret: string = '';
+  @State vaultPassword: string = '';
   private session?: ProfileSession;
   @State editing: boolean = false;
   @State draft: string = '';
@@ -179,10 +194,12 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.clearCredentials();
     clearInterval(this.timer);
   }
 
   aboutToDisappear(): void {
+    this.clearCredentials();
     clearInterval(this.timer);
   }
 
@@ -209,6 +226,7 @@ struct Index {
     this.profile = session.data;
     this.sampleOnly = session.sample;
     this.managed = session.managed();
+    if (!this.managed) this.openedSlot = '';
     this.profileCounts = counts;
     this.imported = true;
     this.decision = '';
@@ -220,26 +238,32 @@ struct Index {
     return this.context.filesDir + '/managed-profile';
   }
 
-  private readCopy(): ArrayBuffer {
-    const dir = this.managedDir();
+  private copyDir(slot: string): string {
+    if (!slot) return this.managedDir();
+    if (!/^[a-z0-9_-]{1,48}$/.test(slot)) throw new Error('invalid slot');
+    return this.context.filesDir + '/sync-' + slot;
+  }
+
+  private readCopy(slot: string = this.openedSlot): ArrayBuffer {
+    const dir = this.copyDir(slot);
     if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(dir + PROFILE).isFile()) throw new Error('invalid copy');
     return readProfile(dir + PROFILE);
   }
 
-  private saveCopy(session: ProfileSession, data: ArrayBuffer): ProfileSession {
+  private saveCopy(session: ProfileSession, data: ArrayBuffer, slot: string = this.openedSlot): ProfileSession {
     return session.save(data, true, (): boolean => this.session === session && this.offline(),
       (bytes: ArrayBuffer, expected: string): string => {
-        const dir = this.managedDir();
+        const dir = this.copyDir(slot);
         if (!expected && !fs.accessSync(dir)) fs.mkdirSync(dir);
         return core.saveProfile(dir, bytes, expected);
       });
   }
 
-  private reviewCopy(open: boolean): void {
+  private reviewCopy(open: boolean, slot: string = ''): void {
     const current = this.session;
     if (this.editing || !this.offline() || (!open && (!current || current.sample || current.managed()))) return;
     try {
-      const data = open ? this.readCopy() : current?.data;
+      const data = open ? this.readCopy(slot) : current?.data;
       if (!data) return;
       const counts = this.inspect(data);
       const review = current && open ? SourceEdit.describe(core.diff(current.data, data)) :
@@ -247,18 +271,22 @@ struct Index {
       if (!this.offline()) throw new Error('online');
       AlertDialog.show({
         title: open ? '打开托管副本？' : '新建托管副本？',
-        message: review + '\n' + (open ? '仅替换当前会话，不会自动连接。' : PLAINTEXT + '已有副本不会被覆盖。'),
+        message: (slot ? `同步副本 / ${slot}\n` : '') + review + '\n' +
+          (open ? '仅替换当前会话，不会自动连接。' : PLAINTEXT + '已有副本不会被覆盖。'),
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: open ? '确认打开' : '确认保存', action: () => {
           try {
             if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
             if (open) {
-              const session = ProfileSession.reopen(data, revisionOf, (): ArrayBuffer => this.readCopy(),
+              const session = ProfileSession.reopen(data, revisionOf, (): ArrayBuffer => this.readCopy(slot),
                 (): boolean => this.offline());
+              this.openedSlot = slot;
               this.publish(session, counts);
               this.feedback = '已离线打开托管副本。';
+              this.showSync = false;
+              this.clearCredentials();
             } else if (current && sameBytes(data, readProfile(this.context.cacheDir + PROFILE))) {
-              this.saveCopy(current, data);
+              this.saveCopy(current, data, slot);
               this.feedback = '已新建副本。重新打开后可编辑托管版本。';
             } else throw new Error('stale');
           } catch (_) {
@@ -268,6 +296,59 @@ struct Index {
       });
     } catch (_) {
       this.feedback = '无法读取或校验配置，已保留当前会话。';
+    }
+  }
+
+  private clearCredentials(): void {
+    this.syncUser = '';
+    this.syncSecret = '';
+    this.vaultPassword = '';
+  }
+
+  private selectProvider(s3: boolean): void {
+    this.clearCredentials();
+    this.s3 = s3;
+    this.endpoint = '';
+    this.syncMessage = '';
+  }
+
+  private async synchronize(action: string): Promise<void> {
+    if (this.editing || !this.offline()) {
+      this.syncMessage = '请先断开 VPN 并结束编辑。';
+      return;
+    }
+    const req: SyncRequest = {
+      action: action, provider: this.s3 ? 's3' : 'webdav', endpoint: this.endpoint.trim(),
+      username: this.syncUser, secret: this.syncSecret, password: this.vaultPassword,
+      region: this.s3 ? this.region.trim() : '', bucket: this.s3 ? this.bucket.trim() : '',
+      key: this.s3 ? this.objectKey.trim() : '', path_style: this.s3 && this.pathStyle
+    };
+    if (!this.slot || !req.endpoint.startsWith('https://') || /[@?#]/.test(req.endpoint) ||
+        !req.username || !req.secret || !req.password || (this.s3 && (!req.region || !req.bucket || !req.key))) {
+      this.syncMessage = '请填写副本标识、无凭据的 HTTPS 地址、完整参数和口令。';
+      return;
+    }
+    this.busy = true;
+    this.feedback = '';
+    this.syncMessage = '正在同步…';
+    try {
+      const dir = this.copyDir(this.slot);
+      const task = new taskpool.Task(syncWorker, dir, JSON.stringify(req));
+      const status = await taskpool.execute(task) as string;
+      switch (status) {
+        case 'unchanged': this.syncMessage = '未检测到变化。'; break;
+        case 'remote_changed': this.syncMessage = '远端有变化。'; break;
+        case 'local_changed': this.syncMessage = '本地有变化，未覆盖。'; break;
+        case 'conflict': this.syncMessage = '版本冲突，未覆盖。可使用新标识拉取远端版本进行比较。'; break;
+        case 'pushed': this.syncMessage = '已推送加密副本。'; break;
+        case 'pulled': this.syncMessage = '已拉取到私有副本，当前会话未切换。请审阅后打开。'; break;
+        case 'busy': this.syncMessage = '另一项同步正在进行。'; break;
+        default: this.syncMessage = '同步失败，请检查副本、远端地址、凭据及配置中是否含敏感字段。';
+      }
+    } catch (_) {
+      this.syncMessage = '无法同步，请检查副本标识和网络。';
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -877,6 +958,77 @@ struct Index {
   }
 
   @Builder
+  syncInput(label: string, value: string, masked: boolean, update: (text: string) => void) {
+    TextInput({ placeholder: label, text: value }).fieldStyle().accessibilityText(label)
+      .type(masked ? InputType.Password : InputType.Normal).enableAutoFill(false)
+      .privacySensitive(true).enabled(!this.busy).onChange((text: string) => {
+        this.syncMessage = '';
+        update(text);
+      })
+  }
+
+  @Builder
+  syncPage() {
+    Column({ space: 12 }) {
+      EfAction({ label: '返回配置', onPress: () => { this.clearCredentials(); this.showSync = false; } })
+      Column({ space: 12 }) {
+        SectionTitle({ title: '手动同步', label: 'PROFILE SYNC' })
+        Detail({ value: '每个标识对应独立的私有明文副本。拉取不会切换会话或连接 VPN。' })
+        this.syncInput('副本标识 / 1–48 位小写字母、数字、_ 或 -', this.slot, false, (v: string) => {
+          this.slot = v;
+          this.feedback = '';
+          this.clearCredentials();
+        })
+        if (this.imported && !this.sampleOnly && !this.managed) {
+          EfAction({ label: '从当前配置新建副本', actionEnabled: !!this.slot && !this.busy && !this.view && !this.vpnAction,
+            onPress: () => { this.reviewCopy(false, this.slot); } })
+        }
+        EfAction({ label: '审阅并打开副本', actionEnabled: !!this.slot && !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.reviewCopy(true, this.slot); } })
+        if (this.feedback) { Detail({ value: this.feedback }) }
+      }.alignItems(HorizontalAlign.Start).panel()
+      Column({ space: 12 }) {
+        SectionTitle({ title: '远端设置', label: 'REMOTE VAULT' })
+        Row({ space: 4 }) {
+          EfAction({ label: 'WebDAV', selected: !this.s3, actionEnabled: !this.busy,
+            onPress: () => { this.selectProvider(false); } }).layoutWeight(1)
+          EfAction({ label: 'S3', selected: this.s3, actionEnabled: !this.busy,
+            onPress: () => { this.selectProvider(true); } }).layoutWeight(1)
+        }.width('100%')
+        this.syncInput(this.s3 ? 'HTTPS 服务端点' : 'HTTPS 文件地址', this.endpoint, false, (v: string) => {
+          this.endpoint = v;
+          this.clearCredentials();
+        })
+        if (this.s3) {
+          this.syncInput('区域 / Region', this.region, false, (v: string) => { this.region = v; })
+          this.syncInput('存储桶 / Bucket', this.bucket, false, (v: string) => { this.bucket = v; })
+          this.syncInput('对象键 / Key', this.objectKey, false, (v: string) => { this.objectKey = v; })
+          Row() {
+            Detail({ value: '路径式寻址 / Path style' }).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.pathStyle }).enabled(!this.busy)
+              .selectedColor($r('app.color.accent')).accessibilityText('路径式寻址')
+              .onChange((on: boolean) => { this.pathStyle = on; this.syncMessage = ''; })
+          }.width('100%')
+        }
+        Detail({ value: '凭据仅限本次会话。远端路径会保存在本地，请勿包含密钥。' })
+        this.syncInput(this.s3 ? 'Access Key ID' : '用户名', this.syncUser, true, (v: string) => { this.syncUser = v; })
+        this.syncInput(this.s3 ? 'Secret Access Key' : '服务密码', this.syncSecret, true, (v: string) => { this.syncSecret = v; })
+        this.syncInput('独立加密口令', this.vaultPassword, true, (v: string) => { this.vaultPassword = v; })
+        if (this.slot) { Detail({ value: `同步副本 / ${this.slot}` }) }
+        EfAction({ label: '检查状态', primary: true, actionEnabled: !this.busy,
+          onPress: () => { this.synchronize('status'); } })
+        Row({ space: 8 }) {
+          EfAction({ label: '推送副本', actionEnabled: !this.busy,
+            onPress: () => { this.synchronize('push'); } }).layoutWeight(1)
+          EfAction({ label: '拉取副本', actionEnabled: !this.busy,
+            onPress: () => { this.synchronize('pull'); } }).layoutWeight(1)
+        }.width('100%')
+        if (this.syncMessage) { Detail({ value: this.syncMessage }) }
+      }.alignItems(HorizontalAlign.Start).panel()
+    }.width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+  }
+
+  @Builder
   profilePage() {
     Column() {
       Column({ space: 12 }) {
@@ -885,7 +1037,7 @@ struct Index {
         if (this.imported) {
           Detail({ value: this.summary })
           if (this.managed) {
-            Detail({ value: '当前为托管副本。手动连接时才写入 VPN 缓存。' })
+            Detail({ value: (this.openedSlot ? `同步副本 / ${this.openedSlot}` : '当前为托管副本') + '。手动连接时才写入 VPN 缓存。' })
           } else if (!this.sampleOnly) {
             EfAction({ label: '保存为托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
               onPress: () => { this.reviewCopy(false); } })
@@ -897,6 +1049,10 @@ struct Index {
         }
         EfAction({ label: '重新打开托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
           onPress: () => { this.reviewCopy(true); } })
+        EfAction({ label: '手动同步 / WebDAV · S3', actionEnabled: !this.busy, onPress: () => {
+          this.feedback = '';
+          this.showSync = true;
+        } })
         Detail({ value: '从设备选择文件，上限为 8 MiB。通过检查后将替换当前配置。' })
         EfAction({ label: '导入配置', actionEnabled: !this.busy, primary: true, onPress: () => { this.choose(); } })
         if (!this.imported) {
@@ -1108,6 +1264,8 @@ struct Index {
         TabContent() {
           if (this.editing) {
             this.sourceEditor()
+          } else if (this.showSync) {
+            Scroll() { this.syncPage() }.align(Alignment.Top)
           } else if (this.showTools) {
             Scroll() { this.tools() }.align(Alignment.Top)
           } else {
@@ -1119,6 +1277,8 @@ struct Index {
         .onChange((index: number) => {
           this.active = index;
           this.showTools = false;
+          this.showSync = false;
+          this.clearCredentials();
           if (index <= 2) { this.refresh(); }
         })
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))

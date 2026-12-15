@@ -42,7 +42,7 @@ fn run(root: &Path, req: &Request) -> Result<Status, SyncError> {
     let action = match req.action.as_str() {
         "push" => Action::Push,
         "pull" => Action::Pull,
-        "status" => Action::Status,
+        "status" => Action::Inspect,
         _ => return Err(SyncError::InvalidState),
     };
     if !root.is_absolute() || !root.is_dir() || root.is_symlink()

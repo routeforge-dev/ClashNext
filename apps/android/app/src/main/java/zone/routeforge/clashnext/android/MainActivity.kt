@@ -345,6 +345,7 @@ private val Phase.label: String get() = when (this) {
                                     var confirming by remember(current) { mutableStateOf(false) }
                                     Action("打开托管副本", enabled = !inspector.busy, onClick = inspector::openManaged)
                                     if (current != null && current.format == 0 && !current.sampleOnly) {
+                                        SyncDialog(inspector, current)
                                         Action("保存托管副本", enabled = !inspector.busy) { confirming = true }
                                         if (confirming) AlertDialog(
                                             onDismissRequest = { confirming = false },
@@ -664,6 +665,57 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
             }
         }
     }
+}
+
+@Composable private fun SyncDialog(inspector: ProfileInspector, current: Profile) {
+    var visible by remember(current) { mutableStateOf(false) }
+    Action("加密同步", enabled = !inspector.busy) { visible = true }
+    if (!visible) return
+    var s3 by remember { mutableStateOf(false) }
+    var pathStyle by remember { mutableStateOf(false) }
+    val values = remember(s3) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val fields = linkedMapOf("endpoint" to if (s3) "HTTPS 服务地址" else "HTTPS 文件地址",
+        "username" to if (s3) "Access Key ID" else "用户名",
+        "secret" to if (s3) "Secret Access Key" else "服务密码", "password" to "同步加密口令")
+    if (s3) fields.putAll(mapOf("region" to "区域", "bucket" to "存储桶", "key" to "对象键"))
+    val enabled = fields.keys.all { !values[it].isNullOrBlank() } && !inspector.busy
+    fun submit(action: String) {
+        val request = org.json.JSONObject().put("action", action)
+            .put("provider", if (s3) "s3" else "webdav").put("path_style", s3 && pathStyle)
+        fields.keys.forEach { request.put(it, values[it]) }
+        values.clear()
+        visible = false
+        inspector.syncProfile(current, request)
+    }
+    AlertDialog(onDismissRequest = { visible = false }, title = { Text("加密同步") },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row {
+                    RadioButton(selected = !s3, onClick = { s3 = false })
+                    Text("WebDAV", Modifier.align(Alignment.CenterVertically))
+                    RadioButton(selected = s3, onClick = { s3 = true })
+                    Text("S3", Modifier.align(Alignment.CenterVertically))
+                }
+                for ((key, label) in fields) {
+                    val secret = key == "password" || key == "secret" || (s3 && key == "username")
+                    OutlinedTextField(values[key].orEmpty(), { values[key] = it.take(4096) },
+                        label = { Text(label) }, singleLine = true,
+                        visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation()
+                            else androidx.compose.ui.text.input.VisualTransformation.None)
+                }
+                if (s3) Row {
+                    Checkbox(pathStyle, { pathStyle = it })
+                    Text("路径式寻址", Modifier.align(Alignment.CenterVertically))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({ submit("status") }, enabled = enabled) { Text("状态") }
+            TextButton({ submit("pull") }, enabled = enabled) { Text("拉取") }
+            TextButton({ submit("push") }, enabled = enabled) { Text("推送") }
+        },
+        dismissButton = { TextButton({ visible = false }) { Text("取消") } })
 }
 
 @Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
