@@ -97,7 +97,9 @@ enum ProfileSync {
         let file = stage.appendingPathComponent("profile.yaml")
         let state = stage.appendingPathComponent("profile.yaml.sync.json")
         try previous?.write(to: state, options: .withoutOverwriting)
-        try base?.bytes.write(to: file, options: .withoutOverwriting)
+        if previous != nil || request.action == .push {
+            try base?.bytes.write(to: file, options: .withoutOverwriting)
+        }
         let ptr = Array(stage.path.utf8).withUnsafeBufferPointer { dir in
             payload.withUnsafeBytes { raw in
                 cn_profile_sync_json(dir.baseAddress, dir.count, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)

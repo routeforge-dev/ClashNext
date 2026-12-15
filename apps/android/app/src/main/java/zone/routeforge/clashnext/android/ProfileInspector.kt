@@ -278,31 +278,52 @@ internal class ProfileInspector internal constructor(application: Application, p
         feedback = if (diff == null) "已打开托管副本。" else "请确认托管副本的差异。"
     }
 
+    private class SyncBaseline(val file: File, val previous: ByteArray?, val next: ByteArray) {
+        fun commit() {
+            if (file.canonicalFile != file || !previous.contentEquals(if (file.exists()) file.readBytes() else null))
+                throw InputFailure("同步版本已变化，请重新拉取。")
+            val tmp = File.createTempFile("baseline", ".tmp", file.parentFile)
+            try {
+                tmp.writeBytes(next)
+                if (!tmp.renameTo(file)) throw InputFailure("保存同步版本失败。")
+            } finally { tmp.delete() }
+        }
+    }
+    private var syncBaseline: SyncBaseline? = null
+
     fun syncProfile(old: Profile, request: JSONObject) = work {
         if (old !== connectableProfileIgnoringBusy() || old.sampleOnly || old.format != 0) return@work
-        val (status, bytes) = withContext(Dispatchers.IO) {
+        val (status, bytes, pending) = withContext(Dispatchers.IO) {
             val identity = JSONArray(listOf("provider", "endpoint", "username", "region", "bucket", "key", "path_style")
                 .map { request.optString(it) }).toString().encodeToByteArray()
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity)
             val dir = File(getApplication<Application>().noBackupFilesDir.canonicalFile,
                 "sync-" + hash.joinToString("") { "%02x".format(it) })
             if ((!dir.isDirectory && !dir.mkdir()) || dir.canonicalFile != dir) throw InputFailure("同步目录不可用。")
-            val file = File(dir, "profile.yaml")
-            if (file.canonicalFile != file) throw InputFailure("同步副本无效。")
-            val temp = File.createTempFile("profile", ".tmp", dir)
+            val baseline = File(dir, "profile.yaml.sync.json")
+            if (baseline.canonicalFile != baseline || baseline.length() > 65536) throw InputFailure("同步版本无效。")
+            val previous = if (baseline.exists()) baseline.readBytes() else null
+            val stage = File(dir, java.util.UUID.randomUUID().toString())
+            if (!stage.mkdir()) throw InputFailure("无法创建暂存目录。")
             try {
-                temp.writeBytes(old.bytes)
-                if (!temp.renameTo(file)) throw InputFailure("无法保存同步副本。")
-            } finally { temp.delete() }
-            val input = request.toString().encodeToByteArray()
-            val output = try { NativeProfile.syncProfile(dir.path.encodeToByteArray(), input) }
-                finally { input.fill(0) }
-            val state = output?.let { JSONObject(it.decodeToString()).optString("status") }.orEmpty()
-            val pulled = if (state == "pulled") {
-                if (file.length() !in 1L..LIMIT.toLong()) throw InputFailure("远端配置大小无效。")
-                file.readBytes()
-            } else null
-            state to pulled
+                val file = File(stage, "profile.yaml")
+                val state = File(stage, baseline.name)
+                if (previous != null) state.writeBytes(previous)
+                if (previous != null || request.getString("action") == "push") file.writeBytes(old.bytes)
+                val input = request.toString().encodeToByteArray()
+                val output = try { NativeProfile.syncProfile(stage.path.encodeToByteArray(), input) }
+                    finally { input.fill(0) }
+                val result = output?.let { JSONObject(it.decodeToString()).optString("status") }.orEmpty()
+                val change = if (state.isFile) SyncBaseline(baseline, previous, state.readBytes()) else null
+                if (request.getString("action") == "push" && result in listOf("pushed", "unchanged"))
+                    requireNotNull(change).commit()
+                val pulled = if (result == "pulled") {
+                    requireNotNull(change)
+                    if (file.length() !in 1L..LIMIT.toLong()) throw InputFailure("远端配置大小无效。")
+                    file.readBytes()
+                } else null
+                Triple(result, pulled, change)
+            } finally { stage.deleteRecursively() }
         }
         if (old !== connectableProfileIgnoringBusy()) return@work
         if (bytes != null) {
@@ -313,6 +334,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             }
             if (old !== connectableProfileIgnoringBusy()) return@work
             reviewingManagedFile = false
+            syncBaseline = pending
             candidate = next
             comparison = diff
         }
@@ -441,6 +463,14 @@ internal class ProfileInspector internal constructor(application: Application, p
 
     fun resolve(apply: Boolean) {
         if (busy || comparison == null || (apply && Tunnel.session != null)) return
+        val pending = syncBaseline
+        if (apply && pending != null) {
+            work {
+                withContext(Dispatchers.IO) { pending.commit() }
+                finishReview(Tunnel.session == null)
+            }
+            return
+        }
         if (apply && reviewingManagedFile) {
             val reviewed = candidate ?: return
             val baseline = profile
@@ -459,6 +489,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     private fun finishReview(apply: Boolean) {
+        syncBaseline = null
         reviewingManagedFile = false
         if (apply) { profile = candidate ?: return; estimate = null }
         candidate = null
