@@ -6,9 +6,11 @@ English · [简体中文](README.zh-CN.md) · [Roadmap](docs/ROADMAP.md) · [Tar
 
 ClashNext is a Rust routing project with native Apple and Android clients. Today you can inspect and convert static Clash/Surge/Sing-box profiles, compile and memory-map `CNRB` v1 binary rule indexes, explain routes, run a split DNS resolver (including `tls://` DNS-over-TLS), synchronize zero-knowledge `CNS1` encrypted vaults, and relay matched TCP/UDP sessions over a loopback Mixed (`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + plain HTTP) listener through `SOCKS5` (TCP/UDP), `HTTP(S) CONNECT`, `Trojan` (TCP/UDP over TLS or WSS), `Shadowsocks AEAD` (TCP/UDP, `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), and `VLESS` (TCP/TLS/WS/HTTPUpgrade) outbounds with `dialer-proxy` (`detour`) multi-hop chaining, `Select` / `Fallback` / `UrlTest` policy groups, Fake-IP domain recovery, live telemetry, atomic hot-reload, and a loopback Clash-compatible HTTP REST controller. The Apple hosts run a loopback Mixed listener and embed a packet tunnel that feeds IPv4 and IPv6 traffic to `UserspaceTunEngine`. **Forwarding through the signed system VPN has not been verified on a Mac or iPhone.** Importing a node for an unimplemented protocol or transport is not evidence that it can carry traffic.
 
-## macOS desktop GUI concept preview
+## Endfield v4 desktop design preview
 
-[![macOS desktop GUI concept with signal flow, traffic, route inspection and live connections](docs/screenshots/desktop-preview.png)](docs/screenshots/desktop-preview.png)
+| Light | Dark |
+| --- | --- |
+| [![Desktop overview in light mode](docs/screenshots/v4-desktop-light.png)](docs/screenshots/v4-desktop-light.png) | [![Desktop overview in dark mode](docs/screenshots/v4-desktop-dark.png)](docs/screenshots/v4-desktop-dark.png) |
 
 ## Try the CLI
 
@@ -63,9 +65,11 @@ Both controllers support diagnostics and group selection with live rules. Profil
 
 ## Platform concept previews
 
-### iOS and Android preview
+### Endfield v4 mobile design preview
 
-[![iOS connection overview and Android proxy selection concepts](docs/screenshots/mobile-preview.png)](docs/screenshots/mobile-preview.png)
+| Light | Dark |
+| --- | --- |
+| [![Mobile home in light mode](docs/screenshots/v4-mobile-light.png)](docs/screenshots/v4-mobile-light.png) | [![Mobile home in dark mode](docs/screenshots/v4-mobile-dark.png)](docs/screenshots/v4-mobile-dark.png) |
 
 ### TUI preview
 
