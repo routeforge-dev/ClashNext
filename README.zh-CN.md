@@ -20,6 +20,15 @@ ClashNext 使用 Rust 共享路由核心，并为 Apple 和 Android 提供原生
 
 [![macOS 运行总览](docs/screenshots/native-macos.png)](docs/screenshots/native-macos.png)
 
+<details>
+<summary>macOS 本地定时脚本设置（实验构建）</summary>
+
+[![macOS 本地定时脚本设置（实验构建）](docs/screenshots/native-macos-script-settings.png)](docs/screenshots/native-macos-script-settings.png)
+
+仅在设置页处于前台时运行。此图来自 GitHub Actions，不代表默认发行版已启用，也不证明系统通知已在真机展示。 [CI](https://github.com/routeforge-dev/ClashNext/actions/runs/49605644945)
+
+</details>
+
 | Linux | Windows |
 | --- | --- |
 | [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
