@@ -20,6 +20,7 @@ import org.json.JSONObject
 
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
+    external fun scriptCheck(directory: ByteArray): ByteArray?
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
     /** Shared teaching sample (fictional nodes, no secrets); never connects on its own. */
     external fun sample(): ByteArray?

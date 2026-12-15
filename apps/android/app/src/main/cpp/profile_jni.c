@@ -23,6 +23,12 @@ static jbyteArray result(JNIEnv *env, char *json) {
     cn_json_free(json);
     return out;
 }
+JNIEXPORT jbyteArray JNICALL METHOD(scriptCheck)(JNIEnv *env, jobject self, jbyteArray directory) {
+    Bytes dir = borrow(env, directory, 4096);
+    char *json = dir.ptr ? cn_script_self_test_json(dir.ptr, dir.len) : NULL;
+    release(env, dir);
+    return result(env, json);
+}
 JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt, jbyteArray p) {
     Bytes b = borrow(env, p, CN_MAX_PROFILE_BYTES);
     char *json = b.ptr ? cn_profile_inspect_json(fmt, b.ptr, b.len, NULL, 0) : NULL;

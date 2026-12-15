@@ -72,6 +72,19 @@ class FixtureInstrumentation : Instrumentation() {
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
     }
 
+    private fun exerciseScriptHost() {
+        val dir = java.io.File(targetContext.cacheDir, "script-" + java.util.UUID.randomUUID())
+        check(dir.mkdir())
+        check(NativeProfile.scriptCheck(byteArrayOf()) == null)
+        repeat(2) {
+            val raw = checkNotNull(NativeProfile.scriptCheck(dir.absolutePath.encodeToByteArray()))
+            val report = org.json.JSONObject(raw.decodeToString(throwOnInvalidSequence = true))
+            check(report.getString("status") == "ok" && report.getBoolean("storage"))
+            check(report.getInt("notifications") == 1)
+        }
+        check(dir.listFiles()?.singleOrNull()?.extension == "json")
+    }
+
     override fun onStart() {
         val resolver = targetContext.contentResolver
         val values = ContentValues().apply {
@@ -81,6 +94,7 @@ class FixtureInstrumentation : Instrumentation() {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         try {
+            exerciseScriptHost()
             val service = targetContext.packageManager.getServiceInfo(
                 android.content.ComponentName(targetContext, InstrumentVpnService::class.java), 0)
             check(!service.exported && service.permission == android.Manifest.permission.BIND_VPN_SERVICE)
