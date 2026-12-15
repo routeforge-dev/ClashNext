@@ -16,11 +16,15 @@ ClashNext 使用 Rust 共享路由核心，并为 Apple 和 Android 提供原生
 
 热更新模式支持通过控制器查看状态和选择策略组。为保留签名规则来源，运行时拒绝配置重载请求。`--rule-state-dir` 与 `--cnrb` 以及直连版的桥接或 `--tail-control` 辅助程序互斥。`--cnrb` 适用于独立的只读规则文件；更新器会循环使用两个规则槽。
 
-## Endfield v4 桌面设计预览
+## Endfield v4 · 桌面客户端
 
-| 浅色 | 深色 |
+[![macOS 运行总览](docs/screenshots/native-macos.png)](docs/screenshots/native-macos.png)
+
+| Linux | Windows |
 | --- | --- |
-| [![桌面总览浅色版](docs/screenshots/v4-desktop-light.png)](docs/screenshots/v4-desktop-light.png) | [![桌面总览深色版](docs/screenshots/v4-desktop-dark.png)](docs/screenshots/v4-desktop-dark.png) |
+| [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
+
+设计稿: [浅色](docs/screenshots/v4-desktop-light.png) · [深色](docs/screenshots/v4-desktop-dark.png)
 
 ## 使用命令行
 
@@ -63,13 +67,13 @@ cn sync pull --output profile.yaml --target https://sync.example.org/vault --pas
 ```
 
 `proxy serve` 仅监听回环地址，同端口自动识别 `SOCKS5`（TCP/UDP）、`HTTP CONNECT` 与明文 HTTP 代理请求，并使用配置规则或 `--cnrb` 内存映射规则路由流量。当前支持 `socks5`（TCP/UDP）、`http`（明文或 TLS）、`trojan`（TLS 或 `ws` 下的 TCP/UDP）、`ss`（TCP/UDP `aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305`）、`vless`（TCP、TLS、`ws` 或 `httpupgrade`）节点、`dialer-proxy`（`detour`）无环多跳代理链、`select` / `fallback` / `url-test` 策略组、回环 `DIRECT` 与 `REJECT`。`--http-controller` 在回环地址提供常量时间 Bearer `secret` 鉴权的 Clash 兼容 REST 接口（`/version`、`/proxies`、`/rules`、`/traffic`、`/configs`、`/memory-warning`）；`sync` 在本地完成 `XChaCha20-Poly1305` + `Argon2id` 零知识加解密并通过原子本地存储或 `https://`（支持 `If-Match` 并发校验）同步。
-## 各平台概念预览
+## Endfield v4 · 手机模拟器
 
-### Endfield v4 手机设计预览
-
-| 浅色 | 深色 |
+| iPhone | Android |
 | --- | --- |
-| [![手机首页浅色版](docs/screenshots/v4-mobile-light.png)](docs/screenshots/v4-mobile-light.png) | [![手机首页深色版](docs/screenshots/v4-mobile-dark.png)](docs/screenshots/v4-mobile-dark.png) |
+| [![ios](docs/screenshots/native-ios.png)](docs/screenshots/native-ios.png) | [![android](docs/screenshots/native-android.png)](docs/screenshots/native-android.png) |
+
+设计稿: [浅色](docs/screenshots/v4-mobile-light.png) · [深色](docs/screenshots/v4-mobile-dark.png)
 
 ### TUI 预览
 
@@ -83,13 +87,9 @@ cn sync pull --output profile.yaml --target https://sync.example.org/vault --pas
 
 [![CLI 概念图，展示命令行从 YAML 配置和 CNRB 索引读取规则并输出 JSON](docs/screenshots/cli-preview.png)](docs/screenshots/cli-preview.png)
 
-### 现有客户端验证
+### 原生客户端验证
 
-| iPhone 模拟器 | macOS 窗口 | Android 模拟器 |
-|---|---|---|
-| [打开并取消文件选择器](https://github.com/felixbennettio/ClashNext/actions/runs/46677643632) | [启动原生应用](https://github.com/felixbennettio/ClashNext/actions/runs/46778482216) | [通过系统选择器导入](https://github.com/felixbennettio/ClashNext/actions/runs/46781269543) |
-
-截图展示配置检查器。Android 尚无 VPN 服务；Windows/Linux 已有命令行，没有原生桌面界面；HarmonyOS NEXT 尚在规划中。
+以上截图来自 GitHub Actions 的桌面会话和移动模拟器。HarmonyOS NEXT 已接入原生模块构建，尚无真机截图。
 
 ## 代码仓库与验证
 
