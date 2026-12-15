@@ -290,6 +290,60 @@ final class ClashNextStore {
     private var openedRevision: String?
     private(set) var pendingManagedOpen = false
     private(set) var sessionRevision = UUID()
+    private var syncIdentity = "remote"
+    private var pendingImportIdentity: String?
+    private(set) var syncReview: ProfileSync.Review?
+    private(set) var syncMessage: String?
+
+    var canSyncProfile: Bool {
+        canOpenManaged && !savingOnDemand && !sampleSession && syncReview == nil
+            && (currentProfile == nil || currentProfile?.format == .clash)
+    }
+
+    func syncProfile(_ request: ProfileSyncRequest) async {
+        guard canSyncProfile, request.ready else { return }
+        let base = currentProfile, session = sessionRevision, identity = syncIdentity
+        isCheckingProfile = true
+        syncMessage = "正在同步…"
+        defer { isCheckingProfile = false }
+        do {
+            let (status, review) = try await Task.detached(priority: .utility) {
+                try ProfileSync.run(request, profileID: identity, base: base)
+            }.value
+            guard session == sessionRevision, !Task.isCancelled else {
+                syncMessage = "会话已变化，请重新检查状态。"
+                return
+            }
+            syncMessage = status.label
+            syncReview = review
+        } catch {
+            syncMessage = "同步未确认，请检查地址、凭据、加密口令和配置。"
+        }
+    }
+
+    func discardSyncReview() {
+        guard !isCheckingProfile else { return }
+        syncReview = nil
+        syncMessage = nil
+    }
+
+    func acceptSyncReview() async {
+        guard canOpenManaged, !savingOnDemand, let review = syncReview else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            try await Task.detached(priority: .utility) { try review.commit() }.value
+            guard offlineForEditing else {
+                syncMessage = "连接状态已变化，未应用配置，请重新拉取。"
+                syncReview = nil
+                return
+            }
+            await applyProfile(review.profile, managedRevision: openedRevision)
+            syncMessage = "已离线应用到当前会话。"
+        } catch {
+            syncMessage = "无法确认同步版本，未应用配置。"
+        }
+    }
 
     init(managedRoot: URL? = nil) {
         managedCopy = ManagedClashCopy(root: managedRoot)
@@ -328,6 +382,8 @@ final class ClashNextStore {
             // Creating a copy does not turn an external import into an opened document.
             if expected != nil { openedRevision = revision }
             sessionRevision = UUID()
+            syncReview = nil
+            syncMessage = nil
             statusBanner = expected == nil ? "已创建托管副本。重新打开后可编辑并更新。" : "已更新托管副本。"
         } catch ManagedClashCopy.Failure.conflict {
             errorBanner = "托管副本已存在或版本已变化。已保留会话，请重新打开并比较。"
@@ -370,6 +426,7 @@ final class ClashNextStore {
                 pendingReplacementProfile = next
                 pendingReplacementDiff = diff
             } else {
+                syncIdentity = "managed"
                 await applyProfile(next, managedRevision: next.report.profile_id)
                 statusBanner = "已离线打开托管副本。"
             }
@@ -384,6 +441,7 @@ final class ClashNextStore {
         case .empty: return true
         case .installed(let manager):
             // A widget may have started the tunnel before our status notification arrives.
+            guard !manager.isOnDemandEnabled else { return false }
             let current = manager.connection.status
             return (current == .invalid || current == .disconnected)
                 && (vpnStatus == .invalid || vpnStatus == .disconnected)
@@ -504,6 +562,14 @@ final class ClashNextStore {
     private var tunnelPreferences = TunnelPreferencesState.unknown
     private(set) var vpnStatus: NEVPNStatus?
     private(set) var isTunnelBusy = false
+    private(set) var savingOnDemand = false
+    var onDemandEnabled: Bool { installedTunnelManager.map(TunnelOnDemand.isEnabled) ?? false }
+    var hasOnDemandRules: Bool { installedTunnelManager.map { !TunnelOnDemand.isClear($0) } ?? false }
+    var canEnableOnDemand: Bool {
+        guard takeoverMethod == .tun, let manager = installedTunnelManager else { return false }
+        return manager.isEnabled && manager.protocolConfiguration?.passwordReference != nil
+            && sourceDraft == nil && !isCheckingProfile && !pendingSourceEdit && !pendingManagedOpen
+    }
     private(set) var vpnEntitlementRequired = false
     private(set) var tunnelNotice: String?
 
@@ -573,6 +639,7 @@ final class ClashNextStore {
     }
 
     var canStartSystemTunnel: Bool {
+        guard !savingOnDemand else { return false }
         guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return false }
         guard currentProfile != nil, !isTunnelBusy, providerBundleID != nil else { return false }
         #if !(os(macOS) && CN_MACOS_DIRECT)
@@ -597,7 +664,7 @@ final class ClashNextStore {
     }
 
     var canStopSystemTunnel: Bool {
-        !isTunnelBusy && (vpnStatus == .connecting || vpnStatus == .connected || vpnStatus == .reasserting)
+        !savingOnDemand && !isTunnelBusy && (vpnStatus == .connecting || vpnStatus == .connected || vpnStatus == .reasserting)
     }
 
     var proxyEnvCommand: String {
@@ -761,11 +828,13 @@ final class ClashNextStore {
             }.value
 
             if existing != nil, let diff = outcome.1 {
+                pendingImportIdentity = url.standardizedFileURL.path
                 pendingReplacementProfile = outcome.0
                 pendingReplacementDiff = diff
                 lastProfileDiff = diff
                 statusBanner = "Diff preview ready for \(outcome.0.sourceName). Confirm replacement to apply."
             } else {
+                syncIdentity = url.standardizedFileURL.path
                 await applyProfile(outcome.0)
                 statusBanner = "Imported \(outcome.0.sourceName)."
             }
@@ -796,6 +865,9 @@ final class ClashNextStore {
         let revision = pendingManagedOpen ? next.report.profile_id : (pendingSourceEdit ? openedRevision : nil)
         let derivedSample = pendingSourceEdit && sampleSession
         if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
+        if pendingManagedOpen { syncIdentity = "managed" }
+        else if !pendingSourceEdit, let pendingImportIdentity { syncIdentity = pendingImportIdentity }
+        pendingImportIdentity = nil
         pendingManagedOpen = false
         pendingSourceEdit = false
         pendingReplacementProfile = nil
@@ -806,6 +878,7 @@ final class ClashNextStore {
 
     func discardPendingReplacement() {
         guard !isCheckingProfile else { return }
+        pendingImportIdentity = nil
         pendingManagedOpen = false
         if pendingSourceEdit { statusBanner = "已保留当前配置。" }
         pendingSourceEdit = false
@@ -868,6 +941,8 @@ final class ClashNextStore {
 
     private func applyProfile(_ profile: InspectedProfile, managedRevision: String? = nil,
                               derivedSample: Bool = false) async {
+        syncReview = nil
+        syncMessage = nil
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
         openedRevision = managedRevision
         sessionRevision = UUID()
@@ -952,7 +1027,7 @@ final class ClashNextStore {
         #endif
         case .tun:
             if canStopSystemTunnel {
-                stopSystemTunnel()
+                await stopSystemTunnel()
             } else {
                 await startSystemTunnel()
                 if vpnStatus != .connected, vpnStatus != .connecting, let notice = tunnelNotice,
@@ -989,9 +1064,16 @@ final class ClashNextStore {
     /// Saves the takeover method. A running connection is stopped and restarted with the new
     /// method; otherwise it applies on the next connect.
     func saveTakeoverMethod(_ method: TakeoverMethod) async {
-        guard method != takeoverMethod else { return }
+        guard method != takeoverMethod, !savingOnDemand, !isTunnelBusy else { return }
         let wasOn = connectionPhase == .on
-        if wasOn { await toggleConnection() }
+        if takeoverMethod == .tun {
+            guard vpnStatus != .disconnecting else { return }
+            if canStopSystemTunnel {
+                guard await stopSystemTunnel() else { return }
+            } else if hasOnDemandRules {
+                guard await setOnDemand(false) else { return }
+            }
+        } else if wasOn { await toggleConnection() }
         takeoverMethod = method
         UserDefaults.standard.set(method.rawValue, forKey: "client.takeover")
         connectionFailure = nil
@@ -1254,6 +1336,27 @@ final class ClashNextStore {
         updateTunnelStatus()
     }
 
+    @discardableResult
+    func setOnDemand(_ enabled: Bool) async -> Bool {
+        guard !savingOnDemand, !isTunnelBusy, !enabled || canEnableOnDemand else { return false }
+        savingOnDemand = true
+        defer { savingOnDemand = false }
+        do {
+            try await TunnelControl.shared.setOnDemand(enabled)
+            await refreshTunnelPreferences()
+            guard let saved = installedTunnelManager,
+                  (enabled ? TunnelOnDemand.isEnabled(saved) : TunnelOnDemand.isClear(saved)) else {
+                errorBanner = "无法确认系统按需连接设置，请检查 VPN 配置。"
+                return false
+            }
+            return true
+        } catch {
+            await refreshTunnelPreferences()
+            errorBanner = "无法保存按需连接，请检查系统 VPN 配置。"
+            return false
+        }
+    }
+
     func startSystemTunnel() async {
         guard canStartSystemTunnel,
               let profile = currentProfile,
@@ -1341,8 +1444,12 @@ final class ClashNextStore {
 
         manager.protocolConfiguration = proto
         manager.localizedDescription = "ClashNext Signal Tunnel"
-        manager.isOnDemandEnabled = false
-        manager.onDemandRules = nil
+        #if os(macOS) && CN_MACOS_DIRECT
+        let keepOnDemand = false
+        #else
+        let keepOnDemand = TunnelOnDemand.isEnabled(manager)
+        #endif
+        TunnelOnDemand.apply(keepOnDemand, to: manager)
         manager.isEnabled = true
 
         let saveError: String? = await withCheckedContinuation { continuation in
@@ -1354,6 +1461,7 @@ final class ClashNextStore {
             #if !(os(macOS) && CN_MACOS_DIRECT)
             _ = await Task.detached { keychain.removeUnreferenced(keychainItem) }.value
             #endif
+            await refreshTunnelPreferences()
             tunnelNotice = "Couldn’t save VPN configuration: \(saveError)"
             return
         }
@@ -1366,6 +1474,7 @@ final class ClashNextStore {
         }
         #else
         guard let activeManager = installedTunnelManager,
+              (keepOnDemand ? TunnelOnDemand.isEnabled(activeManager) : TunnelOnDemand.isClear(activeManager)),
               activeManager.protocolConfiguration?.passwordReference == keychainItem.reference else {
             tunnelNotice = "Couldn’t verify saved NetworkExtension configuration."
             return
@@ -1389,10 +1498,20 @@ final class ClashNextStore {
         }
     }
 
-    func stopSystemTunnel() {
-        guard canStopSystemTunnel, let manager = installedTunnelManager else { return }
-        manager.connection.stopVPNTunnel()
-        updateTunnelStatus()
+    @discardableResult
+    func stopSystemTunnel() async -> Bool {
+        guard canStopSystemTunnel else { return false }
+        savingOnDemand = true
+        defer { savingOnDemand = false }
+        do {
+            _ = try await TunnelControl.shared.disconnect()
+            await refreshTunnelPreferences()
+            return true
+        } catch {
+            await refreshTunnelPreferences()
+            errorBanner = "无法确认已清除按需规则，未请求断开。请检查系统 VPN 配置。"
+            return false
+        }
     }
 
     private func sendTunnelIPC(_ object: [String: Any]) async -> Data? {

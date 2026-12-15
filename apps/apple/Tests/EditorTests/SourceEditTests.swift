@@ -1,7 +1,85 @@
+import Network
+import NetworkExtension
 import XCTest
 @testable import ClashNext_iOS
 
 final class SourceEditTests: XCTestCase {
+    func testSyncIdentityAndEndpointGuards() throws {
+        var request = ProfileSyncRequest(endpoint: "https://example.org/vault", username: "alice", secret: "secret", password: "phrase")
+        XCTAssertTrue(request.ready)
+        let first = try request.slot(profile: "/one/profile.yaml")
+        XCTAssertEqual(first.count, 64)
+        XCTAssertNotEqual(first, try request.slot(profile: "/two/profile.yaml"))
+        request.secret = "changed"
+        XCTAssertEqual(first, try request.slot(profile: "/one/profile.yaml"))
+        for unsafe in ["http://example.org/vault", "https://user:pw@example.org/vault", "https://example.org/vault?token=1"] {
+            request.endpoint = unsafe
+            XCTAssertFalse(request.ready)
+        }
+        request.provider = "s3"
+        request.endpoint = "https://example.org"
+        XCTAssertFalse(request.ready)
+        request.region = "test"
+        request.bucket = "bucket"
+        request.key = "file"
+        XCTAssertTrue(request.ready)
+        XCTAssertNotEqual(first, try request.slot(profile: "/one/profile.yaml"))
+    }
+
+    func testSyncReviewRejectsStaleBaseline() throws {
+        let baseline = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: baseline) }
+        let profile = try ProfileInspector.inspectBytes(Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8),
+            sourceName: "profile.yaml", format: .clash, cnrbOutputURL: nil)
+        let review = ProfileSync.Review(profile: profile, diff: nil, baseline: baseline, previous: nil, next: Data([1]))
+        try Data([2]).write(to: baseline)
+        XCTAssertThrowsError(try review.commit())
+        XCTAssertEqual(try Data(contentsOf: baseline), Data([2]))
+    }
+
+    func testExplicitOnDemandAndRemovalOfDormantRules() {
+        let manager = NETunnelProviderManager()
+        manager.isEnabled = true
+        XCTAssertTrue(TunnelOnDemand.isClear(manager))
+        TunnelOnDemand.apply(true, to: manager)
+        TunnelOnDemand.apply(true, to: manager)
+        XCTAssertTrue(TunnelOnDemand.isEnabled(manager))
+        XCTAssertEqual(manager.onDemandRules?.count, 1)
+        XCTAssertEqual(manager.onDemandRules?.first?.interfaceTypeMatch, .any)
+        manager.isOnDemandEnabled = false
+        XCTAssertFalse(TunnelOnDemand.isEnabled(manager))
+        XCTAssertFalse(TunnelOnDemand.isClear(manager))
+        TunnelOnDemand.apply(false, to: manager)
+        XCTAssertTrue(TunnelOnDemand.isClear(manager))
+        XCTAssertTrue(manager.isEnabled)
+    }
+
+    func testPathReportsOnlyUnambiguousInterfaceKind() {
+        func context(_ interfaces: NWInterface.InterfaceType...) -> String? {
+            NetworkPathContext.json(satisfied: true, uses: interfaces.contains)
+        }
+        XCTAssertEqual(context(.wifi), #"{"kind":"wifi"}"#)
+        XCTAssertEqual(context(.wiredEthernet), #"{"kind":"wired"}"#)
+        XCTAssertEqual(context(.cellular), #"{"kind":"cellular"}"#)
+        XCTAssertNil(context())
+        XCTAssertNil(context(.wifi, .cellular))
+        XCTAssertNil(context(.wifi, .other))
+        XCTAssertNil(context(.loopback))
+    }
+
+    func testPathEventsAfterStopRestartAndLoss() {
+        let old = UUID(), current = UUID()
+        var writes: [String?] = []
+        let wifi = NetworkPathContext.json(satisfied: true) { $0 == .wifi }
+        NetworkPathContext.publish(wifi, token: old, active: nil) { writes.append($0) }
+        NetworkPathContext.publish(wifi, token: old, active: current) { writes.append($0) }
+        XCTAssertTrue(writes.isEmpty)
+        NetworkPathContext.publish(wifi, token: current, active: current) { writes.append($0) }
+        let lost = NetworkPathContext.json(satisfied: false) { $0 == .wifi }
+        NetworkPathContext.publish(lost, token: current, active: current) { writes.append($0) }
+        XCTAssertEqual(writes, [wifi, nil])
+    }
+
     @MainActor
     func testManagedClashCreateReopenEditAndConflict() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

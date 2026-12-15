@@ -87,6 +87,22 @@ static napi_value save_profile(napi_env env, napi_callback_info info) {
         expected_len ? (const uint8_t *)expected : NULL, expected_len));
 }
 
+// Blocking entry point, called exclusively by the ArkTS taskpool worker.
+static napi_value sync_profile(napi_env env, napi_callback_info info) {
+    napi_value args[3];
+    size_t count = 3, dir_len, length;
+    char dir[4097];
+    void *request;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        napi_get_value_string_utf8(env, args[0], NULL, 0, &dir_len) != napi_ok ||
+        !dir_len || dir_len >= sizeof(dir) ||
+        napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &dir_len) != napi_ok ||
+        dir[0] != '/' || strlen(dir) != dir_len ||
+        !profile_arg(env, args[1], &request, &length) || length > 65536)
+        return error(env, "Invalid sync request");
+    return owned_json(env, cn_profile_sync_json((const uint8_t *)dir, dir_len, request, length));
+}
+
 static napi_value sample(napi_env env, napi_callback_info info) {
     (void)info;
     napi_value value;
@@ -173,6 +189,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "fields", .method = fields },
         { .utf8name = "patch", .method = patch },
         { .utf8name = "saveProfile", .method = save_profile },
+        { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
         { .utf8name = "start", .method = start },

@@ -35,6 +35,8 @@ pub enum Action {
     Push,
     Pull,
     Status,
+    /// Report conflicts without creating a decrypted sibling file.
+    Inspect,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -195,7 +197,7 @@ pub fn sync(
     }
     let equal = local.is_some() && local.as_deref() == plaintext.as_ref().map(|p| p.as_slice());
     if local_changed && remote_changed && !equal && local.is_some() {
-        if action == Action::Status {
+        if action == Action::Inspect {
             return Ok(Status::Conflict);
         }
         if let (Some(data), Some((_, tag))) = (&plaintext, &current) {
@@ -216,7 +218,7 @@ pub fn sync(
         )
     };
     match action {
-        Action::Status => Ok(if equal {
+        Action::Status | Action::Inspect => Ok(if equal {
             Status::Unchanged
         } else if remote_changed {
             Status::RemoteChanged
@@ -311,7 +313,7 @@ mod tests {
             winner: encrypt(b"mixed-port: 4321\n", b"pw").unwrap(),
         };
         assert_eq!(
-            sync(&remote, &file, settings(), b"pw", Action::Status).unwrap(),
+            sync(&remote, &file, settings(), b"pw", Action::Inspect).unwrap(),
             Status::Conflict
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

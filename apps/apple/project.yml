@@ -24,7 +24,7 @@ targetTemplates:
         com.apple.ApplicationGroups.iOS: { enabled: 1 }
         com.apple.NetworkExtensions.iOS: { enabled: 1 }
     type: app-extension
-    sources: [Tunnel/PacketTunnelProvider.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift]
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -169,7 +169,7 @@ targets:
   io.routeforge.clashnext.direct.tunnel:
     templates: [DirectMac]
     type: system-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Tunnel/SystemExtension/main.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Tunnel/SystemExtension/main.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.direct.tunnel

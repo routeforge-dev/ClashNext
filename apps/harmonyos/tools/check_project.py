@@ -83,12 +83,15 @@ def check_project():
     assert package['name'] == 'libclashnext.so'
     for source in (ui, service):
         assert "import core from 'libclashnext.so'" in source
-    calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service))
+    worker = (MAIN / 'ets/ProfileSync.ets').read_text()
+    assert 'core.syncProfile(' not in ui + service and 'new taskpool.Task(syncWorker,' in ui
+    assert '@Concurrent\nexport function syncWorker(' in worker and 'core.syncProfile(' in worker
+    calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'saveProfile', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
     binding = (CPP / 'binding.c').read_text()
-    for method in ('fields', 'patch', 'diff', 'save'):
+    for method in ('fields', 'patch', 'diff', 'save', 'sync'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding
     assert 'expected_len ? (const uint8_t *)expected : NULL' in binding
     assert 'saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string' in (package_path / package['types']).read_text()

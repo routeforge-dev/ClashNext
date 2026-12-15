@@ -55,8 +55,32 @@ enum TunnelPhase: String, Sendable, CaseIterable {
     }
 }
 
-/// Drives the installed ClashNext `NETunnelProviderManager` directly. It never
-/// creates or saves a VPN configuration: authorization stays in the app.
+enum TunnelOnDemand {
+    static func isClear(_ manager: NETunnelProviderManager) -> Bool {
+        !manager.isOnDemandEnabled && (manager.onDemandRules ?? []).isEmpty
+    }
+
+    static func isEnabled(_ manager: NETunnelProviderManager) -> Bool {
+        guard manager.isEnabled, manager.isOnDemandEnabled,
+              let rules = manager.onDemandRules, rules.count == 1,
+              let rule = rules.first as? NEOnDemandRuleConnect else { return false }
+        return rule.interfaceTypeMatch == .any && rule.ssidMatch == nil && rule.dnsSearchDomainMatch == nil
+            && rule.dnsServerAddressMatch == nil && rule.probeURL == nil
+    }
+
+    static func apply(_ enabled: Bool, to manager: NETunnelProviderManager) {
+        if enabled {
+            let rule = NEOnDemandRuleConnect()
+            rule.interfaceTypeMatch = .any
+            manager.onDemandRules = [rule]
+        } else {
+            manager.onDemandRules = nil
+        }
+        manager.isOnDemandEnabled = enabled
+    }
+}
+
+/// Only the app installs a configuration. All disconnect surfaces disarm it first.
 actor TunnelControl {
     static let shared = TunnelControl()
 
@@ -92,7 +116,7 @@ actor TunnelControl {
             case .directRequiresApp:
                 "Direct 版需要在 ClashNext 中启动系统扩展。请打开 ClashNext 连接。"
             case .preferences(let message):
-                "无法读取 VPN 配置：\(message)"
+                "VPN 配置操作失败：\(message)"
             case .start(let message):
                 "无法启动系统隧道：\(message)"
             }
@@ -153,8 +177,40 @@ actor TunnelControl {
         #endif
     }
 
+    private func saveOnDemand(_ enabled: Bool, manager: NETunnelProviderManager) async throws -> NETunnelProviderManager {
+        TunnelOnDemand.apply(enabled, to: manager)
+        let failure: String? = await withCheckedContinuation { continuation in
+            manager.saveToPreferences { @Sendable error in
+                continuation.resume(returning: error?.localizedDescription)
+            }
+        }
+        if let failure { throw Failure.preferences(failure) }
+        let saved = try await requireManager()
+        guard enabled ? TunnelOnDemand.isEnabled(saved) : TunnelOnDemand.isClear(saved) else {
+            throw Failure.preferences("无法确认系统按需规则。")
+        }
+        return saved
+    }
+
+    func setOnDemand(_ enabled: Bool) async throws {
+        let manager = try await requireManager()
+        if enabled {
+            #if os(macOS) && CN_MACOS_DIRECT
+            throw Failure.directRequiresApp
+            #else
+            guard manager.isEnabled, manager.protocolConfiguration?.passwordReference != nil else {
+                throw Failure.invalidConfiguration
+            }
+            #endif
+        } else if TunnelOnDemand.isClear(manager) { return }
+        _ = try await saveOnDemand(enabled, manager: manager)
+    }
+
     func disconnect() async throws -> TunnelPhase {
-        guard let manager = try await installedManager() else { return .notConfigured }
+        guard var manager = try await installedManager() else { return .notConfigured }
+        if !TunnelOnDemand.isClear(manager) {
+            manager = try await saveOnDemand(false, manager: manager)
+        }
         let current = TunnelPhase(status: manager.connection.status)
         guard current.isActive else { return current }
         manager.connection.stopVPNTunnel()

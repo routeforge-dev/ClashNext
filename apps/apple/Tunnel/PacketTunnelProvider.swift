@@ -2,6 +2,7 @@ import CNProfile
 import Darwin
 import Dispatch
 import Foundation
+import Network
 import NetworkExtension
 import OSLog
 import Security
@@ -44,6 +45,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var compiledCnrbURL: URL?
     private var timer: DispatchSourceTimer?
     private var memoryPressure: DispatchSourceMemoryPressure?
+    private var pathMonitor: NWPathMonitor?
     private var pollDelay = 10
     private var generation = UUID()
     private var buffer = [UInt8]()
@@ -136,6 +138,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         self.timer = timer
                         timer.resume()
                         self.watchMemoryPressure(token, handle: self.tunHandle)
+                        self.watchNetworkPath(token)
                         self.readPackets(token)
                         completionHandler(nil)
                     }
@@ -471,8 +474,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         cancelTunnelWithError(Failure.packetFlow)
     }
 
+    private func watchNetworkPath(_ token: UUID) {
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let context = NetworkPathContext.json(satisfied: path.status == .satisfied, uses: path.usesInterfaceType)
+            // Cancellation and writes run on the packet queue, including late deliveries.
+            NetworkPathContext.publish(context, token: token, active: self.tunHandle == 0 ? nil : self.generation,
+                                       write: self.publishNetworkContext)
+        }
+        monitor.start(queue: queue)
+    }
+
+    private func publishNetworkContext(_ json: String?) {
+        let result = json?.withCString { cn_runtime_set_network_context($0) } ?? cn_runtime_set_network_context(nil)
+        if result != 0 {
+            logger.error("Network context update rejected")
+            if json != nil { _ = cn_runtime_set_network_context(nil) }
+        }
+    }
+
     private func closeSession() {
         generation = UUID()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        publishNetworkContext(nil)
         timer?.cancel()
         timer = nil
         memoryPressure?.cancel()

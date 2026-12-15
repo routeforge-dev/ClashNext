@@ -18,14 +18,13 @@ cn-ir = { path = "../../crates/cn-ir" }
 cn-rules = { path = "../../crates/cn-rules" }
 iced = { version = "=0.13.1", default-features = false, features = ["advanced", "tiny-skia", "tokio"] }
 serde_json = "1"
+sha2 = "0.10"
+tempfile = "=3.15.0"
 tokio = { version = "1.40", features = ["rt-multi-thread", "process", "time", "signal"] }
 
 # Cargo only honors patches in the active workspace root. Match ../../Cargo.toml.
 [patch.crates-io]
 h3 = { git = "https://github.com/hyperium/h3", rev = "0e54a16df76102809ad99b03663b559dfc203917" }
-
-[dev-dependencies]
-tempfile = "=3.15.0"
 
 [profile.release]
 strip = "symbols"
