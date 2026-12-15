@@ -95,6 +95,9 @@ impl Default for Limits {
 
 /// Optional listener-owned hook for isolated HTTP request metadata.
 pub type HttpRequestHook = Arc<dyn Fn(String, IpAddr, u16) -> Vec<(String, String)> + Send + Sync>;
+/// The rule can only add rejection before a cleartext HTTP upstream dial.
+/// True rejects, false defers to the routing policy, and None means a script error.
+pub type HttpRuleHook = Arc<dyn Fn(String, IpAddr, u16) -> Option<bool> + Send + Sync>;
 /// Optional listener-owned hook for the first cleartext HTTP response.
 pub type HttpResponseHook = Arc<dyn Fn(String, IpAddr, u16, u16) -> Vec<(String, String)> + Send + Sync>;
 type ResponseScript = (HttpResponseHook, String, IpAddr, u16);
@@ -102,6 +105,7 @@ type ResponseScript = (HttpResponseHook, String, IpAddr, u16);
 pub struct MixedServer {
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
+    rule_hook: Option<HttpRuleHook>,
     listener: TcpListener,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
@@ -156,6 +160,7 @@ impl MixedServer {
         Ok(Self {
             request_hook: None,
             response_hook: None,
+            rule_hook: None,
             listener,
             runtime,
             limits,
@@ -176,6 +181,11 @@ impl MixedServer {
         self
     }
 
+    pub fn with_http_rule_hook(mut self, hook: Option<HttpRuleHook>) -> Self {
+        self.rule_hook = hook;
+        self
+    }
+
     pub fn runtime(&self) -> &Arc<ProxyRuntime> {
         &self.runtime
     }
@@ -186,6 +196,7 @@ impl MixedServer {
         let Self {
             request_hook,
             response_hook,
+            rule_hook,
             listener,
             runtime,
             limits,
@@ -212,6 +223,7 @@ impl MixedServer {
                                 limits,
                                 request_hook.clone(),
                                 response_hook.clone(),
+                                rule_hook.clone(),
                             ));
                         }
                         Ok(_) => {},
@@ -284,6 +296,7 @@ async fn serve_client(
     limits: Limits,
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
+    rule_hook: Option<HttpRuleHook>,
 ) {
     let mut guard = runtime.telemetry().enter_session();
     guard.src_ip = Some(peer.ip());
@@ -291,6 +304,7 @@ async fn serve_client(
     let opening = handshake_mixed(
         &mut client, peer.port(), &runtime, &mut guard,
         request_hook.as_ref(), response_hook.as_ref(),
+        rule_hook.as_ref(),
     );
     match timeout(limits.handshake_timeout, opening).await {
         Ok(Ok(Some(SessionMode::Stream {
@@ -446,6 +460,7 @@ async fn handshake_mixed(
     guard: &mut SessionGuard,
     request_hook: Option<&HttpRequestHook>,
     response_hook: Option<&HttpResponseHook>,
+    rule_hook: Option<&HttpRuleHook>,
 ) -> io::Result<Option<SessionMode>> {
     let mut first = [0u8; 1];
     if client.read(&mut first).await? == 0 {
@@ -454,7 +469,7 @@ async fn handshake_mixed(
     match first[0] {
         VERSION => handshake_socks5(client, src_port, runtime, guard).await,
         b if b.is_ascii_alphabetic() => {
-            handshake_http(client, b, src_port, runtime, guard, request_hook, response_hook).await
+            handshake_http(client, b, src_port, runtime, guard, request_hook, response_hook, rule_hook).await
         }
         _ => Ok(None),
     }
@@ -582,6 +597,7 @@ async fn handshake_http(
     guard: &mut SessionGuard,
     request_hook: Option<&HttpRequestHook>,
     response_hook: Option<&HttpResponseHook>,
+    rule_hook: Option<&HttpRuleHook>,
 ) -> io::Result<Option<SessionMode>> {
     let mut buf = Vec::with_capacity(512);
     buf.push(first_byte);
@@ -697,6 +713,23 @@ async fn handshake_http(
                 Host::Ip(ip) if ip.is_loopback() => Some((*ip, request.port)),
                 _ => None,
             };
+            if let (Some(hook), Some((ip, port))) = (rule_hook, endpoint) {
+                let outcome = if let Some(method) = forward_ctx.as_ref().and_then(|ctx| ctx.method.clone()) {
+                    let hook = Arc::clone(hook);
+                    let job = tokio::task::spawn_blocking(move || hook(method, ip, port));
+                    timeout(Duration::from_millis(300), job).await.ok().and_then(Result::ok).flatten()
+                } else {
+                    None
+                };
+                match outcome {
+                    Some(false) => {}
+                    result => {
+                        let status = if result == Some(true) { "403 Forbidden" } else { "503 Service Unavailable" };
+                        send_http_error(client, status).await?;
+                        return Ok(None);
+                    }
+                }
+            }
             match runtime.connect_request_with_context(request, None, forward_ctx.as_ref(), src_port, guard).await {
                 Ok((upstream, _)) => {
                     let mut payload = rewritten_payload;

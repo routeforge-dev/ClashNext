@@ -226,6 +226,9 @@ fn opted_in_http_scripts_add_only_metadata_headers() {
             };
             fs::write(&response, response_source).unwrap();
             command.arg("--http-response-script").arg(&response);
+            let rule = dir.path().join("allow-original.js");
+            fs::write(&rule, "$done(false)").unwrap();
+            command.arg("--http-rule-script").arg(&rule);
         }
         let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -247,4 +250,37 @@ fn opted_in_http_scripts_add_only_metadata_headers() {
         assert_eq!(received.recv_timeout(WAIT).unwrap(), expected.as_bytes());
     }
     echo.join().unwrap();
+}
+
+#[test]
+fn script_rule_only_adds_rejection_and_never_dials_on_error() {
+    let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    origin.set_nonblocking(true).unwrap();
+    let addr = origin.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    let rule = dir.path().join("rule.js");
+    for (source, baseline, status) in [
+        ("$done($request.method === 'GET')", "DIRECT", "403"),
+        ("$done({matched:true})", "DIRECT", "403"),
+        ("$done({matched:false,destination:'ignored'})", "DIRECT", "503"),
+        ("throw Error('rule failure')", "DIRECT", "503"),
+        ("$done({matched:false})", "REJECT", "403"),
+    ] {
+        fs::write(&profile, format!("mixed-port: 0\nrules: ['MATCH,{baseline}']\n")).unwrap();
+        fs::write(&rule, source).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["proxy", "serve", "--sandbox-loopback", "--profile"])
+            .arg(&profile).arg("--http-rule-script").arg(&rule)
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let _daemon = Daemon(child);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+        let ready: Value = serde_json::from_str(&rx.recv_timeout(WAIT).unwrap().unwrap().unwrap()).unwrap();
+        let proxy: SocketAddr = ready["listening"].as_str().unwrap().parse().unwrap();
+        let response = proxy_get(proxy, &format!("http://{addr}/"), "test");
+        assert!(response.starts_with(&format!("HTTP/1.1 {status}")), "{response}");
+        assert_eq!(origin.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 }

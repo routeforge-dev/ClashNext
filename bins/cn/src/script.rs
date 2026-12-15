@@ -86,6 +86,25 @@ pub(super) fn response_hook(path: &Path) -> Result<cn_dataplane::HttpResponseHoo
     }))
 }
 
+pub(super) fn rule_hook(path: &Path) -> Result<cn_dataplane::HttpRuleHook, String> {
+    let source = read(path)?;
+    let active = std::sync::Mutex::new(());
+    Ok(std::sync::Arc::new(move |method, host, port| {
+        let _permit = active.try_lock().ok()?;
+        let input = json!({"request": {"method": method, "host": host.to_string(), "port": port}});
+        let output = cn_script::dispatch(cn_script::Event::Rule, &source, &input.to_string(), None).ok()?;
+        let result = output.get("result")?;
+        if let Some(matched) = result.as_bool() {
+            return Some(matched);
+        }
+        let fields = result.as_object()?;
+        if fields.len() != 1 {
+            return None;
+        }
+        fields.get("matched")?.as_bool()
+    }))
+}
+
 fn header_script(event: cn_script::Event, source: &str, input: Value) -> Vec<(String, String)> {
     let Ok(output) = cn_script::dispatch(event, source, &input.to_string(), None) else {
         return Vec::new();

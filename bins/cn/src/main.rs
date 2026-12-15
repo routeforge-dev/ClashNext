@@ -385,6 +385,9 @@ struct Proxy {
     /// Run an offline script for the first cleartext HTTP response from a loopback IP.
     #[arg(long, requires = "sandbox_loopback")]
     http_response_script: Option<PathBuf>,
+    /// Add a local rejection rule before dialing a cleartext HTTP loopback target.
+    #[arg(long, requires = "sandbox_loopback")]
+    http_rule_script: Option<PathBuf>,
     /// Host network as JSON (`{"ssid":..,"bssid":..,"router":..,"kind":"wifi|wired|cellular"}`)
     /// for `SUBNET` rules and `ssid`/`subnet` groups. Unknown when omitted: `SUBNET`
     /// rules never match and network groups use their `default` policy.
@@ -1043,12 +1046,13 @@ fn run() -> Result<Option<Value>, String> {
             Ok(None)
         }
         Command::Proxy(ProxyAction::Serve(args)) => {
-            if (args.http_request_script.is_some() || args.http_response_script.is_some())
+            if (args.http_request_script.is_some() || args.http_response_script.is_some() || args.http_rule_script.is_some())
                 && args.engine != CliEngine::RustNative {
                 return Err("HTTP event scripts require --engine rust-native".into());
             }
             let hook = args.http_request_script.as_deref().map(script::request_hook).transpose()?;
             let response_hook = args.http_response_script.as_deref().map(script::response_hook).transpose()?;
+            let rule_hook = args.http_rule_script.as_deref().map(script::rule_hook).transpose()?;
             let state = args
                 .state_dir
                 .clone()
@@ -1272,7 +1276,7 @@ fn run() -> Result<Option<Value>, String> {
                             Limits::default(),
                         )
                         .await?;
-                        let server = server.with_http_request_hook(hook).with_http_response_hook(response_hook);
+                        let server = server.with_http_request_hook(hook).with_http_response_hook(response_hook).with_http_rule_hook(rule_hook);
                         let proxy_bound = server.local_addr()?;
                         let control_listener = match args.control {
                             Some(ctrl) => {
