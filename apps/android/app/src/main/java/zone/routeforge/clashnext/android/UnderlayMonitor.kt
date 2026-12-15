@@ -7,7 +7,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkCapabilities.*
 import android.net.NetworkRequest
-import android.os.Build
 import java.net.Inet4Address
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
@@ -24,14 +23,12 @@ private fun NetworkCapabilities.physicalKind(): String? =
     if (hasCapability(NET_CAPABILITY_NOT_VPN) && hasCapability(NET_CAPABILITY_INTERNET))
         underlayKind(::hasTransport) else null
 
-@Suppress("DEPRECATION") // Older releases do not expose the VPN's underlying networks.
+@Suppress("DEPRECATION") // Only infer a physical route when exactly one network matches.
 private fun ConnectivityManager.sampleUnderlay(): String? {
     val active = activeNetwork ?: return null
     val caps = getNetworkCapabilities(active) ?: return null
     val network = if (!caps.hasTransport(TRANSPORT_VPN)) active else {
-        val reported = if (Build.VERSION.SDK_INT >= 31) caps.underlyingNetworks else null
-        if (reported != null) reported.singleOrNull() ?: return null
-        else allNetworks.singleOrNull { candidate ->
+        allNetworks.singleOrNull { candidate ->
             val kind = getNetworkCapabilities(candidate)?.physicalKind()
             kind != null && transports.any { (id, name) -> name == kind && caps.hasTransport(id) }
         } ?: return null
