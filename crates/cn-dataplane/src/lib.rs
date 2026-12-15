@@ -95,9 +95,13 @@ impl Default for Limits {
 
 /// Optional listener-owned hook for isolated HTTP request metadata.
 pub type HttpRequestHook = Arc<dyn Fn(String, IpAddr, u16) -> Vec<(String, String)> + Send + Sync>;
+/// Optional listener-owned hook for the first cleartext HTTP response.
+pub type HttpResponseHook = Arc<dyn Fn(String, IpAddr, u16, u16) -> Vec<(String, String)> + Send + Sync>;
+type ResponseScript = (HttpResponseHook, String, IpAddr, u16);
 
 pub struct MixedServer {
     request_hook: Option<HttpRequestHook>,
+    response_hook: Option<HttpResponseHook>,
     listener: TcpListener,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
@@ -151,6 +155,7 @@ impl MixedServer {
         runtime.bind_listener(local_addr)?;
         Ok(Self {
             request_hook: None,
+            response_hook: None,
             listener,
             runtime,
             limits,
@@ -166,6 +171,11 @@ impl MixedServer {
         self
     }
 
+    pub fn with_http_response_hook(mut self, hook: Option<HttpResponseHook>) -> Self {
+        self.response_hook = hook;
+        self
+    }
+
     pub fn runtime(&self) -> &Arc<ProxyRuntime> {
         &self.runtime
     }
@@ -175,6 +185,7 @@ impl MixedServer {
     pub async fn serve(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
         let Self {
             request_hook,
+            response_hook,
             listener,
             runtime,
             limits,
@@ -200,6 +211,7 @@ impl MixedServer {
                                 Arc::clone(&runtime),
                                 limits,
                                 request_hook.clone(),
+                                response_hook.clone(),
                             ));
                         }
                         Ok(_) => {},
@@ -258,6 +270,7 @@ enum SessionMode {
     Stream {
         initial_client_bytes: Vec<u8>,
         upstream: BoxStream,
+        response_script: Option<ResponseScript>,
     },
     UdpAssociate {
         udp_relay: UdpSocket,
@@ -270,15 +283,20 @@ async fn serve_client(
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
     request_hook: Option<HttpRequestHook>,
+    response_hook: Option<HttpResponseHook>,
 ) {
     let mut guard = runtime.telemetry().enter_session();
     guard.src_ip = Some(peer.ip());
     guard.in_port = client.local_addr().ok().map(|a| a.port());
-    let opening = handshake_mixed(&mut client, peer.port(), &runtime, &mut guard, request_hook.as_ref());
+    let opening = handshake_mixed(
+        &mut client, peer.port(), &runtime, &mut guard,
+        request_hook.as_ref(), response_hook.as_ref(),
+    );
     match timeout(limits.handshake_timeout, opening).await {
         Ok(Ok(Some(SessionMode::Stream {
             initial_client_bytes,
             mut upstream,
+            response_script,
         }))) => {
             let prefixed = PrefixedStream::new(initial_client_bytes, client);
             // Read-only taps: log the first request head / ClientHello and the response
@@ -293,7 +311,13 @@ async fn serve_client(
             // EOF shuts down the opposite write half while the reverse copy continues;
             // controller `DELETE /connections` cancels the relay immediately.
             tokio::select! {
-                _ = copy_bidirectional(&mut counted_client, &mut upstream) => {}
+                _ = async {
+                    if let Some(script) = response_script {
+                        request_script::relay_response(&mut counted_client, &mut upstream, script).await
+                    } else {
+                        copy_bidirectional(&mut counted_client, &mut upstream).await.map(|_| ())
+                    }
+                } => {}
                 _ = cancel_rx.changed() => {}
             }
             let _ = counted_client.shutdown().await;
@@ -421,6 +445,7 @@ async fn handshake_mixed(
     runtime: &ProxyRuntime,
     guard: &mut SessionGuard,
     request_hook: Option<&HttpRequestHook>,
+    response_hook: Option<&HttpResponseHook>,
 ) -> io::Result<Option<SessionMode>> {
     let mut first = [0u8; 1];
     if client.read(&mut first).await? == 0 {
@@ -428,7 +453,9 @@ async fn handshake_mixed(
     }
     match first[0] {
         VERSION => handshake_socks5(client, src_port, runtime, guard).await,
-        b if b.is_ascii_alphabetic() => handshake_http(client, b, src_port, runtime, guard, request_hook).await,
+        b if b.is_ascii_alphabetic() => {
+            handshake_http(client, b, src_port, runtime, guard, request_hook, response_hook).await
+        }
         _ => Ok(None),
     }
 }
@@ -504,6 +531,7 @@ async fn handshake_socks5(
                     Ok(Some(SessionMode::Stream {
                         initial_client_bytes: prefix,
                         upstream,
+                        response_script: None,
                     }))
                 }
                 Err(reply) => {
@@ -553,6 +581,7 @@ async fn handshake_http(
     runtime: &ProxyRuntime,
     guard: &mut SessionGuard,
     request_hook: Option<&HttpRequestHook>,
+    response_hook: Option<&HttpResponseHook>,
 ) -> io::Result<Option<SessionMode>> {
     let mut buf = Vec::with_capacity(512);
     buf.push(first_byte);
@@ -649,6 +678,7 @@ async fn handshake_http(
                     Ok(Some(SessionMode::Stream {
                         initial_client_bytes: prefix,
                         upstream,
+                        response_script: None,
                     }))
                 }
                 Err(reply) => {
@@ -679,7 +709,10 @@ async fn handshake_http(
                             request_script::append_headers(&mut payload, &buf[..header_end], headers);
                         }
                     }
-                    Ok(Some(SessionMode::Stream { initial_client_bytes: payload, upstream }))
+                    let response_script = response_hook.zip(endpoint).and_then(|(hook, (ip, port))| {
+                        Some((Arc::clone(hook), forward_ctx.as_ref()?.method.clone()?, ip, port))
+                    });
+                    Ok(Some(SessionMode::Stream { initial_client_bytes: payload, upstream, response_script }))
                 }
                 Err(reply) => {
                     let _ = send_http_error(client, http_status_for_reply(reply)).await;

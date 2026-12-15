@@ -72,24 +72,38 @@ pub(super) fn request_hook(path: &Path) -> Result<cn_dataplane::HttpRequestHook,
             return Vec::new();
         };
         let input = json!({"request": {"method": method, "host": host.to_string(), "port": port}});
-        let Ok(output) = cn_script::dispatch(cn_script::Event::HttpRequest, &source, &input.to_string(), None) else {
-            return Vec::new();
-        };
-        let Some(result) = output["result"].as_object() else {
-            return Vec::new();
-        };
-        if result.len() != 1 {
-            return Vec::new();
-        }
-        let Some(headers) = result.get("headers").and_then(Value::as_object) else {
-            return Vec::new();
-        };
-        if headers.len() > 8 {
-            return Vec::new();
-        }
-        headers.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-            .collect::<Option<Vec<_>>>().unwrap_or_default()
+        header_script(cn_script::Event::HttpRequest, &source, input)
     }))
+}
+
+pub(super) fn response_hook(path: &Path) -> Result<cn_dataplane::HttpResponseHook, String> {
+    let source = read(path)?;
+    let active = std::sync::Mutex::new(());
+    Ok(std::sync::Arc::new(move |method, host, port, status| {
+        let Ok(_permit) = active.try_lock() else { return Vec::new(); };
+        let input = json!({"request":{"method": method, "host":host.to_string(), "port":port}, "response":{"status":status}});
+        header_script(cn_script::Event::HttpResponse, &source, input)
+    }))
+}
+
+fn header_script(event: cn_script::Event, source: &str, input: Value) -> Vec<(String, String)> {
+    let Ok(output) = cn_script::dispatch(event, source, &input.to_string(), None) else {
+        return Vec::new();
+    };
+    let Some(result) = output["result"].as_object() else {
+        return Vec::new();
+    };
+    if result.len() != 1 {
+        return Vec::new();
+    }
+    let Some(headers) = result.get("headers").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if headers.len() > 8 {
+        return Vec::new();
+    }
+    headers.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+        .collect::<Option<Vec<_>>>().unwrap_or_default()
 }
 
 struct Memory<'a> {

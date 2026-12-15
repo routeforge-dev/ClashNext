@@ -188,7 +188,7 @@ rules:
 }
 
 #[test]
-fn opted_in_request_script_adds_only_a_metadata_header() {
+fn opted_in_http_scripts_add_only_metadata_headers() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile.yaml");
     let script = dir.path().join("request.js");
@@ -203,7 +203,9 @@ fn opted_in_request_script_adds_only_a_metadata_header() {
             let mut wire = Vec::new();
             socket.read_to_end(&mut wire).unwrap();
             observed.send(wire).unwrap();
-            socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n").unwrap();
+            thread::sleep(Duration::from_millis(10));
+            socket.write_all(b"Connection: close\r\n\r\n4\r\nDATA\r\n0\r\n\r\n").unwrap();
         }
     });
     for (source, patched) in [
@@ -216,6 +218,14 @@ fn opted_in_request_script_adds_only_a_metadata_header() {
         if let Some(source) = source {
             fs::write(&script, source).unwrap();
             command.arg("--http-request-script").arg(&script);
+            let response = dir.path().join("response.js");
+            let response_source = if patched {
+                "if ($response.body || $response.headers || $request.url) throw Error(); $done({headers:{'X-ClashNext-Script-Status':String($response.status)}});"
+            } else {
+                "throw Error('response test failure');"
+            };
+            fs::write(&response, response_source).unwrap();
+            command.arg("--http-response-script").arg(&response);
         }
         let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -230,7 +240,8 @@ fn opted_in_request_script_adds_only_a_metadata_header() {
         socket.shutdown(std::net::Shutdown::Write).unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204"));
+        let response_patch = if patched { "x-clashnext-script-status: 200\r\n" } else { "" };
+        assert_eq!(response, format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n{response_patch}\r\n4\r\nDATA\r\n0\r\n\r\n"));
         let patch = if patched { "x-clashnext-script-test: POST\r\n" } else { "" };
         let expected = format!("POST /test?q=private HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 4\r\nConnection: close\r\n{patch}\r\nDATA");
         assert_eq!(received.recv_timeout(WAIT).unwrap(), expected.as_bytes());
