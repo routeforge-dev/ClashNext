@@ -10,6 +10,15 @@ ClashNext is a Rust routing project with native Apple and Android clients. Today
 
 [![macOS overview](docs/screenshots/native-macos.png)](docs/screenshots/native-macos.png)
 
+<details>
+<summary>macOS local script settings (experimental build)</summary>
+
+[![macOS local script settings (experimental build)](docs/screenshots/native-macos-script-settings.png)](docs/screenshots/native-macos-script-settings.png)
+
+Runs only while the settings page is active. This GitHub Actions capture does not imply that release builds enable the feature or that notification display has been verified on a physical device. [CI](https://github.com/routeforge-dev/ClashNext/actions/runs/49605644945)
+
+</details>
+
 | Linux | Windows |
 | --- | --- |
 | [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
