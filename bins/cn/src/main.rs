@@ -3,6 +3,7 @@ mod doctor;
 mod live_cli;
 mod module;
 mod path_cli;
+mod script;
 mod sub;
 mod sync_cli;
 mod tui;
@@ -60,6 +61,8 @@ enum Command {
     /// Inspect Surge `.sgmodule` / Egern modules or apply them to a profile.
     #[command(subcommand)]
     Module(module::Action),
+    /// Run an explicit local JavaScript file, offline by default.
+    Script(script::Args),
     /// Inspect profile integrity, DNS, TLS, outbounds, and the running controller.
     Doctor(doctor::Args),
     /// Explain, compile, or update routing rules.
@@ -782,6 +785,7 @@ fn run() -> Result<Option<Value>, String> {
     match Cli::parse().command {
         Command::Sub(action) => sub::run(action).map(Some),
         Command::Module(action) => module::run(action),
+        Command::Script(args) => script::run(args),
         Command::Doctor(args) => doctor::run(args).map(Some),
         Command::Rules(RulesAction::Update(args)) => update_rules::run(args).map(Some),
         Command::Rules(RulesAction::Explain(args)) => {

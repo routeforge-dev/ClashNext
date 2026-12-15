@@ -9,14 +9,18 @@ rust-version.workspace = true
 direct_edition = ["cn-dataplane/direct_edition", "tokio/signal"]
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 cn-client = { workspace = true, features = ["subscription-fetch", "profile-store"] }
 cn-dataplane.workspace = true
 cn-dns.workspace = true
 cn-ir.workspace = true
 cn-rules.workspace = true
+cn-script = { path = "../../crates/cn-script" }
 cn-sync.workspace = true
 cn-updater.workspace = true
+fs2.workspace = true
+reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
