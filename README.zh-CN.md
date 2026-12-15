@@ -16,9 +16,11 @@ ClashNext 使用 Rust 共享路由核心，并为 Apple 和 Android 提供原生
 
 热更新模式支持通过控制器查看状态和选择策略组。为保留签名规则来源，运行时拒绝配置重载请求。`--rule-state-dir` 与 `--cnrb` 以及直连版的桥接或 `--tail-control` 辅助程序互斥。`--cnrb` 适用于独立的只读规则文件；更新器会循环使用两个规则槽。
 
-## macOS 桌面 GUI 概念预览
+## Endfield v4 桌面设计预览
 
-[![macOS 桌面 GUI 概念图，展示实时信号流、流量曲线、命中解释和连接表](docs/screenshots/desktop-preview.png)](docs/screenshots/desktop-preview.png)
+| 浅色 | 深色 |
+| --- | --- |
+| [![桌面总览浅色版](docs/screenshots/v4-desktop-light.png)](docs/screenshots/v4-desktop-light.png) | [![桌面总览深色版](docs/screenshots/v4-desktop-dark.png)](docs/screenshots/v4-desktop-dark.png) |
 
 ## 使用命令行
 
@@ -63,9 +65,11 @@ cn sync pull --output profile.yaml --target https://sync.example.org/vault --pas
 `proxy serve` 仅监听回环地址，同端口自动识别 `SOCKS5`（TCP/UDP）、`HTTP CONNECT` 与明文 HTTP 代理请求，并使用配置规则或 `--cnrb` 内存映射规则路由流量。当前支持 `socks5`（TCP/UDP）、`http`（明文或 TLS）、`trojan`（TLS 或 `ws` 下的 TCP/UDP）、`ss`（TCP/UDP `aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305`）、`vless`（TCP、TLS、`ws` 或 `httpupgrade`）节点、`dialer-proxy`（`detour`）无环多跳代理链、`select` / `fallback` / `url-test` 策略组、回环 `DIRECT` 与 `REJECT`。`--http-controller` 在回环地址提供常量时间 Bearer `secret` 鉴权的 Clash 兼容 REST 接口（`/version`、`/proxies`、`/rules`、`/traffic`、`/configs`、`/memory-warning`）；`sync` 在本地完成 `XChaCha20-Poly1305` + `Argon2id` 零知识加解密并通过原子本地存储或 `https://`（支持 `If-Match` 并发校验）同步。
 ## 各平台概念预览
 
-### iOS 与 Android 预览
+### Endfield v4 手机设计预览
 
-[![移动客户端概念图，展示 iOS 连接概览和 Android 节点切换](docs/screenshots/mobile-preview.png)](docs/screenshots/mobile-preview.png)
+| 浅色 | 深色 |
+| --- | --- |
+| [![手机首页浅色版](docs/screenshots/v4-mobile-light.png)](docs/screenshots/v4-mobile-light.png) | [![手机首页深色版](docs/screenshots/v4-mobile-dark.png)](docs/screenshots/v4-mobile-dark.png) |
 
 ### TUI 预览
 
