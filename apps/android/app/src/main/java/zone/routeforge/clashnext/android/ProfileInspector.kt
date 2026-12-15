@@ -236,8 +236,18 @@ internal class ProfileInspector internal constructor(application: Application, p
             else "示例配置不会自动替换当前配置；确认差异后再应用。"
     }
 
+    // Android may alias the application root. Resolve that trusted parent only,
+    // then reject links in the managed directory and profile themselves.
+    private fun privateDirectory(create: Boolean): File {
+        val parent = requireNotNull(managedDir.parentFile).canonicalFile
+        val dir = File(parent, managedDir.name)
+        if (create && !dir.exists() && !dir.mkdir()) throw InputFailure("无法创建托管目录。")
+        if (!dir.isDirectory || dir.canonicalFile != dir) throw InputFailure("无法打开应用私有目录。")
+        return dir
+    }
+
     private fun readManaged(): ByteArray {
-        val file = File(managedDir, "profile.yaml")
+        val file = File(privateDirectory(false), "profile.yaml")
         if (!file.isFile || file.canonicalFile != file.absoluteFile)
             throw InputFailure("没有可用的托管副本。")
         return file.inputStream().use { input ->
@@ -269,9 +279,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     fun saveManaged(reviewed: Profile) = work {
         if (reviewed !== connectableProfileIgnoringBusy() || reviewed.sampleOnly || reviewed.format != 0) return@work
         val revision = withContext(Dispatchers.IO) {
-            val dir = managedDir
-            if ((!dir.isDirectory && !dir.mkdirs()) || dir.canonicalFile != dir.absoluteFile)
-                throw InputFailure("无法打开应用私有目录。")
+            val dir = privateDirectory(true)
             val result = NativeProfile.save(dir.absolutePath.encodeToByteArray(), reviewed.bytes,
                 reviewed.managedRevision?.encodeToByteArray()) ?: throw InputFailure("保存失败。")
             val report = JSONObject(result.decodeToString(throwOnInvalidSequence = true))

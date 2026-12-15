@@ -129,6 +129,7 @@ class FixtureInstrumentation : Instrumentation() {
         }
         runOnMainSync { model.saveManaged(checkNotNull(model.profile)) }
         awaitIdle()
+        runOnMainSync { check(model.profile?.managedRevision?.length == 64) }
         val saved = java.io.File(directory, "profile.yaml")
         check(saved.readBytes().contentEquals(changed.encodeToByteArray()))
         runOnMainSync { model.openManaged() }
@@ -296,7 +297,8 @@ class FixtureInstrumentation : Instrumentation() {
             }
             finish(Activity.RESULT_OK, Bundle().apply { putString("fixture", "published") })
         } catch (e: Exception) {
-            finish(Activity.RESULT_CANCELED, Bundle().apply { putString("fixture", e.javaClass.simpleName) })
+            val line = e.stackTrace.firstOrNull { it.fileName == "FixtureInstrumentation.kt" }?.lineNumber
+            finish(Activity.RESULT_CANCELED, Bundle().apply { putString("fixture", "${e.javaClass.simpleName}:$line") })
         }
     }
 }
