@@ -1413,6 +1413,15 @@ struct ClientSettingsView: View {
     let store: ClashNextStore
     #if CN_NATIVE_SCRIPTS
     let isScriptSettingsSelected: @MainActor () -> Bool
+    private var reviewScriptsFirst: Bool {
+        #if os(macOS)
+        let args = ProcessInfo.processInfo.arguments
+        guard let flag = args.firstIndex(of: "--review-page"), args.indices.contains(flag + 1) else { return false }
+        return args[flag + 1] == "scripts"
+        #else
+        return false
+        #endif
+    }
     #endif
     @AppStorage("client.appearance") private var appearance = ClientAppearance.system
     #if os(macOS)
@@ -1421,6 +1430,11 @@ struct ClientSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            #if CN_NATIVE_SCRIPTS
+            if reviewScriptsFirst && isScriptSettingsSelected() {
+                EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
+            }
+            #endif
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "APPEARANCE", title: "外观")
                 InstrumentActionRow {
@@ -1441,7 +1455,7 @@ struct ClientSettingsView: View {
             ProfileSyncPlane(store: store)
             TakeoverSettingsPlane(store: store)
             #if CN_NATIVE_SCRIPTS
-            if isScriptSettingsSelected() {
+            if !reviewScriptsFirst && isScriptSettingsSelected() {
                 EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
             }
             #endif
