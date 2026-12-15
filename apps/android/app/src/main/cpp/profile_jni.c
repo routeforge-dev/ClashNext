@@ -29,6 +29,17 @@ JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt
     release(env, b);
     return result(env, json);
 }
+JNIEXPORT jbyteArray JNICALL METHOD(save)(JNIEnv *env, jobject self, jbyteArray directory,
+                                         jbyteArray profile, jbyteArray expected) {
+    Bytes dir = borrow(env, directory, 4096);
+    Bytes data = dir.ptr ? borrow(env, profile, CN_MAX_PROFILE_BYTES) : (Bytes){0};
+    Bytes rev = data.ptr ? borrow(env, expected, 64) : (Bytes){0};
+    char *json = data.ptr && (!expected || (rev.ptr && rev.len == 64))
+        ? cn_profile_save_json(dir.ptr, dir.len, data.ptr, data.len, rev.ptr, rev.len) : NULL;
+    release(env, rev); release(env, data); release(env, dir);
+    return result(env, json);
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(fields)(JNIEnv *env, jobject self, jbyteArray profile, jint offset) {
     if (offset < 0) return NULL;
     Bytes p = borrow(env, profile, 256 * 1024);

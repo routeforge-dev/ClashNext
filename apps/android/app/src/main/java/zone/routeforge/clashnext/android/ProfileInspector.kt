@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,6 +22,7 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
+    external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?
     external fun fields(profile: ByteArray, offset: Int): ByteArray?
     external fun patch(profile: ByteArray, key: ByteArray, value: ByteArray): ByteArray?
     /** Shared teaching sample (fictional nodes, no secrets); never connects on its own. */
@@ -72,7 +74,8 @@ internal fun JSONObject.traceSummary(): String = buildList {
     add("Action · ${field("final_action")}")
 }.joinToString("\n")
 
-internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject)
+internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject,
+    val sampleOnly: Boolean = false, val managedRevision: String? = null)
 private class InputFailure(val feedback: String) : Exception()
 private const val LIMIT = 8 * 1024 * 1024
 internal const val EDIT_LIMIT = 256 * 1024
@@ -149,7 +152,7 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     require(bytes.size <= EDIT_LIMIT && !bytes.contentEquals(old.bytes))
     val counts = NativeProfile.inspect(old.format, bytes).contract(1, "offline_profile").getJSONObject("counts")
     val diff = NativeProfile.diff(old.format, old.bytes, old.format, bytes).contract(2, "offline_profile")
-    return Profile(old.format, bytes, counts) to diff
+    return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision) to diff
 }
 
 internal class ProfileInspector(application: Application) : AndroidViewModel(application) {
@@ -221,7 +224,7 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         val (next, diff) = withContext(Dispatchers.Default) {
             val bytes = NativeProfile.sample() ?: throw InputFailure("Sample profile unavailable.")
             val counts = NativeProfile.inspect(0, bytes).contract(1, "offline_profile").getJSONObject("counts")
-            Profile(0, bytes, counts) to old?.let {
+            Profile(0, bytes, counts, sampleOnly = true) to old?.let {
                 NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
             }
         }
@@ -230,6 +233,56 @@ internal class ProfileInspector(application: Application) : AndroidViewModel(app
         feedback = if (diff == null) "已打开示例配置：节点是虚构的，不会连接。"
             else "示例配置不会自动替换当前配置；确认差异后再应用。"
     }
+
+    private val managedDir get() = File(getApplication<Application>().noBackupFilesDir, "managed")
+
+    fun openManaged() = work {
+        val old = profile
+        if (draft != null || comparison != null || Tunnel.session != null) return@work
+        val (next, diff) = withContext(Dispatchers.IO) {
+            val file = File(managedDir, "profile.yaml")
+            if (!file.isFile || file.canonicalFile != file.absoluteFile || file.length() !in 1L..LIMIT.toLong())
+                throw InputFailure("没有可用的托管副本。")
+            val bytes = file.inputStream().use { input ->
+                val size = input.channel.size()
+                if (size !in 1L..LIMIT.toLong()) throw InputFailure("托管副本大小无效。")
+                val data = ByteArray(size.toInt())
+                java.io.DataInputStream(input).readFully(data)
+                if (input.read() != -1) throw InputFailure("托管副本已变化，请重试。")
+                data
+            }
+            val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
+            Profile(0, bytes, info.getJSONObject("counts"), managedRevision = info.getString("profile_id")) to old?.let {
+                NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
+            }
+        }
+        if (profile !== old || Tunnel.session != null || draft != null || comparison != null) return@work
+        if (diff == null) { profile = next; estimate = null } else { candidate = next; comparison = diff }
+        feedback = if (diff == null) "已打开托管副本。" else "请确认托管副本的差异。"
+    }
+
+    fun saveManaged(reviewed: Profile) = work {
+        if (reviewed !== connectableProfileIgnoringBusy() || reviewed.sampleOnly || reviewed.format != 0) return@work
+        val revision = withContext(Dispatchers.IO) {
+            val dir = managedDir
+            if ((!dir.isDirectory && !dir.mkdirs()) || dir.canonicalFile != dir.absoluteFile)
+                throw InputFailure("无法打开应用私有目录。")
+            val result = NativeProfile.save(dir.absolutePath.encodeToByteArray(), reviewed.bytes,
+                reviewed.managedRevision?.encodeToByteArray()) ?: throw InputFailure("保存失败。")
+            val report = JSONObject(result.decodeToString(throwOnInvalidSequence = true))
+            when (report.getString("status")) {
+                "saved" -> report.getString("revision")
+                "conflict" -> throw InputFailure("已有其他版本，未覆盖。请重新打开托管副本。")
+                else -> throw InputFailure("保存失败，当前配置未变。")
+            }
+        }
+        if (profile !== reviewed) return@work
+        profile = Profile(0, reviewed.bytes, reviewed.counts, managedRevision = revision)
+        feedback = "托管副本已保存，未启动连接。"
+    }
+
+    private fun connectableProfileIgnoringBusy(): Profile? =
+        if (draft == null && comparison == null && Tunnel.session == null) profile else null
 
     var draft by mutableStateOf<String?>(null)
         private set

@@ -129,7 +129,32 @@ class FixtureInstrumentation : Instrumentation() {
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
     }
 
+    private fun exerciseManagedStorage() {
+        val dir = java.io.File(targetContext.cacheDir, "managed-" + java.util.UUID.randomUUID())
+        check(dir.mkdir())
+        val location = dir.absolutePath.encodeToByteArray()
+        fun save(bytes: ByteArray, expected: String?) = org.json.JSONObject(checkNotNull(
+            NativeProfile.save(location, bytes, expected?.encodeToByteArray())
+        ).decodeToString())
+        val initial = "# 测试\r\nmode: rule\r\n".encodeToByteArray()
+        val first = save(initial, null)
+        check(first.getString("status") == "saved")
+        val rev = first.getString("revision")
+        check(rev == NativeProfile.inspect(0, initial).contract(1, "offline_profile").getString("profile_id"))
+        val current = java.io.File(dir, "profile.yaml")
+        check(save(initial, null).getString("status") == "conflict")
+        check(save("rules: [".encodeToByteArray(), rev).getString("status") == "invalid")
+        check(current.readBytes().contentEquals(initial))
+        val changed = "mode: global".encodeToByteArray()
+        check(save(changed, rev).getString("status") == "saved")
+        check(save(initial, rev).getString("status") == "conflict")
+        check(current.readBytes().contentEquals(changed))
+        check(NativeProfile.save(location, initial, byteArrayOf()) == null)
+        check(!java.io.File(dir, "last-applied.yaml").exists())
+    }
+
     private fun exerciseFields() {
+        exerciseManagedStorage()
         val sample = checkNotNull(NativeProfile.sample()).decodeToString(throwOnInvalidSequence = true)
         val paths = generateSequence(draftFields(sample, 0)) { page ->
             page.next?.let { draftFields(sample, it) }
