@@ -60,6 +60,14 @@ char *cn_profile_patch_json(const uint8_t *profile, size_t len,
                             const uint8_t *key, size_t key_len,
                             const uint8_t *value, size_t value_len);
 
+/* Caller supplies an existing absolute app-private directory (1..4096 UTF-8 bytes).
+ * A NULL/0 revision creates only; otherwise pass 64 lowercase SHA256 hex bytes.
+ * Owned JSON status is saved (with revision), conflict, busy, invalid or io.
+ * Never activates the document. Free with cn_json_free. */
+char *cn_profile_save_json(const uint8_t *dir, size_t dir_len,
+                           const uint8_t *profile, size_t len,
+                           const uint8_t *expected, size_t expected_len);
+
 /* Free an unmodified JSON result exactly once. NULL is accepted. */
 void cn_json_free(char *json);
 
