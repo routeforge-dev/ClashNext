@@ -11,6 +11,7 @@
 //! configured as a group member.
 
 mod anytls;
+mod request_script;
 pub mod bootstrap;
 #[cfg(feature = "direct_edition")]
 pub mod bridge;
@@ -92,7 +93,11 @@ impl Default for Limits {
     }
 }
 
+/// Optional listener-owned hook for isolated HTTP request metadata.
+pub type HttpRequestHook = Arc<dyn Fn(String, IpAddr, u16) -> Vec<(String, String)> + Send + Sync>;
+
 pub struct MixedServer {
+    request_hook: Option<HttpRequestHook>,
     listener: TcpListener,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
@@ -145,6 +150,7 @@ impl MixedServer {
         let local_addr = listener.local_addr()?;
         runtime.bind_listener(local_addr)?;
         Ok(Self {
+            request_hook: None,
             listener,
             runtime,
             limits,
@@ -155,6 +161,11 @@ impl MixedServer {
         self.listener.local_addr()
     }
 
+    pub fn with_http_request_hook(mut self, hook: Option<HttpRequestHook>) -> Self {
+        self.request_hook = hook;
+        self
+    }
+
     pub fn runtime(&self) -> &Arc<ProxyRuntime> {
         &self.runtime
     }
@@ -163,6 +174,7 @@ impl MixedServer {
     /// Closes the listener and cancels all accepted sessions before returning.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
         let Self {
+            request_hook,
             listener,
             runtime,
             limits,
@@ -187,6 +199,7 @@ impl MixedServer {
                                 peer,
                                 Arc::clone(&runtime),
                                 limits,
+                                request_hook.clone(),
                             ));
                         }
                         Ok(_) => {},
@@ -256,11 +269,12 @@ async fn serve_client(
     peer: SocketAddr,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
+    request_hook: Option<HttpRequestHook>,
 ) {
     let mut guard = runtime.telemetry().enter_session();
     guard.src_ip = Some(peer.ip());
     guard.in_port = client.local_addr().ok().map(|a| a.port());
-    let opening = handshake_mixed(&mut client, peer.port(), &runtime, &mut guard);
+    let opening = handshake_mixed(&mut client, peer.port(), &runtime, &mut guard, request_hook.as_ref());
     match timeout(limits.handshake_timeout, opening).await {
         Ok(Ok(Some(SessionMode::Stream {
             initial_client_bytes,
@@ -406,6 +420,7 @@ async fn handshake_mixed(
     src_port: u16,
     runtime: &ProxyRuntime,
     guard: &mut SessionGuard,
+    request_hook: Option<&HttpRequestHook>,
 ) -> io::Result<Option<SessionMode>> {
     let mut first = [0u8; 1];
     if client.read(&mut first).await? == 0 {
@@ -413,7 +428,7 @@ async fn handshake_mixed(
     }
     match first[0] {
         VERSION => handshake_socks5(client, src_port, runtime, guard).await,
-        b if b.is_ascii_alphabetic() => handshake_http(client, b, src_port, runtime, guard).await,
+        b if b.is_ascii_alphabetic() => handshake_http(client, b, src_port, runtime, guard, request_hook).await,
         _ => Ok(None),
     }
 }
@@ -537,6 +552,7 @@ async fn handshake_http(
     src_port: u16,
     runtime: &ProxyRuntime,
     guard: &mut SessionGuard,
+    request_hook: Option<&HttpRequestHook>,
 ) -> io::Result<Option<SessionMode>> {
     let mut buf = Vec::with_capacity(512);
     buf.push(first_byte);
@@ -646,17 +662,29 @@ async fn handshake_http(
         ParsedHttpProxy::Forward {
             request,
             rewritten_payload,
-        } => match runtime
-            .connect_request_with_context(request, None, forward_ctx.as_ref(), src_port, guard)
-            .await
-        {
-            Ok((upstream, _)) => Ok(Some(SessionMode::Stream {
-                initial_client_bytes: rewritten_payload,
-                upstream,
-            })),
-            Err(reply) => {
-                let _ = send_http_error(client, http_status_for_reply(reply)).await;
-                Ok(None)
+        } => {
+            let endpoint = match &request.host {
+                Host::Ip(ip) if ip.is_loopback() => Some((*ip, request.port)),
+                _ => None,
+            };
+            match runtime.connect_request_with_context(request, None, forward_ctx.as_ref(), src_port, guard).await {
+                Ok((upstream, _)) => {
+                    let mut payload = rewritten_payload;
+                    if let (Some(hook), Some((ip, port)), Some(method)) = (
+                        request_hook, endpoint, forward_ctx.as_ref().and_then(|ctx| ctx.method.as_ref()),
+                    ) {
+                        let hook = Arc::clone(hook);
+                        let method = method.clone();
+                        if let Ok(headers) = tokio::task::spawn_blocking(move || hook(method, ip, port)).await {
+                            request_script::append_headers(&mut payload, &buf[..header_end], headers);
+                        }
+                    }
+                    Ok(Some(SessionMode::Stream { initial_client_bytes: payload, upstream }))
+                }
+                Err(reply) => {
+                    let _ = send_http_error(client, http_status_for_reply(reply)).await;
+                    Ok(None)
+                }
             }
         },
     }

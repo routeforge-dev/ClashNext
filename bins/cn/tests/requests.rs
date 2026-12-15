@@ -186,3 +186,54 @@ rules:
             .unwrap();
     assert_eq!(status["capabilities"]["requests"], true);
 }
+
+#[test]
+fn opted_in_request_script_adds_only_a_metadata_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    let script = dir.path().join("request.js");
+    fs::write(&profile, "mixed-port: 0\nrules: ['MATCH,DIRECT']\n").unwrap();
+    let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = origin.local_addr().unwrap();
+    let (observed, received) = mpsc::channel();
+    let echo = thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut socket, _) = origin.accept().unwrap();
+            socket.set_read_timeout(Some(WAIT)).unwrap();
+            let mut wire = Vec::new();
+            socket.read_to_end(&mut wire).unwrap();
+            observed.send(wire).unwrap();
+            socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+        }
+    });
+    for (source, patched) in [
+        (None, false),
+        (Some("if ($request.body || $request.headers || $request.url) throw Error(); $done({headers:{'X-ClashNext-Script-Test':$request.method}});"), true),
+        (Some("throw Error('test failure');"), false),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cn"));
+        command.args(["proxy", "serve", "--sandbox-loopback", "--profile"]).arg(&profile);
+        if let Some(source) = source {
+            fs::write(&script, source).unwrap();
+            command.arg("--http-request-script").arg(&script);
+        }
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let _daemon = Daemon(child);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+        let ready: Value = serde_json::from_str(&rx.recv_timeout(WAIT).unwrap().unwrap().unwrap()).unwrap();
+        let proxy: SocketAddr = ready["listening"].as_str().unwrap().parse().unwrap();
+        let mut socket = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
+        socket.set_read_timeout(Some(WAIT)).unwrap();
+        write!(socket, "POST http://{addr}/test?q=private HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 4\r\n\r\nDATA").unwrap();
+        socket.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 204"));
+        let patch = if patched { "x-clashnext-script-test: POST\r\n" } else { "" };
+        let expected = format!("POST /test?q=private HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 4\r\nConnection: close\r\n{patch}\r\nDATA");
+        assert_eq!(received.recv_timeout(WAIT).unwrap(), expected.as_bytes());
+    }
+    echo.join().unwrap();
+}
