@@ -85,12 +85,12 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 
 | Feature | Surge / Egern | ClashNext | Phase |
 | --- | --- | --- | --- |
-| JS runtime: `http-request`, `http-response`, `cron`, `generic`, rule | Yes / Yes | **Missing** | F5 |
-| `$httpClient`, `$persistentStore`, `$notification`, `$done` | Yes / Yes | **Missing** | F5 |
+| JS runtime: `http-request`, `http-response`, `cron`, `generic`, rule | Yes / Yes | **Partial (explicit CLI).** `cn script` dispatches all five event types from local fixtures. Cron can run in the foreground. The proxy does not trigger request, response, or rule scripts, and native clients do not schedule them. | F5 |
+| `$httpClient`, `$persistentStore`, `$notification`, `$done` | Yes / Yes | **Partial (explicit CLI).** Network access is off by default; opt-in GET is restricted to one exact public IPv4 HTTPS URL. Storage can persist in a private directory; notifications are returned as JSON, not posted to the OS. | F5 |
 | `.sgmodule` modules (remote, arguments, enable switch) | Yes / Yes | **Partial.** `cn module inspect / apply` reads local `.sgmodule` files with `#!arguments` and `{{{name}}}` substitution. `[Rule]` lines go ahead of the profile rules (later modules win), `[Host]` merges into DNS hosts, and `[MITM] hostname` is recorded. Rules may only use policies the profile defines. Rewrite and script sections are reported as deferred until F3–F5. Remote module URLs and per-module enable switches in clients are not done yet. | F1 (overlay), F4 / F5 (sections) |
 | Egern YAML profile / modules | — / Yes | **Partial.** Egern module YAML (`rules` including `and/or/not`, `dns.hosts`, `mitm.hostnames`, `compat_arguments`) goes through the same overlay; other sections are reported as deferred. Egern *profiles* are not imported yet. | F1 |
 
-**Runtime candidate:** `rquickjs` (MIT) embeds QuickJS in-process, so the store edition starts no external process. F5 starts by checking that it builds on Rust 1.82 for iOS, Android NDK, and OpenHarmony, and by measuring binary size and resident memory. If it fails any of these, F5 stops and its findings are reported. Boa is the fallback if `rquickjs` fails those checks.
+ClashNext embeds QuickJS via `rquickjs` 0.10.0. The repository has original offline compatibility fixtures for request/response rewriting and cron fallback; a licensed public-script corpus is not yet covered. The script command does not launch an interpreter subprocess. This does not verify an app-store build's complete process boundary.
 
 ## 7. Configuration
 
@@ -100,7 +100,7 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Surge `.conf` | Yes / Yes | **Partial.** General settings and inspect warnings, hosts and DNS policies, HTTP(S), SOCKS5, SS, VMess, Trojan, Hysteria2, TUIC v5, Snell, single-peer WireGuard, static and filtered groups, `policy-path` subscriptions, text sets and local includes. Managed metadata is warning-only. | `surge.rs`, `surge/proxies.rs`, `configured.rs` | F1.2/F1.3 |
 | sing-box JSON | — / Partial | **Have** (import and export) | `singbox.rs` | — |
 | Import from URL, file, clipboard, or QR | Yes / Yes | **Partial.** File only on most platforms. Windows can fetch a URL. | — | F1 |
-| Structured editor and source editor | Yes / Yes | **Missing.** The current editor is inspect-only. | — | F7 |
+| Structured editor and source editor | Yes / Yes | **Have (Clash YAML).** Six native clients expose bounded edits and review, preserving the imported source and saving managed copies. | [#120](https://github.com/routeforge-dev/ClashNext/pull/120) | F7 |
 | Teaching sample profile | — | **Partial.** `apps/apple/Sources/ProfileInspector.swift:41-139` ships `*.edge.example` profiles on Apple only, without annotations. Replace with one shared, annotated sample on every client: fictional nodes on reserved names/addresses (`*.example`, RFC 5737), no credentials, never auto-connects, never overwrites a user profile, clearly labelled "Sample". Each section is commented with the page/setting it drives, so changing a setting shows which line changes. | | F2 |
 
 ## 8. Platform integration
@@ -111,7 +111,7 @@ A code search over `crates/` found no MITM, `rcgen`, or rewrite code outside `th
 | Widgets (iOS / Android / HarmonyOS service widgets) | Yes / Yes | **Partial.** Apple store builds (iOS, macOS): `ClashNextWidgets` status widget (small / medium, iOS lock-screen rectangular) with the real `NEVPNStatus` phase and an interactive toggle; opens the app when the configuration is missing or unauthorized; not in macOS Direct. Android home-screen widget (phase, routing mode, one observed exit sample; 未采样 without a live snapshot). HarmonyOS 2×2 / 2×4 service card (phase, policy, same-session rates; opens the app, never starts the VPN). Windows / Linux: not applicable. | F7 |
 | Control Center control, Android quick-settings tile | Yes / Yes | **Yes (mobile).** iOS 18+ Control Center toggle (`ControlWidgetToggle`, fails with "open ClashNext" when unauthorized; no macOS control). Android Quick Settings tile toggles the VPN, or opens the app without permission or an in-memory profile. | F7 |
 | Shortcuts / App Intents | Yes / Yes | **Partial.** Apple (iOS, macOS store, Direct): Connect / Disconnect / Toggle / Status intents and Chinese Siri phrases; act only on the installed, enabled ClashNext configuration, otherwise continue in the app. Other platforms: missing. Evidence: `apps/apple/Sources/Intents/`. | F7 |
-| User-owned encrypted backup / sync | Yes / Yes | **Partial.** [WebDAV and S3](SYNC.md) profile push, pull and status in `cn`; conditional writes and conflict copies. No app UI. | F7 |
+| User-owned encrypted backup / sync | Yes / Yes | **Partial.** [WebDAV and S3](SYNC.md) push, pull and status in `cn` and the six native clients. Pulls require review before use; credentials are not persisted by the UI. Cross-device round trips on each shipping client remain to be verified. | F7 |
 | iCloud Drive / OneDrive / Google Drive | Yes / Yes | **Missing in core.** Host-side document providers; no native integration here. | F7 |
 
 ## 9. Won't do
