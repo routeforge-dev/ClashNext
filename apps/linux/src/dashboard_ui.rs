@@ -54,11 +54,7 @@ const TITLE: Font = Font {
     weight: iced::font::Weight::Bold,
     ..CJK
 };
-const LETTERS: Font = Font {
-    stretch: iced::font::Stretch::Expanded,
-    weight: iced::font::Weight::Semibold,
-    ..Font::DEFAULT
-};
+const LETTERS: Font = TITLE;
 const FIGURES: Font = Font {
     weight: iced::font::Weight::Bold,
     ..Font::MONOSPACE
@@ -266,8 +262,9 @@ pub(super) fn destination(
         chinese.to_owned()
     };
     Element::new(Pressable {
-        label: column![eyebrow(english), title(title_text, 15)]
-            .spacing(1)
+        label: text(format!("{english}\n{title_text}"))
+            .font(TITLE)
+            .size(13)
             .into(),
         tone: Tone::Destination(selected),
         on_press: Some(message),

@@ -57,6 +57,11 @@ colors = Counter(im.getdata())
 assert im.width >= 900 and im.height >= 600 and len(colors) > 40
 assert all(colors[tuple(bytes.fromhex(x))] > 5000 for x in (a, b))
 assert colors[tuple(bytes.fromhex(signal))] > 1000
+# A solid selected block can pass the palette check even if every label is missing.
+selected = im.crop((18, 94, 160, 134)).convert('L')
+other = im.crop((18, 150, 160, 490)).convert('L')
+assert sum(selected.histogram()[:90]) > 45, 'selected navigation label missing'
+assert sum(other.histogram()[160:]) > 300, 'inactive navigation labels missing'
 PY
     then break; fi
     (( attempt < 40 )) || exit 1
