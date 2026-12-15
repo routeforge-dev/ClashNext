@@ -17,6 +17,17 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+#ifdef CN_ENABLE_NATIVE_SCRIPTS
+/* Requires cn-ffi built with native_scripts. Blocking, local reviewed script only.
+ * Both UTF-8 buffers are bounded to 256 KiB. Pass {schedule,now,last_attempt,input}
+ * as JSON: now is RFC3339, last_attempt an absolute Unix minute or null, and
+ * input an object. Serialize calls per job and retain attempted_minute even
+ * on script_error. No scheduling, I/O or OS notifications occur here.
+ * Release returned JSON with cn_json_free. NULL indicates an invalid buffer. */
+char *cn_script_cron_tick_json(const uint8_t *source, size_t source_len,
+                              const uint8_t *request, size_t request_len);
+#endif
+
 /* Blocking: use a worker thread and a trusted, private staging directory.
  * Request is UTF-8 JSON (<= 64 KiB); never accept a request from a profile.
  * Use cn_json_free on the returned status. NULL means invalid input/internal error. */

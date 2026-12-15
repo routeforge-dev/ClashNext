@@ -11,9 +11,12 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["store_edition"]
 store_edition = []
+native_scripts = ["dep:cn-script", "dep:chrono"]
 direct_edition = ["cn-dataplane/direct_edition"]
 
 [dependencies]
+cn-script = { path = "../cn-script", optional = true }
+chrono = { workspace = true, optional = true }
 cn-client = { workspace = true, features = ["profile-store"] }
 serde_json.workspace = true
 serde.workspace = true
