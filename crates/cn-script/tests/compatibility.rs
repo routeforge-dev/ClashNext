@@ -72,7 +72,8 @@ fn documented_empty_http_completion_is_a_noop() {
     let input = json!({
         "request": {"method":"POST", "url":"https://fixture.invalid/upload"},
         "response": {"status":200, "body":"synthetic"}
-    }).to_string();
+    })
+    .to_string();
     let empty = json!({"result":{}, "writes":{}, "notifications":[]});
     for event in [Event::HttpRequest, Event::HttpResponse] {
         for source in ["$done()", "$done({})"] {
