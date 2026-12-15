@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 mod cron;
 mod file_host;
 mod host;
+mod http;
 mod schedule;
 pub use cron::CronJob;
 pub use file_host::FileHost;
 pub use host::{run_hosted, Host, Store};
+pub use http::{http_channel, HttpCall};
 pub use schedule::Schedule;
 
 /// Evaluate a script with JSON input. Only the caller can commit returned
