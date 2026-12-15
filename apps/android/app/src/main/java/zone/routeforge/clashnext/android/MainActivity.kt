@@ -340,6 +340,25 @@ private val Phase.label: String get() = when (this) {
                                     Action("编辑源文本", enabled = !inspector.busy, onClick = inspector::beginEdit)
                                     inspector.draft?.let { SourceEditor(inspector, it) }
                                 }
+                                if (vpn.phase == Phase.Offline && inspector.draft == null) {
+                                    val current = inspector.profile
+                                    var confirming by remember(current) { mutableStateOf(false) }
+                                    Action("打开托管副本", enabled = !inspector.busy, onClick = inspector::openManaged)
+                                    if (current != null && current.format == 0 && !current.sampleOnly) {
+                                        Action("保存托管副本", enabled = !inspector.busy) { confirming = true }
+                                        if (confirming) AlertDialog(
+                                            onDismissRequest = { confirming = false },
+                                            title = { Text(if (current.managedRevision == null) "创建托管副本" else "更新托管副本") },
+                                            text = { Text("配置可能含凭据，将以明文保存在应用私有目录。") },
+                                            confirmButton = { Action("确认保存", primary = true) {
+                                                confirming = false
+                                                inspector.saveManaged(current)
+                                            } },
+                                            dismissButton = { Action("取消") { confirming = false } },
+                                            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+                                        )
+                                    }
+                                }
                             }
                             inspector.comparison?.let { diff ->
                                 Diff(diff)
