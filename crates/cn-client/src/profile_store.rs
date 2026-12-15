@@ -70,6 +70,15 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 
 pub struct ProfileStore(PathBuf);
 
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A concurrent fork may retain the open file description until exec.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 impl ProfileStore {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         if !directory.is_absolute() || !fs::symlink_metadata(directory).is_ok_and(|m| m.is_dir()) {
@@ -78,13 +87,13 @@ impl ProfileStore {
         Ok(Self(directory.to_owned()))
     }
 
-    fn lock(&self) -> Result<File, Error> {
+    fn lock(&self) -> Result<ProfileLock, Error> {
         let path = self.0.join("profile.lock");
         regular(&path)?;
         let file = OpenOptions::new().create(true).truncate(false).read(true).write(true)
             .open(path).map_err(|_| Error::Io)?;
         fs2::FileExt::try_lock_exclusive(&file).map_err(|_| Error::Busy)?;
-        Ok(file)
+        Ok(ProfileLock(file))
     }
 
     fn stage(&self, bytes: &[u8]) -> Result<NamedTempFile, Error> {
@@ -173,6 +182,17 @@ mod tests {
         assert_eq!(reopened.apply(&first, |_| panic!()), Err(Error::Conflict));
         reopened.apply(&second, |_| true).unwrap();
         assert_eq!(reopened.last_applied().unwrap().unwrap().revision(), second);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_does_not_wait_for_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let guard = store.lock().unwrap();
+        let _duplicate = guard.0.try_clone().unwrap();
+        drop(guard);
+        let _next = store.lock().unwrap();
     }
 
     #[test]
