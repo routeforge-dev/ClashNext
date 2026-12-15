@@ -63,3 +63,20 @@ fn replay_cron_refresh_and_offline_fallback() {
     assert_eq!(offline["writes"], json!({}));
     assert_eq!(offline["notifications"], json!([]));
 }
+
+// https://manual.nssurge.com/scripting/api.html#done
+// An empty completion leaves the HTTP message untouched. The runtime expresses
+// that as an empty patch with no staged effects; no upstream source is copied.
+#[test]
+fn documented_empty_http_completion_is_a_noop() {
+    let input = json!({
+        "request": {"method":"POST", "url":"https://fixture.invalid/upload"},
+        "response": {"status":200, "body":"synthetic"}
+    }).to_string();
+    let empty = json!({"result":{}, "writes":{}, "notifications":[]});
+    for event in [Event::HttpRequest, Event::HttpResponse] {
+        for source in ["$done()", "$done({})"] {
+            assert_eq!(dispatch(event, source, &input, None).unwrap(), empty);
+        }
+    }
+}
