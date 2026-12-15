@@ -32,6 +32,43 @@ impl<F: FnMut(&str, &Value)> FileHost<F> {
 }
 
 impl<F: FnMut(&str, &Value)> Host for FileHost<F> {
+    fn claim_minute(&mut self, namespace: &str, slot: i64) -> Result<bool, Error> {
+        let path = self.path(namespace)?.with_extension("minute");
+        let lock = path.with_extension("lock");
+        match fs::symlink_metadata(&lock) {
+            Ok(meta) if meta.is_file() => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            _ => return Err(Error::Storage),
+        }
+        let guard = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock)
+            .map_err(|_| Error::Storage)?;
+        fs2::FileExt::try_lock_exclusive(&guard).map_err(|_| Error::Storage)?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() == 8 => {
+                let mut bytes = [0; 8];
+                File::open(&path)
+                    .and_then(|mut file| file.read_exact(&mut bytes))
+                    .map_err(|_| Error::Storage)?;
+                if slot <= i64::from_be_bytes(bytes) {
+                    return Ok(false);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            _ => return Err(Error::Storage),
+        }
+        let mut tmp = NamedTempFile::new_in(&self.root).map_err(|_| Error::Storage)?;
+        tmp.write_all(&slot.to_be_bytes())
+            .and_then(|_| tmp.as_file().sync_all())
+            .map_err(|_| Error::Storage)?;
+        tmp.persist(path).map_err(|_| Error::Storage)?;
+        Ok(true)
+    }
+
     fn load(&mut self, namespace: &str) -> Result<Store, Error> {
         let path = self.path(namespace)?;
         match fs::symlink_metadata(&path) {

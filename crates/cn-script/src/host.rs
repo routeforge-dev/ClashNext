@@ -7,6 +7,11 @@ pub type Store = BTreeMap<String, String>;
 /// The caller selects a trusted profile/script namespace and serializes
 /// invocations for it. Never derive filesystem paths from event data.
 pub trait Host {
+    /// Persistent hosts may reject a slot already claimed by another process.
+    fn claim_minute(&mut self, _namespace: &str, _slot: i64) -> Result<bool, Error> {
+        Ok(true)
+    }
+
     fn load(&mut self, namespace: &str) -> Result<Store, Error>;
     /// Replace the complete namespace atomically or leave it unchanged.
     fn replace(&mut self, namespace: &str, store: &Store) -> Result<(), Error>;

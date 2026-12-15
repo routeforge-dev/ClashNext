@@ -41,6 +41,9 @@ impl CronJob {
         ) {
             return Ok(None);
         }
+        if !host.claim_minute(&self.namespace, slot)? {
+            return Ok(None);
+        }
         self.last_attempt = Some(slot);
         run_hosted(host, &self.namespace, Event::Cron, source, input, http).map(Some)
     }

@@ -81,6 +81,41 @@ fn malformed_storage_is_not_reset_by_an_invocation() {
 }
 
 #[test]
+fn cron_claim_survives_restarts_and_failed_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let tick = |id: &str, time: &str, source: &str| {
+        let mut host = FileHost::new(root.path().into(), |_, _| {}).unwrap();
+        let mut job = CronJob::new(id.into(), Schedule::parse("* * * * *").unwrap());
+        let now = DateTime::parse_from_rfc3339(time).unwrap();
+        job.tick(&mut host, now, source, "{}", None)
+    };
+    let first = "2026-12-15T12:00:00Z";
+    let failed = tick("a", first, "throw Error()");
+    assert_eq!(failed, Err(Error::Execution));
+    assert_eq!(tick("a", first, WRITE), Ok(None));
+    assert_eq!(tick("a", "2026-12-15T11:59:00Z", WRITE), Ok(None));
+    assert!(tick("b", first, WRITE).unwrap().is_some());
+    assert!(tick("a", "2026-12-15T12:01:00Z", WRITE).unwrap().is_some());
+}
+
+#[test]
+fn malformed_cron_claim_does_not_replay_the_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = FileHost::new(root.path().into(), |_, _| {}).unwrap();
+    assert!(host.claim_minute("a", 10).unwrap());
+    let path = root
+        .path()
+        .read_dir()
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().unwrap() == "minute")
+        .unwrap();
+    std::fs::write(&path, [1, 2]).unwrap();
+    assert_eq!(host.claim_minute("a", 11), Err(Error::Storage));
+    assert_eq!(std::fs::read(path).unwrap(), [1, 2]);
+}
+
+#[test]
 fn local_cron_claims_each_absolute_minute_once() {
     let mut host = Fixture::default();
     let schedule = Schedule::parse("30 1 * * 0").unwrap();
