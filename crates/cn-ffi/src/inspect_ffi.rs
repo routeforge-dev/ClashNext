@@ -125,6 +125,41 @@ pub unsafe extern "C" fn cn_profile_save_json(
     })
 }
 
+#[test]
+fn managed_save_abi_checks_lengths_and_revisions_without_echoing_source() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap().as_bytes();
+    let source = b"mode: rule\nsecret: private";
+    let save = |bytes: &[u8], revision: Option<&[u8]>| {
+        let (expected, len) = revision.map_or((ptr::null(), 0), |r| (r.as_ptr(), r.len()));
+        let raw = unsafe {
+            cn_profile_save_json(dir.as_ptr(), dir.len(), bytes.as_ptr(), bytes.len(), expected, len)
+        };
+        if raw.is_null() { return None; }
+        let json = unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes();
+        let response = serde_json::from_slice::<Value>(json).unwrap();
+        unsafe { cn_json_free(raw) };
+        Some(response)
+    };
+    assert!(unsafe {
+        cn_profile_save_json(dir.as_ptr(), dir.len(), ptr::null(), 1, ptr::null(), 0)
+    }.is_null());
+    assert!(save(source, Some(b"")).is_none());
+    assert!(save(source, Some(&[b'G'; 64])).is_none());
+    assert!(!root.path().join("profile.yaml").exists());
+    let first = save(source, None).unwrap();
+    let rev = first["revision"].as_str().unwrap();
+    assert_eq!(rev.len(), 64);
+    assert_eq!(first, json!({"status":"saved", "revision":rev}));
+    assert_eq!(save(source, None).unwrap(), json!({"status":"conflict"}));
+    assert_eq!(save(b"rules: [", Some(rev.as_bytes())).unwrap(), json!({"status":"invalid"}));
+    let next = b"mode: direct";
+    assert_eq!(save(next, Some(rev.as_bytes())).unwrap()["status"], "saved");
+    assert_eq!(save(source, Some(rev.as_bytes())).unwrap(), json!({"status":"conflict"}));
+    assert_eq!(std::fs::read(root.path().join("profile.yaml")).unwrap(), next);
+    assert!(!root.path().join("last-applied.yaml").exists());
+}
+
 fn format_slug(format: u32) -> &'static str {
     match format {
         CN_FORMAT_CLASH => "clash",

@@ -52,6 +52,73 @@ enum SampleProfiles {
         )
 }
 
+struct ManagedClashCopy: Sendable {
+    let root: URL?
+
+    enum Failure: Error { case conflict, busy, invalid }
+
+    private func directory() throws -> URL {
+        let manager = FileManager.default
+        let support = try root ?? manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: true)
+        var url = support.appendingPathComponent("ClashNext.ManagedClash", isDirectory: true)
+        try manager.createDirectory(at: url, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        let attributes = try manager.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory,
+              attributes[.posixPermissions] as? Int == 0o700 else { throw Failure.invalid }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        return url
+    }
+
+    func read() throws -> Data {
+        let file = try directory().appendingPathComponent("profile.yaml")
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular else { throw Failure.invalid }
+        return try ProfileInspector.readFile(at: file).0
+    }
+
+    static func isSample(_ bytes: Data) -> Bool {
+        bytes.elementsEqual(SampleProfiles.primaryClashYAML.utf8)
+            || bytes.elementsEqual(SampleProfiles.canaryClashYAML.utf8)
+    }
+
+    func save(_ profile: InspectedProfile, expected: String?) throws -> String {
+        struct Response: Decodable {
+            let status: String
+            let revision: String?
+        }
+        guard profile.format == .clash, !Self.isSample(profile.bytes),
+              let revision = profile.report.profile_id, revision.utf8.count == 64 else { throw Failure.invalid }
+        let path = try directory().path
+        let pointer = Array(path.utf8).withUnsafeBufferPointer { dir in
+            profile.bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UnsafeMutablePointer<CChar>? in
+                let bytes = raw.bindMemory(to: UInt8.self)
+                guard let expected else {
+                    return cn_profile_save_json(dir.baseAddress, dir.count, bytes.baseAddress, bytes.count, nil, 0)
+                }
+                return Array(expected.utf8).withUnsafeBufferPointer {
+                    cn_profile_save_json(dir.baseAddress, dir.count, bytes.baseAddress, bytes.count,
+                                         $0.baseAddress, $0.count)
+                }
+            }
+        }
+        guard let pointer else { throw Failure.invalid }
+        defer { cn_json_free(pointer) }
+        let count = strnlen(pointer, 256)
+        guard count < 256 else { throw Failure.invalid }
+        let response = try JSONDecoder().decode(Response.self, from: Data(bytes: pointer, count: count))
+        switch response.status {
+        case "saved" where response.revision == revision: return revision
+        case "conflict": throw Failure.conflict
+        case "busy": throw Failure.busy
+        default: throw Failure.invalid
+        }
+    }
+}
+
 enum ProfileInspector {
     private static let maximumBytes = Int(CN_MAX_PROFILE_BYTES)
     static let maximumSizeMiB = maximumBytes / (1_024 * 1_024)

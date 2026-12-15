@@ -594,8 +594,9 @@ struct PendingDiffBannerView: View {
                     Button("应用替换") { Task { await store.confirmPendingReplacement() } }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                         .accessibilityIdentifier("confirm-import-replacement")
-                        .disabled(store.pendingSourceEdit && !store.offlineForEditing)
+                        .disabled(store.isCheckingProfile || ((store.pendingSourceEdit || store.pendingManagedOpen) && !store.offlineForEditing))
                     Button("放弃替换") { store.discardPendingReplacement() }
+                        .disabled(store.isCheckingProfile)
                         .buttonStyle(InstrumentButtonStyle())
                         .accessibilityIdentifier("discard-import-replacement")
                 }
@@ -815,6 +816,8 @@ private struct ClashDraftFields: View {
 struct ProfileControlPlaneView: View {
     let store: ClashNextStore
     let onOpenProfile: () -> Void
+    @State private var saveSession: UUID?
+    @State private var confirmSave = false
 
     var body: some View {
         InstrumentPlane {
@@ -863,6 +866,33 @@ struct ProfileControlPlaneView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(store.isCheckingProfile)
                 .accessibilityIdentifier("edit-profile-source")
+            }
+            InstrumentActionRow {
+                Button {
+                    Task { await store.openManagedCopy() }
+                } label: {
+                    Label("重新打开托管副本", systemImage: "doc.badge.clock")
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(!store.canOpenManaged)
+                .accessibilityIdentifier("open-managed-copy")
+                Button {
+                    saveSession = store.sessionRevision
+                    confirmSave = true
+                } label: {
+                    Label(store.updatingManaged ? "更新托管副本…" : "保存托管副本…", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(!store.canSaveManaged)
+                .accessibilityIdentifier("save-managed-copy")
+                .alert("明文保存 Clash 配置？", isPresented: $confirmSave, presenting: saveSession) { session in
+                    Button("取消", role: .cancel) {}
+                    Button(store.updatingManaged ? "确认更新" : "确认保存") {
+                        Task { await store.confirmManagedSave(session: session) }
+                    }
+                } message: { _ in
+                    Text("完整配置（可能包含密码和密钥）将以明文保存在本机应用私有目录，已排除备份。不会修改外部文件或自动连接。")
+                }
             }
         }
     }

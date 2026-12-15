@@ -2,11 +2,12 @@ import common from '@ohos.app.ability.common';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
+import cryptoFramework from '@ohos.security.cryptoFramework';
 import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { EDIT_LIMIT, EditField, PAGE_SIZE, sameBytes, SourceEdit } from '../SourceEdit';
+import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit } from '../SourceEdit';
 import { OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from '../Profile';
 
 interface Counts {
@@ -19,6 +20,16 @@ interface Inspection {
   status: string;
   counts: Counts;
 }
+
+function revisionOf(data: ArrayBuffer): string {
+  const md = cryptoFramework.createMd('SHA256');
+  md.updateSync({ data: new Uint8Array(data) });
+  let revision = '';
+  for (const byte of md.digestSync().data) revision += byte.toString(16).padStart(2, '0');
+  return revision;
+}
+
+const PLAINTEXT = '完整配置（可能包含密码和密钥）将以明文保存在应用私有目录，不会自动连接。';
 
 PersistentStorage.persistProp('appearance', 'system');
 
@@ -115,6 +126,8 @@ struct Index {
   private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'REQUESTS', 'PROFILE MANAGEMENT'];
   @State imported: boolean = false;
   @State sampleOnly: boolean = false;
+  @State managed: boolean = false;
+  private session?: ProfileSession;
   @State editing: boolean = false;
   @State draft: string = '';
   @State fieldView: boolean = false;
@@ -173,21 +186,89 @@ struct Index {
     clearInterval(this.timer);
   }
 
-  private accept(data: ArrayBuffer, save: boolean, sample: boolean = false): void {
+  private inspect(data: ArrayBuffer): Counts {
     const result = JSON.parse(core.inspect(data)) as Inspection;
-    if (result.origin !== 'offline_profile' || result.status !== 'ok') {
+    if (result.origin !== 'offline_profile' || result.status !== 'ok' || !result.counts ||
+        !Number.isSafeInteger(result.counts.rules) || !Number.isSafeInteger(result.counts.groups) ||
+        !Number.isSafeInteger(result.counts.nodes)) {
       throw new Error('Profile rejected');
     }
+    return result.counts;
+  }
+
+  private accept(data: ArrayBuffer, save: boolean, sample: boolean = false): void {
+    const counts = this.inspect(data);
     if (save) {
       replaceFile(this.context.cacheDir + PROFILE, data);
     }
-    this.profile = data;
-    this.sampleOnly = sample;
-    this.profileCounts = result.counts;
+    this.publish(new ProfileSession(data, sample), counts);
+  }
+
+  private publish(session: ProfileSession, counts: Counts): void {
+    this.session = session;
+    this.profile = session.data;
+    this.sampleOnly = session.sample;
+    this.managed = session.managed();
+    this.profileCounts = counts;
     this.imported = true;
     this.decision = '';
     this.feedback = '';
-    this.summary = `${result.counts.rules} 条规则 / ${result.counts.groups} 个策略组 / ${result.counts.nodes} 个节点`;
+    this.summary = `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点`;
+  }
+
+  private managedDir(): string {
+    return this.context.filesDir + '/managed-profile';
+  }
+
+  private readCopy(): ArrayBuffer {
+    const dir = this.managedDir();
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(dir + PROFILE).isFile()) throw new Error('invalid copy');
+    return readProfile(dir + PROFILE);
+  }
+
+  private saveCopy(session: ProfileSession, data: ArrayBuffer): ProfileSession {
+    return session.save(data, true, (): boolean => this.session === session && this.offline(),
+      (bytes: ArrayBuffer, expected: string): string => {
+        const dir = this.managedDir();
+        if (!expected && !fs.accessSync(dir)) fs.mkdirSync(dir);
+        return core.saveProfile(dir, bytes, expected);
+      });
+  }
+
+  private reviewCopy(open: boolean): void {
+    const current = this.session;
+    if (this.editing || !this.offline() || (!open && (!current || current.sample || current.managed()))) return;
+    try {
+      const data = open ? this.readCopy() : current?.data;
+      if (!data) return;
+      const counts = this.inspect(data);
+      const review = current && open ? SourceEdit.describe(core.diff(current.data, data)) :
+        `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点`;
+      if (!this.offline()) throw new Error('online');
+      AlertDialog.show({
+        title: open ? '打开托管副本？' : '新建托管副本？',
+        message: review + '\n' + (open ? '仅替换当前会话，不会自动连接。' : PLAINTEXT + '已有副本不会被覆盖。'),
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: open ? '确认打开' : '确认保存', action: () => {
+          try {
+            if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
+            if (open) {
+              const session = ProfileSession.reopen(data, revisionOf, (): ArrayBuffer => this.readCopy(),
+                (): boolean => this.offline());
+              this.publish(session, counts);
+              this.feedback = '已离线打开托管副本。';
+            } else if (current && sameBytes(data, readProfile(this.context.cacheDir + PROFILE))) {
+              this.saveCopy(current, data);
+              this.feedback = '已新建副本。重新打开后可编辑托管版本。';
+            } else throw new Error('stale');
+          } catch (_) {
+            this.feedback = '副本已存在、版本变化或操作失败，已保留当前会话。';
+          }
+        } }
+      });
+    } catch (_) {
+      this.feedback = '无法读取或校验配置，已保留当前会话。';
+    }
   }
 
   private offline(): boolean {
@@ -217,7 +298,7 @@ struct Index {
       this.edit = edit;
       this.draft = text;
       this.editing = true;
-      this.feedback = this.sampleOnly ? '示例仅在内存中修改。' : '确认后更新应用缓存，不修改原文件。';
+      this.feedback = this.sampleOnly ? '示例仅在内存中修改。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。';
     } catch (_) {
       this.feedback = '仅支持 256 KiB 以内的 UTF-8 配置。';
     }
@@ -341,7 +422,7 @@ struct Index {
         throw new Error('stale');
       }
       this.comparison = summary + '\n摘要不含 DNS、节点、策略组成员和规则正文。';
-      this.feedback = this.sampleOnly ? '仅替换内存中的示例。' : '仅替换应用内的 VPN 配置。';
+      this.feedback = this.sampleOnly ? '仅替换内存中的示例。' : this.managed ? PLAINTEXT : '仅替换应用内的 VPN 配置。';
     } catch (_) {
       this.feedback = '校验失败，已保留草稿和原配置。';
     }
@@ -351,8 +432,15 @@ struct Index {
     if (!this.edit) return;
     try {
       this.edit.resolve(apply, apply && this.offline(), this.profile,
-        (): ArrayBuffer => readProfile(this.context.cacheDir + PROFILE),
-        (data: ArrayBuffer, save: boolean): void => this.accept(data, save, !save));
+        (): ArrayBuffer => this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE),
+        (data: ArrayBuffer, save: boolean): void => {
+          const session = this.session;
+          if (!session || session.data !== this.profile || !this.offline()) throw new Error('stale');
+          if (session.managed()) {
+            const counts = this.inspect(data);
+            this.publish(this.saveCopy(session, data), counts);
+          } else this.accept(data, save, !save);
+        });
       this.edit = null;
       this.editing = false;
       this.fieldView = false;
@@ -362,7 +450,7 @@ struct Index {
       this.draft = '';
       this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
     } catch (_) {
-      this.feedback = '无法应用，请检查连接状态和本地配置。';
+      this.feedback = this.managed ? '版本冲突或保存失败，已保留草稿与原会话。' : '无法应用，请检查连接状态和本地配置。';
     }
   }
 
@@ -476,6 +564,10 @@ struct Index {
     this.busy = true;
     try {
       if (start) {
+        if (this.managed) {
+          if (!this.profile || !sameBytes(this.profile, this.readCopy())) throw new Error('stale copy');
+          replaceFile(this.context.cacheDir + PROFILE, this.profile);
+        }
         await vpnExtension.startVpnExtensionAbility(VPN_WANT);
       } else {
         await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
@@ -792,11 +884,19 @@ struct Index {
         EfAction({ label: '工具与设置', onPress: () => { this.showTools = true; } })
         if (this.imported) {
           Detail({ value: this.summary })
+          if (this.managed) {
+            Detail({ value: '当前为托管副本。手动连接时才写入 VPN 缓存。' })
+          } else if (!this.sampleOnly) {
+            EfAction({ label: '保存为托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+              onPress: () => { this.reviewCopy(false); } })
+          }
           EfAction({ label: '编辑源文本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
             onPress: () => { this.beginEdit(); } })
         } else {
           this.emptyState('通过检查的本地配置会显示在这里。')
         }
+        EfAction({ label: '重新打开托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => { this.reviewCopy(true); } })
         Detail({ value: '从设备选择文件，上限为 8 MiB。通过检查后将替换当前配置。' })
         EfAction({ label: '导入配置', actionEnabled: !this.busy, primary: true, onPress: () => { this.choose(); } })
         if (!this.imported) {
@@ -910,7 +1010,8 @@ struct Index {
           this.comparison = '';
           this.feedback = '草稿尚未应用。';
         } })
-        EfAction({ label: '确认应用', primary: true, onPress: () => { this.resolveEdit(true); } })
+        if (this.managed) { Detail({ value: PLAINTEXT }) }
+        EfAction({ label: this.managed ? '确认更新托管副本' : '确认应用', primary: true, onPress: () => { this.resolveEdit(true); } })
         EfAction({ label: '保留原配置', onPress: () => { this.resolveEdit(false); } })
       } else {
         Row({ space: 8 }) {

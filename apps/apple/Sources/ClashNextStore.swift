@@ -285,6 +285,99 @@ final class ClashNextStore {
     private(set) var pendingSourceEdit = false
     private static let sourceLimit = 256 * 1024
 
+    private let managedCopy: ManagedClashCopy
+    private var sampleSession = false
+    private var openedRevision: String?
+    private(set) var pendingManagedOpen = false
+    private(set) var sessionRevision = UUID()
+
+    init(managedRoot: URL? = nil) {
+        managedCopy = ManagedClashCopy(root: managedRoot)
+    }
+
+    var canOpenManaged: Bool {
+        offlineForEditing && !isCheckingProfile && sourceDraft == nil && pendingReplacementProfile == nil
+    }
+
+    var canSaveManaged: Bool {
+        guard canOpenManaged, !sampleSession, let profile = currentProfile, profile.format == .clash,
+              let id = profile.report.profile_id else { return false }
+        return id != openedRevision
+    }
+
+    var updatingManaged: Bool { openedRevision != nil }
+
+    func confirmManagedSave(session: UUID) async {
+        guard session == sessionRevision, canSaveManaged, !Task.isCancelled, let profile = currentProfile else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        errorBanner = nil
+        statusBanner = nil
+        let expected = openedRevision
+        do {
+            let verified = try await Task.detached(priority: .userInitiated) {
+                try ProfileInspector.inspectBytes(profile.bytes, sourceName: profile.sourceName,
+                                                  format: .clash, cnrbOutputURL: nil)
+            }.value
+            guard !Task.isCancelled, offlineForEditing, session == sessionRevision,
+                  verified.report.profile_id == profile.report.profile_id else { throw ManagedClashCopy.Failure.invalid }
+            let revision = try await Task.detached(priority: .userInitiated) { [managedCopy] in
+                try managedCopy.save(verified, expected: expected)
+            }.value
+            guard session == sessionRevision else { return }
+            // Creating a copy does not turn an external import into an opened document.
+            if expected != nil { openedRevision = revision }
+            sessionRevision = UUID()
+            statusBanner = expected == nil ? "已创建托管副本。重新打开后可编辑并更新。" : "已更新托管副本。"
+        } catch ManagedClashCopy.Failure.conflict {
+            errorBanner = "托管副本已存在或版本已变化。已保留会话，请重新打开并比较。"
+        } catch ManagedClashCopy.Failure.busy {
+            errorBanner = "托管副本正忙，请稍后重试。"
+        } catch {
+            errorBanner = "无法确认托管副本保存成功，已保留会话。"
+        }
+    }
+
+    func openManagedCopy() async {
+        guard canOpenManaged else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        errorBanner = nil
+        statusBanner = nil
+        let base = currentProfile
+        let session = sessionRevision
+        do {
+            let (next, diff) = try await Task.detached(priority: .userInitiated) { [managedCopy] in
+                let bytes = try managedCopy.read()
+                let next = try ProfileInspector.inspectBytes(bytes, sourceName: "托管 Clash 副本",
+                                                             format: .clash, cnrbOutputURL: nil)
+                guard next.report.profile_id?.utf8.count == 64, !ManagedClashCopy.isSample(bytes) else {
+                    throw ManagedClashCopy.Failure.invalid
+                }
+                let diff = try base.map { old in
+                    let result = try ProfileInspector.diffProfiles(oldData: old.bytes, oldFormat: old.format,
+                                                                  newData: bytes, newFormat: .clash)
+                    guard result.origin == "offline_profile", result.status == "ok",
+                          result.old_profile_id == old.report.profile_id,
+                          result.new_profile_id == next.report.profile_id else { throw ManagedClashCopy.Failure.invalid }
+                    return result
+                }
+                return (next, diff)
+            }.value
+            guard !Task.isCancelled, offlineForEditing, session == sessionRevision else { return }
+            if let diff {
+                pendingManagedOpen = true
+                pendingReplacementProfile = next
+                pendingReplacementDiff = diff
+            } else {
+                await applyProfile(next, managedRevision: next.report.profile_id)
+                statusBanner = "已离线打开托管副本。"
+            }
+        } catch {
+            errorBanner = "托管副本不存在或无法校验，已保留会话。"
+        }
+    }
+
     var offlineForEditing: Bool {
         guard !isLocalRuntimeRunning, !isLocalRuntimeBusy, !isTunnelBusy else { return false }
         switch tunnelPreferences {
@@ -480,7 +573,7 @@ final class ClashNextStore {
     }
 
     var canStartSystemTunnel: Bool {
-        guard sourceDraft == nil, !pendingSourceEdit else { return false }
+        guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return false }
         guard currentProfile != nil, !isTunnelBusy, providerBundleID != nil else { return false }
         #if !(os(macOS) && CN_MACOS_DIRECT)
         guard keychain != nil else { return false }
@@ -597,7 +690,7 @@ final class ClashNextStore {
     // MARK: - Profile Import, Sample Subscription & Diff Preview
 
     func loadSampleProfile() async {
-        guard sourceDraft == nil, !pendingSourceEdit, !isCheckingProfile else { return }
+        guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
         defer { isCheckingProfile = false }
@@ -635,7 +728,7 @@ final class ClashNextStore {
     }
 
     func importProfileFile(at url: URL) async {
-        guard sourceDraft == nil, !pendingSourceEdit, !isCheckingProfile else { return }
+        guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
         statusBanner = nil
@@ -684,20 +777,36 @@ final class ClashNextStore {
     }
 
     func confirmPendingReplacement() async {
-        guard let next = pendingReplacementProfile else { return }
-        guard !pendingSourceEdit || offlineForEditing else {
+        guard !isCheckingProfile, let next = pendingReplacementProfile else { return }
+        guard !(pendingSourceEdit || pendingManagedOpen) || offlineForEditing else {
             errorBanner = "请先断开连接再应用编辑。"
             return
         }
-        if pendingSourceEdit { lastProfileDiff = pendingReplacementDiff }
+        if pendingManagedOpen {
+            isCheckingProfile = true
+            let bytes = await Task.detached { [managedCopy] in try? managedCopy.read() }.value
+            isCheckingProfile = false
+            guard !Task.isCancelled, offlineForEditing, bytes == next.bytes,
+                  pendingReplacementDiff?.old_profile_id == currentProfile?.report.profile_id else {
+                discardPendingReplacement()
+                errorBanner = "连接或副本版本已变化，已保留会话，请重新打开。"
+                return
+            }
+        }
+        let revision = pendingManagedOpen ? next.report.profile_id : (pendingSourceEdit ? openedRevision : nil)
+        let derivedSample = pendingSourceEdit && sampleSession
+        if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
+        pendingManagedOpen = false
         pendingSourceEdit = false
         pendingReplacementProfile = nil
         pendingReplacementDiff = nil
-        await applyProfile(next)
+        await applyProfile(next, managedRevision: revision, derivedSample: derivedSample)
         statusBanner = "Applied replacement profile \(next.sourceName)."
     }
 
     func discardPendingReplacement() {
+        guard !isCheckingProfile else { return }
+        pendingManagedOpen = false
         if pendingSourceEdit { statusBanner = "已保留当前配置。" }
         pendingSourceEdit = false
         if let path = pendingReplacementProfile?.compiledCnrbPath {
@@ -708,6 +817,7 @@ final class ClashNextStore {
     }
 
     func compareAgainstFile(at url: URL) async {
+        guard !isCheckingProfile else { return }
         guard let base = currentProfile else {
             await importProfileFile(at: url)
             return
@@ -756,7 +866,11 @@ final class ClashNextStore {
         }
     }
 
-    private func applyProfile(_ profile: InspectedProfile) async {
+    private func applyProfile(_ profile: InspectedProfile, managedRevision: String? = nil,
+                              derivedSample: Bool = false) async {
+        sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
+        openedRevision = managedRevision
+        sessionRevision = UUID()
         let previousCnrb = currentProfile?.compiledCnrbPath
         currentProfile = profile
         if isLocalRuntimeRunning {
@@ -893,7 +1007,7 @@ final class ClashNextStore {
     }
 
     func startLocalRuntime() async {
-        guard !isLocalRuntimeBusy, sourceDraft == nil, !pendingSourceEdit else { return }
+        guard !isLocalRuntimeBusy, sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return }
         if currentProfile == nil {
             await loadSampleProfile()
         }

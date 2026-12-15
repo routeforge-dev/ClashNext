@@ -100,6 +100,52 @@ export function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
   return true;
 }
 
+interface SaveResult {
+  status: string;
+  revision: string;
+}
+
+export class ProfileSession {
+  readonly data: ArrayBuffer;
+  readonly sample: boolean;
+  private revision: string = '';
+
+  constructor(data: ArrayBuffer, sample: boolean) {
+    this.data = data;
+    this.sample = sample;
+  }
+
+  managed(): boolean {
+    return this.revision !== '';
+  }
+
+  static reopen(data: ArrayBuffer, digest: (bytes: ArrayBuffer) => string,
+    read: () => ArrayBuffer, offline: () => boolean): ProfileSession {
+    const revision = digest(data);
+    if (!/^[0-9a-f]{64}$/.test(revision) || !sameBytes(data, read()) || !offline()) {
+      throw new Error('stale copy');
+    }
+    const session = new ProfileSession(data, false);
+    session.revision = revision;
+    return session;
+  }
+
+  save(candidate: ArrayBuffer, confirmed: boolean, offline: () => boolean,
+    write: (data: ArrayBuffer, expected: string) => string): ProfileSession {
+    if (!confirmed) return this;
+    if (this.sample || (this.managed() ? sameBytes(candidate, this.data) : candidate !== this.data) ||
+        !offline()) throw new Error('invalid save');
+    const result = JSON.parse(write(candidate, this.revision)) as SaveResult;
+    if (result.status !== 'saved' || typeof result.revision !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(result.revision)) throw new Error('save failed');
+    // Creating a copy never grants an external session update rights.
+    if (!this.managed()) return this;
+    const updated = new ProfileSession(candidate, false);
+    updated.revision = result.revision;
+    return updated;
+  }
+}
+
 export class SourceEdit {
   private base: ArrayBuffer;
   private sample: boolean;
@@ -185,7 +231,14 @@ export class SourceEdit {
     if (!data.byteLength || data.byteLength > EDIT_LIMIT || sameBytes(this.base, data)) {
       throw new Error('invalid draft');
     }
-    const result = JSON.parse(compare(this.base, data)) as Comparison;
+    const summary = SourceEdit.describe(compare(this.base, data));
+    if (revision !== this.revision) throw new Error('stale edit');
+    this.candidate = data;
+    return summary;
+  }
+
+  static describe(json: string): string {
+    const result = JSON.parse(json) as Comparison;
     if (result.origin !== 'offline_profile' || result.status !== 'ok' ||
         (result.schema_version !== 2 && result.schema_version !== 3)) throw new Error('invalid diff');
     if (!validScalar('mode', result.old_mode) || !validScalar('mode', result.new_mode) ||
@@ -208,8 +261,6 @@ export class SourceEdit {
         if (pair[0] !== pair[1]) summary += `\n${key}  ${pair[0]} → ${pair[1]}`;
       }
     }
-    if (revision !== this.revision) throw new Error('stale edit');
-    this.candidate = data;
     return summary;
   }
 

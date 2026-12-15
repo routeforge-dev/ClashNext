@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SourceEdit, EDIT_LIMIT } from '../entry/src/main/ets/SourceEdit.ts';
+import { createHash } from 'node:crypto';
+import { SourceEdit, ProfileSession, EDIT_LIMIT } from '../entry/src/main/ets/SourceEdit.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
 const base = bytes('mode: rule');
@@ -8,6 +9,69 @@ const next = bytes('mode: global');
 const compare = () => JSON.stringify({ schema_version: 2, origin: 'offline_profile', status: 'ok',
   old_mode: 'rule', new_mode: 'global', rules: { old_count: 2, new_count: 3 } });
 const unexpected = () => assert.fail('unexpected cache access');
+
+const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
+const offline = () => true;
+const saved = data => JSON.stringify({ status: 'saved', revision: digest(data) });
+
+test('cancel and create leave an external session without overwrite authority', () => {
+  const imported = new ProfileSession(base, false);
+  assert.equal(imported.save(base, false, unexpected, unexpected), imported);
+  assert.throws(() => imported.save(base, true, () => false, unexpected), /invalid save/);
+  assert.equal(imported.save(base, true, offline, (data, expected) => {
+    assert.equal(expected, '');
+    assert.equal(data, base);
+    return saved(data);
+  }), imported);
+  assert.equal(imported.managed(), false);
+  for (const session of [imported, new ProfileSession(next, false)]) {
+    assert.throws(() => session.save(session.data, true, offline, (_, expected) => {
+      assert.equal(expected, '');
+      return '{"status":"conflict"}';
+    }), /save failed/);
+    assert.equal(session.managed(), false);
+  }
+});
+
+test('reopen binds exact bytes; conflicts preserve the reviewed edit and successful edits advance expected', () => {
+  assert.throws(() => ProfileSession.reopen(base, digest, () => next, offline), /stale copy/);
+  assert.throws(() => ProfileSession.reopen(base, digest, () => base, () => false), /stale copy/);
+  assert.throws(() => ProfileSession.reopen(base, () => 'F'.repeat(64), unexpected, offline), /stale copy/);
+  const opened = ProfileSession.reopen(base, digest, () => base.slice(0), offline);
+  assert.equal(opened.managed(), true);
+  assert.throws(() => opened.save(base.slice(0), true, offline, unexpected), /invalid save/);
+  const edit = new SourceEdit(opened.data, false);
+  edit.preview(next, compare);
+  let current = opened;
+  const confirm = write => edit.resolve(true, true, current.data, () => base, data => {
+    current = current.save(data, true, offline, write);
+  });
+  for (const status of ['conflict', 'busy', 'invalid', 'io', 'saved']) {
+    assert.throws(() => confirm((data, expected) => {
+      assert.equal(expected, digest(base));
+      assert.equal(data, next);
+      return JSON.stringify({ status, revision: 'bad' });
+    }), /save failed/);
+    assert.equal(current, opened);
+  }
+  confirm(saved);
+  assert.equal(current.data, next);
+  current.save(base, true, offline, (data, expected) => {
+    assert.equal(expected, digest(next));
+    return saved(data);
+  });
+});
+
+test('sample sessions and their edited descendants cannot create managed copies', () => {
+  const sample = new ProfileSession(base, true);
+  assert.throws(() => sample.save(base, true, offline, unexpected), /invalid save/);
+  const edit = new SourceEdit(sample.data, sample.sample);
+  edit.preview(next, compare);
+  edit.resolve(true, true, base, unexpected, (data, cache) => {
+    const derived = new ProfileSession(data, !cache);
+    assert.throws(() => derived.save(data, true, offline, unexpected), /invalid save/);
+  });
+});
 
 const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 

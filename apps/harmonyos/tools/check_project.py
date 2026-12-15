@@ -86,10 +86,17 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'saveProfile', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
     binding = (CPP / 'binding.c').read_text()
-    for method in ('fields', 'patch', 'diff'):
+    for method in ('fields', 'patch', 'diff', 'save'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding
+    assert 'expected_len ? (const uint8_t *)expected : NULL' in binding
+    assert 'saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string' in (package_path / package['types']).read_text()
+    assert "this.context.filesDir + '/managed-profile'" in ui and 'managed-profile' not in service
+    copy = ui.split('  private managedDir()', 1)[1].split('  private offline()', 1)[0]
+    assert 'core.saveProfile(dir, bytes, expected)' in copy and 'ProfileSession.reopen(' in copy
+    assert 'replaceFile(' not in copy and 'startVpnExtensionAbility' not in copy
+    assert 'this.inspect(data)' in copy and 'core.diff(' in copy and 'PLAINTEXT' in copy
     assert 'key_len > 32' in binding and 'value_len > 1024' in binding
     assert 'offset != (size_t)offset' in binding and binding.count('length > 262144') >= 2
     assert 'fields: (draft: ArrayBuffer, offset: number) => string' in (package_path / package['types']).read_text()
