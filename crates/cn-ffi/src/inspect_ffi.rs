@@ -94,6 +94,37 @@ fn offline_patch_returns_only_a_bounded_byte_edit() {
     assert!(call(ptr, usize::MAX, b"mode", b"global").is_null());
 }
 
+/// # Safety
+/// Each non-null input must be readable for its declared length within the ABI bounds.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_save_json(
+    dir: *const u8, dir_len: usize, profile: *const u8, len: usize,
+    expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    use cn_client::profile_store::{Error, ProfileStore};
+    json_result(|| {
+        if dir.is_null() || profile.is_null() || !(1..=4096).contains(&dir_len)
+            || !(1..=MAX_BYTES).contains(&len) || (expected.is_null() && expected_len != 0)
+            || (!expected.is_null() && expected_len != 64) {
+            return None;
+        }
+        let dir = str::from_utf8(unsafe { slice::from_raw_parts(dir, dir_len) }).ok()?;
+        let bytes = unsafe { slice::from_raw_parts(profile, len) };
+        let revision = if expected.is_null() { None } else {
+            let raw = unsafe { slice::from_raw_parts(expected, expected_len) };
+            if !raw.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)) { return None; }
+            Some(str::from_utf8(raw).ok()?)
+        };
+        Some(match ProfileStore::open(Path::new(dir)).and_then(|store| store.save(revision, bytes)) {
+            Ok(hash) => json!({"status":"saved", "revision":hash}),
+            Err(Error::Conflict) => json!({"status":"conflict"}),
+            Err(Error::Busy) => json!({"status":"busy"}),
+            Err(Error::Invalid) => json!({"status":"invalid"}),
+            Err(_) => json!({"status":"io"}),
+        })
+    })
+}
+
 fn format_slug(format: u32) -> &'static str {
     match format {
         CN_FORMAT_CLASH => "clash",
