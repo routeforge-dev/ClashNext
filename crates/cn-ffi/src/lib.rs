@@ -4,6 +4,8 @@ pub mod runtime_ffi;
 pub use runtime_ffi::*;
 mod tun_ffi;
 pub use tun_ffi::*;
+mod sync_ffi;
+pub use sync_ffi::*;
 mod network_ffi;
 pub use network_ffi::*;
 

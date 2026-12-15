@@ -16,6 +16,10 @@ direct_edition = ["cn-dataplane/direct_edition"]
 [dependencies]
 cn-client = { workspace = true, features = ["profile-store"] }
 serde_json.workspace = true
+serde.workspace = true
+cn-sync.workspace = true
+url.workspace = true
+zeroize = "1.8"
 cn-ir.workspace = true
 cn-rules.workspace = true
 cn-dataplane.workspace = true
