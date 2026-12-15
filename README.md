@@ -6,11 +6,15 @@ English · [简体中文](README.zh-CN.md) · [Roadmap](docs/ROADMAP.md) · [Tar
 
 ClashNext is a Rust routing project with native Apple and Android clients. Today you can inspect and convert static Clash/Surge/Sing-box profiles, compile and memory-map `CNRB` v1 binary rule indexes, explain routes, run a split DNS resolver (including `tls://` DNS-over-TLS), synchronize zero-knowledge `CNS1` encrypted vaults, and relay matched TCP/UDP sessions over a loopback Mixed (`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + plain HTTP) listener through `SOCKS5` (TCP/UDP), `HTTP(S) CONNECT`, `Trojan` (TCP/UDP over TLS or WSS), `Shadowsocks AEAD` (TCP/UDP, `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), and `VLESS` (TCP/TLS/WS/HTTPUpgrade) outbounds with `dialer-proxy` (`detour`) multi-hop chaining, `Select` / `Fallback` / `UrlTest` policy groups, Fake-IP domain recovery, live telemetry, atomic hot-reload, and a loopback Clash-compatible HTTP REST controller. The Apple hosts run a loopback Mixed listener and embed a packet tunnel that feeds IPv4 and IPv6 traffic to `UserspaceTunEngine`. **Forwarding through the signed system VPN has not been verified on a Mac or iPhone.** Importing a node for an unimplemented protocol or transport is not evidence that it can carry traffic.
 
-## Endfield v4 desktop design preview
+## Endfield v4 · Desktop clients
 
-| Light | Dark |
+[![macOS overview](docs/screenshots/native-macos.png)](docs/screenshots/native-macos.png)
+
+| Linux | Windows |
 | --- | --- |
-| [![Desktop overview in light mode](docs/screenshots/v4-desktop-light.png)](docs/screenshots/v4-desktop-light.png) | [![Desktop overview in dark mode](docs/screenshots/v4-desktop-dark.png)](docs/screenshots/v4-desktop-dark.png) |
+| [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
+
+Design previews: [Light](docs/screenshots/v4-desktop-light.png) · [Dark](docs/screenshots/v4-desktop-dark.png)
 
 ## Try the CLI
 
@@ -63,13 +67,13 @@ After the first successful install, run `cn proxy serve --profile profile.yaml -
 
 Both controllers support diagnostics and group selection with live rules. Profile reload requests are rejected to preserve the signed rule source. Live rules are exclusive with `--cnrb` and direct-edition bridge or tail-control helpers. Reserve `--cnrb` for immutable standalone files. Updater slots are reused.
 
-## Platform concept previews
+## Endfield v4 · Mobile emulators
 
-### Endfield v4 mobile design preview
-
-| Light | Dark |
+| iPhone | Android |
 | --- | --- |
-| [![Mobile home in light mode](docs/screenshots/v4-mobile-light.png)](docs/screenshots/v4-mobile-light.png) | [![Mobile home in dark mode](docs/screenshots/v4-mobile-dark.png)](docs/screenshots/v4-mobile-dark.png) |
+| [![ios](docs/screenshots/native-ios.png)](docs/screenshots/native-ios.png) | [![android](docs/screenshots/native-android.png)](docs/screenshots/native-android.png) |
+
+Design previews: [Light](docs/screenshots/v4-mobile-light.png) · [Dark](docs/screenshots/v4-mobile-dark.png)
 
 ### TUI preview
 
@@ -83,13 +87,9 @@ Both controllers support diagnostics and group selection with live rules. Profil
 
 [![CLI concept with route explanations and JSON results from YAML and CNRB rules](docs/screenshots/cli-preview.png)](docs/screenshots/cli-preview.png)
 
-### Current platform verification
+### Native client verification
 
-| iPhone simulator | macOS window | Android emulator |
-|---|---|---|
-| [Open and dismiss picker](https://github.com/felixbennettio/ClashNext/actions/runs/46677643632) | [Launch native app](https://github.com/felixbennettio/ClashNext/actions/runs/46778482216) | [Import through system picker](https://github.com/felixbennettio/ClashNext/actions/runs/46781269543) |
-
-These are profile inspectors. Android has no VPN service yet; Windows and Linux have a CLI, not a desktop GUI. HarmonyOS NEXT is planned.
+The screenshots above come from GitHub Actions desktop sessions and mobile simulators. HarmonyOS NEXT has a native module build but no device capture.
 
 ## Repository and verification
 
