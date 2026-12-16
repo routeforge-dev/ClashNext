@@ -372,7 +372,6 @@ private val Phase.label: String get() = when (this) {
                         }
                         Page.More -> {
                             Action("返回配置") { page = Page.Profile }
-                            LocalCronPanel()
                             Panel("接管方式", "TAKEOVER") {
                                 Reading("系统 VPN（正在使用）")
                                 Text("范围：整台设备的流量都经过 ClashNext。Android 只支持系统 VPN 接管，首页的连接开关启动它。")
@@ -384,6 +383,7 @@ private val Phase.label: String get() = when (this) {
                                     }
                                 }
                             }
+                            LocalCronPanel()
                             Panel("DNS 与 Fake-IP", "DNS & FAKE-IP") {
                                 val takeover = vpn.snapshot?.getJSONObject("takeover")
                                 if (takeover == null) EmptyState("连接后显示内核采样。") else {

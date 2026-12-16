@@ -79,6 +79,7 @@ def main():
     fixture.publish('mode: global\n' + fixture.FIXTURE, 1)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     open_tools()
+    app('本地定时脚本', scroll=True)
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     app('本地配置')
     click('工具与设置')
