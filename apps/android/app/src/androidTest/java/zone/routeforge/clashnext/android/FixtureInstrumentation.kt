@@ -19,6 +19,36 @@ class FixtureInstrumentation : Instrumentation() {
         start()
     }
 
+    private fun exerciseCron() {
+        val now = java.time.OffsetDateTime.parse("2026-12-15T12:15:00+08:00")
+        val source = """
+            ${'$'}httpClient.get('https://fixture.invalid', (error) => {
+                if (!error) throw Error();
+                ${'$'}persistentStore.write('saved','k');
+                for (let i = 0; i < 4; i++) ${'$'}notification.post('Local');
+                ${'$'}done();
+            });
+        """.trimIndent()
+        val job = CronSession(source, "15 12 * * *")
+        val input = checkNotNull(job.prepare(now))
+        check(job.prepare(now.plusSeconds(10)) == null)
+        val raw = checkNotNull(CronBridge.tick(source.encodeToByteArray(), input))
+        val reply = org.json.JSONObject(raw.decodeToString())
+        check(reply.getString("status") == "completed")
+        check(job.commit(reply, false).isEmpty())
+        val next = org.json.JSONObject(checkNotNull(job.prepare(now.plusMinutes(1))).decodeToString())
+        check(next.getJSONObject("input").getJSONObject("store").getString("k") == "saved")
+        check(next.getLong("last_attempt") == now.toEpochSecond() / 60)
+        val enabled = CronSession(source, "* * * * *")
+        checkNotNull(enabled.prepare(now))
+        check(enabled.commit(reply, true).size == 3)
+        check(enabled.commit(reply, true).isEmpty())
+        val stopped = CronSession(source, "* * * * *")
+        checkNotNull(stopped.prepare(now))
+        stopped.stop()
+        check(stopped.commit(reply, true).isEmpty())
+    }
+
     private fun exerciseUnderlay() {
         check(underlayKind { it == TRANSPORT_WIFI } == "wifi")
         check(underlayKind { it == TRANSPORT_ETHERNET } == "wired")
@@ -331,6 +361,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(trace.getJSONObject("input").getString("target") == "example.org")
             check(Tunnel.state.value.phase == Phase.Offline && Tunnel.session == null)
             exerciseUnderlay()
+            exerciseCron()
             val diagnosticInput = org.json.JSONObject("""{"schema_version":3,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
             val report = diagnostics(VpnState(Phase.Live, diagnosticInput))
             check("mode_changed" in report && "fixture-private" !in report)

@@ -1,0 +1,177 @@
+package zone.routeforge.clashnext.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.time.OffsetDateTime
+
+internal object CronBridge {
+    init { System.loadLibrary("cn_profile_jni") }
+    external fun tick(source: ByteArray, request: ByteArray): ByteArray?
+    val worker = Mutex()
+}
+
+internal class CronSession(val source: String, private val schedule: String) {
+    private var checked: Long? = null
+    private var attempted: Long? = null
+    private var store = JSONObject()
+    private var stopped = false
+    var status by mutableStateOf("等待执行")
+        private set
+
+    fun stop() { stopped = true; store = JSONObject() }
+
+    fun prepare(now: OffsetDateTime): ByteArray? {
+        val minute = Math.floorDiv(now.toEpochSecond(), 60L)
+        if (stopped || checked?.let { minute <= it } == true) return null
+        checked = minute
+        return JSONObject().put("schedule", schedule)
+            .put("now", now.format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            .put("last_attempt", attempted ?: JSONObject.NULL)
+            .put("input", JSONObject().put("store", store)).toString().encodeToByteArray()
+    }
+
+    fun commit(reply: JSONObject, allowed: Boolean): List<JSONObject> {
+        if (stopped) return emptyList()
+        val state = reply.getString("status")
+        when (state) {
+            "not_due", "already_attempted" -> return emptyList()
+            "invalid_request" -> error("invalid schedule")
+            "completed", "script_error" -> Unit
+            else -> error("invalid response")
+        }
+        val minute = reply.getLong("attempted_minute")
+        if (minute != checked || attempted == minute) return emptyList()
+        attempted = minute
+        if (state == "script_error") {
+            status = "脚本执行失败"
+            return emptyList()
+        }
+        val effects = reply.getJSONObject("effects")
+        val merged = JSONObject(store.toString())
+        val writes = effects.getJSONObject("writes")
+        writes.keys().forEach { key -> merged.put(key, writes.getString(key)) }
+        require(merged.length() <= 1024 && merged.toString().encodeToByteArray().size <= 65536)
+        store = merged
+        status = "本次执行完成"
+        if (!allowed) return emptyList()
+        val notices = effects.getJSONArray("notifications")
+        return List(minOf(notices.length(), 3)) { notices.getJSONObject(it) }
+    }
+}
+
+private fun Context.canNotify(): Boolean =
+    (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+        getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+
+private fun Context.deliverCron(id: Int, notice: JSONObject) {
+    if (!canNotify()) return
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    val channel = "local-cron"
+    manager.createNotificationChannel(NotificationChannel(channel, "本地定时脚本", NotificationManager.IMPORTANCE_DEFAULT))
+    val message = Notification.Builder(this, channel)
+        .setSmallIcon(android.R.drawable.stat_notify_more)
+        .setContentTitle(notice.optString("title").take(128))
+        .setSubText(notice.optString("subtitle").take(128))
+        .setContentText(notice.optString("body").take(512))
+        .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+    manager.notify(channel, id, message)
+}
+
+@Composable
+internal fun LocalCronPanel() {
+    val activity = LocalContext.current as? ComponentActivity ?: return
+    var source by remember { mutableStateOf("") }
+    var schedule by remember { mutableStateOf("") }
+    var current by remember { mutableStateOf<CronSession?>(null) }
+    var feedback by remember { mutableStateOf("未启动") }
+    var notices by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notices = it && activity.canNotify()
+        if (!notices) feedback = "未获通知权限"
+    }
+    fun stop() {
+        current?.stop()
+        current = null
+        feedback = "已停止"
+    }
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE && current != null) stop()
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer); stop() }
+    }
+    LaunchedEffect(current) {
+        val session = current ?: return@LaunchedEffect
+        while (current === session && activity.lifecycle.currentState == Lifecycle.State.RESUMED) {
+            try {
+                val request = session.prepare(OffsetDateTime.now())
+                if (request != null) {
+                    val reply = withContext(Dispatchers.Default) {
+                        CronBridge.worker.withLock {
+                            val bytes = checkNotNull(CronBridge.tick(session.source.encodeToByteArray(), request))
+                            JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+                        }
+                    }
+                    if (current !== session || activity.lifecycle.currentState != Lifecycle.State.RESUMED) break
+                    session.commit(reply, notices && activity.canNotify()).forEachIndexed { i, note ->
+                        activity.deliverCron(i, note)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                stop()
+                feedback = "执行已停止，请检查计划、脚本和存储大小。"
+                break
+            }
+            delay(1000)
+        }
+    }
+    Panel("本地定时脚本", "LOCAL SCRIPTS") {
+        Reading("离线 / 仅前台 / 离页停止")
+        OutlinedTextField(schedule, { if (it.length <= 1024) schedule = it }, Modifier.fillMaxWidth(),
+            label = { Text("五字段 cron") }, singleLine = true, enabled = current == null)
+        OutlinedTextField(source, { if (it.encodeToByteArray().size <= 262144) source = it },
+            Modifier.fillMaxWidth().heightIn(min = 112.dp, max = 220.dp), label = { Text("本地脚本") },
+            enabled = current == null)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("允许本地通知", Modifier.weight(1f))
+            Switch(notices, { enabled ->
+                if (enabled && Build.VERSION.SDK_INT >= 33 && !activity.canNotify()) {
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    notices = enabled && activity.canNotify()
+                    if (enabled && !notices) feedback = "系统通知已关闭"
+                }
+            }, enabled = current == null)
+        }
+        Reading(current?.status ?: feedback)
+        if (current == null) {
+            Action("启动脚本", enabled = source.isNotBlank() && schedule.isNotBlank(), primary = true) {
+                if (activity.lifecycle.currentState == Lifecycle.State.RESUMED) current = CronSession(source, schedule)
+            }
+        } else Action("停止脚本") { stop() }
+    }
+}

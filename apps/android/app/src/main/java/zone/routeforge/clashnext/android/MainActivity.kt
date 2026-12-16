@@ -159,7 +159,7 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     }
 }
 
-@Composable private fun Panel(title: String, label: String = "", content: @Composable ColumnScope.() -> Unit) {
+@Composable internal fun Panel(title: String, label: String = "", content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,7 +177,7 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     }
 }
 
-@Composable private fun Reading(text: String) = Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant,
+@Composable internal fun Reading(text: String) = Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant,
     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
 
 @Composable private fun EmptyState(text: String) {
@@ -196,7 +196,7 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     }
 }
 
-@Composable private fun Action(label: String, modifier: Modifier = Modifier, enabled: Boolean = true,
+@Composable internal fun Action(label: String, modifier: Modifier = Modifier, enabled: Boolean = true,
                                primary: Boolean = false, selected: Boolean? = null, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
@@ -372,6 +372,7 @@ private val Phase.label: String get() = when (this) {
                         }
                         Page.More -> {
                             Action("返回配置") { page = Page.Profile }
+                            LocalCronPanel()
                             Panel("接管方式", "TAKEOVER") {
                                 Reading("系统 VPN（正在使用）")
                                 Text("范围：整台设备的流量都经过 ClashNext。Android 只支持系统 VPN 接管，首页的连接开关启动它。")

@@ -23,6 +23,18 @@ static jbyteArray result(JNIEnv *env, char *json) {
     cn_json_free(json);
     return out;
 }
+#ifdef CN_ENABLE_NATIVE_SCRIPTS
+JNIEXPORT jbyteArray JNICALL Java_zone_routeforge_clashnext_android_CronBridge_tick(
+        JNIEnv *env, jobject self, jbyteArray source, jbyteArray request) {
+    Bytes js = borrow(env, source, 256 * 1024);
+    Bytes data = js.ptr ? borrow(env, request, 256 * 1024) : (Bytes){0};
+    char *json = data.ptr ? cn_script_cron_tick_json(js.ptr, js.len, data.ptr, data.len) : NULL;
+    release(env, data);
+    release(env, js);
+    return result(env, json);
+}
+#endif
+
 // Underlay JSON contains only ASCII transport names and numeric gateway addresses.
 JNIEXPORT jint JNICALL METHOD(setNetworkContext)(JNIEnv *env, jobject self, jstring json) {
     if (!json) return (jint)cn_runtime_set_network_context(NULL);
