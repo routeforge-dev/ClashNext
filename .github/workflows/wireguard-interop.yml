@@ -31,8 +31,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wireguard-tools
+          # Only Ubuntu archive metadata is needed for wireguard-tools.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends wireguard-tools
           umask 077
           fixture=$(mktemp -d "$RUNNER_TEMP/cn-wg.XXXXXX")
           ns="cn-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

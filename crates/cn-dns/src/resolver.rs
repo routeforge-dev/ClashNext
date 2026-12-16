@@ -288,7 +288,8 @@ fn quic_config(tls_connector: &TlsConnector, alpn: &[u8]) -> io::Result<quinn::C
 }
 
 impl UpstreamEndpoint {
-    pub(crate) fn network_changed(&self) {
+    /// Retire sessions and bootstrap answers shared by clones of this endpoint.
+    pub fn network_changed(&self) {
         let addr = match self {
             Self::UdpTcp(_) => return,
             Self::Tls { addr, .. } | Self::Https { addr, .. }
