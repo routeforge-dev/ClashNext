@@ -42,7 +42,7 @@ jobs:
           cargo +1.82.0 check --workspace --locked
           cargo +1.82.0 check -p cn --features direct_edition --locked
   apple-darwin:
-    needs: scope
+    needs: [scope, apple-ios]
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-darwin
     runs-on: macos-26
@@ -194,7 +194,7 @@ jobs:
           retention-days: 7
 
   apple-ios:
-    needs: scope
+    needs: [scope, apple-ios-sim]
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
     runs-on: macos-26
