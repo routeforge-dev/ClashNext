@@ -257,6 +257,20 @@ struct SharedDnsInner {
 pub struct SharedDns(Arc<SharedDnsInner>);
 
 impl SharedDns {
+    /// Discard upstream sessions and bootstrap answers, retaining live Fake-IP mappings.
+    pub fn network_changed(&self) {
+        self.0.upstream.network_changed();
+        self.0.domestic.network_changed();
+        if let Some(endpoint) = &self.0.magic {
+            endpoint.network_changed();
+        }
+        for host in self.0.hosts.values() {
+            if let Host::Server(endpoint) = host {
+                endpoint.network_changed();
+            }
+        }
+    }
+
     pub fn from_config(c: &DnsConfig) -> io::Result<Self> {
         Ok(ConfiguredDns::from_config(c)?.into_shared())
     }

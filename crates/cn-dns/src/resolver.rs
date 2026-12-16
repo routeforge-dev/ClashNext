@@ -1,3 +1,6 @@
+mod pool;
+pub use pool::QuicUpstream;
+
 use crate::{
     wire::{self, Action},
     DnsClassifier, DnsRoute, FakeIpAllocator,
@@ -68,7 +71,7 @@ struct NamedHost {
     host: String,
     port: u16,
     bootstrap: Vec<SocketAddr>,
-    cache: Mutex<Option<(SocketAddr, Instant)>>,
+    cache: Mutex<Arc<Mutex<Option<(SocketAddr, Instant)>>>>,
 }
 
 impl UpstreamAddr {
@@ -100,7 +103,8 @@ impl UpstreamAddr {
             AddrInner::Fixed(addr) => return Ok(*addr),
             AddrInner::Named(named) => named,
         };
-        if let Some((addr, expires)) = *named.cache.lock() {
+        let cache = named.cache.lock().clone();
+        if let Some((addr, expires)) = *cache.lock() {
             if expires > Instant::now() {
                 return Ok(addr);
             }
@@ -108,7 +112,7 @@ impl UpstreamAddr {
         let (ip, ttl) = bootstrap_lookup(&named.host, &named.bootstrap).await?;
         let addr = SocketAddr::new(ip, named.port);
         let ttl = Duration::from_secs(u64::from(ttl)).min(MAX_BOOTSTRAP_TTL);
-        *named.cache.lock() = Some((addr, Instant::now() + ttl));
+        *cache.lock() = Some((addr, Instant::now() + ttl));
         Ok(addr)
     }
 }
@@ -174,7 +178,7 @@ pub enum UpstreamEndpoint {
     Quic {
         addr: UpstreamAddr,
         server_name: String,
-        config: quinn::ClientConfig,
+        config: QuicUpstream,
     },
     /// RFC 8484 DNS over HTTP/3 (ALPN `h3`).
     H3 {
@@ -182,7 +186,7 @@ pub enum UpstreamEndpoint {
         server_name: String,
         authority: String,
         path: String,
-        config: quinn::ClientConfig,
+        config: QuicUpstream,
     },
 }
 
@@ -231,7 +235,7 @@ fn upstream_addr(authority: Authority<'_>, bootstrap: &[SocketAddr]) -> io::Resu
             host: host.to_ascii_lowercase(),
             port,
             bootstrap: bootstrap.to_vec(),
-            cache: Mutex::new(None),
+            cache: Mutex::default(),
         })))),
     }
 }
@@ -284,6 +288,20 @@ fn quic_config(tls_connector: &TlsConnector, alpn: &[u8]) -> io::Result<quinn::C
 }
 
 impl UpstreamEndpoint {
+    pub(crate) fn network_changed(&self) {
+        let addr = match self {
+            Self::UdpTcp(_) => return,
+            Self::Tls { addr, .. } | Self::Https { addr, .. }
+            | Self::Quic { addr, .. } | Self::H3 { addr, .. } => addr,
+        };
+        if let AddrInner::Named(named) = &addr.0 {
+            *named.cache.lock() = Arc::default();
+        }
+        if let Self::Quic { config, .. } | Self::H3 { config, .. } = self {
+            config.reset();
+        }
+    }
+
     /// The numeric upstream address; `None` for a hostname upstream.
     pub fn socket_addr(&self) -> Option<SocketAddr> {
         match self {
@@ -331,7 +349,7 @@ impl UpstreamEndpoint {
             return Ok(Self::Quic {
                 addr,
                 server_name,
-                config: quic_config(tls_connector, b"doq")?,
+                config: QuicUpstream::new(quic_config(tls_connector, b"doq")?),
             });
         }
         for (scheme, label) in [("https://", "HTTPS DNS"), ("h3://", "HTTP/3 DNS")] {
@@ -358,7 +376,7 @@ impl UpstreamEndpoint {
                     server_name: server_name_text(&server_name),
                     authority: host_header,
                     path: path.to_owned(),
-                    config: quic_config(tls_connector, b"h3")?,
+                    config: QuicUpstream::new(quic_config(tls_connector, b"h3")?),
                 }
             });
         }
@@ -512,7 +530,7 @@ pub(crate) async fn exchange_endpoint(
             addr,
             server_name,
             config,
-        } => exchange_quic(addr.resolve().await?, server_name, config, wire, request).await,
+        } => exchange_quic(addr, server_name, config, wire, request).await,
         UpstreamEndpoint::H3 {
             addr,
             server_name,
@@ -521,7 +539,7 @@ pub(crate) async fn exchange_endpoint(
             config,
         } => {
             exchange_h3(
-                addr.resolve().await?,
+                addr,
                 server_name,
                 authority,
                 path,
@@ -633,9 +651,9 @@ async fn quic_connect(
 
 // RFC 9250 §4.2: one query per stream, 2-byte length prefix, DNS message ID 0.
 async fn exchange_quic(
-    remote: SocketAddr,
+    addr: &UpstreamAddr,
     server_name: &str,
-    config: &quinn::ClientConfig,
+    config: &QuicUpstream,
     query: &[u8],
     request: &Message,
 ) -> io::Result<Vec<u8>> {
@@ -643,47 +661,42 @@ async fn exchange_quic(
         .ok()
         .filter(|_| query.len() >= 12)
         .ok_or_else(|| invalid_input("invalid DoQ query length"))?;
-    let (endpoint, connection) = quic_connect(remote, server_name, config).await?;
-    let result = async {
-        let (mut send, mut recv) = connection.open_bi().await.map_err(quic_error)?;
-        let mut framed = Vec::with_capacity(query.len() + 2);
-        framed.extend_from_slice(&len.to_be_bytes());
-        framed.extend_from_slice(&[0, 0]);
-        framed.extend_from_slice(&query[2..]);
-        send.write_all(&framed).await.map_err(quic_error)?;
-        send.finish().map_err(quic_error)?;
-        let mut prefix = [0u8; 2];
-        recv.read_exact(&mut prefix).await.map_err(quic_error)?;
-        let mut reply = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
-        recv.read_exact(&mut reply).await.map_err(quic_error)?;
-        if reply.len() < 12 || reply[..2] != [0, 0] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid DoQ DNS response",
-            ));
-        }
-        reply[..2].copy_from_slice(&query[..2]);
-        if !matches_reply(&reply, request) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid DoQ DNS response",
-            ));
-        }
-        Ok(reply)
+    let session = config.acquire(addr, server_name, false).await?;
+    let connection = &session.connection;
+    let (mut send, mut recv) = connection.open_bi().await.map_err(quic_error)?;
+    let mut framed = Vec::with_capacity(query.len() + 2);
+    framed.extend_from_slice(&len.to_be_bytes());
+    framed.extend_from_slice(&[0, 0]);
+    framed.extend_from_slice(&query[2..]);
+    send.write_all(&framed).await.map_err(quic_error)?;
+    send.finish().map_err(quic_error)?;
+    let mut prefix = [0u8; 2];
+    recv.read_exact(&mut prefix).await.map_err(quic_error)?;
+    let mut reply = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+    recv.read_exact(&mut reply).await.map_err(quic_error)?;
+    if reply.len() < 12 || reply[..2] != [0, 0] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid DoQ DNS response",
+        ));
     }
-    .await;
-    connection.close(0u32.into(), b"");
-    drop(endpoint);
-    result
+    reply[..2].copy_from_slice(&query[..2]);
+    if !matches_reply(&reply, request) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid DoQ DNS response",
+        ));
+    }
+    Ok(reply)
 }
 
 // RFC 8484 POST carried over HTTP/3.
 async fn exchange_h3(
-    remote: SocketAddr,
+    addr: &UpstreamAddr,
     server_name: &str,
     authority: &str,
     path: &str,
-    config: &quinn::ClientConfig,
+    config: &QuicUpstream,
     query: &[u8],
     request: &Message,
 ) -> io::Result<Vec<u8>> {
@@ -704,74 +717,57 @@ async fn exchange_h3(
         .header(http::header::CONTENT_LENGTH, query.len())
         .body(())
         .map_err(|_| invalid_input("invalid HTTP/3 DNS request"))?;
-    let (endpoint, connection) = quic_connect(remote, server_name, config).await?;
-    let result = async {
-        let (mut driver, mut sender): (_, h3::client::SendRequest<_, Bytes>) =
-            h3::client::new(h3_quinn::Connection::new(connection.clone()))
-                .await
-                .map_err(quic_error)?;
-        let drive = tokio::spawn(async move {
-            let _ = driver.wait_idle().await;
+    let session = config.acquire(addr, server_name, true).await?;
+    let mut sender = session.sender.clone().ok_or_else(|| quic_error(()))?;
+    let mut stream = sender
+        .send_request(http_request)
+        .await
+        .map_err(quic_error)?;
+    stream
+        .send_data(Bytes::copy_from_slice(query))
+        .await
+        .map_err(quic_error)?;
+    stream.finish().await.map_err(quic_error)?;
+    let response = stream.recv_response().await.map_err(quic_error)?;
+    let media_ok = response
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or(v)
+                .trim()
+                .eq_ignore_ascii_case("application/dns-message")
         });
-        let exchange = async {
-            let mut stream = sender
-                .send_request(http_request)
-                .await
-                .map_err(quic_error)?;
-            stream
-                .send_data(Bytes::copy_from_slice(query))
-                .await
-                .map_err(quic_error)?;
-            stream.finish().await.map_err(quic_error)?;
-            let response = stream.recv_response().await.map_err(quic_error)?;
-            let media_ok = response
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| {
-                    v.split(';')
-                        .next()
-                        .unwrap_or(v)
-                        .trim()
-                        .eq_ignore_ascii_case("application/dns-message")
-                });
-            if response.status() != http::StatusCode::OK || !media_ok {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "DoH3 upstream returned a non-DNS response",
-                ));
-            }
-            let mut body = Vec::new();
-            while let Some(mut chunk) = stream.recv_data().await.map_err(quic_error)? {
-                if body.len() + chunk.remaining() > MAX_DOH_BODY_BYTES {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "DoH body exceeds limit",
-                    ));
-                }
-                while chunk.has_remaining() {
-                    let part = chunk.chunk();
-                    body.extend_from_slice(part);
-                    let n = part.len();
-                    chunk.advance(n);
-                }
-            }
-            if !matches_reply(&body, request) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid DoH3 DNS response",
-                ));
-            }
-            Ok(body)
-        }
-        .await;
-        drive.abort();
-        exchange
+    if response.status() != http::StatusCode::OK || !media_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DoH3 upstream returned a non-DNS response",
+        ));
     }
-    .await;
-    connection.close(0u32.into(), b"");
-    drop(endpoint);
-    result
+    let mut body = Vec::new();
+    while let Some(mut chunk) = stream.recv_data().await.map_err(quic_error)? {
+        if body.len() + chunk.remaining() > MAX_DOH_BODY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "DoH body exceeds limit",
+            ));
+        }
+        while chunk.has_remaining() {
+            let part = chunk.chunk();
+            body.extend_from_slice(part);
+            let n = part.len();
+            chunk.advance(n);
+        }
+    }
+    if !matches_reply(&body, request) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid DoH3 DNS response",
+        ));
+    }
+    Ok(body)
 }
 
 pub(crate) async fn exchange(
@@ -1476,22 +1472,26 @@ mod tests {
         let server = quic_server(&chain, b"doq");
         let addr = server.local_addr().unwrap();
         let serve = tokio::spawn(async move {
-            let conn = server.accept().await.unwrap().await.unwrap();
-            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-            let mut prefix = [0u8; 2];
-            recv.read_exact(&mut prefix).await.unwrap();
-            let mut query = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
-            recv.read_exact(&mut query).await.unwrap();
-            // RFC 9250 section 4.2.1: the DNS message ID on the wire is 0.
-            assert_eq!(&query[..2], &[0, 0]);
-            let req = Message::from_vec(&query).unwrap();
-            let reply = answer(&req, Ipv4Addr::new(192, 0, 2, 91));
-            let mut framed = (reply.len() as u16).to_be_bytes().to_vec();
-            framed.extend_from_slice(&reply);
-            send.write_all(&framed).await.unwrap();
-            send.finish().unwrap();
-            let _ = conn.closed().await;
-            // The second connection presents the same certificate for the wrong name.
+            for streams in [2, 1] {
+                let conn = server.accept().await.unwrap().await.unwrap();
+                for _ in 0..streams {
+                    let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                    let mut prefix = [0u8; 2];
+                    recv.read_exact(&mut prefix).await.unwrap();
+                    let mut query = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                    recv.read_exact(&mut query).await.unwrap();
+                    // RFC 9250 section 4.2.1: the DNS message ID on the wire is 0.
+                    assert_eq!(&query[..2], &[0, 0]);
+                    let req = Message::from_vec(&query).unwrap();
+                    let reply = answer(&req, Ipv4Addr::new(192, 0, 2, 91));
+                    let mut framed = (reply.len() as u16).to_be_bytes().to_vec();
+                    framed.extend_from_slice(&reply);
+                    send.write_all(&framed).await.unwrap();
+                    send.finish().unwrap();
+                }
+                let _ = conn.closed().await;
+            }
+            // The final connection presents the same certificate for the wrong name.
             if let Some(incoming) = server.accept().await {
                 let _ = incoming.await;
             }
@@ -1510,6 +1510,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ip, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 91))));
+        let clone = ok.clone();
+        let second = query_first_ip(&clone, "second.example.org", RecordType::A, 2, Duration::from_secs(3)).await.unwrap();
+        assert_eq!(second, ip);
+        ok.network_changed();
+        let fresh = query_first_ip(&clone, "fresh.example.org", RecordType::A, 3, Duration::from_secs(3)).await.unwrap();
+        assert_eq!(fresh, ip);
+        clone.network_changed();
         let bad =
             UpstreamEndpoint::parse(&format!("quic://{addr}#wrong.internal.test"), &connector)
                 .unwrap();
@@ -1536,37 +1543,39 @@ mod tests {
                 .build(h3_quinn::Connection::new(conn))
                 .await
                 .unwrap();
-            let resolver = h3.accept().await.unwrap().unwrap();
-            let (request, mut stream) = resolver.resolve_request().await.unwrap();
-            assert_eq!(request.method(), http::Method::POST);
-            assert_eq!(request.uri().path(), "/dns-query");
-            assert_eq!(request.uri().host(), Some("doh3.internal.test"));
-            assert_eq!(
-                request.headers()[http::header::CONTENT_TYPE],
-                "application/dns-message"
-            );
-            let mut body = Vec::new();
-            while let Some(mut chunk) = stream.recv_data().await.unwrap() {
-                while chunk.has_remaining() {
-                    let n = chunk.chunk().len();
-                    body.extend_from_slice(chunk.chunk());
-                    chunk.advance(n);
+            for _ in 0..2 {
+                let resolver = h3.accept().await.unwrap().unwrap();
+                let (request, mut stream) = resolver.resolve_request().await.unwrap();
+                assert_eq!(request.method(), http::Method::POST);
+                assert_eq!(request.uri().path(), "/dns-query");
+                assert_eq!(request.uri().host(), Some("doh3.internal.test"));
+                assert_eq!(
+                    request.headers()[http::header::CONTENT_TYPE],
+                    "application/dns-message"
+                );
+                let mut body = Vec::new();
+                while let Some(mut chunk) = stream.recv_data().await.unwrap() {
+                    while chunk.has_remaining() {
+                        let n = chunk.chunk().len();
+                        body.extend_from_slice(chunk.chunk());
+                        chunk.advance(n);
+                    }
                 }
+                let req = Message::from_vec(&body).unwrap();
+                let reply = answer(&req, Ipv4Addr::new(198, 51, 100, 93));
+                stream
+                    .send_response(
+                        http::Response::builder()
+                            .status(200)
+                            .header(http::header::CONTENT_TYPE, "application/dns-message")
+                            .body(())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                stream.send_data(Bytes::from(reply)).await.unwrap();
+                stream.finish().await.unwrap();
             }
-            let req = Message::from_vec(&body).unwrap();
-            let reply = answer(&req, Ipv4Addr::new(198, 51, 100, 93));
-            stream
-                .send_response(
-                    http::Response::builder()
-                        .status(200)
-                        .header(http::header::CONTENT_TYPE, "application/dns-message")
-                        .body(())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            stream.send_data(Bytes::from(reply)).await.unwrap();
-            stream.finish().await.unwrap();
             while let Ok(Some(_)) = h3.accept().await {}
         });
         let connector = tls_connector_from_roots(chain.root_store()).unwrap();
@@ -1585,6 +1594,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ip, Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 93))));
+        let second = query_first_ip(&ep.clone(), "second.example.org", RecordType::A, 0x2223, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(second, ip);
         serve.abort();
     }
 

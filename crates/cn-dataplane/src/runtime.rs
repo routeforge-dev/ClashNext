@@ -394,6 +394,12 @@ impl ProxyRuntime {
         for (group, member) in outbounds.network_selections(context.as_deref()) {
             selections.insert(group, member);
         }
+        let changed = self.network_context.read().as_deref() != context.as_deref();
+        if changed {
+            if let Some(dns) = self.dns() {
+                dns.network_changed();
+            }
+        }
         *self.network_context.write() = context;
     }
 
