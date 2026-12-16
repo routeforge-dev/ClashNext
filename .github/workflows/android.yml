@@ -47,14 +47,16 @@ jobs:
           export RANLIB_x86_64_linux_android="$tools/llvm-ranlib"
           rustup target add aarch64-linux-android x86_64-linux-android
           for target in aarch64-linux-android x86_64-linux-android; do
-            cargo build --release --target "$target" -p cn-ffi
-            features=$(cargo tree --locked -e features --target "$target" -p cn-ffi)
+            export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android29 --sysroot=$tools/../sysroot"
+            export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--target=x86_64-linux-android29 --sysroot=$tools/../sysroot"
+            cargo build --release --target "$target" -p cn-ffi --features native_scripts
+            features=$(cargo tree --locked -e features --target "$target" -p cn-ffi --features native_scripts)
             if grep -Fq 'feature "direct_edition"' <<< "$features"; then exit 1; fi
             # Check the static archive used by JNI for each ABI.
             symbols=$("$tools/llvm-nm" --defined-only --extern-only --format=just-symbols \
               "target/$target/release/libcn_ffi.a")
             for symbol in cn_profile_inspect_json cn_profile_trace_json cn_profile_diff_json cn_profile_sample \
-              cn_cnrb_query_json cn_compile_cnrb_file cn_json_free \
+              cn_cnrb_query_json cn_compile_cnrb_file cn_json_free cn_script_cron_tick_json \
               cn_runtime_open cn_runtime_select_group cn_runtime_get_mode \
               cn_runtime_set_mode cn_runtime_reload cn_runtime_stats \
               cn_runtime_memory_warning cn_runtime_snapshot_json cn_runtime_trace_json \

@@ -29,7 +29,10 @@ android {
         }
     }
 
-    buildTypes.getByName("debug").applicationIdSuffix = ".debug"
+    buildTypes.getByName("debug") {
+        applicationIdSuffix = ".debug"
+        externalNativeBuild.cmake.arguments.add("-DCN_NATIVE_SCRIPTS=ON")
+    }
     providers.environmentVariable("CN_ANDROID_CI_KEYSTORE").orNull?.let { keystore ->
         signingConfigs.getByName("debug") {
             storeFile = file(keystore)
