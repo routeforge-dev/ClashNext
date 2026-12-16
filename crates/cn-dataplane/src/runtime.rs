@@ -396,6 +396,7 @@ impl ProxyRuntime {
         }
         let changed = self.network_context.read().as_deref() != context.as_deref();
         if changed {
+            self.bootstrap_dns().network_changed();
             if let Some(dns) = self.dns() {
                 dns.network_changed();
             }

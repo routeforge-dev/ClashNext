@@ -303,7 +303,7 @@ pub struct BootstrapDns {
     allow_system_fallback: bool,
     fake_v4: Vec<Ipv4Net>,
     fake_v6: Vec<Ipv6Net>,
-    cache: Mutex<LruCache<String, CacheEntry>>,
+    cache: Mutex<Arc<Mutex<LruCache<String, CacheEntry>>>>,
     next_query_id: AtomicU16,
 }
 
@@ -317,9 +317,7 @@ impl BootstrapDns {
             allow_system_fallback: true,
             fake_v4: vec![Ipv4Net::new(Ipv4Addr::new(198, 18, 0, 0), 15).unwrap()],
             fake_v6: vec![Ipv6Net::new(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 18).unwrap()],
-            cache: Mutex::new(LruCache::new(
-                NonZeroUsize::new(BOOTSTRAP_CACHE_CAPACITY).unwrap(),
-            )),
+            cache: Mutex::new(Self::fresh_cache()),
             next_query_id: AtomicU16::new(1),
         }
     }
@@ -367,9 +365,7 @@ impl BootstrapDns {
             allow_system_fallback,
             fake_v4,
             fake_v6,
-            cache: Mutex::new(LruCache::new(
-                NonZeroUsize::new(BOOTSTRAP_CACHE_CAPACITY).unwrap(),
-            )),
+            cache: Mutex::new(Self::fresh_cache()),
             next_query_id: AtomicU16::new(1),
         };
 
@@ -409,9 +405,24 @@ impl BootstrapDns {
         }
     }
 
+    fn fresh_cache() -> Arc<Mutex<LruCache<String, CacheEntry>>> {
+        Arc::new(Mutex::new(LruCache::new(
+            NonZeroUsize::new(BOOTSTRAP_CACHE_CAPACITY).unwrap(),
+        )))
+    }
+
+    pub(crate) fn network_changed(&self) {
+        for endpoint in &self.upstreams {
+            endpoint.network_changed();
+        }
+        // Late responses can only populate the retired cache.
+        *self.cache.lock() = Self::fresh_cache();
+    }
+
     /// Evicts all cached bootstrap DNS entries on OS memory-pressure warnings.
     pub fn shrink_on_memory_warning(&self) -> usize {
-        let mut guard = self.cache.lock();
+        let cache = self.cache.lock().clone();
+        let mut guard = cache.lock();
         let evicted = guard.len();
         guard.clear();
         evicted
@@ -437,8 +448,9 @@ impl BootstrapDns {
                 return Ok(vec![static_ip]);
             }
 
+            let cache = self.cache.lock().clone();
             {
-                let mut guard = self.cache.lock();
+                let mut guard = cache.lock();
                 if let Some(entry) = guard.get(&normalized) {
                     if entry.expires_at > Instant::now() {
                         return Ok(entry.ips.clone());
@@ -519,7 +531,7 @@ impl BootstrapDns {
                 if !ips.is_empty() {
                     let ttl_secs =
                         u64::from(min_ttl.unwrap_or(60)).clamp(MIN_TTL_SECS, MAX_TTL_SECS);
-                    self.cache.lock().put(
+                    cache.lock().put(
                         normalized,
                         CacheEntry {
                             ips: ips.clone(),
@@ -551,7 +563,7 @@ impl BootstrapDns {
                     }
                 }
                 if !ips.is_empty() {
-                    self.cache.lock().put(
+                    cache.lock().put(
                         normalized,
                         CacheEntry {
                             ips: ips.clone(),
@@ -835,6 +847,12 @@ mod tests {
             .resolve("fakeonly.bootstrap.test", NetworkScope::Standard)
             .await
             .is_err());
+
+        let before_switch = queries.load(Ordering::Relaxed);
+        bootstrap.network_changed();
+        let refreshed = bootstrap.resolve("edge.bootstrap.test", NetworkScope::Standard).await.unwrap();
+        assert_eq!(refreshed, resolved);
+        assert!(queries.load(Ordering::Relaxed) > before_switch);
 
         // Shut down the UDP DNS server and prove LRU cache serves unexpired entry.
         let _ = stop_tx.send(());
