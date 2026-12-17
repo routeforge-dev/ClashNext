@@ -363,8 +363,54 @@ final class ClashNextStore {
         }
     }
 
-    init(managedRoot: URL? = nil) {
+    private let preferences: RuntimePreferences?
+    private(set) var dns = DNSPreferences()
+    private(set) var dnsFeedback = ""
+    private(set) var dnsPending = false
+
+    init(managedRoot: URL? = nil, preferencesFile: URL? = nil) {
         managedCopy = ManagedClashCopy(root: managedRoot)
+        preferences = (preferencesFile ?? (try? RuntimePreferences.appFile())).map { RuntimePreferences(file: $0) }
+        if let preferences, let saved = try? preferences.load() {
+            dns = saved
+        } else {
+            dnsFeedback = "无法读取本机 DNS 设置。"
+        }
+    }
+
+    @discardableResult
+    func saveDNS(_ change: (inout DNSPreferences) -> Void) async -> Bool {
+        guard profileReadyToStart, !isLocalRuntimeBusy, !isTunnelBusy, let preferences else { return false }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        dnsFeedback = "正在校验…"
+        do {
+            var next = try preferences.load()
+            change(&next)
+            let source = currentProfile
+            try await Task.detached(priority: .userInitiated) { [next] in
+                if let source {
+                    try preferences.save(next, format: source.format.rawValue, bytes: source.bytes)
+                } else {
+                    try preferences.save(next)
+                }
+            }.value
+            dns = next
+            dnsPending = isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting
+            dnsFeedback = "已保存到本机。"
+            return true
+        } catch {
+            dnsFeedback = "校验或保存失败，请检查 DNS 设置。原设置未更改。"
+            return false
+        }
+    }
+
+    private func runtimeProfile(_ source: InspectedProfile) async -> RuntimeProfile? {
+        guard let preferences else { return nil }
+        return try? await Task.detached(priority: .userInitiated) {
+            try preferences.load().compose(format: source.format.rawValue, bytes: source.bytes,
+                                           cnrbPath: source.compiledCnrbPath)
+        }.value
     }
 
     var canAcceptSyncReview: Bool {
@@ -984,12 +1030,14 @@ final class ClashNextStore {
         let previousCnrb = currentProfile?.compiledCnrbPath
         currentProfile = profile
         if isLocalRuntimeRunning {
-            let reloaded = await localDriver.reload(
-                format: profile.format,
-                profileData: profile.bytes,
-                cnrbPath: profile.compiledCnrbPath
-            )
+            let reloaded: Bool
+            if let runtime = await runtimeProfile(profile), let format = ProfileFormat(rawValue: runtime.format) {
+                reloaded = await localDriver.reload(format: format, profileData: runtime.bytes, cnrbPath: runtime.cnrbPath)
+            } else {
+                reloaded = false
+            }
             if reloaded {
+                if !isSystemTunnelConnected { dnsPending = false }
                 await refreshLiveSnapshot()
             } else {
                 await stopLocalRuntime()
@@ -1159,10 +1207,14 @@ final class ClashNextStore {
         errorBanner = nil
         defer { isLocalRuntimeBusy = false }
 
+        guard let runtime = await runtimeProfile(profile), let format = ProfileFormat(rawValue: runtime.format) else {
+            errorBanner = "无法合成本机运行配置，请检查 DNS 设置。"
+            return
+        }
         guard let port = await localDriver.open(
-            format: profile.format,
-            profileData: profile.bytes,
-            cnrbPath: profile.compiledCnrbPath,
+            format: format,
+            profileData: runtime.bytes,
+            cnrbPath: runtime.cnrbPath,
             requestedPort: 0
         ) else {
             errorBanner = "Couldn’t bind local Mixed proxy listener."
@@ -1212,6 +1264,7 @@ final class ClashNextStore {
         let note = statusBanner
         await localDriver.close()
         isLocalRuntimeRunning = false
+        if !isSystemTunnelConnected { dnsPending = false }
         localProxyPort = 0
         if !isSystemTunnelConnected {
             snapshot = nil
@@ -1355,6 +1408,7 @@ final class ClashNextStore {
         let connection = installedTunnelManager?.connection
         let previousStatus = vpnStatus
         vpnStatus = connection?.status
+        if vpnStatus == .disconnected && !isLocalRuntimeRunning { dnsPending = false }
         if vpnStatus != previousStatus { TunnelControl.reloadSurfaces() }
         ensurePollingState()
         if isSystemTunnelConnected {
@@ -1430,6 +1484,11 @@ final class ClashNextStore {
         defer { isTunnelBusy = false }
 
         #if os(macOS) && CN_MACOS_DIRECT
+        guard let runtime = await runtimeProfile(profile) else {
+            tunnelNotice = "无法合成本机运行配置，请检查 DNS 设置。"
+            return
+        }
+        let tunnelFormat = runtime.format
         do {
             try await DirectSystemExtensionActivation.activate(identifier: providerBundleID) { [weak self] in
                 self?.tunnelNotice = "Approve the ClashNext network extension in System Settings to continue."
@@ -1440,6 +1499,12 @@ final class ClashNextStore {
             return
         }
         #else
+        guard await runtimeProfile(profile) != nil else {
+            tunnelNotice = "无法合成本机运行配置，请检查 DNS 设置。"
+            return
+        }
+        // Keep the original in Keychain for future on-demand starts and preference resets.
+        let tunnelFormat = profile.format.rawValue
         guard let keychain else { return }
         let keychainItem: TunnelProfileKeychain.Item
         do {
@@ -1486,7 +1551,7 @@ final class ClashNextStore {
         proto.passwordReference = keychainItem.reference
         #endif
         let engineConfig: [String: Any] = [
-            "format": profile.format.rawValue,
+            "format": tunnelFormat,
             "mtu": 1500,
             "sniff": 1,
             "routingMode": activeMode.rawValue
@@ -1547,7 +1612,7 @@ final class ClashNextStore {
         do {
             #if os(macOS) && CN_MACOS_DIRECT
             // The system extension runs outside the user Keychain context.
-            try session.startTunnel(options: ["CNProfileData": profile.bytes as NSData])
+            try session.startTunnel(options: ["CNProfileData": runtime.bytes as NSData])
             #else
             try activeManager.connection.startVPNTunnel()
             #endif

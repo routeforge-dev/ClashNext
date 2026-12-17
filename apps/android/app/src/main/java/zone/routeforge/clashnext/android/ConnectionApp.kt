@@ -30,13 +30,12 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
     }
 
     // Main thread only; same owner and default key as `by viewModels()` in MainActivity.
-    internal fun selectedBytes(): ByteArray? {
+    internal fun selectedProfile(): Profile? {
         val activity = current?.get() ?: return null
         if (activity.isFinishing || activity.isDestroyed || activity.isChangingConfigurations) return null
         val inspector = ViewModelProvider(activity)[ProfileInspector::class.java]
         if (inspector.localOnly) return null
-        return inspector.connectableProfile?.bytes
-            ?.takeIf { it.isNotEmpty() }
+        return inspector.connectableProfile?.takeIf { it.bytes.isNotEmpty() }
     }
 
     override fun onActivityResumed(activity: Activity) {
@@ -76,13 +75,13 @@ internal fun requestConnection(context: Context, expected: Phase, openApp: () ->
             if (!sent) openApp()
         }
         Phase.Offline -> {
-            val bytes = try {
+            val profile = try {
                 if (VpnService.prepare(context) == null) {
-                    (context.applicationContext as? ConnectionApp)?.selectedBytes()
+                    (context.applicationContext as? ConnectionApp)?.selectedProfile()
                 } else null
             } catch (_: RuntimeException) { null }
-            if (bytes == null) return openApp()
-            val session = Tunnel.begin(bytes) ?: return
+            if (profile == null) return openApp()
+            val session = Tunnel.begin(profile) ?: return
             val sent = try {
                 context.startForegroundService(service.setAction(InstrumentVpnService.START)) != null
             } catch (_: RuntimeException) { false }

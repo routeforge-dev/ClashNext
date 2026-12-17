@@ -4,6 +4,37 @@ import XCTest
 @testable import ClashNext_iOS
 
 final class SourceEditTests: XCTestCase {
+    @MainActor
+    func testLocalDNSPreferencesAreIndependentOfSourceAndRuleCache() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = Data("# source\nmode: rule\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n".utf8)
+        let store = ClashNextStore(preferencesFile: file)
+        let saved = await store.saveDNS { $0.ipv6 = false }
+        XCTAssertTrue(saved)
+        let servers = ["192.168.1.1", "https://1.1.1.1/dns-query"]
+        await store.saveDNS { $0.servers = servers }
+        let restored = ClashNextStore(preferencesFile: file)
+        XCTAssertEqual(restored.dns.ipv6, false)
+        XCTAssertEqual(restored.dns.servers, servers)
+        let runtime = try restored.dns.compose(format: 0, bytes: source, cnrbPath: "source.cnrb")
+        XCTAssertNil(runtime.cnrbPath)
+        XCTAssertEqual(runtime.format, 0)
+        XCTAssertNotEqual(runtime.bytes, source)
+        let before = try Data(contentsOf: file)
+        let accepted = await restored.saveDNS { $0.servers = ["not a server"] }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(restored.dns, store.dns)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        await restored.saveDNS { $0.servers = nil }
+        let remaining = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: file))
+        XCTAssertEqual(remaining, ["dns.ipv6": false])
+        await restored.saveDNS { $0.ipv6 = nil }
+        let raw = try restored.dns.compose(format: 0, bytes: source, cnrbPath: "source.cnrb")
+        XCTAssertEqual(raw.bytes, source)
+        XCTAssertEqual(raw.cnrbPath, "source.cnrb")
+    }
+
     func testSyncIdentityAndEndpointGuards() throws {
         var request = ProfileSyncRequest(endpoint: "https://example.org/vault", username: "alice", secret: "secret", password: "phrase")
         XCTAssertTrue(request.ready)

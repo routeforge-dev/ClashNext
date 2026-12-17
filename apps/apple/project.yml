@@ -24,7 +24,7 @@ targetTemplates:
         com.apple.ApplicationGroups.iOS: { enabled: 1 }
         com.apple.NetworkExtensions.iOS: { enabled: 1 }
     type: app-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift]
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES

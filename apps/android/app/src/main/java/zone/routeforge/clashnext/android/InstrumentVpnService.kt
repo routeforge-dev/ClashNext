@@ -26,8 +26,9 @@ internal sealed interface Command {
     data class Trace(val id: Long) : Command
     data object Trim : Command
 }
-internal class Session(val profile: ByteArray, val local: Boolean = false) {
+internal class Session(val profile: Profile, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
+    var dnsPending = false
     @Volatile var stopping = false
 }
 
@@ -36,7 +37,7 @@ internal object Tunnel {
     val state = MutableStateFlow(VpnState())
     @Volatile var session: Session? = null
         private set
-    @Synchronized fun begin(profile: ByteArray, local: Boolean = false): Session? {
+    @Synchronized fun begin(profile: Profile, local: Boolean = false): Session? {
         if (session != null) return null
         return Session(profile, local).also { session = it; state.value = VpnState(Phase.Starting) }
     }
@@ -98,7 +99,10 @@ class InstrumentVpnService : VpnService() {
         try {
             if (s.stopping) return
             underlay.refresh(SystemClock.elapsedRealtime())
-            handle = NativeProfile.open(this, s.profile, MTU)
+            // App, tile and widget all arrive here after permission and selection checks.
+            val runtime = RuntimePreferences(noBackupFilesDir).load().compose(s.profile)
+            if (s.stopping) return
+            handle = NativeProfile.open(this, runtime.bytes, MTU)
             check(handle != 0L)
             val first = snapshot(handle)
             val builder = Builder().setSession("ClashNext").setMtu(MTU).setBlocking(false)
