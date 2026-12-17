@@ -149,7 +149,7 @@ public sealed partial class MainWindow : Window
         (profilePath != null && tunReason == null && !guard.Active && !GuardClient.Pending));
     internal string TunTitle => runtime.TunActive ? "关闭 TUN，切回本地端口" :
         smoke ? "TUN / 隔离模式" : guard.Active || GuardClient.Pending ? "TUN / 请先恢复系统代理" :
-        tunReason != null ? "TUN / " + tunReason : "启用 TUN / IPv4";
+        tunReason != null ? "TUN / " + tunReason : "启用 TUN / 双栈";
     internal async void ToggleTun(object sender, RoutedEventArgs e)
     {
         if (!CanToggleTun) return;
@@ -161,7 +161,7 @@ public sealed partial class MainWindow : Window
                 await ProbeTun();
                 if (tunReason != null || guard.Active || GuardClient.Pending) return;
                 var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-                    Title = "本次连接启用 Wintun？", Content = "将重新连接并接管本机 IPv4 默认流量。更具体的路由和 IPv6 不变。断开或退出时移除接管路由。",
+                    Title = "本次连接启用 Wintun？", Content = "将重新连接，接管 IPv4 和 IPv6 默认流量，并为临时网卡配置 DNS。更具体的网络路由仍然优先。断开或退出时移除临时网卡。",
                     PrimaryButtonText = "启用 TUN", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary || quitting) return;
             }
@@ -276,10 +276,10 @@ public sealed partial class MainWindow : Window
             }
         }
         if (takeoverReady) PaintTakeover();
-        Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"IPv4 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
+        Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         string state = live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接";
-        string scope = runtime.TunActive ? "TUN / IPv4" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
+        string scope = runtime.TunActive ? "TUN / 双栈" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
         if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
         icon.Text = $"ClashNext / {state} / {scope}";
         QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text}\n{(sample == null ? "速率不可用" : Traffic.Text)}";

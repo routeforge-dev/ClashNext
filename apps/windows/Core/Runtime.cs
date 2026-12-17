@@ -34,7 +34,7 @@ public sealed class Runtime : IDisposable
         catch (UnauthorizedAccessException) { return "需管理员权限"; }
         catch (FileNotFoundException) { return "缺少 Wintun 或校验文件"; }
         catch (CryptographicException) { return "Wintun 签名或摘要不可信"; }
-        catch { return "驱动或 IPv4 出口不可用"; }
+        catch { return "驱动或 IPv4 / IPv6 出口不可用"; }
     }
 
     public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null,
@@ -73,6 +73,8 @@ public sealed class Runtime : IDisposable
         try
         {
             using var trusted = tun ? WintunTrust.Open() : null;
+            using var pinnedProfile = tun ? File.OpenRead(Path.GetFullPath(profile)) : null;
+            using var pinnedSettings = tun && settingsFile != null ? File.OpenRead(Path.GetFullPath(settingsFile)) : null;
             if (tun)
             {
                 machineOwner = new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\ClashNext-Wintun", out bool first);
@@ -87,7 +89,11 @@ public sealed class Runtime : IDisposable
             job = new();
             process = Process.Start(start) ?? throw new IOException();
             job.Attach(process);
-            if (tun) process.StandardInput.BaseStream.Write("TUN1"u8);
+            if (routes != null)
+            {
+                process.StandardInput.BaseStream.Write("TUN2"u8);
+                process.StandardInput.BaseStream.Write(BitConverter.GetBytes(routes.Egress6));
+            }
             process.BeginErrorReadLine(); // Drain diagnostics without displaying profile-derived text.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(tun ? 40 : 12));
             var ready = JsonNode.Parse(await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token) ?? "")!;

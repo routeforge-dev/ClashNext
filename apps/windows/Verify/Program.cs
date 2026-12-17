@@ -47,14 +47,42 @@ if (args is ["--isolated-wintun"] && Environment.GetEnvironmentVariable("GITHUB_
     try { await new GuardClient().Enable(tunnel); throw new Exception("WinINet and TUN overlap"); }
     catch (InvalidOperationException) { }
     await tunnel.Select("Local", "REJECT");
-    using var client = new TcpClient(new IPEndPoint(IPAddress.Parse("198.18.0.1"), 0));
-    // smoltcp handles the handshake. The subsequent outbound is rejected locally.
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-    await client.ConnectAsync(IPAddress.Parse("192.0.2.123"), 443, timeout.Token);
+    foreach (var (local, destination, kind) in new[] {
+        ("192.0.2.2", "192.0.2.123", (byte)1), ("2001:2:0:1::2", "2001:db8::123", (byte)28) })
+    {
+        var source = new IPEndPoint(IPAddress.Parse(local), 0);
+        var target = IPAddress.Parse(destination);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var client = new TcpClient(source);
+        // smoltcp handles the handshake. The subsequent outbound is rejected locally.
+        await client.ConnectAsync(target, 443, timeout.Token);
+        using var udp = new UdpClient(source);
+        udp.Connect(target, 53);
+        // tun.test A / AAAA, answered locally from the default Fake-IP pools.
+        byte[] query = [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 116, 117, 110,
+            4, 116, 101, 115, 116, 0, 0, kind, 0, 1];
+        await udp.SendAsync(query, timeout.Token);
+        var reply = (await udp.ReceiveAsync(timeout.Token)).Buffer;
+        int size = kind == 1 ? 4 : 16;
+        int data = reply.Length - size;
+        Require(data >= query.Length + 12 && reply[0] == 0x12 && reply[1] == 0x34 &&
+            (reply[2] & 128) != 0 && (reply[3] & 15) == 0 && reply[6] == 0 && reply[7] == 1 &&
+            reply[data - 10] == 0 && reply[data - 9] == kind && reply[data - 2] == 0 && reply[data - 1] == size &&
+            (kind == 1 ? reply[data] == 198 && reply[data + 1] is 18 or 19 : reply[data] == 0xfc && reply[data + 1] == 0),
+            "Wintun DNS answer");
+    }
     var live = await tunnel.Snapshot();
     Require(live["windows_tun"] != null && tunnel.Tun is { Received: > 0, Sent: > 0 }, "Wintun RX/TX");
     Console.WriteLine($"{kernel.Id} {tunnel.Tun!.Index} {tunnel.Tun.Received} {tunnel.Tun.Sent}");
-    await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
+    var command = await Task.Run(Console.ReadLine).WaitAsync(TimeSpan.FromSeconds(45));
+    if (command == "route-lost")
+    {
+        try { await tunnel.Snapshot(); throw new Exception("missing IPv6 route not detected"); }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException) { }
+        Require(!tunnel.Running && !tunnel.TunActive && kernel.WaitForExit(4000), "route failure teardown");
+        return 0;
+    }
+    Require(command == null, "unexpected command");
     tunnel.Dispose();
     Require(kernel.WaitForExit(4000) && kernel.ExitCode == 0 && !tunnel.TunActive, "clean Wintun stop");
     return 0;
