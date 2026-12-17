@@ -1183,7 +1183,8 @@ mod imp {
                 lines.extend(self.member_rows(w, remaining));
             }
             if h >= 7 {
-                lines.push(row(Tone::Body, &self.status_note, w));
+                let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
+                lines.push(row(Tone::Bar, &label, w));
             }
             if h >= 2 {
                 let help = match w {

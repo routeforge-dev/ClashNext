@@ -180,6 +180,8 @@ struct DesktopWorkbenchView: View {
         let traffic = store.snapshot?.traffic
         return Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
             .font(.caption.monospacedDigit())
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .overlay(Rectangle().strokeBorder(InstrumentPalette(isDark: colorScheme == .dark).hairline))
             .accessibilityIdentifier("workbench-runtime-readout")
     }
 
@@ -291,7 +293,12 @@ struct TopSignalHeaderView: View {
                 .foregroundStyle(InstrumentPalette.commandInk)
                 .layoutPriority(1)
             Spacer(minLength: 0)
-            Label(status, systemImage: running ? "checkmark.square" : "square")
+            HStack(spacing: 6) {
+                Rectangle().fill(running ? InstrumentPalette(isDark: colorScheme == .dark).signal : Color.clear)
+                    .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.75)))
+                    .frame(width: 10, height: 10).accessibilityHidden(true)
+                Text(status)
+            }
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
                 .foregroundStyle(InstrumentPalette.commandInk)

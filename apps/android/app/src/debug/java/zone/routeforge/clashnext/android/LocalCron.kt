@@ -95,7 +95,7 @@ private fun Context.deliverCron(id: Int, notice: JSONObject) {
     val channel = "local-cron"
     manager.createNotificationChannel(NotificationChannel(channel, "本地定时脚本", NotificationManager.IMPORTANCE_DEFAULT))
     val message = Notification.Builder(this, channel)
-        .setSmallIcon(android.R.drawable.stat_notify_more)
+        .setSmallIcon(R.drawable.ic_connection_tile)
         .setContentTitle(notice.optString("title").take(128))
         .setSubText(notice.optString("subtitle").take(128))
         .setContentText(notice.optString("body").take(512))

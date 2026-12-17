@@ -1094,7 +1094,13 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     };
 
     let mut buf = String::new();
-    buf.push_str("ClashNext Runtime Status [OBSERVED / 已观测]\n");
+    use std::io::IsTerminal;
+    let interactive = std::io::stdout().is_terminal();
+    if interactive && std::env::var_os("NO_COLOR").is_none() && std::env::var("TERM").as_deref() != Ok("dumb") {
+        buf.push_str("\x1b[1;38;5;233;48;5;184m // CLASHNEXT \x1b[0m  Runtime Status [OBSERVED / 已观测]\n");
+    } else {
+        buf.push_str("ClashNext Runtime Status [OBSERVED / 已观测]\n");
+    }
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
         "Mode:",

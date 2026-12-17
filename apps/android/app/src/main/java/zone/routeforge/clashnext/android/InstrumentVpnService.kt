@@ -73,17 +73,22 @@ class InstrumentVpnService : VpnService() {
             val channel = "tunnel"
             checkNotNull(getSystemService(NotificationManager::class.java)).createNotificationChannel(
                 NotificationChannel(channel, "VPN connection", NotificationManager.IMPORTANCE_LOW))
-            val immutable = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), immutable)
-            val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP), immutable)
-            startForeground(1, Notification.Builder(this, channel).setSmallIcon(android.R.drawable.stat_sys_warning)
-                .setContentTitle("ClashNext VPN").setContentText("Routing through the local instrument")
-                .setContentIntent(open).setOngoing(true).addAction(0, "Disconnect", stop).build())
+            startForeground(1, connectionNotice("正在连接"))
             Thread({ serve(s) }, "cn-android-tun").start()
         } catch (_: RuntimeException) {
             Tunnel.finish(s, "Foreground VPN could not start."); stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    private fun connectionNotice(status: String): Notification {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP), flags)
+        return Notification.Builder(this, "tunnel").setSmallIcon(R.drawable.ic_connection_tile)
+            .setContentTitle("ClashNext / 增强模式").setContentText("系统 VPN · $status")
+            .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(open).setOngoing(true).addAction(0, "断开", stop).build()
     }
 
     private fun serve(s: Session) {
@@ -102,6 +107,12 @@ class InstrumentVpnService : VpnService() {
                 .addDnsServer("192.0.2.53").addDnsServer("2001:2:0:1::53")
             if (s.stopping) return
             checkNotNull(builder.establish()).use { tun ->
+                if (s.stopping) return
+                try {
+                    getSystemService(NotificationManager::class.java)?.notify(1, connectionNotice("已连接"))
+                } catch (_: SecurityException) {
+                    // Notification permission can change while the VPN is establishing.
+                }
                 Tunnel.publish(s, first, null, "")
                 pump(s, handle, tun.fileDescriptor, underlay)
             }

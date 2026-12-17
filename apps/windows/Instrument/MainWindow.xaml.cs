@@ -257,13 +257,15 @@ public sealed partial class MainWindow : Window
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         string state = live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接";
         string scope = runtime.TunActive ? "TUN / IPv4" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
+        if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
+        icon.Text = $"ClashNext / {state} / {scope}";
         QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
         foreach (var button in QuickModes.Children.OfType<Button>())
             button.IsEnabled = ApplyMode.IsEnabled && (string)button.Tag != (string?)sample?["mode"];
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];
         tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
-        tray.Update($"{identity}\n{Status.Text}\n路由模式 / {HeroMode.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, owned, pending, busy, profilePath != null);
+        tray.Update($"{identity}\n{Status.Text}\n路由模式 / {HeroMode.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, live ? scope : state, busy, profilePath != null);
     }
     internal Task TrayMode(string mode) => Action(async () => { await runtime.Mode(mode); Modes.SelectedItem = mode; Route.Text = "等待查询"; await Refresh(); });
     internal Task TrayMember(string group, string key) => Action(async () => { await runtime.Select(group, key); Route.Text = "等待查询"; await Refresh(); MembersForGroup(true); });

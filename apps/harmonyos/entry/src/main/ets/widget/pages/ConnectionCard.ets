@@ -14,23 +14,24 @@ struct ConnectionCard {
   build() {
     Column() {
       Row() {
-        Text('ClashNext').fontWeight(FontWeight.Bold).fontSize(13).fontColor('#191919')
+        Text('// CLASHNEXT').fontWeight(FontWeight.Bold).fontSize(13).fontColor($r('app.color.ink'))
         Blank()
-        Text(this.stamp).fontSize(10).fontColor('#535458').maxLines(1)
+        Text(this.stamp).fontSize(10).fontColor($r('app.color.secondary')).maxLines(1)
           .onClick(() => {
             postCardAction(this, { action: 'message', params: { op: 'refresh' } });
           })
       }.width('100%')
       Text(this.phase).fontWeight(FontWeight.Bold).fontSize(16)
-        .fontColor('#191919').maxLines(1).width('100%')
-      Text('策略 ' + this.policy).fontSize(12).fontColor('#38393A').width('100%')
+        .fontColor($r('app.color.ink')).maxLines(1).width('100%')
+      Text('策略 ' + this.policy).fontSize(12).fontColor($r('app.color.secondary')).width('100%')
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row() {
-        Text('↑ ' + this.up).layoutWeight(1).fontSize(11).fontColor('#191919').maxLines(1)
-        Text('↓ ' + this.down).layoutWeight(1).fontSize(11).fontColor('#191919').maxLines(1)
+        Text('↑ ' + this.up).layoutWeight(1).fontSize(11).fontColor($r('app.color.ink')).maxLines(1)
+        Text('↓ ' + this.down).layoutWeight(1).fontSize(11).fontColor($r('app.color.ink')).maxLines(1)
       }.width('100%')
-      Button('打开应用').width('100%').height(30).fontSize(13)
-        .fontColor('#191919').backgroundColor('#E5DF19').border({ width: 1, color: '#191919' }).borderRadius(0)
+      Button('打开应用').width('100%').height(36).fontSize(13)
+        .fontColor($r('app.color.command')).backgroundColor($r('app.color.accent'))
+        .border({ width: 1.5, color: $r('app.color.command') }).borderRadius(0)
         .onClick(() => {
           postCardAction(this, {
             action: 'router', abilityName: 'EntryAbility', params: { targetTab: 'connections' }
@@ -38,6 +39,6 @@ struct ConnectionCard {
         })
     }
     .width('100%').height('100%').padding(10).justifyContent(FlexAlign.SpaceBetween)
-    .backgroundColor('#F4F4F2')
+    .backgroundColor($r('app.color.launch_bg'))
   }
 }

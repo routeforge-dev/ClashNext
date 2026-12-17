@@ -33,9 +33,10 @@ public sealed partial class TrayWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
         AppWindow.Show(); Activate();
     }
-    internal void Update(string summary, bool live, bool owned, bool pending, bool busy, bool chosen)
+    internal void Update(string summary, bool live, string phase, bool busy, bool chosen)
     {
         Reading.Text = summary;
+        PhaseReading.Text = phase;
         RuntimeButton.Content = live ? "断开" : "连接";
         RuntimeButton.IsEnabled = chosen && !busy;
         ProxyButton.Content = owner.QuickTakeoverTitle;
@@ -46,7 +47,12 @@ public sealed partial class TrayWindow : Window
     internal void Routing(string? mode, string? group, (string Key, string Label)[] members, bool enabled)
     {
         foreach (Button button in ModeButtons.Children.OfType<Button>())
-            button.IsEnabled = enabled && (string)button.Tag != mode;
+        {
+            var current = (string)button.Tag == mode;
+            button.Style = (Style)Application.Current.Resources[current ? "PrimaryButton" : "CutButton"];
+            button.IsEnabled = enabled;
+            button.Content = (current ? "✓ " : "") + ((string)button.Tag switch { "rule" => "规则", "global" => "全局", _ => "直连" });
+        }
         Choices.Children.Clear();
         if (group == null) return;
         foreach (var member in members.Take(8))

@@ -1534,7 +1534,14 @@ mod imp {
             _ => "",
         };
         let quick = if cfg!(target_os = "linux") && rect.width >= 64 { " [F3/F4/F5]端口/系统/TUN" } else { "" };
-        let text = format!(" [1-6/Tab]Page [m]Mode [q]Quit{quick}{keys}\n {note}");
+        let mut status = Vec::new();
+        if rect.width >= 56 {
+            let label = if state.connected { " LIVE " } else { " RETRY " };
+            status.push(Span::styled(label, state.theme.selected));
+            status.push(Span::raw(" │ "));
+        }
+        status.push(Span::raw(note));
+        let text = vec![Line::from(format!(" [1-6/Tab]Page [m]Mode [q]Quit{quick}{keys}")), Line::from(status)];
         frame.render_widget(Paragraph::new(text).style(state.theme.command), rect);
     }
 

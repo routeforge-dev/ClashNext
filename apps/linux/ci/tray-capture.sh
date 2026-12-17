@@ -73,3 +73,18 @@ done
 echo "$text"
 [[ $text == *模式* && $text == *ClashNext* ]]
 cp "$work/tray.png" "$out/tray-menu.png"
+# Home selects the first sensitive menu row; activation opens the embedded panel.
+xdotool key Home Return
+quick=$(timeout 25 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)
+xdotool windowactivate --sync "$quick"
+for attempt in {1..15}; do
+  import -window "$quick" "$work/quick.png"
+  text=$(tesseract "$work/quick.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]')
+  [[ $text == *ROUTING* && $text == *TAKEOVER* ]] && break
+  sleep .4
+done
+[[ $text == *ROUTING* && $text == *TAKEOVER* ]]
+cp "$work/quick.png" "$out/tray-quick.png"
+xdotool key Escape
+sleep .4
+if xdotool search --onlyvisible --name '^ClashNext / 快捷控制$' >/dev/null; then exit 1; fi
