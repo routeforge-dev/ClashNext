@@ -46,6 +46,23 @@ pub(crate) fn parse_profile_by_format(format: u32, input: &str) -> Option<IrProf
 pub unsafe extern "C" fn cn_profile_runtime_json(
     format: u32, profile: *const u8, len: usize, settings: *const u8, settings_len: usize,
 ) -> *mut std::ffi::c_char {
+    unsafe { profile_report(format, profile, len, settings, settings_len, true) }
+}
+
+/// Return only candidate provenance, safe scalars and revisions. No disk or runtime access.
+/// # Safety
+/// Both input pointers must reference readable buffers of the supplied lengths.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_settings_json(
+    format: u32, profile: *const u8, len: usize, settings: *const u8, settings_len: usize,
+) -> *mut std::ffi::c_char {
+    unsafe { profile_report(format, profile, len, settings, settings_len, false) }
+}
+
+unsafe fn profile_report(
+    format: u32, profile: *const u8, len: usize, settings: *const u8, settings_len: usize,
+    private: bool,
+) -> *mut std::ffi::c_char {
     use cn_client::runtime_config::{compose, parse_settings, SETTINGS_LIMIT};
     inspect_ffi::json_result(|| {
         if profile.is_null() || settings.is_null() || !(1..=MAX_BYTES).contains(&len)
@@ -58,11 +75,37 @@ pub unsafe extern "C" fn cn_profile_runtime_json(
         };
         let source = unsafe { std::slice::from_raw_parts(profile, len) };
         let local = unsafe { std::slice::from_raw_parts(settings, settings_len) };
-        Some(match parse_settings(local).and_then(|v| compose(kind, source, &v)) {
-            Ok(config) => config.into_private_json(),
-            Err(_) => serde_json::json!({"status":"invalid"}),
-        })
+        let result = parse_settings(local).and_then(|values| {
+            let config = compose(kind, source, &values)?;
+            if private { Ok(config.into_private_json()) }
+            else { config.settings_report(kind, source, &values, None) }
+        });
+        Some(result.unwrap_or_else(|_| serde_json::json!({"status":"invalid"})))
     })
+}
+
+#[test]
+fn settings_ffi_reports_sources_without_runtime_bytes() {
+    let input = b"mode: rule\nsecret: private-sentinel\nrules: ['MATCH,REJECT']\n";
+    let call = |local: &[u8]| unsafe {
+        let raw = cn_profile_settings_json(0, input.as_ptr(), input.len(), local.as_ptr(), local.len());
+        assert!(!raw.is_null());
+        let reply: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+        cn_json_free(raw);
+        reply
+    };
+    let local = br#"{"ipv6":false,"mode":"global"}"#;
+    let report = call(local);
+    assert_eq!(report["settings"]["mode"]["value"], "global");
+    assert_eq!(report["settings"]["ipv6"]["value"], false);
+    assert_eq!(report["settings"]["ipv6"]["source"], "local");
+    assert_eq!(report["settings"]["dns.ipv6"]["source"], "inherited");
+    assert_eq!(report["applied"], false);
+    assert!(report.get("profile").is_none() && !report.to_string().contains("private-sentinel"));
+    let values = cn_client::runtime_config::parse_settings(local).unwrap();
+    assert_eq!(report["revision"], cn_client::runtime_config::settings_revision("clash", input, &values));
+    assert_eq!(call(br#"{"mode":"global","mode":"direct"}"#)["status"], "invalid");
+    assert!(unsafe { cn_profile_settings_json(0, input.as_ptr(), input.len(), std::ptr::null(), 0) }.is_null());
 }
 
 #[test]

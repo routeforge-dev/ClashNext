@@ -1,7 +1,7 @@
 //! App preferences are never written back to the input profile.
 use super::{profile_bytes, profile_dir, Format};
 use cn_client::runtime_config::{compose_with_state, parse_settings, read_settings, RuntimeConfig, SETTINGS_LIMIT};
-use cn_client::runtime_config::{settings_revision, SETTING_KEYS};
+use cn_client::runtime_config::settings_revision;
 use serde_json::{json, Value};
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
 
@@ -104,16 +104,7 @@ pub(crate) fn get(args: GetArgs) -> Result<Value, String> {
     let bytes = profile_bytes(&input.profile)?;
     let local = local_or_empty(&input.settings_file)?;
     let config = input.compose(&bytes, &local)?;
-    let mut entries = json!({});
-    for &key in SETTING_KEYS {
-        if args.key.as_deref().is_some_and(|k| k != key) { continue; }
-        let source = if local.get(key).is_some() { "local" } else { "inherited" };
-        entries[key] = json!({"source":source});
-        if let Some(value) = config.effective.get(key) { entries[key]["value"] = value.clone(); }
-    }
-    if entries == json!({}) { return Err("unsupported setting".into()); }
-    Ok(json!({"settings":entries, "revision":settings_revision(input.format.config_name(), &bytes, &local),
-              "runtime_revision":config.revision(), "applied":false}))
+    config.settings_report(input.format.config_name(), &bytes, &local, args.key.as_deref())
 }
 
 pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
