@@ -1,4 +1,5 @@
 """Ubuntu 24.04 Actions only: exercise the shipped worker and its real ExecStopPost."""
+from collections import Counter
 import contextlib
 import json
 import os
@@ -21,6 +22,19 @@ UNIT = NAME + ".socket"
 UID, GID = 41001, 41002
 TARGETS = [(socket.AF_INET, "203.0.113.2"), (socket.AF_INET6, "2001:db8:42::2")]
 PORT = 28413
+RESOLVER_UID = UID + 2
+STUB, DNS_PEER = "127.0.0.53", TARGETS[0][1]
+DNS_PORTS = {53: 1, 5353: 2, 5354: 3}
+DNS_PROFILE = f"""
+ipv6: true
+dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: redir-host
+  nameserver: ['{DNS_PEER}:5353']
+  direct-nameserver: ['{DNS_PEER}:5353']
+  nameserver-policy: {{'*.corp.test': '{DNS_PEER}:5354'}}
+""".encode()
 
 
 def run(*args):
@@ -94,14 +108,14 @@ def echo_server(log):
 
 
 @contextlib.contextmanager
-def echo():
+def fixture(ns, serve):
     log, writer = os.pipe()
-    with inside(PEER):
+    with inside(ns):
         child = os.fork()
         if child == 0:
             try:
                 os.close(log)
-                echo_server(writer)
+                serve(writer)
             finally:
                 os._exit(1)
     os.close(writer)
@@ -112,6 +126,106 @@ def echo():
         os.kill(child, signal.SIGTERM)
         os.waitpid(child, 0)
         os.close(log)
+
+
+def dns_exchange(host, kind, query):
+    with socket.socket(socket.AF_INET, kind) as client:
+        client.settimeout(4)
+        client.connect((host, 53))
+        if kind == socket.SOCK_STREAM:
+            client.sendall(struct.pack("!H", len(query)) + query)
+            return bytes(exact(client, struct.unpack("!H", exact(client, 2))[0]))
+        client.sendall(query)
+        return client.recv(4096)
+
+
+def dns_record(port, qtype):
+    marker = DNS_PORTS[port]
+    if qtype == 1:
+        return socket.inet_pton(socket.AF_INET, f"192.0.2.{marker}")
+    assert qtype == 28
+    return socket.inet_pton(socket.AF_INET6, f"2001:db8::{marker}")
+
+
+def dns_server(log, stub=False):
+    listeners = []
+    for port in ((53,) if stub else DNS_PORTS):
+        for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+            server = socket.socket(socket.AF_INET, kind)
+            server.bind((STUB if stub else DNS_PEER, port))
+            if kind == socket.SOCK_STREAM:
+                server.listen()
+            listeners.append(server)
+    # Bind privileged listeners first, but create every forwarding socket as the resolver.
+    os.setgroups([])
+    os.setgid(GID)
+    os.setuid(RESOLVER_UID)
+    os.write(log, b"+")
+
+    def answer(server, query):
+        port = server.getsockname()[1]
+        tcp = server.type == socket.SOCK_STREAM
+        os.write(log, bytes([DNS_PORTS[port] + 10 * tcp]))
+        if stub:
+            return dns_exchange(DNS_PEER, server.type, query)
+        # Only the uncompressed single-question probes below are supported.
+        end = query.index(b"\0", 12) + 5
+        qtype, qclass = struct.unpack("!HH", query[end - 4:end])
+        assert qclass == 1 and query[4:6] == b"\0\1"
+        data = dns_record(port, qtype)
+        header = query[:2] + struct.pack("!5H", 0x8580, 1, 1, 0, 0)
+        rr = struct.pack("!HHHIH", 0xc00c, qtype, 1, 0, len(data))
+        return header + query[12:end] + rr + data
+
+    while True:
+        for server in select.select(listeners, [], [])[0]:
+            if server.type == socket.SOCK_STREAM:
+                conn, _ = server.accept()
+                with conn:
+                    conn.settimeout(4)
+                    size, = struct.unpack("!H", exact(conn, 2))
+                    reply = answer(server, bytes(exact(conn, size)))
+                    conn.sendall(struct.pack("!H", len(reply)) + reply)
+            else:
+                query, addr = server.recvfrom(4096)
+                server.sendto(answer(server, query), addr)
+
+
+def dns_counts(log):
+    counts = Counter()
+    while select.select([log], [], [], 0)[0]:
+        events = os.read(log, 4096)
+        assert events, "DNS fixture exited"
+        counts.update(events)
+    return counts
+
+
+def dns_traffic(logs, active):
+    upstream, stub = logs
+    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+        for qtype in (1, 28):
+            for uid, host, zone in ((UID, DNS_PEER, b"main"), (UID, DNS_PEER, b"corp"),
+                                    (UID + 1, DNS_PEER, b"corp"), (UID, STUB, b"corp")):
+                # Unique labels prevent a cache hit from hiding the actual upstream.
+                name = b"\x10" + os.urandom(8).hex().encode() + b"\x04" + zone + b"\x04test\0"
+                question = name + struct.pack("!HH", qtype, 1)
+                query = os.urandom(2) + struct.pack("!5H", 0x100, 1, 0, 0, 0) + question
+                with inside(HOST, uid, GID):
+                    reply = dns_exchange(host, kind, query)
+                intercepted = active and uid == UID and host != STUB
+                port = (5354 if zone == b"corp" else 5353) if intercepted else 53
+                # The TUN terminates client TCP; configured plain upstreams use UDP.
+                tcp = 10 if kind == socket.SOCK_STREAM else 0
+                event = DNS_PORTS[port] + (0 if intercepted else tcp)
+                observed = dns_counts(upstream), dns_counts(stub)
+                expected = Counter([event]), Counter([1 + tcp] if host == STUB else [])
+                case = (active, uid, host, kind, qtype, zone, port)
+                assert observed == expected, (case, observed, expected)
+                ident, flags, questions, answers, _, _ = struct.unpack("!6H", reply[:12])
+                assert ident == int.from_bytes(query[:2], "big") and flags & 0x820f == 0x8000, case
+                assert (questions, answers) == (1, 1) and reply[12:].startswith(question), case
+                assert reply.endswith(dns_record(port, qtype)), (case, reply)
+    print(f"DNS A/AAAA UDP+TCP 53: tun={active}, split upstreams and UID/stub counts passed", flush=True)
 
 
 def traffic(log, allowed, uid=UID):
@@ -240,7 +354,7 @@ def restored(before):
     assert "cnxt0" not in ip("link", "show")
 
 
-def exercise(log):
+def exercise(log, dns_logs):
     try:
         connect(gid=GID + 1).close()
         raise AssertionError("non-member connected")
@@ -250,7 +364,9 @@ def exercise(log):
         assert not root.recv(1), "root accepted"
     traffic(log, True)
     before = routes()
-    request = b"\0" + frame(Path("default.yaml").read_bytes()) + frame(b'["rule",[["Local policy","DIRECT"]]]')
+    dns_traffic(dns_logs, False)
+    profile = Path("default.yaml").read_bytes() + DNS_PROFILE
+    request = b"\0" + frame(profile) + frame(b'["rule",[["Local policy","DIRECT"]]]')
     for invalid, expected in ((b"\0\xff\xff\xff\xff", b"!protocol"),
                               (request.replace(b"DIRECT\"", b"ABSENT\""), b"!profile")):
         with worker() as (stream, _):
@@ -280,6 +396,7 @@ def exercise(log):
                 assert "dev uplink" in ip("route", "get", host, "uid", str(UID + 1))
             traffic(log, True)
             if stop == "normal":
+                dns_traffic(dns_logs, True)
                 active = snapshot(stream, b"S")
                 assert active["counts"]["direct_connections"] >= 2
                 blocked = snapshot(stream, b"M" + frame(b'["Local policy","REJECT"]'))
@@ -302,6 +419,8 @@ def exercise(log):
                 assert response(stream) == b"!session"
         restored(before)
         traffic(log, True)
+        if stop in ("normal", "kill"):
+            dns_traffic(dns_logs, False)
         print(f"IPv4+IPv6 TCP/UDP and recovery passed: {stop}", flush=True)
 
 
@@ -309,5 +428,8 @@ if __name__ == "__main__":
     assert os.geteuid() == 0 and Path("/dev/net/tun").is_char_device() and __debug__
     with contextlib.ExitStack() as resources:
         network(resources)
-        with echo() as events, activate(sys.argv[1]):
-            exercise(events)
+        events = resources.enter_context(fixture(PEER, echo_server))
+        upstream = resources.enter_context(fixture(PEER, dns_server))
+        stub = resources.enter_context(fixture(HOST, lambda log: dns_server(log, stub=True)))
+        with activate(sys.argv[1]):
+            exercise(events, (upstream, stub))
