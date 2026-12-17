@@ -100,16 +100,24 @@ public sealed partial class MainWindow : Window
         foreach (string extension in new[] { ".yaml", ".yml", ".conf", ".json" }) picker.FileTypeFilter.Add(extension);
         var file = await picker.PickSingleFileAsync(); if (file != null) await Preview(file.Path);
     });
+    private void ChangePortOverride(object sender, RoutedEventArgs e) =>
+        Port.IsEnabled = !busy && !hadRuntime && OverridePort.IsChecked == true;
+
     private async Task StartVerified(bool sandbox, bool tun = false)
     {
         using var stable = File.OpenRead(profilePath!);
         if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
-        if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
+        int? requestedPort = null;
+        if (OverridePort.IsChecked == true)
+        {
+            if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
+            requestedPort = checked((int)Port.Value);
+        }
         var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
         using var settings = dns.Empty ? null : File.OpenRead(DnsFile);
         RequireDnsReviewed();
         var composed = settings == null ? null : await ComposeDns(profilePath!, dns.Encode());
-        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore, revision, tun,
+        await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
             settings?.Name, composed?.Revision);
         dnsSummary = composed?.Summary ?? "跟随订阅";
         DnsNote.Text = "";
@@ -256,7 +264,8 @@ public sealed partial class MainWindow : Window
             Status.Text = profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
         Run.Content = connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开" : "连接";
         if (connectionFailure != null && !hadRuntime) Status.Text = "连接失败：" + connectionFailure;
-        Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; Port.IsEnabled = !busy && !hadRuntime;
+        Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; OverridePort.IsEnabled = !busy && !hadRuntime;
+        Port.IsEnabled = OverridePort.IsEnabled && OverridePort.IsChecked == true;
         Install.IsEnabled = !busy && profilePath != null && !hadRuntime;
         OpenManaged.IsEnabled = !busy && !hadRuntime && File.Exists(ManagedPath);
         SaveManaged.IsEnabled = !busy && !hadRuntime && ruleStore == null && profilePath != null

@@ -47,7 +47,7 @@ public sealed class Runtime : IDisposable
         _ => "缺少 IPv4 和 IPv6 默认路由，未启用双栈 TUN"
     };
 
-    public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null,
+    public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null)
     {
         if (process != null) throw new InvalidOperationException();
@@ -63,8 +63,14 @@ public sealed class Runtime : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
-            "--listen", $"127.0.0.1:{port}", "--http-controller", "127.0.0.1:0", "--controller-secret", token })
+            "--http-controller", "127.0.0.1:0", "--controller-secret", token })
             start.ArgumentList.Add(arg);
+        if (port is int requested)
+        {
+            if (requested is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+            start.ArgumentList.Add("--listen");
+            start.ArgumentList.Add($"127.0.0.1:{requested}");
+        }
         if (settingsFile != null)
         {
             start.ArgumentList.Add("--settings-file");
@@ -113,7 +119,9 @@ public sealed class Runtime : IDisposable
                 };
             process.BeginErrorReadLine(); // Drain diagnostics without displaying profile-derived text.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(tun ? 40 : 12));
-            var ready = JsonNode.Parse(await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token) ?? "")!;
+            var line = await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token)
+                ?? throw new EndOfStreamException("Core exited before reporting the listener");
+            var ready = JsonNode.Parse(line) ?? throw new InvalidDataException();
             if (!tun) _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             Listener = Endpoint(ready["listening"]);
             if (managedRevision != null && (string?)ready["applied_revision"] != managedRevision)
