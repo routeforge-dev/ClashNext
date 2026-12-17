@@ -5,6 +5,7 @@ use std::os::unix::{fs::MetadataExt, net::UnixDatagram};
 pub(crate) enum Method {
     LocalPort,
     SystemProxy,
+    Tun,
 }
 
 pub(crate) fn request(method: Method) -> Result<&'static str, String> {
@@ -18,6 +19,7 @@ pub(crate) fn request(method: Method) -> Result<&'static str, String> {
         return Err("桌面会话目录权限不安全".into());
     }
     let (command, note) = match method {
+        Method::Tun => ("tun", "已请求桌面端确认增强模式"),
         Method::LocalPort => ("local-port", "已请求桌面端恢复为仅本地端口"),
         Method::SystemProxy => ("system-proxy", "已请求桌面端确认系统代理"),
     };
@@ -28,7 +30,8 @@ pub(crate) fn request(method: Method) -> Result<&'static str, String> {
     Ok(note)
 }
 
-pub(crate) fn shortcut(system: bool) -> String {
-    request(if system { Method::SystemProxy } else { Method::LocalPort })
+pub(crate) fn shortcut(key: u8) -> String {
+    request(match key { 3 => Method::LocalPort, 4 => Method::SystemProxy, 5 => Method::Tun,
+        _ => return "未知接管方式".into() })
         .map(str::to_owned).unwrap_or_else(|error| error)
 }

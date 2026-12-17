@@ -41,6 +41,7 @@ impl TakeoverInbox {
         match &data[..n] {
             b"local-port" => Some("local-port".into()),
             b"system-proxy" => Some("system-proxy".into()),
+            b"tun" => Some("tun".into()),
             _ => None,
         }
     }

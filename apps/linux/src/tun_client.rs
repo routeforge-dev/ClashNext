@@ -1,0 +1,161 @@
+use crate::tun_service::{peer_uid, read_frame, write_frame, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
+use cn_client::{RuntimeSnapshotV2, TakeoverMode};
+use cn_ir::model::RoutingMode;
+use std::{
+    io::{self, Read, Write},
+    os::unix::{fs::{FileTypeExt, MetadataExt}, net::UnixStream},
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
+
+const SOCKET: &str = "/run/clashnext-tun.sock";
+
+pub fn installed() -> bool {
+    std::fs::symlink_metadata(SOCKET).is_ok_and(|m| {
+        m.uid() == 0 && m.file_type().is_socket() && m.mode() & 0o777 == 0o660
+            && unsafe { libc::geteuid() != 0 && libc::access(c"/run/clashnext-tun.sock".as_ptr(), libc::W_OK) == 0 }
+    })
+}
+
+pub enum Command {
+    Mode(RoutingMode),
+    Select(String, String),
+}
+
+pub struct Session {
+    tx: mpsc::SyncSender<Command>,
+    latest: Arc<Mutex<Option<RuntimeSnapshotV2>>>,
+    failure: mpsc::Receiver<&'static str>,
+    socket: UnixStream,
+}
+
+fn decode(frame: &[u8]) -> Result<RuntimeSnapshotV2, &'static str> {
+    let invalid = "增强模式协议不匹配，请检查服务版本。";
+    match frame {
+        b"!profile" => return Err("增强模式配置无效，请检查 DNS 和策略组。"),
+        b"!network" => return Err("增强模式未启动，请检查 TUN 权限、双栈支持和路由冲突。"),
+        b"!session" => return Err("增强模式会话异常，服务正在回收路由。"),
+        _ => (),
+    }
+    let sample: RuntimeSnapshotV2 = serde_json::from_slice(frame).map_err(|_| invalid)?;
+    if sample.schema_version != cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION
+        || sample.origin != "live_runtime" || sample.status != "ok"
+        || !sample.takeover.tun_active || sample.takeover.mode != TakeoverMode::Tun
+        || !sample.takeover.dns_enabled || !matches!(sample.mode.as_str(), "direct" | "global" | "rule")
+    {
+        return Err(invalid);
+    }
+    Ok(sample)
+}
+
+impl Session {
+    pub fn connect(format: &str, bytes: Arc<Vec<u8>>, mode: RoutingMode,
+                   groups: Vec<(String, String)>) -> io::Result<Self> {
+        if !installed() { return Err(io::ErrorKind::PermissionDenied.into()); }
+        let socket = UnixStream::connect(SOCKET)?;
+        if peer_uid(&socket)? != 0 { return Err(io::ErrorKind::PermissionDenied.into()); }
+        socket.set_read_timeout(Some(Duration::from_secs(8)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut io = socket.try_clone()?;
+        let tag = match format { "clash" => 0, "surge" => 1, "singbox" => 2, _ => return Err(io::Error::other("format")) };
+        let (tx, rx) = mpsc::sync_channel(16);
+        let latest = Arc::new(Mutex::new(None));
+        let updates = latest.clone();
+        let (failed, failure) = mpsc::channel();
+        std::thread::Builder::new().name("cn-tun-client".into()).spawn(move || {
+            let mut note = "增强模式服务无响应或已被占用。";
+            let result = (|| -> io::Result<()> {
+                let mut version = [0; 4];
+                io.read_exact(&mut version)?;
+                if &version != VERSION {
+                    note = "增强模式服务版本不匹配。";
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                io.write_all(&[tag])?;
+                write_frame(&mut io, &bytes, cn_client::MAX_PROFILE_BYTES)?;
+                write_frame(&mut io, &serde_json::to_vec(&(mode, &groups))?, SETTINGS_LIMIT)?;
+                let mut first = true;
+                loop {
+                    let frame = read_frame(&mut io, SNAPSHOT_LIMIT)?;
+                    let value = decode(&frame).map_err(|error| {
+                        note = error;
+                        io::ErrorKind::InvalidData
+                    })?;
+                    if first && (value.mode != cn_client::routing_mode_slug(mode) || groups.iter().any(|(g, m)| {
+                        !value.groups.get(g).is_some_and(|state| state.now == *m)
+                    })) {
+                        note = "增强模式初始策略与本地不一致。";
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    first = false;
+                    note = "增强模式服务连接中断，请检查服务和路由。";
+                    *updates.lock().unwrap() = Some(value);
+                    match rx.recv_timeout(Duration::from_millis(500)) {
+                        Ok(Command::Mode(m)) => io.write_all(match m {
+                            RoutingMode::Rule => b"R", RoutingMode::Global => b"G", RoutingMode::Direct => b"D",
+                        })?,
+                        Ok(Command::Select(group, member)) => {
+                            io.write_all(b"M")?;
+                            write_frame(&mut io, &serde_json::to_vec(&(group, member))?, SELECT_LIMIT)?;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => io.write_all(b"S")?,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                Ok(())
+            })();
+            if result.is_err() { let _ = failed.send(note); }
+            let _ = io.shutdown(std::net::Shutdown::Both);
+        })?;
+        Ok(Self { tx, latest, failure, socket })
+    }
+
+    pub fn sample(&self) -> Result<Option<RuntimeSnapshotV2>, &'static str> {
+        // Never display a queued ready frame after a terminal error.
+        let sample = self.latest.lock().unwrap().take();
+        match self.failure.try_recv() {
+            Ok(note) => Err(note),
+            Err(mpsc::TryRecvError::Disconnected) => Err("增强模式连接已终止。"),
+            Err(mpsc::TryRecvError::Empty) => Ok(sample),
+        }
+    }
+    pub fn send(&self, command: Command) -> bool { self.tx.try_send(command).is_ok() }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) { let _ = self.socket.shutdown(std::net::Shutdown::Both); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framing_rejects_truncation_and_out_of_range_lengths() {
+        let (mut tx, mut rx) = UnixStream::pair().unwrap();
+        assert!(write_frame(&mut tx, b"", 4).is_err());
+        assert!(write_frame(&mut tx, b"12345", 4).is_err());
+        write_frame(&mut tx, VERSION, 4).unwrap();
+        assert_eq!(read_frame(&mut rx, 4).unwrap(), VERSION.as_slice());
+        tx.write_all(&[0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 4, 1]).unwrap();
+        drop(tx);
+        assert!(read_frame(&mut rx, 4).is_err());
+        assert!(read_frame(&mut rx, 4).is_err());
+        assert_eq!(read_frame(&mut rx, 4).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn readiness_requires_a_live_tun_snapshot_with_dns() {
+        use cn_dataplane::runtime::ProxyRuntime;
+        use cn_dns::configured::SharedDns;
+        let ir = crate::profile::parse("clash", crate::profile::DEFAULT).unwrap();
+        let dns = SharedDns::from_config(&ir.dns).unwrap();
+        let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns).unwrap();
+        let mut sample = runtime.snapshot_v2_typed(true);
+        assert!(decode(&serde_json::to_vec(&sample).unwrap()).is_ok());
+        sample.takeover.dns_enabled = false;
+        assert!(decode(&serde_json::to_vec(&sample).unwrap()).is_err());
+        assert!(decode(&serde_json::to_vec(&runtime.snapshot_v2_typed(false)).unwrap()).is_err());
+        assert!(decode(b"!network").is_err());
+    }
+}
