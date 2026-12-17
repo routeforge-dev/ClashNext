@@ -375,6 +375,21 @@ internal class ProfileInspector internal constructor(application: Application, p
     var fieldPage by mutableStateOf<FieldPage?>(null)
         private set
 
+    // Activity recreation retains this ViewModel, but consent is never serialized.
+    private var requestedProfile: Profile? = null
+
+    fun requestConsent(): Boolean {
+        if (requestedProfile != null || Tunnel.session != null) return false
+        requestedProfile = connectableProfile ?: return false
+        return true
+    }
+
+    fun consumeConsent(approved: Boolean): Profile? {
+        val requested = requestedProfile ?: return null
+        requestedProfile = null
+        return requested.takeIf { approved && Tunnel.session == null && it === connectableProfile }
+    }
+
     val connectableProfile: Profile?
         get() = if (busy || draft != null || comparison != null) null else profile
 
