@@ -43,6 +43,8 @@ if (args is ["--isolated-wintun"] && Environment.GetEnvironmentVariable("GITHUB_
     using var tunnel = new Runtime();
     await tunnel.Start(Path.Combine(AppContext.BaseDirectory, "local.yaml"), sandbox: true, tun: true);
     using var kernel = Process.GetProcessById(tunnel.Pid);
+    // Keep the process object alive across supervised teardown to read its exit code.
+    _ = kernel.Handle;
     Require(tunnel.TunActive, "adapter not ready");
     try { await new GuardClient().Enable(tunnel); throw new Exception("WinINet and TUN overlap"); }
     catch (InvalidOperationException) { }
