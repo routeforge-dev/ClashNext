@@ -155,6 +155,7 @@ enum Message {
     DnsDiscard,
     DnsSave,
     DnsSaved(Result<dns::Replacement, &'static str>),
+    ModeSaved(RoutingMode, Result<dns::Config, &'static str>),
     RequestTun,
     ConfirmTun,
     LocalOnly,
@@ -705,11 +706,42 @@ impl Dashboard {
                 if let Some(session) = &self.tun {
                     if !session.send(tun_client::Command::Mode(mode)) {
                         self.routing_note = "增强模式正忙。".into();
+                    } else {
+                        self.routing_note = "已请求临时切换，仅限本次增强模式会话。".into();
                     }
                     return Task::none();
                 }
-                self.runtime.set_routing_mode(mode);
-                self.sample = self.runtime.snapshot_v2_typed(false);
+                if !self.can_choose_file() {
+                    self.routing_note = "请先完成当前操作或处理设置草稿。".into();
+                    return Task::none();
+                }
+                self.reading = true;
+                self.routing_note = "正在保存路由模式…".into();
+                let expected = self.settings.clone();
+                let source = self.source.clone();
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || {
+                        expected.with_mode(mode).save(&expected, source.0, &source.1).map(|next| next.config)
+                    }).await.unwrap_or(Err("未能确认路由模式，运行配置未切换。"))
+                }, move |result| Message::ModeSaved(mode, result));
+            }
+            Message::ModeSaved(mode, result) => {
+                self.reading = false;
+                match result {
+                    Err(error) => self.routing_note = error.into(),
+                    Ok(config) => {
+                        self.config = config;
+                        self.settings = self.settings.with_mode(mode);
+                        self.dns_draft = self.dns_draft.with_mode(mode);
+                        self.runtime.set_routing_mode(mode);
+                        self.sample = self.runtime.snapshot_v2_typed(false);
+                        self.routing_note = if self.runtime.routing_mode() == mode {
+                            "已保存，本地路由模式已生效。".into()
+                        } else {
+                            "已保存，运行模式不一致，请重连。".into()
+                        };
+                    }
+                }
             }
             Message::ToggleGroup(group) => {
                 self.expanded_group =

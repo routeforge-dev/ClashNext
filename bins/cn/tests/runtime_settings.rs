@@ -58,6 +58,42 @@ fn sparse_overrides_survive_refresh_and_reset_without_copying_secrets() {
 }
 
 #[test]
+fn preview_and_revision_guard_cover_both_source_and_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    let source = "mode: rule\nsecret: private-sentinel\nrules: ['MATCH,REJECT']\n";
+    fs::write(&profile, source).unwrap();
+    let run = |args: &[&str], success: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cn")).arg("profile").args(args)
+            .arg("--profile").arg(&profile).arg("--settings-file").arg(&settings).output().unwrap();
+        assert_eq!(out.status.success(), success, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private-sentinel"));
+        if success { serde_json::from_slice::<Value>(&out.stdout).unwrap() } else { Value::Null }
+    };
+    let first = run(&["get"], true);
+    assert_eq!(first["settings"].as_object().unwrap().len(), 17);
+    assert_eq!(first["settings"]["mode"]["source"], "inherited");
+    let token = first["revision"].as_str().unwrap();
+    let preview = run(&["set", "mode", r#""global""#, "--preview"], true);
+    assert_eq!(preview["revision"], token);
+    assert_eq!(preview["before"]["mode"], "rule");
+    assert_eq!(preview["effective"]["mode"], "global");
+    assert!(!settings.exists());
+    run(&["get", "secret"], false);
+    let pinned = run(&["set", "mode", r#""rule""#, "--expect-revision", token], true);
+    assert_ne!(pinned["revision"], token);
+    let read = run(&["get", "mode"], true);
+    assert_eq!(read["settings"], json!({"mode":{"source":"local","value":"rule"}}));
+    assert_eq!(pinned["revision"], read["revision"]);
+    run(&["set", "mode", "--inherit", "--expect-revision", token], false);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), source);
+    fs::write(&profile, source.replace("rule\n", "direct\n")).unwrap();
+    run(&["set", "mode", "--inherit", "--expect-revision", read["revision"].as_str().unwrap()], false);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"mode":"rule"}"#);
+}
+
+#[test]
 fn query_aaaa_uses_the_requested_record_type_even_over_ipv4() {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
