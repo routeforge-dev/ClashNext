@@ -87,6 +87,9 @@ jobs:
           cargo +stable test -p cn-dataplane --lib --features direct_edition bridge::tests
           cargo +stable build -p cn --bin cn --features direct_edition
           python -I .github/scripts/xray_bridge_peer.py
+          if [ "$RUNNER_OS" = Linux ]; then
+            python -I .github/scripts/native_recovery.py
+          fi
           python -I .github/scripts/singbox_bridge_peer.py
           python -I -c 'import os, subprocess; help_text = subprocess.check_output([os.environ["CLASHNEXT_TEST_CN"], "proxy", "serve", "--help"]); assert b"--tail-control" in help_text and b"--engine-bin" in help_text'
           case "$RUNNER_OS" in
