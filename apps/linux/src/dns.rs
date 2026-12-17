@@ -33,6 +33,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn with_mode(&self, mode: cn_ir::model::RoutingMode) -> Self {
+        let mut next = self.clone();
+        next.extra.insert("mode".into(), json!(mode));
+        next
+    }
+
     pub fn json(&self) -> Result<Value, &'static str> {
         let mut values = Value::Object(self.extra.clone());
         if let Some(value) = self.outbound_ipv6 { values["ipv6"] = json!(value); }
@@ -108,7 +114,10 @@ impl Settings {
             temp.persist(path)?;
             Ok(())
         };
-        write().map_err(|_| "无法写入 DNS 覆写。")?;
+        write().map_err(|_| "无法写入应用设置。")?;
+        if Self::read(path).and_then(|saved| saved.json()) != self.json() {
+            return Err("写入后无法确认设置，未切换运行配置。请重新加载。");
+        }
         Ok(Replacement { runtime, config })
     }
 
@@ -166,6 +175,26 @@ mod tests {
         applied.unwrap();
         assert_eq!(store.saved().unwrap().unwrap().bytes(), incoming);
         assert_eq!(store.last_applied().unwrap().unwrap().bytes(), incoming);
+    }
+
+    #[tokio::test]
+    async fn mode_survives_restart_and_stale_undo_cannot_replace_external_changes() {
+        use cn_ir::model::RoutingMode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let source = b"mode: rule\nrules: ['MATCH,REJECT']\n";
+        let old = Settings::default();
+        let next = old.with_mode(RoutingMode::Global);
+        let saved = next.save_checked(&path, &old, "clash", source).unwrap();
+        assert_eq!(saved.runtime.routing_mode(), RoutingMode::Global);
+        let restarted = Settings::read(&path).unwrap();
+        assert_eq!(restarted.compose("clash", source).unwrap().1.mode, RoutingMode::Global);
+        let restored = old.save_checked(&path, &restarted, "clash", source).unwrap();
+        assert_eq!(restored.runtime.routing_mode(), RoutingMode::Rule);
+        assert_eq!(restored.config.bytes.as_slice(), source);
+        std::fs::write(&path, br#"{"ipv6":false}"#).unwrap();
+        assert!(next.save_checked(&path, &old, "clash", source).is_err());
+        assert_eq!(Settings::read(&path).unwrap().json().unwrap(), json!({"ipv6":false}));
     }
 
     #[tokio::test]
