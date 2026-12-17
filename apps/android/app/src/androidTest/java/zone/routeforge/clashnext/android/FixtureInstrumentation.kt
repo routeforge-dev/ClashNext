@@ -19,6 +19,37 @@ class FixtureInstrumentation : Instrumentation() {
         start()
     }
 
+    private fun exerciseRuntimePreferences() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val file = java.io.File(dir, "runtime-settings.json")
+        try {
+            val preferences = RuntimePreferences(dir)
+            val original = "# source\nmode: rule\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n"
+            val source = Profile(0, original.encodeToByteArray(), org.json.JSONObject())
+            check(preferences.load().compose(source).bytes === source.bytes)
+            preferences.update(null) { it.copy(ipv6 = false) }
+            val servers = listOf("192.168.1.1", "https://1.1.1.1/dns-query")
+            preferences.update(source) { it.copy(servers = servers) }
+            val saved = RuntimePreferences(dir).load()
+            check(saved.ipv6 == false && saved.servers == servers)
+            val runtime = saved.compose(source)
+            check(runtime.format == 0 && !runtime.bytes.contentEquals(source.bytes))
+            check(source.bytes.decodeToString() == original)
+            val before = file.readBytes()
+            check(runCatching { preferences.update(source) { it.copy(servers = listOf("not a server")) } }.isFailure)
+            check(file.readBytes().contentEquals(before))
+            preferences.update(source) { it.copy(servers = emptyList()) }
+            val remaining = org.json.JSONObject(file.readText())
+            check(remaining.length() == 1 && remaining.get("dns.ipv6") == false)
+            preferences.update(source) { it.copy(ipv6 = null) }
+            check(preferences.load().compose(source).bytes === source.bytes)
+        } finally {
+            file.delete()
+            dir.delete()
+        }
+    }
+
     private fun exerciseCron() {
         val now = java.time.OffsetDateTime.parse("2026-12-15T12:15:00+08:00")
         val source = """
@@ -383,6 +414,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(trace.getJSONObject("input").getString("target") == "example.org")
             check(Tunnel.state.value.phase == Phase.Offline && Tunnel.session == null)
             exerciseUnderlay()
+            exerciseRuntimePreferences()
             exerciseCron()
             val diagnosticInput = org.json.JSONObject("""{"schema_version":3,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
             val report = diagnostics(VpnState(Phase.Live, diagnosticInput))

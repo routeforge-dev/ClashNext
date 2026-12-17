@@ -22,6 +22,7 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
+    external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?
     external fun fields(profile: ByteArray, offset: Int): ByteArray?
@@ -168,6 +169,27 @@ internal class ProfileInspector internal constructor(application: Application, p
     var localOnly by mutableStateOf(false)
         private set
     val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null
+    private val preferences = RuntimePreferences(application.noBackupFilesDir)
+    var dnsFeedback by mutableStateOf("")
+        private set
+    var dns by mutableStateOf(try { preferences.load() } catch (_: Exception) {
+        dnsFeedback = "无法读取本机 DNS 设置。"
+        DnsPreferences()
+    })
+        private set
+    val dnsPending get() = Tunnel.session?.dnsPending == true
+
+    fun saveDns(change: (DnsPreferences) -> DnsPreferences) = work {
+        val source = profile
+        dnsFeedback = "正在校验…"
+        try {
+            dns = withContext(Dispatchers.IO) { preferences.update(source, change) }
+            Tunnel.session?.dnsPending = true
+            dnsFeedback = "已保存到本机。"
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { dnsFeedback = "校验或保存失败，请检查 DNS 设置。原设置未更改。" }
+        catch (_: LinkageError) { dnsFeedback = "运行库不可用，原设置未更改。" }
+    }
 
     fun chooseTakeover(local: Boolean) {
         if (!canChooseTakeover || local == localOnly) return
@@ -179,7 +201,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     fun startLocal() {
         if (!localOnly) return
         val selected = connectableProfile ?: return
-        val session = Tunnel.begin(selected.bytes, local = true) ?: return
+        val session = Tunnel.begin(selected, local = true) ?: return
         val context = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             var handle = 0L
@@ -187,7 +209,9 @@ internal class ProfileInspector internal constructor(application: Application, p
             val monitor = UnderlayMonitor(context)
             try {
                 if (session.stopping) return@launch
-                handle = NativeProfile.localOpen(selected.format, selected.bytes)
+                val runtime = preferences.load().compose(selected)
+                if (session.stopping) return@launch
+                handle = NativeProfile.localOpen(runtime.format, runtime.bytes)
                 check(handle != 0L)
                 while (!session.stopping) {
                     monitor.refresh(android.os.SystemClock.elapsedRealtime())

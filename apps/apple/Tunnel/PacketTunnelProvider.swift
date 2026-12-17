@@ -194,7 +194,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func openUserspaceEngine(
-        _ data: Data,
+        _ source: Data,
         config: [String: Any]?,
         options: [String: NSObject]?,
         token: UUID
@@ -214,9 +214,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let sniff = UInt8(sniffInt)
 
         let formatRaw = (config?["format"] as? NSNumber)?.uint32Value ?? CN_FORMAT_CLASH
-        let format = formatRaw <= CN_FORMAT_SINGBOX ? formatRaw : CN_FORMAT_CLASH
-
-        let configuredCnrb = config?["cnrbPath"] as? String
+        guard formatRaw <= CN_FORMAT_SINGBOX else { throw Failure.configuration("invalid profile format") }
+        #if os(macOS) && CN_MACOS_DIRECT
+        // Direct Edition receives an already composed profile from the user process.
+        let data = source
+        let format = formatRaw
+        let configuredCnrb: String? = nil
+        #else
+        // Recompose from the Keychain source even for on-demand, widget and intent starts.
+        let runtime: RuntimeProfile
+        do {
+            let preferences = RuntimePreferences(file: try RuntimePreferences.appFile(requireGroup: true))
+            runtime = try preferences.load().compose(format: formatRaw, bytes: source,
+                                                      cnrbPath: config?["cnrbPath"] as? String)
+        } catch { throw Failure.configuration("invalid local DNS settings") }
+        let data = runtime.bytes
+        let format = runtime.format
+        let configuredCnrb = runtime.cnrbPath
+        #endif
         let activeCnrbPath = resolveCnrbPath(
             for: data,
             format: format,
