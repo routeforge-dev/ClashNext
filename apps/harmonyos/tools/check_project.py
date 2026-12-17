@@ -89,7 +89,12 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert (service.index('core.prepare(profile)') < service.index('this.checkedSnapshot()')
+            < service.index('this.connection.create(config)') < service.index('core.start(fd)'))
+    assert 'result.takeover.dns_enabled !== true' in service and 'result.takeover.tun_active !== true' in service
+    assert "dnsAddresses: ['192.0.2.53', '2001:2:0:1::53']" in service
+    assert 'isIPv6Accepted: true' in service and "address: '::', family: 2 }, prefixLength: 0" in service
     binding = (CPP / 'binding.c').read_text()
     for method in ('fields', 'patch', 'diff', 'save', 'sync'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding
@@ -114,7 +119,8 @@ def check_sdk(api):
     for function in ('startVpnExtensionAbility', 'stopVpnExtensionAbility', 'createVpnConnection'):
         assert re.search(r'function\s+' + function + r'\s*\(', vpn), function
     for pattern in (r'create\(config:\s*VpnConfig\):\s*Promise<number>',
-                    r'destroy\(\):\s*Promise<void>', r'blockedApplications\?\s*:'):
+                    r'destroy\(\):\s*Promise<void>', r'blockedApplications\?\s*:',
+                    r'dnsAddresses\?\s*:', r'isIPv6Accepted\?\s*:'):
         assert re.search(pattern, vpn), pattern
     ability = (api / '@ohos.app.ability.VpnExtensionAbility.d.ts').read_text()
     for member in ('onCreate', 'onDestroy'):

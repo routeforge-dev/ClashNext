@@ -628,6 +628,42 @@ pub(crate) async fn query_first_ip(
     Ok(ips.into_iter().next())
 }
 
+pub type DnsSocketProtector = Arc<dyn Fn(u64) -> io::Result<()> + Send + Sync>;
+
+tokio::task_local! {
+    /// Scope protection to a single TUN flow, including upstream bootstrap and retries.
+    pub static TUN_PROTECTOR: Option<DnsSocketProtector>;
+}
+
+#[cfg(unix)]
+fn protect(socket: &impl std::os::fd::AsRawFd) -> io::Result<()> {
+    TUN_PROTECTOR
+        .try_with(|callback| match callback {
+            Some(callback) => callback(socket.as_raw_fd() as u64),
+            None => Ok(()),
+        })
+        .unwrap_or(Ok(()))
+}
+
+async fn connect_tcp(endpoint: SocketAddr) -> io::Result<TcpStream> {
+    let socket = if endpoint.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    #[cfg(unix)]
+    protect(&socket)?;
+    socket.connect(endpoint).await
+}
+
+fn bind_udp(local: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    let socket = std::net::UdpSocket::bind(local)?;
+    #[cfg(unix)]
+    protect(&socket)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
 fn quic_error<E>(_: E) -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, "QUIC DNS exchange failed")
 }
@@ -641,7 +677,12 @@ async fn quic_connect(
         SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
     };
-    let endpoint = quinn::Endpoint::client(local)?;
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        None,
+        bind_udp(local)?,
+        Arc::new(quinn::TokioRuntime),
+    )?;
     let connection = endpoint
         .connect_with(config.clone(), remote, server_name)
         .map_err(quic_error)?
@@ -780,7 +821,7 @@ pub(crate) async fn exchange(
         SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
     };
-    let socket = UdpSocket::bind(local).await?;
+    let socket = UdpSocket::from_std(bind_udp(local)?)?;
     socket.connect(endpoint).await?;
     socket.send(wire).await?;
     let mut buf = vec![0; 65535];
@@ -824,7 +865,7 @@ async fn exchange_tcp(
     query: &[u8],
     request: &Message,
 ) -> io::Result<Vec<u8>> {
-    let mut stream = TcpStream::connect(endpoint).await?;
+    let mut stream = connect_tcp(endpoint).await?;
     exchange_framed_stream(&mut stream, query, request).await
 }
 
@@ -835,7 +876,7 @@ async fn exchange_tls(
     query: &[u8],
     request: &Message,
 ) -> io::Result<Vec<u8>> {
-    let tcp = TcpStream::connect(endpoint).await?;
+    let tcp = connect_tcp(endpoint).await?;
     let mut tls = connector.connect(server_name, tcp).await?;
     let reply = exchange_framed_stream(&mut tls, query, request).await?;
     let _ = tls.shutdown().await;
@@ -882,7 +923,7 @@ async fn exchange_https(
             "invalid DoH query length",
         ));
     }
-    let tcp = TcpStream::connect(endpoint).await?;
+    let tcp = connect_tcp(endpoint).await?;
     let mut tls = connector.connect(server_name, tcp).await?;
     let req_head = format!(
         "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/dns-message\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

@@ -349,14 +349,17 @@ impl Stack {
         if input.try_send(payload.to_vec()).is_err() {
             return;
         }
-        let task = tokio::spawn(forward_udp_flow(
+        let flow = forward_udp_flow(
             Arc::clone(&self.runtime),
             key.source,
             key.destination,
             incoming,
             self.device.output.clone(),
             self.device.mtu,
-        ));
+        );
+        let task = tokio::spawn(
+            cn_dns::resolver::TUN_PROTECTOR.scope(self.runtime.socket_protector(), flow),
+        );
         self.udp.insert(
             key,
             UdpFlow {
@@ -416,10 +419,11 @@ impl Bridge {
     fn start(runtime: Arc<ProxyRuntime>, key: FlowKey) -> Self {
         let (stream, client) = async_io::duplex(TCP_BUFFER);
         let (result_tx, result) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        let protector = runtime.socket_protector();
+        let task = tokio::spawn(cn_dns::resolver::TUN_PROTECTOR.scope(protector, async move {
             let result = forward_tcp(client, runtime, key).await;
             let _ = result_tx.send(result);
-        });
+        }));
         Self {
             stream,
             task,

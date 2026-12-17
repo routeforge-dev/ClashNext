@@ -43,10 +43,21 @@ fn primary(
     raw: &[String],
     tls: &TlsConnector,
     bootstrap: &[SocketAddr],
+    tun: bool,
 ) -> io::Result<UpstreamEndpoint> {
     let Some(s) = raw.first() else {
         return Err(invalid("expected a DNS nameserver per route"));
     };
+    // A mobile profile can pair a named encrypted primary with a numeric
+    // secondary. Only bootstrap the primary's hostname on that same route;
+    // never send client queries to the secondary, even after TLS failure.
+    if tun && bootstrap.is_empty() && raw.len() > 1 {
+        let local: Vec<_> = raw[1..]
+            .iter()
+            .filter_map(|entry| parse_bootstrap_nameserver(entry).ok())
+            .collect();
+        return UpstreamEndpoint::parse_with_bootstrap(s, tls, &local);
+    }
     UpstreamEndpoint::parse_with_bootstrap(s, tls, bootstrap)
 }
 
@@ -105,6 +116,15 @@ impl ConfiguredDns {
     }
 
     pub fn from_config_with_roots(c: &DnsConfig, roots: RootCertStore) -> io::Result<Self> {
+        Self::build(c, roots, false)
+    }
+
+    /// TUN intercepts packets in memory. Never expose a profile's LAN listener.
+    pub fn for_tun(c: &DnsConfig) -> io::Result<SharedDns> {
+        Ok(Self::build(c, webpki_root_store(), true)?.into_shared())
+    }
+
+    fn build(c: &DnsConfig, roots: RootCertStore, tun: bool) -> io::Result<Self> {
         if !c.enable {
             return Err(invalid("profile DNS is disabled"));
         }
@@ -146,15 +166,18 @@ impl ConfiguredDns {
                 return Err(invalid("duplicate DNS host"));
             }
         }
-        let listen: SocketAddr = c
+        let mut listen: SocketAddr = c
             .listen
             .parse()
             .map_err(|_| invalid("invalid DNS listen address"))?;
         if !listen.ip().is_loopback() {
-            return Err(invalid("DNS listener must be loopback"));
+            if !tun {
+                return Err(invalid("DNS listener must be loopback"));
+            }
+            listen = SocketAddr::from(([127, 0, 0, 1], 0));
         }
-        let upstream = primary(&c.proxy_nameservers, &tls_connector, &bootstrap)?;
-        let domestic = primary(&c.direct_nameservers, &tls_connector, &bootstrap)?;
+        let upstream = primary(&c.proxy_nameservers, &tls_connector, &bootstrap, tun)?;
+        let domestic = primary(&c.direct_nameservers, &tls_connector, &bootstrap, tun)?;
         let magic = c
             .magic_nameserver
             .as_deref()
@@ -257,6 +280,10 @@ struct SharedDnsInner {
 pub struct SharedDns(Arc<SharedDnsInner>);
 
 impl SharedDns {
+    pub fn direct_upstream(&self) -> UpstreamEndpoint {
+        self.0.domestic.clone()
+    }
+
     /// Discard upstream sessions and bootstrap answers, retaining live Fake-IP mappings.
     pub fn network_changed(&self) {
         self.0.upstream.network_changed();
@@ -740,6 +767,38 @@ mod hosts_tests {
             .add_query(Query::query(Name::from_ascii(name).unwrap(), ty))
             .to_vec()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn tun_numeric_secondary_only_sees_the_encrypted_resolver_hostname() {
+        let trap = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let c = DnsConfig {
+            listen: "0.0.0.0:1053".into(),
+            fake_ip_enabled: false,
+            proxy_nameservers: vec![
+                "https://resolver.example/dns-query".into(),
+                trap.local_addr().unwrap().to_string(),
+            ],
+            hosts: [("local.example".into(), "192.0.2.9".into())].into(),
+            ..DnsConfig::default()
+        };
+        assert!(ConfiguredDns::from_config(&c).is_err());
+        let dns = ConfiguredDns::for_tun(&c).unwrap();
+        assert!(matches!(&dns.0.upstream, UpstreamEndpoint::Https { .. }));
+        assert_eq!(
+            dns.resolve_ip_for_routing("local.example").await.unwrap(),
+            Some("192.0.2.9".parse().unwrap())
+        );
+        let request = query("private.example", RecordType::A);
+        let mut buf = [0; 512];
+        tokio::select! {
+            _ = dns.resolve_packet(&request, None) => panic!("unexpected DNS completion"),
+            result = timeout(Duration::from_secs(1), trap.recv_from(&mut buf)) => {
+                let (size, _) = result.unwrap().unwrap();
+                let msg = Message::from_vec(&buf[..size]).unwrap();
+                assert_eq!(msg.queries()[0].name().to_ascii(), "resolver.example.");
+            }
+        }
     }
 
     #[tokio::test]

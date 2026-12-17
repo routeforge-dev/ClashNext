@@ -9,7 +9,8 @@ export const patch: (draft: ArrayBuffer, key: ArrayBuffer, value: ArrayBuffer) =
 /** Shared teaching sample (Clash YAML, fictional nodes, no secrets). */
 export const sample: () => string;
 export const trace: (profile: ArrayBuffer, host: string) => string;
-export const start: (tunFd: number, profile: ArrayBuffer) => void;
+export const prepare: (profile: ArrayBuffer) => void;
+export const start: (tunFd: number) => void;
 export const snapshot: () => string;
 export const stop: () => void;
 export const selectGroup: (group: string, member: string) => boolean;

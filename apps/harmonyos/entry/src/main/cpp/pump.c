@@ -52,21 +52,24 @@ static void *forward(void *unused) {
     return NULL;
 }
 
-bool pump_start(int fd, const uint8_t *profile, size_t length) {
+bool pump_prepare(const uint8_t *profile, size_t length) {
+    pthread_mutex_lock(&lifecycle);
+    bool prepared = !session && (session = cn_tun_open(profile, length, NULL, 0, MTU, 0)) != 0;
+    pthread_mutex_unlock(&lifecycle);
+    return prepared;
+}
+
+bool pump_start(int fd) {
     bool started = false;
     pthread_mutex_lock(&lifecycle);
-    if (session) goto done;
+    if (!session || tunnel >= 0) goto done;
     tunnel = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (tunnel < 0) goto done;
     int flags = fcntl(tunnel, F_GETFL);
     if (flags < 0 || fcntl(tunnel, F_SETFL, flags | O_NONBLOCK) < 0) goto fail;
-    // The VPN configuration excludes our bundle before this runtime opens sockets.
-    session = cn_tun_open(profile, length, NULL, 0, MTU, 0);
-    if (!session) goto fail;
     atomic_store(&running, true);
     if (pthread_create(&worker, NULL, forward, NULL) != 0) {
         atomic_store(&running, false);
-        cn_tun_close(&session);
         goto fail;
     }
     started = true;
@@ -81,7 +84,9 @@ done:
 
 char *pump_snapshot(void) {
     pthread_mutex_lock(&lifecycle);
-    char *json = atomic_load(&running) ? cn_tun_snapshot_json(session) : NULL;
+    // A prepared session can be inspected before the system installs routes.
+    bool available = session && (tunnel < 0 || atomic_load(&running));
+    char *json = available ? cn_tun_snapshot_json(session) : NULL;
     pthread_mutex_unlock(&lifecycle);
     return json;
 }
@@ -104,10 +109,12 @@ char *pump_trace(uint64_t id) {
 void pump_stop(void) {
     pthread_mutex_lock(&lifecycle);
     if (session) {
-        atomic_store(&running, false);
-        pthread_join(worker, NULL);
-        close(tunnel);
-        tunnel = -1;
+        if (tunnel >= 0) {
+            atomic_store(&running, false);
+            pthread_join(worker, NULL);
+            close(tunnel);
+            tunnel = -1;
+        }
         cn_tun_close(&session);
     }
     pthread_mutex_unlock(&lifecycle);
