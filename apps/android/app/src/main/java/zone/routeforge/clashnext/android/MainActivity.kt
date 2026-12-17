@@ -69,11 +69,16 @@ class MainActivity : ComponentActivity() {
         uri?.let(inspector::inspect)
     }
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK && VpnService.prepare(this) == null) startAuthorized()
-        else inspector.feedback = "VPN permission declined. Offline inspection is available."
+        val approved = it.resultCode == RESULT_OK && runCatching { VpnService.prepare(this) == null }.getOrDefault(false)
+        startAuthorized(approved)
     }
-    private fun startAuthorized() {
-        val p = inspector.connectableProfile ?: return
+    private fun startAuthorized(approved: Boolean) {
+        val p = inspector.consumeConsent(approved)
+        if (p == null) {
+            inspector.feedback = if (approved) "配置或连接状态已变化，请重新连接。"
+                else "VPN permission declined. Offline inspection is available."
+            return
+        }
         val session = Tunnel.begin(p.bytes) ?: return
         try { startForegroundService(Intent(this, InstrumentVpnService::class.java).setAction(InstrumentVpnService.START)) }
         catch (_: RuntimeException) { Tunnel.finish(session, "VPN could not start.") }
@@ -98,11 +103,15 @@ class MainActivity : ComponentActivity() {
                 }, open = {
                     try { openDocument.launch(arrayOf("*/*")) }
                     catch (_: ActivityNotFoundException) { inspector.feedback = "System document picker unavailable." }
-                }, connect = {
+                }, connect = connect@{
+                    if (!inspector.requestConsent()) return@connect
                     try {
                         val request = VpnService.prepare(this)
-                        if (request == null) startAuthorized() else consent.launch(request)
-                    } catch (_: RuntimeException) { inspector.feedback = "VPN permission unavailable." }
+                        if (request == null) startAuthorized(true) else consent.launch(request)
+                    } catch (_: RuntimeException) {
+                        inspector.consumeConsent(false)
+                        inspector.feedback = "VPN permission unavailable."
+                    }
                 }, share = { report ->
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_TEXT, report), "Share redacted diagnostics"))

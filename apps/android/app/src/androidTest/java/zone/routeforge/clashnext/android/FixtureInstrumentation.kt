@@ -118,8 +118,15 @@ class FixtureInstrumentation : Instrumentation() {
         val manual = "# 手工修改\r\nmode: 'rule' # keep\r\n" + payload.decodeToString()
         val changed = manual.replaceFirst("'rule'", "'global'")
         runOnMainSync {
-            check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload))
+            val approved = checkNotNull(model.connectableProfile)
+            check(approved.bytes.contentEquals(payload))
+            check(model.requestConsent() && !model.requestConsent())
+            check(model.consumeConsent(false) == null && model.consumeConsent(true) == null)
+            check(model.requestConsent() && model.consumeConsent(true) === approved)
+            check(model.consumeConsent(true) == null)
+            check(model.requestConsent())
             model.beginEdit()
+            check(model.consumeConsent(true) == null && !model.requestConsent())
             check(model.draft == payload.decodeToString() && model.connectableProfile == null)
             model.previewEdit()
         }
@@ -188,7 +195,10 @@ class FixtureInstrumentation : Instrumentation() {
         }
         for (apply in listOf(false, true)) {
             runOnMainSync {
-                if (model.draft == null) model.beginEdit()
+                if (model.draft == null) {
+                    check(model.requestConsent())
+                    model.beginEdit()
+                }
                 model.updateDraft(manual)
                 model.patchDraft("mode", "global")
             }
@@ -203,6 +213,7 @@ class FixtureInstrumentation : Instrumentation() {
                 check(model.comparison?.getString("new_mode") == "global")
                 check(checkNotNull(model.profile).bytes.contentEquals(payload))
                 model.resolve(apply)
+                if (apply) check(model.consumeConsent(true) == null)
                 val expected = if (apply) changed.encodeToByteArray() else payload
                 check(checkNotNull(model.connectableProfile).bytes.contentEquals(expected))
             }
