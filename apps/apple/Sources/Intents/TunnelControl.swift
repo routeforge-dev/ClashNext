@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NetworkExtension
 import WidgetKit
@@ -80,6 +81,25 @@ enum TunnelOnDemand {
     }
 }
 
+// Reviewers share a lock; system launchers need exclusive access just for start.
+// The app group contains no configuration bytes or persistent busy flag.
+final class ProfileLaunchLease {
+    private let descriptor: Int32
+
+    init?(reviewing: Bool) {
+        let group = Bundle.main.object(forInfoDictionaryKey: "CNAppGroup") as? String
+            ?? "group.zone.routeforge.clashnext"
+        guard let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
+        let path = dir.appendingPathComponent("profile-launch.lock").path
+        let flags = O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (reviewing ? O_SHLOCK : O_EXLOCK)
+        let fd = Darwin.open(path, flags, mode_t(0o600))
+        guard fd >= 0 else { return nil }
+        descriptor = fd
+    }
+
+    deinit { _ = Darwin.close(descriptor) }
+}
+
 /// Only the app installs a configuration. All disconnect surfaces disarm it first.
 actor TunnelControl {
     static let shared = TunnelControl()
@@ -90,13 +110,14 @@ actor TunnelControl {
         case invalidConfiguration
         case multipleConfigurations
         case directRequiresApp
+        case reviewRequired
         case preferences(String)
         case start(String)
 
         /// The fix is in the app (VPN authorization / configuration), so callers must open it.
         var requiresApp: Bool {
             switch self {
-            case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp:
+            case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp, .reviewRequired:
                 true
             case .preferences, .start:
                 false
@@ -113,6 +134,8 @@ actor TunnelControl {
                 "ClashNext VPN 配置无效。请打开 ClashNext 重新连接。"
             case .multipleConfigurations:
                 "存在多个 ClashNext VPN 配置。请打开 ClashNext 检查 VPN 设置。"
+            case .reviewRequired:
+                "请打开 ClashNext 确认当前配置后再连接。"
             case .directRequiresApp:
                 "Direct 版需要在 ClashNext 中启动系统扩展。请打开 ClashNext 连接。"
             case .preferences(let message):
@@ -168,8 +191,10 @@ actor TunnelControl {
         // The system extension needs the profile bytes handed over by the app.
         throw Failure.directRequiresApp
         #else
+        guard current == .disconnected, manager.protocolConfiguration?.passwordReference != nil,
+              let lease = ProfileLaunchLease(reviewing: false) else { throw Failure.reviewRequired }
         do {
-            try manager.connection.startVPNTunnel()
+            try withExtendedLifetime(lease) { try manager.connection.startVPNTunnel() }
         } catch {
             throw Failure.start(error.localizedDescription)
         }

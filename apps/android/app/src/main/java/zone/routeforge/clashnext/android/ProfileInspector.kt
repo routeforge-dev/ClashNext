@@ -173,6 +173,7 @@ internal class ProfileInspector internal constructor(application: Application, p
 
     private fun work(block: suspend () -> Unit) {
         if (busy) return
+        requestedProfile = null
         busy = true
         viewModelScope.launch {
             try { block() }
@@ -376,22 +377,26 @@ internal class ProfileInspector internal constructor(application: Application, p
         private set
 
     // Activity recreation retains this ViewModel, but consent is never serialized.
+    // Keep the callback slot occupied even when editing invalidates the selection.
+    private var consentPending by mutableStateOf(false)
     private var requestedProfile: Profile? = null
 
     fun requestConsent(): Boolean {
-        if (requestedProfile != null || Tunnel.session != null) return false
         requestedProfile = connectableProfile ?: return false
+        consentPending = true
         return true
     }
 
     fun consumeConsent(approved: Boolean): Profile? {
-        val requested = requestedProfile ?: return null
+        if (!consentPending) return null
+        consentPending = false
+        val requested = requestedProfile
         requestedProfile = null
-        return requested.takeIf { approved && Tunnel.session == null && it === connectableProfile }
+        return requested?.takeIf { approved && it === connectableProfile }
     }
 
     val connectableProfile: Profile?
-        get() = if (busy || draft != null || comparison != null) null else profile
+        get() = if (busy || consentPending) null else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
 
     fun beginEdit() {
         val old = profile ?: return
@@ -400,6 +405,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             feedback = "源文本编辑上限为 256 KiB。"
             return
         }
+        requestedProfile = null
         draft = runCatching { old.bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
         feedback = if (draft == null) "配置不是有效的 UTF-8 文本。" else "仅编辑当前会话，不修改原文件。"
     }

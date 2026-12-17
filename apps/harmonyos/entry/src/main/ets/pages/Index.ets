@@ -542,13 +542,35 @@ struct Index {
   }
 
   private async choose(): Promise<void> {
-    if (this.editing || this.busy) return;
+    if (this.editing || !this.offline()) return;
+    const current = this.session;
     this.busy = true;
     try {
       const selected = await new picker.DocumentViewPicker(this.context).select({ maxSelectNumber: 1 });
-      if (selected.length > 0) {
-        this.accept(readProfile(selected[0]), true);
+      if (!selected.length) return;
+      const data = readProfile(selected[0]);
+      this.busy = false;
+      if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
+      if (!current) {
+        this.accept(data, true);
+        return;
       }
+      const counts = this.inspect(data);
+      const review = SourceEdit.describe(core.diff(current.data, data));
+      AlertDialog.show({
+        title: '替换当前配置？',
+        message: review + '\n仅更新应用缓存，不会自动连接。',
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: '确认替换', action: () => {
+          try {
+            if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
+            replaceFile(this.context.cacheDir + PROFILE, data);
+            this.publish(new ProfileSession(data, false), counts);
+          } catch (_) {
+            this.feedback = '无法导入，已保留当前配置。';
+          }
+        } }
+      });
     } catch (_) {
       this.feedback = this.imported ? '导入失败，已保留原配置。' : '导入失败，请选择可读取的 Clash YAML 文件。';
     } finally {
@@ -629,7 +651,10 @@ struct Index {
   }
 
   private async changeVpn(start: boolean): Promise<void> {
-    if (this.busy || (start && (this.editing || this.sampleOnly || !this.imported))) return;
+    if (this.busy) return;
+    this.refresh();
+    if ((this.vpnAction && !this.vpnError) || start === (this.view !== null)) return;
+    if (start && (this.editing || this.sampleOnly || !this.imported)) return;
     this.vpnAction = start ? '正在连接' : '正在断开';
     this.vpnDeadline = 0;
     this.vpnError = '';
@@ -647,6 +672,7 @@ struct Index {
         await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
       }
     } catch (_) {
+      this.vpnAction = '';
       this.vpnError = '系统 VPN 请求失败或授权被拒绝。';
     } finally {
       this.vpnDeadline = Date.now() + 2 * MAX_AGE;
@@ -1046,8 +1072,9 @@ struct Index {
           this.feedback = '';
           this.showSync = true;
         } })
-        Detail({ value: '从设备选择文件，上限为 8 MiB。通过检查后将替换当前配置。' })
-        EfAction({ label: '导入配置', actionEnabled: !this.busy, primary: true, onPress: () => { this.choose(); } })
+        Detail({ value: '文件上限为 8 MiB。已有配置需确认差异后替换。' })
+        EfAction({ label: '导入配置', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          primary: true, onPress: () => { this.choose(); } })
         if (!this.imported) {
           EfAction({ label: '打开示例配置', actionEnabled: !this.busy, onPress: () => { this.openSample(); } })
         }

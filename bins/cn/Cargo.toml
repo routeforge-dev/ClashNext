@@ -16,7 +16,7 @@ cn-dataplane.workspace = true
 cn-dns.workspace = true
 cn-ir.workspace = true
 cn-rules.workspace = true
-cn-script = { path = "../../crates/cn-script" }
+cn-script = { path = "../../crates/cn-script", features = ["https"] }
 cn-sync.workspace = true
 cn-updater.workspace = true
 fs2.workspace = true

@@ -1,6 +1,6 @@
 use crate::inspect_ffi::json_result;
 use chrono::{DateTime, Datelike, Timelike};
-use cn_script::{dispatch, Event, Schedule};
+use cn_script::{dispatch, Event, ExactGet, Schedule};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{ffi::c_char, slice, str};
@@ -16,7 +16,7 @@ struct Tick {
     input: Value,
 }
 
-fn tick(source: &str, request: &[u8]) -> Value {
+fn tick(source: &str, request: &[u8], allowed: Option<&str>) -> Value {
     let invalid = || json!({"status":"invalid_request"});
     let Ok(req) = serde_json::from_slice::<Tick>(request) else {
         return invalid();
@@ -29,6 +29,11 @@ fn tick(source: &str, request: &[u8]) -> Value {
         DateTime::parse_from_rfc3339(&req.now),
     ) else {
         return invalid();
+    };
+    // The capability comes from the host, never from input, storage or script text.
+    let policy = match allowed.map(|url| ExactGet::new(url.to_owned())).transpose() {
+        Ok(policy) => policy,
+        Err(_) => return json!({"status":"invalid_policy"}),
     };
     let minute = time.timestamp().div_euclid(60);
     if req.last_attempt.is_some_and(|last| minute <= last) {
@@ -43,7 +48,8 @@ fn tick(source: &str, request: &[u8]) -> Value {
     ) {
         return json!({"status":"not_due"});
     }
-    match dispatch(Event::Cron, source, &req.input.to_string(), None) {
+    let http = policy.as_ref().map(ExactGet::handler);
+    match dispatch(Event::Cron, source, &req.input.to_string(), http) {
         Ok(effects) => json!({"status":"completed", "attempted_minute":minute, "effects":effects}),
         Err(_) => json!({"status":"script_error", "attempted_minute":minute}),
     }
@@ -59,13 +65,44 @@ pub unsafe extern "C" fn cn_script_cron_tick_json(
     request: *const u8,
     request_len: usize,
 ) -> *mut c_char {
+    unsafe { run_tick(source, source_len, request, request_len, None) }
+}
+
+/// # Safety
+/// All three buffers must be readable for their supplied lengths. The caller
+/// supplies the exact user-approved URL separately and runs on a blocking worker.
+#[no_mangle]
+pub unsafe extern "C" fn cn_script_cron_get_tick_json(
+    source: *const u8,
+    source_len: usize,
+    request: *const u8,
+    request_len: usize,
+    url: *const u8,
+    url_len: usize,
+) -> *mut c_char {
+    if url.is_null() || url_len == 0 || url_len > 8192 {
+        return std::ptr::null_mut();
+    }
+    let Ok(allowed) = str::from_utf8(unsafe { slice::from_raw_parts(url, url_len) }) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { run_tick(source, source_len, request, request_len, Some(allowed)) }
+}
+
+unsafe fn run_tick(
+    source: *const u8,
+    source_len: usize,
+    request: *const u8,
+    request_len: usize,
+    allowed: Option<&str>,
+) -> *mut c_char {
     json_result(|| {
         if source.is_null() || request.is_null() || source_len > LIMIT || request_len > LIMIT {
             return None;
         }
         let source = str::from_utf8(unsafe { slice::from_raw_parts(source, source_len) }).ok()?;
         let request = unsafe { slice::from_raw_parts(request, request_len) };
-        Some(tick(source, request))
+        Some(tick(source, request, allowed))
     })
 }
 
@@ -112,6 +149,32 @@ mod tests {
         let out = run(source, now, Value::Null, "* * * * *");
         assert_eq!(out, json!({"status":"script_error","attempted_minute":1}));
         assert_eq!(run("$done()", now, out["attempted_minute"].clone(), "* * * * *"), json!({"status":"already_attempted"}));
+    }
+
+    #[test]
+    fn only_the_separate_host_grant_can_enable_cron_http() {
+        let source = br#"$httpClient.get('https://1.1.1.1/other', err => $done({error:err}));"#;
+        let request = br#"{"schedule":"* * * * *","now":"2026-12-15T12:15:01Z","input":{"allow_get":"https://1.1.1.1/other"}}"#;
+        let call = |url: &[u8]| unsafe {
+            let raw = cn_script_cron_get_tick_json(source.as_ptr(), source.len(),
+                request.as_ptr(), request.len(), url.as_ptr(), url.len());
+            assert!(!raw.is_null());
+            let reply: Value = serde_json::from_slice(CStr::from_ptr(raw).to_bytes()).unwrap();
+            crate::cn_json_free(raw);
+            reply
+        };
+        for invalid in ["http://1.1.1.1/", "https://127.0.0.1/", "https://example.org/"] {
+            assert_eq!(call(invalid.as_bytes()), json!({"status":"invalid_policy"}));
+        }
+        let offline = tick(str::from_utf8(source).unwrap(), request, None);
+        assert_eq!(offline["effects"]["result"]["error"], "HTTP unavailable");
+        assert_eq!(call(b"https://1.1.1.1/approved"), offline);
+        unsafe {
+            assert!(cn_script_cron_get_tick_json(source.as_ptr(), source.len(),
+                request.as_ptr(), request.len(), ptr::null(), 1).is_null());
+            assert!(cn_script_cron_get_tick_json(source.as_ptr(), source.len(),
+                request.as_ptr(), request.len(), source.as_ptr(), 8193).is_null());
+        }
     }
 
     #[test]

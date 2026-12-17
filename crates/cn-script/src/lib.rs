@@ -1,4 +1,4 @@
-//! One synchronous invocation per runtime. No host I/O or module loader.
+//! One synchronous invocation per runtime. No implicit host I/O or module loader.
 use rquickjs::{Context, Runtime};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -6,10 +6,14 @@ use std::time::{Duration, Instant};
 mod cron;
 mod file_host;
 mod host;
+#[cfg(feature = "https")]
+mod network;
 mod schedule;
 pub use cron::CronJob;
 pub use file_host::FileHost;
 pub use host::{run_hosted, Host, Store};
+#[cfg(feature = "https")]
+pub use network::ExactGet;
 pub use schedule::Schedule;
 
 /// Evaluate a script with JSON input. Only the caller can commit returned

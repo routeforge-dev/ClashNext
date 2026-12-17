@@ -179,7 +179,7 @@ struct ProfileSyncPlane: View {
                     Text(verbatim: String(decoding: review.profile.bytes, as: UTF8.self)).font(.caption.monospaced()).privacySensitive()
                 }.frame(height: 180)
                 InstrumentActionRow {
-                    Button("离线应用") { Task { await store.acceptSyncReview() } }.disabled(!store.canOpenManaged)
+                    Button("离线应用") { Task { await store.acceptSyncReview() } }.disabled(!store.canAcceptSyncReview)
                     Button("放弃") { store.discardSyncReview() }
                 }.buttonStyle(InstrumentButtonStyle()).disabled(store.isCheckingProfile)
             } else if !store.canSyncProfile && !store.isCheckingProfile {

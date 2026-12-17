@@ -11,7 +11,7 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["store_edition"]
 store_edition = []
-native_scripts = ["dep:cn-script", "dep:chrono"]
+native_scripts = ["dep:cn-script", "dep:chrono", "cn-script/https"]
 direct_edition = ["cn-dataplane/direct_edition"]
 
 [dependencies]
