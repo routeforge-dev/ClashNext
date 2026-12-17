@@ -130,12 +130,28 @@ public sealed partial class MainWindow : Window
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) { await runtime.Snapshot(); await guard.Enable(runtime); }
     }
     private string? connectionFailure;
-    // Tray shortcut: restores the system proxy if ClashNext owns it; otherwise opens Settings.
+    // Home and tray use the same lease, keeping the current listener alive.
     internal async void ToggleSystem(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         if (smoke) return;
-        if (guard.Active || GuardClient.Pending) { await guard.Restore(); return; }
-        ((RadioButton)Nav.Children[5]).IsChecked = true;
+        if (guard.Active || GuardClient.Pending)
+        {
+            await guard.Restore();
+            StoreTakeover(0);
+            return;
+        }
+        if (!runtime.Running)
+        {
+            if (!hadRuntime) StoreTakeover(SystemProxyTakeover ? 0 : 1);
+            return;
+        }
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+            Title = "启用系统代理？", Content = $"当前用户将使用 {runtime.Listener}，断开或退出时恢复原设置。",
+            PrimaryButtonText = "启用系统代理", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || !runtime.Running || quitting) return;
+        await runtime.Snapshot();
+        await guard.Enable(runtime);
+        if (guard.Active) StoreTakeover(1);
     });
     private async Task Refresh()
     {

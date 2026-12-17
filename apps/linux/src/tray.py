@@ -27,6 +27,10 @@ status = item(menu, 'ClashNext')
 status.set_sensitive(False)
 for label, key in [('规则模式', 'rule'), ('全局模式', 'global'), ('直连模式', 'direct')]:
     item(menu, label, key)
+takeover = Gtk.Menu()
+item(menu, '接管方式').set_submenu(takeover)
+item(takeover, '仅本地端口', 'local-port')
+item(takeover, '系统代理…', 'system-proxy')
 pages = Gtk.Menu()
 item(menu, '打开页面').set_submenu(pages)
 for index, label in enumerate(('首页', '策略', '连接', '配置', '高级功能', '设置')):

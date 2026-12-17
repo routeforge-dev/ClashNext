@@ -6,6 +6,8 @@ mod path_cli;
 mod script;
 mod sub;
 mod sync_cli;
+#[cfg(target_os = "linux")]
+mod takeover;
 mod tui;
 mod update_rules;
 
@@ -87,6 +89,12 @@ enum Command {
     Asn(path_cli::AsnAction),
     /// Inspect live runtime status, takeover state, traffic rates, session counts, and events.
     Status(live_cli::StatusArgs),
+    /// Request a takeover change in this user's Linux desktop app (not the remote controller).
+    #[cfg(target_os = "linux")]
+    Takeover {
+        #[arg(value_enum)]
+        method: takeover::Method,
+    },
     /// Get or switch the live routing mode (`rule`, `global`, `direct`).
     Mode(live_cli::ModeArgs),
     /// List policy groups or switch a group's selected member on a live runtime.
@@ -998,6 +1006,11 @@ fn run() -> Result<Option<Value>, String> {
         Command::Path(args) => path_cli::run_path(args),
         Command::Asn(action) => path_cli::run_asn(action),
         Command::Status(args) => live_cli::run_status(args),
+        #[cfg(target_os = "linux")]
+        Command::Takeover { method } => {
+            let note = takeover::request(method)?;
+            Ok(Some(json!({"status":"requested", "target":"linux-desktop", "message":note})))
+        }
         Command::Mode(args) => live_cli::run_mode(args),
         Command::Groups(args) => live_cli::run_groups(args),
         Command::Nodes(args) => live_cli::run_nodes(args),

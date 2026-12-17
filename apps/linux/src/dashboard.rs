@@ -230,6 +230,7 @@ struct Dashboard {
     proxy_backend: system_proxy::Backend,
     proxy_on: bool,
     proxy_confirm: bool,
+    takeover_inbox: Option<desktop::TakeoverInbox>,
     proxy_note: String,
 }
 
@@ -297,6 +298,7 @@ pub fn run(
                 proxy_backend,
                 proxy_on: false,
                 proxy_confirm: false,
+                takeover_inbox: desktop::TakeoverInbox::bind(),
                 proxy_note: proxy_note.into(),
             };
             state.publish_takeover();
@@ -362,7 +364,10 @@ impl Dashboard {
                 "系统代理在使用期间被修改过，已保留当前设置。".into()
             }
             Ok(_) => "已恢复原来的系统代理设置。".into(),
-            Err(e) => format!("恢复系统代理失败：{e}"),
+            Err(e) => {
+                self.proxy_note = format!("恢复系统代理失败：{e}");
+                return;
+            }
         };
         self.proxy_on = false;
         self.publish_takeover();
@@ -381,18 +386,29 @@ impl Dashboard {
             }
         }
         self.tray.publish(format!(
-            "ClashNext · {} · {} · systemd {}",
+            "ClashNext · {} · {} · {} · systemd {}",
+            if self.proxy_on { "系统代理" } else { "仅本地端口" },
             if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
             self.sample.mode,
             self.service_state
         ));
-        while let Ok(key) = self.tray.actions.try_recv() {
+        let mut request = self.takeover_inbox.as_ref().and_then(desktop::TakeoverInbox::receive);
+        while let Some(key) = request.take().or_else(|| self.tray.actions.try_recv().ok()) {
             let action = match key.as_str() {
                 "quit" => return self.update(Message::Quit),
                 "rule" => Some(Message::Mode(RoutingMode::Rule)),
                 "direct" => Some(Message::Mode(RoutingMode::Direct)),
                 "global" => Some(Message::Mode(RoutingMode::Global)),
                 "core" => Some(Message::Listener(!self.listener_running())),
+                "local-port" if self.proxy_on => Some(Message::SystemProxy(Some(false))),
+                "local-port" => Some(Message::SystemProxyCancel),
+                "system-proxy" => {
+                    self.page = Page::Status;
+                    jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
+                        iced::window::minimize(id, false), iced::window::gain_focus(id),
+                    ])));
+                    Some(Message::SystemProxy(Some(true)))
+                }
                 "start" => Some(Message::Service(service::Action::Start)),
                 "stop" => Some(Message::Service(service::Action::Stop)),
                 key => {
@@ -487,6 +503,7 @@ impl Dashboard {
                 if !enable && self.proxy_on {
                     // Never leave the desktop pointing at a closed port.
                     self.drop_system_proxy();
+                    if self.proxy_on { return Task::none(); }
                 }
                 if enable && !self.listener_running() {
                     self.listener.state.mark_unchanged();
@@ -851,8 +868,14 @@ impl Dashboard {
                 self.service_busy = false;
                 self.service_starting = false;
             }
-            Message::SystemProxy(Some(true)) if self.proxy_backend.is_supported() && self.can_start() => {
-                self.proxy_confirm = true;
+            Message::SystemProxy(Some(true)) if self.can_start() && !self.proxy_on => {
+                if !self.proxy_backend.is_supported() {
+                    self.proxy_note = "当前桌面不支持系统代理。".into();
+                } else if self.listener_port().is_none() {
+                    self.proxy_note = "本地端口未连接。".into();
+                } else {
+                    self.proxy_confirm = true;
+                }
             }
             Message::SystemProxy(None) if self.proxy_confirm && self.can_start() => {
                 self.proxy_confirm = false;
@@ -1043,15 +1066,7 @@ impl Dashboard {
                 traffic.bytes_uploaded, traffic.bytes_downloaded
             ))
         ]);
-        let takeover = panel(column![
-            heading("NETWORK TAKEOVER", "接管方式", 20),
-            record(column![title("系统代理", 15), caption("由桌面网络设置管理")].spacing(4)),
-            record(caption(format!(
-                "TUN {} / DNS {}",
-                enabled(s.takeover.tun_active),
-                enabled(s.takeover.dns_enabled)
-            )))
-        ]);
+        let takeover = self.takeover_panel();
 
         let mut route = column![
             heading("POLICY GROUPS", "快捷策略组", 20),
@@ -1596,7 +1611,8 @@ impl Dashboard {
         let system = action(
             "系统代理",
             Tone::PanelChoice(self.proxy_on),
-            (supported && !self.proxy_on && !busy && self.can_start()).then_some(Message::SystemProxy(Some(true))),
+            (supported && !self.proxy_on && !busy && self.can_start() && self.listener_port().is_some())
+                .then_some(Message::SystemProxy(Some(true))),
         );
         let scope = if self.proxy_on {
             "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
@@ -1607,6 +1623,7 @@ impl Dashboard {
             heading("TAKEOVER", "接管方式", 20),
             row![local, system].spacing(8),
             caption(scope),
+            caption(format!("TUN {} / DNS {}", enabled(self.sample.takeover.tun_active), enabled(self.sample.takeover.dns_enabled))),
         ];
         if self.proxy_confirm {
             body = body.push(caption(

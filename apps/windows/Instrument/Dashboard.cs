@@ -106,7 +106,9 @@ public sealed partial class MainWindow
     {
         int draft = TakeoverChoice.SelectedIndex < 0 ? takeover : TakeoverChoice.SelectedIndex;
         TakeoverScope.Text = TakeoverScopes[draft];
-        TakeoverReading.Text = takeover == 1 ? "系统代理 / WinINet" : "仅本地端口";
+        TakeoverReading.Text = (runtime.Running ? guard.Active : SystemProxyTakeover) ? "系统代理 / WinINet" : "仅本地端口";
+        QuickTakeover.Content = QuickTakeoverTitle;
+        QuickTakeover.IsEnabled = !busy;
         bool changed = draft != takeover;
         TakeoverSave.IsEnabled = changed && !busy;
         TakeoverDraftNote.Text = !changed ? "" : hadRuntime ? "保存后会断开并用新方式重新连接，约 2 秒中断。" : "保存后下次连接生效。";
@@ -127,12 +129,21 @@ public sealed partial class MainWindow
             if (await confirm.ShowAsync() != ContentDialogResult.Primary) { TakeoverChoice.SelectedIndex = takeover; PaintTakeover(); return; }
             await StopConnection();
         }
-        takeover = draft;
+        StoreTakeover(draft);
+        if (wasLive) await StartConnection();
+    });
+
+    internal string QuickTakeoverTitle => guard.Active || (!smoke && GuardClient.Pending)
+        ? "恢复为仅本地端口" : !runtime.Running && SystemProxyTakeover ? "切换到仅本地端口" : "切换到系统代理";
+
+    private void StoreTakeover(int value)
+    {
+        takeover = value;
+        TakeoverChoice.SelectedIndex = value;
         try { if (!smoke) File.WriteAllText(TakeoverFile, takeover.ToString()); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice.Text = "本次接管方式已应用，无法保存偏好。"; }
         PaintTakeover();
-        if (wasLive) await StartConnection();
-    });
+    }
 
     private static string ThemeFile => Path.Combine(GuardClient.StateDirectory, "appearance");
     private void LoadTheme()

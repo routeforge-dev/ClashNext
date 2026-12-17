@@ -1035,7 +1035,15 @@ final class ClashNextStore {
         }
     }
 
+    private(set) var changingTakeover = false
+    var canChangeTakeover: Bool {
+        !changingTakeover && !savingOnDemand && !isTunnelBusy && !isLocalRuntimeBusy
+            && profileReadyToStart && vpnStatus != .connecting && vpnStatus != .disconnecting
+            && vpnStatus != .reasserting
+    }
+
     var canToggleConnection: Bool {
+        guard !changingTakeover else { return false }
         switch takeoverMethod {
         case .localPort: return !isLocalRuntimeBusy && (isLocalRuntimeRunning || profileReadyToStart)
         #if os(macOS) && CN_MACOS_DIRECT
@@ -1045,7 +1053,7 @@ final class ClashNextStore {
         }
     }
 
-    /// The one connect/disconnect action. It starts only the takeover chosen in Settings.
+    /// The connection action starts only the selected takeover.
     func toggleConnection() async {
         connectionFailure = nil
         switch takeoverMethod {
@@ -1099,16 +1107,32 @@ final class ClashNextStore {
     /// Saves the takeover method. A running connection is stopped and restarted with the new
     /// method; otherwise it applies on the next connect.
     func saveTakeoverMethod(_ method: TakeoverMethod) async {
-        guard method != takeoverMethod, !savingOnDemand, !isTunnelBusy else { return }
-        let wasOn = connectionPhase == .on
+        guard method != takeoverMethod, canChangeTakeover else { return }
+        changingTakeover = true
+        defer { changingTakeover = false }
+        let wasOn = isLocalRuntimeRunning || isSystemTunnelConnected
         if takeoverMethod == .tun {
             guard vpnStatus != .disconnecting else { return }
             if canStopSystemTunnel {
                 guard await stopSystemTunnel() else { return }
+                for _ in 0..<50 {
+                    updateTunnelStatus()
+                    if vpnStatus == .disconnected || vpnStatus == .invalid { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if Task.isCancelled { return }
+                }
+                guard vpnStatus == .disconnected || vpnStatus == .invalid else {
+                    errorBanner = "VPN 仍在断开，暂未切换接管方式。"
+                    return
+                }
             } else if hasOnDemandRules {
                 guard await setOnDemand(false) else { return }
             }
-        } else if wasOn { await toggleConnection() }
+        } else if isLocalRuntimeRunning {
+            await stopLocalRuntime()
+            guard !isLocalRuntimeRunning else { return }
+        }
+        guard profileReadyToStart, !Task.isCancelled, !isSystemTunnelConnected else { return }
         takeoverMethod = method
         UserDefaults.standard.set(method.rawValue, forKey: "client.takeover")
         connectionFailure = nil

@@ -33,7 +33,9 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
     internal fun selectedBytes(): ByteArray? {
         val activity = current?.get() ?: return null
         if (activity.isFinishing || activity.isDestroyed || activity.isChangingConfigurations) return null
-        return ViewModelProvider(activity)[ProfileInspector::class.java].connectableProfile?.bytes
+        val inspector = ViewModelProvider(activity)[ProfileInspector::class.java]
+        if (inspector.localOnly) return null
+        return inspector.connectableProfile?.bytes
             ?.takeIf { it.isNotEmpty() }
     }
 
@@ -66,6 +68,8 @@ internal fun requestConnection(context: Context, expected: Phase, openApp: () ->
     val service = Intent(context, InstrumentVpnService::class.java)
     when (expected) {
         Phase.Live -> {
+            val active = Tunnel.session
+            if (active != null && active.local) { Tunnel.stop(active); return }
             val sent = try {
                 context.startService(service.setAction(InstrumentVpnService.STOP)) != null
             } catch (_: RuntimeException) { false }

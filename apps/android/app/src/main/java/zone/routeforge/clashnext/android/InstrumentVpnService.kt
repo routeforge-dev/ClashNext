@@ -26,7 +26,7 @@ internal sealed interface Command {
     data class Trace(val id: Long) : Command
     data object Trim : Command
 }
-internal class Session(val profile: ByteArray) {
+internal class Session(val profile: ByteArray, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
     @Volatile var stopping = false
 }
@@ -36,9 +36,9 @@ internal object Tunnel {
     val state = MutableStateFlow(VpnState())
     @Volatile var session: Session? = null
         private set
-    @Synchronized fun begin(profile: ByteArray): Session? {
+    @Synchronized fun begin(profile: ByteArray, local: Boolean = false): Session? {
         if (session != null) return null
-        return Session(profile).also { session = it; state.value = VpnState(Phase.Starting) }
+        return Session(profile, local).also { session = it; state.value = VpnState(Phase.Starting) }
     }
     @Synchronized fun stop(s: Session) {
         if (s === session) { s.stopping = true; state.value = VpnState(Phase.Stopping) }
@@ -62,7 +62,7 @@ class InstrumentVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val s = Tunnel.session
-        if (s == null) { stopSelf(startId); return START_NOT_STICKY }
+        if (s == null || s.local) { stopSelf(startId); return START_NOT_STICKY }
         if (intent?.action == STOP) { Tunnel.stop(s); return START_NOT_STICKY }
         if (owner != null) return START_NOT_STICKY
         if (intent?.action != START || prepare(this) != null) {

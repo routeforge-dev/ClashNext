@@ -31,6 +31,11 @@ internal object NativeProfile {
     external fun diff(oldFormat: Int, old: ByteArray, newFormat: Int, next: ByteArray): ByteArray?
     external fun estimate(format: Int, profile: ByteArray, target: ByteArray, port: Int, udp: Boolean): ByteArray?
     external fun setNetworkContext(json: String?): Int
+    external fun localOpen(format: Int, profile: ByteArray): Long
+    external fun localSnapshot(handle: Long): ByteArray?
+    external fun localMode(handle: Long, value: Int): Int
+    external fun localSelect(handle: Long, group: ByteArray, member: ByteArray): Int
+    external fun localClose(handle: Long)
     external fun open(service: VpnService, profile: ByteArray, mtu: Int): Long
     external fun close(handle: Long)
     external fun send(handle: Long, packet: ByteArray, length: Int): Int
@@ -160,6 +165,59 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
 internal class ProfileInspector internal constructor(application: Application, private val managedDir: File) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, File(application.noBackupFilesDir, "managed"))
     private var reviewingManagedFile = false
+    var localOnly by mutableStateOf(false)
+        private set
+    val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null
+
+    fun chooseTakeover(local: Boolean) {
+        if (!canChooseTakeover || local == localOnly) return
+        Tunnel.session?.let(Tunnel::stop)
+        localOnly = local
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun startLocal() {
+        if (!localOnly) return
+        val selected = connectableProfile ?: return
+        val session = Tunnel.begin(selected.bytes, local = true) ?: return
+        val context = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+            var handle = 0L
+            var note = ""
+            val monitor = UnderlayMonitor(context)
+            try {
+                if (session.stopping) return@launch
+                handle = NativeProfile.localOpen(selected.format, selected.bytes)
+                check(handle != 0L)
+                while (!session.stopping) {
+                    monitor.refresh(android.os.SystemClock.elapsedRealtime())
+                    val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                    val takeover = snapshot.getJSONObject("takeover")
+                    check(!takeover.getBoolean("tun_active") && takeover.getBoolean("proxy_listening"))
+                    Tunnel.publish(session, snapshot, null, note)
+                    val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    note = when (cmd) {
+                        is Command.Mode -> if (NativeProfile.localMode(handle, cmd.index) == 0) "" else "模式切换失败"
+                        is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
+                            cmd.member.encodeToByteArray()) == 0) "" else "策略组切换失败"
+                        is Command.Trace -> "本地端口模式不支持连接追踪。"
+                        else -> ""
+                    }
+                }
+            } catch (_: Exception) { note = "本地端口启动或运行失败。" }
+            catch (_: LinkageError) { note = "本地运行库不可用。" }
+            finally {
+                try { if (handle != 0L) NativeProfile.localClose(handle) }
+                finally { try { monitor.stop() } finally { Tunnel.finish(session, note) } }
+            }
+        }
+    }
+
+    fun stopLocal() {
+        Tunnel.session?.takeIf { it.local }?.let(Tunnel::stop)
+    }
+
+    override fun onCleared() { stopLocal(); super.onCleared() }
     var profile by mutableStateOf<Profile?>(null)
         private set
     var comparison by mutableStateOf<JSONObject?>(null)
@@ -382,6 +440,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     private var requestedProfile: Profile? = null
 
     fun requestConsent(): Boolean {
+        if (localOnly) return false
         requestedProfile = connectableProfile ?: return false
         consentPending = true
         return true

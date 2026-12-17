@@ -213,3 +213,29 @@ JNIEXPORT jint JNICALL METHOD(select)(JNIEnv *env, jobject self, jlong h, jbyteA
     return status;
 }
 JNIEXPORT void JNICALL METHOD(trim)(JNIEnv *env, jobject self, jlong h) { cn_tun_memory_warning(h); }
+
+// Only the local-session worker owns this pointer; TUN handles use a separate API.
+JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile) {
+    Bytes bytes = borrow(env, profile, CN_MAX_PROFILE_BYTES);
+    uint16_t port = 0;
+    CNRuntimeHandle *handle = bytes.ptr ? cn_runtime_open(format, bytes.ptr, bytes.len, NULL, 0, 0, 0, &port) : NULL;
+    release(env, bytes);
+    return (jlong)(intptr_t)handle;
+}
+JNIEXPORT jbyteArray JNICALL METHOD(localSnapshot)(JNIEnv *env, jobject self, jlong h) {
+    return result(env, cn_runtime_snapshot_json((CNRuntimeHandle *)(intptr_t)h));
+}
+JNIEXPORT jint JNICALL METHOD(localMode)(JNIEnv *env, jobject self, jlong h, jint mode) {
+    return cn_runtime_set_mode((CNRuntimeHandle *)(intptr_t)h, mode);
+}
+JNIEXPORT jint JNICALL METHOD(localSelect)(JNIEnv *env, jobject self, jlong h, jbyteArray group, jbyteArray member) {
+    Bytes g = borrow(env, group, CN_MAX_PROFILE_BYTES);
+    Bytes m = g.ptr ? borrow(env, member, CN_MAX_PROFILE_BYTES) : (Bytes){0};
+    int status = m.ptr ? cn_runtime_select_group((CNRuntimeHandle *)(intptr_t)h, g.ptr, g.len, m.ptr, m.len) : -1;
+    release(env, g); release(env, m);
+    return status;
+}
+JNIEXPORT void JNICALL METHOD(localClose)(JNIEnv *env, jobject self, jlong h) {
+    CNRuntimeHandle *handle = (CNRuntimeHandle *)(intptr_t)h;
+    cn_runtime_close(&handle);
+}
