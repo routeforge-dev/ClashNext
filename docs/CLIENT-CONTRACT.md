@@ -87,6 +87,23 @@ credentials. Do not use a shared folder or the source subscription directory.
 
 ## 3.3 Local settings and runtime profiles
 
+Scope below is one local settings file, shared only by profiles launched with it.
+`profile set` edits that file; `profile get [KEY]` reports provenance and safe
+scalar values. `--preview` on set validates without saving. Pass the returned
+`revision` as `--expect-revision` to reject a changed source or preference set.
+Offline saves never assert that a running process adopted a candidate.
+
+| Key | Scope | Consumer | Save | Apply | Runtime readback | Platform | Tests |
+|---|---|---|---|---|---|---|---|
+| mode | file | ProxyRuntime routing | set, desktop shortcut | start/reload, Linux local live switch | snapshot mode | CLI, Linux | runtime_settings, Linux settings |
+| mixed-port | file | host listener where honored | set | rebind on restart | actual bound address, not candidate | host dependent | runtime_settings; host parity pending |
+| log-level | file | IR; logger adoption host dependent | set | restart candidate | no portable live readback | CLI | composition only |
+| ipv6 | file | node address selection | set | start/reload | address candidates | shared core | sync_controller |
+| dns.enable, dns.listen | file | DNS service | set | restart for listener changes | socket/query | shared core | sync_controller |
+| dns.ipv6, dns.enhanced-mode, dns.x-clashnext-exclude-simple-hostnames | file | DNS policy | set | start/compatible reload | query behavior | shared core | runtime_settings, DNS tests |
+| hosts, dns.nameserver, dns.direct-nameserver, dns.default-nameserver, dns.nameserver-policy | file | resolver and bootstrap | set | start/compatible reload | controlled upstream observations | shared core | DNS tests; per-host coverage pending |
+| dns.fake-ip-range, dns.fake-ip-range6, dns.fake-ip-filter | file | Fake-IP allocator and exclusions | set | restart for pool changes | mapping and query behavior | shared core | DNS tests; per-host coverage pending |
+
 Keep the reviewed subscription and its revision unchanged. Store only local overrides
 in a private JSON object (64 KiB maximum). Keys are literal, including dots. Missing
 means inherit; false is an explicit value. Reset removes one key, not its siblings.
