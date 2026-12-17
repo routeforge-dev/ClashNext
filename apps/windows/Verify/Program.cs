@@ -127,6 +127,29 @@ string directory = Directory.CreateTempSubdirectory().FullName;
 try
 {
     string settingsPath = Path.Combine(directory, "dns-overrides.json");
+    using (var occupied = new TcpListener(IPAddress.Loopback, 0))
+    {
+        occupied.ExclusiveAddressUse = true;
+        occupied.Start();
+        int fixedPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        await File.WriteAllTextAsync(settingsPath, $"{{\"mixed-port\":{fixedPort}}}");
+        using var blocked = new Runtime();
+        try
+        {
+            await blocked.Start(profile, sandbox: true, settingsFile: settingsPath);
+            throw new Exception("occupied preference port silently ignored");
+        }
+        catch (EndOfStreamException) { }
+        Require(!blocked.Running && blocked.Listener == null, "failed bind published listener");
+        using var automatic = new Runtime();
+        await automatic.Start(profile, sandbox: true, port: 0, settingsFile: settingsPath);
+        var actual = IPEndPoint.Parse(automatic.Listener!);
+        Require(IPAddress.IsLoopback(actual.Address) && actual.Port > 0 && actual.Port != fixedPort,
+            "explicit automatic port must override busy preference");
+        Require((string?)(await automatic.Snapshot())["takeover"]?["listen_addr"] == automatic.Listener,
+            "snapshot must match the bound listener");
+    }
+    File.Delete(settingsPath);
     var dns = new DnsOverrides(ipv6: false, upstream: "https://1.1.1.1/dns-query");
     var sourceBefore = await File.ReadAllBytesAsync(profile);
     await dns.Save(settingsPath, bytes => Task.FromResult(bytes.Length));
