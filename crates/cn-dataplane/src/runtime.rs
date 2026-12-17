@@ -604,10 +604,19 @@ impl ProxyRuntime {
         self.dns.read().clone()
     }
 
+    pub(crate) fn check_listener(&self, listener: SocketAddr) -> io::Result<()> {
+        self.policy.load().outbounds.ensure_not_listener(listener)
+    }
+
     pub(crate) fn bind_listener(&self, listener: SocketAddr) -> io::Result<()> {
-        self.policy.load().outbounds.ensure_not_listener(listener)?;
+        self.check_listener(listener)?;
         *self.listener_addr.write() = Some(listener);
         Ok(())
+    }
+
+    pub(crate) fn clear_listener(&self, listener: SocketAddr) {
+        let mut current = self.listener_addr.write();
+        if *current == Some(listener) { *current = None; }
     }
 
     /// Atomically compiles and swaps in a new `IrProfile` without interrupting

@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut path = None;
     let mut managed_dir = None;
     let mut reviewed = None;
-    let mut addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    let mut explicit: Option<SocketAddr> = None;
     let mut headless = false;
     let mut dark = false;
     let mut args = env::args_os().skip(1);
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some("--profile") => path = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some("--managed-dir") => managed_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some("--managed-revision") => reviewed = Some(args.next().ok_or(USAGE)?.into_string().map_err(|_| USAGE)?),
-            Some("--listen") => addr = args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.parse()?,
+            Some("--listen") => explicit = Some(args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?.parse()?),
             Some("--help" | "-h") => {
                 println!("{USAGE}");
                 return Ok(());
@@ -58,6 +58,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let settings = dns::Settings::load()?;
     let (config, ir) = settings.compose(format, &bytes)?;
+    let addr = listener::target(explicit, config.port);
+    if !addr.ip().is_loopback() { return Err(USAGE.into()); }
     let executor = tokio::runtime::Runtime::new()?;
     let (runtime, server) = executor.block_on(async {
         let runtime = ProxyRuntime::from_profile(&ir)
@@ -93,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .await
         })?;
     } else {
-        let listener = listener::Listener::new(&executor, server)?;
+        let listener = listener::Listener::new(&executor, server, explicit)?;
         dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config)?;
     }
     Ok(())

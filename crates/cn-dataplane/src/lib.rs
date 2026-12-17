@@ -102,7 +102,16 @@ pub type HttpRuleHook = Arc<dyn Fn(String, IpAddr, u16) -> Option<bool> + Send +
 pub type HttpResponseHook = Arc<dyn Fn(String, IpAddr, u16, u16) -> Vec<(String, String)> + Send + Sync>;
 type ResponseScript = (HttpResponseHook, String, IpAddr, u16);
 
+struct ListenerRegistration(Arc<ProxyRuntime>, SocketAddr);
+
+impl Drop for ListenerRegistration {
+    fn drop(&mut self) {
+        self.0.clear_listener(self.1);
+    }
+}
+
 pub struct MixedServer {
+    registration: ListenerRegistration,
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
     rule_hook: Option<HttpRuleHook>,
@@ -152,12 +161,13 @@ impl MixedServer {
             ));
         }
         if addr.port() != 0 {
-            runtime.bind_listener(addr)?;
+            runtime.check_listener(addr)?;
         }
         let listener = TcpListener::bind(addr).await?;
         let local_addr = listener.local_addr()?;
         runtime.bind_listener(local_addr)?;
         Ok(Self {
+            registration: ListenerRegistration(Arc::clone(&runtime), local_addr),
             request_hook: None,
             response_hook: None,
             rule_hook: None,
@@ -194,6 +204,7 @@ impl MixedServer {
     /// Closes the listener and cancels all accepted sessions before returning.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
         let Self {
+            registration,
             request_hook,
             response_hook,
             rule_hook,
@@ -232,6 +243,7 @@ impl MixedServer {
                 }
             }
         };
+        drop(registration);
         drop(listener);
         sessions.shutdown().await;
         result

@@ -130,12 +130,13 @@ impl Settings {
             None => "跟随订阅",
         };
         let summary = format!("合成配置 · DNS {} / IPv6 {}", label("dns.enable"), label("dns.ipv6"));
-        Ok((Config { format: result.format, bytes: Arc::new(result.bytes), summary }, ir))
+        Ok((Config { format: result.format, port: ir.mixed_port, bytes: Arc::new(result.bytes), summary }, ir))
     }
 }
 
 #[derive(Clone)]
 pub struct Config {
+    pub port: u16,
     pub format: &'static str,
     pub bytes: Arc<Vec<u8>>,
     pub summary: String,
