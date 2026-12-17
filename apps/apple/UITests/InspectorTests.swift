@@ -25,10 +25,16 @@ final class InspectorTests: XCTestCase {
     @MainActor
     private func selectTab(_ title: String, in app: XCUIApplication) throws {
         // Regular-width iPad tabs can be exposed outside XCUIElementTypeTabBar.
-        let tab = try XCTUnwrap(app.descendants(matching: .any).matching(identifier: title)
-            .allElementsBoundByIndex.first(where: { $0.isHittable }),
-            "Missing tab \(title)\n\(app.debugDescription)")
-        tab.tap()
+        let matches = app.buttons.matching(identifier: title)
+        let deadline = Date().addingTimeInterval(15)
+        repeat {
+            if let tab = matches.allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }) {
+                tab.tap()
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < deadline
+        XCTFail("Missing or disabled tab \(title)\n\(app.debugDescription)")
     }
 
     @MainActor
