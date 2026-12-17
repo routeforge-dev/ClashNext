@@ -8,6 +8,10 @@ static void Require(bool condition, string operation)
 {
     if (!condition) throw new Exception(operation);
 }
+Require(Runtime.MissingDefaultRoute(true, true) == null, "dual stack proceeds to adapter checks");
+Require(Runtime.MissingDefaultRoute(true, false)?.Contains("缺少 IPv6") == true, "IPv4-only refused");
+Require(Runtime.MissingDefaultRoute(false, true)?.Contains("缺少 IPv4") == true, "IPv6-only refused");
+Require(Runtime.MissingDefaultRoute(false, false)?.Contains("IPv4 和 IPv6") == true, "offline refused");
 if (args is ["--disposable-user", var account])
 {
     // The CI harness creates a new, randomly named unprivileged user for this run.

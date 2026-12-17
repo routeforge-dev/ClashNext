@@ -149,7 +149,7 @@ public sealed partial class MainWindow : Window
         (profilePath != null && tunReason == null && !guard.Active && !GuardClient.Pending));
     internal string TunTitle => runtime.TunActive ? "关闭 TUN，切回本地端口" :
         smoke ? "TUN / 隔离模式" : guard.Active || GuardClient.Pending ? "TUN / 请先恢复系统代理" :
-        tunReason != null ? "TUN / " + tunReason : "启用 TUN / 双栈";
+        tunReason != null ? "TUN / 不可用" : "启用 TUN / 双栈";
     internal async void ToggleTun(object sender, RoutedEventArgs e)
     {
         if (!CanToggleTun) return;
