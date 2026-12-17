@@ -41,7 +41,13 @@ public sealed partial class MainWindow : Window
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
         AppWindow.Closing += (window, e) => { e.Cancel = !quitting; if (!quitting) _ = Quit(); };
         Surface.Loaded += Loaded;
-        timer.Tick += async (_, _) => { if (!busy && !quitting) await Action(Refresh, false); };
+        timer.Tick += async (_, _) =>
+        {
+            // Refreshing through Action disables inputs, which would steal focus while editing offline.
+            if (!busy && !quitting && (hadRuntime || SettingsPage.Visibility != Visibility.Visible))
+                await Action(Refresh, false);
+        };
+        LoadDns();
         Paint();
     }
     private static System.Drawing.Icon? ExtractApplicationIcon()
@@ -100,7 +106,13 @@ public sealed partial class MainWindow : Window
         if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
         if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
         var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
-        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore, revision, tun);
+        using var settings = dns.Empty ? null : File.OpenRead(DnsFile);
+        RequireDnsReviewed();
+        var composed = settings == null ? null : await ComposeDns(profilePath!, dns.Encode());
+        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore, revision, tun,
+            settings?.Name, composed?.Revision);
+        dnsSummary = composed?.Summary ?? "跟随订阅";
+        DnsNote.Text = "";
         hadRuntime = true;
         if (IsManaged(profilePath!)) ManagedStatus.Text = revision == null
             ? "已使用签名规则启动，未更新恢复副本。" : $"托管版本 {revision[..12]} 已生效。";
@@ -133,7 +145,7 @@ public sealed partial class MainWindow : Window
     private string? tunReason = "尚未检查";
     private async Task ProbeTun() => tunReason = await Task.Run(() => Runtime.TunUnavailable());
     internal bool CanToggleProxy => !busy && !smoke && !runtime.TunActive;
-    internal bool CanToggleTun => !busy && !smoke && (runtime.TunActive ||
+    internal bool CanToggleTun => !busy && !smoke && !DnsDirty && !dnsUnreadable && (runtime.TunActive ||
         (profilePath != null && tunReason == null && !guard.Active && !GuardClient.Pending));
     internal string TunTitle => runtime.TunActive ? "关闭 TUN，切回本地端口" :
         smoke ? "TUN / 隔离模式" : guard.Active || GuardClient.Pending ? "TUN / 请先恢复系统代理" :
@@ -252,6 +264,17 @@ public sealed partial class MainWindow : Window
         ApplyMode.IsEnabled = ApplyMember.IsEnabled = TraceButton.IsEnabled = Modes.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
         RoutingControls.IsHitTestVisible = !busy && sample != null;
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
+        if (dnsReady)
+        {
+            PaintDns();
+            if (DnsDirty || dnsUnreadable)
+            {
+                Run.IsEnabled = !busy && hadRuntime;
+                Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = EditCopy.IsEnabled = false;
+                OpenManaged.IsEnabled = SaveManaged.IsEnabled = Install.IsEnabled = false;
+                if (!hadRuntime) Status.Text = "请先在设置中处理 DNS 覆写。";
+            }
+        }
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"IPv4 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
@@ -265,7 +288,7 @@ public sealed partial class MainWindow : Window
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];
         tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
-        tray.Update($"{identity}\n{Status.Text}\n路由模式 / {HeroMode.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, live ? scope : state, busy, profilePath != null);
+        tray.Update($"{identity}\n{Status.Text}\n路由模式 / {HeroMode.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, live ? scope : state, busy, profilePath != null && !DnsDirty && !dnsUnreadable);
     }
     internal Task TrayMode(string mode) => Action(async () => { await runtime.Mode(mode); Modes.SelectedItem = mode; Route.Text = "等待查询"; await Refresh(); });
     internal Task TrayMember(string group, string key) => Action(async () => { await runtime.Select(group, key); Route.Text = "等待查询"; await Refresh(); MembersForGroup(true); });

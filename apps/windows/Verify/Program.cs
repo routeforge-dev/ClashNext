@@ -92,6 +92,26 @@ Require(!Presentation.Alias("https://token@host/path", "Group").Contains("token"
 string directory = Directory.CreateTempSubdirectory().FullName;
 try
 {
+    string settingsPath = Path.Combine(directory, "dns-overrides.json");
+    var dns = new DnsOverrides(ipv6: false, upstream: "https://1.1.1.1/dns-query");
+    var sourceBefore = await File.ReadAllBytesAsync(profile);
+    await dns.Save(settingsPath, bytes => Task.FromResult(bytes.Length));
+    var saved = await File.ReadAllBytesAsync(settingsPath);
+    Require(Encoding.UTF8.GetString(saved) == "{\"dns.ipv6\":false,\"dns.nameserver\":[\"https://1.1.1.1/dns-query\"]}", "sparse DNS settings");
+    Require(DnsOverrides.Load(settingsPath).Ipv6 == false, "explicit DNS false");
+    try
+    {
+        await new DnsOverrides(true, true).Save<int>(settingsPath, _ => throw new InvalidDataException());
+        throw new Exception("failed validation accepted");
+    }
+    catch (InvalidDataException) { Require(saved.SequenceEqual(await File.ReadAllBytesAsync(settingsPath)), "DNS rollback"); }
+    using (var composed = new Runtime())
+    {
+        await composed.Start(profile, sandbox: true, settingsFile: settingsPath);
+        Require(composed.Running && sourceBefore.SequenceEqual(await File.ReadAllBytesAsync(profile)), "DNS startup preserves source");
+    }
+    await new DnsOverrides().Save(settingsPath, bytes => Task.FromResult(bytes.Length));
+    Require(await File.ReadAllTextAsync(settingsPath) == "{}", "clear DNS overrides");
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
     {
         var store = new MemorySettings(before); var endpoint = new IPEndPoint(IPAddress.Loopback, 32123);

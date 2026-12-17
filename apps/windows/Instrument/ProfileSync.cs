@@ -27,6 +27,7 @@ public sealed partial class MainWindow
 
     private async void ManualSync(object sender, RoutedEventArgs e) => await Action(async () =>
     {
+        if (DnsDirty || dnsUnreadable) { SyncReport.Text = "请先在设置中处理 DNS 覆写。"; return; }
         var op = (string)((Button)sender).Tag;
         bool s3 = SyncProvider.SelectedIndex == 1;
         string target = SyncTarget.Text.Trim(), user = DavUser.Text.Trim();

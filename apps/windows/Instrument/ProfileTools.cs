@@ -98,7 +98,9 @@ public sealed partial class MainWindow
             using var output = new MemoryStream(); var buffer = new byte[8192]; int count;
             while ((count = await child.StandardOutput.BaseStream.ReadAsync(buffer, timeout.Token)) > 0)
             {
-                if (output.Length + count > 8 * 1024 * 1024) throw new InvalidDataException();
+                // Runtime returns a JSON-escaped copy of up to 8 MiB of UTF-8 plus metadata.
+                int limit = arguments is ["profile", "runtime", ..] ? 52 : 8;
+                if (output.Length + count > limit * 1024 * 1024) throw new InvalidDataException();
                 output.Write(buffer, 0, count);
             }
             await child.WaitForExitAsync(timeout.Token); await errors;
@@ -111,6 +113,7 @@ public sealed partial class MainWindow
     private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null, bool editing = false)
     {
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
+        RequireDnsReviewed();
         using var baseline = editing ? File.OpenRead(profilePath!) : null;
         if (baseline != null && (baseline.Length > EditLimit ||
             Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(baseline)) != reviewedHash))
@@ -134,9 +137,12 @@ public sealed partial class MainWindow
                         summary += $"\n{label} {change[0]} → {change[1]}";
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
         }
+        var composed = dns.Empty ? null : await ComposeDns(path, dns.Encode());
+        if (composed != null) summary += "\n" + composed.Summary;
         if (!await (confirm ?? ConfirmProfile)(summary)) return false;
         var inherited = editing ? managedBase : null;
         await PickProfile(path);
+        dnsSummary = composed?.Summary ?? "跟随订阅";
         if (inherited != null && !IsManaged(path))
         {
             managedBase = inherited;
