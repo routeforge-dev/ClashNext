@@ -66,7 +66,7 @@ export class DnsSettings {
     const servers = values['dns.nameserver'];
     if (ipv6 !== undefined && typeof ipv6 !== 'boolean') throw new Error('invalid DNS mode');
     if (servers !== undefined && (!Array.isArray(servers) || !servers.length ||
-        servers.some((server: string) => typeof server !== 'string' || server.includes('\n')))) {
+        servers.some((server: string) => typeof server !== 'string' || !server || server.includes('\n')))) {
       throw new Error('invalid DNS list');
     }
     const result = new DnsSettings(ipv6 === undefined ? 'follow' : (ipv6 ? 'on' : 'off'),
