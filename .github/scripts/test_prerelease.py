@@ -176,6 +176,7 @@ class Publication:
             verify_hashes(ios_dir, (IOS,))
             self.artifact(android, "Android debug import", "android-inspector",
                           (APK, "SHA256SUMS", "metrics-dark.png", "metrics-light.png",
+                           "home-live-dark.png", "home-wide-live-dark.png",
                            "profile-dark.png", "profile-light.png"), android_dir)
             verify_hashes(android_dir, (APK,))
             self.artifact(win, "Windows / WinUI 3", f"windows-x64-signed-{self.commit}", (win_name, *WINDOWS_SIG), win_dir)
