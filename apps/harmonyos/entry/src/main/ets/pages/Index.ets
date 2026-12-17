@@ -2,13 +2,12 @@ import common from '@ohos.app.ability.common';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import cryptoFramework from '@ohos.security.cryptoFramework';
 import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit } from '../SourceEdit';
-import { OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from '../Profile';
+import { OBSERVATION, PROFILE, readProfile, replaceFile, reviewedWant, revisionOf, VPN_WANT } from '../Profile';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
 
@@ -21,14 +20,6 @@ interface Inspection {
   origin: string;
   status: string;
   counts: Counts;
-}
-
-function revisionOf(data: ArrayBuffer): string {
-  const md = cryptoFramework.createMd('SHA256');
-  md.updateSync({ data: new Uint8Array(data) });
-  let revision = '';
-  for (const byte of md.digestSync().data) revision += byte.toString(16).padStart(2, '0');
-  return revision;
 }
 
 const PLAINTEXT = '完整配置（可能包含密码和密钥）将以明文保存在应用私有目录，不会自动连接。';
@@ -649,7 +640,9 @@ struct Index {
           if (!this.profile || !sameBytes(this.profile, this.readCopy())) throw new Error('stale copy');
           replaceFile(this.context.cacheDir + PROFILE, this.profile);
         }
-        await vpnExtension.startVpnExtensionAbility(VPN_WANT);
+        const reviewed = this.profile;
+        if (!reviewed) throw new Error('missing reviewed profile');
+        await vpnExtension.startVpnExtensionAbility(reviewedWant(reviewed));
       } else {
         await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
       }
