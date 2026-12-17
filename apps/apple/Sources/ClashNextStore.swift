@@ -565,10 +565,15 @@ final class ClashNextStore {
     private(set) var savingOnDemand = false
     var onDemandEnabled: Bool { installedTunnelManager.map(TunnelOnDemand.isEnabled) ?? false }
     var hasOnDemandRules: Bool { installedTunnelManager.map { !TunnelOnDemand.isClear($0) } ?? false }
+    var profileReadyToStart: Bool {
+        sourceDraft == nil && !isCheckingProfile && !pendingSourceEdit && !pendingManagedOpen
+            && pendingReplacementProfile == nil && syncReview == nil
+    }
+
     var canEnableOnDemand: Bool {
         guard takeoverMethod == .tun, let manager = installedTunnelManager else { return false }
         return manager.isEnabled && manager.protocolConfiguration?.passwordReference != nil
-            && sourceDraft == nil && !isCheckingProfile && !pendingSourceEdit && !pendingManagedOpen
+            && profileReadyToStart
     }
     private(set) var vpnEntitlementRequired = false
     private(set) var tunnelNotice: String?
@@ -640,7 +645,7 @@ final class ClashNextStore {
 
     var canStartSystemTunnel: Bool {
         guard !savingOnDemand else { return false }
-        guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return false }
+        guard profileReadyToStart else { return false }
         guard currentProfile != nil, !isTunnelBusy, providerBundleID != nil else { return false }
         #if !(os(macOS) && CN_MACOS_DIRECT)
         guard keychain != nil else { return false }
@@ -1002,9 +1007,9 @@ final class ClashNextStore {
 
     var canToggleConnection: Bool {
         switch takeoverMethod {
-        case .localPort: return !isLocalRuntimeBusy
+        case .localPort: return !isLocalRuntimeBusy && (isLocalRuntimeRunning || profileReadyToStart)
         #if os(macOS) && CN_MACOS_DIRECT
-        case .systemProxy: return !isLocalRuntimeBusy
+        case .systemProxy: return !isLocalRuntimeBusy && (isLocalRuntimeRunning || profileReadyToStart)
         #endif
         case .tun: return canStopSystemTunnel || canStartSystemTunnel
         }
@@ -1089,11 +1094,12 @@ final class ClashNextStore {
     }
 
     func startLocalRuntime() async {
-        guard !isLocalRuntimeBusy, sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return }
+        guard !isLocalRuntimeBusy, !isLocalRuntimeRunning, profileReadyToStart else { return }
         if currentProfile == nil {
             await loadSampleProfile()
         }
-        guard let profile = currentProfile else { return }
+        guard !isLocalRuntimeBusy, !isLocalRuntimeRunning, profileReadyToStart,
+              let profile = currentProfile else { return }
 
         isLocalRuntimeBusy = true
         errorBanner = nil
