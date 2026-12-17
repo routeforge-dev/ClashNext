@@ -45,10 +45,21 @@ RELEASES = {
 }
 
 
-def fetch_singbox(directory):
-    platform, extension, size, digest = RELEASES[sys.platform]
-    name = f"sing-box-{VERSION}-{platform}"
-    url = f"https://github.com/SagerNet/sing-box/releases/download/v{VERSION}/{name}{extension}"
+# v1.12.13 discards bytes buffered during HTTP hijack. Keep other peers pinned.
+UPGRADE_VERSION = "1.14.9"
+UPGRADE_RELEASES = {
+    "linux": ("linux-amd64", ".tar.gz", 32066841,
+              "24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33"),
+    "win32": ("windows-amd64", ".zip", 33253213,
+              "51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1"),
+}
+
+
+def fetch_singbox(directory, *, upgrade=False):
+    version, releases = (UPGRADE_VERSION, UPGRADE_RELEASES) if upgrade else (VERSION, RELEASES)
+    platform, extension, size, digest = releases[sys.platform]
+    name = f"sing-box-{version}-{platform}"
+    url = f"https://github.com/SagerNet/sing-box/releases/download/v{version}/{name}{extension}"
     runner_directory = os.environ.get("RUNNER_TEMP")
     cache = Path(runner_directory or directory) / f"{name}{extension}"
     if cache.is_file():
@@ -314,7 +325,8 @@ def run_case(binary, directory, mode, certificates, security):
             with run(command + ["--tls-ca-cert", str(ca)], cn_port) as port:
                 exercise_tcp(port, tcp_echo)
                 exercise_udp(port, udp_echo)
-            print(f"VMess {mode} {security} TCP and UDP through Sing-box v{VERSION}: ok", flush=True)
+            version = UPGRADE_VERSION if mode == "httpupgrade" else VERSION
+            print(f"VMess {mode} {security} TCP and UDP through Sing-box v{version}: ok", flush=True)
             if mode == "tls" and security == "aes-128-gcm":
                 with run(command, cn_port) as port:
                     with socket.create_connection((LOOPBACK, port), timeout=TIMEOUT) as stream:
@@ -330,6 +342,8 @@ def main():
         binary = fetch_singbox(directory)
         certificates = issue_certificates(directory)
         for mode in ("tls", "ws", "httpupgrade"):
+            if mode == "httpupgrade":
+                binary = fetch_singbox(directory, upgrade=True)
             for security in ("aes-128-gcm", "chacha20-poly1305", "none", "auto"):
                 run_case(binary, directory, mode, certificates, security)
 
