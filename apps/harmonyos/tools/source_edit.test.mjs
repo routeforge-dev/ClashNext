@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch } from '../entry/src/main/ets/SourceEdit.ts';
+import { DnsSettings, DNS_LIMIT } from '../entry/src/main/ets/DnsSettings.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
 const base = bytes('mode: rule');
@@ -84,6 +85,75 @@ test('sample sessions and their edited descendants cannot create managed copies'
 });
 
 const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+
+const servers = 'https://1.1.1.1/dns-query\n9.9.9.9';
+const runtimeReply = { status: 'ok', format: 0, profile: '# 运行配置\ndns: { ipv6: false }',
+  effective: { 'dns.ipv6': false } };
+
+test('local DNS retains false, omits inherited keys and clears upstreams independently', () => {
+  for (const [mode, expected] of [['follow', {}], ['on', { 'dns.ipv6': true }], ['off', { 'dns.ipv6': false }]]) {
+    const settings = new DnsSettings(mode, servers);
+    assert.deepEqual(JSON.parse(settings.json()), { ...expected, 'dns.nameserver': servers.split('\n') });
+    assert.deepEqual(DnsSettings.parse(settings.json()), settings);
+    assert.deepEqual(JSON.parse(new DnsSettings(mode, '').json()), expected);
+  }
+  for (const bad of ['{', '[]', 'null', '{"dns.ipv6":"false"}', '{"dns.ipv6":true,"dns.ipv6":false}',
+    '{"dns.nameserver":[]}', '{"dns.nameserver":[42]}', '{"dns.nameserver":[""]}', '{"unknown":1}']) {
+    assert.throws(() => DnsSettings.parse(bad));
+  }
+});
+
+test('runtime digest binds the composed UTF-8 output without changing the managed source or save identity', () => {
+  const session = ProfileSession.reopen(base, digest, () => base, offline);
+  const settings = new DnsSettings('off', servers);
+  const result = settings.compose(session.data, bytes, (source, options) => {
+    assert.equal(source, base);
+    assert.equal(decode(options), settings.json());
+    return JSON.stringify(runtimeReply);
+  });
+  assert.equal(result.ipv6, false);
+  assert.equal(decode(result.bytes), runtimeReply.profile);
+  assert.equal(verifiedLaunch(result.bytes, digest(result.bytes), digest), result.bytes);
+  assert.throws(() => verifiedLaunch(result.bytes, digest(base), digest), /stale launch/);
+  assert.throws(() => verifiedLaunch(base, digest(result.bytes), digest), /stale launch/);
+  assert.equal(session.data, base);
+  session.save(next, true, offline, (data, revision) => {
+    assert.equal(revision, digest(base));
+    return saved(data);
+  });
+});
+
+test('malformed native results and oversized or invalid upstreams cannot publish DNS preferences', () => {
+  const original = new DnsSettings();
+  const candidate = new DnsSettings('off', servers);
+  let writes = 0;
+  for (const reply of ['{', null, 'null', ...[{ status: 'invalid' }, { format: 1 }, { profile: ' ' },
+    { effective: {} }, { effective: { 'dns.ipv6': true } }].map(change => JSON.stringify({ ...runtimeReply, ...change }))]) {
+    assert.throws(() => original.save(candidate, value => value.compose(base, bytes, () => reply),
+      offline, () => original, () => writes++));
+  }
+  for (const bad of ['a b', '1.1.1.1\n\n9.9.9.9', '界'.repeat(DNS_LIMIT / 2)]) {
+    assert.throws(() => new DnsSettings('follow', bad).compose(base, bytes, unexpected), /DNS/);
+  }
+  assert.equal(writes, 0);
+});
+
+test('only an offline validated edit replaces the current preferences, once', () => {
+  const original = new DnsSettings('off', servers);
+  const candidate = new DnsSettings('off');
+  const preview = value => value.compose(base, bytes, () => JSON.stringify(runtimeReply));
+  const writes = [];
+  const replace = text => writes.push(text);
+  let checks = 0;
+  assert.throws(() => original.save(candidate, unexpected, () => false, unexpected, replace), /VPN busy/);
+  assert.throws(() => original.save(candidate, preview, () => ++checks === 1, () => original, replace), /stale/);
+  assert.throws(() => original.save(candidate, preview, offline, () => new DnsSettings(), replace), /stale/);
+  assert.throws(() => original.save(candidate, preview, offline, () => original, () => { throw Error('io'); }), /io/);
+  assert.equal(original.upstreams, servers);
+  assert.deepEqual(writes, []);
+  assert.equal(original.save(candidate, preview, offline, () => original, replace).ipv6, false);
+  assert.deepEqual(writes, ['{"dns.ipv6":false}']);
+});
 
 const page = (fields, total = fields.length, next = null) => JSON.stringify({ fields, total, next });
 const rule = i => ({ path: `rule.${i}`, kind: 'rule' });

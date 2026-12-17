@@ -7,7 +7,9 @@ import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit } from '../SourceEdit';
-import { OBSERVATION, PROFILE, readProfile, replaceFile, reviewedWant, revisionOf, VPN_WANT } from '../Profile';
+import { DNS_SETTINGS, OBSERVATION, PROFILE, readProfile, replaceFile, reviewedWant, revisionOf,
+  RUNTIME, VPN_WANT } from '../Profile';
+import { DNS_LIMIT, DnsSettings, RuntimeConfig } from '../DnsSettings';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
 
@@ -123,6 +125,11 @@ struct Index {
   @State profileCounts: Counts | null = null;
   @State feedback: string = '';
   @State showTools: boolean = false;
+  @State dns: DnsSettings = new DnsSettings();
+  @State dnsReady: boolean = false;
+  @State dnsLocked: boolean = true;
+  @State dnsDraft: string = '';
+  @State dnsMessage: string = '';
   private titles: string[] = ['运行总览', '路由策略', '请求与实时连接', '配置管理'];
   private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'REQUESTS', 'PROFILE MANAGEMENT'];
   @State imported: boolean = false;
@@ -367,6 +374,66 @@ struct Index {
     return text;
   }
 
+  private readDns(): DnsSettings {
+    const path = this.context.filesDir + DNS_SETTINGS;
+    if (!fs.accessSync(path)) return new DnsSettings();
+    return DnsSettings.parse(this.decodeDraft(readProfile(path, DNS_LIMIT)));
+  }
+
+  private runtime(source: ArrayBuffer, settings: DnsSettings): RuntimeConfig {
+    const runtime = settings.compose(source,
+      (text: string): ArrayBuffer => new util.TextEncoder().encodeInto(text).buffer,
+      (data: ArrayBuffer, options: ArrayBuffer): string => core.runtimeProfile(data, options));
+    this.inspect(runtime.bytes);
+    return runtime;
+  }
+
+  private previewDns(settings: DnsSettings): RuntimeConfig {
+    const source = this.profile ?? new util.TextEncoder().encodeInto(core.sample()).buffer;
+    return this.runtime(source, settings);
+  }
+
+  private dnsSummary(runtime: RuntimeConfig): string {
+    if (!this.profile || this.sampleOnly) return '导入配置后可查看实际解析设置。';
+    const effective = runtime.ipv6 === undefined ? '默认' : (runtime.ipv6 ? '开' : '关');
+    return `下次连接 · IPv6 解析：${effective}`;
+  }
+
+  private openTools(): void {
+    this.refresh();
+    this.showTools = true;
+    this.dnsReady = false;
+    this.dnsDraft = '';
+    try {
+      this.dns = this.readDns();
+      this.dnsDraft = this.dns.upstreams;
+      this.dnsReady = true;
+      this.dnsMessage = this.dnsSummary(this.previewDns(this.dns));
+    } catch (_) {
+      this.dnsMessage = this.dnsReady ? '与当前配置合成失败，请检查本机 DNS 设置。' : '无法读取本机 DNS 设置，原文件已保留。';
+    }
+  }
+
+  private dnsEditable(): boolean {
+    return this.dnsReady && !this.dnsLocked && !this.busy && !this.vpnAction && !this.view;
+  }
+
+  private saveDns(mode: string, servers: string, updateDraft: boolean): void {
+    if (!this.dnsEditable()) return;
+    try {
+      const candidate = new DnsSettings(mode, servers);
+      const runtime = this.dns.save(candidate, (value: DnsSettings): RuntimeConfig => this.previewDns(value),
+        (): boolean => this.offline(), (): DnsSettings => this.readDns(),
+        (text: string): void => replaceFile(this.context.filesDir + DNS_SETTINGS, text));
+      this.dns = candidate;
+      if (updateDraft) this.dnsDraft = candidate.upstreams;
+      this.decision = '';
+      this.dnsMessage = '已保存。' + this.dnsSummary(runtime);
+    } catch (_) {
+      this.dnsMessage = '未保存，原设置不变。请检查上游地址、配置及 VPN 状态。';
+    }
+  }
+
   private beginEdit(): void {
     if (!this.profile || this.editing || !this.offline()) {
       this.feedback = '请先确认 VPN 已断开。';
@@ -609,6 +676,11 @@ struct Index {
       this.reply = '';
       this.inspecting = 0;
     }
+    try {
+      this.dnsLocked = fs.accessSync(this.context.cacheDir + LIVE);
+    } catch (_) {
+      this.dnsLocked = true;
+    }
     // A successful ability request does not mean the extension is ready yet.
     if (this.vpnAction && this.vpnDeadline > 0) {
       if ((this.vpnAction === '正在连接') === (this.view !== null)) {
@@ -667,21 +739,26 @@ struct Index {
     this.vpnDeadline = 0;
     this.vpnError = '';
     this.busy = true;
+    let staged = false;
     try {
       if (start) {
-        if (this.managed) {
-          if (!this.profile || !sameBytes(this.profile, this.readCopy())) throw new Error('stale copy');
-          replaceFile(this.context.cacheDir + PROFILE, this.profile);
-        }
-        const reviewed = this.profile;
-        if (!reviewed) throw new Error('missing reviewed profile');
-        await vpnExtension.startVpnExtensionAbility(reviewedWant(reviewed));
+        const source = this.profile;
+        const current = this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE);
+        if (!source || !sameBytes(source, current)) throw new Error('stale source');
+        const runtime = this.runtime(source, this.readDns()).bytes;
+        const want = reviewedWant(runtime);
+        replaceFile(this.context.cacheDir + RUNTIME, runtime);
+        staged = true;
+        await vpnExtension.startVpnExtensionAbility(want);
       } else {
         await vpnExtension.stopVpnExtensionAbility(VPN_WANT);
       }
     } catch (_) {
       this.vpnAction = '';
-      this.vpnError = '系统 VPN 请求失败或授权被拒绝。';
+      if (staged) {
+        try { fs.unlinkSync(this.context.cacheDir + RUNTIME); } catch (_) { /* Already consumed. */ }
+      }
+      this.vpnError = start && !staged ? '运行配置生成失败，请检查配置原文和本机 DNS 设置。' : '系统 VPN 请求失败或授权被拒绝。';
     } finally {
       this.vpnDeadline = Date.now() + 2 * MAX_AGE;
       this.busy = false;
@@ -694,9 +771,10 @@ struct Index {
       return;
     }
     try {
-      this.decision = JSON.stringify(JSON.parse(core.trace(this.profile, this.host.trim())), null, 2);
+      const runtime = this.runtime(this.profile, this.readDns());
+      this.decision = JSON.stringify(JSON.parse(core.trace(runtime.bytes, this.host.trim())), null, 2);
     } catch (_) {
-      this.decision = '无法模拟路由，请检查目标地址（1–255 个 UTF-8 字节）。';
+      this.decision = '无法模拟路由，请检查配置、本机 DNS 和目标地址（1–255 个 UTF-8 字节）。';
     }
   }
 
@@ -1060,11 +1138,11 @@ struct Index {
     Column() {
       Column({ space: 12 }) {
         SectionTitle({ title: '本地 Clash YAML', label: 'LOCAL CLASH YAML' })
-        EfAction({ label: '工具与设置', onPress: () => { this.showTools = true; } })
+        EfAction({ label: '工具与设置', onPress: () => this.openTools() })
         if (this.imported) {
           Detail({ value: this.summary })
           if (this.managed) {
-            Detail({ value: (this.openedSlot ? `同步副本 / ${this.openedSlot}` : '当前为托管副本') + '。手动连接时才写入 VPN 缓存。' })
+            Detail({ value: (this.openedSlot ? `同步副本 / ${this.openedSlot}` : '当前为托管副本') + '。连接时不替换导入文件。' })
           } else if (!this.sampleOnly) {
             EfAction({ label: '保存为托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
               onPress: () => { this.reviewCopy(false); } })
@@ -1233,6 +1311,49 @@ struct Index {
   }
 
   @Builder
+  dnsMode(label: string, mode: string) {
+    EfAction({ label: label, selected: this.dnsReady && this.dns.mode === mode, actionEnabled: this.dnsEditable(),
+      onPress: () => this.saveDns(mode, this.dns.upstreams, false) }).layoutWeight(1)
+  }
+
+  @Builder
+  dnsPanel() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '本机 DNS', label: 'LOCAL DNS' })
+      Detail({ value: '适用于所有配置，仅保存在本机，不随订阅同步。' })
+      if (this.dnsLocked || this.view || this.vpnAction) {
+        Detail({ value: 'VPN 运行中或状态未确认，断开后才能修改 DNS。' })
+      }
+      Text('IPv6 解析').fontColor($r('app.color.ink'))
+      Row({ space: 6 }) {
+        this.dnsMode('跟随配置', 'follow')
+        this.dnsMode('开', 'on')
+        this.dnsMode('关', 'off')
+      }.width('100%')
+      Text('自定义上游（每行一个）').fontColor($r('app.color.ink'))
+      TextArea({ text: this.dnsDraft, placeholder: 'https://1.1.1.1/dns-query' })
+        .width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
+        .fontColor($r('app.color.ink')).placeholderColor($r('app.color.secondary'))
+        .border({ width: 1, color: $r('app.color.outline') }).accessibilityText('自定义 DNS 上游，每行一个')
+        .enabled(this.dnsEditable()).onChange((text: string) => {
+          this.dnsDraft = text;
+          this.dnsMessage = '';
+        })
+      Row({ space: 6 }) {
+        EfAction({ label: '保存上游', primary: true, actionEnabled: this.dnsEditable() && this.dnsDraft.trim().length > 0,
+          onPress: () => this.saveDns(this.dns.mode, this.dnsDraft.trim().replace(/\r\n/g, '\n'), true) }).layoutWeight(1)
+        EfAction({ label: '清除上游', actionEnabled: this.dnsEditable() && (this.dns.upstreams.length > 0 || this.dnsDraft.length > 0),
+          onPress: () => this.saveDns(this.dns.mode, '', true) }).layoutWeight(1)
+      }.width('100%')
+      if (this.dnsReady) {
+        Detail({ value: (this.dns.upstreams ? '上游：本机自定义' : '上游：跟随配置') +
+          (this.dnsDraft !== this.dns.upstreams ? ' · 输入尚未保存' : '') })
+      }
+      if (this.dnsMessage) { Detail({ value: this.dnsMessage }) }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   tools() {
     Column({ space: 16 }) {
       EfAction({ label: '返回配置', onPress: () => { this.showTools = false; } })
@@ -1241,6 +1362,7 @@ struct Index {
         Text('系统 VPN').fontColor($r('app.color.ink'))
         Detail({ value: '范围：整台设备' })
       }.alignItems(HorizontalAlign.Start).panel()
+      this.dnsPanel()
       Column({ space: 12 }) {
         SectionTitle({ title: '外观主题', label: 'APPEARANCE' })
         Row({ space: 6 }) {

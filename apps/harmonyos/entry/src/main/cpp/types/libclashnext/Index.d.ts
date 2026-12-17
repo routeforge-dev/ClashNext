@@ -1,4 +1,6 @@
 export const inspect: (profile: ArrayBuffer) => string;
+/** UTF-8 flat settings JSON. The result contains the full private runtime configuration. */
+export const runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string;
 /** Blocking, taskpool only. Request contains session credentials. */
 export const syncProfile: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */
