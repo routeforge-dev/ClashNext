@@ -170,25 +170,28 @@ internal class ProfileInspector internal constructor(application: Application, p
         private set
     val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null
     private val preferences = RuntimePreferences(application.noBackupFilesDir)
-    var dnsFeedback by mutableStateOf("")
+    var settingsFeedback by mutableStateOf("")
         private set
-    var dns by mutableStateOf(try { preferences.load() } catch (_: Exception) {
-        dnsFeedback = "无法读取本机 DNS 设置。"
-        DnsPreferences()
+    var runtimeSettings by mutableStateOf(try { preferences.load() } catch (_: Exception) {
+        settingsFeedback = "无法读取本机运行设置。"
+        RuntimeSettings()
+    } catch (_: LinkageError) {
+        settingsFeedback = "运行库不可用。"
+        RuntimeSettings()
     })
         private set
-    val dnsPending get() = Tunnel.session?.dnsPending == true
+    val settingsPending get() = Tunnel.session?.settingsPending == true
 
-    fun saveDns(change: (DnsPreferences) -> DnsPreferences) = work {
+    fun saveSettings(change: (RuntimeSettings) -> RuntimeSettings) = work {
         val source = profile
-        dnsFeedback = "正在校验…"
+        settingsFeedback = "正在校验…"
         try {
-            dns = withContext(Dispatchers.IO) { preferences.update(source, change) }
-            Tunnel.session?.dnsPending = true
-            dnsFeedback = "已保存到本机。"
+            runtimeSettings = withContext(Dispatchers.IO) { preferences.update(source, change) }
+            Tunnel.session?.settingsPending = true
+            settingsFeedback = "已保存到本机。"
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { dnsFeedback = "校验或保存失败，请检查 DNS 设置。原设置未更改。" }
-        catch (_: LinkageError) { dnsFeedback = "运行库不可用，原设置未更改。" }
+        catch (_: Exception) { settingsFeedback = "校验或保存失败，请检查本机运行设置。原设置未更改。" }
+        catch (_: LinkageError) { settingsFeedback = "运行库不可用，原设置未更改。" }
     }
 
     fun chooseTakeover(local: Boolean) {
@@ -209,7 +212,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             val monitor = UnderlayMonitor(context)
             try {
                 if (session.stopping) return@launch
-                val runtime = preferences.load().compose(selected)
+                val runtime = preferences.compose(selected)
                 if (session.stopping) return@launch
                 handle = NativeProfile.localOpen(runtime.format, runtime.bytes)
                 check(handle != 0L)

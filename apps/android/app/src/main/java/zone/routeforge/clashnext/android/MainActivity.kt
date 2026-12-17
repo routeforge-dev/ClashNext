@@ -425,7 +425,7 @@ private val Phase.label: String get() = when (this) {
                                     }
                                 }
                             }
-                            DnsSettings(inspector, vpn)
+                            RuntimeSettingsPanel(inspector, vpn)
                             Estimate(inspector)
                             Panel("脱敏诊断", "REDACTED DIAGNOSTICS") {
                                 val report = diagnostics(vpn)
@@ -441,18 +441,26 @@ private val Phase.label: String get() = when (this) {
     }
 }
 
-@Composable private fun DnsSettings(inspector: ProfileInspector, vpn: VpnState) {
-    val dns = inspector.dns
+@Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
+    val settings = inspector.runtimeSettings
     val enabled = inspector.canChooseTakeover && vpn.phase !in listOf(Phase.Starting, Phase.Stopping)
-    var input by remember(dns.servers) { mutableStateOf(dns.servers.joinToString("\n")) }
-    Panel("本机 DNS 偏好", "LOCAL DNS") {
+    var input by remember(settings.servers) { mutableStateOf(settings.servers.joinToString("\n")) }
+    Panel("本机运行设置", "LOCAL SETTINGS") {
+        if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Reading(if (inspector.settingsPending) "当前连接仍使用原设置，重连后生效。" else "仅本机 · 下次连接生效")
         val flags = listOf("跟随订阅" to null, "开启" to true, "关闭" to false)
-        DnsChoice("DNS · IPv6", flags, dns.ipv6, enabled) { value -> inspector.saveDns { it.copy(ipv6 = value) } }
-        DnsChoice("DNS 开关", flags, dns.enabled, enabled) { value -> inspector.saveDns { it.copy(enabled = value) } }
-        if (dns.enabled == false) Text("系统 VPN 需要开启 DNS。", color = MaterialTheme.colorScheme.error)
-        DnsChoice("DNS 增强模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
-            dns.mode, enabled) { value -> inspector.saveDns { it.copy(mode = value) } }
-        Reading(if (dns.servers.isEmpty()) "上游 · 跟随订阅" else "上游 · 已覆盖 ${dns.servers.size} 项")
+        SettingChoice("路由模式", listOf("跟随订阅" to null, "规则" to "rule", "全局" to "global", "直连" to "direct"),
+            settings.routingMode, enabled) { value -> inspector.saveSettings { it.copy(routingMode = value) } }
+        SettingChoice("网络 · IPv6", flags, settings.networkIPv6, enabled) { value ->
+            inspector.saveSettings { it.copy(networkIPv6 = value) }
+        }
+        SettingChoice("DNS · IPv6", flags, settings.ipv6, enabled) { value -> inspector.saveSettings { it.copy(ipv6 = value) } }
+        SettingChoice("DNS 开关", flags, settings.enabled, enabled) { value -> inspector.saveSettings { it.copy(enabled = value) } }
+        if (settings.enabled == false) Text("系统 VPN 需要开启 DNS。", color = MaterialTheme.colorScheme.error)
+        SettingChoice("DNS 增强模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
+            settings.mode, enabled) { value -> inspector.saveSettings { it.copy(mode = value) } }
+        Reading(if (settings.servers.isEmpty()) "上游 · 跟随订阅" else "上游 · 已覆盖 ${settings.servers.size} 项")
         OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), enabled = enabled, minLines = 2, maxLines = 5,
             label = { Text("DNS 上游（每行一个，留空跟随订阅）") },
             placeholder = { Text("192.168.1.1\nhttps://1.1.1.1/dns-query") })
@@ -460,19 +468,16 @@ private val Phase.label: String get() = when (this) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Action("保存上游", Modifier.weight(1f), enabled, primary = true) {
                 val servers = input.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                inspector.saveDns { it.copy(servers = servers) }
+                inspector.saveSettings { it.copy(servers = servers) }
             }
-            Action("清除覆盖", Modifier.weight(1f), enabled && dns.servers.isNotEmpty()) {
-                inspector.saveDns { it.copy(servers = emptyList()) }
+            Action("清除覆盖", Modifier.weight(1f), enabled && settings.servers.isNotEmpty()) {
+                inspector.saveSettings { it.copy(servers = emptyList()) }
             }
         }
-        if (inspector.dnsFeedback.isNotEmpty()) Text(inspector.dnsFeedback,
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        Reading(if (inspector.dnsPending) "当前连接仍使用原设置，重连后生效。" else "仅本机 · 下次连接生效")
     }
 }
 
-@Composable private fun <T> DnsChoice(title: String, choices: List<Pair<String, T?>>, current: T?,
+@Composable private fun <T> SettingChoice(title: String, choices: List<Pair<String, T?>>, current: T?,
                                       enabled: Boolean, select: (T?) -> Unit) {
     Text(title)
     Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -1497,7 +1497,7 @@ struct ClientSettingsView: View {
                 EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
             }
             #endif
-            DNSPreferencesPlane(store: store)
+            RuntimePreferencesPlane(store: store)
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "NETWORK STATUS", title: "网络状态")
                 LabeledContent("监听地址", value: store.snapshot?.takeover.listen_addr ?? "未观测")
@@ -1511,20 +1511,20 @@ struct ClientSettingsView: View {
 }
 
 @MainActor
-private struct DNSPreferencesPlane: View {
+private struct RuntimePreferencesPlane: View {
     let store: ClashNextStore
     @State private var draft: String?
 
-    private func choices<Value: Equatable>(_ title: String, key: WritableKeyPath<DNSPreferences, Value?>,
+    private func choices<Value: Equatable>(_ title: String, key: WritableKeyPath<RuntimeSettings, Value?>,
                                            options: [(String, Value?)]) -> some View {
         VStack(alignment: .leading) {
             Text(title)
             InstrumentActionRow {
                 ForEach(options.indices, id: \.self) { index in
                     let (label, value) = options[index]
-                    let selected = store.dns[keyPath: key] == value
+                    let selected = store.runtimeSettings[keyPath: key] == value
                     Button(label) {
-                        Task { await store.saveDNS { $0[keyPath: key] = value } }
+                        Task { await store.saveSettings { $0[keyPath: key] = value } }
                     }
                     .buttonStyle(InstrumentButtonStyle(selected: selected))
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1535,13 +1535,21 @@ private struct DNSPreferencesPlane: View {
 
     var body: some View {
         let switches: [(String, Bool?)] = [("跟随订阅", nil), ("开启", true), ("关闭", false)]
-        let saved = store.dns.servers ?? []
+        let saved = store.runtimeSettings.servers ?? []
         let input = Binding(get: { draft ?? saved.joined(separator: "\n") }, set: { draft = $0 })
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL DNS", title: "本机 DNS 偏好")
+            InstrumentHeading(eyebrow: "LOCAL SETTINGS", title: "本机运行设置")
+            if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
+            Text(store.settingsPending ? "当前连接仍使用原设置，重连后生效。" : "仅本机 · 下次连接生效")
+                .font(.caption).foregroundStyle(.secondary)
+            choices("路由模式", key: \.routingMode, options: [
+                ("跟随订阅", nil), ("规则", "rule"), ("全局", "global"), ("直连", "direct")
+            ])
+            choices("网络 · IPv6", key: \.networkIPv6, options: switches)
+            InstrumentRule()
             choices("DNS · IPv6", key: \.ipv6, options: switches)
             choices("DNS 开关", key: \.enabled, options: switches)
-            if store.dns.enabled == false { Text("系统 VPN 需要开启 DNS。").font(.caption) }
+            if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(.caption) }
             choices("DNS 增强模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
             InstrumentRule()
             LabeledContent("DNS 上游", value: saved.isEmpty ? "跟随订阅" : "已覆盖 \(saved.count) 项")
@@ -1558,9 +1566,6 @@ private struct DNSPreferencesPlane: View {
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                 Button("清除覆盖") { saveServers("") }.buttonStyle(InstrumentButtonStyle())
             }
-            if !store.dnsFeedback.isEmpty { Text(store.dnsFeedback) }
-            Text(store.dnsPending ? "当前连接仍使用原设置，重连后生效。" : "仅本机 · 下次连接生效")
-                .font(.caption).foregroundStyle(.secondary)
         }
         .disabled(!store.profileReadyToStart || store.isTunnelBusy || store.isLocalRuntimeBusy)
     }
@@ -1569,7 +1574,7 @@ private struct DNSPreferencesPlane: View {
         let servers = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         Task {
-            let saved = await store.saveDNS { $0.servers = servers.isEmpty ? nil : servers }
+            let saved = await store.saveSettings { $0.servers = servers.isEmpty ? nil : servers }
             if saved { draft = nil }
         }
     }

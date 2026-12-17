@@ -28,7 +28,7 @@ internal sealed interface Command {
 }
 internal class Session(val profile: Profile, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
-    var dnsPending = false
+    var settingsPending = false
     @Volatile var stopping = false
 }
 
@@ -100,7 +100,7 @@ class InstrumentVpnService : VpnService() {
             if (s.stopping) return
             underlay.refresh(SystemClock.elapsedRealtime())
             // App, tile and widget all arrive here after permission and selection checks.
-            val runtime = RuntimePreferences(noBackupFilesDir).load().compose(s.profile)
+            val runtime = RuntimePreferences(noBackupFilesDir).compose(s.profile)
             if (s.stopping) return
             handle = NativeProfile.open(this, runtime.bytes, MTU)
             check(handle != 0L)

@@ -10,29 +10,75 @@ final class SourceEditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let source = Data("# source\nmode: rule\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n".utf8)
         let store = ClashNextStore(preferencesFile: file)
-        let saved = await store.saveDNS { $0.ipv6 = false }
+        let preferences = RuntimePreferences(file: file)
+        let saved = await store.saveSettings { $0.ipv6 = false }
         XCTAssertTrue(saved)
         let servers = ["192.168.1.1", "https://1.1.1.1/dns-query"]
-        await store.saveDNS { $0.servers = servers }
+        await store.saveSettings { $0.servers = servers }
         let restored = ClashNextStore(preferencesFile: file)
-        XCTAssertEqual(restored.dns.ipv6, false)
-        XCTAssertEqual(restored.dns.servers, servers)
-        let runtime = try restored.dns.compose(format: 0, bytes: source, cnrbPath: "source.cnrb")
+        XCTAssertEqual(restored.runtimeSettings.ipv6, false)
+        XCTAssertEqual(restored.runtimeSettings.servers, servers)
+        let runtime = try preferences.compose(format: 0, bytes: source, cnrbPath: "source.cnrb")
         XCTAssertNil(runtime.cnrbPath)
         XCTAssertEqual(runtime.format, 0)
         XCTAssertNotEqual(runtime.bytes, source)
         let before = try Data(contentsOf: file)
-        let accepted = await restored.saveDNS { $0.servers = ["not a server"] }
+        let accepted = await restored.saveSettings { $0.servers = ["not a server"] }
         XCTAssertFalse(accepted)
-        XCTAssertEqual(restored.dns, store.dns)
+        XCTAssertEqual(restored.runtimeSettings, store.runtimeSettings)
         XCTAssertEqual(try Data(contentsOf: file), before)
-        await restored.saveDNS { $0.servers = nil }
+        await restored.saveSettings { $0.servers = nil }
         let remaining = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: file))
         XCTAssertEqual(remaining, ["dns.ipv6": false])
-        await restored.saveDNS { $0.ipv6 = nil }
-        let raw = try restored.dns.compose(format: 0, bytes: source, cnrbPath: "source.cnrb")
+        await restored.saveSettings { $0.ipv6 = nil }
+        let raw = try preferences.compose(format: 0, bytes: source, cnrbPath: "source.cnrb")
         XCTAssertEqual(raw.bytes, source)
         XCTAssertEqual(raw.cnrbPath, "source.cnrb")
+    }
+
+    @MainActor
+    func testRuntimeOverridesPreserveHiddenKeysAndRejectInvalidSnapshots() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = Data("mode: rule\nlog-level: info\nipv6: false\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n".utf8)
+        let preferences = RuntimePreferences(file: file)
+        let store = ClashNextStore(preferencesFile: file)
+        let stale = try preferences.load()
+        try Data(#"{"log-level":"warning"}"#.utf8).write(to: file)
+        XCTAssertThrowsError(try preferences.save(stale))
+        await store.saveSettings { $0.ipv6 = false }
+        await store.saveSettings { $0.networkIPv6 = true }
+        await store.saveSettings { $0.routingMode = "direct" }
+        let restored = try preferences.load().fields
+        XCTAssertEqual(restored.networkIPv6, true)
+        XCTAssertEqual(restored.ipv6, false)
+        XCTAssertEqual(restored.routingMode, "direct")
+        let runtime = try preferences.compose(format: 0, bytes: source)
+        let diff = try ProfileInspector.diffProfiles(oldData: source, oldFormat: .clash,
+                                                     newData: runtime.bytes, newFormat: .clash)
+        XCTAssertEqual(diff.new_mode, "direct")
+        XCTAssertEqual(diff.setting_changes?["ipv6"], ["false", "true"])
+        XCTAssertEqual(diff.setting_changes?["dns.ipv6"], ["true", "false"])
+        XCTAssertEqual(diff.setting_changes?["log-level"], ["info", "warning"])
+        await store.saveSettings { $0.networkIPv6 = nil }
+        XCTAssertNil(store.runtimeSettings.networkIPv6)
+        XCTAssertEqual(store.runtimeSettings.ipv6, false)
+        XCTAssertEqual(store.runtimeSettings.routingMode, "direct")
+        await store.saveSettings { $0.routingMode = nil }
+        await store.saveSettings { $0.ipv6 = nil }
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)), ["log-level": "warning"])
+        XCTAssertNil(try preferences.compose(format: 0, bytes: source, cnrbPath: "source.cnrb").cnrbPath)
+
+        for invalid in [#"{"unknown":true}"#, #"{"mode":"bad"}"#, #"{"ipv6":"false"}"#, #"{"dns.ipv6":null}"#] {
+            let before = Data(invalid.utf8)
+            try before.write(to: file)
+            XCTAssertThrowsError(try preferences.compose(format: 0, bytes: source))
+            let saved = await store.saveSettings { $0.routingMode = "rule" }
+            XCTAssertFalse(saved)
+            XCTAssertNil(store.runtimeSettings.routingMode)
+            XCTAssertFalse(store.settingsFeedback.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: file), before)
+        }
     }
 
     func testSyncIdentityAndEndpointGuards() throws {

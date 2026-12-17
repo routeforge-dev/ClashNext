@@ -364,29 +364,29 @@ final class ClashNextStore {
     }
 
     private let preferences: RuntimePreferences?
-    private(set) var dns = DNSPreferences()
-    private(set) var dnsFeedback = ""
-    private(set) var dnsPending = false
+    private(set) var runtimeSettings = RuntimeSettings()
+    private(set) var settingsFeedback = ""
+    private(set) var settingsPending = false
 
     init(managedRoot: URL? = nil, preferencesFile: URL? = nil) {
         managedCopy = ManagedClashCopy(root: managedRoot)
         preferences = (preferencesFile ?? (try? RuntimePreferences.appFile())).map { RuntimePreferences(file: $0) }
         if let preferences, let saved = try? preferences.load() {
-            dns = saved
+            runtimeSettings = saved.fields
         } else {
-            dnsFeedback = "无法读取本机 DNS 设置。"
+            settingsFeedback = "无法读取本机运行设置。"
         }
     }
 
     @discardableResult
-    func saveDNS(_ change: (inout DNSPreferences) -> Void) async -> Bool {
+    func saveSettings(_ change: (inout RuntimeSettings) -> Void) async -> Bool {
         guard profileReadyToStart, !isLocalRuntimeBusy, !isTunnelBusy, let preferences else { return false }
         isCheckingProfile = true
         defer { isCheckingProfile = false }
-        dnsFeedback = "正在校验…"
+        settingsFeedback = "正在校验…"
         do {
-            var next = try preferences.load()
-            change(&next)
+            var next = try await Task.detached(priority: .userInitiated) { try preferences.load() }.value
+            change(&next.fields)
             let source = currentProfile
             try await Task.detached(priority: .userInitiated) { [next] in
                 if let source {
@@ -395,12 +395,12 @@ final class ClashNextStore {
                     try preferences.save(next)
                 }
             }.value
-            dns = next
-            dnsPending = isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting
-            dnsFeedback = "已保存到本机。"
+            runtimeSettings = next.fields
+            settingsPending = isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting
+            settingsFeedback = "已保存到本机。"
             return true
         } catch {
-            dnsFeedback = "校验或保存失败，请检查 DNS 设置。原设置未更改。"
+            settingsFeedback = "校验或保存失败，请检查本机运行设置。原设置未更改。"
             return false
         }
     }
@@ -408,8 +408,8 @@ final class ClashNextStore {
     private func runtimeProfile(_ source: InspectedProfile) async -> RuntimeProfile? {
         guard let preferences else { return nil }
         return try? await Task.detached(priority: .userInitiated) {
-            try preferences.load().compose(format: source.format.rawValue, bytes: source.bytes,
-                                           cnrbPath: source.compiledCnrbPath)
+            try preferences.compose(format: source.format.rawValue, bytes: source.bytes,
+                                    cnrbPath: source.compiledCnrbPath)
         }.value
     }
 
@@ -1037,7 +1037,7 @@ final class ClashNextStore {
                 reloaded = false
             }
             if reloaded {
-                if !isSystemTunnelConnected { dnsPending = false }
+                if !isSystemTunnelConnected { settingsPending = false }
                 await refreshLiveSnapshot()
             } else {
                 await stopLocalRuntime()
@@ -1208,7 +1208,7 @@ final class ClashNextStore {
         defer { isLocalRuntimeBusy = false }
 
         guard let runtime = await runtimeProfile(profile), let format = ProfileFormat(rawValue: runtime.format) else {
-            errorBanner = "无法合成本机运行配置，请检查 DNS 设置。"
+            errorBanner = "无法合成本机运行配置，请检查运行设置。"
             return
         }
         guard let port = await localDriver.open(
@@ -1264,7 +1264,7 @@ final class ClashNextStore {
         let note = statusBanner
         await localDriver.close()
         isLocalRuntimeRunning = false
-        if !isSystemTunnelConnected { dnsPending = false }
+        if !isSystemTunnelConnected { settingsPending = false }
         localProxyPort = 0
         if !isSystemTunnelConnected {
             snapshot = nil
@@ -1408,7 +1408,7 @@ final class ClashNextStore {
         let connection = installedTunnelManager?.connection
         let previousStatus = vpnStatus
         vpnStatus = connection?.status
-        if vpnStatus == .disconnected && !isLocalRuntimeRunning { dnsPending = false }
+        if vpnStatus == .disconnected && !isLocalRuntimeRunning { settingsPending = false }
         if vpnStatus != previousStatus { TunnelControl.reloadSurfaces() }
         ensurePollingState()
         if isSystemTunnelConnected {
@@ -1485,7 +1485,7 @@ final class ClashNextStore {
 
         #if os(macOS) && CN_MACOS_DIRECT
         guard let runtime = await runtimeProfile(profile) else {
-            tunnelNotice = "无法合成本机运行配置，请检查 DNS 设置。"
+            tunnelNotice = "无法合成本机运行配置，请检查运行设置。"
             return
         }
         let tunnelFormat = runtime.format
@@ -1500,7 +1500,7 @@ final class ClashNextStore {
         }
         #else
         guard await runtimeProfile(profile) != nil else {
-            tunnelNotice = "无法合成本机运行配置，请检查 DNS 设置。"
+            tunnelNotice = "无法合成本机运行配置，请检查运行设置。"
             return
         }
         // Keep the original in Keychain for future on-demand starts and preference resets.
