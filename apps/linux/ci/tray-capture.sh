@@ -73,9 +73,21 @@ done
 echo "$text"
 [[ $text == *模式* && $text == *ClashNext* ]]
 cp "$work/tray.png" "$out/tray-menu.png"
-# Home selects the first sensitive menu row; activation opens the embedded panel.
-xdotool key Home Return
-quick=$(timeout 25 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)
+# Match the visible label, including when OCR splits it into single characters.
+# The insensitive status row above it makes keyboard-only Home ambiguous on LXQt.
+convert "$work/tray.png" -crop 500x550+0+0 +repage -resize 200% png:- | \
+  tesseract stdin stdout -l chi_sim+eng --psm 11 tsv 2>/dev/null > "$work/menu.tsv"
+read -r x y < <(awk -F '\t' '
+  $1 == 5 {
+    key = $2 ":" $3 ":" $4 ":" $5
+    if (key != last) { label = ""; left = $7; last = key }
+    label = label $12
+    if (label ~ /快捷控制/) { print int((left + $7 + $9) / 4), int(($8 + $10 / 2) / 2); exit }
+  }' "$work/menu.tsv")
+echo "Clicking quick controls at $x,$y"
+xdotool mousemove --sync "$x" "$y" click 1
+quick=$(timeout 25 xdotool search --sync --onlyvisible --name '^ClashNext / ' | head -1)
+[[ $(xdotool getwindowname "$quick") == 'ClashNext / 快捷控制' ]]
 xdotool windowactivate --sync "$quick"
 for attempt in {1..15}; do
   import -window "$quick" "$work/quick.png"
@@ -87,4 +99,4 @@ done
 cp "$work/quick.png" "$out/tray-quick.png"
 xdotool key Escape
 sleep .4
-if xdotool search --onlyvisible --name '^ClashNext / 快捷控制$' >/dev/null; then exit 1; fi
+if xdotool search --onlyvisible --name '^ClashNext / ' >/dev/null; then exit 1; fi
