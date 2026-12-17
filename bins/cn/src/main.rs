@@ -1347,6 +1347,9 @@ fn run() -> Result<Option<Value>, String> {
                         .await?;
                         let server = server.with_http_request_hook(hook).with_http_response_hook(response_hook).with_http_rule_hook(rule_hook);
                         let proxy_bound = server.local_addr()?;
+                        if args.listen.is_none() {
+                            runtime.pin_profile_listener_port(ir.mixed_port)?;
+                        }
                         let control_listener = match args.control {
                             Some(ctrl) => {
                                 if ctrl == proxy_bound {
