@@ -1171,11 +1171,34 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     Ok(None)
 }
 
+fn verified_mode<'a>(snapshot: &'a Value, requested: Option<&str>) -> Result<&'a str, String> {
+    match snapshot["mode"].as_str() {
+        Some(actual @ ("rule" | "global" | "direct")) => {
+            if requested.is_some_and(|mode| mode != actual) {
+                return Err(format!("routing mode not confirmed; current mode: {actual}"));
+            }
+            Ok(actual)
+        }
+        _ => Err("missing or invalid routing mode in runtime snapshot".into()),
+    }
+}
+
+#[test]
+fn mode_readback_never_substitutes_the_requested_mode() {
+    for invalid in [json!({}), json!({"mode":false}), json!({"mode":"unknown"})] {
+        assert!(verified_mode(&invalid, None).is_err());
+        assert!(verified_mode(&invalid, Some("direct")).is_err());
+    }
+    let actual = json!({"mode":"rule"});
+    assert!(verified_mode(&actual, Some("direct")).is_err());
+    assert_eq!(verified_mode(&actual, Some("rule")).unwrap(), "rule");
+}
+
 pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
     block_on_cli(async {
         let before = client.snapshot().await?;
-        let prev_mode = before["mode"].as_str().unwrap_or("rule").to_owned();
+        let prev_mode = verified_mode(&before, None)?;
         let Some(raw_next) = args.mode.as_deref() else {
             if args.json {
                 return Ok(Some(json!({
@@ -1202,7 +1225,7 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
 
         client.set_mode(normalized).await?;
         let after = client.snapshot().await?;
-        let cur_mode = after["mode"].as_str().unwrap_or(normalized).to_owned();
+        let cur_mode = verified_mode(&after, Some(normalized))?;
         if args.json {
             return Ok(Some(json!({
                 "schema_version": cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
