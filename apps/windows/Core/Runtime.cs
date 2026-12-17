@@ -93,7 +93,14 @@ public sealed class Runtime : IDisposable
             {
                 process.StandardInput.BaseStream.Write("TUN2"u8);
                 process.StandardInput.BaseStream.Write(BitConverter.GetBytes(routes.Egress6));
+                process.StandardInput.BaseStream.Flush();
             }
+            if (tun && sandbox && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+                process.ErrorDataReceived += (_, e) =>
+                {
+                    if (e.Data is "tun: handshake" or "tun: engine" or "tun: adapter" or "tun: ring")
+                        Console.Error.WriteLine(e.Data);
+                };
             process.BeginErrorReadLine(); // Drain diagnostics without displaying profile-derived text.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(tun ? 40 : 12));
             var ready = JsonNode.Parse(await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token) ?? "")!;
@@ -142,6 +149,7 @@ public sealed class Runtime : IDisposable
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         process!.StandardInput.BaseStream.WriteByte((byte)'S');
+        process.StandardInput.BaseStream.Flush();
         var line = await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token) ?? throw new EndOfStreamException();
         if (line.Split(' ') is not [var received, var sent, var dropped]) throw new InvalidDataException();
         return new(index, ulong.Parse(received), ulong.Parse(sent), ulong.Parse(dropped));
