@@ -84,7 +84,8 @@ fn controller_reloads_host_settings_and_preserves_live_mode_on_rejection() {
     let original = "mixed-port: 0\nsecret: local-test\nmode: rule\nrules: ['MATCH,REJECT']\n";
     fs::write(&source, original).unwrap();
     fs::write(&settings, br#"{"mode":"global","dns.ipv6":false}"#).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
+    let start = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
         .args(["proxy", "serve", "--http-controller", "127.0.0.1:0", "--profile"])
         .arg(&source).arg("--settings-file").arg(&settings)
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -95,16 +96,38 @@ fn controller_reloads_host_settings_and_preserves_live_mode_on_rejection() {
     let line = rx.recv_timeout(WAIT).unwrap().unwrap().unwrap();
     let ready: Value = serde_json::from_str(&line).unwrap();
     let addr = ready["http_controller"].as_str().unwrap().parse().unwrap();
+        (_daemon, addr)
+    };
+    let (daemon, addr) = start();
     let call = |method, body: Option<&Value>| http_req(addr, method, "/configs", Some("local-test"), body);
+    let set = |arg: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["profile", "set", "--profile"]).arg(&source)
+            .arg("--settings-file").arg(&settings).args(["mode", arg]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let saved: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(saved["applied"], false);
+    };
     assert_eq!(call("GET", None).1["mode"], "global");
     let refreshed = original.replace("MATCH,REJECT", "MATCH,DIRECT");
     fs::write(&source, &refreshed).unwrap();
-    fs::write(&settings, br#"{"mode":"direct","dns.ipv6":true}"#).unwrap();
+    set(r#""direct""#);
+    let saved = fs::read(&settings).unwrap();
+    assert_eq!(call("GET", None).1["mode"], "global");
     assert_eq!(call("PUT", Some(&json!({"settings_file":"ignored.json"}))).0, 204);
     assert_eq!(call("GET", None).1["mode"], "direct");
     fs::write(&settings, br#"{"mode":"rule","dns.ipv6":42}"#).unwrap();
     assert_eq!(call("PUT", None).0, 400);
     assert_eq!(call("GET", None).1["mode"], "direct");
+    fs::write(&settings, saved).unwrap();
+    drop(daemon);
+    let (_restarted, addr) = start();
+    let live = |method| http_req(addr, method, "/configs", Some("local-test"), None);
+    assert_eq!(live("GET").1["mode"], "direct");
+    set("--inherit");
+    assert_eq!(live("PUT").0, 204);
+    assert_eq!(live("GET").1["mode"], "rule");
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&settings).unwrap()).unwrap(), json!({"dns.ipv6":false}));
     assert_eq!(fs::read_to_string(&source).unwrap(), refreshed);
 }
 

@@ -13,6 +13,22 @@ pub const SETTINGS_LIMIT: usize = 64 * 1024;
 const INVALID: &str = "invalid application settings";
 const SOURCE: &str = "invalid subscription profile";
 
+pub const SETTING_KEYS: &[&str] = &[
+    "mode", "mixed-port", "log-level", "ipv6", "hosts", "dns.enable", "dns.ipv6",
+    "dns.listen", "dns.enhanced-mode", "dns.nameserver", "dns.direct-nameserver",
+    "dns.default-nameserver", "dns.nameserver-policy", "dns.fake-ip-range",
+    "dns.fake-ip-range6", "dns.fake-ip-filter", "dns.x-clashnext-exclude-simple-hostnames",
+];
+
+/// Include provenance: inheriting and explicitly pinning the same value differ.
+pub fn settings_revision(format: &str, source: &[u8], settings: &Value) -> String {
+    let mut context = ring::digest::Context::new(&SHA256);
+    context.update(format.as_bytes());
+    context.update(digest(&SHA256, source).as_ref());
+    context.update(digest(&SHA256, settings.to_string().as_bytes()).as_ref());
+    hex::encode(context.finish().as_ref())
+}
+
 pub struct RuntimeConfig {
     pub format: &'static str,
     pub bytes: Vec<u8>,

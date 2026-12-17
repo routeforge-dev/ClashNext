@@ -141,6 +141,8 @@ enum ProfileAction {
     Runtime(settings::RuntimeArgs),
     /// Validate and atomically change one local setting without changing the subscription.
     Set(settings::SetArgs),
+    /// Show safe candidate values and override sources for one or all settings.
+    Get(settings::GetArgs),
     /// Inspect a profile and print its client contract JSON.
     Inspect {
         #[arg(long)]
@@ -890,6 +892,7 @@ fn run() -> Result<Option<Value>, String> {
         }
         Command::Profile(ProfileAction::Runtime(args)) => settings::render(args).map(Some),
         Command::Profile(ProfileAction::Set(args)) => settings::set(args).map(Some),
+        Command::Profile(ProfileAction::Get(args)) => settings::get(args).map(Some),
         Command::Profile(ProfileAction::Inspect {
             profile,
             format,
