@@ -65,6 +65,11 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val inspector: ProfileInspector by viewModels()
+    override fun onStop() {
+        if (!isChangingConfigurations) inspector.stopLocal()
+        super.onStop()
+    }
+
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(inspector::inspect)
     }
@@ -104,6 +109,10 @@ class MainActivity : ComponentActivity() {
                     try { openDocument.launch(arrayOf("*/*")) }
                     catch (_: ActivityNotFoundException) { inspector.feedback = "System document picker unavailable." }
                 }, connect = connect@{
+                    if (inspector.localOnly) {
+                        inspector.startLocal()
+                        return@connect
+                    }
                     if (!inspector.requestConsent()) return@connect
                     try {
                         val request = VpnService.prepare(this)
@@ -394,8 +403,8 @@ private val Phase.label: String get() = when (this) {
                         Page.More -> {
                             Action("返回配置") { page = Page.Profile }
                             Panel("接管方式", "TAKEOVER") {
-                                Reading("系统 VPN（正在使用）")
-                                Text("范围：整台设备的流量都经过 ClashNext。Android 只支持系统 VPN 接管，首页的连接开关启动它。")
+                                TakeoverChoices(inspector, vpn)
+                                Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式 / 系统 VPN")
                             }
                             Panel("外观", "APPEARANCE") {
                                 Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -519,6 +528,28 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
+@Composable private fun TakeoverChoices(inspector: ProfileInspector, vpn: VpnState) {
+    var pending by remember { mutableStateOf<Boolean?>(null) }
+    val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Offline || vpn.phase == Phase.Live)
+    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (local in listOf(false, true)) {
+            Action(if (local) "仅本地端口" else "增强模式", Modifier.weight(1f), enabled = enabled,
+                selected = inspector.localOnly == local) {
+                if (local != inspector.localOnly) {
+                    if (Tunnel.session == null) inspector.chooseTakeover(local) else pending = local
+                }
+            }
+        }
+    }
+    pending?.let { target ->
+        AlertDialog(onDismissRequest = { pending = null },
+            title = { Text("断开并切换接管方式？") },
+            text = { Text("当前连接将停止，切换后需重新连接。") },
+            confirmButton = { TextButton(onClick = { pending = null; inspector.chooseTakeover(target) }) { Text("断开并切换") } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } })
+    }
+}
+
 @Composable private fun ConnectionControls(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
                                           disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
                                           openRequests: () -> Unit) {
@@ -529,13 +560,22 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
         Box(Modifier.width(52.dp).height(4.dp).background(colors.onSurface))
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SessionDistribution(counts)
-            Text(vpn.phase.label, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
+            val local = Tunnel.session?.local ?: inspector.localOnly
+            val phaseLabel = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label
+            Text(phaseLabel, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            TakeoverChoices(inspector, vpn)
+            if (local) {
+                val address = snapshot?.optJSONObject("takeover")?.optString("listen_addr").orEmpty()
+                Reading(if (address.isBlank()) "仅前台运行 / 不接管系统流量" else "HTTP / SOCKS5 · $address")
+            }
             // The only connect control. A non-empty note after an attempt is a failure; the
             // same button retries.
             val failed = vpn.phase == Phase.Offline && vpn.note.isNotEmpty()
             if (failed) Text("连接失败：${vpn.note}", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Action(when {
+                    local && vpn.phase == Phase.Offline -> "启动本地端口"
+                    local -> "停止本地端口"
                     failed -> "重试 连接 VPN"
                     vpn.phase == Phase.Offline -> "连接 VPN"
                     else -> "断开 VPN"

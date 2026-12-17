@@ -86,7 +86,7 @@
                   <TextBlock Text="网络接管" Style="{StaticResource Section}"/>
                   <TextBlock x:Name="TakeoverReading" FontWeight="SemiBold"/>
                   <TextBlock x:Name="Integration" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
-                  <TextBlock Text="在“设置 › 接管方式”中更改，首页按钮负责连接与断开。" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
+                  <Button x:Name="QuickTakeover" Style="{StaticResource CutButton}" Click="ToggleSystem"/>
                 </StackPanel>
               </Border>
               <Border x:Name="GroupCard" Grid.Row="1" Style="{StaticResource Module}">

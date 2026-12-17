@@ -253,7 +253,7 @@ struct MacRouteStatusMenu: View {
             Text(local ? "本地代理 / 127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
             Text(store.systemTunnelStatusLabel)
             Text("下载 \(InstrumentFormat.rate(store.snapshot?.traffic.down_bps)) / 上传 \(InstrumentFormat.rate(store.snapshot?.traffic.up_bps))")
-            Text("\(store.connectionPhase.label) · \(store.takeoverMethod.title)")
+            QuickTakeoverMenu(store: store)
             Button(store.connectionPhase == .on ? "断开" : "连接") {
                 Task { await store.toggleConnection() }
             }

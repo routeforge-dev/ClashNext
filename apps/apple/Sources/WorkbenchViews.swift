@@ -411,6 +411,34 @@ struct OverviewConsole: View {
 }
 
 @MainActor
+struct QuickTakeoverMenu: View {
+    let store: ClashNextStore
+
+    var body: some View {
+        Menu {
+            ForEach(TakeoverMethod.allCases) { method in
+                if method == store.takeoverMethod {
+                    Label(method.title, systemImage: "checkmark")
+                } else if store.isLocalRuntimeRunning || store.isSystemTunnelConnected || store.onDemandEnabled {
+                    Menu(method.title) {
+                        Button(store.onDemandEnabled ? "关闭按需连接并切换" : "断开并重连") {
+                            Task { await store.saveTakeoverMethod(method) }
+                        }
+                    }
+                } else {
+                    Button(method.title) { Task { await store.saveTakeoverMethod(method) } }
+                }
+            }
+        } label: {
+            Label(store.takeoverMethod.title, systemImage: "arrow.left.arrow.right")
+        }
+        .disabled(!store.canChangeTakeover)
+        .accessibilityLabel("接管方式，" + store.takeoverMethod.title)
+        .accessibilityIdentifier("quick-takeover")
+    }
+}
+
+@MainActor
 struct CoreStatusCard: View {
     let store: ClashNextStore
     let inlineMode: Bool
@@ -427,9 +455,9 @@ struct CoreStatusCard: View {
                 .foregroundStyle(palette.inkPrimary)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("connection-state")
-            Text(store.takeoverMethod.title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.inkSecondary)
+            QuickTakeoverMenu(store: store)
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: InstrumentLayout.minimumTarget)
             if running {
                 Text("LISTENING 127.0.0.1:\(store.localProxyPort)")
                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -439,7 +467,7 @@ struct CoreStatusCard: View {
             if case .failed(let reason) = phase {
                 Text(reason).font(.caption).foregroundStyle(palette.inkSecondary)
             }
-            // The only connect control. The takeover method is chosen in Settings.
+            // One connection action shared by all takeover choices.
             Button(Self.switchTitle(phase)) {
                 Task { await store.toggleConnection() }
             }
@@ -529,7 +557,7 @@ struct TakeoverControlPlaneView: View {
                 if let notice = store.tunnelNotice {
                     Text(notice).font(.caption).foregroundStyle(.secondary)
                 }
-                Text("在“设置 › 接管方式”中选择增强模式后，用首页的连接开关启动。")
+                Text("增强模式（系统 VPN）")
                     .font(.caption).foregroundStyle(.secondary)
             }
             #if os(macOS)

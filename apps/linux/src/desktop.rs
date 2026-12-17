@@ -5,6 +5,55 @@ use std::{
     thread,
 };
 
+use std::os::unix::{fs::{FileTypeExt, MetadataExt}, net::UnixDatagram};
+
+// Only the local, owner-private session directory is eligible. There is no TCP control port.
+pub struct TakeoverInbox {
+    socket: UnixDatagram,
+    path: std::path::PathBuf,
+    inode: u64,
+}
+
+impl TakeoverInbox {
+    pub fn bind() -> Option<Self> {
+        let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        let meta = dir.symlink_metadata().ok()?;
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        if !dir.is_absolute() || !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return None;
+        }
+        let path = dir.join("clashnext-takeover.sock");
+        if let Ok(old) = path.symlink_metadata() {
+            if !old.file_type().is_socket() || old.uid() != uid { return None; }
+            let probe = UnixDatagram::unbound().ok()?;
+            if probe.connect(&path).err()?.kind() != std::io::ErrorKind::ConnectionRefused { return None; }
+            std::fs::remove_file(&path).ok()?;
+        }
+        let socket = UnixDatagram::bind(&path).ok()?;
+        socket.set_nonblocking(true).ok()?;
+        let inode = path.symlink_metadata().ok()?.ino();
+        Some(Self { socket, path, inode })
+    }
+
+    pub fn receive(&self) -> Option<String> {
+        let mut data = [0u8; 32];
+        let n = self.socket.recv(&mut data).ok()?;
+        match &data[..n] {
+            b"local-port" => Some("local-port".into()),
+            b"system-proxy" => Some("system-proxy".into()),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for TakeoverInbox {
+    fn drop(&mut self) {
+        if self.path.symlink_metadata().is_ok_and(|meta| meta.ino() == self.inode) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 pub struct Tray {
     pub actions: Receiver<String>,
     status: SyncSender<String>,
