@@ -37,6 +37,8 @@ pub struct ControllerConfig {
     pub default_profile_path: Option<PathBuf>,
     /// Default profile format (`"clash"`, `"singbox"`, `"surge"`) for `default_profile_path`.
     pub default_format: String,
+    /// Host-owned; never sourced from a control request.
+    pub settings_file: Option<PathBuf>,
 }
 
 pub struct HttpControllerServer {
@@ -756,12 +758,16 @@ fn handle_reload_configs(
         );
     };
 
-    let ir = match format {
+    let ir = if let Some(path) = &config.settings_file {
+        cn_client::runtime_config::read_settings(path).and_then(|local| {
+            cn_client::runtime_config::compose(format, text.as_bytes(), &local).map(|cfg| cfg.ir)
+        })
+    } else { match format {
         "clash" => import_clash_yaml(&text).map_err(|e| e.to_string()),
         "singbox" => import_singbox_json(&text).map_err(|e| e.to_string()),
         "surge" => import_surge_conf(&text).map_err(|e| e.to_string()),
         _ => Err("unsupported profile format".to_string()),
-    };
+    } };
     let ir = match ir {
         Ok(p) => p,
         Err(msg) => return ("400 Bad Request", Some(json!({"message": msg}))),
@@ -862,6 +868,7 @@ rules:
             Arc::clone(&runtime),
             ControllerConfig {
                 secret: Some("s3cr3t-token".to_string()),
+                settings_file: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },
@@ -999,6 +1006,7 @@ rules:
             Arc::clone(&runtime),
             ControllerConfig {
                 secret: Some("mode-secret".to_string()),
+                settings_file: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },

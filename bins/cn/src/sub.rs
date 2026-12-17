@@ -1,4 +1,4 @@
-use super::{load_cached, profile_dir, read_profile, Format};
+use super::{profile_dir, read_profile, Format};
 use clap::Subcommand;
 use cn_client::providers::{redacted_source, update, Metadata};
 use cn_dataplane::runtime::ProxyRuntime;
@@ -119,11 +119,13 @@ pub(crate) async fn follow(
     state: PathBuf,
     runtime: Arc<ProxyRuntime>,
     providers: BTreeMap<String, ProxyProviderSpec>,
+    settings_file: Option<PathBuf>,
 ) {
     // Parsing and syncing caches must not stall the proxy's single-threaded reactor.
     let handle = tokio::runtime::Handle::current();
     let providers = Arc::new(providers);
     loop {
+        let settings_file = settings_file.clone();
         let (profile, state, runtime, providers, handle) = (
             profile.clone(),
             state.clone(),
@@ -146,7 +148,7 @@ pub(crate) async fn follow(
                 }
             }
             if changed {
-                let ir = load_cached(format, &read_profile(&profile)?, &profile, &state)?;
+                let ir = super::settings::load(format, &profile, &state, settings_file.as_deref())?;
                 runtime.reload_profile(&ir).map_err(|e| e.to_string())?;
             }
             Ok(())
