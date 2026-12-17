@@ -142,13 +142,13 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     val square = CutCornerShape(0.dp)
     val scheme = if (dark) darkColorScheme(
         background = Color(0xFF15161C), surface = Color(0xFF1D1F27), surfaceContainer = Color(0xFF1D1F27),
-        tertiaryContainer = Color(0xFFE6E100), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF2C2F3B),
+        tertiaryContainer = Color(0xFFD6D119), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF2C2F3B),
         onBackground = CommandText, onSurface = CommandText, primary = CommandText, onPrimary = CommandInk,
         onSurfaceVariant = Color(0xFFA9ADB8), outline = Color(0xFF7D8190),
         outlineVariant = Color(0xFF3A3E4C), surfaceVariant = Color(0xFF262935), error = CommandText,
     ) else lightColorScheme(
         background = Color(0xFFF6F5F0), surface = Color.White, surfaceContainer = Color.White,
-        tertiaryContainer = Color(0xFFEBE600), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF33353D),
+        tertiaryContainer = Color(0xFFE5DF19), onTertiaryContainer = CommandInk, inverseSurface = Color(0xFF33353D),
         onBackground = Color(0xFF1E2027), onSurface = Color(0xFF1E2027), primary = Color(0xFF1E2027), onPrimary = Color.White,
         onSurfaceVariant = Color(0xFF5E5A60), outline = Color(0xFF8E8A86),
         outlineVariant = Color(0xFFCFCCC0), surfaceVariant = Color(0xFFECEAE2), error = CommandInk,
@@ -220,7 +220,19 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     Box(modifier.heightIn(min = 48.dp).clip(Cut).drawBehind {
         drawRect(fill)
         drawRect(text.copy(alpha = .12f), size = Size(size.width * wipe, size.height))
-    }.then(if (focused) Modifier.border(2.dp, text, Cut) else if (accented) Modifier.border(1.5.dp, CommandInk, Cut) else Modifier).then(input)
+        if (enabled && (accented || colors.onSurface == CommandText)) {
+            val edge = text.copy(alpha = if (accented) .66f else .48f)
+            val inset = 3.dp.toPx()
+            if (size.width > 2 * inset) {
+                drawRect(edge, topLeft = Offset(inset, inset), size = Size(size.width - 2 * inset, size.height - 2 * inset),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            }
+            if (size.width >= 56.dp.toPx()) repeat(3) { i ->
+                val x = size.width - (6 + 4 * i).dp.toPx()
+                drawLine(text.copy(alpha = .3f), Offset(x, 5.dp.toPx()), Offset(x - 5.dp.toPx(), 10.dp.toPx()), 1.dp.toPx())
+            }
+        }
+    }.then(if (focused) Modifier.border(2.dp, text, Cut) else if (accented) Modifier.border(1.dp, CommandInk, Cut) else Modifier).then(input)
         .padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         Text(label, color = text, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge,
             fontWeight = if (primary || selected == true) FontWeight.Bold else FontWeight.Medium)

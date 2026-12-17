@@ -30,7 +30,7 @@ struct ConnectionCard {
         Text('↓ ' + this.down).layoutWeight(1).fontSize(11).fontColor('#191919').maxLines(1)
       }.width('100%')
       Button('打开应用').width('100%').height(30).fontSize(13)
-        .fontColor('#191919').backgroundColor('#EBE600').borderRadius(2)
+        .fontColor('#191919').backgroundColor('#E5DF19').border({ width: 1, color: '#191919' }).borderRadius(0)
         .onClick(() => {
           postCardAction(this, {
             action: 'router', abilityName: 'EntryAbility', params: { targetTab: 'connections' }

@@ -506,7 +506,7 @@ mod imp {
 
         type Rgb = (u8, u8, u8);
         const INK: Rgb = (25, 25, 25);
-        const SIGNAL: Rgb = (235, 230, 0);
+        const SIGNAL: Rgb = (229, 223, 25);
         const DATA: [Rgb; 8] = [
             (36, 147, 135),
             (91, 139, 179),
@@ -588,13 +588,13 @@ mod imp {
                 }
                 let c = |rgb| color(rgb, truecolor);
                 let (paper, text) = if light {
-                    ((244, 240, 229), INK)
+                    ((246, 245, 240), INK)
                 } else {
-                    ((27, 34, 42), (232, 239, 246))
+                    ((21, 22, 28), (236, 237, 239))
                 };
                 Self {
                     paper: base.bg(c(paper)).fg(c(text)),
-                    command: base.bg(c((37, 46, 56))).fg(c((232, 239, 246))),
+                    command: bold.bg(c((38, 41, 49))).fg(c((236, 237, 239))),
                     selected: bold.bg(c(SIGNAL)).fg(c(INK)),
                     data: DATA.map(|rgb| base.fg(c(rgb))),
                 }
@@ -639,7 +639,12 @@ mod imp {
                 } else {
                     state.theme.command
                 };
-                Span::styled(format!(" {}:{} ", i + 1, name), style)
+                let text = if i == state.pane.page() {
+                    format!("[{}:{}]", i + 1, name)
+                } else {
+                    format!(" {}:{} ", i + 1, name)
+                };
+                Span::styled(text, style)
             })
             .collect();
         frame.render_widget(
@@ -715,7 +720,7 @@ mod imp {
             _ => mode,
         };
         let command = format!(
-            " ClashNext  {} │ 模式 [{}] │ 接管 {} │ CTRL {} │ {}",
+            " // ClashNext  {} │ 模式 [{}] │ 接管 {} │ CTRL {} │ {}",
             runtime_state(raw, &s.status),
             s.mode.to_ascii_uppercase(),
             scope,
@@ -1884,7 +1889,7 @@ mod imp {
             assert!(plain.selected.add_modifier.contains(Modifier::REVERSED));
             for light in [false, true] {
                 let t = Theme::build(false, true, light);
-                assert_eq!(t.selected.bg, Some(Color::Rgb(235, 230, 0)));
+                assert_eq!(t.selected.bg, Some(Color::Rgb(229, 223, 25)));
                 assert_eq!(t.selected.fg, Some(Color::Rgb(25, 25, 25)));
                 assert_ne!(t.command.fg, t.selected.bg);
                 let indexed = Theme::build(false, false, light);

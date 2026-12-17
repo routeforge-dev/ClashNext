@@ -30,7 +30,7 @@ struct Palette {
 
 const LIGHT: Palette = Palette {
     command: color!(0x33353D),
-    signal: color!(0xEBE600),
+    signal: color!(0xE5DF19),
     paper: color!(0xF6F5F0),
     panel: color!(0xFFFFFF),
     ink: color!(0x1E2027),
@@ -40,7 +40,7 @@ const LIGHT: Palette = Palette {
 };
 const DARK: Palette = Palette {
     command: color!(0x2C2F3B),
-    signal: color!(0xE6E100),
+    signal: color!(0xD6D119),
     paper: color!(0x15161C),
     panel: color!(0x1D1F27),
     ink: color!(0xECEDEF),
@@ -399,6 +399,29 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             );
         } else {
             paint_cut(renderer, bounds, fill);
+        }
+        if enabled && bounds.width >= 36.0 && bounds.height >= 24.0
+            && matches!(self.tone, Tone::Primary | Tone::Destination(_) | Tone::PanelChoice(true))
+        {
+            let inner = Rectangle {
+                x: bounds.x + 3.0, y: bounds.y + 3.0,
+                width: bounds.width - 6.0, height: bounds.height - 6.0,
+            };
+            paint_cut(renderer, inner, mix(fill, text_color, 0.72));
+            paint_cut(renderer, Rectangle {
+                x: inner.x + 1.0, y: inner.y + 1.0,
+                width: inner.width - 2.0, height: inner.height - 2.0,
+            }, fill);
+            for k in 0..3 {
+                for row in 0..5 {
+                    let dot = Rectangle {
+                        x: bounds.x + bounds.width - 7.0 - (k * 4 + row) as f32,
+                        y: bounds.y + 5.0 + row as f32, width: 1.5, height: 1.0,
+                    };
+                    renderer.fill_quad(renderer::Quad { bounds: dot, border: Border::default(),
+                        shadow: iced::Shadow::default() }, mix(fill, text_color, 0.30));
+                }
+            }
         }
         self.label.as_widget().draw(
             &tree.children[0],

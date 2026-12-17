@@ -21,7 +21,7 @@ struct InstrumentPalette: Sendable {
     var proxySeries: Color { Self.hex(isDark ? 0x5A8CFF : 0x3E7BFA) }
     var rejectSeries: Color { Self.hex(isDark ? 0x7D8A99 : 0x6E7A88) }
 
-    var signal: Color { Self.hex(isDark ? 0xE6E100 : 0xEBE600) }
+    var signal: Color { Self.hex(isDark ? 0xD6D119 : 0xE5DF19) }
     static let onSignal = hex(0x161616)
     var command: Color { Self.hex(isDark ? 0x2C2F3B : 0x33353D) }
     static let commandInk = hex(0xECEDEF)
@@ -120,6 +120,20 @@ struct InstrumentButtonStyle: ButtonStyle {
             .padding(.vertical, 4)
             .frame(minWidth: InstrumentLayout.minimumTarget, minHeight: InstrumentLayout.minimumTarget)
             .background(fill)
+            .overlay(alignment: .topTrailing) {
+                if isEnabled && (accented || command || (palette.isDark && treatment != .navigation)) {
+                    Path { path in
+                        for i in 0..<3 {
+                            let x = CGFloat(i * 4)
+                            path.move(to: CGPoint(x: x, y: 6))
+                            path.addLine(to: CGPoint(x: x + 5, y: 0))
+                        }
+                    }
+                    .stroke(foreground.opacity(0.30), lineWidth: 1)
+                    .frame(width: 14, height: 6).padding(5)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .leading) {
                 GeometryReader { geometry in
                     foreground.opacity(0.15)
@@ -138,9 +152,9 @@ struct InstrumentButtonStyle: ButtonStyle {
             .overlay {
                 if accented {
                     InstrumentCut().stroke(InstrumentPalette.onSignal, lineWidth: 1.5)
-                    InstrumentCut().stroke(foreground.opacity(0.2), lineWidth: 1).padding(4)
+                    InstrumentCut().stroke(foreground.opacity(0.42), lineWidth: 1).padding(3)
                 } else if command || (palette.isDark && treatment != .navigation) {
-                    InstrumentCut().stroke(InstrumentPalette.commandInk.opacity(0.65), lineWidth: 1)
+                    InstrumentCut().stroke(InstrumentPalette.commandInk.opacity(0.72), lineWidth: 1).padding(1)
                 }
             }
             .background {
