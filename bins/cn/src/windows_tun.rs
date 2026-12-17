@@ -1,5 +1,4 @@
 //! The job member owns the non-persistent adapter. Only its parent installs routes.
-use clap::Parser;
 use cn_dataplane::{
     runtime::ProxyRuntime,
     tun::{QueueError, UserspaceTunEngine},
@@ -78,38 +77,6 @@ fn from_adapter(data: &[u8]) -> bool {
     }
 }
 
-// The Windows host holds read-only, deny-write/delete handles on both inputs
-// through readiness. Reuse the CLI's loaders; do not bind a separate DNS server.
-fn tun_profile() -> Result<cn_ir::model::IrProfile, String> {
-    use super::{profile_bytes, profile_dir, Cli, Command, ProxyAction};
-    use cn_client::runtime_config::{compose_with_state, read_settings};
-
-    let cli = Cli::try_parse().map_err(|_| "TUN args")?;
-    let Command::Proxy(ProxyAction::Serve(args)) = cli.command else {
-        return Err("expected proxy serve".into());
-    };
-    let path = &args.profile;
-    let base = profile_dir(path);
-    let state = args.state_dir.as_deref().unwrap_or(base);
-    if let Some(settings) = &args.settings_file {
-        let config = compose_with_state(
-            args.format.config_name(),
-            &profile_bytes(path)?,
-            &read_settings(settings)?,
-            Some(base),
-            Some(state),
-        )?;
-        Ok(config.ir)
-    } else {
-        let text = super::read_profile(path)?;
-        if args.managed_revision.is_some() {
-            cn_ir::clash::import_clash_yaml(&text).map_err(|e| e.to_string())
-        } else {
-            super::load_cached(args.format, &text, path, state)
-        }
-    }
-}
-
 struct Library(Handle);
 impl Drop for Library {
     fn drop(&mut self) {
@@ -176,7 +143,11 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub(super) fn open(runtime: &Arc<ProxyRuntime>, index: u32) -> io::Result<Self> {
+    pub(super) fn open(
+        runtime: &Arc<ProxyRuntime>,
+        profile: &cn_ir::model::IrProfile,
+        index: u32,
+    ) -> io::Result<Self> {
         let mut command = [0u8; 8];
         io::stdin().read_exact(&mut command)?;
         let v6 = u32::from_le_bytes(command[4..].try_into().unwrap());
@@ -193,7 +164,8 @@ impl Session {
         {
             return Err(io::Error::other("unsupervised TUN"));
         }
-        let profile = tun_profile().map_err(io::Error::other)?;
+        let trace = sandbox && std::env::var_os("GITHUB_ACTIONS").is_some();
+        if trace { eprintln!("tun: handshake"); }
         let dns = ConfiguredDns::for_tun(&profile.dns)?;
         runtime.set_socket_protector(Some(Arc::new(move |s| {
             if sandbox {
@@ -201,12 +173,13 @@ impl Session {
             }
             protect(s, index, v6)
         })));
-        runtime.attach_tun_dns(&profile, dns);
+        runtime.attach_tun_dns(profile, dns);
         let engine = UserspaceTunEngine::start(
             Arc::clone(runtime),
             MTU as u16,
             &tokio::runtime::Handle::current(),
         )?;
+        if trace { eprintln!("tun: engine"); }
         let library = Library::load()?;
         // Resolve every required WINAPI export before allocating either handle.
         macro_rules! export {
@@ -235,6 +208,7 @@ impl Session {
         if adapter.is_null() {
             return Err(io::Error::last_os_error());
         }
+        if trace { eprintln!("tun: adapter"); }
         let mut session = Self {
             _library: library,
             adapter,
@@ -253,6 +227,7 @@ impl Session {
         if session.ring.is_null() || session.luid == 0 {
             return Err(io::Error::last_os_error());
         }
+        if trace { eprintln!("tun: ring"); }
         Ok(session)
     }
 

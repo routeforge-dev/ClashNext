@@ -1412,7 +1412,7 @@ fn run() -> Result<Option<Value>, String> {
                         }
                         #[cfg(windows)]
                         let tun = if let Some(index) = args.windows_tun_egress {
-                            let tun = windows_tun::Session::open(&runtime, index)?;
+                            let tun = windows_tun::Session::open(&runtime, &ir, index)?;
                             ready.insert("wintun_luid".into(), json!(tun.luid()));
                             Some(tun)
                         } else {
