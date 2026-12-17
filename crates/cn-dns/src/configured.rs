@@ -333,6 +333,11 @@ impl SharedDns {
         Ok(())
     }
 
+    /// Preserve the configured listener, including port 0, for formats without one.
+    pub fn configured_listen(&self) -> String {
+        self.policy().config.listen.clone()
+    }
+
     pub fn direct_upstream(&self) -> UpstreamEndpoint {
         self.policy().domestic.clone()
     }
