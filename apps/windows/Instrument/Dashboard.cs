@@ -106,14 +106,14 @@ public sealed partial class MainWindow
     {
         int draft = TakeoverChoice.SelectedIndex < 0 ? takeover : TakeoverChoice.SelectedIndex;
         TakeoverScope.Text = TakeoverScopes[draft];
-        TakeoverReading.Text = runtime.TunActive ? "TUN / Wintun IPv4" :
+        TakeoverReading.Text = runtime.TunActive ? "TUN / Wintun 双栈" :
             runtime.Running ? (guard.Active ? "系统代理 / WinINet" : "仅本地端口") :
             (SystemProxyTakeover ? "下次连接 / 系统代理" : "下次连接 / 仅本地端口");
         QuickTakeover.Content = QuickTakeoverTitle;
         QuickTakeover.IsEnabled = CanToggleProxy;
         QuickTun.Content = TunTitle;
         QuickTun.IsEnabled = CanToggleTun;
-        TunAvailability.Text = runtime.TunActive ? "Wintun IPv4 已接管" : tunReason ?? "Wintun IPv4 可用于本次连接";
+        TunAvailability.Text = runtime.TunActive ? "Wintun 双栈已启用" : tunReason ?? "Wintun 双栈预检通过";
         bool changed = draft != takeover;
         TakeoverSave.IsEnabled = changed && !busy;
         TakeoverDraftNote.Text = !changed ? "" : hadRuntime ? "保存后会断开并用新方式重新连接，约 2 秒中断。" : "保存后下次连接生效。";

@@ -125,9 +125,17 @@ internal sealed class TunRoutes : IDisposable
         if (!isolated && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != null)
             throw new InvalidOperationException("Production routes forbidden on CI");
         before = NetworkInterface.GetAllNetworkInterfaces();
+        if (!isolated)
+        {
+            var reason = Runtime.MissingDefaultRoute(Table(V4).Any(r => r.Prefix == 0),
+                Table(V6).Any(r => r.Prefix == 0));
+            if (reason != null) throw new EgressUnavailable(reason);
+        }
         Egress = Inspect(V4, Local4, Dns4, "1.1.1.1", "208.67.222.222");
         Egress6 = Inspect(V6, Local6, Dns6, "2606:4700:4700::1111", "2001:4860:4860::8888");
     }
+
+    internal sealed class EgressUnavailable(string reason) : InvalidOperationException(reason) { }
 
     private static bool IsEgress(NetworkInterface device, ushort family, uint index) =>
         device.OperationalStatus == OperationalStatus.Up &&

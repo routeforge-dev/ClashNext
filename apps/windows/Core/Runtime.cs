@@ -32,10 +32,20 @@ public sealed class Runtime : IDisposable
             return null;
         }
         catch (UnauthorizedAccessException) { return "需管理员权限"; }
-        catch (FileNotFoundException) { return "缺少 Wintun 或校验文件"; }
+        catch (FileNotFoundException) { return "请管理员在 System32 部署官方 x64 wintun.dll 和独立核验的 ClashNext-Wintun.sha256"; }
         catch (CryptographicException) { return "Wintun 签名或摘要不可信"; }
+        catch (TunRoutes.EgressUnavailable error) { return error.Message; }
         catch { return "驱动或 IPv4 / IPv6 出口不可用"; }
     }
+
+    // Presence is necessary, not sufficient: TunRoutes also checks both best routes and adapters.
+    public static string? MissingDefaultRoute(bool ipv4, bool ipv6) => (ipv4, ipv6) switch
+    {
+        (true, true) => null,
+        (true, false) => "缺少 IPv6 默认路由，未启用双栈 TUN",
+        (false, true) => "缺少 IPv4 默认路由，未启用双栈 TUN",
+        _ => "缺少 IPv4 和 IPv6 默认路由，未启用双栈 TUN"
+    };
 
     public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null)

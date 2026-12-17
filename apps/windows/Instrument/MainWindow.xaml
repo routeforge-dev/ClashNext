@@ -322,7 +322,7 @@
                 <TextBlock Text="监听与发行版" Style="{StaticResource Section}"/>
                 <NumberBox x:Name="Port" Header="下次启动端口（0 为自动）" Value="0" Minimum="0" Maximum="65535" SpinButtonPlacementMode="Compact"/>
                 <TextBlock x:Name="ListenerInfo" Style="{StaticResource Reading}"/>
-                <TextBlock Text="Windows x64 / WinINet 当前用户 / 回环监听 / 可选 Wintun IPv4" TextWrapping="Wrap"/>
+                <TextBlock Text="Windows x64 / WinINet 当前用户 / 回环监听 / 可选 Wintun 双栈" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
           </StackPanel>
