@@ -2,7 +2,8 @@
 
 English · [简体中文](README.zh-CN.md) · [Roadmap](docs/ROADMAP.md) · [Target architecture](docs/ARCHITECTURE.md)
 
-[![Rust and Apple CI on main](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml)
+[![Rust CI on main](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml)
+[![Apple CI on main](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml)
 
 ClashNext is a Rust routing project with native Apple and Android clients. Today you can inspect and convert static Clash/Surge/Sing-box profiles, compile and memory-map `CNRB` v1 binary rule indexes, explain routes, run a split DNS resolver (including `tls://` DNS-over-TLS), synchronize zero-knowledge `CNS1` encrypted vaults, and relay matched TCP/UDP sessions over a loopback Mixed (`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + plain HTTP) listener through `SOCKS5` (TCP/UDP), `HTTP(S) CONNECT`, `Trojan` (TCP/UDP over TLS or WSS), `Shadowsocks AEAD` (TCP/UDP, `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), and `VLESS` (TCP/TLS/WS/HTTPUpgrade) outbounds with `dialer-proxy` (`detour`) multi-hop chaining, `Select` / `Fallback` / `UrlTest` policy groups, Fake-IP domain recovery, live telemetry, atomic hot-reload, and a loopback Clash-compatible HTTP REST controller. The Apple hosts run a loopback Mixed listener and embed a packet tunnel that feeds IPv4 and IPv6 traffic to `UserspaceTunEngine`. **Forwarding through the signed system VPN has not been verified on a Mac or iPhone.** Importing a node for an unimplemented protocol or transport is not evidence that it can carry traffic.
 
@@ -106,7 +107,8 @@ The [workspace](Cargo.toml) contains `cn-ir` (Clash/Surge/Sing-box import, bidir
 
 | Workflow | What it verifies | Run history |
 |---|---|---|
-| [Rust and Apple](.github/workflows/cn-ir.yml) | Workspace tests, Swift ABI, Apple builds, embedded extensions and host startup | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml) |
+| [Rust](.github/workflows/cn-ir.yml) | Workspace tests and Rust 1.82 compatibility | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml) |
+| [Apple](.github/workflows/apple.yml) | Swift ABI, Apple builds, embedded extensions and host startup | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml) |
 | [Apple distribution](.github/workflows/apple-distribution.yml) | Universal Developer ID DMG with notarization, iOS Store Edition archive with TestFlight validation or upload | Manual dispatch or release tag |
 | [Desktop CLI](.github/workflows/desktop-cli.yml) | Real `cn` commands on Windows and Linux | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/desktop-cli.yml) |
 | [Android](.github/workflows/android.yml) | Debug signing, emulator install and YAML import | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/android.yml) |
