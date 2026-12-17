@@ -669,7 +669,7 @@ impl Dashboard {
                 }
                 if enable && !self.listener_running() {
                     self.listener.state.mark_unchanged();
-                    self.starting = self.listener.commands.try_send(Some(self.runtime.clone())).is_ok();
+                    self.starting = self.listener.commands.try_send(Some((self.runtime.clone(), self.config.port))).is_ok();
                 } else if !enable {
                     let _ = self.listener.commands.try_send(None);
                 }
@@ -1022,11 +1022,15 @@ impl Dashboard {
                             }
                         };
                         self.source = source;
+                        let port_changed = self.config.port != config.port;
                         self.config = config;
                         self.dns_note = "";
                         self.preview = None;
                         self.draft = None;
-                        notice.into()
+                        if self.listener.explicit.is_none() && port_changed &&
+                            matches!(&*self.listener.state.borrow(), Ok(Some(addr)) if addr.port() != self.config.port) {
+                            format!("{notice} 监听端口将在重连后切换。")
+                        } else { notice.into() }
                     }
                     Err(e) => e,
                 };
