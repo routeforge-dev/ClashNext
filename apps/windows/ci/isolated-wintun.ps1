@@ -18,8 +18,14 @@ $dll = Join-Path ([Environment]::SystemDirectory) 'wintun.dll'
 $pinFile = Join-Path ([Environment]::SystemDirectory) 'ClashNext-Wintun.sha256'
 if ((Test-Path $dll) -or (Test-Path $pinFile)) { throw 'Blocked: not a clean VM' }
 function Baseline {
-    (Get-NetRoute | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1' } |
+    param([int]$ExcludeDnsIndex = -1)
+    $routes = (Get-NetRoute | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1','::/1','8000::/1' } |
         ForEach-Object { "$($_.InterfaceIndex) $($_.DestinationPrefix) $($_.NextHop) $($_.RouteMetric)" } | Sort-Object) -join ';'
+    $dns = (Get-DnsClientServerAddress | Where-Object InterfaceIndex -ne $ExcludeDnsIndex |
+        ForEach-Object { "$($_.InterfaceIndex) $($_.AddressFamily) $($_.ServerAddresses -join ',')" } | Sort-Object) -join ';'
+    $proxy = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' |
+        Select-Object ProxyEnable,ProxyServer,ProxyOverride,AutoConfigURL | ConvertTo-Json -Compress
+    "$routes|$dns|$proxy"
 }
 $before = Baseline
 try {
@@ -28,7 +34,7 @@ try {
     & "$Tools/Verify.exe" --reject-wintun-pin
     if ($LASTEXITCODE) { throw 'Bad Wintun digest was not rejected' }
     [IO.File]::WriteAllText($pinFile, $env:WINTUN_AMD64_SHA256)
-    foreach ($mode in 'normal','kill-owner') {
+    foreach ($mode in 'normal','route-lost','kill-owner') {
         $start = [Diagnostics.ProcessStartInfo]::new("$Tools/Verify.exe")
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
@@ -40,19 +46,26 @@ try {
             if (!$ready -or $ready -notmatch '^(\d+) (\d+) ([1-9]\d*) ([1-9]\d*)$') { throw 'Missing Wintun traffic evidence' }
             $kernel = [Diagnostics.Process]::GetProcessById([int]$Matches[1])
             $index = [int]$Matches[2]
-            $rows = @(Get-NetRoute -AddressFamily IPv4 -InterfaceIndex $index)
-            if ('192.0.2.123/32' -notin $rows.DestinationPrefix -or (Baseline) -ne $before) { throw 'Unexpected route scope' }
-            if ($mode -eq 'normal') { $owner.StandardInput.Close() } else { $owner.Kill() }
+            $rows = @(Get-NetRoute -InterfaceIndex $index -PolicyStore ActiveStore)
+            $ips = @(Get-NetIPAddress -InterfaceIndex $index -AddressState Preferred)
+            if ('192.0.2.123/32' -notin $rows.DestinationPrefix -or '2001:db8::123/128' -notin $rows.DestinationPrefix -or
+                '192.0.2.2' -notin $ips.IPAddress -or '2001:2:0:1::2' -notin $ips.IPAddress -or
+                (Baseline $index) -cne $before) { throw 'Unexpected dual-stack capture scope' }
+            if ($mode -eq 'route-lost') {
+                Remove-NetRoute -InterfaceIndex $index -DestinationPrefix '2001:db8::123/128' -NextHop '::' -PolicyStore ActiveStore -Confirm:$false
+                $owner.StandardInput.WriteLine('route-lost')
+                $owner.StandardInput.Flush()
+            } elseif ($mode -eq 'normal') { $owner.StandardInput.Close() } else { $owner.Kill() }
             if (!$owner.WaitForExit(15000) -or !$kernel.WaitForExit(10000)) { throw 'Job member survived owner' }
-            if ($mode -eq 'normal' -and $owner.ExitCode) { throw 'Normal shutdown failed' }
+            if ($mode -ne 'kill-owner' -and $owner.ExitCode) { throw 'Supervised shutdown failed' }
             for ($n = 0; $n -lt 100; $n++) {
-                if (!(Get-NetIPInterface | Where-Object InterfaceIndex -eq $index)) { break }
+                if (!(Get-NetIPInterface | Where-Object InterfaceIndex -eq $index) -and
+                    !(Get-NetIPAddress | Where-Object InterfaceIndex -eq $index) -and
+                    !(Get-NetRoute | Where-Object InterfaceIndex -eq $index) -and (Baseline) -ceq $before) { break }
                 Start-Sleep -Milliseconds 100
             }
-            if ($n -eq 100 -or (Get-NetRoute | Where-Object InterfaceIndex -eq $index) -or (Baseline) -ne $before) {
-                throw 'Adapter or route leaked after shutdown'
-            }
-            "Wintun $mode (PID IF RX TX): $ready; adapter removed, default routes unchanged." >> $env:GITHUB_STEP_SUMMARY
+            if ($n -eq 100) { throw 'Adapter, address, route, DNS or proxy drift after shutdown' }
+            "Wintun $mode (PID IF RX TX): $ready; IPv4+IPv6 TCP, DNS A+AAAA, adapter removed, routes/DNS/proxy restored." >> $env:GITHUB_STEP_SUMMARY
         } finally {
             if (!$owner.HasExited) { $owner.Kill(); $owner.WaitForExit(10000) }
             $owner.Dispose()
@@ -60,5 +73,5 @@ try {
     }
 } finally {
     Remove-Item $pinFile,$dll -ErrorAction SilentlyContinue
-    if ((Baseline) -ne $before) { throw 'Default route drift' }
+    if ((Baseline) -cne $before) { throw 'Default/split route, DNS or proxy drift' }
 }

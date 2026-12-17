@@ -1,8 +1,10 @@
 //! The job member owns the non-persistent adapter. Only its parent installs routes.
+use clap::Parser;
 use cn_dataplane::{
     runtime::ProxyRuntime,
     tun::{QueueError, UserspaceTunEngine},
 };
+use cn_dns::configured::ConfiguredDns;
 use ring::digest::{digest, SHA256};
 use std::{
     ffi::{c_void, OsString},
@@ -39,7 +41,7 @@ extern "system" {
     fn WSAGetLastError() -> i32;
 }
 
-fn protect(socket: u64, index: u32) -> io::Result<()> {
+fn protect(socket: u64, v4: u32, v6: u32) -> io::Result<()> {
     let s = usize::try_from(socket).map_err(|_| io::Error::other("invalid socket"))?;
     // SO_PROTOCOL_INFOW on unbound sockets; iAddressFamily is at offset 76.
     let mut info = [0u32; 160];
@@ -48,11 +50,62 @@ fn protect(socket: u64, index: u32) -> io::Result<()> {
         if getsockopt(s, 0xffff, 0x2005, info.as_mut_ptr(), &mut len) != 0 || len < 80 {
             return Err(io::Error::from_raw_os_error(WSAGetLastError()));
         }
-        match info[19] {
-            23 => Ok(()), // No IPv6 routes are installed.
-            // IP_UNICAST_IF takes the interface index in network byte order.
-            2 if setsockopt(s, 0, 31, &index.to_be(), 4) == 0 => Ok(()),
-            _ => Err(io::Error::from_raw_os_error(WSAGetLastError())),
+        // IP_UNICAST_IF takes network order; IPV6_UNICAST_IF takes host order.
+        let (level, index, value) = match info[19] {
+            2 if v4 != 0 => (0, v4, v4.to_be()),
+            23 if v6 != 0 => (41, v6, v6),
+            _ => return Err(io::Error::other("no protected egress for socket")),
+        };
+        if setsockopt(s, level, 31, &value, 4) != 0 {
+            return Err(io::Error::from_raw_os_error(WSAGetLastError()));
+        }
+        let (mut selected, mut size) = (0, 4);
+        if getsockopt(s, level, 31, &mut selected, &mut size) != 0 || size != 4 || selected != index {
+            return Err(io::Error::other("protected egress mismatch"));
+        }
+        Ok(())
+    }
+}
+
+fn from_adapter(data: &[u8]) -> bool {
+    match data.first().map(|b| b >> 4) {
+        Some(4) => data.len() >= 20 && data[12..16] == [192, 0, 2, 2],
+        Some(6) => {
+            let local = std::net::Ipv6Addr::new(0x2001, 2, 0, 1, 0, 0, 0, 2);
+            data.len() >= 40 && data[8..24] == local.octets()
+        }
+        _ => false,
+    }
+}
+
+// The Windows host holds read-only, deny-write/delete handles on both inputs
+// through readiness. Reuse the CLI's loaders; do not bind a separate DNS server.
+fn tun_profile() -> Result<cn_ir::model::IrProfile, String> {
+    use super::{profile_bytes, profile_dir, Cli, Command, ProxyAction};
+    use cn_client::runtime_config::{compose_with_state, read_settings};
+
+    let cli = Cli::try_parse().map_err(|_| "TUN args")?;
+    let Command::Proxy(ProxyAction::Serve(args)) = cli.command else {
+        return Err("expected proxy serve".into());
+    };
+    let path = &args.profile;
+    let base = profile_dir(path);
+    let state = args.state_dir.as_deref().unwrap_or(base);
+    if let Some(settings) = &args.settings_file {
+        let config = compose_with_state(
+            args.format.config_name(),
+            &profile_bytes(path)?,
+            &read_settings(settings)?,
+            Some(base),
+            Some(state),
+        )?;
+        Ok(config.ir)
+    } else {
+        let text = super::read_profile(path)?;
+        if args.managed_revision.is_some() {
+            cn_ir::clash::import_clash_yaml(&text).map_err(|e| e.to_string())
+        } else {
+            super::load_cached(args.format, &text, path, state)
         }
     }
 }
@@ -124,17 +177,31 @@ impl Drop for Session {
 
 impl Session {
     pub(super) fn open(runtime: &Arc<ProxyRuntime>, index: u32) -> io::Result<Self> {
-        let mut command = [0u8; 4];
+        let mut command = [0u8; 8];
         io::stdin().read_exact(&mut command)?;
+        let v6 = u32::from_le_bytes(command[4..].try_into().unwrap());
+        let sandbox = matches!(
+            runtime.network_scope(),
+            cn_dataplane::NetworkScope::LoopbackSandbox
+        );
         let mut attached = 0;
-        if &command != b"TUN1"
+        if &command[..4] != b"TUN2"
             || index == 0
+            || (!sandbox && (v6 == 0 || std::env::var_os("GITHUB_ACTIONS").is_some()))
             || unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &mut attached) } == 0
             || attached == 0
         {
             return Err(io::Error::other("unsupervised TUN"));
         }
-        runtime.set_socket_protector(Some(Arc::new(move |s| protect(s, index))));
+        let profile = tun_profile().map_err(io::Error::other)?;
+        let dns = ConfiguredDns::for_tun(&profile.dns)?;
+        runtime.set_socket_protector(Some(Arc::new(move |s| {
+            if sandbox {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            protect(s, index, v6)
+        })));
+        runtime.attach_tun_dns(&profile, dns);
         let engine = UserspaceTunEngine::start(
             Arc::clone(runtime),
             MTU as u16,
@@ -222,7 +289,7 @@ impl Session {
                 busy = true;
                 // The engine copies before returning. Release even on queue pressure.
                 let data = unsafe { std::slice::from_raw_parts(packet, len as usize) };
-                let result = if data.get(12..16) == Some(&[198, 18, 0, 1]) && data[0] >> 4 == 4 {
+                let result = if from_adapter(data) {
                     self.engine.send_packet(data)
                 } else {
                     Err(QueueError::Invalid)
@@ -286,13 +353,39 @@ mod tests {
     fn ipv4_bypass_is_set_before_traffic_and_invalid_handles_fail() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let raw = socket.as_raw_socket();
-        protect(raw as u64, 1).unwrap(); // Windows loopback interface
+        protect(raw as u64, 1, 0).unwrap(); // Windows loopback interface
         let (mut value, mut len) = (0, 4);
         let result = unsafe { getsockopt(raw as usize, 0, 31, &mut value, &mut len) };
         assert_eq!(result, 0);
         // Winsock returns IP_UNICAST_IF in host order, unlike the setter.
         assert_eq!(len, 4);
         assert_eq!(value, 1);
-        assert!(protect(u64::MAX, 1).is_err());
+        assert!(protect(raw as u64, 0, 1).is_err());
+        assert!(protect(u64::MAX, 1, 1).is_err());
+    }
+
+    #[test]
+    fn ipv6_requires_its_own_verified_egress() {
+        let socket = UdpSocket::bind("[::1]:0").unwrap();
+        let raw = socket.as_raw_socket() as u64;
+        assert!(protect(raw, 1, 0).is_err());
+        protect(raw, 0, 1).unwrap();
+    }
+
+    #[test]
+    fn only_full_headers_with_owned_sources_enter_the_stack() {
+        let mut v4 = [0u8; 20];
+        v4[0] = 0x45;
+        v4[12..16].copy_from_slice(&[192, 0, 2, 2]);
+        assert!(from_adapter(&v4));
+        assert!(!from_adapter(&v4[..19]));
+        let mut v6 = [0u8; 40];
+        v6[0] = 0x60;
+        v6[8..24].copy_from_slice(&0x20010002000000010000000000000002u128.to_be_bytes());
+        assert!(from_adapter(&v6));
+        assert!(!from_adapter(&v6[..39]));
+        v6[23] = 3;
+        assert!(!from_adapter(&v6));
+        assert!(!from_adapter(&[]));
     }
 }
