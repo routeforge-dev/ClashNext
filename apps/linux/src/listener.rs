@@ -3,7 +3,8 @@ use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
 pub struct Listener {
-    pub commands: mpsc::Sender<bool>,
+    // Each reconnect binds the current validated runtime, never a stale startup Arc.
+    pub commands: mpsc::Sender<Option<Arc<ProxyRuntime>>>,
     pub state: watch::Receiver<Result<Option<SocketAddr>, String>>,
 }
 
@@ -11,7 +12,6 @@ impl Listener {
     pub fn new(
         executor: &tokio::runtime::Runtime,
         first: MixedServer,
-        runtime: Arc<ProxyRuntime>,
     ) -> std::io::Result<Self> {
         let addr = first.local_addr()?;
         let (commands, mut rx) = mpsc::channel(1);
@@ -22,13 +22,13 @@ impl Listener {
                 if let Some(server) = next.take() {
                     let _ = tx.send(Ok(Some(addr)));
                     let result = server
-                        .serve(async { while rx.recv().await == Some(true) {} })
+                        .serve(async { while let Some(Some(_)) = rx.recv().await {} })
                         .await;
                     let _ = tx.send(result.map(|_| None).map_err(|e| e.to_string()));
                 }
                 match rx.recv().await {
-                    Some(true) => {
-                        match MixedServer::bind_runtime(addr, runtime.clone(), Limits::default())
+                    Some(Some(runtime)) => {
+                        match MixedServer::bind_runtime(addr, runtime, Limits::default())
                             .await
                         {
                             Ok(server) => next = Some(server),
@@ -37,7 +37,7 @@ impl Listener {
                             }
                         }
                     }
-                    Some(false) => {}
+                    Some(None) => {}
                     None => break,
                 }
             }

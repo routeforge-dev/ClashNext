@@ -29,7 +29,15 @@ public sealed partial class MainWindow
             await PickProfile(args[2]);
             await ExerciseSourceEdit(args[2]);
             await ExerciseManagedCopy(args[2]);
+            var original = await ReadSource();
+            var overrides = new ClashNext.Windows.DnsOverrides(ipv6: false);
+            var check = await overrides.Save(DnsFile, bytes => ComposeDns(ManagedPath, bytes));
+            LoadDns();
+            if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
+                throw new InvalidDataException("DNS override changed the reviewed source or was ignored");
             await StartVerified(true);
+            if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || dnsSummary != check.Summary)
+                throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
             var versions = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
             if ((string?)versions["last_applied"] != managedBase || managedBase == null)
                 throw new InvalidDataException("Missing managed startup checkpoint");

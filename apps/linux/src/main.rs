@@ -1,5 +1,6 @@
 mod dashboard;
 mod desktop;
+mod dns;
 mod listener;
 mod profile;
 mod service;
@@ -55,7 +56,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         (None, None, None) => ("clash", profile::DEFAULT.to_vec()),
         _ => return Err(USAGE.into()),
     };
-    let ir = profile::parse(format, &bytes)?;
+    let settings = dns::Settings::load()?;
+    let (config, ir) = settings.compose(format, &bytes)?;
     let executor = tokio::runtime::Runtime::new()?;
     let (runtime, server) = executor.block_on(async {
         let runtime = ProxyRuntime::from_profile(&ir)
@@ -65,7 +67,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok::<_, io::Error>((runtime, server))
     })?;
     if let Some(document) = &managed {
-        document.checkpoint(&ir)?;
+        // The managed revision and checkpoint always attest to the reviewed source.
+        document.checkpoint(&profile::parse(format, &bytes)?)?;
     }
     if headless {
         executor.block_on(async {
@@ -90,8 +93,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .await
         })?;
     } else {
-        let listener = listener::Listener::new(&executor, server, runtime.clone())?;
-        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed)?;
+        let listener = listener::Listener::new(&executor, server)?;
+        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config)?;
     }
     Ok(())
 }

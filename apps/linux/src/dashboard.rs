@@ -1,3 +1,4 @@
+use crate::dns;
 use crate::{desktop, listener::Listener, profile, service, system_proxy, tun_client};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
@@ -147,6 +148,12 @@ impl Appearance {
 
 #[derive(Debug, Clone)]
 enum Message {
+    DnsEnable(Option<bool>),
+    DnsIpv6(Option<bool>),
+    DnsUpstream(String),
+    DnsDiscard,
+    DnsSave,
+    DnsSaved(Result<dns::Replacement, &'static str>),
     RequestTun,
     ConfirmTun,
     LocalOnly,
@@ -181,7 +188,7 @@ enum Message {
     SyncDone(&'static str, Option<PathBuf>),
     Profile(bool),
     Preview(Result<(Source, String), String>),
-    Applied(Result<(Source, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
+    Applied(Result<(Source, dns::Config, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
     ProbeUrl(String),
     ExitUrl(String),
     Probe(Option<String>),
@@ -207,6 +214,10 @@ struct Dashboard {
     tray: desktop::Tray,
     ticks: u8,
     source: Source,
+    config: dns::Config,
+    settings: dns::Settings,
+    dns_draft: dns::Settings,
+    dns_note: &'static str,
     preview: Option<Source>,
     sync: sync::Form,
     managed: Option<profile::Managed>,
@@ -246,6 +257,8 @@ pub fn run(
     source: Source,
     dark: bool,
     managed: Option<profile::Managed>,
+    settings: dns::Settings,
+    config: dns::Config,
 ) -> iced::Result {
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
         .default_font(CJK)
@@ -266,6 +279,10 @@ pub fn run(
                 runtime,
                 listener,
                 source,
+                config,
+                dns_draft: settings.clone(),
+                settings,
+                dns_note: "",
                 managed,
                 preview: None,
                 sync: sync::Form::default(),
@@ -504,7 +521,11 @@ impl Dashboard {
     }
 
     fn can_start(&self) -> bool {
-        start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+        self.settings == self.dns_draft && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+    }
+
+    fn can_edit_dns(&self) -> bool {
+        self.offline() && !self.probing && !self.reading && self.draft.is_none() && self.preview.is_none()
     }
 
     fn file_review_pending(&self) -> bool {
@@ -513,7 +534,7 @@ impl Dashboard {
 
     fn can_choose_file(&self) -> bool {
         self.tun.is_none() && !self.tun_confirm && !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
-            && self.draft.is_none() && self.preview.is_none()
+            && self.draft.is_none() && self.preview.is_none() && self.settings == self.dns_draft
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -528,6 +549,11 @@ impl Dashboard {
         {
             return Task::none();
         }
+        if matches!(&message, Message::DnsEnable(_) | Message::DnsIpv6(_) | Message::DnsUpstream(_)
+            | Message::DnsSave | Message::DnsDiscard) {
+            if !self.can_edit_dns() { return Task::none(); }
+            self.dns_note = "";
+        }
         match message {
             Message::Tick => return self.tick(),
             Message::Focus(true) => return iced::widget::focus_previous(),
@@ -539,6 +565,41 @@ impl Dashboard {
                 self.page = page;
                 if page == Page::Settings && !self.service_busy {
                     return self.update(Message::Service(service::Action::Status));
+                }
+            }
+            Message::DnsEnable(value) => self.dns_draft.enable = value,
+            Message::DnsIpv6(value) => self.dns_draft.ipv6 = value,
+            Message::DnsUpstream(value) => {
+                if value.len() <= 8192 { self.dns_draft.upstream = value; }
+                else { self.dns_note = "上游地址不能超过 8192 字节。"; }
+            }
+            Message::DnsDiscard => self.dns_draft = self.settings.clone(),
+            Message::DnsSave => {
+                self.reading = true;
+                self.dns_note = "正在校验 DNS 覆写…";
+                let settings = self.dns_draft.clone();
+                let source = self.source.clone();
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || settings.save(source.0, &source.1))
+                        .await.unwrap_or(Err("校验失败，请重试。"))
+                }, Message::DnsSaved);
+            }
+            Message::DnsSaved(result) => {
+                self.reading = false;
+                match result {
+                    Ok(next) => {
+                        next.runtime.set_routing_mode(self.runtime.routing_mode());
+                        for (group, member) in self.runtime.snapshot().selections {
+                            let _ = next.runtime.select_group(&group, &member);
+                        }
+                        self.runtime = next.runtime;
+                        self.config = next.config;
+                        self.settings = self.dns_draft.clone();
+                        self.trace.clear();
+                        self.publish_takeover();
+                        self.dns_note = "已保存。已有用户服务需重启后读取。";
+                    }
+                    Err(error) => self.dns_note = error,
                 }
             }
             Message::Theme(choice) => {
@@ -577,7 +638,7 @@ impl Dashboard {
                     if self.proxy_on { return Task::none(); }
                 }
                 let selected = self.runtime.snapshot().selections.into_iter().collect();
-                match tun_client::Session::connect(self.source.0, self.source.1.clone(), self.runtime.routing_mode(), selected) {
+                match tun_client::Session::connect(self.config.format, self.config.bytes.clone(), self.runtime.routing_mode(), selected) {
                     Ok(session) => {
                         self.tun = Some(session);
                         self.trace.clear();
@@ -595,9 +656,9 @@ impl Dashboard {
                 }
                 if enable && !self.listener_running() {
                     self.listener.state.mark_unchanged();
-                    self.starting = self.listener.commands.try_send(true).is_ok();
+                    self.starting = self.listener.commands.try_send(Some(self.runtime.clone())).is_ok();
                 } else if !enable {
-                    let _ = self.listener.commands.try_send(false);
+                    let _ = self.listener.commands.try_send(None);
                 }
             }
             Message::Doctor if !self.checking && !self.path.is_empty() => {
@@ -831,6 +892,7 @@ impl Dashboard {
                 let old = self.source.clone();
                 let base = self.edit_base();
                 let target = self.target.clone();
+                let settings = self.settings.clone();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -839,7 +901,9 @@ impl Dashboard {
                                 Input::Setting(key, value) => (base.0, setting_candidate(&base, &key, &value)?),
                                 Input::File(path) => (profile::format(&path), profile::read(&path)?),
                             };
-                            compare_source(&old, fmt, bytes, target)
+                            let (config, _) = settings.compose(fmt, &bytes)?;
+                            let (source, report) = compare_source(&old, fmt, bytes, target)?;
+                            Ok((source, format!("{}\n{report}", config.summary)))
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -867,18 +931,20 @@ impl Dashboard {
                     self.reading = true;
                     let runtime = self.runtime.clone();
                     let managed = self.draft.as_ref().and(self.managed.clone());
+                    let settings = self.settings.clone();
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                let ir = profile::parse(source.0, &source.1)?;
+                                let (config, ir) = settings.compose(source.0, &source.1)?;
                                 if let Some(document) = managed {
+                                    let raw = profile::parse(source.0, &source.1)?;
                                     let outcome = document.commit(&source.1, |verified| {
-                                        verified == &ir && runtime.reload_profile(verified).is_ok()
+                                        verified == &raw && runtime.reload_profile(&ir).is_ok()
                                     })?;
-                                    return Ok((source, Some(outcome)));
+                                    return Ok((source, config, Some(outcome)));
                                 }
                                 runtime.reload_profile(&ir).map_err(|_| "内核拒绝配置")?;
-                                Ok((source, None))
+                                Ok((source, config, None))
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()))
@@ -890,7 +956,7 @@ impl Dashboard {
             Message::Applied(result) => {
                 self.reading = false;
                 self.profile_report = match result {
-                    Ok((source, saved)) => {
+                    Ok((source, config, saved)) => {
                         let notice = match saved {
                             Some((revision, outcome)) => {
                                 if let Some(document) = self.managed.as_mut() {
@@ -912,6 +978,8 @@ impl Dashboard {
                             }
                         };
                         self.source = source;
+                        self.config = config;
+                        self.dns_note = "";
                         self.preview = None;
                         self.draft = None;
                         notice.into()
@@ -922,7 +990,7 @@ impl Dashboard {
             }
             Message::ProbeUrl(url) => self.probe_url = url,
             Message::ExitUrl(url) => self.exit_url = url,
-            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing => {
+            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing && !self.reading => {
                 self.probing = true;
                 let nodes: Vec<_> = node
                     .map(|n| vec![n])
@@ -1780,6 +1848,34 @@ impl Dashboard {
         .into()
     }
 
+    fn dns_panel(&self) -> Element<'_, Message> {
+        let ready = self.can_edit_dns();
+        let dirty = self.settings != self.dns_draft;
+        let toggle = |name: &'static str, selected: Option<bool>, event: fn(Option<bool>) -> Message| {
+            let choice = |label: &'static str, value| action(label, Tone::PanelChoice(selected == value),
+                (ready && selected != value).then(|| event(value)));
+            row![caption(name).width(90), choice("跟随订阅", None), choice("开启", Some(true)),
+                choice("关闭", Some(false))].spacing(6).align_y(iced::Alignment::Center)
+        };
+        let upstream = input("跟随订阅 · 多个地址用英文逗号分隔", &self.dns_draft.upstream);
+        let status = if !self.offline() { "断开连接后可修改。" }
+            else if !ready { "请先完成审阅或正在进行的操作。" }
+            else if dirty { "尚未保存，仍使用上一版。请保存或放弃后再连接。" }
+            else { "下次连接使用此配置。" };
+        panel(column![
+            heading("DNS OVERRIDES", "应用级 DNS 覆写", 20),
+            toggle("启用 DNS", self.dns_draft.enable, Message::DnsEnable),
+            toggle("DNS IPv6", self.dns_draft.ipv6, Message::DnsIpv6),
+            caption("DNS 上游"),
+            row![if ready { upstream.on_input(Message::DnsUpstream) } else { upstream },
+                action("清除上游", Tone::Panel, (ready && !self.dns_draft.upstream.is_empty())
+                    .then(|| Message::DnsUpstream(String::new())))].spacing(8),
+            caption(self.config.summary.as_str()), caption(status), caption(self.dns_note),
+            row![action("保存覆写", Tone::Primary, (ready && dirty).then_some(Message::DnsSave)),
+                action("放弃修改", Tone::Panel, (ready && dirty).then_some(Message::DnsDiscard))].spacing(8),
+        ].spacing(6)).into()
+    }
+
     fn service(&self) -> Column<'_, Message> {
         let control = |label, service_action| {
             action(
@@ -1801,6 +1897,7 @@ impl Dashboard {
                 caption(self.appearance_note),
             ]),
             self.takeover_panel(),
+            self.dns_panel(),
             panel(column![
                 heading("NETWORK LISTENER", "网络监听", 20),
                 figure(self.listener_label()),

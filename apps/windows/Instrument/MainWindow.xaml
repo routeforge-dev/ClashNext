@@ -292,6 +292,29 @@
             </Border>
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
+                <TextBlock Text="// DNS OVERRIDES" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="应用级 DNS 覆写" Style="{StaticResource Section}"/>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                  <ComboBox x:Name="DnsEnable" Header="启用 DNS" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
+                    <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
+                  </ComboBox>
+                  <ComboBox x:Name="DnsIpv6" Header="DNS IPv6" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
+                    <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
+                  </ComboBox>
+                </StackPanel>
+                <TextBox x:Name="DnsUpstream" Header="DNS 上游" PlaceholderText="跟随订阅 · 多个地址用英文逗号分隔"
+                         IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="8192" TextChanged="DnsTextChanged"/>
+                <TextBlock x:Name="DnsStatus" Style="{StaticResource Reading}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DnsNote" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="DnsSave" Content="保存覆写" Style="{StaticResource PrimaryButton}" Click="SaveDns"/>
+                  <Button x:Name="DnsClear" Content="清除上游" Style="{StaticResource CutButton}" Click="ClearDnsUpstream"/>
+                  <Button x:Name="DnsDiscard" Content="放弃修改" Style="{StaticResource CutButton}" Click="DiscardDns"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
                 <TextBlock Text="// LISTENER / EDITION" Style="{StaticResource Eyebrow}"/>
                 <TextBlock Text="监听与发行版" Style="{StaticResource Section}"/>
                 <NumberBox x:Name="Port" Header="下次启动端口（0 为自动）" Value="0" Minimum="0" Maximum="65535" SpinButtonPlacementMode="Compact"/>
