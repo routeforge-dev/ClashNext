@@ -294,6 +294,7 @@ pub struct ProxyRuntime {
     rule_assets: RwLock<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)>,
     telemetry: Arc<Telemetry>,
     listener_addr: RwLock<Option<SocketAddr>>,
+    profile_listener_port: std::sync::OnceLock<u16>,
     host_takeover: RwLock<(bool, bool, bool)>,
     mode: AtomicU8,
     engine: AtomicU8,
@@ -329,6 +330,7 @@ impl ProxyRuntime {
             rule_assets: RwLock::new((None, None, None)),
             telemetry,
             listener_addr: RwLock::new(None),
+            profile_listener_port: std::sync::OnceLock::new(),
             host_takeover: RwLock::default(),
             mode: AtomicU8::new(encode_routing_mode(RoutingMode::Rule)),
             engine: AtomicU8::new(encode_engine_backend(EngineBackend::RustNative)),
@@ -604,6 +606,12 @@ impl ProxyRuntime {
         self.dns.read().clone()
     }
 
+    /// Hosts that bind from the profile cannot change ports through a policy reload.
+    /// Remember the requested port, including zero, not the OS-assigned address.
+    pub fn pin_profile_listener_port(&self, port: u16) -> io::Result<()> {
+        self.profile_listener_port.set(port).map_err(|_| io::Error::other("listener port already pinned"))
+    }
+
     pub(crate) fn check_listener(&self, listener: SocketAddr) -> io::Result<()> {
         self.policy.load().outbounds.ensure_not_listener(listener)
     }
@@ -691,6 +699,9 @@ impl ProxyRuntime {
                 "restart the control session to change profiles",
             )
             .into());
+        }
+        if self.profile_listener_port.get().is_some_and(|port| *port != profile.mixed_port) {
+            return Err(ConfigError::new("mixed-port", "restart required to change listener port").into());
         }
         if let Some(bound) = *self.listener_addr.read() {
             outbounds.ensure_not_listener(bound)?;
