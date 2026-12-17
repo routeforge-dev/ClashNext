@@ -27,11 +27,16 @@ import java.time.OffsetDateTime
 
 internal object CronBridge {
     init { System.loadLibrary("cn_profile_jni") }
-    external fun tick(source: ByteArray, request: ByteArray): ByteArray?
+    external fun tick(source: ByteArray, request: ByteArray, allowedGet: ByteArray?): ByteArray?
     val worker = Mutex()
 }
 
-internal class CronSession(val source: String, private val schedule: String) {
+internal class CronSession(val source: String, private val schedule: String, private val allowedGet: String? = null) {
+    fun execute(request: ByteArray): JSONObject {
+        val raw = checkNotNull(CronBridge.tick(source.encodeToByteArray(), request, allowedGet?.encodeToByteArray()))
+        return JSONObject(raw.decodeToString(throwOnInvalidSequence = true))
+    }
+
     private var checked: Long? = null
     private var attempted: Long? = null
     private var store = JSONObject()
@@ -106,11 +111,15 @@ internal fun LocalCronPanel() {
     var current by remember { mutableStateOf<CronSession?>(null) }
     var feedback by remember { mutableStateOf("未启动") }
     var notices by remember { mutableStateOf(false) }
+    var allowNetwork by remember { mutableStateOf(false) }
+    var endpoint by remember { mutableStateOf("") }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notices = it && activity.canNotify()
         if (!notices) feedback = "未获通知权限"
     }
     fun stop() {
+        allowNetwork = false
+        endpoint = ""
         current?.stop()
         current = null
         feedback = "已停止"
@@ -130,11 +139,15 @@ internal fun LocalCronPanel() {
                 if (request != null) {
                     val reply = withContext(Dispatchers.Default) {
                         CronBridge.worker.withLock {
-                            val bytes = checkNotNull(CronBridge.tick(session.source.encodeToByteArray(), request))
-                            JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+                            session.execute(request)
                         }
                     }
                     if (current !== session || activity.lifecycle.currentState != Lifecycle.State.RESUMED) break
+                    if (reply.optString("status") == "invalid_policy") {
+                        stop()
+                        feedback = "地址无效，请填写完整的公网 IPv4 HTTPS 地址。"
+                        break
+                    }
                     session.commit(reply, notices && activity.canNotify()).forEachIndexed { i, note ->
                         activity.deliverCron(i, note)
                     }
@@ -150,12 +163,25 @@ internal fun LocalCronPanel() {
         }
     }
     Panel("本地定时脚本", "LOCAL SCRIPTS") {
-        Reading("离线 / 仅前台 / 离页停止")
+        Reading("默认离线 / 仅前台 / 离页停止")
         OutlinedTextField(schedule, { if (it.length <= 1024) schedule = it }, Modifier.fillMaxWidth(),
             label = { Text("五字段 cron") }, singleLine = true, enabled = current == null)
         OutlinedTextField(source, { if (it.encodeToByteArray().size <= 262144) source = it },
             Modifier.fillMaxWidth().heightIn(min = 112.dp, max = 220.dp), label = { Text("本地脚本") },
             enabled = current == null)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("允许本次脚本访问指定地址", Modifier.weight(1f))
+            Switch(allowNetwork, { enabled ->
+                allowNetwork = enabled
+                if (!enabled) endpoint = ""
+            }, enabled = current == null)
+        }
+        if (allowNetwork) {
+            Reading("仅允许 GET 到下方公网 IPv4 地址（HTTPS / 443），不跟随重定向。请勿填写凭据。")
+            OutlinedTextField(endpoint, { if (it.encodeToByteArray().size <= 8192) endpoint = it },
+                Modifier.fillMaxWidth(), label = { Text("完整 HTTPS 地址（含路径）") },
+                singleLine = true, enabled = current == null)
+        }
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("允许本地通知", Modifier.weight(1f))
             Switch(notices, { enabled ->
@@ -169,8 +195,11 @@ internal fun LocalCronPanel() {
         }
         Reading(current?.status ?: feedback)
         if (current == null) {
-            Action("启动脚本", enabled = source.isNotBlank() && schedule.isNotBlank(), primary = true) {
-                if (activity.lifecycle.currentState == Lifecycle.State.RESUMED) current = CronSession(source, schedule)
+            Action("启动脚本", enabled = source.isNotBlank() && schedule.isNotBlank() &&
+                (!allowNetwork || endpoint.isNotBlank()), primary = true) {
+                if (activity.lifecycle.currentState == Lifecycle.State.RESUMED) {
+                    current = CronSession(source, schedule, endpoint.takeIf { allowNetwork })
+                }
             }
         } else Action("停止脚本") { stop() }
     }

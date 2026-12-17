@@ -5,6 +5,39 @@ import XCTest
 
 final class EndfieldCronTests: XCTestCase {
     @MainActor
+    func testNativeNetworkGrantIsScopedToOneJob() async throws {
+        let host = EndfieldCronHost.shared
+        let owner = UUID()
+        defer { host.stop(owner: owner) }
+        let script = """
+            $httpClient.get('https://fixture.invalid/', err => {
+                if (!err) throw Error();
+                $persistentStore.write('denied', 'outcome');
+                $notification.post('Ready');
+                $done();
+            });
+            """
+        for grant: String? in ["https://127.0.0.1/", "https://1.1.1.1/status", nil] {
+            let id = try XCTUnwrap(host.start(owner: owner, source: script, schedule: "* * * * *", allowedGet: grant))
+            XCTAssertEqual(host.job?.allowedGet, grant)
+            var notices: [String] = []
+            await host.tick(id: id, now: Date(timeIntervalSince1970: 120), foreground: { true },
+                            notificationsEnabled: { true }, deliver: { notices.append($0.title) })
+            if grant == "https://127.0.0.1/" {
+                XCTAssertEqual(host.job?.status, .invalidPolicy)
+                XCTAssertNil(host.job?.lastAttempt)
+                XCTAssertTrue(notices.isEmpty)
+            } else {
+                XCTAssertEqual(host.job?.status, .completed)
+                XCTAssertEqual(host.job?.store["outcome"], "denied")
+                XCTAssertEqual(notices, ["Ready"])
+            }
+            host.stop(owner: owner)
+            XCTAssertNil(host.job)
+        }
+    }
+
+    @MainActor
     func testMinuteDeduplicationAndErrorAdvanceFeedNextTick() async throws {
         let worker = RecordingCronWorker([
             .init(status: .notDue, attemptedMinute: nil, effects: nil),

@@ -15,6 +15,7 @@ import UIKit
 struct EndfieldCronTick: Sendable {
     let source: String
     let schedule: String
+    let allowedGet: String?
     let date: Date
     let lastAttempt: Int64?
     let store: [String: String]
@@ -47,6 +48,7 @@ struct EndfieldCronReply: Decodable, Sendable {
     enum Status: String, Decodable, Sendable {
         case notDue = "not_due", alreadyAttempted = "already_attempted", completed
         case scriptError = "script_error", invalidRequest = "invalid_request"
+        case invalidPolicy = "invalid_policy"
     }
 
     struct Effects: Decodable, Sendable {
@@ -97,6 +99,13 @@ private enum EndfieldCronFFI {
         let result: UnsafeMutablePointer<CChar>? = source.withUnsafeBytes { (sourceBytes: UnsafeRawBufferPointer) in
             bytes.withUnsafeBytes { (requestBytes: UnsafeRawBufferPointer) in
                 guard !Task.isCancelled else { return nil }
+                if let allowed = tick.allowedGet {
+                    return Data(allowed.utf8).withUnsafeBytes { (url: UnsafeRawBufferPointer) in
+                        cn_script_cron_get_tick_json(sourceBytes.bindMemory(to: UInt8.self).baseAddress, sourceBytes.count,
+                                                     requestBytes.bindMemory(to: UInt8.self).baseAddress, requestBytes.count,
+                                                     url.bindMemory(to: UInt8.self).baseAddress, url.count)
+                    }
+                }
                 return cn_script_cron_tick_json(sourceBytes.bindMemory(to: UInt8.self).baseAddress, sourceBytes.count,
                                                 requestBytes.bindMemory(to: UInt8.self).baseAddress, requestBytes.count)
             }
@@ -118,9 +127,10 @@ final class EndfieldCronHost {
         case scriptError = "上一次脚本执行失败"
         case invalidRequest = "无法运行：请检查五字段 cron"
         case bridgeError = "无法运行：脚本宿主返回异常"
+        case invalidPolicy = "地址无效，请填写完整的公网 IPv4 HTTPS 地址。"
         case storeLimit = "存储超出会话上限，已丢弃本次写入和通知"
 
-        var halted: Bool { self == .invalidRequest || self == .bridgeError }
+        var halted: Bool { self == .invalidRequest || self == .invalidPolicy || self == .bridgeError }
     }
 
     struct Job {
@@ -128,6 +138,7 @@ final class EndfieldCronHost {
         let owner: UUID
         let source: String
         let schedule: String
+        let allowedGet: String?
         var lastChecked: Int64?
         var lastAttempt: Int64?
         var store: [String: String] = [:]
@@ -153,9 +164,10 @@ final class EndfieldCronHost {
     }
 
     @discardableResult
-    func start(owner: UUID, source: String, schedule: String) -> UUID? {
+    func start(owner: UUID, source: String, schedule: String, allowedGet: String? = nil) -> UUID? {
         guard job == nil, Self.validSource(source), let schedule = Self.normalizedSchedule(schedule) else { return nil }
-        let next = Job(owner: owner, source: source, schedule: schedule)
+        if let allowedGet, allowedGet.isEmpty || allowedGet.utf8.count > 8192 { return nil }
+        let next = Job(owner: owner, source: source, schedule: schedule, allowedGet: allowedGet)
         job = next
         return next.id
     }
@@ -177,7 +189,7 @@ final class EndfieldCronHost {
         current.lastChecked = minute
         job = current
 
-        let input = EndfieldCronTick(source: current.source, schedule: current.schedule, date: now,
+        let input = EndfieldCronTick(source: current.source, schedule: current.schedule, allowedGet: current.allowedGet, date: now,
                                     lastAttempt: current.lastAttempt, store: current.store)
         let task = Task.detached(priority: .utility) { [run] in await run(input) }
         worker = task
@@ -192,6 +204,8 @@ final class EndfieldCronHost {
         switch reply.status {
         case .notDue, .alreadyAttempted:
             break
+        case .invalidPolicy:
+            job?.status = .invalidPolicy
         case .invalidRequest:
             job?.status = .invalidRequest
         case .scriptError, .completed:
@@ -234,6 +248,8 @@ struct EndfieldCronSettingsPlane: View {
     @State private var source = ""
     @State private var schedule = ""
     @State private var wantsNotices = false
+    @State private var allowNetwork = false
+    @State private var endpoint = ""
     @State private var noticesAuthorized = false
     @State private var permissionTask: Task<Void, Never>?
     let isSettingsSelected: @MainActor () -> Bool
@@ -277,6 +293,16 @@ struct EndfieldCronSettingsPlane: View {
                 .accessibilityLabel("本地脚本文本")
                 .disabled(ownJob != nil)
             InstrumentRule()
+            Toggle("允许本次脚本访问指定地址", isOn: $allowNetwork)
+                .toggleStyle(InstrumentToggleStyle())
+                .disabled(ownJob != nil)
+                .onChange(of: allowNetwork) { _, enabled in if !enabled { endpoint = "" } }
+            if allowNetwork {
+                Text("仅允许 GET 到下方公网 IPv4 地址（HTTPS / 443），不跟随重定向。请勿填写凭据。")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("完整 HTTPS 地址（含路径）", text: $endpoint)
+                    .font(.body.monospaced()).autocorrectionDisabled().disabled(ownJob != nil)
+            }
             Toggle("允许本页脚本发送本地通知", isOn: Binding(
                 get: { wantsNotices }, set: { setNotifications($0) }
             ))
@@ -287,15 +313,16 @@ struct EndfieldCronSettingsPlane: View {
             }
             InstrumentActionRow {
                 if ownJob != nil {
-                    Button("停止") { host.stop(owner: owner) }
+                    Button("停止") { stopJob() }
                         .buttonStyle(InstrumentButtonStyle())
                 } else {
                     Button("启动") {
                         guard foreground else { return }
-                        host.start(owner: owner, source: source, schedule: schedule)
+                        host.start(owner: owner, source: source, schedule: schedule, allowedGet: allowNetwork ? endpoint : nil)
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                     .disabled(host.job != nil || scenePhase != .active || !EndfieldCronHost.validSource(source)
+                              || (allowNetwork && (endpoint.isEmpty || endpoint.utf8.count > 8192))
                               || EndfieldCronHost.normalizedSchedule(schedule) == nil)
                 }
             }
@@ -312,18 +339,24 @@ struct EndfieldCronSettingsPlane: View {
                 try? await Task.sleep(for: .seconds(1))
             }
             // An obsolete task must not stop a replacement owned by this same page.
-            if ownJob?.id == id, !foreground { host.stop(owner: owner) }
+            if ownJob?.id == id, !foreground { stopJob() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { host.stop(owner: owner) }
+            if phase != .active { stopJob() }
         }
         .onReceive(NotificationCenter.default.publisher(for: willResignActive)) { _ in
-            host.stop(owner: owner)
+            stopJob()
         }
         .onDisappear {
-            host.stop(owner: owner)
+            stopJob()
             setNotifications(false)
         }
+    }
+
+    private func stopJob() {
+        host.stop(owner: owner)
+        allowNetwork = false
+        endpoint = ""
     }
 
     private func setNotifications(_ enabled: Bool) {

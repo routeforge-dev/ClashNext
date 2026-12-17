@@ -1,13 +1,11 @@
 use chrono::{DateTime, FixedOffset, Local, Timelike};
-use cn_script::{run_hosted, CronJob, Error, Event, FileHost, Host, Schedule, Store};
+use cn_script::{run_hosted, CronJob, Error, Event, ExactGet, FileHost, Host, Schedule, Store};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-mod network;
 
 #[derive(clap::Args)]
 pub(super) struct Args {
@@ -203,9 +201,9 @@ fn execute(
         Some(path) => read(&path)?,
         None => "{}".into(),
     };
-    let network = args.allow_get.map(network::Policy::new).transpose()?;
+    let network = args.allow_get.map(ExactGet::new).transpose()?;
     loop {
-        let http = network.as_ref().map(network::Policy::handler);
+        let http = network.as_ref().map(ExactGet::handler);
         let result = if let Some(job) = &mut job {
             let now = args.at.unwrap_or_else(|| Local::now().fixed_offset());
             job.tick(host, now, &source, &input, http)

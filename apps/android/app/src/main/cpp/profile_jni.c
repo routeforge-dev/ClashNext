@@ -25,10 +25,17 @@ static jbyteArray result(JNIEnv *env, char *json) {
 }
 #ifdef CN_ENABLE_NATIVE_SCRIPTS
 JNIEXPORT jbyteArray JNICALL Java_zone_routeforge_clashnext_android_CronBridge_tick(
-        JNIEnv *env, jobject self, jbyteArray source, jbyteArray request) {
+        JNIEnv *env, jobject self, jbyteArray source, jbyteArray request, jbyteArray url) {
     Bytes js = borrow(env, source, 256 * 1024);
     Bytes data = js.ptr ? borrow(env, request, 256 * 1024) : (Bytes){0};
-    char *json = data.ptr ? cn_script_cron_tick_json(js.ptr, js.len, data.ptr, data.len) : NULL;
+    Bytes allowed = data.ptr && url ? borrow(env, url, 8192) : (Bytes){0};
+    char *json = NULL;
+    if (allowed.ptr) {
+        json = cn_script_cron_get_tick_json(js.ptr, js.len, data.ptr, data.len, allowed.ptr, allowed.len);
+    } else if (data.ptr && !url) {
+        json = cn_script_cron_tick_json(js.ptr, js.len, data.ptr, data.len);
+    }
+    release(env, allowed);
     release(env, data);
     release(env, js);
     return result(env, json);
