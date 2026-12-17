@@ -1379,6 +1379,7 @@ fn run() -> Result<Option<Value>, String> {
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,
                                         settings_file: args.settings_file.clone(),
+                                        state_dir: Some(state.clone()),
                                     },
                                 )
                                 .await?;

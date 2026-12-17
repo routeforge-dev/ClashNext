@@ -148,6 +148,7 @@ impl Appearance {
 
 #[derive(Debug, Clone)]
 enum Message {
+    OutboundIpv6(Option<bool>),
     DnsEnable(Option<bool>),
     DnsIpv6(Option<bool>),
     DnsUpstream(String),
@@ -549,7 +550,7 @@ impl Dashboard {
         {
             return Task::none();
         }
-        if matches!(&message, Message::DnsEnable(_) | Message::DnsIpv6(_) | Message::DnsUpstream(_)
+        if matches!(&message, Message::OutboundIpv6(_) | Message::DnsEnable(_) | Message::DnsIpv6(_) | Message::DnsUpstream(_)
             | Message::DnsSave | Message::DnsDiscard) {
             if !self.can_edit_dns() { return Task::none(); }
             self.dns_note = "";
@@ -567,8 +568,18 @@ impl Dashboard {
                     return self.update(Message::Service(service::Action::Status));
                 }
             }
-            Message::DnsEnable(value) => self.dns_draft.enable = value,
-            Message::DnsIpv6(value) => self.dns_draft.ipv6 = value,
+            Message::OutboundIpv6(value) => {
+                self.dns_draft.outbound_ipv6 = value;
+                return self.update(Message::DnsSave);
+            }
+            Message::DnsEnable(value) => {
+                self.dns_draft.enable = value;
+                return self.update(Message::DnsSave);
+            }
+            Message::DnsIpv6(value) => {
+                self.dns_draft.ipv6 = value;
+                return self.update(Message::DnsSave);
+            }
             Message::DnsUpstream(value) => {
                 if value.len() <= 8192 { self.dns_draft.upstream = value; }
                 else { self.dns_note = "上游地址不能超过 8192 字节。"; }
@@ -578,9 +589,10 @@ impl Dashboard {
                 self.reading = true;
                 self.dns_note = "正在校验 DNS 覆写…";
                 let settings = self.dns_draft.clone();
+                let expected = self.settings.clone();
                 let source = self.source.clone();
                 return Task::perform(async move {
-                    tokio::task::spawn_blocking(move || settings.save(source.0, &source.1))
+                    tokio::task::spawn_blocking(move || settings.save(&expected, source.0, &source.1))
                         .await.unwrap_or(Err("校验失败，请重试。"))
                 }, Message::DnsSaved);
             }
@@ -1853,7 +1865,7 @@ impl Dashboard {
         let dirty = self.settings != self.dns_draft;
         let toggle = |name: &'static str, selected: Option<bool>, event: fn(Option<bool>) -> Message| {
             let choice = |label: &'static str, value| action(label, Tone::PanelChoice(selected == value),
-                (ready && selected != value).then(|| event(value)));
+                (ready && !dirty && selected != value).then(|| event(value)));
             row![caption(name).width(90), choice("跟随订阅", None), choice("开启", Some(true)),
                 choice("关闭", Some(false))].spacing(6).align_y(iced::Alignment::Center)
         };
@@ -1865,7 +1877,8 @@ impl Dashboard {
         panel(column![
             heading("DNS OVERRIDES", "应用级 DNS 覆写", 20),
             toggle("启用 DNS", self.dns_draft.enable, Message::DnsEnable),
-            toggle("DNS IPv6", self.dns_draft.ipv6, Message::DnsIpv6),
+            toggle("DNS AAAA", self.dns_draft.ipv6, Message::DnsIpv6),
+            toggle("节点 IPv6", self.dns_draft.outbound_ipv6, Message::OutboundIpv6),
             caption("DNS 上游"),
             row![if ready { upstream.on_input(Message::DnsUpstream) } else { upstream },
                 action("清除上游", Tone::Panel, (ready && !self.dns_draft.upstream.is_empty())

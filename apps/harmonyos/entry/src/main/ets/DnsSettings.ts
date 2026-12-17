@@ -12,19 +12,32 @@ interface RuntimeResult {
   effective: Record<string, boolean>;
 }
 
-// Only the two flat override keys cross the persistence and FFI boundaries.
+type SettingValue = boolean | string | number | string[] | Record<string, string>;
+const OTHER_KEYS: string[] = ['mode', 'mixed-port', 'log-level', 'dns.enable', 'dns.enhanced-mode',
+  'dns.listen', 'dns.fake-ip-range', 'dns.fake-ip-range6', 'dns.x-clashnext-exclude-simple-hostnames',
+  'dns.direct-nameserver', 'dns.default-nameserver', 'dns.fake-ip-filter', 'dns.nameserver-policy', 'hosts'];
 export class DnsSettings {
   readonly mode: string;
   readonly upstreams: string;
+  readonly outbound: string;
+  private readonly other: string;
 
-  constructor(mode: string = 'follow', upstreams: string = '') {
+  constructor(mode: string = 'follow', upstreams: string = '', outbound: string = 'follow', other: string = '{}') {
+    if (!['follow', 'on', 'off'].includes(outbound)) throw new Error('invalid outbound mode');
+    this.outbound = outbound;
+    this.other = other;
     if (!['follow', 'on', 'off'].includes(mode)) throw new Error('invalid DNS mode');
     this.mode = mode;
     this.upstreams = upstreams;
   }
 
+  edit(mode: string, upstreams: string, outbound: string = this.outbound): DnsSettings {
+    return new DnsSettings(mode, upstreams, outbound, this.other);
+  }
+
   json(): string {
-    const values: Record<string, boolean | string[]> = {};
+    const values = JSON.parse(this.other) as Record<string, SettingValue>;
+    if (this.outbound !== 'follow') values['ipv6'] = this.outbound === 'on';
     if (this.mode !== 'follow') values['dns.ipv6'] = this.mode === 'on';
     if (this.upstreams) {
       const servers = this.upstreams.split('\n');
@@ -37,7 +50,18 @@ export class DnsSettings {
   }
 
   static parse(text: string): DnsSettings {
-    const values = JSON.parse(text) as Record<string, boolean | string[]>;
+    const values = JSON.parse(text) as Record<string, SettingValue>;
+    if (!values || typeof values !== 'object' || Array.isArray(values) || JSON.stringify(values) !== text) {
+      throw new Error('invalid DNS settings');
+    }
+    const other: Record<string, SettingValue> = {};
+    for (const key of Object.keys(values)) {
+      if (key === 'ipv6' || key === 'dns.ipv6' || key === 'dns.nameserver') continue;
+      if (!OTHER_KEYS.includes(key)) throw new Error('unknown setting');
+      other[key] = values[key];
+    }
+    const outbound = values['ipv6'];
+    if (outbound !== undefined && typeof outbound !== 'boolean') throw new Error('invalid outbound mode');
     const ipv6 = values['dns.ipv6'];
     const servers = values['dns.nameserver'];
     if (ipv6 !== undefined && typeof ipv6 !== 'boolean') throw new Error('invalid DNS mode');
@@ -46,9 +70,10 @@ export class DnsSettings {
       throw new Error('invalid DNS list');
     }
     const result = new DnsSettings(ipv6 === undefined ? 'follow' : (ipv6 ? 'on' : 'off'),
-      Array.isArray(servers) ? servers.join('\n') : '');
-    // The private file is always written by json(). Never drop unknown or duplicate keys on edit.
-    if (result.json() !== text) throw new Error('invalid DNS settings');
+      Array.isArray(servers) ? servers.join('\n') : '', outbound === undefined ? 'follow' : (outbound ? 'on' : 'off'),
+      JSON.stringify(other));
+    // Validate upstream syntax here. The core validates the entire map before save or launch.
+    result.json();
     return result;
   }
 

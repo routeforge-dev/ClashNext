@@ -103,6 +103,15 @@ test('local DNS retains false, omits inherited keys and clears upstreams indepen
   }
 });
 
+test('changing DNS leaves outbound, routing mode and unexposed lists intact', () => {
+  const original = { mode: 'rule', ipv6: false, 'dns.ipv6': true, 'dns.fake-ip-filter': ['lan.test'] };
+  const settings = DnsSettings.parse(JSON.stringify(original));
+  const edited = settings.edit('off', '');
+  assert.deepEqual(JSON.parse(edited.json()), { ...original, 'dns.ipv6': false });
+  assert.deepEqual(JSON.parse(edited.edit('follow', '', 'follow').json()),
+    { mode: 'rule', 'dns.fake-ip-filter': ['lan.test'] });
+});
+
 test('runtime digest binds the composed UTF-8 output without changing the managed source or save identity', () => {
   const session = ProfileSession.reopen(base, digest, () => base, offline);
   const settings = new DnsSettings('off', servers);

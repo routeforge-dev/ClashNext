@@ -25,6 +25,8 @@ fn path() -> Result<PathBuf, &'static str> {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Settings {
+    extra: serde_json::Map<String, Value>,
+    pub outbound_ipv6: Option<bool>,
     pub enable: Option<bool>,
     pub ipv6: Option<bool>,
     pub upstream: String,
@@ -32,7 +34,8 @@ pub struct Settings {
 
 impl Settings {
     pub fn json(&self) -> Result<Value, &'static str> {
-        let mut values = json!({});
+        let mut values = Value::Object(self.extra.clone());
+        if let Some(value) = self.outbound_ipv6 { values["ipv6"] = json!(value); }
         if let Some(value) = self.enable { values["dns.enable"] = json!(value); }
         if let Some(value) = self.ipv6 { values["dns.ipv6"] = json!(value); }
         if !self.upstream.trim().is_empty() {
@@ -57,13 +60,17 @@ impl Settings {
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
-        let values: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        let values = cn_client::runtime_config::parse_settings(&bytes).map_err(|_| INVALID)?;
+        let mut extra = values.as_object().ok_or(INVALID)?.clone();
+        for key in ["ipv6", "dns.enable", "dns.ipv6", "dns.nameserver"] { extra.remove(key); }
         let upstream = match values.get("dns.nameserver") {
             None => String::new(),
             Some(list) => list.as_array().ok_or(INVALID)?.iter()
                 .map(|s| s.as_str().ok_or(INVALID)).collect::<Result<Vec<_>, _>>()?.join(", "),
         };
         let settings = Self {
+            extra,
+            outbound_ipv6: values["ipv6"].as_bool(),
             enable: values["dns.enable"].as_bool(),
             ipv6: values["dns.ipv6"].as_bool(),
             upstream,
@@ -73,18 +80,28 @@ impl Settings {
     }
 
     // Build a detached runtime first. No file or active runtime changes on rejection.
-    pub fn save(&self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
-        self.save_to(&path()?, format, source)
+    pub fn save(&self, expected: &Self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        self.save_checked(&path()?, expected, format, source)
     }
 
+    #[cfg(test)]
     fn save_to(&self, path: &Path, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        self.save_checked(path, &Self::read(path)?, format, source)
+    }
+
+    fn save_checked(&self, path: &Path, expected: &Self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        let dir = path.parent().ok_or(INVALID)?;
+        DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| INVALID)?;
+        let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
+        if Self::read(path)?.json()? != expected.json()? {
+            return Err("设置已在其他位置修改，请重新打开应用。");
+        }
         let (config, ir) = self.compose(format, source)?;
         let runtime = ProxyRuntime::from_profile(&ir).map_err(|_| INVALID)?;
         let bytes = serde_json::to_vec(&self.json()?).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let write = || -> io::Result<()> {
-            let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            // The sidecar lock covers validation through atomic replacement.
             let mut temp = tempfile::NamedTempFile::new_in(dir)?;
             temp.write_all(&bytes)?;
             temp.as_file().sync_all()?;
@@ -149,6 +166,21 @@ mod tests {
         applied.unwrap();
         assert_eq!(store.saved().unwrap().unwrap().bytes(), incoming);
         assert_eq!(store.last_applied().unwrap().unwrap().bytes(), incoming);
+    }
+
+    #[tokio::test]
+    async fn single_key_edits_preserve_other_settings_and_reject_stale_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.json");
+        std::fs::write(&path, br#"{"mode":"rule","ipv6":false,"dns.fake-ip-filter":["local.test"]}"#).unwrap();
+        let old = Settings::read(&path).unwrap();
+        let mut next = old.clone();
+        next.ipv6 = Some(true);
+        next.save_checked(&path, &old, "clash", profile::DEFAULT).unwrap();
+        assert!(old.save_checked(&path, &old, "clash", profile::DEFAULT).is_err());
+        assert_eq!(Settings::read(&path).unwrap().json().unwrap(), json!({
+            "mode":"rule", "ipv6":false, "dns.ipv6":true, "dns.fake-ip-filter":["local.test"]
+        }));
     }
 
     #[tokio::test]

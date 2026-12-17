@@ -73,15 +73,7 @@ pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
     if path == source || fs::canonicalize(&path).is_ok_and(|p| p == source) {
         return Err("settings must be separate from the subscription".into());
     }
-    let mut lock_name = path.as_os_str().to_owned();
-    lock_name.push(".lock");
-    let lock_path = PathBuf::from(lock_name);
-    if lock_path == source || fs::symlink_metadata(&lock_path).is_ok_and(|m| !m.is_file()) {
-        return Err("invalid settings lock".into());
-    }
-    let lock = fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
-        .open(lock_path).map_err(|_| "cannot open settings lock")?;
-    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| "settings busy")?;
+    let _lock = cn_client::runtime_config::lock_settings(&path, Some(&source))?;
     let existing = path.try_exists().map_err(|_| "cannot inspect settings")?;
     let mut local = if existing { read_settings(&path)? } else { json!({}) };
     let map = local.as_object_mut().ok_or("invalid settings")?;

@@ -114,7 +114,7 @@ impl ProxyRuntime {
         feed.set(updates)
             .map_err(|_| ConfigError::new("tail-control", "control already active"))?;
         let bootstrap = Arc::new(crate::bootstrap::BootstrapDns::from_dns_config(
-            &profile.dns,
+            &crate::bootstrap::BootstrapDns::node_config(&profile),
             &roots,
         ));
         let runtime = Self::new_with_roots(Arc::new(rules), Arc::new(table), roots);

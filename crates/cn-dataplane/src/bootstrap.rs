@@ -331,6 +331,13 @@ impl BootstrapDns {
         }
     }
 
+    // The listener follows dns.ipv6; node lookups also honor outbound IPv6.
+    pub(crate) fn node_config(profile: &cn_ir::model::IrProfile) -> DnsConfig {
+        let mut dns = profile.dns.clone();
+        dns.ipv6 &= profile.ipv6;
+        dns
+    }
+
     /// Compiles bootstrap DNS state from `profile.dns` and `roots`.
     /// Named encrypted upstreams use only the profile's numeric bootstrap servers.
     pub fn from_dns_config(dns: &DnsConfig, roots: &RootCertStore) -> Self {
@@ -793,6 +800,22 @@ mod tests {
         let bootstrap = BootstrapDns::for_tun(&cfg, dns.direct_upstream());
         assert!(!bootstrap.allow_system_fallback);
         assert!(matches!(bootstrap.upstreams.as_slice(), [UpstreamEndpoint::Tls { .. }]));
+    }
+
+    #[tokio::test]
+    async fn outbound_ipv6_does_not_rewrite_listener_policy() {
+        for outbound in [true, false] {
+            for queries in [true, false] {
+                let mut profile = cn_ir::model::IrProfile::default();
+                profile.ipv6 = outbound;
+                profile.dns.ipv6 = queries;
+                let config = BootstrapDns::node_config(&profile);
+                let resolver = BootstrapDns::from_dns_config(&config, &RootCertStore::empty());
+                assert_eq!(resolver.ipv6, outbound && queries);
+                assert_eq!(profile.dns.ipv6, queries);
+                if !resolver.ipv6 { assert!(!resolver.allow_system_fallback); }
+            }
+        }
     }
 
     #[tokio::test]

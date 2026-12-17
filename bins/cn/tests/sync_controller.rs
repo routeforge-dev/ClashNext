@@ -77,6 +77,38 @@ fn http_req(
 }
 
 #[test]
+fn controller_reloads_host_settings_and_preserves_live_mode_on_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    let original = "mixed-port: 0\nsecret: local-test\nmode: rule\nrules: ['MATCH,REJECT']\n";
+    fs::write(&source, original).unwrap();
+    fs::write(&settings, br#"{"mode":"global","dns.ipv6":false}"#).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["proxy", "serve", "--http-controller", "127.0.0.1:0", "--profile"])
+        .arg(&source).arg("--settings-file").arg(&settings)
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let _daemon = Daemon(child);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+    let line = rx.recv_timeout(WAIT).unwrap().unwrap().unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    let addr = ready["http_controller"].as_str().unwrap().parse().unwrap();
+    let call = |method, body: Option<&Value>| http_req(addr, method, "/configs", Some("local-test"), body);
+    assert_eq!(call("GET", None).1["mode"], "global");
+    let refreshed = original.replace("MATCH,REJECT", "MATCH,DIRECT");
+    fs::write(&source, &refreshed).unwrap();
+    fs::write(&settings, br#"{"mode":"direct","dns.ipv6":true}"#).unwrap();
+    assert_eq!(call("PUT", Some(&json!({"settings_file":"ignored.json"}))).0, 204);
+    assert_eq!(call("GET", None).1["mode"], "direct");
+    fs::write(&settings, br#"{"mode":"rule","dns.ipv6":42}"#).unwrap();
+    assert_eq!(call("PUT", None).0, 400);
+    assert_eq!(call("GET", None).1["mode"], "direct");
+    assert_eq!(fs::read_to_string(&source).unwrap(), refreshed);
+}
+
+#[test]
 fn http_controller_and_cnrb_mmap_work_end_to_end_on_cn_proxy() {
     let rules_src = temp("rules-src.yaml");
     let cnrb_file = temp("compiled.cnrb");

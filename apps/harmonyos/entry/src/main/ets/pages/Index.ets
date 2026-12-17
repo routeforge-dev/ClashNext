@@ -418,10 +418,10 @@ struct Index {
     return this.dnsReady && !this.dnsLocked && !this.busy && !this.vpnAction && !this.view;
   }
 
-  private saveDns(mode: string, servers: string, updateDraft: boolean): void {
+  private saveDns(mode: string, servers: string, updateDraft: boolean, outbound: string = this.dns.outbound): void {
     if (!this.dnsEditable()) return;
     try {
-      const candidate = new DnsSettings(mode, servers);
+      const candidate = this.dns.edit(mode, servers, outbound);
       const runtime = this.dns.save(candidate, (value: DnsSettings): RuntimeConfig => this.previewDns(value),
         (): boolean => this.offline(), (): DnsSettings => this.readDns(),
         (text: string): void => replaceFile(this.context.filesDir + DNS_SETTINGS, text));
@@ -1311,6 +1311,12 @@ struct Index {
   }
 
   @Builder
+  nodeMode(label: string, mode: string) {
+    EfAction({ label: label, selected: this.dnsReady && this.dns.outbound === mode, actionEnabled: this.dnsEditable(),
+      onPress: () => this.saveDns(this.dns.mode, this.dns.upstreams, false, mode) }).layoutWeight(1)
+  }
+
+  @Builder
   dnsMode(label: string, mode: string) {
     EfAction({ label: label, selected: this.dnsReady && this.dns.mode === mode, actionEnabled: this.dnsEditable(),
       onPress: () => this.saveDns(mode, this.dns.upstreams, false) }).layoutWeight(1)
@@ -1324,7 +1330,13 @@ struct Index {
       if (this.dnsLocked || this.view || this.vpnAction) {
         Detail({ value: 'VPN 运行中或状态未确认，断开后才能修改 DNS。' })
       }
-      Text('IPv6 解析').fontColor($r('app.color.ink'))
+      Text('节点 IPv6').fontColor($r('app.color.ink'))
+      Row({ space: 6 }) {
+        this.nodeMode('跟随配置', 'follow')
+        this.nodeMode('开', 'on')
+        this.nodeMode('关', 'off')
+      }.width('100%')
+      Text('DNS AAAA 解析').fontColor($r('app.color.ink'))
       Row({ space: 6 }) {
         this.dnsMode('跟随配置', 'follow')
         this.dnsMode('开', 'on')
