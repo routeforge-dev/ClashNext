@@ -4,9 +4,18 @@ import WidgetKit
 
 // Endfield palette: paper / ink, one accent used only as a fill.
 private enum WidgetPalette {
-    static let paper = Color(.sRGB, red: 0xF4 / 255, green: 0xF4 / 255, blue: 0xF2 / 255, opacity: 1)
-    static let ink = Color(.sRGB, red: 0x19 / 255, green: 0x19 / 255, blue: 0x19 / 255, opacity: 1)
-    static let accent = Color(.sRGB, red: 0xEB / 255, green: 0xE6 / 255, blue: 0x00 / 255, opacity: 1)
+    static let ink = Color.primary
+    static let onSignal = Color(.sRGB, white: 0.086, opacity: 1)
+    static func paper(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? rgb(0x1D1F27) : rgb(0xF6F5F0)
+    }
+    static func accent(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? rgb(0xD6D119) : rgb(0xE5DF19)
+    }
+    private static func rgb(_ value: UInt32) -> Color {
+        Color(.sRGB, red: Double(value >> 16) / 255, green: Double(value >> 8 & 255) / 255,
+              blue: Double(value & 255) / 255, opacity: 1)
+    }
 }
 
 struct TunnelEntry: TimelineEntry {
@@ -45,7 +54,7 @@ struct TunnelStatusWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: Self.kind, provider: TunnelStatusProvider()) { entry in
             TunnelStatusView(entry: entry)
-                .containerBackground(for: .widget) { WidgetPalette.paper }
+                .containerBackground(for: .widget) { WidgetPaper() }
         }
         .configurationDisplayName("ClashNext 连接")
         .description("显示系统隧道的真实状态，并可一键连接或断开。")
@@ -61,7 +70,13 @@ struct TunnelStatusWidget: Widget {
     }
 }
 
+private struct WidgetPaper: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View { WidgetPalette.paper(scheme) }
+}
+
 struct TunnelStatusView: View {
+    @Environment(\.colorScheme) private var scheme
     let entry: TunnelEntry
     @Environment(\.widgetFamily) private var family
 
@@ -90,13 +105,13 @@ struct TunnelStatusView: View {
 
     private var status: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("CLASHNEXT")
+            Text("// CLASHNEXT")
                 .font(.caption2.weight(.semibold))
-                .tracking(1.2)
+                .tracking(0)
                 .foregroundStyle(WidgetPalette.ink.opacity(0.6))
             HStack(spacing: 8) {
                 Rectangle()
-                    .fill(phase == .connected ? WidgetPalette.accent : WidgetPalette.paper)
+                    .fill(phase == .connected ? WidgetPalette.accent(scheme) : Color.clear)
                     .overlay(Rectangle().strokeBorder(WidgetPalette.ink, lineWidth: 1.5))
                     .frame(width: 12, height: 12)
                     .accessibilityHidden(true)
@@ -124,13 +139,21 @@ struct TunnelStatusView: View {
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .overlay(Rectangle().strokeBorder(WidgetPalette.ink, lineWidth: 1.5))
         } else {
+            let ink = phase.isActive ? WidgetPalette.ink : WidgetPalette.onSignal
             Button(intent: ToggleConnectionIntent()) {
                 Text(phase.isActive ? "断开" : "连接")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(WidgetPalette.ink)
-                    .frame(maxWidth: .infinity, minHeight: 32)
-                    .background(phase.isActive ? WidgetPalette.paper : WidgetPalette.accent)
-                    .overlay(Rectangle().strokeBorder(WidgetPalette.ink, lineWidth: 1.5))
+                    .foregroundStyle(ink)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(phase.isActive ? WidgetPalette.paper(scheme) : WidgetPalette.accent(scheme))
+                    .overlay(Rectangle().strokeBorder(ink.opacity(0.85), lineWidth: 1).padding(3))
+                    .overlay(alignment: .topTrailing) {
+                        HStack(spacing: 3) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                Rectangle().fill(ink.opacity(0.32)).frame(width: 1, height: 6).rotationEffect(.degrees(36))
+                            }
+                        }.padding(6).accessibilityHidden(true).allowsHitTesting(false)
+                    }
             }
             .buttonStyle(.plain)
         }

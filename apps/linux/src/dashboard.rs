@@ -433,13 +433,13 @@ impl Dashboard {
                 jobs.push(Task::perform(desktop::system_dark(), Message::SystemDark));
             }
         }
-        self.tray.publish(format!(
-            "ClashNext · {} · {} · {} · systemd {}",
-            if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "仅本地端口" },
-            if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
-            self.sample.mode,
-            self.service_state
-        ));
+        self.tray.publish(serde_json::json!({
+            "dark": self.dark(), "running": self.listener_running(), "can_start": self.can_start(),
+            "state": self.connection_state(), "listener": if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
+            "scope": if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "仅本地端口" },
+            "system": self.proxy_backend.is_supported(), "mode": self.sample.mode,
+            "service": self.service_state, "up": self.sample.traffic.up_bps, "down": self.sample.traffic.down_bps,
+        }).to_string());
         let mut request = self.takeover_inbox.as_ref().and_then(desktop::TakeoverInbox::receive);
         while let Some(key) = request.take().or_else(|| self.tray.actions.try_recv().ok()) {
             let action = match key.as_str() {
@@ -1080,6 +1080,7 @@ impl Dashboard {
         .spacing(8)
         .padding([6, 10])
         .align_y(iced::Alignment::Center);
+        let toolbar = container(toolbar).width(Length::Fill).style(ui::command);
         container(column![command, row![rail, body].height(Length::Fill), toolbar])
             .width(Length::Fill)
             .height(Length::Fill)

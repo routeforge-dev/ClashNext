@@ -18,7 +18,7 @@ private const val MISSING = "未采样"
 private const val CONNECT = "zone.routeforge.clashnext.android.widget.CONNECT"
 private const val DISCONNECT = "zone.routeforge.clashnext.android.widget.DISCONNECT"
 
-internal data class WidgetReading(val phase: Phase, val mode: String, val exit: String)
+internal data class WidgetReading(val phase: Phase, val mode: String, val exit: String, val scope: String? = null)
 
 // One current connection's observed exit is a sample, not a global route.
 private fun observedExit(snapshot: JSONObject): String? {
@@ -36,7 +36,13 @@ private fun observedExit(snapshot: JSONObject): String? {
 internal fun widgetReading(state: VpnState): WidgetReading {
     val snapshot = state.snapshot?.takeIf { state.phase == Phase.Live }
     val mode = (snapshot?.opt("mode") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-    return WidgetReading(state.phase, mode ?: MISSING, snapshot?.let(::observedExit) ?: MISSING)
+    val takeover = snapshot?.optJSONObject("takeover")
+    val scope = when {
+        takeover?.optBoolean("tun_active") == true -> "增强模式"
+        takeover?.optBoolean("proxy_listening") == true -> "本地端口"
+        else -> null
+    }
+    return WidgetReading(state.phase, mode ?: MISSING, snapshot?.let(::observedExit) ?: MISSING, scope)
 }
 
 /** Home-screen widget: real phase, routing mode and one observed exit sample. */
@@ -66,7 +72,8 @@ class ConnectionWidget : AppWidgetProvider() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 val views = RemoteViews(context.packageName, R.layout.widget_connection).apply {
                     setTextViewText(R.id.widget_state, tileLabel(reading.phase))
-                    setTextViewText(R.id.widget_policy, "出站模式  ${reading.mode}")
+                    val scope = reading.scope ?: "出站模式"
+                    setTextViewText(R.id.widget_policy, "$scope / ${reading.mode}")
                     setTextViewText(R.id.widget_exit, "出口样本  ${reading.exit}")
                     setTextViewText(R.id.widget_action, label)
                     setBoolean(R.id.widget_action, "setEnabled", enabled)

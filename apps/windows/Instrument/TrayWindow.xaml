@@ -3,12 +3,20 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <StackPanel Background="{ThemeResource CommandBrush}" Padding="16,10" Spacing="2">
       <TextBlock Text="// QUICK CONTROLS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandInkBrush}"/>
-      <TextBlock x:Name="Brand" Text="快捷控制" Foreground="{ThemeResource CommandInkBrush}" FontSize="22" FontWeight="Bold" AutomationProperties.HeadingLevel="Level1"/>
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="Brand" Text="ClashNext" Foreground="{ThemeResource CommandInkBrush}" FontSize="22" FontWeight="Bold" AutomationProperties.HeadingLevel="Level1"/>
+        <Border Grid.Column="1" Background="{ThemeResource CommandChipBrush}" Padding="8,3" BorderBrush="{ThemeResource CommandInkBrush}" BorderThickness="1" VerticalAlignment="Center">
+          <TextBlock x:Name="PhaseReading" Foreground="{ThemeResource CommandInkBrush}" FontWeight="SemiBold"/>
+        </Border>
+      </Grid>
     </StackPanel>
     <ScrollViewer Grid.Row="1">
       <Border Style="{StaticResource Module}">
         <StackPanel Spacing="8">
-          <TextBlock x:Name="Reading" Style="{StaticResource Reading}"/>
+          <TextBlock Text="// CONNECTION" Style="{StaticResource Eyebrow}" CharacterSpacing="0"/>
+          <TextBlock x:Name="Reading" Style="{StaticResource Caption}"/>
+          <TextBlock Text="// ROUTING" Style="{StaticResource Eyebrow}" CharacterSpacing="0"/>
           <StackPanel Orientation="Horizontal" Spacing="6" x:Name="ModeButtons">
             <Button Content="规则" Style="{StaticResource CutButton}" Tag="rule" Click="ModeClick"/>
             <Button Content="全局" Style="{StaticResource CutButton}" Tag="global" Click="ModeClick"/>
@@ -19,6 +27,7 @@
             <Button x:Name="ProxyButton" Style="{StaticResource CutButton}" Click="SystemToggle"/>
           </StackPanel>
           <Button x:Name="TunButton" Style="{StaticResource CutButton}" Click="TunToggle" IsEnabled="False"/>
+          <Border BorderBrush="{ThemeResource LineBrush}" BorderThickness="0,1,0,0"/>
           <Expander Header="切换当前组成员" HorizontalAlignment="Stretch" CornerRadius="0">
             <StackPanel x:Name="Choices" Spacing="4"/>
           </Expander>

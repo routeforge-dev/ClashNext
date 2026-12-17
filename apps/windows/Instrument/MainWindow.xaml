@@ -310,7 +310,9 @@
           <Button Content="直连" Tag="direct" Style="{StaticResource CutButton}" Click="QuickMode"/>
         </StackPanel>
         <Button Content="工具" Tag="4" Style="{StaticResource CutButton}" Click="Jump"/>
-        <TextBlock x:Name="QuickState" VerticalAlignment="Center" Margin="8,0" Style="{StaticResource Caption}"/>
+        <Border VerticalAlignment="Center" Margin="4,0" Padding="8,3" Background="{ThemeResource CommandBrush}" BorderBrush="{ThemeResource LineBrush}" BorderThickness="1">
+          <TextBlock x:Name="QuickState" Style="{StaticResource Caption}" Foreground="{ThemeResource CommandInkBrush}"/>
+        </Border>
         <ComboBox AutomationProperties.Name="外观" VerticalAlignment="Center" SelectedIndex="{Binding SelectedIndex, ElementName=ThemeChoice, Mode=TwoWay}">
           <ComboBoxItem Content="跟随系统"/><ComboBoxItem Content="浅色"/><ComboBoxItem Content="深色"/>
         </ComboBox>

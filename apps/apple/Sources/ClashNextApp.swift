@@ -23,6 +23,8 @@ struct ClashNextApp: App {
         #if os(macOS)
         MenuBarExtra {
             MacRouteStatusMenu(store: store)
+                .preferredColorScheme(appearance.scheme)
+                .tint(.primary)
         } label: {
             let running = store.isSystemTunnelConnected || store.isLocalRuntimeRunning
             let rate = InstrumentFormat.rate(store.snapshot?.traffic.down_bps)
@@ -32,7 +34,7 @@ struct ClashNextApp: App {
                 .accessibilityLabel(menuRate ? "\(status) / 下载 \(rate)" : status)
             if menuRate { Text(rate).monospacedDigit().accessibilityHidden(true) }
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
         #endif
     }
 }

@@ -1,4 +1,5 @@
 """Embedded Ayatana StatusNotifierItem. The window owns all proxy operations."""
+import json
 import os
 import stat
 import sys
@@ -9,7 +10,8 @@ import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
-from gi.repository import AyatanaAppIndicator3 as Indicator, GLib, Gtk
+gi.require_version('Gdk', '3.0')
+from gi.repository import AyatanaAppIndicator3 as Indicator, Gdk, GLib, Gtk
 
 icon_path = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 icon_name = str(icon_path) if icon_path and icon_path.is_file() else 'network-transmit-receive'
@@ -25,27 +27,117 @@ def item(parent, label, action=None):
     return entry
 
 
-status = item(menu, 'ClashNext')
-status.set_sensitive(False)
-for label, key in [('规则模式', 'rule'), ('全局模式', 'global'), ('直连模式', 'direct')]:
-    item(menu, label, key)
-takeover = Gtk.Menu()
-item(menu, '接管方式').set_submenu(takeover)
-item(takeover, '仅本地端口', 'local-port')
-item(takeover, '系统代理…', 'system-proxy')
+panel = Gtk.Window(title='ClashNext / 快捷控制')
+panel.set_name('quick')
+panel.set_default_size(352, -1)
+panel.set_resizable(False)
+panel.set_keep_above(True)
+panel.set_skip_taskbar_hint(True)
+panel.set_position(Gtk.WindowPosition.MOUSE)
+panel.connect('delete-event', lambda window, event: window.hide_on_delete())
+panel.connect('key-press-event', lambda window, event: event.keyval == Gdk.KEY_Escape and window.hide_on_delete())
+style = Gtk.CssProvider()
+style.load_from_data(b'''
+#quick { background: #f6f5f0; color: #1e2027; }
+#quick.dark { background: #15161c; color: #ecedef; }
+#quick label { color: inherit; }
+#quick button label { color: inherit; }
+#quick #command { background: #33353d; color: #ecedef; padding: 12px 16px; font-weight: bold; }
+#quick.dark #command { background: #2c2f3b; }
+#quick #flow { font-weight: bold; font-size: 16px; }
+#quick button { background: #eceae2; color: #1e2027; border: 1px solid #898783;
+  padding: 3px 9px; min-height: 36px; border-radius: 0; box-shadow: none; text-shadow: none; }
+#quick.dark button { background: #262935; color: #ecedef; border-color: #a9adb8; }
+#quick button.current, #quick button:hover { background: #e5df19; color: #161616;
+  border-color: #161616; box-shadow: inset 0 0 0 2px #e5df19, inset 0 0 0 3px #464524; }
+#quick.dark button.current, #quick.dark button:hover { background: #d6d119; color: #161616;
+  border-color: #161616; box-shadow: inset 0 0 0 2px #d6d119, inset 0 0 0 3px #464524; }
+#quick button:focus { outline: 2px solid currentColor; outline-offset: -5px; }
+#quick button:disabled { opacity: 0.5; }
+''')
+Gtk.StyleContext.add_provider_for_screen(panel.get_screen(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+panel.add(body)
+header = Gtk.Label(label='// CLASHNEXT', xalign=0)
+header.set_name('command')
+body.pack_start(header, False, False, 0)
+controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+controls.set_border_width(14)
+body.pack_start(controls, True, True, 0)
+
+
+def reading(value):
+    label = Gtk.Label(label=value, xalign=0)
+    label.set_line_wrap(True)
+    label.set_max_width_chars(36)
+    controls.pack_start(label, False, False, 0)
+    return label
+
+
+connection = reading('等待运行状态')
+flow = reading('')
+flow.set_name('flow')
+keys = {}
+
+
+def send(button, command):
+    print(command, flush=True)
+    if command in ('system-proxy', 'tun', 'show'):
+        panel.hide()
+
+
+def buttons(entries):
+    row = Gtk.Box(spacing=6, homogeneous=True)
+    for label, key in entries:
+        button = Gtk.Button(label=label)
+        button.connect('clicked', send, key)
+        row.pack_start(button, True, True, 0)
+        keys[key] = button
+    controls.pack_start(row, False, False, 0)
+
+
+modes = [('规则', 'rule'), ('全局', 'global'), ('直连', 'direct')]
+choices = [('仅本地端口', 'local-port'), ('系统代理', 'system-proxy')]
 tun_socket = Path('/run/clashnext-tun.sock')
 try:
     info = tun_socket.lstat()
     if (stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o660
             and info.st_uid == 0 and os.geteuid() != 0 and os.access(tun_socket, os.W_OK)):
-        item(takeover, '增强模式…', 'tun')
+        choices.append(('增强模式', 'tun'))
 except OSError:
     pass
+reading('// ROUTING   路由模式')
+buttons(modes)
+reading('// TAKEOVER   接管方式')
+buttons(choices)
+controls.pack_start(Gtk.Separator(), False, False, 1)
+buttons([('连接', 'core'), ('打开主窗口', 'show')])
+keys['core'].set_sensitive(False)
+
+
+def show_panel(_):
+    panel.show_all()
+    panel.present()
+    keys['show'].grab_focus()
+
+
+status = item(menu, 'ClashNext')
+status.set_sensitive(False)
+item(menu, '快捷控制').connect('activate', show_panel)
+menu.append(Gtk.SeparatorMenuItem())
+for label, key in [('规则模式', 'rule'), ('全局模式', 'global'), ('直连模式', 'direct')]:
+    item(menu, label, key)
+takeover = Gtk.Menu()
+item(menu, '接管方式').set_submenu(takeover)
+for label, key in choices:
+    item(takeover, label if key == 'local-port' else label + '…', key)
 pages = Gtk.Menu()
 item(menu, '打开页面').set_submenu(pages)
 for index, label in enumerate(('首页', '策略', '连接', '配置', '高级功能', '设置')):
     item(pages, label, str(index))
 item(menu, '显示主窗口', 'show')
+service_status = item(menu, 'systemd / …')
+service_status.set_sensitive(False)
 item(menu, '启动用户服务', 'start')
 item(menu, '启停窗口本地核心', 'core')
 item(menu, '停止用户服务', 'stop')
@@ -55,9 +147,46 @@ indicator.set_menu(menu)
 indicator.set_status(Indicator.IndicatorStatus.ACTIVE)
 
 
+def rate(n):
+    for unit in ('B/s', 'KiB/s', 'MiB/s'):
+        if n < 1024:
+            return f'{n:.0f} {unit}' if unit == 'B/s' else f'{n:.1f} {unit}'
+        n /= 1024
+    return f'{n:.1f} GiB/s'
+
+
+def mark(widget, name, enabled):
+    context = widget.get_style_context()
+    (context.add_class if enabled else context.remove_class)(name)
+
+
+def update(data):
+    mark(panel, 'dark', data['dark'])
+    header.set_text('// CLASHNEXT   /   ' + data['state'])
+    connection.set_text(data['scope'] + '   │   ' + data['listener'])
+    flow.set_text('↑ ' + rate(data['up']) + '    ↓ ' + rate(data['down']))
+    status.set_label('ClashNext / ' + data['state'] + ' / ' + data['scope'] + ' / ' + data['mode'])
+    service_status.set_label('systemd / ' + data['service'])
+    for label, key in modes + choices:
+        selected = key == data['mode'] or label == data['scope']
+        mark(keys[key], 'current', selected)
+        keys[key].set_label(('✓ ' if selected else '') + label)
+    keys['core'].set_label('断开' if data['running'] else '连接')
+    keys['core'].set_sensitive(data['running'] or data['can_start'])
+    mark(keys['core'], 'current', not data['running'] and data['can_start'])
+    keys['system-proxy'].set_sensitive(data['system'] and data['running'] and data['can_start'])
+    if 'tun' in keys:
+        keys['tun'].set_sensitive(data['running'] and data['can_start'])
+    return False
+
+
 def receive():
     for line in sys.stdin:
-        GLib.idle_add(status.set_label, line.strip())
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        GLib.idle_add(update, data)
     GLib.idle_add(Gtk.main_quit)
 
 

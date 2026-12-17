@@ -238,64 +238,80 @@ struct MacRouteStatusMenu: View {
     let store: ClashNextStore
     @Environment(\.openWindow) private var openWindow
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        Button("打开 ClashNext") { showWindow() }
-        Menu("打开页面") {
-            ForEach(WorkbenchSection.allCases) { page in
-                Button(page.rawValue) { showWindow(page) }
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let phase = store.connectionPhase
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
+                Text("ClashNext").font(.headline.width(.expanded))
+                Spacer()
+                Text(phase.label).font(.caption.bold()).lineLimit(1)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
             }
-        }
-
-        Divider()
-
-        Section("运行状态") {
-            let local = store.isLocalRuntimeRunning
-            Text(local ? "本地代理 / 127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
-            Text(store.systemTunnelStatusLabel)
-            Text("下载 \(InstrumentFormat.rate(store.snapshot?.traffic.down_bps)) / 上传 \(InstrumentFormat.rate(store.snapshot?.traffic.up_bps))")
-            QuickTakeoverMenu(store: store)
-            Button(store.connectionPhase == .on ? "断开" : "连接") {
-                Task { await store.toggleConnection() }
-            }
-            .disabled(!store.canToggleConnection)
-        }
-
-        Section("路由") {
-            Picker("路由模式", selection: Binding(
-                get: { store.activeMode },
-                set: { option in Task { await store.setRoutingMode(option) } }
-            )) {
-                ForEach(RoutingModeOption.allCases) { option in
-                    Text(option.title).tag(option)
-                }
-            }
-            .pickerStyle(.menu)
-
-            if let group = store.snapshot?.orderedGroups.first(where: { $0.isSelectable }) {
-                Picker(group.name, selection: Binding(
-                    get: { group.now },
-                    set: { member in Task { await store.selectGroupMember(group: group.name, member: member) } }
-                )) {
-                    ForEach(group.all, id: \.self) { member in Text(member).tag(member) }
-                }
-                .pickerStyle(.menu)
-            }
-
-            Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
-        }
-
-        let sessions = Array(store.filteredConnections.prefix(3))
-        if !sessions.isEmpty {
-            Section("活跃连接") {
-                ForEach(sessions) { connection in
-                    Text("\(connection.displayDestination) / \(InstrumentFormat.rate(connection.download_bps + connection.upload_bps))")
-                }
-            }
-        }
+            .padding(14).foregroundStyle(InstrumentPalette.commandInk).background(palette.command)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    InstrumentEyebrow("CONNECTION")
+                    HStack {
+                        QuickTakeoverMenu(store: store)
+                        Spacer()
+                        Button(CoreStatusCard.switchTitle(phase)) { Task { await store.toggleConnection() } }
+                            .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                            .disabled(!store.canToggleConnection)
+                    }
+                    if case .failed(let reason) = phase { Text(reason).font(.caption) }
+                    Text(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
+                    Text(store.systemTunnelStatusLabel).font(.caption).foregroundStyle(palette.inkSecondary)
+                    Text("↓ \(InstrumentFormat.rate(store.snapshot?.traffic.down_bps))   /   ↑ \(InstrumentFormat.rate(store.snapshot?.traffic.up_bps))")
+                        .font(.headline.monospacedDigit())
+                    InstrumentRule()
+                    InstrumentEyebrow("ROUTING")
+                    RoutingModeSelectorStrip(store: store)
+                    if let group = store.snapshot?.orderedGroups.first(where: { $0.isSelectable }) {
+                        Picker(group.name, selection: Binding(
+                            get: { group.now },
+                            set: { member in Task { await store.selectGroupMember(group: group.name, member: member) } }
+                        )) {
+                            ForEach(group.all, id: \.self) { member in Text(member).tag(member) }
+                        }.pickerStyle(.menu)
+                    }
+                    Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
+                        .buttonStyle(InstrumentButtonStyle()).disabled(!store.isLocalRuntimeRunning)
+                    let sessions = Array(store.filteredConnections.prefix(3))
+                    if !sessions.isEmpty {
+                        InstrumentRule()
+                        InstrumentEyebrow("CONNECTIONS")
+                        ForEach(sessions) { connection in
+                            HStack {
+                                Text(connection.displayDestination).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Text(InstrumentFormat.rate(connection.download_bps + connection.upload_bps)).monospacedDigit()
+                            }.font(.caption).privacySensitive()
+                        }
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: min(380, (NSScreen.main?.visibleFrame.height ?? 640) * 0.56))
+            InstrumentRule()
+            HStack {
+                Button("打开 ClashNext") { showWindow() }.buttonStyle(InstrumentButtonStyle())
+                Spacer()
+                Menu("打开页面") {
+                    ForEach(WorkbenchSection.allCases) { page in
+                        Button(page.rawValue) { showWindow(page) }
+                    }
+                }.fixedSize()
+            }.padding(12)
+        }.frame(width: 360).background(palette.canvas).foregroundStyle(palette.inkPrimary)
     }
 
     private func showWindow(_ page: WorkbenchSection? = nil) {
         if let page { store.selectedSection = page }
+        dismiss()
         openWindow(id: "main")
         NSApplication.shared.activate()
     }
