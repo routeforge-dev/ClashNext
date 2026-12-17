@@ -17,6 +17,12 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+/* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
+ * returned in the owned JSON can contain secrets; never log or sync it. Free
+ * with cn_json_free. Always use the returned format with the resulting bytes. */
+char *cn_profile_runtime_json(uint32_t format, const uint8_t *profile, size_t len,
+                              const uint8_t *settings, size_t settings_len);
+
 #ifdef CN_ENABLE_NATIVE_SCRIPTS
 /* Requires cn-ffi built with native_scripts. Blocking, local reviewed script only.
  * Both UTF-8 buffers are bounded to 256 KiB. Pass {schedule,now,last_attempt,input}

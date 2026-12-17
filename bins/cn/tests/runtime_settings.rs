@@ -1,0 +1,71 @@
+use serde_json::{json, Value};
+use std::{fs, net::UdpSocket, process::Command, thread, time::Duration};
+
+#[test]
+fn sparse_overrides_survive_refresh_and_reset_without_copying_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    let original = "# source\r\nsecret: private-sentinel\r\nipv6: true\r\ndns: {ipv6: true}\r\nrules: ['MATCH,REJECT']\r\n";
+    fs::write(&profile, original).unwrap();
+    let run = |op: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cn")).args(["profile", op, "--profile"]).arg(&profile)
+            .arg("--settings-file").arg(&settings).args(extra).output().unwrap()
+    };
+    let written = run("set", &["dns.ipv6", "false"]);
+    assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stderr));
+    let meta: Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(meta["effective"]["dns.ipv6"], false);
+    assert_eq!(meta["effective"]["ipv6"], true);
+    assert_eq!(meta["applied"], false);
+    assert!(!meta.to_string().contains("private-sentinel"));
+    assert_eq!(fs::read(&profile).unwrap(), original.as_bytes());
+    assert!(run("set", &["mode", r#""global""#]).status.success());
+    let saved = fs::read(&settings).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), json!({"dns.ipv6":false,"mode":"global"}));
+    for (key, value) in [("dns.ipv6", "1"), ("dns.nameserver", r#"["not-a-resolver"]"#),
+                         ("dns.nameserver", "[]"), ("rules", "[]"), ("secret", r#""override""#)] {
+        assert!(!run("set", &[key, value]).status.success());
+        assert_eq!(fs::read(&settings).unwrap(), saved);
+    }
+    let refreshed = original.replace("MATCH,REJECT", "MATCH,DIRECT");
+    fs::write(&profile, &refreshed).unwrap();
+    let render = || -> Value { serde_json::from_slice(&run("runtime", &[]).stdout).unwrap() };
+    let result = render();
+    assert_eq!(result["effective"]["dns.ipv6"], false);
+    assert!(result["profile"].as_str().unwrap().contains("MATCH,DIRECT"));
+    assert!(run("set", &["dns.ipv6", "--inherit"]).status.success());
+    assert_eq!(render()["effective"]["dns.ipv6"], true);
+    assert_eq!(render()["effective"]["mode"], "global");
+    assert!(run("set", &["mode", "--inherit"]).status.success());
+    assert_eq!(render()["profile"], refreshed);
+    assert_eq!(fs::read(&profile).unwrap(), refreshed.as_bytes());
+}
+
+#[test]
+fn query_aaaa_uses_the_requested_record_type_even_over_ipv4() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let resolver = socket.local_addr().unwrap().to_string();
+    let peer = thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        let (n, src) = socket.recv_from(&mut buf).unwrap();
+        let name = b"\x04only\x07example\x00";
+        let end = 12 + name.len();
+        assert!(n >= end + 4);
+        assert_eq!(&buf[12..end], name);
+        assert_eq!(&buf[end..end + 4], &[0, 28, 0, 1]);
+        let mut reply = buf[..end + 4].to_vec();
+        reply[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+        reply.extend([0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+        reply.extend("2001:db8::7".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        socket.send_to(&reply, src).unwrap();
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["dns", "query", "only.example", "--resolver", &resolver, "--type", "AAAA"]).output().unwrap();
+    peer.join().unwrap();
+    assert!(out.status.success());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["addresses"], json!(["2001:db8::7"]));
+    assert_eq!(result["type"], "AAAA");
+}

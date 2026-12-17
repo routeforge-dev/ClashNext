@@ -1,0 +1,155 @@
+//! Compose a runtime profile from immutable subscription bytes and local preferences.
+//! Only preferences belong in the settings file. Runtime bytes may contain credentials.
+use crate::MAX_PROFILE_BYTES;
+use cn_dns::{configured::ConfiguredDns, resolver::{parse_bootstrap_nameserver, tls_connector_from_roots, webpki_root_store, UpstreamEndpoint}};
+use cn_ir::{clash::import_clash_yaml, export::export_clash_yaml, model::IrProfile, overrides::render_clash};
+use ring::digest::{digest, SHA256};
+use serde_json::{json, Value};
+use std::{fs, io::Read, path::Path};
+
+pub const SETTINGS_LIMIT: usize = 64 * 1024;
+const INVALID: &str = "invalid application settings";
+const SOURCE: &str = "invalid subscription profile";
+
+pub struct RuntimeConfig {
+    pub format: &'static str,
+    pub bytes: Vec<u8>,
+    pub effective: Value,
+    pub ir: IrProfile,
+}
+
+impl RuntimeConfig {
+    pub fn revision(&self) -> String {
+        hex::encode(digest(&SHA256, &self.bytes).as_ref())
+    }
+
+    /// Explicit private host transport. Never use this for diagnostics or status.
+    pub fn into_private_json(self) -> Value {
+        let format = match self.format { "clash" => 0, "surge" => 1, "singbox" => 2, _ => return json!({"status":"invalid"}) };
+        let revision = self.revision();
+        let Ok(profile) = String::from_utf8(self.bytes) else { return json!({"status":"invalid"}); };
+        json!({"status":"ok", "format":format, "profile":profile, "runtime_revision":revision,
+               "effective":self.effective})
+    }
+}
+
+pub fn read_settings(path: &Path) -> Result<Value, String> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "cannot read settings")?;
+    if !meta.is_file() || meta.len() > SETTINGS_LIMIT as u64 { return Err(INVALID.into()); }
+    let mut data = Vec::new();
+    fs::File::open(path).and_then(|f| f.take(SETTINGS_LIMIT as u64 + 1).read_to_end(&mut data))
+        .map_err(|_| "cannot read settings")?;
+    parse_settings(&data)
+}
+
+pub fn parse_settings(data: &[u8]) -> Result<Value, String> {
+    if data.len() > SETTINGS_LIMIT { return Err(INVALID.into()); }
+    let settings: Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    patch(&settings)?;
+    Ok(settings)
+}
+
+fn valid_text(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 2048 && !s.chars().any(char::is_control))
+}
+
+// This is a closed list of settings, not an API for replacing a subscription's
+// nodes, rules or authentication data. Dotted policy domains remain literal.
+fn patch(settings: &Value) -> Result<Value, String> {
+    let fields = settings.as_object().ok_or(INVALID)?;
+    if settings.to_string().len() > SETTINGS_LIMIT { return Err(INVALID.into()); }
+    let mut result = json!({});
+    for (key, value) in fields {
+        let valid = match key.as_str() {
+            "mode" => matches!(value.as_str(), Some("rule" | "global" | "direct")),
+            "mixed-port" => value.as_u64().is_some_and(|p| (1..=65535).contains(&p)),
+            "log-level" => matches!(value.as_str(), Some("silent" | "error" | "warning" | "info" | "debug")),
+            "ipv6" | "dns.enable" | "dns.ipv6" | "dns.x-clashnext-exclude-simple-hostnames" => value.is_boolean(),
+            "dns.enhanced-mode" => matches!(value.as_str(), Some("fake-ip" | "redir-host")),
+            "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" => value.as_array()
+                .is_some_and(|items| (1..=32).contains(&items.len()) && items.iter().all(valid_text)),
+            "dns.fake-ip-filter" => value.as_array().is_some_and(|items| items.iter().all(valid_text)),
+            "dns.nameserver-policy" | "hosts" => value.as_object().is_some_and(|m| m.iter().all(|(domain, target)| {
+                !domain.is_empty() && domain.len() <= 255 && !domain.chars().any(char::is_control) && valid_text(target)
+            })),
+            _ => false,
+        };
+        if !valid { return Err(format!("{INVALID}: unsupported field or value")); }
+        if let Some(name) = key.strip_prefix("dns.") {
+            result["dns"][name] = value.clone();
+        } else {
+            result[key.as_str()] = value.clone();
+        }
+    }
+    Ok(result)
+}
+
+fn check_dns(ir: &IrProfile, settings: &Value) -> Result<(), String> {
+    if !settings.as_object().ok_or(INVALID)?.keys().any(|key| key.starts_with("dns.") || key == "hosts") {
+        return Ok(());
+    }
+    let mut dns = ir.dns.clone();
+    // Disabling DNS must be possible even when inherited upstreams are invalid.
+    if !dns.enable && settings.as_object().unwrap().keys().all(|k| k == "dns.enable" || k == "dns.ipv6" || !k.starts_with("dns.")) {
+        return Ok(());
+    }
+    dns.enable = true;
+    ConfiguredDns::for_tun(&dns).map_err(|_| "invalid effective DNS configuration")?;
+    let tls = tls_connector_from_roots(webpki_root_store()).map_err(|_| INVALID)?;
+    let bootstrap = dns.default_nameservers.iter().map(|s| parse_bootstrap_nameserver(s))
+        .collect::<Result<Vec<_>, _>>().map_err(|_| INVALID)?;
+    for key in ["dns.nameserver", "dns.direct-nameserver"] {
+        if let Some(servers) = settings[key].as_array() {
+            let local = if bootstrap.is_empty() {
+                servers.iter().skip(1).filter_map(|s| parse_bootstrap_nameserver(s.as_str()?).ok()).collect()
+            } else { bootstrap.clone() };
+            for server in servers {
+                UpstreamEndpoint::parse_with_bootstrap(server.as_str().ok_or(INVALID)?, &tls, &local)
+                    .map_err(|_| "invalid DNS upstream")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn compose(format: &str, source: &[u8], settings: &Value) -> Result<RuntimeConfig, String> {
+    compose_with_state(format, source, settings, None, None)
+}
+
+pub fn compose_with_state(format: &str, source: &[u8], settings: &Value, base: Option<&Path>,
+                          state: Option<&Path>) -> Result<RuntimeConfig, String> {
+    if source.is_empty() || source.len() > MAX_PROFILE_BYTES { return Err(SOURCE.into()); }
+    let text = std::str::from_utf8(source).map_err(|_| SOURCE)?;
+    let edits = patch(settings)?;
+    let parse = |s: &str| match state {
+        Some(dir) => cn_ir::clash::import_clash_cached(s, dir),
+        None => import_clash_yaml(s),
+    };
+    let (kind, original) = match format {
+        "clash" => ("clash", parse(text).map_err(|_| SOURCE)?),
+        "surge" => ("surge", cn_ir::surge::import_surge_cached(text, base, state).map_err(|_| SOURCE)?.0),
+        "singbox" => ("singbox", cn_ir::singbox::import_singbox_json(text).map_err(|_| SOURCE)?),
+        _ => return Err("unsupported format".into()),
+    };
+    let (format, bytes, ir) = if settings.as_object().ok_or(INVALID)?.is_empty() {
+        (kind, source.to_vec(), original)
+    } else {
+        let converted;
+        let yaml = if kind == "clash" { text } else {
+            converted = export_clash_yaml(&original).map_err(|_| "profile cannot be converted safely")?;
+            let check = import_clash_yaml(&converted).map_err(|_| SOURCE)?;
+            if check != original { return Err("profile cannot be converted without loss".into()); }
+            &converted
+        };
+        let rendered = render_clash(yaml, &edits).map_err(|_| INVALID)?;
+        if rendered.len() > MAX_PROFILE_BYTES { return Err("runtime configuration too large".into()); }
+        let ir = parse(&rendered).map_err(|_| INVALID)?;
+        check_dns(&ir, settings)?;
+        ("clash", rendered.into_bytes(), ir)
+    };
+    let effective = json!({"mode":ir.mode,"ipv6":ir.ipv6,"mixed-port":ir.mixed_port,
+        "log-level":ir.log_level,"dns.enable":ir.dns.enable,"dns.ipv6":ir.dns.ipv6,
+        "dns.enhanced-mode":if ir.dns.fake_ip_enabled {"fake-ip"} else {"redir-host"},
+        "dns.x-clashnext-exclude-simple-hostnames":ir.dns.exclude_simple_hostnames});
+    Ok(RuntimeConfig { format, bytes, effective, ir })
+}

@@ -39,6 +39,49 @@ pub(crate) fn parse_profile_by_format(format: u32, input: &str) -> Option<IrProf
     }
 }
 
+/// Compose a private runtime document. The caller owns and must free the JSON.
+/// # Safety
+/// Both input pointers must reference readable buffers of the supplied lengths.
+#[no_mangle]
+pub unsafe extern "C" fn cn_profile_runtime_json(
+    format: u32, profile: *const u8, len: usize, settings: *const u8, settings_len: usize,
+) -> *mut std::ffi::c_char {
+    use cn_client::runtime_config::{compose, parse_settings, SETTINGS_LIMIT};
+    inspect_ffi::json_result(|| {
+        if profile.is_null() || settings.is_null() || !(1..=MAX_BYTES).contains(&len)
+            || !(1..=SETTINGS_LIMIT).contains(&settings_len) { return None; }
+        let kind = match format {
+            CN_FORMAT_CLASH => "clash",
+            CN_FORMAT_SURGE => "surge",
+            CN_FORMAT_SINGBOX => "singbox",
+            _ => return None,
+        };
+        let source = unsafe { std::slice::from_raw_parts(profile, len) };
+        let local = unsafe { std::slice::from_raw_parts(settings, settings_len) };
+        Some(match parse_settings(local).and_then(|v| compose(kind, source, &v)) {
+            Ok(config) => config.into_private_json(),
+            Err(_) => serde_json::json!({"status":"invalid"}),
+        })
+    })
+}
+
+#[test]
+fn runtime_config_ffi_rejects_invalid_settings_and_preserves_source() {
+    let input = b"mode: rule\ndns: {ipv6: true}\n";
+    let call = |local: &[u8]| unsafe {
+        let raw = cn_profile_runtime_json(0, input.as_ptr(), input.len(), local.as_ptr(), local.len());
+        assert!(!raw.is_null());
+        let reply: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+        cn_json_free(raw);
+        reply
+    };
+    let reply = call(br#"{"dns.ipv6":false}"#);
+    assert_eq!(reply["effective"]["dns.ipv6"], false);
+    assert_eq!(call(b"{}")["profile"].as_str().unwrap().as_bytes(), input);
+    assert_eq!(call(br#"{"dns.ipv6":"false"}"#)["status"], "invalid");
+    assert!(unsafe { cn_profile_runtime_json(0, input.as_ptr(), input.len(), input.as_ptr(), 65537) }.is_null());
+}
+
 /// Returns the shared teaching sample profile as static NUL-terminated UTF-8 Clash YAML.
 /// The pointer is valid for the life of the process; do not free it.
 #[no_mangle]

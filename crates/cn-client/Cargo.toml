@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 cn-ir.workspace = true
+cn-dns = { workspace = true, optional = true }
 cn-rules.workspace = true
 hex.workspace = true
 fs2 = { workspace = true, optional = true }
@@ -17,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
-profile-store = ["dep:fs2", "dep:tempfile"]
+runtime-config = ["dep:cn-dns"]
+profile-store = ["dep:fs2", "dep:tempfile", "runtime-config"]
 # Network refresh of proxy providers. Desktop CLI only; the Store Edition C ABI leaves it off.
 subscription-fetch = ["dep:reqwest", "dep:tempfile"]

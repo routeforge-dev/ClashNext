@@ -4,6 +4,7 @@ mod live_cli;
 mod module;
 mod path_cli;
 mod script;
+mod settings;
 mod sub;
 mod sync_cli;
 #[cfg(target_os = "linux")]
@@ -136,6 +137,10 @@ enum RulesAction {
 
 #[derive(Subcommand)]
 enum ProfileAction {
+    /// Render the merged document to stdout. Contains credentials; use a private pipe.
+    Runtime(settings::RuntimeArgs),
+    /// Validate and atomically change one local setting without changing the subscription.
+    Set(settings::SetArgs),
     /// Inspect a profile and print its client contract JSON.
     Inspect {
         #[arg(long)]
@@ -207,12 +212,17 @@ enum DnsAction {
         name: String,
         #[arg(long, value_name = "IP:PORT")]
         resolver: SocketAddr,
+        /// Query just A or AAAA. Omit for the original first-address lookup.
+        #[arg(long = "type", value_parser = ["A", "AAAA", "a", "aaaa"])]
+        record_type: Option<String>,
     },
     /// Serve profile-defined DNS over UDP and TCP on loopback until interrupted.
     Serve {
         #[arg(long)]
         profile: PathBuf,
-        /// Optional additional DER root CA certificate for `tls://` / `https://` upstreams.
+        #[arg(long)]
+        settings_file: Option<PathBuf>,
+        /// Optional additional DER root CA certificate for encrypted DNS.
         #[arg(long)]
         tls_ca_cert: Option<PathBuf>,
     },
@@ -346,6 +356,9 @@ struct Convert {
 
 #[derive(clap::Args)]
 struct Proxy {
+    /// Private JSON overrides, applied after subscription loading and on every reload.
+    #[arg(long)]
+    settings_file: Option<PathBuf>,
     /// Start the reviewed profile.yaml from a private --state-dir and checkpoint after binding.
     #[arg(long, requires = "state_dir", conflicts_with_all = ["refresh_providers", "cnrb", "rule_state_dir"])]
     managed_revision: Option<String>,
@@ -620,6 +633,7 @@ async fn handle_control_client(
     profile_path: PathBuf,
     state: PathBuf,
     format: Format,
+    settings_file: Option<PathBuf>,
 ) {
     let _ = timeout(Duration::from_secs(35), async move {
         let (reader, mut writer) = stream.into_split();
@@ -664,8 +678,7 @@ async fn handle_control_client(
                     }
                 }
                 Some("reload") => {
-                    let outcome = read_profile(&profile_path)
-                        .and_then(|text| load_cached(format, &text, &profile_path, &state))
+                    let outcome = settings::load(format, &profile_path, &state, settings_file.as_deref())
                         .and_then(|ir| runtime.reload_profile(&ir).map_err(|e| e.to_string()));
                     match outcome {
                         Ok(()) => json!({"ok": true}),
@@ -793,6 +806,7 @@ async fn serve_control(
     profile_path: PathBuf,
     state: PathBuf,
     format: Format,
+    settings_file: Option<PathBuf>,
 ) -> io::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
@@ -805,6 +819,7 @@ async fn serve_control(
             profile_path.clone(),
             state.clone(),
             format,
+            settings_file.clone(),
         ));
     }
 }
@@ -873,6 +888,8 @@ fn run() -> Result<Option<Value>, String> {
                 "sha256": hdr.sha256_hex(),
             })))
         }
+        Command::Profile(ProfileAction::Runtime(args)) => settings::render(args).map(Some),
+        Command::Profile(ProfileAction::Set(args)) => settings::set(args).map(Some),
         Command::Profile(ProfileAction::Inspect {
             profile,
             format,
@@ -1025,7 +1042,21 @@ fn run() -> Result<Option<Value>, String> {
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
         Command::Tui(args) => tui::run(args),
-        Command::Dns(DnsAction::Query { name, resolver }) => {
+        Command::Dns(DnsAction::Query { name, resolver, record_type }) => {
+            if let Some(kind) = record_type {
+                use cn_dns::resolver::{query_ips, RecordType, UpstreamEndpoint};
+                let ty = if kind.eq_ignore_ascii_case("aaaa") { RecordType::AAAA } else { RecordType::A };
+                let endpoint = UpstreamEndpoint::UdpTcp(resolver);
+                let mut id = [0u8; 2];
+                use ring::rand::SecureRandom;
+                ring::rand::SystemRandom::new().fill(&mut id).map_err(|_| "DNS request ID unavailable")?;
+                let (addresses, ttl) = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                    .map_err(|e| e.to_string())?
+                    .block_on(query_ips(&endpoint, &name, ty, u16::from_be_bytes(id), Duration::from_secs(5)))
+                    .map_err(|e| e.to_string())?;
+                return Ok(Some(json!({"name":name,"resolver":resolver,"type":kind.to_ascii_uppercase(),
+                    "address":addresses.first(),"addresses":addresses,"ttl":ttl})));
+            }
             // All routes point at the selected resolver, including domestic and MagicDNS names.
             let endpoint = resolver.to_string();
             let config = cn_ir::model::DnsConfig {
@@ -1051,8 +1082,9 @@ fn run() -> Result<Option<Value>, String> {
         Command::Dns(DnsAction::Serve {
             profile,
             tls_ca_cert,
+            settings_file,
         }) => {
-            let ir = import_clash_yaml(&read_profile(&profile)?).map_err(|e| e.to_string())?;
+            let ir = settings::load(Format::Clash, &profile, profile_dir(&profile), settings_file.as_deref())?;
             let roots = load_root_store(tls_ca_cert.as_deref())?;
             let dns =
                 ConfiguredDns::from_config_with_roots(&ir.dns, roots).map_err(|e| e.to_string())?;
@@ -1096,9 +1128,22 @@ fn run() -> Result<Option<Value>, String> {
             } else {
                 None
             };
-            let ir = if let Some((_, snapshot)) = &managed {
+            let managed_source = managed.as_ref().map(|(_, snapshot)| {
                 let text = std::str::from_utf8(snapshot.bytes()).map_err(|_| "invalid managed profile")?;
-                cn_ir::clash::import_clash_yaml(text).map_err(|_| "invalid managed profile")?
+                cn_ir::clash::import_clash_yaml(text).map_err(|_| "invalid managed profile")
+            }).transpose()?;
+            let mut runtime_revision = None;
+            let ir = if let Some(path) = args.settings_file.as_deref() {
+                let local = cn_client::runtime_config::read_settings(path)?;
+                let bytes = if let Some((_, snapshot)) = &managed {
+                    snapshot.bytes().to_vec()
+                } else { profile_bytes(&args.profile)? };
+                let config = cn_client::runtime_config::compose_with_state(args.format.config_name(), &bytes, &local,
+                    Some(profile_dir(&args.profile)), Some(&state))?;
+                runtime_revision = Some(config.revision());
+                config.ir
+            } else if let Some(original) = &managed_source {
+                original.clone()
             } else {
                 load_cached(args.format, &read_profile(&args.profile)?, &args.profile, &state)?
             };
@@ -1333,6 +1378,7 @@ fn run() -> Result<Option<Value>, String> {
                                         secret: effective_secret,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,
+                                        settings_file: args.settings_file.clone(),
                                     },
                                 )
                                 .await?;
@@ -1360,6 +1406,9 @@ fn run() -> Result<Option<Value>, String> {
                             None => None,
                         };
                         let mut ready = serde_json::Map::new();
+                        if let Some(revision) = &runtime_revision {
+                            ready.insert("runtime_revision".into(), json!(revision));
+                        }
                         #[cfg(windows)]
                         let tun = if let Some(index) = args.windows_tun_egress {
                             let tun = windows_tun::Session::open(&runtime, index)?;
@@ -1370,7 +1419,8 @@ fn run() -> Result<Option<Value>, String> {
                         };
                         if let Some((store, snapshot)) = &managed {
                             // Publish only after every requested listener has bound, before readiness.
-                            store.apply(snapshot.revision(), |verified| verified == &ir)
+                            // The checkpoint tracks the original managed source, not the derived document.
+                            store.apply(snapshot.revision(), |verified| managed_source.as_ref() == Some(verified))
                                 .map_err(|e| io::Error::other(format!("managed startup: {e:?}")))?;
                             ready.insert("applied_revision".into(), json!(snapshot.revision()));
                         }
@@ -1405,6 +1455,7 @@ fn run() -> Result<Option<Value>, String> {
                                 state.clone(),
                                 Arc::clone(&runtime),
                                 ir.proxy_providers.clone(),
+                                args.settings_file.clone(),
                             ));
                         }
                         if let Some(ctrl) = control_listener {
@@ -1413,7 +1464,7 @@ fn run() -> Result<Option<Value>, String> {
                             let format = args.format;
                             tokio::spawn(async move {
                                 let _ =
-                                    serve_control(ctrl, ctrl_runtime, profile_path, state, format)
+                                    serve_control(ctrl, ctrl_runtime, profile_path, state, format, args.settings_file)
                                         .await;
                             });
                         }

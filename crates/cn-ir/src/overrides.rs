@@ -94,6 +94,21 @@ pub fn import_clash_with_overrides(
     import_mapping(effective)
 }
 
+/// Render only the derived document. Unlike an IR export this keeps provider
+/// declarations, relative references, and unmapped subscription keys intact.
+pub fn render_clash(subscription: &str, patch: &serde_json::Value) -> Result<String, ImportError> {
+    let mut mapping = parse_mapping(subscription)?;
+    let error = || ImportError {
+        path: "runtime settings".into(),
+        reason: "invalid runtime settings",
+    };
+    let Value::Mapping(patch) = serde_yaml::to_value(patch).map_err(|_| error())? else {
+        return Err(error());
+    };
+    merge_object(&mut mapping, patch);
+    serde_yaml::to_string(&mapping).map_err(|_| error())
+}
+
 fn merge_object(target: &mut Mapping, patch: Mapping) {
     for (key, value) in patch {
         match value {
