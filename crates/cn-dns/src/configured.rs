@@ -15,7 +15,7 @@ use hickory_proto::{
         DNSClass, RData, Record, RecordType,
     },
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rustls::RootCertStore;
 use std::{
     io,
@@ -44,6 +44,7 @@ fn primary(
     tls: &TlsConnector,
     bootstrap: &[SocketAddr],
     tun: bool,
+    ipv6: bool,
 ) -> io::Result<UpstreamEndpoint> {
     let Some(s) = raw.first() else {
         return Err(invalid("expected a DNS nameserver per route"));
@@ -56,9 +57,9 @@ fn primary(
             .iter()
             .filter_map(|entry| parse_bootstrap_nameserver(entry).ok())
             .collect();
-        return UpstreamEndpoint::parse_with_bootstrap(s, tls, &local);
+        return UpstreamEndpoint::parse_with_bootstrap_policy(s, tls, &local, ipv6);
     }
-    UpstreamEndpoint::parse_with_bootstrap(s, tls, bootstrap)
+    UpstreamEndpoint::parse_with_bootstrap_policy(s, tls, bootstrap, ipv6)
 }
 
 // A hostname upstream has no fixed address; it can only collide with the
@@ -125,16 +126,44 @@ impl ConfiguredDns {
     }
 
     fn build(c: &DnsConfig, roots: RootCertStore, tun: bool) -> io::Result<Self> {
+        let tls = tls_connector_from_roots(roots)?;
+        let policy = Self::compile(c, &tls, tun)?;
+        let pool = FakeIpAllocator::new(
+            c.fake_ip_range_v4
+                .parse()
+                .map_err(|_| invalid("invalid IPv4 Fake-IP pool"))?,
+            c.fake_ip_range_v6
+                .parse()
+                .map_err(|_| invalid("invalid IPv6 Fake-IP pool"))?,
+            4096,
+        )
+        .map_err(|_| invalid("invalid Fake-IP capacity"))?;
+        Ok(Self {
+            shared: SharedDns(Arc::new(SharedDnsInner {
+                policy: RwLock::new(Arc::new(policy)),
+                tls,
+                tun,
+                bound: Mutex::new(None),
+                pool: Mutex::new(pool),
+                next_query_id: AtomicU16::new(1),
+                magic_lookup: Mutex::new(None),
+            })),
+        })
+    }
+
+    fn compile(c: &DnsConfig, tls: &TlsConnector, tun: bool) -> io::Result<DnsPolicy> {
         if !c.enable {
             return Err(invalid("profile DNS is disabled"));
         }
         let mut hosts = std::collections::BTreeMap::new();
-        let tls_connector = tls_connector_from_roots(roots)?;
         let bootstrap = c
             .default_nameservers
             .iter()
             .map(|raw| parse_bootstrap_nameserver(raw))
             .collect::<io::Result<Vec<_>>>()?;
+        let parse = |raw: &str| {
+            UpstreamEndpoint::parse_with_bootstrap_policy(raw, tls, &bootstrap, c.ipv6)
+        };
         for (pattern, value) in c.hosts.iter().chain(&c.nameserver_policy) {
             let name = normalize_domain(pattern.strip_prefix("*.").unwrap_or(pattern))
                 .map_err(|_| invalid("invalid DNS host pattern"))?;
@@ -144,14 +173,7 @@ impl ConfiguredDns {
                 name.into_owned()
             };
             let target = if c.nameserver_policy.contains_key(pattern) {
-                let endpoint =
-                    UpstreamEndpoint::parse_with_bootstrap(value, &tls_connector, &bootstrap)?;
-                if endpoint.socket_addr().is_some()
-                    && endpoint.socket_addr() == c.listen.parse().ok()
-                {
-                    return Err(invalid("DNS upstream points to listener"));
-                }
-                Host::Server(Box::new(endpoint))
+                Host::Server(Box::new(parse(value)?))
             } else {
                 match value.parse::<IpAddr>() {
                     Ok(ip) => Host::Address(ip),
@@ -176,52 +198,29 @@ impl ConfiguredDns {
             }
             listen = SocketAddr::from(([127, 0, 0, 1], 0));
         }
-        let upstream = primary(&c.proxy_nameservers, &tls_connector, &bootstrap, tun)?;
-        let domestic = primary(&c.direct_nameservers, &tls_connector, &bootstrap, tun)?;
-        let magic = c
-            .magic_nameserver
-            .as_deref()
-            .map(|raw| UpstreamEndpoint::parse_with_bootstrap(raw, &tls_connector, &bootstrap))
-            .transpose()?;
-        if targets(&[Some(&upstream), Some(&domestic), magic.as_ref()], listen)
-            || bootstrap.contains(&listen)
-        {
-            return Err(invalid("DNS upstream points to listener"));
-        }
+        let upstream = primary(&c.proxy_nameservers, tls, &bootstrap, tun, c.ipv6)?;
+        let domestic = primary(&c.direct_nameservers, tls, &bootstrap, tun, c.ipv6)?;
+        let magic = c.magic_nameserver.as_deref().map(parse).transpose()?;
         let classifier = DnsClassifier::new(&c.tailscale_magic_domain, &c.domestic_suffixes)
             .map_err(|_| invalid("invalid DNS suffix"))?;
-        let pool = FakeIpAllocator::new(
-            c.fake_ip_range_v4
-                .parse()
-                .map_err(|_| invalid("invalid IPv4 Fake-IP pool"))?,
-            c.fake_ip_range_v6
-                .parse()
-                .map_err(|_| invalid("invalid IPv6 Fake-IP pool"))?,
-            4096,
-        )
-        .map_err(|_| invalid("invalid Fake-IP capacity"))?;
         let filters = c
             .fake_ip_filter
             .iter()
             .map(|p| Bypass::parse(p))
             .collect::<io::Result<_>>()?;
-        Ok(Self {
-            shared: SharedDns(Arc::new(SharedDnsInner {
-                hosts,
-                listen,
-                magic,
-                domestic,
-                upstream,
-                classifier,
-                pool: Mutex::new(pool),
-                filters,
-                fake: c.fake_ip_enabled,
-                exclude_simple_hostnames: c.exclude_simple_hostnames,
-                ipv6: c.ipv6,
-                next_query_id: AtomicU16::new(1),
-                magic_lookup: Mutex::new(None),
-            })),
-        })
+        let policy = DnsPolicy {
+            config: c.clone(),
+            hosts,
+            listen,
+            magic,
+            domestic,
+            upstream,
+            classifier,
+            filters,
+            bootstrap,
+        };
+        policy.check_listener(listen)?;
+        Ok(policy)
     }
 
     pub fn into_shared(self) -> SharedDns {
@@ -233,13 +232,16 @@ impl ConfiguredDns {
     }
 
     pub async fn bind(&self) -> io::Result<UdpSocket> {
-        bind_checked(
-            self.shared.0.listen,
-            &self.shared.0.upstream,
-            &self.shared.0.domestic,
-            self.shared.0.magic.as_ref(),
+        let policy = self.shared.policy();
+        let socket = bind_checked(
+            policy.listen,
+            &policy.upstream,
+            &policy.domestic,
+            policy.magic.as_ref(),
         )
-        .await
+        .await?;
+        self.shared.register_listener(socket.local_addr()?)?;
+        Ok(socket)
     }
 
     pub async fn bind_pair(&self) -> io::Result<(UdpSocket, TcpListener)> {
@@ -261,37 +263,89 @@ enum Host {
 }
 
 struct SharedDnsInner {
-    hosts: std::collections::BTreeMap<String, Host>,
+    policy: RwLock<Arc<DnsPolicy>>,
+    tls: TlsConnector,
+    tun: bool,
+    bound: Mutex<Option<SocketAddr>>,
+    pool: Mutex<FakeIpAllocator>,
+    next_query_id: AtomicU16,
     magic_lookup: Mutex<Option<MagicLookup>>,
+}
+
+struct DnsPolicy {
+    config: DnsConfig,
+    hosts: std::collections::BTreeMap<String, Host>,
     listen: SocketAddr,
     magic: Option<UpstreamEndpoint>,
     domestic: UpstreamEndpoint,
     upstream: UpstreamEndpoint,
     classifier: DnsClassifier,
-    pool: Mutex<FakeIpAllocator>,
+    bootstrap: Vec<SocketAddr>,
     filters: Vec<Bypass>,
-    fake: bool,
-    exclude_simple_hostnames: bool,
-    ipv6: bool,
-    next_query_id: AtomicU16,
+}
+
+impl DnsPolicy {
+    fn check_listener(&self, addr: SocketAddr) -> io::Result<()> {
+        if listener_matches_upstream(addr, &self.upstream, &self.domestic, self.magic.as_ref())
+            || self.bootstrap.contains(&addr)
+            || self.hosts.values().any(|host| {
+                matches!(host, Host::Server(endpoint) if endpoint.socket_addr() == Some(addr))
+            })
+        {
+            return Err(invalid("DNS upstream points to listener"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
 pub struct SharedDns(Arc<SharedDnsInner>);
 
 impl SharedDns {
+    fn policy(&self) -> Arc<DnsPolicy> {
+        self.0.policy.read().clone()
+    }
+
+    fn register_listener(&self, addr: SocketAddr) -> io::Result<()> {
+        let policy = self.0.policy.read();
+        policy.check_listener(addr)?;
+        *self.0.bound.lock() = Some(addr);
+        Ok(())
+    }
+
+    /// Publish a validated policy to all listeners and TUN clones. In-flight
+    /// requests keep their own endpoints; no policy lock spans network I/O.
+    pub fn reload(&self, config: &DnsConfig) -> io::Result<()> {
+        let next = ConfiguredDns::compile(config, &self.0.tls, self.0.tun)?;
+        let mut current = self.0.policy.write();
+        if current.config.listen != config.listen {
+            return Err(invalid("changing DNS listen address requires restart"));
+        }
+        if current.config.fake_ip_range_v4 != config.fake_ip_range_v4
+            || current.config.fake_ip_range_v6 != config.fake_ip_range_v6
+        {
+            return Err(invalid("changing Fake-IP ranges requires restart"));
+        }
+        if let Some(bound) = *self.0.bound.lock() {
+            next.check_listener(bound)?;
+        }
+        *current = Arc::new(next);
+        Ok(())
+    }
+
     pub fn direct_upstream(&self) -> UpstreamEndpoint {
-        self.0.domestic.clone()
+        self.policy().domestic.clone()
     }
 
     /// Discard upstream sessions and bootstrap answers, retaining live Fake-IP mappings.
     pub fn network_changed(&self) {
-        self.0.upstream.network_changed();
-        self.0.domestic.network_changed();
-        if let Some(endpoint) = &self.0.magic {
+        let policy = self.policy();
+        policy.upstream.network_changed();
+        policy.domestic.network_changed();
+        if let Some(endpoint) = &policy.magic {
             endpoint.network_changed();
         }
-        for host in self.0.hosts.values() {
+        for host in policy.hosts.values() {
             if let Host::Server(endpoint) = host {
                 endpoint.network_changed();
             }
@@ -311,10 +365,10 @@ impl SharedDns {
         *self.0.magic_lookup.lock() = Some(lookup);
     }
 
-    fn magic_addresses(&self, name: &str) -> Option<Vec<IpAddr>> {
+    fn magic_addresses(&self, policy: &DnsPolicy, name: &str) -> Option<Vec<IpAddr>> {
         let lookup = self.0.magic_lookup.lock().clone()?;
         lookup(name).or_else(|| {
-            (self.0.classifier.classify_suffix(name) == DnsRoute::MagicDns).then(Vec::new)
+            (policy.classifier.classify_suffix(name) == DnsRoute::MagicDns).then(Vec::new)
         })
     }
 
@@ -330,11 +384,18 @@ impl SharedDns {
 
     /// Inspects any cached Fake-IP mapping for `domain` (preferring IPv4) without allocating.
     pub fn peek_domain_fake_ip(&self, domain: &str) -> Option<IpAddr> {
+        let policy = self.policy();
         let pool = self.0.pool.lock();
         pool.peek_ip(domain, IpFamily::V4)
             .ok()
             .flatten()
-            .or_else(|| pool.peek_ip(domain, IpFamily::V6).ok().flatten())
+            .or_else(|| {
+                if policy.config.ipv6 {
+                    pool.peek_ip(domain, IpFamily::V6).ok().flatten()
+                } else {
+                    None
+                }
+            })
     }
 
     /// Allocates or refreshes a Fake-IP mapping in the shared pool.
@@ -343,6 +404,9 @@ impl SharedDns {
         domain: &str,
         family: IpFamily,
     ) -> Result<IpAddr, InvalidDomain> {
+        if family == IpFamily::V6 && !self.policy().config.ipv6 {
+            return Err(InvalidDomain);
+        }
         self.0.pool.lock().allocate(domain, family)
     }
 
@@ -370,12 +434,12 @@ impl SharedDns {
 
     // Exact names take priority, then the longest wildcard suffix. Recheck
     // MagicDNS at each hop so aliases cannot leak an authenticated zone.
-    fn lookup<'a>(&'a self, mut name: &'a str) -> io::Result<Lookup<'a>> {
+    fn lookup<'a>(&self, policy: &'a DnsPolicy, mut name: &'a str) -> io::Result<Lookup<'a>> {
         for _ in 0..16 {
-            if let Some(ips) = self.magic_addresses(name) {
+            if let Some(ips) = self.magic_addresses(policy, name) {
                 return Ok(Lookup::Local(ips));
             }
-            let hosts = &self.0.hosts;
+            let hosts = &policy.hosts;
             let target = hosts.get(name).or_else(|| {
                 name.match_indices('.')
                     .find_map(|(i, _)| hosts.get(&name[i..]))
@@ -390,12 +454,11 @@ impl SharedDns {
         Err(invalid("cyclic or excessive DNS alias chain"))
     }
 
-    fn endpoint(&self, route: DnsRoute) -> io::Result<&UpstreamEndpoint> {
+    fn endpoint(policy: &DnsPolicy, route: DnsRoute) -> io::Result<&UpstreamEndpoint> {
         match route {
-            DnsRoute::Upstream => Ok(&self.0.upstream),
-            DnsRoute::Domestic => Ok(&self.0.domestic),
-            DnsRoute::MagicDns => self
-                .0
+            DnsRoute::Upstream => Ok(&policy.upstream),
+            DnsRoute::Domestic => Ok(&policy.domestic),
+            DnsRoute::MagicDns => policy
                 .magic
                 .as_ref()
                 .ok_or_else(|| invalid("no MagicDNS resolver configured")),
@@ -406,13 +469,14 @@ impl SharedDns {
     /// by [`DnsClassifier`], never falling back across domestic/upstream/MagicDNS routes.
     pub async fn resolve_ip_for_routing(&self, domain: &str) -> io::Result<Option<IpAddr>> {
         let normalized = normalize_domain(domain).map_err(|_| invalid("invalid DNS hostname"))?;
-        let (normalized, endpoint) = match self.lookup(&normalized)? {
+        let policy = self.policy();
+        let (normalized, endpoint) = match self.lookup(&policy, &normalized)? {
             Lookup::Local(ips) => {
-                return Ok(ips.into_iter().find(|ip| ip.is_ipv4() || self.0.ipv6))
+                return Ok(ips.into_iter().find(|ip| ip.is_ipv4() || policy.config.ipv6))
             }
             Lookup::Remote(name) => (
                 name,
-                self.endpoint(self.0.classifier.classify_suffix(name))?,
+                Self::endpoint(&policy, policy.classifier.classify_suffix(name))?,
             ),
             Lookup::Policy(name, endpoint) => (name, endpoint),
         };
@@ -428,7 +492,7 @@ impl SharedDns {
         {
             return Ok(Some(v4));
         }
-        if self.0.ipv6 {
+        if policy.config.ipv6 {
             let qid_v6 = self.0.next_query_id.fetch_add(1, Ordering::Relaxed);
             if let Some(v6) = query_first_ip(
                 endpoint,
@@ -446,45 +510,52 @@ impl SharedDns {
     }
 
     pub async fn bind_pair(&self) -> io::Result<(UdpSocket, TcpListener)> {
-        bind_pair_checked(
-            self.0.listen,
-            &self.0.upstream,
-            &self.0.domestic,
-            self.0.magic.as_ref(),
+        let policy = self.policy();
+        let pair = bind_pair_checked(
+            policy.listen,
+            &policy.upstream,
+            &policy.domestic,
+            policy.magic.as_ref(),
         )
-        .await
+        .await?;
+        self.register_listener(pair.0.local_addr()?)?;
+        Ok(pair)
     }
 
     fn prepare(&self, q: &[u8]) -> io::Result<(Prepared, Message)> {
         let request = wire::parse_request(q).map_err(|_| invalid("invalid DNS request"))?;
         let question = &request.queries()[0];
+        let policy = self.policy();
+        let config = &policy.config;
+        if !config.ipv6 && question.query_type() == RecordType::AAAA {
+            let reply = local_answer(&request, Vec::new(), false, false)?;
+            return Ok((Prepared::Reply(reply), request));
+        }
         let name = question
             .name()
             .to_ascii()
             .trim_end_matches('.')
             .to_ascii_lowercase();
-        match self.lookup(&name)? {
+        match self.lookup(&policy, &name)? {
             Lookup::Policy(target, endpoint) => {
                 let prepared = if target != name {
-                    Prepared::Alias(endpoint.clone(), target.to_string(), self.0.ipv6)
-                } else if !self.0.ipv6 && question.query_type() == RecordType::AAAA {
-                    Prepared::Reply(local_answer(&request, vec![], false, false)?)
+                    Prepared::Alias(endpoint.clone(), target.to_string(), config.ipv6)
                 } else {
                     Prepared::Forward(endpoint.clone())
                 };
                 return Ok((prepared, request));
             }
             Lookup::Remote(target) if target != name => {
-                let endpoint = self.endpoint(self.0.classifier.classify_suffix(target))?;
+                let endpoint = Self::endpoint(&policy, policy.classifier.classify_suffix(target))?;
                 return Ok((
-                    Prepared::Alias(endpoint.clone(), target.to_string(), self.0.ipv6),
+                    Prepared::Alias(endpoint.clone(), target.to_string(), config.ipv6),
                     request,
                 ));
             }
             Lookup::Remote(_) => (),
             Lookup::Local(ips) => {
                 return Ok((
-                    Prepared::Reply(local_answer(&request, ips, self.0.ipv6, true)?),
+                    Prepared::Reply(local_answer(&request, ips, config.ipv6, true)?),
                     request,
                 ))
             }
@@ -494,14 +565,14 @@ impl SharedDns {
             wire::handle_policy(
                 q,
                 &request,
-                &self.0.classifier,
+                &policy.classifier,
                 &mut pool,
-                self.0.ipv6,
+                config.ipv6,
                 |name| {
-                    self.0.fake
-                        && !self.0.filters.iter().any(|f| f.matches(name))
+                    config.fake_ip_enabled
+                        && !policy.filters.iter().any(|f| f.matches(name))
                         // Surge `exclude-simple-hostnames`: single-label names get real answers.
-                        && !(self.0.exclude_simple_hostnames
+                        && !(config.exclude_simple_hostnames
                             && !name.trim_end_matches('.').contains('.'))
                 },
             )
@@ -510,7 +581,7 @@ impl SharedDns {
         match action {
             Action::Reply(r) => Ok((Prepared::Reply(r), request)),
             Action::Forward(route, _) => {
-                Ok((Prepared::Forward(self.endpoint(route)?.clone()), request))
+                Ok((Prepared::Forward(Self::endpoint(&policy, route)?.clone()), request))
             }
         }
     }
@@ -534,6 +605,7 @@ impl SharedDns {
         if !udp.local_addr()?.ip().is_loopback() || udp.local_addr()? != tcp.local_addr()? {
             return Err(invalid("expected matching loopback DNS listeners"));
         }
+        self.register_listener(udp.local_addr()?)?;
         let udp = Arc::new(udp);
         let mut jobs = JoinSet::new();
         let mut buf = vec![0; 65535];
@@ -770,6 +842,108 @@ mod hosts_tests {
     }
 
     #[tokio::test]
+    async fn running_listener_observes_aaaa_toggle_without_replacing_fake_pool() {
+        let trap = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let upstream = trap.local_addr().unwrap().to_string();
+        let mut config = DnsConfig {
+            listen: "127.0.0.1:0".into(),
+            proxy_nameservers: vec![upstream.clone()],
+            direct_nameservers: vec![upstream.clone()],
+            nameserver_policy: [("policy.test".into(), upstream)].into(),
+            hosts: [
+                ("host.test".into(), "2001:db8::1".into()),
+                ("alias.test".into(), "policy.test".into()),
+                ("missing.test".into(), "missing.ts.net".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let dns = SharedDns::from_config(&config).unwrap();
+        let (udp, tcp) = dns.bind_pair().await.unwrap();
+        let bound = udp.local_addr().unwrap();
+        let task = tokio::spawn(dns.clone().serve(udp, tcp));
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(bound).await.unwrap();
+        let client = &client;
+        let ask = |name: &'static str| async move {
+            client.send(&query(name, RecordType::AAAA)).await.unwrap();
+            let mut buf = [0; 512];
+            let n = timeout(Duration::from_secs(2), client.recv(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            Message::from_vec(&buf[..n]).unwrap()
+        };
+        let first = ask("fake.test").await;
+        let fake = dns.peek_domain_fake_ip("fake.test").unwrap();
+        assert!(fake.is_ipv6());
+        config.ipv6 = false;
+        dns.reload(&config).unwrap();
+        for name in [
+            "fake.test",
+            "real.lan",
+            "host.test",
+            "policy.test",
+            "alias.test",
+            "missing.test",
+        ] {
+            let reply = ask(name).await;
+            assert_eq!(reply.response_code(), ResponseCode::NoError);
+            assert!(reply.answers().is_empty());
+        }
+        assert!(trap.try_recv_from(&mut [0; 512]).is_err());
+        assert!(dns.allocate_fake_ip("new.test", IpFamily::V6).is_err());
+        assert_eq!(dns.fake_ip_count(), 1);
+        assert_eq!(dns.peek_domain_fake_ip("fake.test"), None);
+        assert_eq!(dns.lookup_fake_ip_domain(fake).as_deref(), Some("fake.test"));
+        config.ipv6 = true;
+        config.default_nameservers.push(bound.to_string());
+        assert!(dns.reload(&config).is_err());
+        assert!(ask("host.test").await.answers().is_empty());
+        config.default_nameservers.clear();
+        dns.reload(&config).unwrap();
+        assert_eq!(ask("fake.test").await.answers(), first.answers());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn routing_alias_uses_same_policy_for_a_then_optional_aaaa() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut config = DnsConfig {
+            hosts: [("alias.test".into(), "v6.test".into())].into(),
+            nameserver_policy: [("v6.test".into(), socket.local_addr().unwrap().to_string())]
+                .into(),
+            ..Default::default()
+        };
+        let dns = SharedDns::from_config(&config).unwrap();
+        let ip: IpAddr = "2001:db8::42".parse().unwrap();
+        for ipv6 in [false, true] {
+            config.ipv6 = ipv6;
+            dns.reload(&config).unwrap();
+            let serve = async {
+                let mut buf = [0; 512];
+                for ty in [RecordType::A, RecordType::AAAA] {
+                    let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+                    let msg = Message::from_vec(&buf[..n]).unwrap();
+                    assert_eq!(msg.queries()[0].name().to_ascii(), "v6.test.");
+                    assert_eq!(msg.queries()[0].query_type(), ty);
+                    let reply = local_answer(&msg, vec![ip], true, false).unwrap();
+                    socket.send_to(&reply, peer).await.unwrap();
+                    if !ipv6 {
+                        break;
+                    }
+                }
+            };
+            let (result, ()) = timeout(Duration::from_secs(3), async {
+                tokio::join!(dns.resolve_ip_for_routing("alias.test"), serve)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap(), ipv6.then_some(ip));
+        }
+    }
+
+    #[tokio::test]
     async fn tun_numeric_secondary_only_sees_the_encrypted_resolver_hostname() {
         let trap = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let c = DnsConfig {
@@ -784,7 +958,7 @@ mod hosts_tests {
         };
         assert!(ConfiguredDns::from_config(&c).is_err());
         let dns = ConfiguredDns::for_tun(&c).unwrap();
-        assert!(matches!(&dns.0.upstream, UpstreamEndpoint::Https { .. }));
+        assert!(matches!(&dns.policy().upstream, UpstreamEndpoint::Https { .. }));
         assert_eq!(
             dns.resolve_ip_for_routing("local.example").await.unwrap(),
             Some("192.0.2.9".parse().unwrap())

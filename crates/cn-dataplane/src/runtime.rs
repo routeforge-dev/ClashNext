@@ -577,6 +577,7 @@ impl ProxyRuntime {
     /// Resolve proxy hostnames through the same validated direct primary as
     /// the TUN interceptor, without system DNS or secondary-server fallback.
     pub fn attach_tun_dns(&self, profile: &IrProfile, dns: SharedDns) {
+        let _writer = self.selections.write();
         self.set_bootstrap_dns(Arc::new(BootstrapDns::for_tun(
             &profile.dns,
             dns.direct_upstream(),
@@ -685,11 +686,6 @@ impl ProxyRuntime {
         if let Some(bound) = *self.listener_addr.read() {
             outbounds.ensure_not_listener(bound)?;
         }
-        self.telemetry.ensure_nodes(outbounds.proxy_node_names());
-        let next_bootstrap = {
-            let roots = self.tls_roots.read();
-            Arc::new(BootstrapDns::from_dns_config(&profile.dns, &roots))
-        };
         {
             let mut selections = self.selections.write();
             let mut next = outbounds.default_selections();
@@ -705,8 +701,21 @@ impl ProxyRuntime {
             }
             let context = self.network_context();
             next.extend(outbounds.network_selections(context.as_deref()));
+            // Last fallible step: existing listener/TUN clones share this policy.
+            // Block bootstrap readers until the matching empty cache is ready.
+            let dns = self.dns.read();
+            let mut bootstrap = self.bootstrap.write();
+            if let Some(handle) = dns.as_ref() {
+                handle.reload(&profile.dns)?;
+            }
+            *bootstrap = Arc::new(match dns.as_ref() {
+                Some(handle) if bootstrap.tun => {
+                    BootstrapDns::for_tun(&profile.dns, handle.direct_upstream())
+                }
+                _ => BootstrapDns::from_dns_config(&profile.dns, &self.tls_roots.read()),
+            });
+            self.telemetry.ensure_nodes(outbounds.proxy_node_names());
             *selections = next;
-            *self.bootstrap.write() = next_bootstrap;
             self.set_routing_mode(profile.mode);
             let rule_count = rules.header().rule_count;
             let node_count = outbounds.proxy_node_names().count();
@@ -3947,6 +3956,70 @@ rules:
         assert_eq!(snap_v2["groups"]["Main"]["now"], "DIRECT");
         assert!(snap_v2["nodes"]["hop-entry"]["handshake_rtt_ms"].is_number());
         assert!(!snap_v2["events"].as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod dns_reload_tests {
+    use super::*;
+    use cn_dns::{configured::ConfiguredDns, IpFamily};
+    use cn_ir::clash::import_clash_yaml;
+
+    #[tokio::test]
+    async fn attached_dns_reloads_in_place_and_unsafe_changes_leave_policy_intact() {
+        let mut profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        profile.dns.enable = true;
+        profile.dns.ipv6 = true;
+        profile.dns.hosts.insert("node.test".into(), "2001:db8::1".into());
+        let clone = SharedDns::from_config(&profile.dns).unwrap();
+        let runtime = ProxyRuntime::from_profile_with_dns(&profile, clone.clone()).unwrap();
+        let fake = clone.allocate_fake_ip("cached.test", IpFamily::V4).unwrap();
+        let scope = NetworkScope::LoopbackSandbox;
+        let old = runtime.bootstrap_dns();
+        assert!(old.resolve("node.test", scope).await.unwrap()[0].is_ipv6());
+
+        profile.dns.ipv6 = false;
+        runtime.reload_profile(&profile).unwrap();
+        let current = runtime.bootstrap_dns();
+        assert!(!Arc::ptr_eq(&old, &current));
+        assert!(current.resolve("node.test", scope).await.is_err());
+        assert_eq!(clone.resolve_ip_for_routing("node.test").await.unwrap(), None);
+        assert_eq!(clone.lookup_fake_ip_domain(fake).as_deref(), Some("cached.test"));
+
+        let policy = runtime.policy_arc();
+        profile.dns.ipv6 = true;
+        for change in ["range", "listen", "disable", "invalid"] {
+            let mut rejected = profile.clone();
+            match change {
+                "range" => rejected.dns.fake_ip_range_v4 = "192.0.2.0/24".into(),
+                "listen" => rejected.dns.listen = "127.0.0.1:15555".into(),
+                "disable" => rejected.dns.enable = false,
+                _ => rejected.dns.proxy_nameservers.clear(),
+            }
+            assert!(runtime.reload_profile(&rejected).is_err(), "{change}");
+            assert!(Arc::ptr_eq(&policy, &runtime.policy_arc()));
+            assert!(Arc::ptr_eq(&current, &runtime.bootstrap_dns()));
+            assert_eq!(clone.resolve_ip_for_routing("node.test").await.unwrap(), None);
+        }
+        runtime.reload_profile(&profile).unwrap();
+        let v6 = Some("2001:db8::1".parse::<IpAddr>().unwrap());
+        assert_eq!(clone.resolve_ip_for_routing("node.test").await.unwrap(), v6);
+        assert_eq!(runtime.dns().unwrap().peek_domain_fake_ip("cached.test"), Some(fake));
+    }
+
+    #[test]
+    fn tun_reload_preserves_protected_primary_only_bootstrap() {
+        let mut profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        profile.dns.enable = true;
+        profile.dns.listen = "0.0.0.0:1053".into();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let dns = ConfiguredDns::for_tun(&profile.dns).unwrap();
+        runtime.attach_tun_dns(&profile, dns.clone());
+        profile.dns.ipv6 = false;
+        profile.dns.direct_nameservers = vec!["tls://resolver.test".into(), "127.0.0.1:5353".into()];
+        runtime.reload_profile(&profile).unwrap();
+        assert!(runtime.bootstrap_dns().tun);
+        assert!(matches!(dns.direct_upstream(), cn_dns::resolver::UpstreamEndpoint::Tls { .. }));
     }
 }
 

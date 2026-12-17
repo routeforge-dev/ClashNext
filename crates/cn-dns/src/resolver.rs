@@ -71,6 +71,7 @@ struct NamedHost {
     host: String,
     port: u16,
     bootstrap: Vec<SocketAddr>,
+    ipv6: bool,
     cache: Mutex<Arc<Mutex<Option<(SocketAddr, Instant)>>>>,
 }
 
@@ -105,11 +106,11 @@ impl UpstreamAddr {
         };
         let cache = named.cache.lock().clone();
         if let Some((addr, expires)) = *cache.lock() {
-            if expires > Instant::now() {
+            if expires > Instant::now() && (named.ipv6 || addr.is_ipv4()) {
                 return Ok(addr);
             }
         }
-        let (ip, ttl) = bootstrap_lookup(&named.host, &named.bootstrap).await?;
+        let (ip, ttl) = bootstrap_lookup(&named.host, &named.bootstrap, named.ipv6).await?;
         let addr = SocketAddr::new(ip, named.port);
         let ttl = Duration::from_secs(u64::from(ttl)).min(MAX_BOOTSTRAP_TTL);
         *cache.lock() = Some((addr, Instant::now() + ttl));
@@ -118,12 +119,19 @@ impl UpstreamAddr {
 }
 
 // Resolves an upstream hostname through plain UDP/TCP bootstrap servers only.
-async fn bootstrap_lookup(host: &str, servers: &[SocketAddr]) -> io::Result<(IpAddr, u32)> {
+async fn bootstrap_lookup(
+    host: &str,
+    servers: &[SocketAddr],
+    ipv6: bool,
+) -> io::Result<(IpAddr, u32)> {
     let mut last = io::Error::new(
         io::ErrorKind::NotFound,
         "DNS upstream hostname did not resolve through default-nameserver",
     );
     for record_type in [RecordType::A, RecordType::AAAA] {
+        if record_type == RecordType::AAAA && !ipv6 {
+            break;
+        }
         for server in servers {
             let id = BOOTSTRAP_QUERY_ID.fetch_add(1, Ordering::Relaxed);
             let (request, wire) = encode_query(host, record_type, id)?;
@@ -225,7 +233,11 @@ fn parse_authority<'a>(
     Ok(Authority::Name(host, port))
 }
 
-fn upstream_addr(authority: Authority<'_>, bootstrap: &[SocketAddr]) -> io::Result<UpstreamAddr> {
+fn upstream_addr(
+    authority: Authority<'_>,
+    bootstrap: &[SocketAddr],
+    ipv6: bool,
+) -> io::Result<UpstreamAddr> {
     match authority {
         Authority::Ip(addr) => Ok(UpstreamAddr(AddrInner::Fixed(addr))),
         Authority::Name(_, _) if bootstrap.is_empty() => Err(invalid_input(
@@ -235,6 +247,7 @@ fn upstream_addr(authority: Authority<'_>, bootstrap: &[SocketAddr]) -> io::Resu
             host: host.to_ascii_lowercase(),
             port,
             bootstrap: bootstrap.to_vec(),
+            ipv6,
             cache: Mutex::default(),
         })))),
     }
@@ -331,10 +344,20 @@ impl UpstreamEndpoint {
         tls_connector: &TlsConnector,
         bootstrap: &[SocketAddr],
     ) -> io::Result<Self> {
+        Self::parse_with_bootstrap_policy(raw, tls_connector, bootstrap, true)
+    }
+
+    /// Limit DNS lookups of the upstream's name, not the transport of explicit IPs.
+    pub fn parse_with_bootstrap_policy(
+        raw: &str,
+        tls_connector: &TlsConnector,
+        bootstrap: &[SocketAddr],
+        ipv6: bool,
+    ) -> io::Result<Self> {
         if let Some(rest) = raw.strip_prefix("tls://") {
             let (addr_part, sni_part) = split_sni(rest);
             let authority = parse_authority(addr_part, 853, "TLS DNS")?;
-            let addr = upstream_addr(authority, bootstrap)?;
+            let addr = upstream_addr(authority, bootstrap, ipv6)?;
             let server_name = parse_tls_server_name(&addr, sni_part)?;
             return Ok(Self::Tls {
                 addr,
@@ -345,7 +368,7 @@ impl UpstreamEndpoint {
         if let Some(rest) = raw.strip_prefix("quic://") {
             let (addr_part, sni_part) = split_sni(rest);
             let authority = parse_authority(addr_part, 853, "QUIC DNS")?;
-            let addr = upstream_addr(authority, bootstrap)?;
+            let addr = upstream_addr(authority, bootstrap, ipv6)?;
             let server_name = server_name_text(&parse_tls_server_name(&addr, sni_part)?);
             return Ok(Self::Quic {
                 addr,
@@ -360,7 +383,7 @@ impl UpstreamEndpoint {
             let (before_hash, sni_part) = split_sni(rest);
             let (authority, path) = split_path(before_hash, label)?;
             let authority = parse_authority(authority, 443, label)?;
-            let addr = upstream_addr(authority, bootstrap)?;
+            let addr = upstream_addr(authority, bootstrap, ipv6)?;
             let server_name = parse_tls_server_name(&addr, sni_part)?;
             let host_header = host_header(&addr, sni_part, 443);
             return Ok(if scheme == "https://" {
@@ -1639,6 +1662,58 @@ mod tests {
         let second = query_first_ip(&ep.clone(), "second.example.org", RecordType::A, 0x2223, Duration::from_secs(5)).await.unwrap();
         assert_eq!(second, ip);
         serve.abort();
+    }
+
+    #[tokio::test]
+    async fn upstream_bootstrap_uses_aaaa_only_after_empty_a_when_enabled() {
+        use hickory_proto::rr::{rdata::AAAA, Record};
+
+        let server = socket().await;
+        let mut config = cn_ir::model::DnsConfig {
+            direct_nameservers: vec!["tls://resolver.test".into()],
+            default_nameservers: vec![server.local_addr().unwrap().to_string()],
+            ..Default::default()
+        };
+        let dns = crate::configured::SharedDns::from_config(&config).unwrap();
+        let ip: Ipv6Addr = "2001:db8::53".parse().unwrap();
+        for ipv6 in [true, false] {
+            config.ipv6 = ipv6;
+            dns.reload(&config).unwrap();
+            let UpstreamEndpoint::Tls { addr, .. } = dns.direct_upstream() else {
+                panic!("expected named TLS upstream");
+            };
+            let serve = async {
+                let mut buf = [0; 512];
+                for ty in [RecordType::A, RecordType::AAAA] {
+                    let (n, peer) = server.recv_from(&mut buf).await.unwrap();
+                    let mut msg = Message::from_vec(&buf[..n]).unwrap();
+                    let question = msg.queries()[0].clone();
+                    assert_eq!(question.name().to_ascii(), "resolver.test.");
+                    assert_eq!(question.query_type(), ty);
+                    msg.set_message_type(MessageType::Response);
+                    if ty == RecordType::AAAA {
+                        msg.add_answer(Record::from_rdata(
+                            question.name().clone(), 60, RData::AAAA(AAAA(ip)),
+                        ));
+                    }
+                    server.send_to(&msg.to_vec().unwrap(), peer).await.unwrap();
+                    if !ipv6 {
+                        break;
+                    }
+                }
+            };
+            let (result, ()) = timeout(Duration::from_secs(3), async {
+                tokio::join!(addr.resolve(), serve)
+            })
+            .await
+            .unwrap();
+            if ipv6 {
+                assert_eq!(result.unwrap(), SocketAddr::from((ip, 853)));
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+                assert!(server.try_recv_from(&mut [0; 512]).is_err());
+            }
+        }
     }
 
     #[tokio::test]

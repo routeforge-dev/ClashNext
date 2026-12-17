@@ -1,7 +1,9 @@
 //! Outbound network scope policy, cross-platform VPN socket protection, Happy Eyeballs
 //! dual-stack connection racing, and Fake-IP-hardened Bootstrap DNS resolution.
 
-use cn_dns::resolver::{query_ips, tls_connector_from_roots, RecordType, UpstreamEndpoint};
+use cn_dns::resolver::{
+    parse_bootstrap_nameserver, query_ips, tls_connector_from_roots, RecordType, UpstreamEndpoint,
+};
 use cn_ir::model::DnsConfig;
 use ipnet::{Ipv4Net, Ipv6Net};
 use lru::LruCache;
@@ -295,12 +297,18 @@ struct CacheEntry {
     expires_at: Instant,
 }
 
+enum StaticHost {
+    Address(IpAddr),
+    Alias(String),
+}
+
 /// Loop-free resolver for proxy server hostnames (`DirectDomain`) and `DIRECT` fallback.
 pub struct BootstrapDns {
-    hosts: HashMap<String, IpAddr>,
+    hosts: HashMap<String, StaticHost>,
     upstreams: Vec<UpstreamEndpoint>,
     ipv6: bool,
     allow_system_fallback: bool,
+    pub(crate) tun: bool,
     fake_v4: Vec<Ipv4Net>,
     fake_v6: Vec<Ipv6Net>,
     cache: Mutex<Arc<Mutex<LruCache<String, CacheEntry>>>>,
@@ -315,6 +323,7 @@ impl BootstrapDns {
             upstreams: Vec::new(),
             ipv6: true,
             allow_system_fallback: true,
+            tun: false,
             fake_v4: vec![Ipv4Net::new(Ipv4Addr::new(198, 18, 0, 0), 15).unwrap()],
             fake_v6: vec![Ipv6Net::new(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 18).unwrap()],
             cache: Mutex::new(Self::fresh_cache()),
@@ -323,16 +332,27 @@ impl BootstrapDns {
     }
 
     /// Compiles bootstrap DNS state from `profile.dns` and `roots`.
-    /// Non-numeric upstream authorities (such as `https://doh.pub/dns-query`) are ignored so
-    /// bootstrap resolution never recurses into proxy domain resolution.
+    /// Named encrypted upstreams use only the profile's numeric bootstrap servers.
     pub fn from_dns_config(dns: &DnsConfig, roots: &RootCertStore) -> Self {
         let default_direct = DnsConfig::default().direct_nameservers;
-        let allow_system_fallback =
-            dns.direct_nameservers.is_empty() || dns.direct_nameservers == default_direct;
+        // lookup_host uses AF_UNSPEC and can issue AAAA even if we filter its results.
+        let allow_system_fallback = dns.ipv6
+            && (dns.direct_nameservers.is_empty() || dns.direct_nameservers == default_direct);
+        let bootstrap = dns
+            .default_nameservers
+            .iter()
+            .map(|raw| parse_bootstrap_nameserver(raw))
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap_or_default();
         let mut upstreams = Vec::new();
         if let Ok(connector) = tls_connector_from_roots(roots.clone()) {
             for raw in &dns.direct_nameservers {
-                if let Ok(endpoint) = UpstreamEndpoint::parse(raw.trim(), &connector) {
+                if let Ok(endpoint) = UpstreamEndpoint::parse_with_bootstrap_policy(
+                    raw.trim(),
+                    &connector,
+                    &bootstrap,
+                    dns.ipv6,
+                ) {
                     upstreams.push(endpoint);
                 }
             }
@@ -341,7 +361,9 @@ impl BootstrapDns {
     }
 
     pub(crate) fn for_tun(dns: &DnsConfig, primary: UpstreamEndpoint) -> Self {
-        Self::build(dns, vec![primary], false)
+        let mut resolver = Self::build(dns, vec![primary], false);
+        resolver.tun = true;
+        resolver
     }
 
     fn build(dns: &DnsConfig, upstreams: Vec<UpstreamEndpoint>, allow_system_fallback: bool) -> Self {
@@ -366,6 +388,7 @@ impl BootstrapDns {
             upstreams,
             ipv6: dns.ipv6,
             allow_system_fallback,
+            tun: false,
             fake_v4,
             fake_v6,
             cache: Mutex::new(Self::fresh_cache()),
@@ -373,20 +396,28 @@ impl BootstrapDns {
         };
 
         for (raw_host, raw_ip) in &dns.hosts {
-            if let (Some(name), Ok(ip)) = (
-                normalize_hostname(raw_host),
-                raw_ip.trim().parse::<IpAddr>(),
-            ) {
-                if out.is_usable_ip(ip) {
-                    out.hosts.insert(name, ip.to_canonical());
-                }
-            }
+            let name = match raw_host.strip_prefix("*.") {
+                Some(suffix) => normalize_hostname(suffix).map(|s| format!(".{s}")),
+                None => normalize_hostname(raw_host),
+            };
+            let Some(name) = name else { continue };
+            let value = match raw_ip.trim().parse::<IpAddr>() {
+                Ok(ip) => StaticHost::Address(ip),
+                Err(_) => match normalize_hostname(raw_ip) {
+                    Some(alias) => StaticHost::Alias(alias),
+                    None => continue,
+                },
+            };
+            out.hosts.insert(name, value);
         }
 
         out
     }
 
     fn is_usable_ip(&self, ip: IpAddr) -> bool {
+        if !self.ipv6 && ip.is_ipv6() {
+            return false;
+        }
         let ip = ip.to_canonical();
         if ip.is_unspecified() || ip.is_multicast() {
             return false;
@@ -438,17 +469,31 @@ impl BootstrapDns {
         scope: NetworkScope,
     ) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send + 'a>> {
         Box::pin(async move {
-            let trimmed = domain.trim();
-            let stripped = trimmed.strip_suffix('.').unwrap_or(trimmed);
-            if stripped.eq_ignore_ascii_case("localhost") {
-                return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
-            }
-            let normalized = normalize_hostname(trimmed).ok_or_else(|| {
+            let mut normalized = normalize_hostname(domain).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid DNS hostname")
             })?;
-
-            if let Some(&static_ip) = self.hosts.get(&normalized) {
-                return Ok(vec![static_ip]);
+            for hop in 0..16 {
+                if normalized == "localhost" {
+                    return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+                }
+                let target = self.hosts.get(&normalized).or_else(|| {
+                    normalized
+                        .match_indices('.')
+                        .find_map(|(i, _)| self.hosts.get(&normalized[i..]))
+                });
+                match target {
+                    Some(StaticHost::Address(ip)) if self.is_usable_ip(*ip) => {
+                        return Ok(vec![ip.to_canonical()]);
+                    }
+                    Some(StaticHost::Address(_)) => {
+                        return Err(io::Error::other("unusable bootstrap hosts address"));
+                    }
+                    Some(StaticHost::Alias(alias)) if hop < 15 => normalized = alias.clone(),
+                    Some(StaticHost::Alias(_)) => {
+                        return Err(io::Error::other("cyclic or excessive bootstrap alias chain"));
+                    }
+                    None => break,
+                }
             }
 
             let cache = self.cache.lock().clone();
@@ -456,7 +501,15 @@ impl BootstrapDns {
                 let mut guard = cache.lock();
                 if let Some(entry) = guard.get(&normalized) {
                     if entry.expires_at > Instant::now() {
-                        return Ok(entry.ips.clone());
+                        let ips: Vec<_> = entry
+                            .ips
+                            .iter()
+                            .copied()
+                            .filter(|ip| self.is_usable_ip(*ip))
+                            .collect();
+                        if !ips.is_empty() {
+                            return Ok(ips);
+                        }
                     }
                     guard.pop(&normalized);
                 }
@@ -740,6 +793,96 @@ mod tests {
         let bootstrap = BootstrapDns::for_tun(&cfg, dns.direct_upstream());
         assert!(!bootstrap.allow_system_fallback);
         assert!(matches!(bootstrap.upstreams.as_slice(), [UpstreamEndpoint::Tls { .. }]));
+    }
+
+    #[tokio::test]
+    async fn node_hosts_aliases_and_cached_answers_obey_ipv6_policy() {
+        let mut cfg = DnsConfig {
+            ipv6: false,
+            direct_nameservers: vec![],
+            hosts: [
+                ("*.test".into(), "2001:db8::1".into()),
+                ("alias.example".into(), "NODE.test.".into()),
+                ("loop.example".into(), "loop.example".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let roots = RootCertStore::empty();
+        let resolver = BootstrapDns::from_dns_config(&cfg, &roots);
+        assert!(!resolver.allow_system_fallback);
+        let scope = NetworkScope::LoopbackSandbox;
+        for name in ["node.test", "alias.example", "loop.example"] {
+            assert!(resolver.resolve(name, scope).await.is_err());
+        }
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        let v4: IpAddr = "192.0.2.1".parse().unwrap();
+        resolver.cache.lock().lock().put(
+            "cached.example".into(),
+            CacheEntry {
+                ips: vec![v6, v4],
+                expires_at: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        assert_eq!(resolver.resolve("cached.example", scope).await.unwrap(), [v4]);
+
+        cfg.ipv6 = true;
+        cfg.direct_nameservers = vec!["https://resolver.example/dns-query".into()];
+        cfg.default_nameservers = vec!["127.0.0.1:5353".into()];
+        let resolver = BootstrapDns::from_dns_config(&cfg, &roots);
+        assert!(matches!(
+            resolver.upstreams.as_slice(),
+            [UpstreamEndpoint::Https { .. }]
+        ));
+        assert_eq!(resolver.resolve("alias.example", scope).await.unwrap(), [v6]);
+    }
+
+    #[tokio::test]
+    async fn ipv6_only_node_queries_aaaa_only_when_enabled() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = DnsConfig {
+            direct_nameservers: vec![socket.local_addr().unwrap().to_string()],
+            ..Default::default()
+        };
+        let v6: Ipv6Addr = "2001:db8::42".parse().unwrap();
+        for ipv6 in [false, true] {
+            cfg.ipv6 = ipv6;
+            let resolver = BootstrapDns::from_dns_config(&cfg, &RootCertStore::empty());
+            let server = async {
+                let mut buf = [0; 512];
+                let mut seen = Vec::new();
+                let expected = if ipv6 { 2 } else { 1 };
+                for _ in 0..expected {
+                    let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+                    let mut msg = Message::from_vec(&buf[..n]).unwrap();
+                    let q = msg.queries()[0].clone();
+                    seen.push(q.query_type());
+                    msg.set_message_type(MessageType::Response);
+                    if q.query_type() == RecordType::AAAA {
+                        msg.add_answer(Record::from_rdata(
+                            q.name().clone(),
+                            60,
+                            RData::AAAA(AAAA(v6)),
+                        ));
+                    }
+                    socket.send_to(&msg.to_vec().unwrap(), peer).await.unwrap();
+                }
+                assert!(seen.contains(&RecordType::A));
+                assert_eq!(seen.contains(&RecordType::AAAA), ipv6);
+            };
+            let query = resolver.resolve("node.example", NetworkScope::LoopbackSandbox);
+            let (result, ()) = timeout(Duration::from_secs(3), async {
+                tokio::join!(query, server)
+            })
+            .await
+            .unwrap();
+            if ipv6 {
+                assert_eq!(result.unwrap(), [IpAddr::V6(v6)]);
+            } else {
+                assert!(result.is_err());
+                assert!(socket.try_recv_from(&mut [0; 512]).is_err());
+            }
+        }
     }
 
     #[tokio::test]
