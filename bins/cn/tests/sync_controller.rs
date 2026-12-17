@@ -77,6 +77,38 @@ fn http_req(
 }
 
 #[test]
+fn reload_respects_startup_listener_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    fs::write(&source, "mixed-port: 0\nmode: rule\nrules: ['MATCH,REJECT']\n").unwrap();
+    for explicit in [false, true] {
+        fs::write(&settings, "{}").unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["proxy", "serve", "--http-controller", "127.0.0.1:0", "--profile"])
+            .arg(&source).arg("--settings-file").arg(&settings);
+        if explicit { cmd.args(["--listen", "127.0.0.1:0"]); }
+        let mut daemon = Daemon(cmd.stdout(Stdio::piped()).spawn().unwrap());
+        let stdout = daemon.0.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+        let line = rx.recv_timeout(WAIT).unwrap().unwrap().unwrap();
+        let ready: Value = serde_json::from_str(&line).unwrap();
+        let addr = ready["http_controller"].as_str().unwrap().parse().unwrap();
+        let bound: SocketAddr = ready["listening"].as_str().unwrap().parse().unwrap();
+        let port = if bound.port() == 9876 { 9877 } else { 9876 };
+        fs::write(&settings, json!({"mixed-port":port,"mode":"direct"}).to_string()).unwrap();
+        let (code, body) = http_req(addr, "PUT", "/configs", None, None);
+        assert_eq!(code, if explicit { 204 } else { 400 });
+        if !explicit { assert!(body["message"].as_str().unwrap().contains("restart required")); }
+        let live = http_req(addr, "GET", "/v2/snapshot", None, None).1;
+        assert_eq!(live["mode"], if explicit { "direct" } else { "rule" });
+        assert_eq!(live["takeover"]["listen_addr"], ready["listening"]);
+        TcpStream::connect_timeout(&bound, WAIT).unwrap();
+    }
+}
+
+#[test]
 fn controller_reloads_host_settings_and_preserves_live_mode_on_rejection() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.yaml");
