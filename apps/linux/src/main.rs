@@ -4,6 +4,8 @@ mod listener;
 mod profile;
 mod service;
 mod system_proxy;
+mod tun_service;
+mod tun_client;
 
 use cn_dataplane::{runtime::ProxyRuntime, Limits, MixedServer};
 use std::{env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc};
@@ -13,6 +15,13 @@ const USAGE: &str =
     "clashnext-linux [--profile PATH | --managed-dir DIR --managed-revision SHA256] [--listen 127.0.0.1:PORT] [--headless] [--dark]";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().len() == 2 {
+        match env::args_os().nth(1).as_deref().and_then(|arg| arg.to_str()) {
+            Some("--tun-worker") => return tun_service::serve().map_err(Into::into),
+            Some("--tun-cleanup") => return tun_service::cleanup().map_err(Into::into),
+            _ => ()
+        }
+    }
     let mut path = None;
     let mut managed_dir = None;
     let mut reviewed = None;

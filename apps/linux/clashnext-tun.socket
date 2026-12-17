@@ -1,0 +1,14 @@
+[Unit]
+Description=ClashNext per-user TUN requests
+
+[Socket]
+ListenStream=/run/clashnext-tun.sock
+SocketUser=root
+SocketMode=0660
+SocketGroup=clashnext-tun
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

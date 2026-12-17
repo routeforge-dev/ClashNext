@@ -1,4 +1,6 @@
 """Embedded Ayatana StatusNotifierItem. The window owns all proxy operations."""
+import os
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -31,6 +33,14 @@ takeover = Gtk.Menu()
 item(menu, '接管方式').set_submenu(takeover)
 item(takeover, '仅本地端口', 'local-port')
 item(takeover, '系统代理…', 'system-proxy')
+tun_socket = Path('/run/clashnext-tun.sock')
+try:
+    info = tun_socket.lstat()
+    if (stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o660
+            and info.st_uid == 0 and os.geteuid() != 0 and os.access(tun_socket, os.W_OK)):
+        item(takeover, '增强模式…', 'tun')
+except OSError:
+    pass
 pages = Gtk.Menu()
 item(menu, '打开页面').set_submenu(pages)
 for index, label in enumerate(('首页', '策略', '连接', '配置', '高级功能', '设置')):

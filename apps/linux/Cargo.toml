@@ -12,6 +12,8 @@ publish = false
 resolver = "2"
 
 [dependencies]
+cn-dns = { path = "../../crates/cn-dns" }
+libc = "0.2"
 cn-client = { path = "../../crates/cn-client", features = ["profile-store"] }
 cn-dataplane = { path = "../../crates/cn-dataplane" }
 cn-ir = { path = "../../crates/cn-ir" }

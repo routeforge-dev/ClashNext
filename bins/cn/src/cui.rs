@@ -59,7 +59,7 @@ mod imp {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) enum CuiCommand {
         #[cfg(target_os = "linux")]
-        DesktopTakeover(bool),
+        DesktopTakeover(u8),
         None,
         Cancel,
         Probe {
@@ -694,8 +694,8 @@ mod imp {
                 return CuiCommand::None;
             }
             #[cfg(target_os = "linux")]
-            if self.rule_page.is_none() && key.kind == KeyEventKind::Press && matches!(key.code, KeyCode::F(3) | KeyCode::F(4)) {
-                return CuiCommand::DesktopTakeover(key.code == KeyCode::F(4));
+            if self.rule_page.is_none() && key.kind == KeyEventKind::Press && matches!(key.code, KeyCode::F(3..=5)) {
+                if let KeyCode::F(n) = key.code { return CuiCommand::DesktopTakeover(n); }
             }
             if key.code == KeyCode::F(2) {
                 if key.kind != KeyEventKind::Press {
@@ -1192,7 +1192,7 @@ mod imp {
                     _ => "F2 Tab ↑↓ t Enter Esc",
                 };
                 let help = if cfg!(target_os = "linux") && w >= 78 {
-                    "F2规则 F3/F4桌面端口/系统代理 Tab换栏 ↑↓移动 /筛 t测 Enter应用 Esc退"
+                    "F2规则 F3/F4/F5端口/系统/TUN Tab换栏 ↑↓移动 /筛 t测 Enter应用 Esc退"
                 } else { help };
                 lines.push(row(Tone::Bar, help, w));
             }
@@ -1331,8 +1331,8 @@ mod imp {
             match model.handle_key(key) {
                 CuiCommand::None => {}
                 #[cfg(target_os = "linux")]
-                CuiCommand::DesktopTakeover(system) => {
-                    model.status_note = crate::takeover::shortcut(system);
+                CuiCommand::DesktopTakeover(key) => {
+                    model.status_note = crate::takeover::shortcut(key);
                 }
                 CuiCommand::Cancel => {
                     guard.restore();

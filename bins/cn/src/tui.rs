@@ -120,7 +120,7 @@ mod imp {
         None,
         Quit,
         #[cfg(target_os = "linux")]
-        DesktopTakeover(bool),
+        DesktopTakeover(u8),
         CycleMode(String),
         SelectGroup { group: String, member: String },
         ProbeTarget(String),
@@ -342,7 +342,7 @@ mod imp {
 
             match key.code {
                 #[cfg(target_os = "linux")]
-                KeyCode::F(3) | KeyCode::F(4) => TuiAction::DesktopTakeover(key.code == KeyCode::F(4)),
+                KeyCode::F(n @ 3..=5) => TuiAction::DesktopTakeover(n),
                 KeyCode::Char('q') | KeyCode::Char('Q') => TuiAction::Quit,
                 KeyCode::PageDown if self.pane == TuiPane::Home => {
                     self.overview_page = self.overview_page.saturating_add(1);
@@ -1533,7 +1533,7 @@ mod imp {
             2 => " [/]Filter [j/k]Move [h/l]Focus [s]Sort [t]Trace [x]Close",
             _ => "",
         };
-        let quick = if cfg!(target_os = "linux") && rect.width >= 64 { " [F3/F4]桌面端口/系统代理" } else { "" };
+        let quick = if cfg!(target_os = "linux") && rect.width >= 64 { " [F3/F4/F5]端口/系统/TUN" } else { "" };
         let text = format!(" [1-6/Tab]Page [m]Mode [q]Quit{quick}{keys}\n {note}");
         frame.render_widget(Paragraph::new(text).style(state.theme.command), rect);
     }
@@ -1616,8 +1616,8 @@ mod imp {
                         TuiAction::None => {}
                         TuiAction::Quit => break,
                         #[cfg(target_os = "linux")]
-                        TuiAction::DesktopTakeover(system) => {
-                            state.status_note = crate::takeover::shortcut(system);
+                        TuiAction::DesktopTakeover(key) => {
+                            state.status_note = crate::takeover::shortcut(key);
                         }
                         TuiAction::CycleMode(mode) => match exec_cli(client.set_mode(&mode)) {
                             Ok(()) => {

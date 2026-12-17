@@ -1,4 +1,4 @@
-use crate::{desktop, listener::Listener, profile, service, system_proxy};
+use crate::{desktop, listener::Listener, profile, service, system_proxy, tun_client};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::edit::{clash_patch, EditError, EDIT_LIMIT};
@@ -147,6 +147,9 @@ impl Appearance {
 
 #[derive(Debug, Clone)]
 enum Message {
+    RequestTun,
+    ConfirmTun,
+    LocalOnly,
     Page(Page),
     Focus(bool),
     Tick,
@@ -230,6 +233,8 @@ struct Dashboard {
     proxy_backend: system_proxy::Backend,
     proxy_on: bool,
     proxy_confirm: bool,
+    tun_confirm: bool,
+    tun: Option<tun_client::Session>,
     takeover_inbox: Option<desktop::TakeoverInbox>,
     proxy_note: String,
 }
@@ -298,6 +303,8 @@ pub fn run(
                 proxy_backend,
                 proxy_on: false,
                 proxy_confirm: false,
+                tun_confirm: false,
+                tun: None,
                 takeover_inbox: desktop::TakeoverInbox::bind(),
                 proxy_note: proxy_note.into(),
             };
@@ -319,7 +326,7 @@ impl Dashboard {
     /// contract snapshot and the overview show the real mode.
     fn publish_takeover(&mut self) {
         self.runtime
-            .set_host_capabilities(false, self.proxy_backend.is_supported(), self.proxy_on);
+            .set_host_capabilities(tun_client::installed(), self.proxy_backend.is_supported(), self.proxy_on);
         self.sample = self.runtime.snapshot_v2_typed(false);
     }
 
@@ -373,8 +380,49 @@ impl Dashboard {
         self.publish_takeover();
     }
 
+    fn stop_tun(&mut self) {
+        self.tun_confirm = false;
+        if self.tun.take().is_some() {
+            self.proxy_note = "已断开增强模式，服务将回收路由。".into();
+            self.publish_takeover();
+        }
+    }
+
     fn tick(&mut self) -> Task<Message> {
-        self.sample = self.runtime.snapshot_v2_typed(false);
+        if (self.tun.is_some() || self.tun_confirm) && !self.listener_running() {
+            self.stop_tun();
+            self.proxy_note = "本地端口已断开，增强模式已取消。".into();
+        } else if let Some(tun) = &self.tun {
+            match tun.sample() {
+                Ok(Some(sample)) => {
+                    // Mirror acknowledged changes only. A queued command can still fail.
+                    if sample.mode != self.sample.mode {
+                        self.runtime.set_routing_mode(match sample.mode.as_str() {
+                            "direct" => RoutingMode::Direct,
+                            "global" => RoutingMode::Global,
+                            _ => RoutingMode::Rule,
+                        });
+                    }
+                    for (name, group) in &sample.groups {
+                        if group.kind == "select" && self.sample.groups.get(name).is_some_and(|g| g.now != group.now) {
+                            self.routing_note = match self.runtime.select_group(name, &group.now) {
+                                Ok(()) => format!("{name} → {}", group.now),
+                                Err(_) => "本地端口策略未同步。".into(),
+                            };
+                        }
+                    }
+                    self.sample = sample;
+                    self.proxy_note = "增强模式已启用。".into();
+                }
+                Ok(None) => (),
+                Err(note) => {
+                    self.stop_tun();
+                    self.proxy_note = note.into();
+                }
+            }
+        } else {
+            self.publish_takeover();
+        }
         self.ticks = (self.ticks + 1) % 10;
         let mut jobs = Vec::new();
         if self.ticks == 1 {
@@ -387,7 +435,7 @@ impl Dashboard {
         }
         self.tray.publish(format!(
             "ClashNext · {} · {} · {} · systemd {}",
-            if self.proxy_on { "系统代理" } else { "仅本地端口" },
+            if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "仅本地端口" },
             if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
             self.sample.mode,
             self.service_state
@@ -400,8 +448,14 @@ impl Dashboard {
                 "direct" => Some(Message::Mode(RoutingMode::Direct)),
                 "global" => Some(Message::Mode(RoutingMode::Global)),
                 "core" => Some(Message::Listener(!self.listener_running())),
-                "local-port" if self.proxy_on => Some(Message::SystemProxy(Some(false))),
-                "local-port" => Some(Message::SystemProxyCancel),
+                "local-port" => Some(Message::LocalOnly),
+                "tun" => {
+                    self.page = Page::Status;
+                    jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
+                        iced::window::minimize(id, false), iced::window::gain_focus(id),
+                    ])));
+                    Some(Message::RequestTun)
+                }
                 "system-proxy" => {
                     self.page = Page::Status;
                     jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
@@ -445,7 +499,7 @@ impl Dashboard {
     }
 
     fn offline(&self) -> bool {
-        !self.starting && !self.service_starting && !self.proxy_on && !self.proxy_confirm
+        self.tun.is_none() && !self.tun_confirm && !self.starting && !self.service_starting && !self.proxy_on && !self.proxy_confirm
             && matches!(&*self.listener.state.borrow(), Ok(None))
     }
 
@@ -458,7 +512,7 @@ impl Dashboard {
     }
 
     fn can_choose_file(&self) -> bool {
-        !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
+        self.tun.is_none() && !self.tun_confirm && !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
             && self.draft.is_none() && self.preview.is_none()
     }
 
@@ -499,7 +553,41 @@ impl Dashboard {
                 }
             }
             Message::SystemDark(dark) => self.system_dark = dark,
+            Message::LocalOnly => {
+                self.proxy_confirm = false;
+                self.stop_tun();
+                if self.proxy_on { self.drop_system_proxy(); }
+            }
+            Message::RequestTun if self.can_start() && self.tun.is_none() && self.listener_running() && !self.probing => {
+                self.proxy_confirm = false;
+                if tun_client::installed() { self.tun_confirm = true; }
+                else { self.proxy_note = "增强模式服务未安装或当前用户无权访问。".into(); }
+            }
+            Message::RequestTun if self.tun.is_none() => {
+                self.proxy_note = "增强模式需要本地端口运行，且没有待处理的配置或测量。".into();
+            }
+            Message::ConfirmTun if self.tun_confirm && self.can_start() && self.listener_running() => {
+                self.tun_confirm = false;
+                if !tun_client::installed() {
+                    self.proxy_note = "增强模式服务不可用，已保留当前接管方式。".into();
+                    return Task::none();
+                }
+                if self.proxy_on {
+                    self.drop_system_proxy();
+                    if self.proxy_on { return Task::none(); }
+                }
+                let selected = self.runtime.snapshot().selections.into_iter().collect();
+                match tun_client::Session::connect(self.source.0, self.source.1.clone(), self.runtime.routing_mode(), selected) {
+                    Ok(session) => {
+                        self.tun = Some(session);
+                        self.trace.clear();
+                        self.proxy_note = "正在等待增强模式服务就绪…".into();
+                    }
+                    Err(_) => self.proxy_note = "无法连接增强模式服务。".into(),
+                }
+            }
             Message::Listener(enable) if self.can_start() || (!enable && self.listener_running()) => {
+                if !enable { self.stop_tun(); self.proxy_confirm = false; }
                 if !enable && self.proxy_on {
                     // Never leave the desktop pointing at a closed port.
                     self.drop_system_proxy();
@@ -541,6 +629,12 @@ impl Dashboard {
             Message::Search(query) => self.search = query,
             Message::Sort => self.sort = !self.sort,
             Message::Mode(mode) => {
+                if let Some(session) = &self.tun {
+                    if !session.send(tun_client::Command::Mode(mode)) {
+                        self.routing_note = "增强模式正忙。".into();
+                    }
+                    return Task::none();
+                }
                 self.runtime.set_routing_mode(mode);
                 self.sample = self.runtime.snapshot_v2_typed(false);
             }
@@ -549,6 +643,12 @@ impl Dashboard {
                     (self.expanded_group.as_deref() != Some(group.as_str())).then_some(group);
             }
             Message::Select(group, member) => {
+                if let Some(session) = &self.tun {
+                    if session.send(tun_client::Command::Select(group, member)) {
+                        self.expanded_group = None;
+                    } else { self.routing_note = "增强模式正忙。".into(); }
+                    return Task::none();
+                }
                 self.routing_note = match self.runtime.select_group(&group, &member) {
                     Ok(()) => {
                         self.expanded_group = None;
@@ -560,6 +660,10 @@ impl Dashboard {
             }
             Message::Target(target) => self.target = target,
             Message::Trace(id) => {
+                if self.tun.is_some() && id.is_some() {
+                    self.trace = "当前连接由增强模式服务管理。".into();
+                    return Task::none();
+                }
                 let report = self.runtime.trace_live(
                     &self.target,
                     self.target.parse().ok(),
@@ -818,7 +922,7 @@ impl Dashboard {
             }
             Message::ProbeUrl(url) => self.probe_url = url,
             Message::ExitUrl(url) => self.exit_url = url,
-            Message::Probe(node) if !self.probing => {
+            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing => {
                 self.probing = true;
                 let nodes: Vec<_> = node
                     .map(|n| vec![n])
@@ -857,7 +961,7 @@ impl Dashboard {
                 self.routing_note = result;
                 self.sample = self.runtime.snapshot_v2_typed(false);
             }
-            Message::Service(service::Action::Start) if !self.can_start() => {}
+            Message::Service(service::Action::Start) if self.tun.is_some() || self.tun_confirm || !self.can_start() => {}
             Message::Service(action) if !self.service_busy => {
                 self.service_starting = action == service::Action::Start;
                 self.service_busy = true;
@@ -874,16 +978,19 @@ impl Dashboard {
                 } else if self.listener_port().is_none() {
                     self.proxy_note = "本地端口未连接。".into();
                 } else {
+                    self.tun_confirm = false;
                     self.proxy_confirm = true;
                 }
             }
             Message::SystemProxy(None) if self.proxy_confirm && self.can_start() => {
                 self.proxy_confirm = false;
+                self.stop_tun();
                 self.enable_system_proxy();
             }
             Message::SystemProxy(Some(false)) => self.drop_system_proxy(),
-            Message::SystemProxyCancel => self.proxy_confirm = false,
+            Message::SystemProxyCancel => { self.proxy_confirm = false; self.tun_confirm = false; }
             Message::Quit => {
+                self.stop_tun();
                 self.drop_system_proxy();
                 return iced::exit();
             }
@@ -958,7 +1065,7 @@ impl Dashboard {
         .height(Length::Fill);
 
         let traffic = &self.sample.traffic;
-        let scope = if self.proxy_on { "系统代理" } else { "本地端口" };
+        let scope = if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "本地端口" };
         let toolbar = row![
             self.mode_controls(),
             action("工具", Tone::Panel, Some(Message::Page(Page::Advanced))),
@@ -981,6 +1088,7 @@ impl Dashboard {
     }
 
     fn connection_state(&self) -> &'static str {
+        if self.tun.is_some() && !self.sample.takeover.tun_active { return "正在连接"; }
         match &*self.listener.state.borrow() {
             Ok(Some(_)) => "已连接",
             Ok(None) => "未连接",
@@ -1208,7 +1316,7 @@ impl Dashboard {
             }
         }
 
-        let can_probe = !self.probing && !self.probe_url.is_empty();
+        let can_probe = self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty();
         let probe_all = (can_probe && !s.nodes.is_empty()).then_some(Message::Probe(None));
         let mut measurements = column![
             heading("NODE MEASUREMENTS", "节点测量", 20),
@@ -1602,11 +1710,11 @@ impl Dashboard {
 
     fn takeover_panel(&self) -> Element<'_, Message> {
         let supported = self.proxy_backend.is_supported();
-        let busy = self.proxy_confirm;
+        let busy = self.proxy_confirm || self.tun_confirm;
         let local = action(
             "仅本地端口",
-            Tone::PanelChoice(!self.proxy_on),
-            (self.proxy_on && !busy).then_some(Message::SystemProxy(Some(false))),
+            Tone::PanelChoice(!self.proxy_on && self.tun.is_none()),
+            ((self.proxy_on || self.tun.is_some()) && !busy).then_some(Message::LocalOnly),
         );
         let system = action(
             "系统代理",
@@ -1614,7 +1722,9 @@ impl Dashboard {
             (supported && !self.proxy_on && !busy && self.can_start() && self.listener_port().is_some())
                 .then_some(Message::SystemProxy(Some(true))),
         );
-        let scope = if self.proxy_on {
+        let scope = if self.sample.takeover.tun_active {
+            "当前用户 / IPv4 + IPv6 / TUN"
+        } else if self.proxy_on {
             "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
         } else {
             "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。"
@@ -1625,6 +1735,16 @@ impl Dashboard {
             caption(scope),
             caption(format!("TUN {} / DNS {}", enabled(self.sample.takeover.tun_active), enabled(self.sample.takeover.dns_enabled))),
         ];
+        if tun_client::installed() {
+            body = body.push(action("增强模式", Tone::PanelChoice(self.sample.takeover.tun_active),
+                (!busy && self.tun.is_none() && self.can_start() && self.listener_running() && !self.probing)
+                    .then_some(Message::RequestTun)));
+        }
+        if self.tun_confirm {
+            body = body.push(caption("将当前配置交给本机服务，接管当前用户的 IPv4 和 IPv6 路由。若正在使用系统代理，会先恢复原设置；失败后保留本地端口。"))
+                .push(row![action("确认启用", Tone::Panel, Some(Message::ConfirmTun)),
+                    action("取消", Tone::Panel, Some(Message::SystemProxyCancel))].spacing(8));
+        }
         if self.proxy_confirm {
             body = body.push(caption(
                 "启用后会修改当前桌面的系统代理（GNOME / KDE），把 HTTP、HTTPS、SOCKS 指向 127.0.0.1 本地端口；原设置会先记录，断开、退出或下次启动时恢复。",

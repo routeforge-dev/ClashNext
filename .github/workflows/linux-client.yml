@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths: &platform_paths
       - 'apps/linux/**'
+      - 'bins/cn/src/takeover.rs'
+      - 'bins/cn/src/cui.rs'
+      - 'bins/cn/src/tui.rs'
       - '.github/workflows/linux-client.yml'
       - 'crates/**'
       - 'third_party/**'
@@ -45,7 +48,7 @@ jobs:
             libfontconfig1-dev libudev-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             xvfb xauth xdotool imagemagick python3-pil python3-license-expression fonts-dejavu dbus-user-session \
             fonts-noto-cjk python3-gi gir1.2-ayatanaappindicator3-0.1 \
-            lxqt-panel openbox tesseract-ocr-chi-sim
+            lxqt-panel openbox tesseract-ocr-chi-sim iproute2 util-linux
           fc-match -f '%{family}\n' 'Noto Sans CJK SC:charset=9996' | grep -F 'Noto Sans CJK SC'
           /usr/bin/python3 -c "import gi; gi.require_version('AyatanaAppIndicator3', '0.1'); from gi.repository import AyatanaAppIndicator3"
           rustup toolchain install 1.82.0 --profile minimal
@@ -59,6 +62,9 @@ jobs:
           cargo +stable update -p owned_ttf_parser --precise 0.25.1
           cargo +1.82.0 build --locked --release
           cargo +1.82.0 test --locked --release
+      - name: Check real dual-stack TUN, policy and systemd recovery in isolated netns
+        timeout-minutes: 5
+        run: sudo /usr/bin/python3 -I ci/tun_netns.py target/release/clashnext-linux
       - name: Record linked dependencies and check license and crypto boundaries
         run: /usr/bin/python3 ci/notices.py THIRD_PARTY.txt
       - name: Exercise the headless user service and capture both native themes
