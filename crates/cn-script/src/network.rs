@@ -1,12 +1,13 @@
-use cn_script::HttpHandler;
+use crate::HttpHandler;
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
 
-pub(super) struct Policy {
+/// An opt-in, exact HTTPS GET capability. Construct and use on a blocking worker.
+pub struct ExactGet {
     url: Url,
     client: Client,
     runtime: Rc<Runtime>,
@@ -30,8 +31,8 @@ fn public(ip: Ipv4Addr) -> bool {
     )
 }
 
-impl Policy {
-    pub(super) fn new(raw: String) -> Result<Self, String> {
+impl ExactGet {
+    pub fn new(raw: String) -> Result<Self, String> {
         let invalid = "expected a canonical public IPv4 HTTPS URL on port 443";
         let url = Url::parse(&raw).map_err(|_| invalid)?;
         let ip = url.host_str().and_then(|host| host.parse().ok());
@@ -63,26 +64,34 @@ impl Policy {
         })
     }
 
-    pub(super) fn handler(&self) -> HttpHandler {
+    pub fn handler(&self) -> HttpHandler {
         let runtime = self.runtime.clone();
         let client = self.client.clone();
-        let url = self.url.clone();
-        Box::new(move |request, deadline| {
-            if request.as_object()?.len() != 2
-                || request["method"] != "GET"
-                || request["url"] != url.as_str()
-            {
-                return None;
-            }
-            // Never forward guest options, headers, or body. Reserve time for JS.
-            let end = deadline.checked_sub(Duration::from_millis(20))?;
+        restricted(self.url.clone(), move |url, end| {
             runtime.block_on(async {
-                tokio::time::timeout_at(end.into(), fetch(&client, &url))
+                tokio::time::timeout_at(end.into(), fetch(&client, url))
                     .await
                     .ok()?
             })
         })
     }
+}
+
+// The transport receives only the trusted URL and deadline, never guest options.
+fn restricted(url: Url, send: impl Fn(&Url, Instant) -> Option<Value> + 'static) -> HttpHandler {
+    Box::new(move |request, deadline| {
+        if request.as_object()?.len() != 2
+            || request["method"] != "GET"
+            || request["url"] != url.as_str()
+        {
+            return None;
+        }
+        let end = deadline.checked_sub(Duration::from_millis(20))?;
+        if Instant::now() >= end {
+            return None;
+        }
+        send(&url, end)
+    })
 }
 
 async fn fetch(client: &Client, url: &Url) -> Option<Value> {
@@ -101,4 +110,41 @@ async fn fetch(client: &Client, url: &Url) -> Option<Value> {
     }
     let body = String::from_utf8(bytes).ok()?;
     Some(json!({"status": status.as_u16(), "body": body}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dispatch, Event};
+    use std::cell::Cell;
+
+    #[test]
+    fn only_an_exact_get_reaches_the_transport() {
+        let policy = ExactGet::new("https://1.1.1.1/status".into()).unwrap();
+        let sent = Rc::new(Cell::new(0));
+        let count = sent.clone();
+        let handler = restricted(policy.url, move |url, end| {
+            assert_eq!(url.as_str(), "https://1.1.1.1/status");
+            assert!(end > Instant::now());
+            count.set(count.get() + 1);
+            Some(json!({"status":200,"body":"ready"}))
+        });
+        let expired = json!({"method":"GET","url":"https://1.1.1.1/status"});
+        assert!(handler(&expired, Instant::now()).is_none());
+        let script = r#"
+            const url = 'https://1.1.1.1/status';
+            function denied(err) { if (!err) throw Error(); }
+            $httpClient.post(url, denied);
+            $httpClient.get(url + '?extra', denied);
+            $httpClient.get({url, headers: {x:'extra'}}, denied);
+            $httpClient.get({url, body:'extra'}, denied);
+            $httpClient.get(url, (err, res, body) => {
+                if (err || res.status !== 200) throw Error();
+                $done({body});
+            });
+        "#;
+        let out = dispatch(Event::Cron, script, "{}", Some(handler)).unwrap();
+        assert_eq!(sent.get(), 1);
+        assert_eq!(out["result"], json!({"body":"ready"}));
+    }
 }

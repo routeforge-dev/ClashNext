@@ -70,8 +70,12 @@ public sealed partial class MainWindow
                 if (stable.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash)
                     throw new InvalidDataException();
                 var tmp = Path.Combine(dir, Guid.NewGuid().ToString("N"));
-                File.Copy(profilePath, tmp);
-                File.Move(tmp, path, true);
+                try
+                {
+                    File.Copy(profilePath, tmp);
+                    File.Move(tmp, path, true);
+                }
+                finally { ReleaseCache(tmp); }
             }
             var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
             {
@@ -97,11 +101,21 @@ public sealed partial class MainWindow
                 "pulled" => "已拉取，待审阅。",
                 _ => throw new InvalidDataException()
             };
-            if (op == "pull" && status == "pulled" && !quitting)
+            if (op == "pull" && status is ("pulled" or "unchanged") && !quitting)
             {
-                var review = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".yaml");
-                File.Copy(path, review);
-                SyncReport.Text = await Preview(review) ? "已确认副本，尚未启动。" : "未采用拉取的副本。";
+                // The sync baseline may already have advanced on a cancelled review.
+                using var stable = File.OpenRead(path);
+                if (stable.Length is < 1 or > 8388608) throw new InvalidDataException();
+                var hash = Convert.ToHexString(await SHA256.HashDataAsync(stable));
+                if (hash == reviewedHash) { SyncReport.Text = "当前配置与远端一致。"; return; }
+                var review = CachePath("yaml");
+                try
+                {
+                    File.Copy(path, review);
+                    SyncReport.Text = await Preview(review, owned: true)
+                        ? "已确认副本，尚未启动。" : "未采用拉取的副本。";
+                }
+                finally { if (profilePath != review) ReleaseCache(review); }
             }
         }
         catch { SyncReport.Text = "同步或审阅失败，请检查权限、凭据及配置。"; }

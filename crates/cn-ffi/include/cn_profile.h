@@ -26,6 +26,12 @@ extern "C" {
  * Release returned JSON with cn_json_free. NULL indicates an invalid buffer. */
 char *cn_script_cron_tick_json(const uint8_t *source, size_t source_len,
                               const uint8_t *request, size_t request_len);
+/* Same tick contract, plus one user-approved canonical public IPv4 HTTPS URL
+ * (1..8192 UTF-8 bytes). Only exact GETs are allowed. Never take this URL from
+ * script input. An invalid URL returns invalid_policy before script execution. */
+char *cn_script_cron_get_tick_json(const uint8_t *source, size_t source_len,
+                                  const uint8_t *request, size_t request_len,
+                                  const uint8_t *url, size_t url_len);
 #endif
 
 /* Blocking: use a worker thread and a trusted, private staging directory.

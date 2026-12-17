@@ -851,7 +851,7 @@ struct ProfileControlPlaneView: View {
                     Label("打开配置…", systemImage: "folder")
                 }
                 .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                .disabled(store.isCheckingProfile)
+                .disabled(!store.canImportProfile)
                 .accessibilityIdentifier("open-profile-button")
 
                 Button {
@@ -860,7 +860,7 @@ struct ProfileControlPlaneView: View {
                     Label("加载示例", systemImage: "doc.badge.plus")
                 }
                 .buttonStyle(InstrumentButtonStyle())
-                .disabled(store.isCheckingProfile)
+                .disabled(!store.canImportProfile)
                 .accessibilityIdentifier("load-sample-profile")
             }
             if store.currentProfile != nil && store.offlineForEditing && store.pendingReplacementProfile == nil {
@@ -868,7 +868,7 @@ struct ProfileControlPlaneView: View {
                     Label("编辑源文本", systemImage: "square.and.pencil")
                 }
                 .buttonStyle(InstrumentButtonStyle())
-                .disabled(store.isCheckingProfile)
+                .disabled(!store.canOpenManaged)
                 .accessibilityIdentifier("edit-profile-source")
             }
             InstrumentActionRow {

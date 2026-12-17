@@ -226,6 +226,7 @@ struct Dashboard {
     routing_note: String,
     service_state: String,
     service_busy: bool,
+    service_starting: bool,
     proxy_backend: system_proxy::Backend,
     proxy_on: bool,
     proxy_confirm: bool,
@@ -292,6 +293,7 @@ pub fn run(
                 routing_note: String::new(),
                 service_state: "等待查询".into(),
                 service_busy: false,
+                service_starting: false,
                 proxy_backend,
                 proxy_on: false,
                 proxy_confirm: false,
@@ -380,7 +382,7 @@ impl Dashboard {
         }
         self.tray.publish(format!(
             "ClashNext · {} · {} · systemd {}",
-            self.listener_label(),
+            if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
             self.sample.mode,
             self.service_state
         ));
@@ -427,17 +429,34 @@ impl Dashboard {
     }
 
     fn offline(&self) -> bool {
-        !self.starting && !self.proxy_on && !self.proxy_confirm
+        !self.starting && !self.service_starting && !self.proxy_on && !self.proxy_confirm
             && matches!(&*self.listener.state.borrow(), Ok(None))
     }
 
     fn can_start(&self) -> bool {
-        start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting)
+        start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+    }
+
+    fn file_review_pending(&self) -> bool {
+        self.draft.is_none() && self.preview.is_some()
+    }
+
+    fn can_choose_file(&self) -> bool {
+        !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
+            && self.draft.is_none() && self.preview.is_none()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         if self.starting && matches!(self.listener.state.has_changed(), Ok(true)) {
             self.starting = false;
+        }
+        // Resolve a file or sync review explicitly before switching inputs.
+        if self.draft.is_none() && !self.can_choose_file()
+            && matches!(&message, Message::Path(_) | Message::Sample | Message::Sync(_)
+                | Message::BeginEdit | Message::LoadFields(_) | Message::DraftPort(_)
+                | Message::DraftSetting(_, _) | Message::Profile(false))
+        {
+            return Task::none();
         }
         match message {
             Message::Tick => return self.tick(),
@@ -823,12 +842,14 @@ impl Dashboard {
             }
             Message::Service(service::Action::Start) if !self.can_start() => {}
             Message::Service(action) if !self.service_busy => {
+                self.service_starting = action == service::Action::Start;
                 self.service_busy = true;
                 return Task::perform(service::control(action), Message::ServiceDone);
             }
             Message::ServiceDone(result) => {
                 self.service_state = result;
                 self.service_busy = false;
+                self.service_starting = false;
             }
             Message::SystemProxy(Some(true)) if self.proxy_backend.is_supported() && self.can_start() => {
                 self.proxy_confirm = true;
@@ -1311,7 +1332,7 @@ impl Dashboard {
     }
 
     fn draft_settings(&self) -> Element<'_, Message> {
-        let ready = !self.reading && self.offline();
+        let ready = !self.reading && self.offline() && !self.file_review_pending();
         let choice = |label: &'static str, key: &'static str, value: &'static str| action(label,
             Tone::PanelChoice(matches!(&self.draft, Some(Draft::Setting(k, v)) if *k == key && v == value)),
             ready.then(|| Message::DraftSetting(key, value.into())));
@@ -1416,22 +1437,26 @@ impl Dashboard {
             ].spacing(12);
         }
         let ready = !self.reading && !self.path.is_empty();
-        let preview = ready.then_some(Message::Profile(false));
+        let choose = self.can_choose_file();
+        let preview = (choose && ready).then_some(Message::Profile(false));
         column![
             panel(column![
                 heading("LOCAL PROFILE", "本地配置", 20),
                 action(
                     if !self.offline() { "断开后可编辑" } else if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" },
                     Tone::Panel,
-                    (!self.reading && self.offline()).then_some(Message::BeginEdit),
+                    (choose && self.offline()).then_some(Message::BeginEdit),
                 ),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
-                    column![action("选择配置字段", Tone::Panel, (!self.reading && self.offline()).then_some(Message::LoadFields(0))),
+                    column![action("选择配置字段", Tone::Panel, (choose && self.offline()).then_some(Message::LoadFields(0))),
                         caption("配置副本 · 通用设置"), self.draft_settings()].spacing(4)
                 })),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
                 ui::with_submit(
-                    input("本地配置文件", &self.path).on_input(Message::Path),
+                    {
+                        let field = input("本地配置文件", &self.path);
+                        if self.can_choose_file() { field.on_input(Message::Path) } else { field }
+                    },
                     preview.clone()
                 ),
                 caption("离线路由查询（可选域名或 IP）"),
@@ -1452,7 +1477,7 @@ impl Dashboard {
                     action(
                         "打开示例配置",
                         Tone::Panel,
-                        (!self.reading).then_some(Message::Sample)
+                        choose.then_some(Message::Sample)
                     ),
                     action(
                         "应用此预览",
@@ -1481,7 +1506,7 @@ impl Dashboard {
                     record(mono(&self.profile_report))
                 },
             ]),
-            self.sync.view(!self.reading && self.offline(), self.source.0 == "clash"),
+            self.sync.view(choose && self.offline(), self.source.0 == "clash"),
         ]
         .spacing(12)
     }
@@ -1539,7 +1564,10 @@ impl Dashboard {
                 heading("PROFILE CHECK", "配置体检", 20),
                 caption("本地配置文件路径"),
                 ui::with_submit(
-                    input("本地配置文件", &self.path).on_input(Message::Path),
+                    {
+                        let field = input("本地配置文件", &self.path);
+                        if self.can_choose_file() { field.on_input(Message::Path) } else { field }
+                    },
                     check.clone()
                 ),
                 action("运行体检", Tone::Panel, check),

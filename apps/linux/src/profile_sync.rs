@@ -115,6 +115,7 @@ impl Form {
         }
         let result: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
         let note = match result.get("status")?.as_str()? {
+            "unchanged" if op == "pull" => return Some(("副本已是最新，请审阅后应用。", Some(path))),
             "unchanged" => "无变更",
             "local_changed" => "私有副本已变更",
             "remote_changed" => "远端已变更",

@@ -21,7 +21,8 @@ jobs:
       - run: cargo +stable test --workspace
       - name: Check isolated script runtime
         run: |
-          cargo +stable clippy -p cn-script --all-targets --no-deps -- -D warnings
+          cargo +stable clippy -p cn-script --all-targets --features https --no-deps -- -D warnings
+          cargo +stable test -p cn-script --features https network::tests
           cargo +stable test -p cn-ffi --features native_scripts script_ffi::tests
           cargo +stable fmt -p cn-script -- --check
       - run: cargo +stable test -p cn-mesh --features direct_edition tail_control

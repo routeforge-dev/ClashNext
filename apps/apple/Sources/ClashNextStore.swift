@@ -268,10 +268,14 @@ final class ClashNextStore {
 
     // Profile & Diff state
     private(set) var currentProfile: InspectedProfile?
-    private(set) var pendingReplacementProfile: InspectedProfile?
+    private(set) var pendingReplacementProfile: InspectedProfile? {
+        didSet { updateLaunchLease() }
+    }
     private(set) var pendingReplacementDiff: ProfileDiffV2?
     private(set) var lastProfileDiff: ProfileDiffV2?
-    private(set) var isCheckingProfile = false
+    private(set) var isCheckingProfile = false {
+        didSet { updateLaunchLease() }
+    }
     private(set) var draftRevision = UUID()
     private var previousFieldDraft: String?
     var canUndoField: Bool { previousFieldDraft != nil && sourceDraft != nil && !isCheckingProfile && offlineForEditing }
@@ -279,6 +283,7 @@ final class ClashNextStore {
         didSet {
             draftRevision = UUID()
             previousFieldDraft = nil
+            updateLaunchLease()
         }
     }
     private(set) var sourceFeedback = ""
@@ -292,11 +297,24 @@ final class ClashNextStore {
     private(set) var sessionRevision = UUID()
     private var syncIdentity = "remote"
     private var pendingImportIdentity: String?
-    private(set) var syncReview: ProfileSync.Review?
+    private(set) var syncReview: ProfileSync.Review? {
+        didSet { updateLaunchLease() }
+    }
+    @ObservationIgnored private var reviewLease: ProfileLaunchLease?
+
+    private func updateLaunchLease() {
+        #if !(os(macOS) && CN_MACOS_DIRECT)
+        if profileReadyToStart {
+            reviewLease = nil
+        } else if reviewLease == nil {
+            reviewLease = ProfileLaunchLease(reviewing: true)
+        }
+        #endif
+    }
     private(set) var syncMessage: String?
 
     var canSyncProfile: Bool {
-        canOpenManaged && !savingOnDemand && !sampleSession && syncReview == nil
+        canOpenManaged && !sampleSession
             && (currentProfile == nil || currentProfile?.format == .clash)
     }
 
@@ -328,7 +346,7 @@ final class ClashNextStore {
     }
 
     func acceptSyncReview() async {
-        guard canOpenManaged, !savingOnDemand, let review = syncReview else { return }
+        guard canAcceptSyncReview, let review = syncReview else { return }
         isCheckingProfile = true
         defer { isCheckingProfile = false }
         do {
@@ -349,8 +367,18 @@ final class ClashNextStore {
         managedCopy = ManagedClashCopy(root: managedRoot)
     }
 
+    var canAcceptSyncReview: Bool {
+        syncReview != nil && offlineForEditing && !savingOnDemand && !isCheckingProfile
+            && sourceDraft == nil && pendingReplacementProfile == nil
+    }
+
     var canOpenManaged: Bool {
-        offlineForEditing && !isCheckingProfile && sourceDraft == nil && pendingReplacementProfile == nil
+        offlineForEditing && !savingOnDemand && profileReadyToStart
+    }
+
+    var canImportProfile: Bool {
+        profileReadyToStart && !isTunnelBusy && !isLocalRuntimeBusy && !savingOnDemand
+            && !isSystemTunnelConnected && !onDemandEnabled
     }
 
     var canSaveManaged: Bool {
@@ -456,8 +484,7 @@ final class ClashNextStore {
     }
 
     func beginSourceEdit() {
-        guard offlineForEditing, !isCheckingProfile, sourceDraft == nil,
-              pendingReplacementProfile == nil, let profile = currentProfile else { return }
+        guard canOpenManaged, let profile = currentProfile else { return }
         guard profile.bytes.count <= Self.sourceLimit,
               let text = String(data: profile.bytes, encoding: .utf8) else {
             errorBanner = "仅支持 256 KiB 以内的 UTF-8 配置。"
@@ -762,7 +789,7 @@ final class ClashNextStore {
     // MARK: - Profile Import, Sample Subscription & Diff Preview
 
     func loadSampleProfile() async {
-        guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return }
+        guard canImportProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
         defer { isCheckingProfile = false }
@@ -800,7 +827,7 @@ final class ClashNextStore {
     }
 
     func importProfileFile(at url: URL) async {
-        guard sourceDraft == nil, !pendingSourceEdit, !pendingManagedOpen, !isCheckingProfile else { return }
+        guard canImportProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
         statusBanner = nil
@@ -851,7 +878,8 @@ final class ClashNextStore {
     }
 
     func confirmPendingReplacement() async {
-        guard !isCheckingProfile, let next = pendingReplacementProfile else { return }
+        guard !isCheckingProfile, !isTunnelBusy, !isLocalRuntimeBusy, !savingOnDemand,
+              !isSystemTunnelConnected, !onDemandEnabled, let next = pendingReplacementProfile else { return }
         guard !(pendingSourceEdit || pendingManagedOpen) || offlineForEditing else {
             errorBanner = "请先断开连接再应用编辑。"
             return
@@ -867,6 +895,8 @@ final class ClashNextStore {
                 return
             }
         }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
         let revision = pendingManagedOpen ? next.report.profile_id : (pendingSourceEdit ? openedRevision : nil)
         let derivedSample = pendingSourceEdit && sampleSession
         if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
