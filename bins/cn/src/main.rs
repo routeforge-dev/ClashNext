@@ -10,6 +10,8 @@ mod sync_cli;
 mod takeover;
 mod tui;
 mod update_rules;
+#[cfg(windows)]
+mod windows_tun;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use cn_dataplane::{
@@ -392,6 +394,10 @@ struct Proxy {
     /// Restrict `DIRECT` routes and bootstrap DNS fallback to loopback addresses for deterministic sandboxing.
     #[arg(long)]
     sandbox_loopback: bool,
+    /// Supervised Wintun session. Requires a job-bound host on stdin.
+    #[cfg(windows)]
+    #[arg(long, hide = true, requires = "http_controller", conflicts_with_all = ["enable_dns", "refresh_providers"])]
+    windows_tun_egress: Option<u32>,
     /// Run a local script for the first cleartext HTTP request to a loopback IP.
     #[arg(long, requires = "sandbox_loopback")]
     http_request_script: Option<PathBuf>,
@@ -1354,6 +1360,14 @@ fn run() -> Result<Option<Value>, String> {
                             None => None,
                         };
                         let mut ready = serde_json::Map::new();
+                        #[cfg(windows)]
+                        let tun = if let Some(index) = args.windows_tun_egress {
+                            let tun = windows_tun::Session::open(&runtime, index)?;
+                            ready.insert("wintun_luid".into(), json!(tun.luid()));
+                            Some(tun)
+                        } else {
+                            None
+                        };
                         if let Some((store, snapshot)) = &managed {
                             // Publish only after every requested listener has bound, before readiness.
                             store.apply(snapshot.revision(), |verified| verified == &ir)
@@ -1421,6 +1435,13 @@ fn run() -> Result<Option<Value>, String> {
                             tokio::spawn(async move {
                                 let _ = dns.serve(udp, tcp).await;
                             });
+                        }
+                        #[cfg(windows)]
+                        if let Some(tun) = tun {
+                            return tokio::select! {
+                                result = tun.run() => result,
+                                result = server.serve(std::future::pending()) => result,
+                            };
                         }
                         #[cfg(feature = "direct_edition")]
                         if let Some(shutdown) = stop.take() {

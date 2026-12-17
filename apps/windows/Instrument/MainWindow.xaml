@@ -87,6 +87,7 @@
                   <TextBlock x:Name="TakeoverReading" FontWeight="SemiBold"/>
                   <TextBlock x:Name="Integration" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
                   <Button x:Name="QuickTakeover" Style="{StaticResource CutButton}" Click="ToggleSystem"/>
+                  <Button x:Name="QuickTun" Style="{StaticResource CutButton}" Click="ToggleTun" IsEnabled="False"/>
                 </StackPanel>
               </Border>
               <Border x:Name="GroupCard" Grid.Row="1" Style="{StaticResource Module}">
@@ -286,7 +287,7 @@
                 <TextBlock x:Name="TakeoverScope" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
                 <TextBlock x:Name="TakeoverDraftNote" TextWrapping="Wrap" Style="{StaticResource Reading}"/>
                 <Button x:Name="TakeoverSave" Content="保存接管方式" Style="{StaticResource PrimaryButton}" Click="SaveTakeover" IsEnabled="False"/>
-                <TextBlock Text="此发行版没有 TUN 虚拟网卡驱动。" Style="{StaticResource Caption}"/>
+                <TextBlock x:Name="TunAvailability" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Module}">
@@ -295,7 +296,7 @@
                 <TextBlock Text="监听与发行版" Style="{StaticResource Section}"/>
                 <NumberBox x:Name="Port" Header="下次启动端口（0 为自动）" Value="0" Minimum="0" Maximum="65535" SpinButtonPlacementMode="Compact"/>
                 <TextBlock x:Name="ListenerInfo" Style="{StaticResource Reading}"/>
-                <TextBlock Text="Windows x64 / WinINet 当前用户 / 回环监听 / 无 TUN 驱动" TextWrapping="Wrap"/>
+                <TextBlock Text="Windows x64 / WinINet 当前用户 / 回环监听 / 可选 Wintun IPv4" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
           </StackPanel>

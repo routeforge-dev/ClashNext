@@ -18,7 +18,7 @@
             <Button x:Name="RuntimeButton" Style="{StaticResource PrimaryButton}" Click="Toggle"/>
             <Button x:Name="ProxyButton" Style="{StaticResource CutButton}" Click="SystemToggle"/>
           </StackPanel>
-          <TextBlock Text="TUN / 此发行版不支持" Style="{StaticResource Caption}"/>
+          <Button x:Name="TunButton" Style="{StaticResource CutButton}" Click="TunToggle" IsEnabled="False"/>
           <Expander Header="切换当前组成员" HorizontalAlignment="Stretch" CornerRadius="0">
             <StackPanel x:Name="Choices" Spacing="4"/>
           </Expander>
