@@ -768,10 +768,17 @@ fn handle_reload_configs(
         "surge" => import_surge_conf(&text).map_err(|e| e.to_string()),
         _ => Err("unsupported profile format".to_string()),
     } };
-    let ir = match ir {
+    let mut ir = match ir {
         Ok(p) => p,
         Err(msg) => return ("400 Bad Request", Some(json!({"message": msg}))),
     };
+    // The sing-box importer has no DNS listener setting. Do not interpret its
+    // implicit default as a request to rebind a live host listener.
+    if format == "singbox" {
+        if let Some(dns) = runtime.dns() {
+            ir.dns.listen = dns.configured_listen();
+        }
+    }
 
     let res = if let Some(cnrb_path) = body.get("cnrb_path").and_then(Value::as_str) {
         runtime.reload_profile_and_cnrb_mmap(&ir, Path::new(cnrb_path), true)

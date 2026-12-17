@@ -144,10 +144,13 @@ def activate(binary):
         exe = Path(tmp) / "worker"
         shutil.copyfile(binary, exe)
         exe.chmod(0o755)
+        # SocketGroup must resolve through NSS when systemd creates the socket.
+        run("groupadd", "--gid", str(GID), NAME)
+        stack.callback(run, "groupdel", NAME)
         stack.callback(run, "systemctl", "daemon-reload")
         for suffix in (".socket", "@.service"):
             text = Path("clashnext-tun" + suffix).read_text()
-            text = text.replace("SocketGroup=clashnext-tun", f"SocketGroup={GID}")
+            text = text.replace("SocketGroup=clashnext-tun", f"SocketGroup={NAME}")
             text = text.replace("clashnext-tun", NAME).replace("/usr/libexec/clashnext-linux", str(exe))
             if suffix == "@.service":
                 text += f"\nNetworkNamespacePath=/run/netns/{HOST}\n"
@@ -156,7 +159,11 @@ def activate(binary):
                 stack.callback(unit.unlink)
                 out.write(text)
         run("systemctl", "daemon-reload")
-        run("systemctl", "start", UNIT)
+        try:
+            run("systemctl", "start", UNIT)
+        except subprocess.CalledProcessError:
+            subprocess.run(["journalctl", "-b", "--no-pager", "-u", UNIT])
+            raise
         stack.callback(run, "systemctl", "stop", UNIT)
         meta = os.stat(SOCKET)
         assert (meta.st_uid, meta.st_gid, meta.st_mode & 0o777) == (0, GID, 0o660)

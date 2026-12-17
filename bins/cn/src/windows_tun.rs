@@ -290,7 +290,9 @@ mod tests {
         let (mut value, mut len) = (0, 4);
         let result = unsafe { getsockopt(raw as usize, 0, 31, &mut value, &mut len) };
         assert_eq!(result, 0);
-        assert_eq!(u32::from_be(value), 1);
+        // Winsock returns IP_UNICAST_IF in host order, unlike the setter.
+        assert_eq!(len, 4);
+        assert_eq!(value, 1);
         assert!(protect(u64::MAX, 1).is_err());
     }
 }
