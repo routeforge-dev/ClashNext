@@ -32,8 +32,8 @@ const PAGES: [(Page, &str, &str); 6] = [
 ];
 type Source = (&'static str, Arc<Vec<u8>>);
 
-fn start_allowed(reading: bool, draft: Option<&Draft>, starting: bool) -> bool {
-    !reading && draft.is_none() && !starting
+fn start_allowed(reading: bool, draft: Option<&Draft>, preview: bool, starting: bool) -> bool {
+    !reading && draft.is_none() && !preview && !starting
 }
 
 enum Draft {
@@ -432,7 +432,7 @@ impl Dashboard {
     }
 
     fn can_start(&self) -> bool {
-        start_allowed(self.reading, self.draft.as_ref(), self.starting)
+        start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -611,7 +611,7 @@ impl Dashboard {
                     content.perform(action);
                 }
             }
-            Message::DiscardEdit if !self.reading && self.draft.is_some() => {
+            Message::DiscardEdit if !self.reading && (self.draft.is_some() || self.preview.is_some()) => {
                 self.draft = None;
                 self.preview = None;
                 self.profile_report.clear();
@@ -723,7 +723,7 @@ impl Dashboard {
                     self.profile_report = "请断开连接并重新比较。".into();
                     return Task::none();
                 }
-                if let Some(source) = self.preview.take() {
+                if let Some(source) = self.preview.clone() {
                     self.reading = true;
                     let runtime = self.runtime.clone();
                     let managed = self.draft.as_ref().and(self.managed.clone());
@@ -772,6 +772,7 @@ impl Dashboard {
                             }
                         };
                         self.source = source;
+                        self.preview = None;
                         self.draft = None;
                         notice.into()
                     }
@@ -1467,6 +1468,9 @@ impl Dashboard {
             ]),
             panel(column![
                 heading("PREVIEW", "配置差异", 20),
+                column![].push_maybe(self.preview.as_ref().map(|_| {
+                    action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))
+                })),
                 if self.profile_report.is_empty() {
                     empty(if self.reading {
                         "正在读取配置…"
@@ -1707,11 +1711,12 @@ mod source_tests {
     #[test]
     fn startup_is_blocked_before_a_field_page_arrives_and_until_discard() {
         let draft = Draft::Setting("mode", "global".into());
-        assert!(start_allowed(false, None, false));
-        assert!(!start_allowed(true, None, false));
-        assert!(!start_allowed(false, Some(&draft), false));
-        assert!(!start_allowed(true, Some(&draft), false));
-        assert!(!start_allowed(false, None, true));
+        assert!(start_allowed(false, None, false, false));
+        assert!(!start_allowed(true, None, false, false));
+        assert!(!start_allowed(false, Some(&draft), false, false));
+        assert!(!start_allowed(true, Some(&draft), false, false));
+        assert!(!start_allowed(false, None, false, true));
+        assert!(!start_allowed(false, None, true, false));
     }
 
     #[test]
