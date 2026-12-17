@@ -28,6 +28,21 @@ fn sparse_overrides_survive_refresh_and_reset_without_copying_secrets() {
         assert!(!run("set", &[key, value]).status.success());
         assert_eq!(fs::read(&settings).unwrap(), saved);
     }
+    for (key, value) in [("dns.listen", r#""[::]:1053""#), ("dns.fake-ip-range6", r#""198.18.0.0/16""#)] {
+        assert!(!run("set", &[key, value]).status.success());
+        assert_eq!(fs::read(&settings).unwrap(), saved);
+    }
+    let lock = cn_client::runtime_config::lock_settings(&settings, Some(&profile)).unwrap();
+    assert!(!run("set", &["ipv6", "false"]).status.success());
+    assert_eq!(fs::read(&settings).unwrap(), saved);
+    drop(lock);
+    let duplicate = br#"{"dns.ipv6":true,"dns.ipv6":false}"#;
+    fs::write(&settings, duplicate).unwrap();
+    assert!(!run("set", &["ipv6", "true"]).status.success());
+    assert_eq!(fs::read(&settings).unwrap(), duplicate);
+    fs::write(&settings, &saved).unwrap();
+    assert!(run("set", &["dns.listen", r#""[::1]:1053""#]).status.success());
+    assert!(run("set", &["dns.listen", "--inherit"]).status.success());
     let refreshed = original.replace("MATCH,REJECT", "MATCH,DIRECT");
     fs::write(&profile, &refreshed).unwrap();
     let render = || -> Value { serde_json::from_slice(&run("runtime", &[]).stdout).unwrap() };

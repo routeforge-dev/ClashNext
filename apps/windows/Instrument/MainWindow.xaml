@@ -298,10 +298,13 @@
                   <ComboBox x:Name="DnsEnable" Header="启用 DNS" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
                     <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
                   </ComboBox>
-                  <ComboBox x:Name="DnsIpv6" Header="DNS IPv6" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
+                  <ComboBox x:Name="DnsIpv6" Header="DNS AAAA" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
                     <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
                   </ComboBox>
                 </StackPanel>
+                <ComboBox x:Name="NodeIpv6" Header="节点 IPv6" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
+                  <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
+                </ComboBox>
                 <TextBox x:Name="DnsUpstream" Header="DNS 上游" PlaceholderText="跟随订阅 · 多个地址用英文逗号分隔"
                          IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="8192" TextChanged="DnsTextChanged"/>
                 <TextBlock x:Name="DnsStatus" Style="{StaticResource Reading}" TextWrapping="Wrap"/>

@@ -35,6 +35,7 @@ public sealed partial class MainWindow
     private static int ChoiceIndex(bool? value) => value switch { true => 1, false => 2, null => 0 };
     private static bool? ChoiceValue(int index) => index switch { 1 => true, 2 => false, 0 => null, _ => throw new InvalidDataException() };
     private bool DnsDirty => dnsReady && (DnsEnable.SelectedIndex != ChoiceIndex(dns.Enable) ||
+        NodeIpv6.SelectedIndex != ChoiceIndex(dns.OutboundIpv6) ||
         DnsIpv6.SelectedIndex != ChoiceIndex(dns.Ipv6) || DnsUpstream.Text != dns.Upstream);
 
     private void LoadDns()
@@ -44,6 +45,7 @@ public sealed partial class MainWindow
         catch { dnsUnreadable = true; }
         DnsEnable.SelectedIndex = ChoiceIndex(dns.Enable);
         DnsIpv6.SelectedIndex = ChoiceIndex(dns.Ipv6);
+        NodeIpv6.SelectedIndex = ChoiceIndex(dns.OutboundIpv6);
         DnsUpstream.Text = dns.Upstream;
         DnsNote.Text = "";
         dnsReady = true;
@@ -58,7 +60,8 @@ public sealed partial class MainWindow
     private void PaintDns()
     {
         bool editable = !busy && !quitting && !runtime.Running && !hadRuntime && !dnsUnreadable && profilePath != null;
-        DnsEnable.IsEnabled = DnsIpv6.IsEnabled = DnsUpstream.IsEnabled = editable;
+        DnsUpstream.IsEnabled = editable;
+        DnsEnable.IsEnabled = DnsIpv6.IsEnabled = NodeIpv6.IsEnabled = editable && DnsUpstream.Text == dns.Upstream;
         DnsClear.IsEnabled = editable && DnsUpstream.Text.Length > 0;
         DnsDiscard.IsEnabled = DnsSave.IsEnabled = editable && DnsDirty;
         DnsStatus.Text = dnsUnreadable ? "无法读取 DNS 覆写，已阻止连接。请检查应用设置文件。" :
@@ -72,7 +75,11 @@ public sealed partial class MainWindow
         DnsNote.Text = "";
         PaintControls();
     }
-    private void DnsChoiceChanged(object sender, SelectionChangedEventArgs e) => DnsChanged();
+    private void DnsChoiceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!dnsReady || busy || quitting || !DnsDirty || DnsUpstream.Text != dns.Upstream) return;
+        SaveDns(sender, e);
+    }
     private void DnsTextChanged(object sender, TextChangedEventArgs e) => DnsChanged();
     private void ClearDnsUpstream(object sender, RoutedEventArgs e) => DnsUpstream.Text = "";
     private void DiscardDns(object sender, RoutedEventArgs e) { LoadDns(); PaintControls(); }
@@ -86,8 +93,9 @@ public sealed partial class MainWindow
             using var source = File.OpenRead(path);
             if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != reviewedHash ||
                 !DnsOverrides.Load(DnsFile).Encode().SequenceEqual(dns.Encode())) throw new InvalidDataException();
-            var next = new DnsOverrides(ChoiceValue(DnsEnable.SelectedIndex), ChoiceValue(DnsIpv6.SelectedIndex), DnsUpstream.Text);
-            var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes));
+            var next = dns.Edit(ChoiceValue(DnsEnable.SelectedIndex), ChoiceValue(DnsIpv6.SelectedIndex),
+                ChoiceValue(NodeIpv6.SelectedIndex), DnsUpstream.Text);
+            var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
             dnsSummary = check.Summary;
             DnsNote.Text = "已保存，待连接。";

@@ -85,6 +85,26 @@ credentials. Do not use a shared folder or the source subscription directory.
 - `cn profile revisions --state-dir DIR` reports `saved` and `last_applied` separately. `cn proxy serve --state-dir DIR --profile DIR/profile.yaml --managed-revision SHA256` verifies the reviewed bytes and checkpoints them after binding listeners. The checkpoint describes startup, not subsequent runtime overrides.
 - `cn profile recover --state-dir DIR` creates `recovered-SHA256.yaml` from the validated checkpoint even if `profile.yaml` is broken. It never replaces an existing copy, changes the saved document or starts a listener. Review the copy before explicitly importing it.
 
+## 3.3 Local settings and runtime profiles
+
+Keep the reviewed subscription and its revision unchanged. Store only local overrides
+in a private JSON object (64 KiB maximum). Keys are literal, including dots. Missing
+means inherit; false is an explicit value. Reset removes one key, not its siblings.
+Recompose after subscription refresh, at launch and on profile reload. Never sync or
+log the derived profile: it can contain proxy passwords and controller credentials.
+
+- `dns.ipv6` controls AAAA queries and answers. `ipv6` independently permits IPv6
+  candidates for node hostnames. Node AAAA lookup requires both; neither blocks an
+  explicitly specified IPv6 address. The resolver transport family is independent.
+- `cn profile set --profile source.yaml --settings-file local.json dns.ipv6 false`
+  validates the merged candidate before replacing local settings. Use `--inherit`
+  instead of the value to remove the override. A saved revision with `applied:false`
+  is not evidence that a running service changed.
+- `cn profile runtime` and `cn_profile_runtime_json` return a private document and its
+  digest. Use a private pipe, not diagnostic output. Compare that digest separately
+  from the subscription revision. Attached DNS reloads reject disabling DNS, moving
+  its listener or changing Fake-IP pools until restart; rejection preserves the old policy.
+
 ## 4. Shared Cross-Platform Replay Fixture
 
 [`fixtures/client-contract/cases.json`](../fixtures/client-contract/cases.json) is replayed identically across:

@@ -458,7 +458,7 @@ impl ProxyRuntime {
         }
         let rules = Arc::new(RuleTable::compile_profile(profile, catalog)?);
         let outbounds = Arc::new(OutboundTable::from_profile_with_roots(profile, &roots)?);
-        let bootstrap = Arc::new(BootstrapDns::from_dns_config(&profile.dns, &roots));
+        let bootstrap = Arc::new(BootstrapDns::from_dns_config(&BootstrapDns::node_config(profile), &roots));
         let runtime = Self::new_with_roots(rules, outbounds, roots);
         runtime.set_bootstrap_dns(bootstrap);
         runtime.set_routing_mode(profile.mode);
@@ -502,7 +502,7 @@ impl ProxyRuntime {
             profile, &roots,
         )?);
         Self::validate_rule_targets(&rules, &outbounds)?;
-        let bootstrap = Arc::new(BootstrapDns::from_dns_config(&profile.dns, &roots));
+        let bootstrap = Arc::new(BootstrapDns::from_dns_config(&BootstrapDns::node_config(profile), &roots));
         let runtime = Self::new_with_roots(Arc::new(rules), outbounds, roots);
         runtime.set_bootstrap_dns(bootstrap);
         runtime.set_routing_mode(profile.mode);
@@ -579,7 +579,7 @@ impl ProxyRuntime {
     pub fn attach_tun_dns(&self, profile: &IrProfile, dns: SharedDns) {
         let _writer = self.selections.write();
         self.set_bootstrap_dns(Arc::new(BootstrapDns::for_tun(
-            &profile.dns,
+            &BootstrapDns::node_config(profile),
             dns.direct_upstream(),
         )));
         self.attach_dns(Some(dns));
@@ -710,9 +710,9 @@ impl ProxyRuntime {
             }
             *bootstrap = Arc::new(match dns.as_ref() {
                 Some(handle) if bootstrap.tun => {
-                    BootstrapDns::for_tun(&profile.dns, handle.direct_upstream())
+                    BootstrapDns::for_tun(&BootstrapDns::node_config(profile), handle.direct_upstream())
                 }
-                _ => BootstrapDns::from_dns_config(&profile.dns, &self.tls_roots.read()),
+                _ => BootstrapDns::from_dns_config(&BootstrapDns::node_config(profile), &self.tls_roots.read()),
             });
             self.telemetry.ensure_nodes(outbounds.proxy_node_names());
             *selections = next;

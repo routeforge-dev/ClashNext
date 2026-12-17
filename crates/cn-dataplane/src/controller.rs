@@ -39,6 +39,8 @@ pub struct ControllerConfig {
     pub default_format: String,
     /// Host-owned; never sourced from a control request.
     pub settings_file: Option<PathBuf>,
+    /// Provider cache for the host's default source only.
+    pub state_dir: Option<PathBuf>,
 }
 
 pub struct HttpControllerServer {
@@ -758,9 +760,18 @@ fn handle_reload_configs(
         );
     };
 
+    let mut explicit_listener = false;
     let ir = if let Some(path) = &config.settings_file {
         cn_client::runtime_config::read_settings(path).and_then(|local| {
-            cn_client::runtime_config::compose(format, text.as_bytes(), &local).map(|cfg| cfg.ir)
+            explicit_listener = local.get("dns.listen").is_some();
+            let host_source = body.get("payload").is_none() && body.get("path").is_none();
+            let (base, state) = if host_source {
+                (config.default_profile_path.as_deref().and_then(Path::parent), config.state_dir.as_deref())
+            } else {
+                (None, None)
+            };
+            cn_client::runtime_config::compose_with_state(format, text.as_bytes(), &local, base, state)
+                .map(|cfg| cfg.ir)
         })
     } else { match format {
         "clash" => import_clash_yaml(&text).map_err(|e| e.to_string()),
@@ -774,7 +785,7 @@ fn handle_reload_configs(
     };
     // The sing-box importer has no DNS listener setting. Do not interpret its
     // implicit default as a request to rebind a live host listener.
-    if format == "singbox" {
+    if format == "singbox" && !explicit_listener {
         if let Some(dns) = runtime.dns() {
             ir.dns.listen = dns.configured_listen();
         }
@@ -876,6 +887,7 @@ rules:
             ControllerConfig {
                 secret: Some("s3cr3t-token".to_string()),
                 settings_file: None,
+                state_dir: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },
@@ -1014,6 +1026,7 @@ rules:
             ControllerConfig {
                 secret: Some("mode-secret".to_string()),
                 settings_file: None,
+                state_dir: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },

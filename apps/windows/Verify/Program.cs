@@ -112,6 +112,19 @@ try
     }
     await new DnsOverrides().Save(settingsPath, bytes => Task.FromResult(bytes.Length));
     Require(await File.ReadAllTextAsync(settingsPath) == "{}", "clear DNS overrides");
+    await File.WriteAllTextAsync(settingsPath, "{\"mode\":\"rule\",\"ipv6\":false,\"dns.fake-ip-filter\":[\"lan.test\"]}");
+    var prior = DnsOverrides.Load(settingsPath);
+    var edited = prior.Edit(null, true, prior.OutboundIpv6, "");
+    await edited.Save(settingsPath, bytes => Task.FromResult(bytes.Length), prior);
+    var merged = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(settingsPath))!;
+    Require((string?)merged["mode"] == "rule" && (bool?)merged["ipv6"] == false && (bool?)merged["dns.ipv6"] == true &&
+        (string?)merged["dns.fake-ip-filter"]?[0] == "lan.test", "independent DNS and outbound overrides");
+    try
+    {
+        await prior.Save(settingsPath, bytes => Task.FromResult(bytes.Length), prior);
+        throw new Exception("stale writer accepted");
+    }
+    catch (InvalidDataException) { Require(DnsOverrides.Load(settingsPath).Ipv6 == true, "stale writer rollback"); }
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
     {
         var store = new MemorySettings(before); var endpoint = new IPEndPoint(IPAddress.Loopback, 32123);

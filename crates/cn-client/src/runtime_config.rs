@@ -4,6 +4,8 @@ use crate::MAX_PROFILE_BYTES;
 use cn_dns::{configured::ConfiguredDns, resolver::{parse_bootstrap_nameserver, tls_connector_from_roots, webpki_root_store, UpstreamEndpoint}};
 use cn_ir::{clash::import_clash_yaml, export::export_clash_yaml, model::IrProfile, overrides::render_clash};
 use ring::digest::{digest, SHA256};
+use serde::de::{self, MapAccess, Visitor};
+use serde::Deserializer;
 use serde_json::{json, Value};
 use std::{fs, io::Read, path::Path};
 
@@ -44,9 +46,42 @@ pub fn read_settings(path: &Path) -> Result<Value, String> {
 
 pub fn parse_settings(data: &[u8]) -> Result<Value, String> {
     if data.len() > SETTINGS_LIMIT { return Err(INVALID.into()); }
-    let settings: Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    struct SettingsVisitor;
+    impl<'de> Visitor<'de> for SettingsVisitor {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a settings object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = input.next_entry::<String, Value>()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(de::Error::custom("duplicate setting"));
+                }
+            }
+            Ok(Value::Object(fields))
+        }
+    }
+    let mut input = serde_json::Deserializer::from_slice(data);
+    let settings = input.deserialize_map(SettingsVisitor).map_err(|_| INVALID)?;
+    input.end().map_err(|_| INVALID)?;
     patch(&settings)?;
     Ok(settings)
+}
+
+/// CLI and native editors must serialize read/validate/replace on the same sidecar.
+#[cfg(feature = "profile-store")]
+pub fn lock_settings(path: &Path, source: Option<&Path>) -> Result<fs::File, String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock_path = Path::new(&name);
+    if Some(lock_path) == source || fs::symlink_metadata(lock_path).is_ok_and(|m| !m.is_file()) {
+        return Err("invalid settings lock".into());
+    }
+    let lock = fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
+        .open(lock_path).map_err(|_| "cannot open settings lock")?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| "settings busy")?;
+    Ok(lock)
 }
 
 fn valid_text(value: &Value) -> bool {
@@ -65,6 +100,9 @@ fn patch(settings: &Value) -> Result<Value, String> {
             "mixed-port" => value.as_u64().is_some_and(|p| (1..=65535).contains(&p)),
             "log-level" => matches!(value.as_str(), Some("silent" | "error" | "warning" | "info" | "debug")),
             "ipv6" | "dns.enable" | "dns.ipv6" | "dns.x-clashnext-exclude-simple-hostnames" => value.is_boolean(),
+            "dns.listen" => value.as_str().and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+                .is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0),
+            "dns.fake-ip-range" | "dns.fake-ip-range6" => valid_text(value),
             "dns.enhanced-mode" => matches!(value.as_str(), Some("fake-ip" | "redir-host")),
             "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" => value.as_array()
                 .is_some_and(|items| (1..=32).contains(&items.len()) && items.iter().all(valid_text)),

@@ -56,10 +56,10 @@ for ((y=height-90; y>=300; y-=24)); do
   text=$(convert "$work/settings.png" -crop "2000x$((height-160))+184+58" +repage -resize 150% png:- | \
     tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
   echo "rail y=$y: $text"
-  [[ $text == *网络监听* || $text == *跟随系统* ]] && break
+  [[ $text == *SETTINGS* && $text == *接管方式* && $text == *DNS* ]] && break
 done
 echo "$text"
-[[ $text == *网络监听* || $text == *跟随系统* ]]
+[[ $text == *SETTINGS* && $text == *接管方式* && $text == *DNS* ]]
 xdotool windowminimize "$window"
 # Right-click the first panel plugin. OCR the root capture to prove its menu is open.
 xdotool mousemove 16 18 click 3
