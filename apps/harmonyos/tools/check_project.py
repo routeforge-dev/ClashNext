@@ -89,15 +89,34 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
     assert (service.index('core.prepare(profile)') < service.index('this.checkedSnapshot()')
             < service.index('this.connection.create(config)') < service.index('core.start(fd)'))
     assert 'result.takeover.dns_enabled !== true' in service and 'result.takeover.tun_active !== true' in service
     assert "dnsAddresses: ['192.0.2.53', '2001:2:0:1::53']" in service
     assert 'isIPv6Accepted: true' in service and "address: '::', family: 2 }, prefixLength: 0" in service
     binding = (CPP / 'binding.c').read_text()
-    for method in ('fields', 'patch', 'diff', 'save', 'sync'):
+    for method in ('runtime', 'fields', 'patch', 'diff', 'save', 'sync'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding
+    assert 'runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string' in (package_path / package['types']).read_text()
+    assert 'cn_profile_runtime_json(CN_FORMAT_CLASH, bytes, length, settings, settings_len)' in binding
+    assert 'settings_len > 65536' in binding and 'cn_json_free(json)' in binding
+    assert 'cn_profile_runtime_json' in (ROOT / 'tools/build-native.sh').read_text()
+    assert re.findall(r"this\.dnsMode\('[^']+', '([^']+)'\)", ui) == ['follow', 'on', 'off']
+    assert 'this.dnsPanel()' in ui and 'this.dnsEditable()' in ui and '清除上游' in ui
+    dns = ui.split('  private readDns()', 1)[1].split('  private beginEdit()', 1)[0]
+    assert 'replaceFile(this.context.filesDir + DNS_SETTINGS, text)' in dns and 'this.offline()' in dns
+    assert 'core.runtimeProfile(data, options)' in dns and 'this.inspect(runtime.bytes)' in dns
+    assert not any(key in dns for key in ('PROFILE', 'saveProfile', 'syncProfile', 'this.publish('))
+    launch = ui.split('  private async changeVpn(', 1)[1].split('  private trace()', 1)[0]
+    assert 'replaceFile(this.context.cacheDir + PROFILE' not in launch
+    assert (launch.index('sameBytes(source, current)') < launch.index('this.runtime(source, this.readDns()).bytes')
+            < launch.index('reviewedWant(runtime)') < launch.index('replaceFile(this.context.cacheDir + RUNTIME, runtime)')
+            < launch.index('startVpnExtensionAbility(want)'))
+    assert 'runtimeRevision: revisionOf(runtime)' in shared and "['runtimeRevision']" in service
+    assert (service.index('this.context.cacheDir + RUNTIME') < service.index('verifiedLaunch(readProfile(path), expected, revisionOf)')
+            < service.index('fs.unlinkSync(path)') < service.index('core.prepare(profile)'))
+    assert 'core.trace(runtime.bytes,' in ui and 'DNS_SETTINGS' not in worker + service
     assert 'expected_len ? (const uint8_t *)expected : NULL' in binding
     assert 'saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string' in (package_path / package['types']).read_text()
     assert "this.context.filesDir + '/managed-profile'" in ui and 'managed-profile' not in service

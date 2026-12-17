@@ -2,7 +2,7 @@ import VpnExtensionAbility from '@ohos.app.ability.VpnExtensionAbility';
 import Want from '@ohos.app.ability.Want';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { BUNDLE, OBSERVATION, PROFILE, readProfile, replaceFile, revisionOf, VPN_WANT } from './Profile';
+import { BUNDLE, OBSERVATION, RUNTIME, readProfile, replaceFile, revisionOf, VPN_WANT } from './Profile';
 import { verifiedLaunch } from './SourceEdit';
 
 import fs from '@ohos.file.fs';
@@ -23,7 +23,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
 
   onCreate(want: Want): void {
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在连接');
-    const expected = want.parameters?.['profileRevision'];
+    const expected = want.parameters?.['runtimeRevision'];
     this.setup = this.connect(typeof expected === 'string' ? expected : '');
   }
 
@@ -33,7 +33,9 @@ export default class ClashNextVpn extends VpnExtensionAbility {
 
   private async connect(expected: string): Promise<void> {
     try {
-      const profile = verifiedLaunch(readProfile(this.context.cacheDir + PROFILE), expected, revisionOf);
+      const path = this.context.cacheDir + RUNTIME;
+      const profile = verifiedLaunch(readProfile(path), expected, revisionOf);
+      fs.unlinkSync(path);
       core.prepare(profile);
       this.prepared = true;
       this.checkedSnapshot();

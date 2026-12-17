@@ -6,6 +6,8 @@ import cryptoFramework from '@ohos.security.cryptoFramework';
 export const BUNDLE: string = 'zone.routeforge.clashnext';
 export const VPN_WANT: Want = { bundleName: BUNDLE, abilityName: 'ClashNextVpn' };
 export const PROFILE = '/profile.yaml';
+export const RUNTIME = '/vpn-runtime.yaml';
+export const DNS_SETTINGS = '/dns-settings.json';
 export const OBSERVATION = '/vpn-observation.txt';
 const MAX_BYTES: number = 8 * 1024 * 1024;
 
@@ -17,16 +19,16 @@ export function revisionOf(data: ArrayBuffer): string {
   return revision;
 }
 
-export function reviewedWant(data: ArrayBuffer): Want {
-  return { bundleName: BUNDLE, abilityName: 'ClashNextVpn', parameters: { profileRevision: revisionOf(data) } };
+export function reviewedWant(runtime: ArrayBuffer): Want {
+  return { bundleName: BUNDLE, abilityName: 'ClashNextVpn', parameters: { runtimeRevision: revisionOf(runtime) } };
 }
 
-export function readProfile(path: string): ArrayBuffer {
+export function readProfile(path: string, limit: number = MAX_BYTES): ArrayBuffer {
   const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
   try {
     const size = fs.statSync(file.fd).size;
-    if (size < 1 || size > MAX_BYTES) {
-      throw new Error('Choose a nonempty profile of at most 8 MiB.');
+    if (size < 1 || size > limit) {
+      throw new Error('Private file size out of bounds.');
     }
     const data = new ArrayBuffer(size);
     if (fs.readSync(file.fd, data) !== size || fs.readSync(file.fd, new ArrayBuffer(1)) !== 0) {
