@@ -126,14 +126,22 @@ static napi_value trace(napi_env env, napi_callback_info info) {
                                                   (const uint8_t *)host, host_length, 0, 0));
 }
 
-static napi_value start(napi_env env, napi_callback_info info) {
-    napi_value args[2], result;
-    size_t count = 2, length;
-    int32_t fd;
+static napi_value prepare(napi_env env, napi_callback_info info) {
+    napi_value arg, result;
+    size_t count = 1, length;
     void *bytes;
-    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
-        napi_get_value_int32(env, args[0], &fd) != napi_ok || fd < 0 ||
-        !profile_arg(env, args[1], &bytes, &length) || !pump_start(fd, bytes, length))
+    if (napi_get_cb_info(env, info, &count, &arg, NULL, NULL) != napi_ok || count != 1 ||
+        !profile_arg(env, arg, &bytes, &length) || !pump_prepare(bytes, length))
+        return error(env, "Unable to prepare TUN runtime");
+    return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
+}
+
+static napi_value start(napi_env env, napi_callback_info info) {
+    napi_value arg, result;
+    size_t count = 1;
+    int32_t fd;
+    if (napi_get_cb_info(env, info, &count, &arg, NULL, NULL) != napi_ok || count != 1 ||
+        napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0 || !pump_start(fd))
         return error(env, "Unable to start TUN runtime");
     return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
 }
@@ -192,6 +200,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
+        { .utf8name = "prepare", .method = prepare },
         { .utf8name = "start", .method = start },
         { .utf8name = "snapshot", .method = snapshot },
         { .utf8name = "selectGroup", .method = select_group },

@@ -207,8 +207,9 @@ typedef bool (* _Nullable CNSocketProtectFn)(void * _Nullable ctx, int32_t fd);
 typedef bool (*CNSocketProtectFn)(void *ctx, int32_t fd);
 #endif
 
-/* Opens a userspace L3 TUN runtime (`UserspaceTunEngine`). If DNS is enabled, configure one
- * nameserver and one direct-nameserver. The optional UTF-8 CNRB path is NULL/0 when unused.
+/* Opens a userspace L3 TUN runtime (`UserspaceTunEngine`). Disabled or invalid DNS fails
+ * open with handle 0. Check the live tun_active and dns_enabled flags before installing
+ * system routes/resolvers. The optional UTF-8 CNRB path is NULL/0 when unused.
  * MTU must be 1280–9000, sniff must be 0 or 1. When `protect_fn` is non-null on Unix targets,
  * every outbound socket fd is passed to `protect_fn(protect_ctx, fd)` before connect/bind.
  * Returns 0 on failure. */

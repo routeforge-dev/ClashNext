@@ -17,7 +17,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private connection?: vpnExtension.VpnConnection;
   private closing: boolean = false;
   private timer: number = -1;
-  private started: boolean = false;
+  private prepared: boolean = false;
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
@@ -34,20 +34,30 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private async connect(expected: string): Promise<void> {
     try {
       const profile = verifiedLaunch(readProfile(this.context.cacheDir + PROFILE), expected, revisionOf);
+      core.prepare(profile);
+      this.prepared = true;
+      this.checkedSnapshot();
       this.connection = vpnExtension.createVpnConnection(this.context);
       const config: vpnExtension.VpnConfig = {
-        addresses: [{ address: { address: '10.77.0.1', family: 1 }, prefixLength: 30 }],
-        routes: [{ interface: 'tun0', destination: { address: { address: '0.0.0.0', family: 1 }, prefixLength: 0 },
-          gateway: { address: '0.0.0.0', family: 1 }, hasGateway: false, isDefaultRoute: true }],
-        mtu: 1500, isBlocking: false, isIPv4Accepted: true, isIPv6Accepted: false,
+        addresses: [
+          { address: { address: '192.0.2.2', family: 1 }, prefixLength: 24 },
+          { address: { address: '2001:2:0:1::2', family: 2 }, prefixLength: 64 }
+        ],
+        routes: [
+          { interface: 'tun0', destination: { address: { address: '0.0.0.0', family: 1 }, prefixLength: 0 },
+            gateway: { address: '0.0.0.0', family: 1 }, hasGateway: false, isDefaultRoute: true },
+          { interface: 'tun0', destination: { address: { address: '::', family: 2 }, prefixLength: 0 },
+            gateway: { address: '::', family: 2 }, hasGateway: false, isDefaultRoute: true }
+        ],
+        dnsAddresses: ['192.0.2.53', '2001:2:0:1::53'],
+        mtu: 1500, isBlocking: false, isIPv4Accepted: true, isIPv6Accepted: true,
         blockedApplications: [BUNDLE]
       };
       const fd = await this.connection.create(config);
       if (this.closing) {
         return; // onDestroy waits for create before releasing the connection.
       }
-      core.start(fd, profile);
-      this.started = true;
+      core.start(fd);
       this.sample();
       this.timer = setInterval(() => {
         try {
@@ -81,12 +91,18 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     }
   }
 
-  private sample(): void {
-    this.consume();
+  private checkedSnapshot(): Snapshot {
     const result = JSON.parse(core.snapshot()) as Snapshot;
-    if ((result.schema_version !== 2 && result.schema_version !== 3) || result.status !== 'ok' || result.origin !== 'live_runtime' || !result.takeover.tun_active) {
+    if ((result.schema_version !== 2 && result.schema_version !== 3) || result.status !== 'ok' ||
+      result.origin !== 'live_runtime' || result.takeover.tun_active !== true || result.takeover.dns_enabled !== true) {
       throw new Error('TUN snapshot unavailable');
     }
+    return result;
+  }
+
+  private sample(): void {
+    this.consume();
+    const result = this.checkedSnapshot();
     const view = project(result, this.session, this.replyId, this.reply);
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     try {
@@ -114,9 +130,9 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     } catch (_) {
       // The UI also expires samples after a missed heartbeat.
     }
-    if (this.started) {
+    if (this.prepared) {
       core.stop();
-      this.started = false;
+      this.prepared = false;
     }
     try {
       if (this.connection) {
@@ -141,10 +157,6 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     }
     this.closing = true;
     clearInterval(this.timer);
-    if (this.started) {
-      this.release('VPN extension stopped.');
-    } else {
-      this.setup?.finally(() => this.release('VPN extension stopped.'));
-    }
+    this.setup?.finally(() => this.release('VPN extension stopped.'));
   }
 }

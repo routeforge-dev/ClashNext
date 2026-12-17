@@ -6,11 +6,8 @@ use cn_dataplane::{
     runtime::ProxyRuntime,
     tun::{QueueError, UserspaceTunEngine},
 };
-use cn_dns::{
-    configured::SharedDns,
-    resolver::{tls_connector_from_roots, webpki_root_store, UpstreamEndpoint},
-};
-use cn_ir::model::{DnsConfig, IrProfile, RoutingMode};
+use cn_dns::configured::ConfiguredDns;
+use cn_ir::model::{IrProfile, RoutingMode};
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void},
@@ -93,51 +90,6 @@ fn parse_tun_profile(text: &str) -> Option<IrProfile> {
     }
 }
 
-fn first_valid_dns_upstream(raw: &[String], fallback: &str) -> String {
-    if let Ok(tls) = tls_connector_from_roots(webpki_root_store()) {
-        for entry in raw {
-            let trimmed = entry.trim();
-            if !trimmed.is_empty() && UpstreamEndpoint::parse(trimmed, &tls).is_ok() {
-                return trimmed.to_owned();
-            }
-        }
-    }
-    fallback.to_owned()
-}
-
-fn build_tun_dns(cfg: &DnsConfig) -> Option<SharedDns> {
-    if let Ok(dns) = SharedDns::from_config(cfg) {
-        return Some(dns);
-    }
-    let mut sanitized = cfg.clone();
-    sanitized.hosts.clear();
-    let listen_ok = sanitized
-        .listen
-        .parse::<std::net::SocketAddr>()
-        .map(|addr| addr.ip().is_loopback())
-        .unwrap_or(false);
-    if !listen_ok {
-        sanitized.listen = "127.0.0.1:1053".to_owned();
-    }
-    sanitized.proxy_nameservers = vec![first_valid_dns_upstream(
-        &cfg.proxy_nameservers,
-        "https://1.1.1.1/dns-query",
-    )];
-    sanitized.direct_nameservers = vec![first_valid_dns_upstream(
-        &cfg.direct_nameservers,
-        "https://223.5.5.5/dns-query",
-    )];
-    if let Some(magic) = sanitized.magic_nameserver.as_deref() {
-        let valid = tls_connector_from_roots(webpki_root_store())
-            .ok()
-            .is_some_and(|tls| UpstreamEndpoint::parse(magic.trim(), &tls).is_ok());
-        if !valid {
-            sanitized.magic_nameserver = None;
-        }
-    }
-    SharedDns::from_config(&sanitized).ok()
-}
-
 /// # Safety
 /// Non-null input pointers must reference the stated lengths for this call.
 /// When `protect_fn` is non-null on Unix targets, `protect_fn(protect_ctx, fd)` must be
@@ -166,6 +118,8 @@ pub unsafe extern "C" fn cn_tun_open_with_protect(
         let profile =
             str::from_utf8(unsafe { slice::from_raw_parts(profile, profile_len) }).ok()?;
         let mut profile = parse_tun_profile(profile)?;
+        // A successful TUN handle promises a working port-53 interceptor.
+        let dns = ConfiguredDns::for_tun(&profile.dns).ok()?;
         // TUN mode terminates L3 packets in userspace and binds no proxy listener.
         profile.allow_lan = false;
         let runtime = if cnrb_path.is_null() {
@@ -178,11 +132,7 @@ pub unsafe extern "C" fn cn_tun_open_with_protect(
             }
             ProxyRuntime::from_profile_and_cnrb_mmap(&profile, Path::new(path_str), true).ok()?
         };
-        if profile.dns.enable {
-            if let Some(dns) = build_tun_dns(&profile.dns) {
-                runtime.attach_dns(Some(dns));
-            }
-        }
+        runtime.attach_tun_dns(&profile, dns);
         runtime.set_sniff_enabled(sniff == 1);
         crate::network_ffi::register_runtime(&runtime);
         #[cfg(unix)]
@@ -581,6 +531,48 @@ mod tests {
             assert_eq!(cn_tun_memory_warning(stale), INVALID);
             assert_eq!(cn_tun_set_mode(stale, CN_MODE_RULE), INVALID);
             assert!(cn_tun_snapshot_json(stale).is_null());
+        }
+    }
+
+    #[test]
+    fn non_tun_runtime_can_still_disable_dns() {
+        let text = b"dns: {enable: false}\nrules: ['MATCH,DIRECT']\n";
+        unsafe {
+            let mut runtime = crate::cn_runtime_open(
+                CN_FORMAT_CLASH, text.as_ptr(), text.len(), ptr::null(), 0, 0, 0, ptr::null_mut(),
+            );
+            assert!(!runtime.is_null());
+            let snap = crate::cn_runtime_snapshot_json(runtime);
+            assert!(!snap.is_null());
+            let value: serde_json::Value =
+                serde_json::from_slice(std::ffi::CStr::from_ptr(snap).to_bytes()).unwrap();
+            crate::cn_json_free(snap);
+            crate::cn_runtime_close(&mut runtime);
+            assert_eq!(value["takeover"]["dns_enabled"], false);
+            assert_eq!(value["takeover"]["tun_active"], false);
+        }
+    }
+
+    #[test]
+    fn tun_open_rejects_unusable_dns_before_registering_a_session() {
+        for settings in [
+            "enable: false",
+            "nameserver: []",
+            "direct-nameserver: []",
+            "nameserver: ['bad://resolver', '127.0.0.1:5353']",
+            "direct-nameserver: ['not-an-ip']",
+            "nameserver: ['https://unbootstrapped.example/dns-query']",
+            "default-nameserver: ['not-an-ip']",
+            "x-clashnext-magic-nameserver: 'bad://magic'",
+            "nameserver-policy: {'example.org': 'bad://policy'}",
+            "fake-ip-range: 'invalid'",
+            "listen: 'invalid'",
+        ] {
+            let text = format!("dns:\n  {settings}\nrules: ['MATCH,REJECT']\n");
+            // Offline import remains possible, including explicit DNS-off profiles.
+            assert!(parse_tun_profile(&text).is_some(), "{settings}");
+            let handle = unsafe { cn_tun_open(text.as_ptr(), text.len(), ptr::null(), 0, 1500, 1) };
+            assert_eq!(handle, 0, "{settings}");
         }
     }
 

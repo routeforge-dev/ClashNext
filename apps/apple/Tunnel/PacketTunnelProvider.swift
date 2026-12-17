@@ -265,6 +265,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         tunHandle = openedHandle
+        // The caller closes tunHandle on any failure before installing system settings.
+        guard let raw = cn_tun_snapshot_json(openedHandle) else { throw Failure.session }
+        defer { cn_json_free(raw) }
+        struct Readiness: Decodable {
+            struct Takeover: Decodable {
+                let tun_active: Bool
+                let dns_enabled: Bool
+            }
+            let schema_version: Int
+            let status: String
+            let origin: String
+            let takeover: Takeover
+        }
+        let snapshotData = Data(bytes: raw, count: strlen(raw))
+        guard let snapshot = try? JSONDecoder().decode(Readiness.self, from: snapshotData),
+              snapshot.schema_version == 2 || snapshot.schema_version == 3,
+              snapshot.status == "ok", snapshot.origin == "live_runtime",
+              snapshot.takeover.tun_active, snapshot.takeover.dns_enabled else { throw Failure.session }
         buffer = Array(repeating: 0, count: Int(mtu))
 
         // TEST-NET-1 and the IPv6 benchmarking block are outside the default Fake-IP pools

@@ -35,7 +35,7 @@ export interface View {
 interface RawGroup { name: string; kind: string; now: string; all: string[] }
 interface Exit { exit_ip: string; asn: string | null; observed_unix_ms: number }
 interface RawNode { exit_observation: Exit | null; protocol: string; probe_rtt_ms: number | null; handshake_rtt_ms: number | null; ewma_rtt_ms: number | null }
-interface Takeover { tun_active: boolean; mode?: string; available?: string[] }
+interface Takeover { tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[] }
 interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
 export interface RuntimeCapabilities {
   takeover: TakeoverCapabilities; requests: boolean; modules: boolean; rewrite: boolean;

@@ -326,6 +326,25 @@ impl BootstrapDns {
     /// Non-numeric upstream authorities (such as `https://doh.pub/dns-query`) are ignored so
     /// bootstrap resolution never recurses into proxy domain resolution.
     pub fn from_dns_config(dns: &DnsConfig, roots: &RootCertStore) -> Self {
+        let default_direct = DnsConfig::default().direct_nameservers;
+        let allow_system_fallback =
+            dns.direct_nameservers.is_empty() || dns.direct_nameservers == default_direct;
+        let mut upstreams = Vec::new();
+        if let Ok(connector) = tls_connector_from_roots(roots.clone()) {
+            for raw in &dns.direct_nameservers {
+                if let Ok(endpoint) = UpstreamEndpoint::parse(raw.trim(), &connector) {
+                    upstreams.push(endpoint);
+                }
+            }
+        }
+        Self::build(dns, upstreams, allow_system_fallback)
+    }
+
+    pub(crate) fn for_tun(dns: &DnsConfig, primary: UpstreamEndpoint) -> Self {
+        Self::build(dns, vec![primary], false)
+    }
+
+    fn build(dns: &DnsConfig, upstreams: Vec<UpstreamEndpoint>, allow_system_fallback: bool) -> Self {
         let mut fake_v4 = vec![Ipv4Net::new(Ipv4Addr::new(198, 18, 0, 0), 15).unwrap()];
         if let Ok(net) = dns.fake_ip_range_v4.parse::<Ipv4Net>() {
             let trunc = net.trunc();
@@ -339,22 +358,6 @@ impl BootstrapDns {
             let trunc = net.trunc();
             if !fake_v6.contains(&trunc) {
                 fake_v6.push(trunc);
-            }
-        }
-
-        let default_direct = DnsConfig::default().direct_nameservers;
-        let allow_system_fallback =
-            dns.direct_nameservers.is_empty() || dns.direct_nameservers == default_direct;
-
-        let mut upstreams = Vec::new();
-        if let Ok(connector) = tls_connector_from_roots(roots.clone()) {
-            for raw in &dns.direct_nameservers {
-                let trimmed = raw.trim();
-                if !trimmed.is_empty() {
-                    if let Ok(endpoint) = UpstreamEndpoint::parse(trimmed, &connector) {
-                        upstreams.push(endpoint);
-                    }
-                }
             }
         }
 
@@ -725,6 +728,18 @@ mod tests {
             .kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn tun_proxy_bootstrap_has_no_plaintext_or_system_fallback() {
+        let cfg = DnsConfig {
+            direct_nameservers: vec!["tls://resolver.example".into(), "127.0.0.1:5353".into()],
+            ..DnsConfig::default()
+        };
+        let dns = cn_dns::configured::ConfiguredDns::for_tun(&cfg).unwrap();
+        let bootstrap = BootstrapDns::for_tun(&cfg, dns.direct_upstream());
+        assert!(!bootstrap.allow_system_fallback);
+        assert!(matches!(bootstrap.upstreams.as_slice(), [UpstreamEndpoint::Tls { .. }]));
     }
 
     #[tokio::test]

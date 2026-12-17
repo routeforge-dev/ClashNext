@@ -574,6 +574,16 @@ impl ProxyRuntime {
         Ok(runtime)
     }
 
+    /// Resolve proxy hostnames through the same validated direct primary as
+    /// the TUN interceptor, without system DNS or secondary-server fallback.
+    pub fn attach_tun_dns(&self, profile: &IrProfile, dns: SharedDns) {
+        self.set_bootstrap_dns(Arc::new(BootstrapDns::for_tun(
+            &profile.dns,
+            dns.direct_upstream(),
+        )));
+        self.attach_dns(Some(dns));
+    }
+
     pub fn attach_dns(&self, dns: Option<SharedDns>) {
         #[cfg(feature = "direct_edition")]
         if let (Some(dns), Some(tail)) = (&dns, self.policy.load().outbounds.tail()) {

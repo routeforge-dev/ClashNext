@@ -99,9 +99,7 @@ class InstrumentVpnService : VpnService() {
             val builder = Builder().setSession("ClashNext").setMtu(MTU).setBlocking(false)
                 .addAddress("192.0.2.2", 24).addAddress("2001:2:0:1::2", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
-            if (first.getJSONObject("takeover").getBoolean("dns_enabled")) {
-                builder.addDnsServer("192.0.2.53").addDnsServer("2001:2:0:1::53")
-            }
+                .addDnsServer("192.0.2.53").addDnsServer("2001:2:0:1::53")
             if (s.stopping) return
             checkNotNull(builder.establish()).use { tun ->
                 Tunnel.publish(s, first, null, "")
@@ -126,7 +124,8 @@ class InstrumentVpnService : VpnService() {
     }
 
     private fun snapshot(h: Long) = NativeProfile.snapshot(h).contract(2, "live_runtime").also {
-        check(it.getJSONObject("takeover").getBoolean("tun_active"))
+        val takeover = it.getJSONObject("takeover")
+        check(takeover.get("tun_active") == true && takeover.get("dns_enabled") == true)
     }
 
     // Each side retains one complete packet across EAGAIN. Short writes are fatal for L3.

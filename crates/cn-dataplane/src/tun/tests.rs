@@ -155,8 +155,9 @@ rules: ['DOMAIN,{DOMAIN},edge','MATCH,REJECT']
         socks.local_addr().unwrap().port(),
     ))
     .unwrap();
-    let dns = SharedDns::from_config(&profile.dns).unwrap();
-    let runtime = ProxyRuntime::from_profile_with_dns(&profile, dns.clone()).unwrap();
+    let dns = cn_dns::configured::ConfiguredDns::for_tun(&profile.dns).unwrap();
+    let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+    runtime.attach_tun_dns(&profile, dns.clone());
     let engine = UserspaceTunEngine::start(runtime, MTU as u16, &Handle::current()).unwrap();
     let server = tokio::spawn(async move {
         for _ in 0..2 {
@@ -185,8 +186,8 @@ rules: ['DOMAIN,{DOMAIN},edge','MATCH,REJECT']
     });
 
     for (client, nameserver, record_type) in [
-        ("192.0.2.9:50000", "198.51.100.53:53", 1),
-        ("[2001:db8::9]:50000", "[2001:db8::53]:53", 28),
+        ("192.0.2.2:50000", "192.0.2.53:53", 1),
+        ("[2001:2:0:1::2]:50000", "[2001:2:0:1::53]:53", 28),
     ] {
         let source: SocketAddr = client.parse().unwrap();
         let destination: SocketAddr = nameserver.parse().unwrap();
@@ -222,7 +223,7 @@ rules: ['DOMAIN,{DOMAIN},edge','MATCH,REJECT']
     framed_query.extend_from_slice(&query);
     let tcp_dns = FlowKey {
         source: "192.0.2.9:50001".parse().unwrap(),
-        destination: "198.51.100.53:53".parse().unwrap(),
+        destination: "192.0.2.53:53".parse().unwrap(),
     };
     let response = request_response(&engine, tcp_dns, &framed_query).await;
     assert_eq!(usize::from(word(&response, 0)), response.len() - 2);
@@ -241,15 +242,46 @@ fn udp_packet_validation_checks_lengths_and_ipv6_checksum() {
     assert!(encode_udp_reply(destination, source, &[0; MTU], MTU).is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn tun_dns_protection_denial_prevents_udp_egress() {
+    let trap = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+    profile.dns.fake_ip_enabled = false;
+    profile.dns.proxy_nameservers = vec![trap.local_addr().unwrap().to_string()];
+    profile.dns.direct_nameservers = profile.dns.proxy_nameservers.clone();
+    let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+    let dns = cn_dns::configured::ConfiguredDns::for_tun(&profile.dns).unwrap();
+    runtime.attach_tun_dns(&profile, dns);
+    let (calls, mut seen) = mpsc::channel(1);
+    runtime.set_socket_protector(Some(Arc::new(move |fd| {
+        let _ = calls.try_send(fd);
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    })));
+    let engine = UserspaceTunEngine::start(runtime, MTU as u16, &Handle::current()).unwrap();
+    let packet = encode_udp_reply(
+        "192.0.2.53:53".parse().unwrap(),
+        "192.0.2.2:56000".parse().unwrap(),
+        &dns_query(1),
+        MTU,
+    ).unwrap();
+    engine.send_packet(&packet).unwrap();
+    timeout(WAIT, seen.recv()).await.unwrap().unwrap();
+    let mut buf = [0; 512];
+    assert!(timeout(Duration::from_millis(100), trap.recv_from(&mut buf)).await.is_err());
+}
+
 #[tokio::test]
 async fn drop_group_discards_syn_and_udp_before_allocating_flows() {
     let profile = import_clash_yaml("proxy-groups: [{name: Block, type: select, proxies: [REJECT-DROP, REJECT]}]\nrules: ['MATCH,Block']").unwrap();
     let rt = ProxyRuntime::from_profile(&profile).unwrap();
+    let dns = SharedDns::from_config(&profile.dns).unwrap();
+    rt.attach_tun_dns(&profile, dns.clone());
     let (output, mut received) = mpsc::channel(8);
     let mut stack = Stack::new(rt.clone(), MTU, output).unwrap();
     let key = FlowKey {
-        source: "127.0.0.1:56001".parse().unwrap(),
-        destination: "127.0.0.1:53".parse().unwrap(),
+        source: "192.0.2.2:56001".parse().unwrap(),
+        destination: "192.0.2.53:53".parse().unwrap(),
     };
     let syn = tcp_packet(key, 42, 0, 0x02, &[]);
     let packet = encode_udp_reply(key.destination, key.source, &dns_query(1), MTU).unwrap();
@@ -263,6 +295,7 @@ async fn drop_group_discards_syn_and_udp_before_allocating_flows() {
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert_eq!(rt.snapshot().rejected_connections, 16);
+    assert_eq!(dns.fake_ip_count(), 0);
     rt.select_group("Block", "REJECT").unwrap();
     assert!(!rt.drop_tun_open(key.destination, key.source.port(), "tcp"));
 }
