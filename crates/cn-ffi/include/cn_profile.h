@@ -23,6 +23,12 @@ extern "C" {
 char *cn_profile_runtime_json(uint32_t format, const uint8_t *profile, size_t len,
                               const uint8_t *settings, size_t settings_len);
 
+/* Read-only candidate report, same input bounds as cn_profile_runtime_json.
+ * Returns settings sources, safe scalar values and revisions, never profile bytes.
+ * No write or live apply. Free non-NULL results with cn_json_free. */
+char *cn_profile_settings_json(uint32_t format, const uint8_t *profile, size_t len,
+                               const uint8_t *settings, size_t settings_len);
+
 #ifdef CN_ENABLE_NATIVE_SCRIPTS
 /* Requires cn-ffi built with native_scripts. Blocking, local reviewed script only.
  * Both UTF-8 buffers are bounded to 256 KiB. Pass {schedule,now,last_attempt,input}

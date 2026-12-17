@@ -92,6 +92,10 @@ Scope below is one local settings file, shared only by profiles launched with it
 scalar values. `--preview` on set validates without saving. Pass the returned
 `revision` as `--expect-revision` to reject a changed source or preference set.
 Offline saves never assert that a running process adopted a candidate.
+Native hosts can call `cn_profile_settings_json` with the reviewed source and
+sparse JSON bytes for the same unfiltered report. It never returns profile bytes.
+Use `revision` for source/preferences conflicts and `runtime_revision` for the
+rendered candidate, not as proof of live application.
 
 | Key | Scope | Consumer | Save | Apply | Runtime readback | Platform | Tests |
 |---|---|---|---|---|---|---|---|

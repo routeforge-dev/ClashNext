@@ -37,6 +37,21 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
+    /// Safe candidate metadata, never the private profile or resolver endpoints.
+    pub fn settings_report(&self, format: &str, source: &[u8], local: &Value,
+                           filter: Option<&str>) -> Result<Value, String> {
+        let mut entries = json!({});
+        for &key in SETTING_KEYS {
+            if filter.is_some_and(|k| k != key) { continue; }
+            let source = if local.get(key).is_some() { "local" } else { "inherited" };
+            entries[key] = json!({"source":source});
+            if let Some(value) = self.effective.get(key) { entries[key]["value"] = value.clone(); }
+        }
+        if entries == json!({}) { return Err("unsupported setting".into()); }
+        Ok(json!({"status":"ok", "settings":entries, "revision":settings_revision(format, source, local),
+                  "runtime_revision":self.revision(), "applied":false}))
+    }
+
     pub fn revision(&self) -> String {
         hex::encode(digest(&SHA256, &self.bytes).as_ref())
     }
