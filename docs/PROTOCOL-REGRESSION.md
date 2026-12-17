@@ -31,7 +31,7 @@
 
 ## 验收记录
 
-Ubuntu、Windows 的 CLI 任务运行协议对端。Rust 与 Apple 工作流覆盖工作区与未签名应用构建，Android 任务覆盖离线配置检查器，WireGuard 任务在 Linux 网络命名空间内运行。签名 NetworkExtension 转发由授权设备另行验收。[桌面工作流](../.github/workflows/desktop-cli.yml) · [Rust 与 Apple](../.github/workflows/cn-ir.yml) · [Android](../.github/workflows/android.yml)
+Ubuntu、Windows 的 CLI 任务运行协议对端。Rust 与 Apple 工作流分别覆盖工作区与未签名应用构建，Android 任务覆盖离线配置检查器，WireGuard 任务在 Linux 网络命名空间内运行。签名 NetworkExtension 转发由授权设备另行验收。[桌面工作流](../.github/workflows/desktop-cli.yml) · [Rust](../.github/workflows/cn-ir.yml) · [Apple](../.github/workflows/apple.yml) · [Android](../.github/workflows/android.yml)
 
 ### 兼容协议与路由策略回归
 

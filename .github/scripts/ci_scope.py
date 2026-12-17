@@ -31,7 +31,9 @@ def targets(paths):
         }:
             affected.add('apple')
         elif path == '.github/workflows/cn-ir.yml':
-            affected.update(('workspace', 'apple'))
+            affected.add('workspace')
+        elif path == '.github/workflows/apple.yml':
+            affected.add('apple')
         elif path == '.github/workflows/desktop-cli.yml' or (
             path.startswith('.github/scripts/') and (
                 (path.endswith('_peer.py') and path != '.github/scripts/awg_peer.py')
