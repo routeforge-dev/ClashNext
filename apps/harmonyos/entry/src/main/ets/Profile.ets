@@ -1,12 +1,25 @@
 import util from '@ohos.util';
 import fs from '@ohos.file.fs';
 import Want from '@ohos.app.ability.Want';
+import cryptoFramework from '@ohos.security.cryptoFramework';
 
 export const BUNDLE: string = 'zone.routeforge.clashnext';
 export const VPN_WANT: Want = { bundleName: BUNDLE, abilityName: 'ClashNextVpn' };
 export const PROFILE = '/profile.yaml';
 export const OBSERVATION = '/vpn-observation.txt';
 const MAX_BYTES: number = 8 * 1024 * 1024;
+
+export function revisionOf(data: ArrayBuffer): string {
+  const md = cryptoFramework.createMd('SHA256');
+  md.updateSync({ data: new Uint8Array(data) });
+  let revision = '';
+  for (const byte of md.digestSync().data) revision += byte.toString(16).padStart(2, '0');
+  return revision;
+}
+
+export function reviewedWant(data: ArrayBuffer): Want {
+  return { bundleName: BUNDLE, abilityName: 'ClashNextVpn', parameters: { profileRevision: revisionOf(data) } };
+}
 
 export function readProfile(path: string): ArrayBuffer {
   const file = fs.openSync(path, fs.OpenMode.READ_ONLY);

@@ -2,7 +2,8 @@ import VpnExtensionAbility from '@ohos.app.ability.VpnExtensionAbility';
 import Want from '@ohos.app.ability.Want';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { BUNDLE, OBSERVATION, PROFILE, readProfile, replaceFile, VPN_WANT } from './Profile';
+import { BUNDLE, OBSERVATION, PROFILE, readProfile, replaceFile, revisionOf, VPN_WANT } from './Profile';
+import { verifiedLaunch } from './SourceEdit';
 
 import fs from '@ohos.file.fs';
 import { CardPublisher } from './form/CardPublisher';
@@ -20,18 +21,19 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
-  onCreate(_want: Want): void {
+  onCreate(want: Want): void {
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在连接');
-    this.setup = this.connect();
+    const expected = want.parameters?.['profileRevision'];
+    this.setup = this.connect(typeof expected === 'string' ? expected : '');
   }
 
   private record(message: string): void {
     replaceFile(this.context.cacheDir + OBSERVATION, new Date().toISOString() + '\n' + message);
   }
 
-  private async connect(): Promise<void> {
+  private async connect(expected: string): Promise<void> {
     try {
-      const profile = readProfile(this.context.cacheDir + PROFILE);
+      const profile = verifiedLaunch(readProfile(this.context.cacheDir + PROFILE), expected, revisionOf);
       this.connection = vpnExtension.createVpnConnection(this.context);
       const config: vpnExtension.VpnConfig = {
         addresses: [{ address: { address: '10.77.0.1', family: 1 }, prefixLength: 30 }],

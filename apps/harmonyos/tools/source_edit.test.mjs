@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { SourceEdit, ProfileSession, EDIT_LIMIT } from '../entry/src/main/ets/SourceEdit.ts';
+import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch } from '../entry/src/main/ets/SourceEdit.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
 const base = bytes('mode: rule');
@@ -13,6 +13,16 @@ const unexpected = () => assert.fail('unexpected cache access');
 const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
 const offline = () => true;
 const saved = data => JSON.stringify({ status: 'saved', revision: digest(data) });
+
+test('VPN startup consumes exactly the reviewed bytes and fails closed on stale input', () => {
+  const expected = digest(base);
+  const snapshot = base.slice(0);
+  assert.equal(verifiedLaunch(snapshot, expected, digest), snapshot);
+  assert.throws(() => verifiedLaunch(next, expected, digest), /stale launch/);
+  for (const invalid of ['', 'x', '0'.repeat(63), 'f'.repeat(65)]) {
+    assert.throws(() => verifiedLaunch(base, invalid, unexpected), /stale launch/);
+  }
+});
 
 test('cancel and create leave an external session without overwrite authority', () => {
   const imported = new ProfileSession(base, false);

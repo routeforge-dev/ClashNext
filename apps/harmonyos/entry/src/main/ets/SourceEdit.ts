@@ -90,6 +90,14 @@ interface Comparison {
   setting_changes?: Record<string, string[]>;
 }
 
+export function verifiedLaunch(data: ArrayBuffer, expected: string,
+  digest: (bytes: ArrayBuffer) => string): ArrayBuffer {
+  if (!data.byteLength || !/^[0-9a-f]{64}$/.test(expected) || digest(data) !== expected) {
+    throw new Error('stale launch');
+  }
+  return data;
+}
+
 export function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
   if (a.byteLength !== b.byteLength) return false;
   const left = new Uint8Array(a);
