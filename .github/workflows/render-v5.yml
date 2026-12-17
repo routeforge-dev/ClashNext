@@ -1,0 +1,36 @@
+name: Render v5 assets
+on:
+  push:
+    branches: [ci/v5-icons-d312301]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          /usr/bin/python3 -c 'import PIL' || sudo apt-get install -y python3-pil
+          /usr/bin/python3 tools/render-app-icons.py
+          /usr/bin/python3 - <<'PY'
+          import json, pathlib
+          from PIL import Image
+          icons = pathlib.Path('apps/apple/Assets.xcassets/AppIcon.appiconset')
+          for item in json.loads((icons / 'Contents.json').read_text())['images']:
+              im = Image.open(icons / item['filename'])
+              size = int(item['size'].split('x')[0]) * int(item.get('scale','1x')[0])
+              assert im.size == (size, size)
+              if item['filename'] == 'Instrument.png': assert im.mode == 'RGB' and size == 1024
+          assert len(Image.open('apps/windows/Instrument/AppIcon.ico').ico.sizes()) == 7
+          PY
+          git diff --name-only -- apps | tee icons.txt
+          test "$(wc -l < icons.txt)" = 19
+          tar -cf icons.tar -T icons.txt
+          sha256sum icons.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-icons
+          path: icons.tar
+          if-no-files-found: error
