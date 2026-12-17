@@ -12,7 +12,7 @@
           <SolidColorBrush x:Key="ChipBrush" Color="#ECEAE2"/>
           <SolidColorBrush x:Key="InkBrush" Color="#1E2027"/>
           <SolidColorBrush x:Key="MutedBrush" Color="#5E5A60"/>
-          <SolidColorBrush x:Key="AccentBrush" Color="#EBE600"/>
+          <SolidColorBrush x:Key="AccentBrush" Color="#E5DF19"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="#161616"/>
           <SolidColorBrush x:Key="CommandBrush" Color="#33353D"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="#ECEDEF"/>
@@ -25,7 +25,7 @@
           <SolidColorBrush x:Key="ChipBrush" Color="#262935"/>
           <SolidColorBrush x:Key="InkBrush" Color="#ECEDEF"/>
           <SolidColorBrush x:Key="MutedBrush" Color="#A9ADB8"/>
-          <SolidColorBrush x:Key="AccentBrush" Color="#E6E100"/>
+          <SolidColorBrush x:Key="AccentBrush" Color="#D6D119"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="#161616"/>
           <SolidColorBrush x:Key="CommandBrush" Color="#2C2F3B"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="#ECEDEF"/>
@@ -115,6 +115,11 @@
             <Border x:Name="Plate" Grid.ColumnSpan="2" Background="{TemplateBinding Background}"/>
             <Border x:Name="CutBase" Grid.Row="1" Background="{Binding Background, ElementName=Plate}"/>
             <Path x:Name="CutTip" Grid.Row="1" Grid.Column="1" Data="M0,0 H6 L0,6 Z" Fill="{Binding Background, ElementName=Plate}"/>
+            <Border Grid.ColumnSpan="2" Grid.RowSpan="2" Margin="3" BorderThickness="1" IsHitTestVisible="False"
+                    BorderBrush="{Binding Foreground, ElementName=Label}" Opacity="0.65"/>
+            <Path Grid.ColumnSpan="2" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,6,0"
+                  Data="M0,5 L5,0 M4,5 L9,0 M8,5 L13,0" StrokeThickness="1" Opacity="0.30"
+                  Stroke="{Binding Foreground, ElementName=Label}" IsHitTestVisible="False"/>
             <ContentPresenter x:Name="Label" Grid.RowSpan="2" Grid.ColumnSpan="2" Padding="{TemplateBinding Padding}"
                               HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="Center"
                               Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"

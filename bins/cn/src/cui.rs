@@ -291,14 +291,14 @@ mod imp {
 
             pub(super) fn colors(&self, tone: Tone) -> (Color, Color) {
                 let (fg, bg) = if self.light {
-                    (INK, [244, 240, 229])
+                    (INK, [246, 245, 240])
                 } else {
-                    (LIGHT, [27, 34, 42])
+                    (LIGHT, [21, 22, 28])
                 };
                 let (fg, bg) = match tone {
                     Tone::Body => (fg, bg),
-                    Tone::Bar => (LIGHT, [37, 46, 56]),
-                    Tone::Current => (INK, [235, 230, 0]),
+                    Tone::Bar => (LIGHT, [38, 41, 49]),
+                    Tone::Current => (INK, [229, 223, 25]),
                     Tone::Data(c) => (c, bg),
                 };
                 (color(fg, self.truecolor), color(bg, self.truecolor))
@@ -904,7 +904,7 @@ mod imp {
             let groups = self.filtered_groups();
             let order = ordered_group_names(&self.snapshot);
             if h >= 2 {
-                let title = format!("// GROUPS 策略组 ({})", groups.len());
+                let title = format!("// GROUPS 策略组 │ {}", groups.len());
                 rows.push(row(Tone::Bar, &title, w));
             }
             let n = h - rows.len();
@@ -1126,7 +1126,7 @@ mod imp {
                     "NODES"
                 };
                 let title = format!(
-                    " // CLASHNEXT  /  {pane}  /  [{}]  /  {}  /  {} ",
+                    " // CLASHNEXT  [{pane}]  │  {}  │  {}  │  {} ",
                     self.snapshot.mode.to_ascii_uppercase(),
                     self.snapshot.engine,
                     self.endpoint
@@ -1705,7 +1705,7 @@ mod imp {
             assert_eq!(rate(&json!({"drop_rate": 0.0}), "drop_rate"), "0.0%");
             assert_eq!(rate(&json!({"drop_rate": 1.5}), "drop_rate"), MISSING);
             assert_eq!(
-                theme::color([235, 230, 0], false),
+                theme::color([229, 223, 25], false),
                 crossterm::style::Color::AnsiValue(184)
             );
             assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");

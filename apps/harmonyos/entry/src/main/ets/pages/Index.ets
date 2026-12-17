@@ -97,9 +97,17 @@ struct EfAction {
         .borderRadius(0).fontSize(14).fontWeight(this.primary || this.selected ? FontWeight.Bold : FontWeight.Medium)
         .backgroundColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.accent') : $r('app.color.tint'))
         .fontColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.ink'))
-        .border({ width: this.actionEnabled && (this.primary || this.selected) ? 1.5 : 0, color: $r('app.color.command') })
+        .border({ width: this.actionEnabled && (this.primary || this.selected) ? 1.5 : 1,
+          color: this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.outline') })
         .accessibilityText(this.label + (this.selected ? '，已选中' : ''))
         .enabled(this.actionEnabled).onClick(() => this.onPress())
+      if (this.actionEnabled && (this.primary || this.selected)) {
+        Row({ space: 3 }) {
+          ForEach([0, 1, 2], (index: number) => {
+            Column().width(1).height(6).backgroundColor($r('app.color.command')).rotate({ angle: 38 })
+          })
+        }.margin({ right: 10, bottom: 5 }).opacity(0.35).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      }
       cutCorner()
     }
   }
