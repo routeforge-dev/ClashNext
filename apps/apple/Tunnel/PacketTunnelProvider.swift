@@ -225,9 +225,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let runtime: RuntimeProfile
         do {
             let preferences = RuntimePreferences(file: try RuntimePreferences.appFile(requireGroup: true))
-            runtime = try preferences.load().compose(format: formatRaw, bytes: source,
-                                                      cnrbPath: config?["cnrbPath"] as? String)
-        } catch { throw Failure.configuration("invalid local DNS settings") }
+            runtime = try preferences.compose(format: formatRaw, bytes: source,
+                                              cnrbPath: config?["cnrbPath"] as? String)
+        } catch { throw Failure.configuration("invalid local runtime settings") }
         let data = runtime.bytes
         let format = runtime.format
         let configuredCnrb = runtime.cnrbPath

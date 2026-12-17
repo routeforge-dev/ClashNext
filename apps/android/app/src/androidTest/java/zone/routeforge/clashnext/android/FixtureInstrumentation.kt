@@ -25,15 +25,15 @@ class FixtureInstrumentation : Instrumentation() {
         val file = java.io.File(dir, "runtime-settings.json")
         try {
             val preferences = RuntimePreferences(dir)
-            val original = "# source\nmode: rule\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n"
+            val original = "# source\nmode: rule\nlog-level: info\nipv6: false\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n"
             val source = Profile(0, original.encodeToByteArray(), org.json.JSONObject())
-            check(preferences.load().compose(source).bytes === source.bytes)
+            check(preferences.compose(source).bytes === source.bytes)
             preferences.update(null) { it.copy(ipv6 = false) }
             val servers = listOf("192.168.1.1", "https://1.1.1.1/dns-query")
             preferences.update(source) { it.copy(servers = servers) }
             val saved = RuntimePreferences(dir).load()
             check(saved.ipv6 == false && saved.servers == servers)
-            val runtime = saved.compose(source)
+            val runtime = preferences.compose(source)
             check(runtime.format == 0 && !runtime.bytes.contentEquals(source.bytes))
             check(source.bytes.decodeToString() == original)
             val before = file.readBytes()
@@ -43,7 +43,32 @@ class FixtureInstrumentation : Instrumentation() {
             val remaining = org.json.JSONObject(file.readText())
             check(remaining.length() == 1 && remaining.get("dns.ipv6") == false)
             preferences.update(source) { it.copy(ipv6 = null) }
-            check(preferences.load().compose(source).bytes === source.bytes)
+            check(preferences.compose(source).bytes === source.bytes)
+
+            file.writeText("""{"log-level":"warning"}""")
+            preferences.update(source) { it.copy(ipv6 = false) }
+            preferences.update(source) { it.copy(networkIPv6 = true) }
+            preferences.update(source) { it.copy(routingMode = "direct") }
+            val restored = RuntimePreferences(dir).load()
+            check(restored.networkIPv6 == true && restored.ipv6 == false && restored.routingMode == "direct")
+            val composed = preferences.compose(source)
+            val diff = NativeProfile.diff(0, source.bytes, composed.format, composed.bytes).contract(2, "offline_profile")
+            check(diff.getString("new_mode") == "direct")
+            check(settingChanges(diff).containsAll(listOf("ipv6 false → true", "dns.ipv6 true → false", "log-level info → warning")))
+            val reset = preferences.update(source) { it.copy(networkIPv6 = null) }
+            check(reset.networkIPv6 == null && reset.ipv6 == false && reset.routingMode == "direct")
+            preferences.update(source) { it.copy(routingMode = null) }
+            preferences.update(source) { it.copy(ipv6 = null) }
+            val hidden = org.json.JSONObject(file.readText())
+            check(hidden.length() == 1 && hidden.get("log-level") == "warning")
+            check(!preferences.compose(source).bytes.contentEquals(source.bytes))
+
+            for (invalid in listOf("""{"unknown":true}""", """{"mode":"bad"}""", """{"ipv6":"false"}""", """{"dns.ipv6":null}""")) {
+                file.writeText(invalid)
+                check(runCatching { preferences.compose(source) }.isFailure)
+                check(runCatching { preferences.update(source) { it.copy(routingMode = "rule") } }.isFailure)
+                check(file.readBytes().contentEquals(invalid.encodeToByteArray()))
+            }
         } finally {
             file.delete()
             dir.delete()
