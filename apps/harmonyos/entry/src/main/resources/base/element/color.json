@@ -4,7 +4,7 @@
     { "name": "surface", "value": "#FFFFFF" },
     { "name": "ink", "value": "#1E2027" },
     { "name": "secondary", "value": "#5E5A60" },
-    { "name": "accent", "value": "#EBE600" },
+    { "name": "accent", "value": "#E5DF19" },
     { "name": "tint", "value": "#ECEAE2" },
     { "name": "edge", "value": "#CFCCC0" },
     { "name": "graphite", "value": "#33353D" },

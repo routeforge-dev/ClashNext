@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[1]
 PAPER = '#F4F4F2'
 INK = '#161616'
-SIGNAL = '#FFFA00'
+SIGNAL = '#E5DF19'
 
 def render(kind, size, *, full_bleed=True, template=False):
     canvas = Image.new('RGBA', (1024, 1024), INK if full_bleed and not template else (0, 0, 0, 0))
@@ -25,33 +25,33 @@ def render(kind, size, *, full_bleed=True, template=False):
     if not full_bleed and not template:
         shape([(4, 13), (13, 4), (98, 4), (98, 89), (89, 98), (4, 98)], INK)
 
-    if kind == 'A':
-        shape([(25, 20), (34, 11), (65, 11), (75, 21), (75, 80), (66, 89), (31, 89), (25, 82)], material)
-        shape([(74, 34), (82, 34), (82, 50), (74, 56)], detail)
-        shape([(33, 30), (59, 30), (67, 38), (67, 66), (33, 66)], screen)
-        if size >= 32:
-            bar(34, 20, 17, 3, screen)
-            bar(36, 75, 12, 5, screen)
-            bar(53, 75, 11, 5, screen)
-            bar(39, 53, 5, 7, material)
-            bar(47, 48, 5, 12, material)
-            bar(55, 41, 5, 19, material)
-        else:
-            bar(40, 52, 6, 8, material)
-            bar(53, 41, 6, 19, material)
+    mobile = kind == 'A'
+    small = size < 32
+    if mobile:
+        shape([(21, 23), (32, 12), (72, 12), (80, 20), (80, 78), (69, 89), (21, 89)], material)
+        shape([(27, 28), (35, 20), (67, 20), (74, 27), (74, 71), (27, 71)], screen)
+        bar(43, 78, 15, 4, screen)
     else:
-        shape([(10, 29), (20, 19), (80, 19), (92, 31), (92, 71), (80, 83), (10, 83)], material)
-        shape([(20, 29), (74, 29), (82, 37), (82, 62), (20, 62)], screen)
-        if size >= 32:
-            bar(20, 70, 24, 5, screen)
-            bar(62, 69, 7, 7, screen)
-            bar(75, 69, 7, 7, screen)
-            bar(29, 48, 10, 8, material)
-            bar(46, 43, 10, 13, material)
-            bar(63, 36, 10, 20, detail)
-        else:
-            bar(29, 48, 12, 8, material)
-            bar(56, 36, 13, 20, detail)
+        shape([(9, 30), (20, 19), (83, 19), (93, 29), (93, 72), (82, 83), (9, 83)], material)
+        shape([(16, 33), (23, 26), (79, 26), (86, 33), (86, 66), (16, 66)], screen)
+        if not small:
+            bar(19, 72, 21, 5, screen)
+            bar(65, 72, 7, 5, screen)
+            bar(77, 72, 6, 5, screen)
+
+    # The path and square destination stay legible in monochrome tray templates.
+    left, right = (32, 69) if mobile else (21, 81)
+    weight = 10 if small else 7
+    x = 58 if mobile else 65
+    shape([(left, 56 - weight), (39, 56 - weight), (54, 32), (x, 32),
+           (x, 32 + weight), (57, 32 + weight), (42, 56), (left, 56)], material)
+    bar(x, 29 if mobile else 31, right - x, 15 if small else 12, detail)
+    if size >= 64 and not template:
+        bar(x + 2, 31 if mobile else 33, right - x - 4, 8, screen)
+        bar(x + 3, 32 if mobile else 34, right - x - 6, 6, detail)
+        for step in range(3):
+            start = right - 15 + step * 5
+            shape([(start, 60), (start + 5, 51), (start + 7, 51), (start + 2, 60)], '#888985')
     result = canvas.resize((size, size), Image.Resampling.LANCZOS)
     return result.convert('RGB') if full_bleed and not template else result
 

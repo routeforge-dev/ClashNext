@@ -74,7 +74,10 @@ final class InspectorTests: XCTestCase {
                 XCTAssertTrue(editor.value as? String == initialText)
             }
         }
-        app.buttons["source-discard"].firstMatch.tap()
+        let discard = app.buttons["source-discard"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: discard)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        discard.tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
         XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")

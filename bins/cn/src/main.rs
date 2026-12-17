@@ -47,7 +47,12 @@ use tokio::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Inspect and exercise ClashNext routing policies")]
+#[command(
+    version,
+    about = "Inspect and exercise ClashNext routing policies",
+    before_help = "// CLASHNEXT   /   ROUTING CONSOLE",
+    after_help = "// LIVE   cn tui   |   cn cui\n// CHECK  cn doctor --help   |   cn rules explain --help"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

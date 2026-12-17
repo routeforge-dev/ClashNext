@@ -18,7 +18,7 @@
         </LinearLayout>
         <Button android:id="@+id/widget_action" android:layout_width="80dp"
             android:layout_height="48dp" android:layout_marginStart="6dp"
-            android:background="#EBE600" android:textColor="#191919" android:textStyle="bold"
+            android:background="#E5DF19" android:textColor="#191919" android:textStyle="bold"
             android:textSize="14sp" android:padding="0dp" android:gravity="center"
             android:maxLines="1" android:ellipsize="end" />
     </LinearLayout>

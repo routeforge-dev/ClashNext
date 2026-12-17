@@ -52,7 +52,7 @@ from collections import Counter
 from PIL import Image
 import sys
 im = Image.open(sys.argv[1]).convert('RGB')
-a, b, signal = ('f6f5f0', 'ffffff', 'ebe600') if sys.argv[2] == 'light' else ('15161c', '1d1f27', 'e6e100')
+a, b, signal = ('f6f5f0', 'ffffff', 'e5df19') if sys.argv[2] == 'light' else ('15161c', '1d1f27', 'd6d119')
 colors = Counter(im.getdata())
 assert im.width >= 900 and im.height >= 600 and len(colors) > 40
 assert all(colors[tuple(bytes.fromhex(x))] > 5000 for x in (a, b))
