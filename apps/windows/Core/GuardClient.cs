@@ -20,7 +20,7 @@ public sealed class GuardClient
     }
     public async Task Enable(Runtime runtime)
     {
-        if (guard != null || !runtime.Running) throw new InvalidOperationException();
+        if (guard != null || !runtime.Running || runtime.TunActive) throw new InvalidOperationException();
         guard = Launch("enable", runtime.Pid.ToString(), runtime.Listener!);
         try
         {

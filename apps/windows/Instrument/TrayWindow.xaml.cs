@@ -39,7 +39,9 @@ public sealed partial class TrayWindow : Window
         RuntimeButton.Content = live ? "断开" : "连接";
         RuntimeButton.IsEnabled = chosen && !busy;
         ProxyButton.Content = owner.QuickTakeoverTitle;
-        ProxyButton.IsEnabled = !busy;
+        ProxyButton.IsEnabled = owner.CanToggleProxy;
+        TunButton.Content = owner.TunTitle;
+        TunButton.IsEnabled = owner.CanToggleTun;
     }
     internal void Routing(string? mode, string? group, (string Key, string Label)[] members, bool enabled)
     {
@@ -60,4 +62,5 @@ public sealed partial class TrayWindow : Window
     private void OpenConsole(object sender, RoutedEventArgs args) { AppWindow.Hide(); owner.AppWindow.Show(); owner.Activate(); }
     private void Toggle(object sender, RoutedEventArgs args) => owner.ToggleRuntime(sender, args);
     private void SystemToggle(object sender, RoutedEventArgs args) { OpenConsole(sender, args); owner.ToggleSystem(sender, args); }
+    private void TunToggle(object sender, RoutedEventArgs args) { OpenConsole(sender, args); owner.ToggleTun(sender, args); }
 }

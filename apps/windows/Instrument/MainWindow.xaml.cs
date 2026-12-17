@@ -60,7 +60,7 @@ public sealed partial class MainWindow : Window
     {
         Surface.Loaded -= Loaded;
         if (smoke) { await CaptureSmoke(); return; }
-        await Action(async () => { await guard.Restore(); RecoverCache(); }); timer.Start();
+        await Action(async () => { await guard.Restore(); RecoverCache(); await ProbeTun(); }); timer.Start();
     }
     private async Task Action(Func<Task> work, bool clear = true)
     {
@@ -94,13 +94,13 @@ public sealed partial class MainWindow : Window
         foreach (string extension in new[] { ".yaml", ".yml", ".conf", ".json" }) picker.FileTypeFilter.Add(extension);
         var file = await picker.PickSingleFileAsync(); if (file != null) await Preview(file.Path);
     });
-    private async Task StartVerified(bool sandbox)
+    private async Task StartVerified(bool sandbox, bool tun = false)
     {
         using var stable = File.OpenRead(profilePath!);
         if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
         if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
         var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
-        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore, revision);
+        await runtime.Start(profilePath!, sandbox, checked((int)Port.Value), ruleStore, revision, tun);
         hadRuntime = true;
         if (IsManaged(profilePath!)) ManagedStatus.Text = revision == null
             ? "已使用签名规则启动，未更新恢复副本。" : $"托管版本 {revision[..12]} 已生效。";
@@ -130,13 +130,48 @@ public sealed partial class MainWindow : Window
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) { await runtime.Snapshot(); await guard.Enable(runtime); }
     }
     private string? connectionFailure;
+    private string? tunReason = "尚未检查";
+    private async Task ProbeTun() => tunReason = await Task.Run(() => Runtime.TunUnavailable());
+    internal bool CanToggleProxy => !busy && !smoke && !runtime.TunActive;
+    internal bool CanToggleTun => !busy && !smoke && (runtime.TunActive ||
+        (profilePath != null && tunReason == null && !guard.Active && !GuardClient.Pending));
+    internal string TunTitle => runtime.TunActive ? "关闭 TUN，切回本地端口" :
+        smoke ? "TUN / 隔离模式" : guard.Active || GuardClient.Pending ? "TUN / 请先恢复系统代理" :
+        tunReason != null ? "TUN / " + tunReason : "启用 TUN / IPv4";
+    internal async void ToggleTun(object sender, RoutedEventArgs e)
+    {
+        if (!CanToggleTun) return;
+        await Action(async () =>
+        {
+            bool enable = !runtime.TunActive;
+            if (enable)
+            {
+                await ProbeTun();
+                if (tunReason != null || guard.Active || GuardClient.Pending) return;
+                var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+                    Title = "本次连接启用 Wintun？", Content = "将重新连接并接管本机 IPv4 默认流量。更具体的路由和 IPv6 不变。断开或退出时移除接管路由。",
+                    PrimaryButtonText = "启用 TUN", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary || quitting) return;
+            }
+            if (hadRuntime) await StopConnection();
+            connectionFailure = null;
+            try { await StartVerified(false, enable); }
+            catch
+            {
+                runtime.Dispose(); hadRuntime = false; sample = null;
+                connectionFailure = enable ? "Wintun 未启动，请检查驱动、权限及路由。" : "本地内核未启动。";
+                await ProbeTun(); Paint();
+            }
+        });
+    }
     // Home and tray use the same lease, keeping the current listener alive.
     internal async void ToggleSystem(object sender, RoutedEventArgs e) => await Action(async () =>
     {
-        if (smoke) return;
+        if (smoke || runtime.TunActive) return;
         if (guard.Active || GuardClient.Pending)
         {
             await guard.Restore();
+            await ProbeTun();
             StoreTakeover(0);
             return;
         }
@@ -218,9 +253,10 @@ public sealed partial class MainWindow : Window
         RoutingControls.IsHitTestVisible = !busy && sample != null;
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
         if (takeoverReady) PaintTakeover();
-        Integration.Text = owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
+        Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"IPv4 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
+            owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         string state = live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接";
-        string scope = owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
+        string scope = runtime.TunActive ? "TUN / IPv4" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
         QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
         foreach (var button in QuickModes.Children.OfType<Button>())
             button.IsEnabled = ApplyMode.IsEnabled && (string)button.Tag != (string?)sample?["mode"];

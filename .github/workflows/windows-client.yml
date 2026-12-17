@@ -23,6 +23,11 @@ on:
     branches: [main]
     paths: *platform_paths
   workflow_dispatch:
+    inputs:
+      isolated_wintun:
+        description: 'Exercise pinned Wintun on disposable runner (TEST-NET /32 only)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -66,10 +71,21 @@ jobs:
           }
           Copy-Item ci/local.yaml $verify
           Copy-Item "$env:GITHUB_WORKSPACE/Cargo.lock" "$stage/Cargo.lock"
+      - name: Check Winsock outbound interface protection
+        run: cargo +stable test --locked --release -p cn --bin cn windows_tun::tests
       - name: Exercise runtime supervision, forwarding, mode, group and trace
         run: '& "$env:RUNNER_TEMP/verify/Verify.exe" (Resolve-Path ci/local.yaml)'
       - name: Exercise real WinINet in a disposable user profile
         run: ./ci/isolated-user.ps1 -Tools "$env:RUNNER_TEMP/verify"
+      - name: Exercise Wintun RX/TX and job teardown (no default routes)
+        if: github.event_name == 'workflow_dispatch' && inputs.isolated_wintun
+        env:
+          WINTUN_ZIP_SHA256: ${{ vars.WINTUN_ZIP_SHA256 }}
+          WINTUN_AMD64_SHA256: ${{ vars.WINTUN_AMD64_SHA256 }}
+        run: ./ci/isolated-wintun.ps1 -Tools "$env:RUNNER_TEMP/verify"
+      - name: Record missing device evidence
+        if: github.event_name != 'workflow_dispatch' || !inputs.isolated_wintun
+        run: 'Write-Output "Wintun hardware path NOT RUN: dispatch isolated_wintun with reviewed SHA-256 pins." >> $env:GITHUB_STEP_SUMMARY'
       - name: Launch WinUI and capture live console and flyout
         run: |
           $screens = "$env:RUNNER_TEMP/screens"

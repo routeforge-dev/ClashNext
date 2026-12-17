@@ -16,8 +16,28 @@ public sealed class Runtime : IDisposable
     public int Pid => process is { HasExited: false } ? process.Id : throw new InvalidOperationException();
     public bool Running => process is { HasExited: false } && controller != null;
     public string? Listener { get; private set; }
+    private TunRoutes? routes;
+    private ProxyLease? ownership;
+    private EventWaitHandle? machineOwner;
+    public record TunReading(uint Index, ulong Received, ulong Sent, ulong Dropped);
+    public TunReading? Tun { get; private set; }
+    public bool TunActive => Running && Tun != null;
+    public static string? TunUnavailable(bool sandbox = false)
+    {
+        try
+        {
+            using var trusted = WintunTrust.Open();
+            using var probe = new TunRoutes(sandbox);
+            if (GuardClient.Pending) return "WinINet 等待恢复";
+            return null;
+        }
+        catch (UnauthorizedAccessException) { return "需管理员权限"; }
+        catch (FileNotFoundException) { return "缺少 Wintun 或校验文件"; }
+        catch (CryptographicException) { return "Wintun 签名或摘要不可信"; }
+        catch { return "驱动或 IPv4 出口不可用"; }
+    }
 
-    public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null, string? managedRevision = null)
+    public async Task Start(string profile, bool sandbox = false, int port = 0, string? ruleStore = null, string? managedRevision = null, bool tun = false)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -46,13 +66,26 @@ public sealed class Runtime : IDisposable
         if (sandbox) start.ArgumentList.Add("--sandbox-loopback");
         try
         {
+            using var trusted = tun ? WintunTrust.Open() : null;
+            if (tun)
+            {
+                machineOwner = new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\ClashNext-Wintun", out bool first);
+                if (!first) throw new InvalidOperationException();
+                ownership = new ProxyLease(GuardClient.StateDirectory, new WinInet());
+                if (GuardClient.Pending) throw new InvalidOperationException();
+                routes = new TunRoutes(sandbox);
+                start.RedirectStandardInput = true;
+                start.ArgumentList.Add("--windows-tun-egress");
+                start.ArgumentList.Add(routes.Egress.ToString());
+            }
             job = new();
             process = Process.Start(start) ?? throw new IOException();
             job.Attach(process);
+            if (tun) process.StandardInput.BaseStream.Write("TUN1"u8);
             process.BeginErrorReadLine(); // Drain diagnostics without displaying profile-derived text.
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-            var ready = JsonNode.Parse(await process.StandardOutput.ReadLineAsync(deadline.Token) ?? "")!;
-            _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(tun ? 40 : 12));
+            var ready = JsonNode.Parse(await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token) ?? "")!;
+            if (!tun) _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             Listener = Endpoint(ready["listening"]);
             if (managedRevision != null && (string?)ready["applied_revision"] != managedRevision)
                 throw new InvalidDataException();
@@ -62,6 +95,8 @@ public sealed class Runtime : IDisposable
                 Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 16 * 1024 * 1024
             };
             controller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            if (routes != null)
+                await routes.Install((ulong)ready["wintun_luid"]!, deadline.Token);
             await Snapshot();
         }
         catch { Dispose(); throw; }
@@ -89,7 +124,28 @@ public sealed class Runtime : IDisposable
     public static RuntimeCapabilities? Capabilities(JsonObject snapshot) =>
         snapshot["capabilities"]?.Deserialize<RuntimeCapabilities>();
 
-    public Task<JsonObject> Snapshot() => Live("v2/snapshot");
+    private async Task<TunReading> ReadCounters(uint index)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        process!.StandardInput.BaseStream.WriteByte((byte)'S');
+        var line = await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token) ?? throw new EndOfStreamException();
+        if (line.Split(' ') is not [var received, var sent, var dropped]) throw new InvalidDataException();
+        return new(index, ulong.Parse(received), ulong.Parse(sent), ulong.Parse(dropped));
+    }
+    public async Task<JsonObject> Snapshot()
+    {
+        if (routes == null) return await Live("v2/snapshot");
+        try
+        {
+            routes.Validate();
+            Tun = await ReadCounters(routes.Index);
+            var sample = await Live("v2/snapshot");
+            sample["windows_tun"] = JsonSerializer.SerializeToNode(Tun);
+            if (sample["capabilities"]?["takeover"] is JsonObject takeover) takeover["tun"] = true;
+            return sample;
+        }
+        catch { Dispose(); throw; }
+    }
     public Task<JsonObject> Trace(string host)
     {
         if (host.Length > 255 || Uri.CheckHostName(host) == UriHostNameType.Unknown) throw new ArgumentException();
@@ -117,16 +173,28 @@ public sealed class Runtime : IDisposable
     public void Dispose()
     {
         controller?.Dispose(); controller = null;
+        Tun = null;
+        routes?.Dispose(); routes = null;
         // Keep the job handle alive through normal shutdown. Closing it also
         // terminates its members if the UI process is killed unexpectedly.
         if (process != null)
         {
-            try { if (!process.HasExited) process.Kill(true); }
+            try
+            {
+                if (!process.HasExited && process.StartInfo.RedirectStandardInput)
+                {
+                    try { process.StandardInput.Close(); } catch (IOException) { }
+                    process.WaitForExit(4000);
+                }
+                if (!process.HasExited) process.Kill(true);
+            }
             catch (InvalidOperationException) when (process.HasExited) { }
             finally { job?.Dispose(); job = null; }
             process.WaitForExit(4000); process.Dispose(); process = null;
         }
         job?.Dispose(); job = null;
+        ownership?.Dispose(); ownership = null;
+        machineOwner?.Dispose(); machineOwner = null;
         Listener = null;
     }
 }

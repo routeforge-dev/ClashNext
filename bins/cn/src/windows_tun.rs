@@ -1,0 +1,296 @@
+//! The job member owns the non-persistent adapter. Only its parent installs routes.
+use cn_dataplane::{
+    runtime::ProxyRuntime,
+    tun::{QueueError, UserspaceTunEngine},
+};
+use ring::digest::{digest, SHA256};
+use std::{
+    ffi::{c_void, OsString},
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
+    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
+    path::PathBuf,
+    ptr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const MTU: usize = 1500;
+type Handle = *mut c_void;
+type Close = unsafe extern "system" fn(Handle);
+type Receive = unsafe extern "system" fn(Handle, *mut u32) -> *mut u8;
+type Release = unsafe extern "system" fn(Handle, *mut u8);
+type Allocate = unsafe extern "system" fn(Handle, u32) -> *mut u8;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemDirectoryW(buffer: *mut u16, len: u32) -> u32;
+    fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
+    fn GetProcAddress(module: Handle, name: *const u8) -> *mut c_void;
+    fn FreeLibrary(module: Handle) -> i32;
+    fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+    fn GetCurrentProcess() -> Handle;
+}
+
+#[link(name = "ws2_32")]
+extern "system" {
+    fn setsockopt(s: usize, level: i32, opt: i32, value: *const u32, len: i32) -> i32;
+    fn getsockopt(s: usize, level: i32, opt: i32, value: *mut u32, len: *mut i32) -> i32;
+    fn WSAGetLastError() -> i32;
+}
+
+fn protect(socket: u64, index: u32) -> io::Result<()> {
+    let s = usize::try_from(socket).map_err(|_| io::Error::other("invalid socket"))?;
+    // SO_PROTOCOL_INFOW on unbound sockets; iAddressFamily is at offset 76.
+    let mut info = [0u32; 160];
+    let mut len = std::mem::size_of_val(&info) as i32;
+    unsafe {
+        if getsockopt(s, 0xffff, 0x2005, info.as_mut_ptr(), &mut len) != 0 || len < 80 {
+            return Err(io::Error::from_raw_os_error(WSAGetLastError()));
+        }
+        match info[19] {
+            23 => Ok(()), // No IPv6 routes are installed.
+            // IP_UNICAST_IF takes the interface index in network byte order.
+            2 if setsockopt(s, 0, 31, &index.to_be(), 4) == 0 => Ok(()),
+            _ => Err(io::Error::from_raw_os_error(WSAGetLastError())),
+        }
+    }
+}
+
+struct Library(Handle);
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
+impl Library {
+    fn load() -> io::Result<Self> {
+        let mut buf = [0u16; 32768];
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 || n >= buf.len() {
+            return Err(io::Error::last_os_error());
+        }
+        let dir = PathBuf::from(OsString::from_wide(&buf[..n]));
+        let path = dir.join("wintun.dll");
+        let pin = fs::read_to_string(dir.join("ClashNext-Wintun.sha256"))?;
+        // Re-check the administrator-provisioned pin, denying rename/write through load.
+        let mut file = OpenOptions::new().read(true).share_mode(1).open(&path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let hash: String = digest(&SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !pin.trim().eq_ignore_ascii_case(&hash) {
+            return Err(io::Error::other("Wintun pin mismatch"));
+        }
+        let mut wide = buf[..n].to_vec();
+        wide.extend("\\wintun.dll\0".encode_utf16());
+        // LOAD_LIBRARY_SEARCH_SYSTEM32 only, including transitive imports.
+        let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x800) };
+        if module.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(module))
+    }
+}
+
+pub(super) struct Session {
+    _library: Library,
+    adapter: Handle,
+    ring: Handle,
+    close: Close,
+    end: Close,
+    receive: Receive,
+    release: Release,
+    allocate: Allocate,
+    send: Release,
+    luid: u64,
+    engine: UserspaceTunEngine,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.ring.is_null() {
+                (self.end)(self.ring);
+            }
+            (self.close)(self.adapter);
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn open(runtime: &Arc<ProxyRuntime>, index: u32) -> io::Result<Self> {
+        let mut command = [0u8; 4];
+        io::stdin().read_exact(&mut command)?;
+        let mut attached = 0;
+        if &command != b"TUN1"
+            || index == 0
+            || unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &mut attached) } == 0
+            || attached == 0
+        {
+            return Err(io::Error::other("unsupervised TUN"));
+        }
+        runtime.set_socket_protector(Some(Arc::new(move |s| protect(s, index))));
+        let engine = UserspaceTunEngine::start(
+            Arc::clone(runtime),
+            MTU as u16,
+            &tokio::runtime::Handle::current(),
+        )?;
+        let library = Library::load()?;
+        // Resolve every required WINAPI export before allocating either handle.
+        macro_rules! export {
+            ($name:literal, $ty:ty) => {{
+                let p = unsafe { GetProcAddress(library.0, concat!($name, "\0").as_ptr()) };
+                if p.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
+            }};
+        }
+        type Create = unsafe extern "system" fn(*const u16, *const u16, *const u8) -> Handle;
+        type Start = unsafe extern "system" fn(Handle, u32) -> Handle;
+        type GetLuid = unsafe extern "system" fn(Handle, *mut u64);
+        let create = export!("WintunCreateAdapter", Create);
+        let start = export!("WintunStartSession", Start);
+        let get_luid = export!("WintunGetAdapterLUID", GetLuid);
+        let close = export!("WintunCloseAdapter", Close);
+        let end = export!("WintunEndSession", Close);
+        let receive = export!("WintunReceivePacket", Receive);
+        let release = export!("WintunReleaseReceivePacket", Release);
+        let allocate = export!("WintunAllocateSendPacket", Allocate);
+        let send = export!("WintunSendPacket", Release);
+        let name: Vec<_> = "ClashNext\0".encode_utf16().collect();
+        let adapter = unsafe { create(name.as_ptr(), name.as_ptr(), ptr::null()) };
+        if adapter.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut session = Self {
+            _library: library,
+            adapter,
+            ring: ptr::null_mut(),
+            close,
+            end,
+            receive,
+            release,
+            allocate,
+            send,
+            luid: 0,
+            engine,
+        };
+        unsafe { get_luid(adapter, &mut session.luid) };
+        session.ring = unsafe { start(adapter, 0x400000) };
+        if session.ring.is_null() || session.luid == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(session)
+    }
+
+    pub(super) fn luid(&self) -> u64 {
+        self.luid
+    }
+
+    pub(super) async fn run(self) -> io::Result<()> {
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+        let (sample, requests) = sync_channel(1);
+        std::thread::spawn(move || {
+            let mut command = [0];
+            while io::stdin().read_exact(&mut command).is_ok() && command == [b'S'] {
+                if sample.try_send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut out = [0; MTU];
+        let (mut rx, mut tx, mut drops) = (0u64, 0u64, 0u64);
+        let mut report = Instant::now();
+        loop {
+            let mut busy = false;
+            for _ in 0..64 {
+                let mut len = 0;
+                let packet = unsafe { (self.receive)(self.ring, &mut len) };
+                if packet.is_null() {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(259) {
+                        break; // ERROR_NO_MORE_ITEMS
+                    }
+                    return Err(err);
+                }
+                busy = true;
+                // The engine copies before returning. Release even on queue pressure.
+                let data = unsafe { std::slice::from_raw_parts(packet, len as usize) };
+                let result = if data.get(12..16) == Some(&[198, 18, 0, 1]) && data[0] >> 4 == 4 {
+                    self.engine.send_packet(data)
+                } else {
+                    Err(QueueError::Invalid)
+                };
+                unsafe { (self.release)(self.ring, packet) };
+                match result {
+                    Ok(()) => rx += 1,
+                    Err(QueueError::Closed) => return Err(io::Error::other("engine closed")),
+                    Err(_) => drops += 1,
+                }
+            }
+            for _ in 0..64 {
+                let n = match self.engine.recv_packet(&mut out) {
+                    Ok(n) => n,
+                    Err(QueueError::Again) => break,
+                    Err(_) => return Err(io::Error::other("engine output unavailable")),
+                };
+                busy = true;
+                let packet = unsafe { (self.allocate)(self.ring, n as u32) };
+                if packet.is_null() {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(111) {
+                        drops += 1; // ERROR_BUFFER_OVERFLOW: bounded ring full
+                        continue;
+                    }
+                    return Err(err);
+                }
+                unsafe {
+                    ptr::copy_nonoverlapping(out.as_ptr(), packet, n);
+                    (self.send)(self.ring, packet);
+                }
+                tx += 1;
+            }
+            match requests.try_recv() {
+                Ok(()) => {
+                    writeln!(io::stdout(), "{rx} {tx} {drops}")?;
+                    io::stdout().flush()?;
+                    report = Instant::now();
+                }
+                Err(TryRecvError::Disconnected) => return Ok(()),
+                Err(TryRecvError::Empty) if report.elapsed() > Duration::from_secs(60) => {
+                    return Err(io::Error::other("TUN supervisor timeout"));
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if busy {
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{net::UdpSocket, os::windows::io::AsRawSocket};
+
+    #[test]
+    fn ipv4_bypass_is_set_before_traffic_and_invalid_handles_fail() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let raw = socket.as_raw_socket();
+        protect(raw as u64, 1).unwrap(); // Windows loopback interface
+        let (mut value, mut len) = (0, 4);
+        let result = unsafe { getsockopt(raw as usize, 0, 31, &mut value, &mut len) };
+        assert_eq!(result, 0);
+        assert_eq!(u32::from_be(value), 1);
+        assert!(protect(u64::MAX, 1).is_err());
+    }
+}

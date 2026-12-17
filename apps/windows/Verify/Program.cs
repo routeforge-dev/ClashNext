@@ -12,6 +12,7 @@ if (args is ["--disposable-user", var account])
 {
     // The CI harness creates a new, randomly named unprivileged user for this run.
     if (!account.StartsWith("CnCi_") || !string.Equals(Environment.UserName, account, StringComparison.OrdinalIgnoreCase)) return 2;
+    Require(Runtime.TunUnavailable(sandbox: true) == "需管理员权限", "TUN unavailable without elevation");
     var store = new WinInet(); var original = store.Read();
     try
     {
@@ -28,6 +29,34 @@ if (args is ["--disposable-user", var account])
         await integration.Restore(); Require(store.Read() == custom, "runtime exit restore");
     }
     finally { store.Write(original); store.Notify(); }
+    return 0;
+}
+if (args is ["--reject-wintun-pin"] && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+{
+    Require(Runtime.TunUnavailable(sandbox: true) == "Wintun 签名或摘要不可信", "untrusted DLL accepted");
+    return 0;
+}
+if (args is ["--isolated-wintun"] && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+{
+    Require(Runtime.TunUnavailable() != null, "production TUN must be disabled on CI");
+    Require(Runtime.TunUnavailable(sandbox: true) == null, "trusted driver, elevation and clean IPv4 gateway required");
+    using var tunnel = new Runtime();
+    await tunnel.Start(Path.Combine(AppContext.BaseDirectory, "local.yaml"), sandbox: true, tun: true);
+    using var kernel = Process.GetProcessById(tunnel.Pid);
+    Require(tunnel.TunActive, "adapter not ready");
+    try { await new GuardClient().Enable(tunnel); throw new Exception("WinINet and TUN overlap"); }
+    catch (InvalidOperationException) { }
+    await tunnel.Select("Local", "REJECT");
+    using var client = new TcpClient(new IPEndPoint(IPAddress.Parse("198.18.0.1"), 0));
+    // smoltcp handles the handshake. The subsequent outbound is rejected locally.
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    await client.ConnectAsync(IPAddress.Parse("192.0.2.123"), 443, timeout.Token);
+    var live = await tunnel.Snapshot();
+    Require(live["windows_tun"] != null && tunnel.Tun is { Received: > 0, Sent: > 0 }, "Wintun RX/TX");
+    Console.WriteLine($"{kernel.Id} {tunnel.Tun!.Index} {tunnel.Tun.Received} {tunnel.Tun.Sent}");
+    await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
+    tunnel.Dispose();
+    Require(kernel.WaitForExit(4000) && kernel.ExitCode == 0 && !tunnel.TunActive, "clean Wintun stop");
     return 0;
 }
 if (args is not [var profile]) return 2;
