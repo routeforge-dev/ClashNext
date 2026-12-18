@@ -58,8 +58,10 @@ final class SourceEditTests: XCTestCase {
         let store = ClashNextStore(preferencesFile: file)
         await store.startLocalRuntime()
         let before = store.snapshot
-        await store.saveSettings { $0.ipv6 = false }
-        await store.saveRoutingMode(.direct)
+        let savedDNS = await store.saveSettings { $0.ipv6 = false }
+        XCTAssertTrue(savedDNS, store.settingsFeedback)
+        let savedMode = await store.saveRoutingMode(.direct)
+        XCTAssertTrue(savedMode, store.modeFeedback)
         XCTAssertTrue(store.settingsPending)
         await store.setRoutingMode(.rule)
         let source = root.appendingPathComponent("refreshed.yaml")
