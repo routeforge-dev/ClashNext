@@ -807,6 +807,11 @@ fn handle_reload_configs(
         }
     };
 
+    // A durable selection ID belongs to the host source, never an inline replacement.
+    if config.selection_store.is_some() && !body.as_object().is_some_and(|fields| fields.is_empty()) {
+        return ("400 Bad Request", Some(json!({"message":"selection scope requires host profile reload"})));
+    }
+
     let format = body
         .get("format")
         .and_then(Value::as_str)

@@ -150,6 +150,10 @@ fn durable_group_changes_are_explicit_versioned_and_subscription_scoped() {
     let token = review["revision"].as_str().unwrap();
     a.request("PUT", "/proxies/Main", true, r#"{"name":"DIRECT","path":"other"}"#, 400);
     a.request("GET", "/v2/selections", false, "", 401);
+    for foreign in [json!({"path":"other.yaml"}), json!({"payload":source}), json!({"format":"clash"})] {
+        a.request("PUT", "/configs", true, &foreign.to_string(), 400);
+    }
+    assert_eq!(a.command("groups", &["--settings"])["revision"], token);
     a.request("PUT", "/configs", true, "{}", 204);
     let old = json!({"name":"DIRECT","persist":true,"expect_revision":token});
     a.request("PUT", "/proxies/Main", true, &old.to_string(), 409);
