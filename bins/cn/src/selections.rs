@@ -1,0 +1,88 @@
+use cn_dataplane::{controller::{ModeStoreError as Error, SelectionStore}, runtime::ProxyRuntime};
+use ring::digest::{digest, SHA256};
+use std::{collections::BTreeMap, fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
+
+const LIMIT: usize = 65536;
+struct Store { path: PathBuf, profile: PathBuf, scope: String }
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SelectionStore") }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(64);
+    for byte in digest(&SHA256, bytes).as_ref() { write!(text, "{byte:02x}").unwrap(); }
+    text
+}
+
+impl Store {
+    fn read(&self) -> Result<(BTreeMap<String, String>, String), Error> {
+        let mut data = Vec::new();
+        let entries = match fs::symlink_metadata(&self.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Ok(meta) if meta.is_file() && meta.len() <= LIMIT as u64 => {
+                fs::File::open(&self.path).and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut data))
+                    .map_err(|_| Error::Unavailable)?;
+                if data.len() > LIMIT { return Err(Error::Unavailable); }
+                let fields: BTreeMap<String, String> = serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?;
+                if serde_json::to_vec(&fields).map_err(|_| Error::Unavailable)? != data { return Err(Error::Unavailable); }
+                fields
+            }
+            _ => return Err(Error::Unavailable),
+        };
+        let source = super::profile_bytes(&self.profile).map_err(|_| Error::Unavailable)?;
+        let token = hash(format!("{}:{}:{}", self.scope, hash(&source), hash(&data)).as_bytes());
+        Ok((entries, token))
+    }
+}
+
+impl SelectionStore for Store {
+    fn revision(&self) -> Result<String, Error> { self.read().map(|(_, token)| token) }
+
+    fn save(&self, runtime: &ProxyRuntime, group: &str, member: &str, expected: &str) -> Result<String, Error> {
+        let _lock = cn_client::runtime_config::lock_settings(&self.path, Some(&self.profile)).map_err(|_| Error::Conflict)?;
+        let (mut entries, token) = self.read()?;
+        if token != expected { return Err(Error::Conflict); }
+        entries.insert(group.into(), member.into());
+        let data = serde_json::to_vec(&entries).map_err(|_| Error::Unavailable)?;
+        if data.len() > LIMIT { return Err(Error::Unavailable); }
+        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().ok_or(Error::Unavailable)?)
+            .map_err(|_| Error::Unavailable)?;
+        tmp.write_all(&data).and_then(|_| tmp.as_file().sync_all()).map_err(|_| Error::Unavailable)?;
+        runtime.select_group_with_commit(group, member, || -> Result<(), Error> {
+            if self.revision()? != expected { return Err(Error::Conflict); }
+            tmp.persist(&self.path).map_err(|_| Error::Unavailable)?;
+            Ok(())
+        })?;
+        let (saved, revision) = self.read()?;
+        if saved != entries { return Err(Error::Conflict); }
+        Ok(revision)
+    }
+}
+
+pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntime, clear: bool)
+    -> io::Result<Arc<dyn SelectionStore>> {
+    if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
+        return Err(io::Error::other("invalid subscription identifier"));
+    }
+    let scope = hash(id.as_bytes());
+    let path = fs::canonicalize(state)?.join(format!("selection-{scope}.json"));
+    let profile = fs::canonicalize(profile)?;
+    if path == profile { return Err(io::Error::other("selection file conflicts with source")); }
+    let store = Store { path, profile, scope };
+    let _lock = cn_client::runtime_config::lock_settings(&store.path, Some(&store.profile)).map_err(io::Error::other)?;
+    if clear {
+        if store.path.try_exists()? {
+            if !fs::symlink_metadata(&store.path)?.is_file() { return Err(io::Error::other("invalid selection file")); }
+            fs::remove_file(&store.path)?;
+        }
+    } else {
+        let (entries, _) = store.read().map_err(|_| io::Error::other("invalid saved selections"))?;
+        for (group, member) in entries {
+            runtime.select_group(&group, &member).map_err(|_| io::Error::other(
+                "saved selection is unavailable; review the profile or explicitly clear saved selections"))?;
+        }
+    }
+    Ok(Arc::new(store))
+}
