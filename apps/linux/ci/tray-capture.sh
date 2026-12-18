@@ -30,7 +30,10 @@ panel=$!
 trap 'kill "$panel" "$wm" 2>/dev/null || true' EXIT
 watcher=org.kde.StatusNotifierWatcher
 gdbus wait --session --timeout 30 "$watcher"
-"$binary" &
+settings="$work/config/clashnext/dns-overrides.json"
+mkdir -p "$(dirname "$settings")"
+printf '%s\n' '{"ipv6":false}' > "$settings"
+XDG_CONFIG_HOME="$work/config" "$binary" &
 app=$!
 trap 'kill "$app" "$panel" "$wm" 2>/dev/null || true' EXIT
 window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1)
@@ -97,6 +100,13 @@ for attempt in {1..15}; do
 done
 [[ $text == *ROUTING* && $text == *TAKEOVER* ]]
 cp "$work/quick.png" "$out/tray-quick.png"
+# The panel focuses its last button (open window). Wrap to rule, then global.
+xdotool key --delay 160 Tab Tab space
+for attempt in {1..32}; do
+  jq -e '. == {"ipv6":false,"mode":"global"}' "$settings" >/dev/null && break
+  sleep .25
+done
+jq -e '. == {"ipv6":false,"mode":"global"}' "$settings" >/dev/null
 xdotool key Escape
 sleep .4
 if xdotool search --onlyvisible --name '^ClashNext / ' >/dev/null; then exit 1; fi
