@@ -19,8 +19,9 @@ export function revisionOf(data: ArrayBuffer): string {
   return revision;
 }
 
-export function reviewedWant(runtime: ArrayBuffer): Want {
-  return { bundleName: BUNDLE, abilityName: 'ClashNextVpn', parameters: { runtimeRevision: revisionOf(runtime) } };
+export function reviewedWant(runtime: ArrayBuffer, routing: string): Want {
+  return { bundleName: BUNDLE, abilityName: 'ClashNextVpn',
+    parameters: { runtimeRevision: revisionOf(runtime), routingMode: routing } };
 }
 
 export function readProfile(path: string, limit: number = MAX_BYTES): ArrayBuffer {
