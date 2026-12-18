@@ -105,7 +105,7 @@ fn start_proxy(profile: &std::path::Path, extra_args: &[&str]) -> (Daemon, Socke
     });
     let ready = rx.recv_timeout(WAIT).expect("proxy ready line");
     let doc: Value = serde_json::from_str(&ready).unwrap();
-    let listen: SocketAddr = doc["listen"].as_str().unwrap().parse().unwrap();
+    let listen: SocketAddr = doc["listening"].as_str().unwrap().parse().unwrap();
     let control: SocketAddr = doc["control"].as_str().unwrap().parse().unwrap();
     (Daemon(child), listen, control)
 }
