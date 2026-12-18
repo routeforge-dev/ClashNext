@@ -1,4 +1,4 @@
-use crate::profile;
+use cn_client::runtime_config::{parse_setting_value, SETTINGS_LIMIT};
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_dns::configured::SharedDns;
 use cn_ir::model::{IrProfile, RoutingMode};
@@ -14,7 +14,7 @@ use std::{
 
 const INVALID: &str = "应用设置无效，请检查覆写和当前配置。";
 const CONFLICT: &str = "设置版本冲突，未保存。请重新读取设置。";
-const LIMIT: u64 = 65536;
+const LIMIT: u64 = SETTINGS_LIMIT as u64;
 
 // Share the profile resolver with the window's runtime. Do not bind a DNS listener.
 fn resolver(ir: &IrProfile) -> Result<Option<SharedDns>, &'static str> {
@@ -73,8 +73,7 @@ pub fn describe(report: &Value) -> String {
         Some("direct") => "直连上游",
         Some("magic_dns") => "MagicDNS",
         Some("aaaa_disabled") => "AAAA 策略",
-        Some(other) => other,
-        None => "未知来源",
+        _ => "未知来源",
     };
     let _ = write!(summary, "\n{} / {source}", report["type"].as_str().unwrap_or("DNS"));
     if let Some(ms) = report["elapsed_ms"].as_u64() { let _ = write!(summary, " / {ms} ms"); }
@@ -96,27 +95,59 @@ fn path() -> Result<PathBuf, &'static str> {
 pub struct Settings {
     // Distinguish an absent file from an existing empty object, including after undo.
     revision: Option<[u8; 32]>,
-    extra: serde_json::Map<String, Value>,
+    values: serde_json::Map<String, Value>,
     pub mode: Option<RoutingMode>,
-    pub outbound_ipv6: Option<bool>,
-    pub enable: Option<bool>,
-    pub ipv6: Option<bool>,
-    pub upstream: String,
 }
 
 impl Settings {
-    pub fn json(&self) -> Result<Value, &'static str> {
-        let mut values = Value::Object(self.extra.clone());
+    fn json(&self) -> Value {
+        let mut values = Value::Object(self.values.clone());
         if let Some(mode) = self.mode { values["mode"] = json!(mode); }
-        if let Some(value) = self.outbound_ipv6 { values["ipv6"] = json!(value); }
-        if let Some(value) = self.enable { values["dns.enable"] = json!(value); }
-        if let Some(value) = self.ipv6 { values["dns.ipv6"] = json!(value); }
-        if !self.upstream.trim().is_empty() {
-            let list: Vec<_> = self.upstream.split(',').map(str::trim).collect();
-            if list.iter().any(|v| v.is_empty()) { return Err(INVALID); }
-            values["dns.nameserver"] = json!(list);
+        values
+    }
+
+    pub fn local(&self, key: &str) -> Option<&Value> {
+        self.values.get(key)
+    }
+
+    pub fn editor_text(&self, key: &str) -> String {
+        match self.local(key) {
+            Some(Value::String(text)) => text.clone(),
+            Some(value) => value.to_string(),
+            None => String::new(),
         }
-        Ok(values)
+    }
+
+    // Only the selected key crosses the text boundary. An empty collection is
+    // an explicit override; only the separate inherit action removes a key.
+    pub fn edited(&self, key: &str, input: Option<&str>) -> Result<Self, &'static str> {
+        let value = input.map(|text| {
+            if text.len() > SETTINGS_LIMIT || text.trim().is_empty() {
+                return Err("内容不能为空或超过 64 KiB。要移除覆写，请选择跟随订阅。");
+            }
+            match key {
+                "dns.listen" | "dns.fake-ip-range" | "dns.fake-ip-range6" | "dns.enhanced-mode" => {
+                    Ok(Value::String(text.trim().to_owned()))
+                }
+                "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" | "dns.fake-ip-filter"
+                    if !text.trim_start().starts_with('[') || text.split(',').next()
+                        .is_some_and(|item| item.trim().parse::<std::net::SocketAddr>().is_ok()) => {
+                    let mut items = Vec::new();
+                    for item in text.split(',').map(str::trim) {
+                        if item.is_empty() { return Err("列表中不能有空项。"); }
+                        items.push(Value::String(item.to_owned()));
+                    }
+                    Ok(Value::Array(items))
+                }
+                _ => parse_setting_value(key, text).map_err(|_| "请检查 JSON 格式、域名重复或值类型。"),
+            }
+        }).transpose()?;
+        let mut candidate = self.clone();
+        match value {
+            Some(value) => { candidate.values.insert(key.to_owned(), value); }
+            None => { candidate.values.remove(key); }
+        }
+        Ok(candidate)
     }
 
     pub fn load() -> Result<Self, &'static str> {
@@ -133,31 +164,29 @@ impl Settings {
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
-        let values = cn_client::runtime_config::parse_settings(&bytes).map_err(|_| INVALID)?;
-        let mut extra = values.as_object().ok_or(INVALID)?.clone();
-        for key in ["ipv6", "dns.enable", "dns.ipv6", "dns.nameserver", "mode"] { extra.remove(key); }
-        let upstream = match values.get("dns.nameserver") {
-            None => String::new(),
-            Some(list) => list.as_array().ok_or(INVALID)?.iter()
-                .map(|s| s.as_str().ok_or(INVALID)).collect::<Result<Vec<_>, _>>()?.join(", "),
-        };
-        let settings = Self {
-            revision: Some(Sha256::digest(&bytes).into()),
-            extra,
-            mode: values.get("mode").map(|value| serde_json::from_value(value.clone()))
-                .transpose().map_err(|_| INVALID)?,
-            outbound_ipv6: values["ipv6"].as_bool(),
-            enable: values["dns.enable"].as_bool(),
-            ipv6: values["dns.ipv6"].as_bool(),
-            upstream,
-        };
-        if settings.json()? != values { return Err(INVALID); }
-        Ok(settings)
+        let Value::Object(mut values) = cn_client::runtime_config::parse_settings(&bytes).map_err(|_| INVALID)?
+            else { return Err(INVALID); };
+        let mode = values.remove("mode").map(serde_json::from_value).transpose().map_err(|_| INVALID)?;
+        Ok(Self { revision: Some(Sha256::digest(&bytes).into()), values, mode })
     }
 
     // Build a detached runtime first. No file or active runtime changes on rejection.
     pub fn save(&self, expected: &Self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
         self.save_checked(&path()?, expected, format, source)
+    }
+
+    pub fn reload_dns(&self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        self.read_dns(&path()?, format, source)
+    }
+
+    fn read_dns(&self, path: &Path, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        let saved = Self::read(path)?;
+        if self.mode != saved.mode || ["mixed-port", "log-level"].iter().any(|key| self.local(key) != saved.local(key)) {
+            return Err("路由模式、端口或日志设置也已变化，请重启应用后重试。");
+        }
+        let (config, ir) = saved.compose(format, source)?;
+        let runtime = local_runtime(&ir)?;
+        Ok(Replacement { runtime, config, settings: saved })
     }
 
     // A live mode refresh must not adopt unrelated DNS/listener changes without applying them.
@@ -189,7 +218,7 @@ impl Settings {
         let (config, ir) = self.compose(format, source)?;
         let runtime = local_runtime(&ir)?;
         if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
-        let bytes = serde_json::to_vec(&self.json()?).map_err(|_| INVALID)?;
+        let bytes = serde_json::to_vec(&self.json()).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let write = || -> io::Result<()> {
             // The sidecar lock covers validation through atomic replacement.
@@ -207,15 +236,27 @@ impl Settings {
     }
 
     pub fn compose(&self, format: &str, source: &[u8]) -> Result<(Config, IrProfile), &'static str> {
-        let result = cn_client::runtime_config::compose(format, source, &self.json()?).map_err(|_| INVALID)?;
-        let ir = profile::parse(result.format, &result.bytes)?;
-        let label = |key: &str| match result.effective[key].as_bool() {
-            Some(true) => "开启",
-            Some(false) => "关闭",
-            None => "跟随订阅",
-        };
-        let summary = format!("合成配置 · DNS {} / IPv6 {}", label("dns.enable"), label("dns.ipv6"));
-        Ok((Config { format: result.format, port: ir.mixed_port, bytes: Arc::new(result.bytes), summary }, ir))
+        let result = cn_client::runtime_config::compose(format, source, &self.json()).map_err(|_| INVALID)?;
+        let ir = result.ir;
+        let dns = &ir.dns;
+        let flag = |value| if value { "开启" } else { "关闭" };
+        let summary = format!("合成配置 / DNS {} / AAAA {} / 节点 IPv6 {} / 单标签排除 {} / {}",
+            flag(dns.enable), flag(dns.ipv6), flag(ir.ipv6), flag(dns.exclude_simple_hostnames),
+            if dns.fake_ip_enabled { "Fake-IP" } else { "Redir-Host" });
+        // The dashboard only gets counts for private maps and server lists.
+        let count = |n: usize| format!("{n} 条");
+        let readback = Arc::new(std::collections::HashMap::from([
+            ("hosts", count(dns.hosts.len())),
+            ("dns.nameserver", count(dns.proxy_nameservers.len())),
+            ("dns.direct-nameserver", count(dns.direct_nameservers.len())),
+            ("dns.default-nameserver", count(dns.default_nameservers.len())),
+            ("dns.nameserver-policy", count(dns.nameserver_policy.len())),
+            ("dns.fake-ip-filter", count(dns.fake_ip_filter.len())),
+            ("dns.fake-ip-range", dns.fake_ip_range_v4.clone()),
+            ("dns.fake-ip-range6", dns.fake_ip_range_v6.clone()),
+            ("dns.listen", dns.listen.clone()),
+        ]));
+        Ok((Config { format: result.format, port: ir.mixed_port, bytes: Arc::new(result.bytes), summary, readback }, ir))
     }
 }
 
@@ -225,6 +266,7 @@ pub struct Config {
     pub format: &'static str,
     pub bytes: Arc<Vec<u8>>,
     pub summary: String,
+    pub readback: Arc<std::collections::HashMap<&'static str, String>>,
 }
 
 #[derive(Clone)]
@@ -245,6 +287,7 @@ impl std::fmt::Debug for Replacement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile;
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
@@ -291,14 +334,15 @@ mod tests {
 
     #[test]
     fn updating_a_subscription_keeps_overrides_and_reviewed_bytes_separate() {
-        let settings = Settings { enable: Some(true), ipv6: Some(false), ..Default::default() };
+        let settings = Settings::default().edited("dns.enable", Some("true")).unwrap()
+            .edited("dns.ipv6", Some("false")).unwrap();
         let incoming = b"mode: rule\ndns:\n  enable: false\n  ipv6: true\n  nameserver: [1.1.1.1]\nrules:\n  - MATCH,DIRECT\n";
         let dir = tempfile::tempdir().unwrap();
         let store = cn_client::profile_store::ProfileStore::open(dir.path()).unwrap();
         let rev = store.save(None, profile::DEFAULT).unwrap();
         let (doc, _) = profile::Managed::open(dir.path(), rev).unwrap();
         let (config, _) = settings.compose("clash", incoming).unwrap();
-        assert!(config.summary.contains("DNS 开启 / IPv6 关闭"));
+        assert!(config.summary.contains("DNS 开启 / AAAA 关闭"));
         let raw = profile::parse("clash", incoming).unwrap();
         let (_, applied) = doc.commit(incoming, |verified| verified == &raw).unwrap();
         applied.unwrap();
@@ -322,7 +366,7 @@ mod tests {
         assert_eq!(restored.config.bytes.as_slice(), source);
         std::fs::write(&path, br#"{"ipv6":false}"#).unwrap();
         assert!(next.save_checked(&path, &old, "clash", source).is_err());
-        assert_eq!(Settings::read(&path).unwrap().json().unwrap(), json!({"ipv6":false}));
+        assert_eq!(Settings::read(&path).unwrap().json(), json!({"ipv6":false}));
     }
 
     #[tokio::test]
@@ -337,7 +381,7 @@ mod tests {
         inherit.mode = None;
         let applied = inherit.save_checked(&path, &previous, "clash", source).unwrap();
         assert_eq!(applied.runtime.routing_mode(), RoutingMode::Direct);
-        assert_eq!(applied.settings.json().unwrap(), json!({
+        assert_eq!(applied.settings.json(), json!({
             "dns.ipv6":false, "dns.fake-ip-filter":["local.test"]
         }));
         let replacement = br#"{ "dns.ipv6":false, "dns.fake-ip-filter":["local.test"] }"#;
@@ -362,13 +406,106 @@ mod tests {
         let path = dir.path().join("local.json");
         std::fs::write(&path, br#"{"mode":"rule","ipv6":false,"dns.fake-ip-filter":["local.test"]}"#).unwrap();
         let old = Settings::read(&path).unwrap();
-        let mut next = old.clone();
-        next.ipv6 = Some(true);
+        let next = old.edited("dns.ipv6", Some("true")).unwrap();
         next.save_checked(&path, &old, "clash", profile::DEFAULT).unwrap();
         assert!(old.save_checked(&path, &old, "clash", profile::DEFAULT).is_err());
-        assert_eq!(Settings::read(&path).unwrap().json().unwrap(), json!({
+        assert_eq!(Settings::read(&path).unwrap().json(), json!({
             "mode":"rule", "ipv6":false, "dns.ipv6":true, "dns.fake-ip-filter":["local.test"]
         }));
+    }
+
+    #[tokio::test]
+    async fn advanced_edits_round_trip_one_key_at_a_time_and_restore_inherited_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let source = b"hosts: {one.test: 192.0.2.1}\ndns:\n  enable: true\n  nameserver: [192.0.2.53]\nrules: ['MATCH,REJECT']\n";
+        let original = json!({"mode":"direct", "mixed-port":7891, "log-level":"info", "ipv6":false,
+            "dns.ipv6":false, "dns.nameserver":["https://192.0.2.53/dns-query/private,part"]});
+        std::fs::write(&path, original.to_string()).unwrap();
+        let mut settings = Settings::read(&path).unwrap();
+        let edits = [
+            ("hosts", r#"{"one.test":"192.0.2.4"}"#),
+            ("dns.direct-nameserver", r#"["192.0.2.2","192.0.2.3"]"#),
+            ("dns.default-nameserver", r#"["192.0.2.53"]"#),
+            ("dns.nameserver-policy", r#"{"*.policy.test":"192.0.2.54"}"#),
+            ("dns.fake-ip-range", "198.18.0.0/16"),
+            ("dns.fake-ip-range6", "fd00::/64"),
+            ("dns.fake-ip-filter", "[]"),
+            ("dns.listen", "[::1]:1153"),
+            ("dns.x-clashnext-exclude-simple-hostnames", "false"),
+            ("dns.enhanced-mode", "redir-host"),
+        ];
+        for (key, text) in edits {
+            let next = settings.edited(key, Some(text)).unwrap();
+            let saved = next.save_checked(&path, &settings, "clash", source).unwrap();
+            assert_eq!(saved.settings.editor_text(key), text);
+            assert_eq!(saved.settings.json(), next.json());
+            assert_eq!(saved.config.readback["dns.nameserver"], "1 条");
+            assert!(!format!("{:?} {} {:?}", saved, saved.config.summary, saved.config.readback).contains("private"));
+            settings = saved.settings;
+        }
+        let restarted = Settings::read(&path).unwrap();
+        let (config, ir) = restarted.compose("clash", source).unwrap();
+        assert_eq!(config.readback["dns.listen"], "[::1]:1153");
+        assert_eq!(config.readback["dns.fake-ip-filter"], "0 条");
+        assert_eq!(ir.dns.direct_nameservers, ["192.0.2.2", "192.0.2.3"]);
+        assert_eq!(ir.dns.default_nameservers, ["192.0.2.53"]);
+        assert_eq!(ir.dns.nameserver_policy["*.policy.test"], "192.0.2.54");
+        assert_eq!(ir.dns.fake_ip_range_v4, "198.18.0.0/16");
+        assert_eq!(ir.dns.fake_ip_range_v6, "fd00::/64");
+        assert!(!ir.dns.fake_ip_enabled && !ir.dns.exclude_simple_hostnames);
+        let runtime = local_runtime(&ir).unwrap();
+        assert_eq!(runtime.dns_report("one.test", "A").await["addresses"], json!(["192.0.2.4"]));
+        for (key, _) in edits.into_iter().rev() {
+            let next = settings.edited(key, None).unwrap();
+            let saved = next.save_checked(&path, &settings, "clash", source).unwrap();
+            assert!(saved.settings.local(key).is_none());
+            if key == "hosts" {
+                assert_eq!(saved.runtime.dns_report("one.test", "A").await["addresses"], json!(["192.0.2.1"]));
+            }
+            settings = saved.settings;
+        }
+        assert_eq!(settings.json(), original);
+    }
+
+    #[tokio::test]
+    async fn invalid_advanced_values_and_stale_edits_leave_the_saved_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let initial = br#"{"dns.enable":false,"dns.ipv6":false}"#;
+        std::fs::write(&path, initial).unwrap();
+        let old = Settings::read(&path).unwrap();
+        for (key, input) in [
+            ("hosts", r#"{"a.test":"192.0.2.2","a.test":"192.0.2.3"}"#),
+            ("hosts", r#"{"a.test":"192.0.2.2","A.test":"192.0.2.3"}"#),
+            ("dns.nameserver-policy", r#"{"a.test":"192.0.2.2","a.test":"192.0.2.3"}"#),
+            ("dns.nameserver-policy", r#"{"a.test":false}"#),
+            ("dns.listen", "0.0.0.0:53"), ("dns.listen", "[::1]:0"),
+            ("dns.fake-ip-range", "invalid"), ("dns.fake-ip-range6", "192.0.2.0/24"),
+            ("dns.fake-ip-filter", r#"["bad input"]"#),
+            ("dns.direct-nameserver", "http://secret.invalid/credential"),
+            ("dns.default-nameserver", "resolver.invalid"),
+            ("dns.nameserver", ""), ("dns.x-clashnext-exclude-simple-hostnames", "null"),
+        ] {
+            let error = old.edited(key, Some(input))
+                .and_then(|next| next.save_checked(&path, &old, "clash", profile::DEFAULT)).unwrap_err();
+            assert!(!error.contains("credential"));
+            assert_eq!(std::fs::read(&path).unwrap(), initial);
+        }
+        let external = br#"{"dns.ipv6":false,"dns.fake-ip-filter":["*.private.test"]}"#;
+        std::fs::write(&path, external).unwrap();
+        let candidate = old.edited("dns.ipv6", None).unwrap();
+        assert_eq!(candidate.save_checked(&path, &old, "clash", profile::DEFAULT).unwrap_err(), CONFLICT);
+        let refreshed = old.read_dns(&path, "clash", profile::DEFAULT).unwrap();
+        assert_eq!(refreshed.settings.editor_text("dns.fake-ip-filter"), r#"["*.private.test"]"#);
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        std::fs::write(&path, br#"{"mixed-port":8181}"#).unwrap();
+        assert!(old.read_dns(&path, "clash", profile::DEFAULT).is_err());
+        let duplicate = br#"{"hosts":{"test":"192.0.2.4","test":"192.0.2.5"}}"#;
+        std::fs::write(&path, duplicate).unwrap();
+        assert!(old.read_dns(&path, "clash", profile::DEFAULT).is_err());
+        assert!(candidate.save_checked(&path, &old, "clash", profile::DEFAULT).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), duplicate);
     }
 
     #[tokio::test]
@@ -376,17 +513,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dns.json");
         let original = profile::DEFAULT;
-        let settings = Settings { ipv6: Some(false), upstream: "https://1.1.1.1/dns-query".into(), ..Default::default() };
+        let settings = Settings::default().edited("dns.ipv6", Some("false")).unwrap()
+            .edited("dns.nameserver", Some("https://1.1.1.1/dns-query")).unwrap();
         let saved = settings.save_to(&path, "clash", original).unwrap();
         assert_eq!(saved.config.format, "clash");
         assert_ne!(saved.config.bytes.as_slice(), original);
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
-        assert_eq!(Settings::read(&path).unwrap().json().unwrap(), json!({
+        assert_eq!(Settings::read(&path).unwrap().json(), json!({
             "dns.ipv6": false, "dns.nameserver": ["https://1.1.1.1/dns-query"]
         }));
         let before = std::fs::read(&path).unwrap();
-        let invalid = Settings { upstream: "1.1.1.1,,9.9.9.9".into(), ..Default::default() };
-        assert!(invalid.save_to(&path, "clash", original).is_err());
+        assert!(settings.edited("dns.nameserver", Some("1.1.1.1,,9.9.9.9")).is_err());
+        let servers = settings.edited("dns.nameserver", Some("[::1]:5300, 192.0.2.53")).unwrap();
+        assert_eq!(servers.json()["dns.nameserver"], json!(["[::1]:5300", "192.0.2.53"]));
         assert!(settings.save_to(&path, "clash", b"rules: [").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let reset = Settings::default().save_to(&path, "clash", original).unwrap();

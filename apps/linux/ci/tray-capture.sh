@@ -110,3 +110,43 @@ jq -e '. == {"ipv6":false,"mode":"global"}' "$settings" >/dev/null
 xdotool key Escape
 sleep .4
 if xdotool search --onlyvisible --name '^ClashNext / ' >/dev/null; then exit 1; fi
+
+# Disconnect through the first overview action, after the six navigation targets.
+xdotool windowmap --sync "$window" windowactivate --sync "$window"
+xdotool key alt+1
+sleep .4
+xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
+sleep 1
+xdotool key alt+6
+sleep .4
+xdotool mousemove --window "$window" 470 350 click --repeat 3 5
+# In Settings, the navigation and theme choices precede reload and Edit Hosts.
+# The editor takes focus when opened; closing it removes the focused input.
+open_hosts() {
+  xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
+  sleep .4
+}
+expect_hosts() {
+  local hosts=$1
+  for attempt in {1..24}; do
+    if jq -e --argjson hosts "$hosts" '. == ({"ipv6":false,"mode":"global"} + $hosts)' "$settings" >/dev/null; then
+      sleep .4
+      return
+    fi
+    sleep .25
+  done
+  echo 'Unexpected DNS readback' >&2
+  exit 1
+}
+open_hosts
+xdotool type --delay 30 '{"one.test":"192.0.2.1"}'
+xdotool key Return
+expect_hosts '{"hosts":{"one.test":"192.0.2.1"}}'
+open_hosts
+xdotool key --delay 100 End BackSpace
+xdotool type --delay 30 ',"two.test":"192.0.2.2"}'
+xdotool key Return
+expect_hosts '{"hosts":{"one.test":"192.0.2.1","two.test":"192.0.2.2"}}'
+# The next keyboard action after Edit Hosts removes just this override.
+xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
+expect_hosts '{}'
