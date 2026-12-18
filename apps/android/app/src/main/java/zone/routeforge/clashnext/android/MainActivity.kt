@@ -59,6 +59,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -584,9 +586,13 @@ private val Phase.label: String get() = when (this) {
     Panel("本机运行设置", "LOCAL SETTINGS") {
         ModePreference(inspector, vpn, quick = false)
         val settings = inspector.runtimeSettings ?: return@Panel
-        val enabled = inspector.canChooseTakeover && vpn.phase !in listOf(Phase.Starting, Phase.Stopping)
-        var input by remember(settings.servers) { mutableStateOf(settings.servers.joinToString("\n")) }
-        Reading(if (inspector.settingsPending) "网络与 DNS 设置已保存，待重连。" else "网络与 DNS / 下次连接生效")
+        val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
+        val status = when {
+            vpn.phase != Phase.Live -> "网络与 DNS / 下次连接生效"
+            inspector.settingsPending -> "网络与 DNS 设置已保存，待重连。"
+            else -> "网络与 DNS / 当前连接已加载"
+        }
+        Reading(status)
         val flags = listOf("跟随订阅" to null, "开启" to true, "关闭" to false)
         SettingChoice("网络 · IPv6", flags, settings.networkIPv6, enabled) { value ->
             inspector.saveSettings { it.copy(networkIPv6 = value) }
@@ -596,18 +602,64 @@ private val Phase.label: String get() = when (this) {
         if (settings.enabled == false) Text("系统 VPN 需要开启 DNS。", color = MaterialTheme.colorScheme.error)
         SettingChoice("DNS 增强模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
             settings.mode, enabled) { value -> inspector.saveSettings { it.copy(mode = value) } }
-        Reading(if (settings.servers.isEmpty()) "上游 · 跟随订阅" else "上游 · 已覆盖 ${settings.servers.size} 项")
-        OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), enabled = enabled, minLines = 2, maxLines = 5,
-            label = { Text("DNS 上游（每行一个，留空跟随订阅）") },
-            placeholder = { Text("192.168.1.1\nhttps://1.1.1.1/dns-query") })
-        Reading("公网或私有 IP · DoT / DoH / DoQ / H3")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Action("保存上游", Modifier.weight(1f), enabled, primary = true) {
-                val servers = input.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                inspector.saveSettings { it.copy(servers = servers) }
+        SettingChoice("Fake-IP 排除单标签主机名", flags, settings.excludeSimple, enabled) { value ->
+            inspector.saveSettings { it.copy(excludeSimple = value) }
+        }
+        var editor by remember { mutableStateOf<DnsField?>(null) }
+        for (field in DnsField.entries) {
+            val value = settings.dns[field]
+            val summary = remember(field, value) {
+                when {
+                    value == null -> "跟随订阅"
+                    field.format == DnsFormat.Scalar -> value
+                    else -> "已覆盖 ${if (value.isEmpty()) 0 else value.count { it == '\n' } + 1} 项"
+                }
             }
-            Action("清除覆盖", Modifier.weight(1f), enabled && settings.servers.isNotEmpty()) {
-                inspector.saveSettings { it.copy(servers = emptyList()) }
+            Action("${field.title} / $summary", Modifier.fillMaxWidth(), enabled) { editor = field }
+        }
+        editor?.let { field ->
+            DnsEditor(field, settings, inspector, enabled, status) { editor = null }
+        }
+    }
+}
+
+@Composable private fun DnsEditor(field: DnsField, settings: RuntimeSettings, inspector: ProfileInspector,
+                                  enabled: Boolean, status: String, dismiss: () -> Unit) {
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        val keyboard = LocalSoftwareKeyboardController.current
+        val saved = settings.dns[field]
+        var input by remember(field, settings) { mutableStateOf(saved.orEmpty()) }
+        var submitted by remember { mutableStateOf(false) }
+        val scalar = field.format == DnsFormat.Scalar
+        fun save(value: String?) {
+            keyboard?.hide()
+            submitted = true
+            inspector.saveSettings {
+                if (it !== settings) throw SettingsConflict()
+                it.edit(field, value)
+            }
+        }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Panel(field.title, "DNS") {
+                Reading(field.key)
+                Reading(status)
+                Reading(field.hint)
+                if (field == DnsField.Servers) Reading("留空跟随订阅。")
+                if (field.format == DnsFormat.Domains || field == DnsField.Filter) Reading("留空保存为空列表，跟随订阅则移除本机覆盖。")
+                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), enabled = enabled,
+                    singleLine = scalar, minLines = if (scalar) 1 else 2, maxLines = if (scalar) 1 else 6,
+                    keyboardOptions = KeyboardOptions(keyboardType = if (field.sensitive) KeyboardType.Password else KeyboardType.Text),
+                    visualTransformation = if (field.sensitive) PasswordVisualTransformation() else VisualTransformation.None,
+                    label = { Text("${field.title} / ${if (saved == null) "跟随订阅" else "本机覆盖"}") })
+                if (submitted) Text(inspector.settingsFeedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Action("关闭", Modifier.weight(1f), onClick = dismiss)
+                    Action("跟随订阅", Modifier.weight(1f), enabled && saved != null) { save(null) }
+                }
+                Action(if (field == DnsField.Servers) "保存上游" else "保存此项", Modifier.fillMaxWidth(),
+                    enabled && input != saved, primary = true) {
+                    save(if (field == DnsField.Servers && input.isBlank()) null else input)
+                }
             }
         }
     }

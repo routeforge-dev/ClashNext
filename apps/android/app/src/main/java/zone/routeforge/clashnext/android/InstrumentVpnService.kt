@@ -64,7 +64,8 @@ internal fun dnsSummary(kind: DnsKind, result: JSONObject): String {
 
 internal class Session(val profile: Profile, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
-    var settingsPending = false
+    @Volatile var startupNetwork: RuntimeSettings? = null
+        private set
     @Volatile var savedMode: String? = null
     @Volatile var stopping = false
 
@@ -105,6 +106,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
 
     fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
         check(routingMode(snapshot.opt("mode")) == runtime.mode)
+        startupNetwork = runtime.networkSettings
         savedMode = runtime.mode
     }
 }
