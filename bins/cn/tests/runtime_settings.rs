@@ -138,6 +138,21 @@ fn global_defaults_are_read_only_and_part_of_the_reviewed_revision() {
 }
 
 #[test]
+fn disabled_dns_rejects_bad_hosts_but_allows_safe_recovery() {
+    let source = b"dns: {enable: false, nameserver: ['bad upstream']}\nrules: ['MATCH,REJECT']\n";
+    let compose = |hosts: Value| cn_client::runtime_config::compose("clash", source, &json!({"dns.enable":false,"hosts":hosts}));
+    for hosts in [json!({"bad name":"192.0.2.4"}), json!({"a.test":"999.1.2.3"}),
+        json!({"a.test":"invalid name"}), json!({"A.test.":"192.0.2.1","a.test":"192.0.2.2"}),
+        json!({"a.test":"b.test","b.test":"a.test"}), json!({"*.test":"a.test"})] {
+        assert!(compose(hosts).is_err());
+    }
+    let inherited = b"dns: {enable: false, nameserver-policy: {'ONE.test.': '192.0.2.53'}}\nrules: ['MATCH,REJECT']\n";
+    assert!(cn_client::runtime_config::compose("clash", inherited, &json!({"hosts":{"one.test":"192.0.2.4"}})).is_err());
+    let valid = compose(json!({"alias.test":"dst.test", "dst.test":"2001:db8::1"})).unwrap();
+    assert!(!valid.ir.dns.enable);
+    assert_eq!(valid.ir.dns.hosts["dst.test"], "2001:db8::1");
+}
+#[test]
 fn query_aaaa_uses_the_requested_record_type_even_over_ipv4() {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
