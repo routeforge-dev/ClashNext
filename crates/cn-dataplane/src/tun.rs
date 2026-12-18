@@ -540,11 +540,13 @@ async fn forward_tcp(
                 .await?;
         request_ctx = Some(ctx);
         let domain = should_sniff
-            .then(|| crate::sniff::sniff_domain(&bytes))
+            .then(|| runtime.filter_sniffed_domain(&bytes))
             .flatten();
         (bytes, domain)
     } else if should_sniff {
-        peek_and_sniff(&mut client, 8192, Duration::from_millis(250)).await?
+        let (bytes, _) = peek_and_sniff(&mut client, 8192, Duration::from_millis(250)).await?;
+        let domain = runtime.filter_sniffed_domain(&bytes);
+        (bytes, domain)
     } else {
         (Vec::new(), None)
     };

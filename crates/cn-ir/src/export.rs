@@ -185,6 +185,50 @@ pub fn export_clash_yaml(profile: &IrProfile) -> Result<String, ExportError> {
     }
     root.insert(key("dns"), Value::Mapping(dns));
 
+    if profile.sniffer != crate::model::SnifferConfig::default() {
+        let mut sniffer = Mapping::new();
+        put(&mut sniffer, "enable", profile.sniffer.enable);
+        put(
+            &mut sniffer,
+            "protocols",
+            Value::Sequence(
+                profile
+                    .sniffer
+                    .protocols
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+        if !profile.sniffer.skip_domain.is_empty() {
+            put(
+                &mut sniffer,
+                "skip-domain",
+                Value::Sequence(
+                    profile
+                        .sniffer
+                        .skip_domain
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        root.insert(key("sniffer"), Value::Mapping(sniffer));
+    }
+
+    if profile.tun != crate::model::TunConfig::default() {
+        let mut tun = Mapping::new();
+        put(&mut tun, "enable", profile.tun.enable);
+        put(&mut tun, "mtu", u64::from(profile.tun.mtu));
+        put(&mut tun, "auto-route", profile.tun.auto_route);
+        put(&mut tun, "auto-detect-interface", profile.tun.auto_detect_interface);
+        put(&mut tun, "strict-route", profile.tun.strict_route);
+        root.insert(key("tun"), Value::Mapping(tun));
+    }
+
     // Proxies
     let mut proxies = Vec::new();
     for (idx, node) in profile

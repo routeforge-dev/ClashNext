@@ -530,15 +530,17 @@ async fn handshake_socks5(
                 if want_ctx {
                     let (bytes, ctx) =
                         http_head::peek_request(client, http_head::REQUEST_PEEK_TIMEOUT).await?;
-                    sniffed = should_sniff.then(|| sniff::sniff_domain(&bytes)).flatten();
+                    sniffed = should_sniff.then(|| runtime.filter_sniffed_domain(&bytes)).flatten();
                     (prefix, request_ctx) = (bytes, Some(ctx));
                 } else {
-                    (prefix, sniffed) = sniff::peek_and_sniff(
+                    let (bytes, _) = sniff::peek_and_sniff(
                         client,
                         sniff::DEFAULT_SNIFF_MAX_BYTES,
                         sniff::DEFAULT_SNIFF_TIMEOUT,
                     )
                     .await?;
+                    sniffed = runtime.filter_sniffed_domain(&bytes);
+                    prefix = bytes;
                 }
             }
             match runtime
@@ -665,19 +667,21 @@ async fn handshake_http(
                     let (bytes, ctx) =
                         http_head::peek_request(client, http_head::REQUEST_PEEK_TIMEOUT).await?;
                     request_ctx = Some(ctx);
-                    let domain = should_sniff.then(|| sniff::sniff_domain(&bytes)).flatten();
+                    let domain = should_sniff.then(|| runtime.filter_sniffed_domain(&bytes)).flatten();
                     (bytes, domain)
                 } else {
-                    sniff::peek_and_sniff(
+                    let (bytes, _) = sniff::peek_and_sniff(
                         client,
                         sniff::DEFAULT_SNIFF_MAX_BYTES,
                         sniff::DEFAULT_SNIFF_TIMEOUT,
                     )
-                    .await?
+                    .await?;
+                    let domain = runtime.filter_sniffed_domain(&bytes);
+                    (bytes, domain)
                 }
             } else {
-                let domain = if is_raw_ip {
-                    sniff::sniff_domain(&leftover)
+                let domain = if is_raw_ip && should_sniff {
+                    runtime.filter_sniffed_domain(&leftover)
                 } else {
                     None
                 };

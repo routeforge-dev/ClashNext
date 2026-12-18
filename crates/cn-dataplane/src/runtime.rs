@@ -302,6 +302,7 @@ pub struct ProxyRuntime {
     mode: AtomicU8,
     engine: AtomicU8,
     sniff_enabled: AtomicBool,
+    sniffer_config: RwLock<cn_ir::model::SnifferConfig>,
     signed_rule_source: AtomicBool,
     supervised_outbounds: AtomicBool,
     path_probe_enabled: AtomicBool,
@@ -342,6 +343,7 @@ impl ProxyRuntime {
             mode: AtomicU8::new(encode_routing_mode(RoutingMode::Rule)),
             engine: AtomicU8::new(encode_engine_backend(EngineBackend::RustNative)),
             sniff_enabled: AtomicBool::new(false),
+            sniffer_config: RwLock::new(cn_ir::model::SnifferConfig::default()),
             signed_rule_source: AtomicBool::new(false),
             supervised_outbounds: AtomicBool::new(false),
             path_probe_enabled: AtomicBool::new(false),
@@ -473,6 +475,7 @@ impl ProxyRuntime {
         let runtime = Self::new_with_roots(rules, outbounds, roots);
         runtime.set_bootstrap_dns(bootstrap);
         runtime.set_routing_mode(profile.mode);
+        runtime.set_sniffer_config(profile.sniffer.clone());
         Ok(runtime)
     }
 
@@ -517,6 +520,7 @@ impl ProxyRuntime {
         let runtime = Self::new_with_roots(Arc::new(rules), outbounds, roots);
         runtime.set_bootstrap_dns(bootstrap);
         runtime.set_routing_mode(profile.mode);
+        runtime.set_sniffer_config(profile.sniffer.clone());
         Ok(runtime)
     }
 
@@ -789,6 +793,7 @@ impl ProxyRuntime {
             self.manual_groups.write().retain(|group| next.contains_key(group));
             *selections = next;
             self.set_routing_mode(profile.mode);
+            self.set_sniffer_config(profile.sniffer.clone());
             let rule_count = rules.header().rule_count;
             let node_count = outbounds.proxy_node_names().count();
             self.policy
@@ -837,8 +842,22 @@ impl ProxyRuntime {
     }
 
     pub fn sniff_enabled(&self) -> bool {
-        self.sniff_enabled.load(Ordering::Relaxed)
+        self.sniff_enabled.load(Ordering::Relaxed) || self.sniffer_config.read().enable
     }
+
+    pub fn set_sniffer_config(&self, config: cn_ir::model::SnifferConfig) {
+        *self.sniffer_config.write() = config;
+    }
+
+    pub fn sniffer_config(&self) -> cn_ir::model::SnifferConfig {
+        self.sniffer_config.read().clone()
+    }
+
+    pub(crate) fn filter_sniffed_domain(&self, bytes: &[u8]) -> Option<String> {
+        let cfg = self.sniffer_config.read();
+        crate::sniff::sniff_domain_with_policy(bytes, &cfg)
+    }
+
 
     /// Whether TCP ingress should peek the client's first bytes for `PROTOCOL`,
     /// `URL-REGEX` or `USER-AGENT` rules. CNRB v3 is only emitted when such a rule exists.

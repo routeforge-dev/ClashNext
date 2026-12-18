@@ -164,6 +164,8 @@ rendered candidate, not as proof of live application.
 | dns.ipv6, dns.enhanced-mode, dns.x-clashnext-exclude-simple-hostnames | file | DNS policy | set | start/compatible reload | query behavior | shared core | runtime_settings, DNS tests |
 | hosts, dns.nameserver, dns.direct-nameserver, dns.default-nameserver, dns.nameserver-policy | file | resolver and bootstrap | set | start/compatible reload | controlled upstream observations | shared core | DNS tests; per-host coverage pending |
 | dns.fake-ip-range, dns.fake-ip-range6, dns.fake-ip-filter | file | Fake-IP allocator and exclusions | set | restart for pool changes | mapping and query behavior | shared core | DNS tests; per-host coverage pending |
+| sniffer.enable, sniffer.protocols, sniffer.skip-domain | file | Mixed/TUN TLS SNI & HTTP Host sniffer | set | start/reload | `takeover.sniff_enabled` and filtered routing | shared core | sniff policy tests, runtime_settings |
+| tun.mtu, tun.auto-route, tun.auto-detect-interface, tun.strict-route | file | TUN interface/route parameters (1280–9000 MTU) | set | start/restart | candidate effective settings | shared core | runtime_settings; per-host TUN wiring pending |
 
 Keep the reviewed subscription and its revision unchanged. Store only local overrides
 in a private JSON object (64 KiB maximum). Keys are literal, including dots. Missing

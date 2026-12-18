@@ -167,6 +167,45 @@ pub fn sniff_domain(buf: &[u8]) -> Option<String> {
     extract_tls_client_hello_sni(buf).or_else(|| extract_http_host(buf))
 }
 
+/// Extract a hostname according to enabled protocols (`tls`, `http`) and drop any
+/// domain matching `skip_domain` (exact match, `*.suffix`, or `+.suffix`).
+pub fn sniff_domain_with_policy(
+    buf: &[u8],
+    config: &cn_ir::model::SnifferConfig,
+) -> Option<String> {
+    let allow_tls = config.protocols.iter().any(|p| p.eq_ignore_ascii_case("tls"));
+    let allow_http = config.protocols.iter().any(|p| p.eq_ignore_ascii_case("http"));
+    let domain = if allow_tls {
+        extract_tls_client_hello_sni(buf)
+    } else {
+        None
+    }
+    .or_else(|| if allow_http { extract_http_host(buf) } else { None })?;
+    if is_skipped_domain(&domain, &config.skip_domain) {
+        return None;
+    }
+    Some(domain)
+}
+
+pub fn is_skipped_domain(domain: &str, patterns: &[String]) -> bool {
+    let host = domain.trim_end_matches('.').to_ascii_lowercase();
+    patterns.iter().any(|raw| {
+        let pat = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if let Some(suffix) = pat.strip_prefix("*.") {
+            host.ends_with(suffix)
+                && host.len() > suffix.len()
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        } else if let Some(suffix) = pat.strip_prefix("+.") {
+            host == suffix
+                || (host.ends_with(suffix)
+                    && host.len() > suffix.len()
+                    && host.as_bytes()[host.len() - suffix.len() - 1] == b'.')
+        } else {
+            host == pat
+        }
+    })
+}
+
 /// Reads up to `max_bytes` within `wait` from `stream`, returning all read bytes
 /// (so callers can replay them via `PrefixedStream`) and any extracted hostname.
 ///
@@ -281,6 +320,25 @@ mod tests {
         }
         let ip_sni = build_client_hello_with_sni("198.51.100.9");
         assert_eq!(sniff_domain(&ip_sni), None);
+    }
+
+    #[test]
+    fn sniffer_policy_filters_protocols_and_skip_domains() {
+        let tls = build_client_hello_with_sni("api.skip.test");
+        let http = b"GET / HTTP/1.1\r\nHost: app.keep.test\r\n\r\n";
+        let mut cfg = cn_ir::model::SnifferConfig {
+            enable: true,
+            protocols: vec!["tls".into()],
+            skip_domain: vec!["*.skip.test".into(), "+.exact.test".into()],
+        };
+        assert_eq!(sniff_domain_with_policy(&tls, &cfg), None);
+        assert_eq!(sniff_domain_with_policy(http, &cfg), None);
+        cfg.protocols.push("http".into());
+        assert_eq!(sniff_domain_with_policy(http, &cfg).as_deref(), Some("app.keep.test"));
+        let exact = build_client_hello_with_sni("exact.test");
+        assert_eq!(sniff_domain_with_policy(&exact, &cfg), None);
+        let allowed = build_client_hello_with_sni("ok.example.test");
+        assert_eq!(sniff_domain_with_policy(&allowed, &cfg).as_deref(), Some("ok.example.test"));
     }
 
     #[test]
