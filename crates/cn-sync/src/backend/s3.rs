@@ -28,22 +28,30 @@ impl Signer {
         path: &str,
         body: &[u8],
         date: &str,
-        range: &str,
+        extra: Option<(&str, &[u8])>,
     ) -> Zeroizing<String> {
         let day = &date[..8];
         let payload = hash(body);
         let scope = format!("{day}/{}/s3/aws4_request", self.region);
-        let (range_header, range_name) = if range.is_empty() {
-            (String::new(), "")
-        } else {
-            (format!("range:{range}\n"), "range;")
-        };
-        let signed = format!("host;{range_name}x-amz-content-sha256;x-amz-date");
-        let canonical=format!("{method}\n{path}\n\nhost:{host}\n{range_header}x-amz-content-sha256:{payload}\nx-amz-date:{date}\n\n{signed}\n{payload}");
-        let text = format!(
-            "AWS4-HMAC-SHA256\n{date}\n{scope}\n{}",
-            hash(canonical.as_bytes())
+        let mut signed = String::from("host;");
+        let mut canonical = format!("{method}\n{path}\n\nhost:{host}\n").into_bytes();
+        // If-Match, If-None-Match and Range sort after Host. Opaque ETags need
+        // not be UTF-8, so sign the exact value sent on the wire.
+        if let Some((name, value)) = extra {
+            let name = name.to_ascii_lowercase();
+            signed.push_str(&name);
+            signed.push(';');
+            canonical.extend_from_slice(name.as_bytes());
+            canonical.push(b':');
+            canonical.extend_from_slice(value);
+            canonical.push(b'\n');
+        }
+        signed.push_str("x-amz-content-sha256;x-amz-date");
+        canonical.extend_from_slice(
+            format!("x-amz-content-sha256:{payload}\nx-amz-date:{date}\n\n{signed}\n{payload}")
+                .as_bytes(),
         );
+        let text = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{}", hash(&canonical));
         let key = Zeroizing::new(format!("AWS4{}", self.secret.as_str()));
         let mut derived = mac(key.as_bytes(), day);
         for field in [&*self.region, "s3", "aws4_request"] {
@@ -155,7 +163,7 @@ mod tests {
             "/test.txt",
             b"",
             "20130524T000000Z",
-            "bytes=0-9",
+            Some(("Range", b"bytes=0-9")),
         );
         assert!(h.ends_with(
             "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41\r\n"
@@ -201,13 +209,18 @@ mod tests {
                 let header = |key: &str| head.lines().find_map(|line| line.strip_prefix(key));
                 let mut body = vec![0; header("Content-Length: ").unwrap_or("0").parse().unwrap()];
                 stream.read_exact(&mut body).unwrap();
+                let condition: Option<(&str, &[u8])> = match status {
+                    201 => Some(("If-None-Match", b"*")),
+                    412 => Some(("If-Match", b"\"one\"")),
+                    _ => None,
+                };
                 let expected = s.headers(
                     method,
                     &host,
                     "/bucket/a%20b",
                     &body,
                     header("x-amz-date: ").unwrap(),
-                    "",
+                    condition,
                 );
                 assert!(head.contains(expected.as_str()));
                 if status == 201 {

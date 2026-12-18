@@ -19,6 +19,9 @@ fn require_https_and_strong_opaque_revisions() {
     assert!(WebDavClient::new("https://user:secret@example.invalid/vault", None).is_err());
     assert!(WebDavAuth::basic("demo\r\nInjected", "secret").is_err());
     assert!(WebDavAuth::bearer("token\r\nInjected").is_err());
+    assert!(WebDavEtag::from_bytes(b"\"\"").is_none());
+    assert!(WebDavEtag::from_bytes(b"*").is_none());
+    assert!(WebDavEtag::from_bytes(b"\"one\r\nInjected: two\"").is_none());
     assert!(WebDavEtag::from_bytes(b"W/\"one\"").is_none());
     assert!(WebDavEtag::from_bytes(b"\"one\",\"two\"").is_none());
     assert_eq!(
@@ -80,12 +83,17 @@ async fn first_write_and_conflicting_update_use_distinct_preconditions() {
 }
 
 #[tokio::test]
-async fn authenticated_download_reads_chunked_and_refuses_a_weak_revision() {
+async fn authenticated_download_requires_one_strong_revision() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = local_client(&listener).await;
     let encrypted = encrypt(b"recoverable", b"test password").unwrap();
     let server = tokio::spawn(async move {
-        for tag in ["\"strong\"", "W/\"weak\""] {
+        for revision in [
+            "ETag: \"strong\"\r\n",
+            "ETag: W/\"weak\"\r\n",
+            "ETag: \"one\"\r\netag: \"two\"\r\n",
+            "",
+        ] {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
             let mut line = String::new();
@@ -96,7 +104,7 @@ async fn authenticated_download_reads_chunked_and_refuses_a_weak_revision() {
                 }
                 line.clear();
             }
-            let mut response = format!("HTTP/1.1 200 OK\r\nETag: {tag}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:X}\r\n", encrypted.len()).into_bytes();
+            let mut response = format!("HTTP/1.1 200 OK\r\n{revision}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:X}\r\n", encrypted.len()).into_bytes();
             response.extend(&encrypted);
             response.extend(b"\r\n0\r\n\r\n");
             socket.get_mut().write_all(&response).await.unwrap();
@@ -105,6 +113,11 @@ async fn authenticated_download_reads_chunked_and_refuses_a_weak_revision() {
     let (plaintext, tag) = client.pull_plaintext(b"test password").await.unwrap();
     assert_eq!(plaintext, b"recoverable");
     assert_eq!(tag.as_bytes(), b"\"strong\"");
-    assert!(client.get_vault().await.is_err());
+    for _ in 0..3 {
+        assert!(matches!(
+            client.get_vault().await,
+            Err(SyncError::Unversioned)
+        ));
+    }
     server.await.unwrap();
 }
