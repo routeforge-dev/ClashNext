@@ -95,7 +95,8 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
                 .as_deref()
                 .unwrap_or(profile_dir(&profile))
                 .to_path_buf();
-            let mut ir = load_cached(format, &read_profile(&profile)?, &profile, &state)?;
+            let source = read_profile(&profile)?;
+            let mut ir = load_cached(format, &source, &profile, &state)?;
             let mut conflicts = Vec::new();
             if preview {
                 let mut hosts: HashSet<&str> = ir.dns.hosts.keys().map(String::as_str).collect();
@@ -109,7 +110,22 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
                 }
             }
             apply(&mut ir, &overlays).map_err(|e| e.to_string())?;
-            let rendered = export_clash_yaml(&ir).map_err(|e| e.to_string())?;
+            let rendered = if matches!(format, Format::Clash) {
+                let mut edits = json!({});
+                if overlays.iter().any(|o| !o.rules.is_empty()) {
+                    edits["rules"] = Value::Array(ir.rules.iter().map(|r| Value::String(r.to_clash_line())).collect());
+                }
+                if overlays.iter().any(|o| !o.hosts.is_empty()) {
+                    edits["hosts"] = json!(ir.dns.hosts);
+                }
+                cn_ir::overrides::render_clash(&source, &edits).map_err(|_| "cannot render module overlays")?
+            } else {
+                export_clash_yaml(&ir).map_err(|e| e.to_string())?
+            };
+            if rendered.len() > cn_client::MAX_PROFILE_BYTES || cn_ir::clash::import_clash_cached(&rendered, &state)
+                .map_err(|_| "cannot validate effective profile")? != ir {
+                return Err("cannot apply modules without changing unrelated settings".into());
+            }
             if preview {
                 return Ok(Some(json!({"status":"preview", "modules":overlays.len(),
                     "rules":ir.rules.len(), "hosts":ir.dns.hosts.len(), "precedence":conflicts})));
