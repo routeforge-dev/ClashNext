@@ -12,7 +12,7 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow
 {
-    private string ManagedDirectory => smoke ? smokeDirectory : Path.Combine(
+    private string ManagedDirectory => smoke ? Path.Combine(smokeDirectory, "Managed") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext", "Managed");
     private readonly string smokeDirectory = Path.Combine(Path.GetTempPath(), "cn-" + Guid.NewGuid().ToString("N"));
     private string ManagedPath => Path.Combine(ManagedDirectory, "profile.yaml");
@@ -110,7 +110,8 @@ public sealed partial class MainWindow
         finally { if (!child.HasExited) child.Kill(true); }
     }
 
-    private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null, bool editing = false)
+    private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null,
+        bool editing = false, Uri? subscription = null)
     {
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         RequireDnsReviewed();
@@ -140,10 +141,8 @@ public sealed partial class MainWindow
         var composed = dns.Empty ? null : await ComposeDns(path, dns.Encode());
         if (composed != null) summary += "\n" + composed.Summary;
         if (!await (confirm ?? ConfirmProfile)(summary)) return false;
-        var previousSelection = selectionId;
         var inherited = editing ? managedBase : null;
-        await PickProfile(path);
-        if (editing && previousSelection != null) selectionId = previousSelection;
+        await PickProfile(path, subscription: subscription, editing: editing);
         dnsSummary = composed?.Summary ?? "跟随订阅";
         if (inherited != null && !IsManaged(path))
         {
