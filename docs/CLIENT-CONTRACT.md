@@ -151,6 +151,11 @@ While a selection ID is active, PUT /configs accepts only an empty body or empty
 object to reload the original host source. Start a new session with a distinct
 ID to switch subscriptions. Reload invalidates all outstanding selection tokens.
 With the host stopped, use `cn clear-selections --profile FILE --state-dir DIR --selection-id ID --review`. Repeat with `--expect-revision TOKEN` instead of `--review` to clear only that subscription. Changes to profile bytes or saved choices invalidate confirmation. Neither command opens a listener or starts a tunnel.
+Native hosts pass a private JSON object of unique group/member pairs (64 KiB
+maximum) to cn_runtime_open_with_selections or cn_tun_open_with_protect_and_selections.
+Invalid choices fail before listener or packet processing starts. A host switching
+subscriptions uses cn_runtime_reload_with_selections with the destination's choices;
+NULL/0 clears old choices. Failed reload leaves the active policy and pins intact.
 In the CUI candidate pane or TUI node pane, F8 reviews a durable selection.
 Confirm with y or cancel with Esc. Enter keeps the existing session-only behavior.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
