@@ -364,53 +364,101 @@ final class ClashNextStore {
     }
 
     private let preferences: RuntimePreferences?
-    private(set) var runtimeSettings = RuntimeSettings()
+    private var savedSettings: RuntimePreferences.Snapshot?
+    var runtimeSettings: RuntimeSettings { savedSettings?.fields ?? RuntimeSettings() }
+    var savedModeLabel: String {
+        guard let savedSettings else { return "不可用" }
+        return savedSettings.fields.routingMode?.uppercased() ?? "跟随订阅"
+    }
     private(set) var settingsFeedback = ""
-    private(set) var settingsPending = false
+    private(set) var modeFeedback = ""
+    private var reconnectPending = false
+    private var modePending = false
+    var settingsPending: Bool { reconnectPending || modePending }
+    private(set) var nextConnectionMode: RoutingModeOption?
+    var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover }
 
     init(managedRoot: URL? = nil, preferencesFile: URL? = nil) {
         managedCopy = ManagedClashCopy(root: managedRoot)
         preferences = (preferencesFile ?? (try? RuntimePreferences.appFile())).map { RuntimePreferences(file: $0) }
         if let preferences, let saved = try? preferences.load() {
-            runtimeSettings = saved.fields
+            savedSettings = saved
         } else {
             settingsFeedback = "无法读取本机运行设置。"
         }
     }
 
     @discardableResult
-    func saveSettings(_ change: (inout RuntimeSettings) -> Void) async -> Bool {
-        guard profileReadyToStart, !isLocalRuntimeBusy, !isTunnelBusy, let preferences else { return false }
+    func saveRoutingMode(_ mode: RoutingModeOption?) async -> Bool {
+        await saveSettings(modeEdit: true) { $0.routingMode = mode?.slug }
+    }
+
+    @discardableResult
+    func saveSettings(modeEdit: Bool = false, _ change: (inout RuntimeSettings) -> Void) async -> Bool {
+        guard canEditMode, let preferences else { return false }
         isCheckingProfile = true
         defer { isCheckingProfile = false }
         settingsFeedback = "正在校验…"
+        var editingMode = modeEdit
+        defer { if editingMode { modeFeedback = settingsFeedback } }
         do {
-            var next = try await Task.detached(priority: .userInitiated) { try preferences.load() }.value
+            // Compare against the version shown to the user, not a new read at click time.
+            guard var next = savedSettings else { throw RuntimePreferences.Failure.conflict }
             change(&next.fields)
+            editingMode = modeEdit || next.fields.routingMode != runtimeSettings.routingMode
             let source = currentProfile
-            try await Task.detached(priority: .userInitiated) { [next] in
+            let saved = try await Task.detached(priority: .userInitiated) { [next] in
                 if let source {
-                    try preferences.save(next, format: source.format.rawValue, bytes: source.bytes)
-                } else {
-                    try preferences.save(next)
+                    return try preferences.save(next, format: source.format.rawValue, bytes: source.bytes)
                 }
+                return try preferences.save(next)
             }.value
-            runtimeSettings = next.fields
-            settingsPending = isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting
-            settingsFeedback = "已保存到本机。"
+            savedSettings = saved.snapshot
+            let running = isLocalRuntimeRunning || isSystemTunnelConnected
+            let transitioning = vpnStatus == .connecting || vpnStatus == .reasserting
+            if editingMode { nextConnectionMode = nil }
+            if !editingMode {
+                reconnectPending = running || transitioning
+                settingsFeedback = "已保存到本机。"
+            } else if !running && !transitioning {
+                modePending = false
+                settingsFeedback = "已保存，下次连接生效。"
+            } else {
+                // An on-demand tunnel can be using a different Keychain source than the open document.
+                let config = (installedTunnelManager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+                let sameSource = source?.report.profile_id != nil && source?.report.profile_id == (config?["profileID"] as? String)
+                let canResolve = next.fields.routingMode != nil || (source != nil && (!isSystemTunnelConnected || sameSource))
+                if !transitioning, canResolve, let mode = RoutingModeOption(slug: saved.effectiveMode) {
+                    modePending = !(await applyRoutingMode(mode))
+                    settingsFeedback = modePending ? "已保存，未确认生效，请重连。" : "已保存并生效。"
+                } else {
+                    modePending = true
+                    settingsFeedback = "已保存，重连后生效。"
+                }
+            }
             return true
+        } catch RuntimePreferences.Failure.busy {
+            settingsFeedback = "设置正由其他进程修改，未保存。"
+        } catch RuntimePreferences.Failure.conflict {
+            savedSettings = try? await Task.detached { try preferences.load() }.value
+            settingsFeedback = savedSettings == nil ? "设置不可用，未保存。" : "设置版本已变化，未保存。请核对后重试。"
+        } catch RuntimePreferences.Failure.unconfirmed {
+            savedSettings = try? await Task.detached { try preferences.load() }.value
+            settingsFeedback = "无法确认保存结果，请核对设置。"
         } catch {
-            settingsFeedback = "校验或保存失败，请检查本机运行设置。原设置未更改。"
-            return false
+            settingsFeedback = "校验或保存失败，请检查配置和本机设置。"
         }
+        return false
     }
 
     private func runtimeProfile(_ source: InspectedProfile) async -> RuntimeProfile? {
         guard let preferences else { return nil }
-        return try? await Task.detached(priority: .userInitiated) {
+        let runtime = try? await Task.detached(priority: .userInitiated) {
             try preferences.compose(format: source.format.rawValue, bytes: source.bytes,
                                     cnrbPath: source.compiledCnrbPath)
         }.value
+        savedSettings = runtime?.settings
+        return runtime
     }
 
     var canAcceptSyncReview: Bool {
@@ -617,7 +665,8 @@ final class ClashNextStore {
     }
 
     // Runtime & Telemetry state
-    private(set) var activeMode: RoutingModeOption = .rule
+    var activeMode: RoutingModeOption? { snapshot?.routingMode }
+    @ObservationIgnored private var snapshotRevision: UInt64 = 0
     private(set) var isLocalRuntimeRunning = false
     private(set) var isLocalRuntimeBusy = false
     private(set) var localProxyPort: UInt16 = 0
@@ -809,6 +858,15 @@ final class ClashNextStore {
                 await startLocalRuntime()
             }
         }
+    }
+
+    private func resetModeSession() {
+        snapshotRevision &+= 1
+        snapshot = nil
+        if settingsFeedback == modeFeedback { settingsFeedback = "" }
+        modeFeedback = ""
+        modePending = false
+        reconnectPending = false
     }
 
     private func ensurePollingState() {
@@ -1037,7 +1095,7 @@ final class ClashNextStore {
                 reloaded = false
             }
             if reloaded {
-                if !isSystemTunnelConnected { settingsPending = false }
+                if !isSystemTunnelConnected { resetModeSession() }
                 await refreshLiveSnapshot()
             } else {
                 await stopLocalRuntime()
@@ -1221,14 +1279,29 @@ final class ClashNextStore {
             return
         }
 
-        _ = await localDriver.setMode(activeMode)
+        if let nextConnectionMode, !(await localDriver.setMode(nextConnectionMode)) {
+            await localDriver.close()
+            errorBanner = "未能应用临时路由模式。"
+            return
+        }
+        let expectedMode = nextConnectionMode?.slug ?? runtime.settings.fields.routingMode
+        guard let initial = await localDriver.snapshot(), initial.routingMode != nil,
+              expectedMode == nil || initial.mode == expectedMode else {
+            await localDriver.close()
+            errorBanner = "无法确认本地代理的路由模式。"
+            return
+        }
+        nextConnectionMode = nil
+        if !isSystemTunnelConnected {
+            resetModeSession()
+            snapshot = initial
+        }
         #if os(macOS) && CN_MACOS_DIRECT
         _ = await localDriver.setSystemProxy(offered: true, active: false)
         #endif
         localProxyPort = port
         isLocalRuntimeRunning = true
         ensurePollingState()
-        await refreshLiveSnapshot()
         await runTrace()
         statusBanner = "Local Mixed proxy listening on 127.0.0.1:\(port)."
     }
@@ -1264,11 +1337,8 @@ final class ClashNextStore {
         let note = statusBanner
         await localDriver.close()
         isLocalRuntimeRunning = false
-        if !isSystemTunnelConnected { settingsPending = false }
+        if !isSystemTunnelConnected { resetModeSession() }
         localProxyPort = 0
-        if !isSystemTunnelConnected {
-            snapshot = nil
-        }
         ensurePollingState()
         await runTrace()
         statusBanner = note ?? "Local Mixed proxy stopped."
@@ -1277,17 +1347,36 @@ final class ClashNextStore {
     // MARK: - Routing Mode, Policy Groups, Trace & Memory Trim
 
     func setRoutingMode(_ mode: RoutingModeOption) async {
-        activeMode = mode
-        if isLocalRuntimeRunning {
-            _ = await localDriver.setMode(mode)
+        guard canEditMode else { return }
+        guard isLocalRuntimeRunning || isSystemTunnelConnected else {
+            nextConnectionMode = nextConnectionMode == mode ? nil : mode
+            modeFeedback = nextConnectionMode == nil ? "" : "仅下次手动连接生效。"
+            return
         }
-        if isSystemTunnelConnected {
-            _ = await sendTunnelIPC(["op": "set_mode", "mode": mode.rawValue])
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        modeFeedback = await applyRoutingMode(mode) ? "仅本次连接生效。" : "未确认临时切换，请检查连接。"
+    }
+
+    private func applyRoutingMode(_ mode: RoutingModeOption) async -> Bool {
+        let local = isLocalRuntimeRunning, tunnel = isSystemTunnelConnected
+        var confirmed = true
+        var live: RuntimeSnapshotV2?
+        if local {
+            let accepted = await localDriver.setMode(mode)
+            live = await localDriver.snapshot()
+            confirmed = accepted && live?.routingMode == mode
         }
-        await refreshLiveSnapshot()
-        if lastTrace != nil {
-            await runTrace()
+        if tunnel {
+            let data = await sendTunnelIPC(["op": "set_mode", "mode": mode.rawValue])
+            live = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+            confirmed = confirmed && live?.routingMode == mode
         }
+        guard local == isLocalRuntimeRunning, tunnel == isSystemTunnelConnected else { return false }
+        snapshotRevision &+= 1
+        snapshot = live
+        if lastTrace != nil { await runTrace() }
+        return confirmed && activeMode == mode
     }
 
     func selectGroupMember(group: String, member: String) async {
@@ -1373,25 +1462,15 @@ final class ClashNextStore {
     }
 
     func refreshLiveSnapshot() async {
+        let revision = snapshotRevision
         if isSystemTunnelConnected {
-            if let data = await sendTunnelIPC(["op": "snapshot"]),
-               let decoded = try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: data) {
-                guard isSystemTunnelConnected else { return }
-                snapshot = decoded
-                activeMode = RoutingModeOption(slug: decoded.mode)
-            } else {
-                snapshot = nil
-            }
-            return
-        }
-        if isLocalRuntimeRunning {
-            if let live = await localDriver.snapshot() {
-                guard isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
-                snapshot = live
-                activeMode = RoutingModeOption(slug: live.mode)
-            } else {
-                snapshot = nil
-            }
+            let data = await sendTunnelIPC(["op": "snapshot"])
+            guard revision == snapshotRevision, isSystemTunnelConnected else { return }
+            snapshot = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+        } else if isLocalRuntimeRunning {
+            let live = await localDriver.snapshot()
+            guard revision == snapshotRevision, isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
+            snapshot = live
         }
     }
 
@@ -1408,8 +1487,12 @@ final class ClashNextStore {
         let connection = installedTunnelManager?.connection
         let previousStatus = vpnStatus
         vpnStatus = connection?.status
-        if vpnStatus == .disconnected && !isLocalRuntimeRunning { settingsPending = false }
-        if vpnStatus != previousStatus { TunnelControl.reloadSurfaces() }
+        if vpnStatus != previousStatus {
+            if previousStatus == .connected || isSystemTunnelConnected {
+                resetModeSession()
+            }
+            TunnelControl.reloadSurfaces()
+        }
         ensurePollingState()
         if isSystemTunnelConnected {
             tunnelNotice = nil
@@ -1550,12 +1633,8 @@ final class ClashNextStore {
         #if !(os(macOS) && CN_MACOS_DIRECT)
         proto.passwordReference = keychainItem.reference
         #endif
-        let engineConfig: [String: Any] = [
-            "format": tunnelFormat,
-            "mtu": 1500,
-            "sniff": 1,
-            "routingMode": activeMode.rawValue
-        ]
+        var engineConfig: [String: Any] = ["format": tunnelFormat, "mtu": 1500, "sniff": 1]
+        engineConfig["profileID"] = profile.report.profile_id
         #if os(macOS) && CN_MACOS_DIRECT
         proto.providerConfiguration = engineConfig
         #else
@@ -1610,12 +1689,17 @@ final class ClashNextStore {
         #endif
 
         do {
+            var options: [String: NSObject] = [:]
+            if let nextConnectionMode { options["temporaryMode"] = nextConnectionMode.slug as NSString }
             #if os(macOS) && CN_MACOS_DIRECT
+            if let saved = runtime.settings.fields.routingMode { options["expectedMode"] = saved as NSString }
             // The system extension runs outside the user Keychain context.
-            try session.startTunnel(options: ["CNProfileData": runtime.bytes as NSData])
+            options["CNProfileData"] = runtime.bytes as NSData
+            try session.startTunnel(options: options)
             #else
-            try activeManager.connection.startVPNTunnel()
+            try activeManager.connection.startVPNTunnel(options: options)
             #endif
+            nextConnectionMode = nil
             updateTunnelStatus()
             tunnelNotice = "System Tunnel start requested."
         } catch {
@@ -1677,7 +1761,7 @@ final class ClashNextStore {
             local_proxy_port: localProxyPort,
             system_vpn_status: systemTunnelStatusLabel,
             system_vpn_entitlement_ready: !vpnEntitlementRequired,
-            active_mode: activeMode.upperLabel,
+            active_mode: activeMode?.upperLabel ?? "UNAVAILABLE",
             traffic: snapshot?.traffic,
             counts: snapshot?.counts,
             trace_origin: lastTrace?.origin,

@@ -112,15 +112,17 @@ final class InspectorTests: XCTestCase {
         capture("Loopback-listener", app: app)
 
         // 4. Switch routing mode (`Rule` -> `Global` -> `Rule`) and verify live mode state.
-        let globalMode = app.buttons["mode-global"].firstMatch
-        tapMakingVisible(globalMode, in: app)
+        let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
+        XCTAssertTrue(savedMode.waitForExistence(timeout: 5))
+        let savedLabel = savedMode.label
         let modeReadout = app.staticTexts["active-mode-readout"].firstMatch
-        XCTAssertTrue(modeReadout.waitForExistence(timeout: 5))
-        XCTAssertEqual(modeReadout.label, "MODE: GLOBAL")
-
-        let ruleMode = app.buttons["mode-rule"].firstMatch
-        tapMakingVisible(ruleMode, in: app)
-        XCTAssertEqual(modeReadout.label, "MODE: RULE")
+        for mode in ["global", "rule"] {
+            tapMakingVisible(app.buttons["mode-\(mode)"].firstMatch, in: app)
+            let updated = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "MODE: \(mode.uppercased())"), object: modeReadout)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+            XCTAssertEqual(savedMode.label, savedLabel)
+        }
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
         tapMakingVisible(app.buttons["home-活跃连接"].firstMatch, in: app)

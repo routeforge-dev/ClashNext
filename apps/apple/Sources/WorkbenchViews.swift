@@ -332,25 +332,43 @@ struct TopSignalHeaderView: View {
 @MainActor
 struct RoutingModeSelectorStrip: View {
     let store: ClashNextStore
-    var command = false
-
     var body: some View {
-        InstrumentActionRow {
-            ForEach(RoutingModeOption.allCases) { option in
-                let selected = store.activeMode == option
-                Button {
-                    Task { await store.setRoutingMode(option) }
-                } label: {
-                    HStack(spacing: 5) {
-                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
-                        Text(option.title)
+        let running = store.isLocalRuntimeRunning || store.isSystemTunnelConnected
+        VStack(alignment: .leading, spacing: 4) {
+            InstrumentActionRow {
+                Text("临时").font(.caption)
+                ForEach(RoutingModeOption.allCases) { option in
+                    let selected = (running ? store.activeMode : store.nextConnectionMode) == option
+                    Button {
+                        Task { await store.setRoutingMode(option) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                            Text(option.title)
+                        }
                     }
+                    .buttonStyle(InstrumentButtonStyle(selected: selected))
+                    .accessibilityLabel("临时切换为 \(option.title)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier(option.accessibilityID)
                 }
-                .buttonStyle(InstrumentButtonStyle(treatment: command ? .command : .secondary, selected: selected))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier(option.accessibilityID)
+                Menu {
+                    Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
+                    ForEach(RoutingModeOption.allCases) { option in
+                        Button("保存 \(option.title)") { Task { await store.saveRoutingMode(option) } }
+                    }
+                } label: {
+                    Label("保存路由模式", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
+                        .frame(minWidth: InstrumentLayout.minimumTarget, minHeight: InstrumentLayout.minimumTarget)
+                }
+                .help("保存路由模式到本机")
+                .accessibilityIdentifier("save-routing-mode")
             }
+            Text("已保存 / \(store.savedModeLabel)")
+                .font(.caption).accessibilityIdentifier("saved-mode-readout")
+            if !store.modeFeedback.isEmpty { Text(store.modeFeedback).font(.caption) }
         }
+        .disabled(!store.canEditMode)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("路由模式")
     }
@@ -486,7 +504,7 @@ struct CoreStatusCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("路由模式").font(.subheadline.weight(.semibold))
                 if inlineMode { RoutingModeSelectorStrip(store: store) }
-                Text("MODE: \(store.activeMode.upperLabel)")
+                Text("MODE: \(store.activeMode?.upperLabel ?? "—")")
                     .font(.caption.weight(.semibold).width(.expanded))
                     .foregroundStyle(palette.inkSecondary)
                     .accessibilityIdentifier("active-mode-readout")
@@ -1540,11 +1558,21 @@ private struct RuntimePreferencesPlane: View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "LOCAL SETTINGS", title: "本机运行设置")
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
-            Text(store.settingsPending ? "当前连接仍使用原设置，重连后生效。" : "仅本机 · 下次连接生效")
-                .font(.caption).foregroundStyle(.secondary)
-            choices("路由模式", key: \.routingMode, options: [
-                ("跟随订阅", nil), ("规则", "rule"), ("全局", "global"), ("直连", "direct")
-            ])
+            if store.settingsPending {
+                Text("部分设置待重连生效。").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("路由模式 / 运行中：\(store.activeMode?.upperLabel ?? "—")")
+            InstrumentActionRow {
+                Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
+                    .buttonStyle(InstrumentButtonStyle(selected: store.runtimeSettings.routingMode == nil))
+                ForEach(RoutingModeOption.allCases) { option in
+                    let selected = store.runtimeSettings.routingMode == option.slug
+                    Button(option.title) { Task { await store.saveRoutingMode(option) } }
+                        .buttonStyle(InstrumentButtonStyle(selected: selected))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            Text("网络与 DNS 设置在下次连接时生效。").font(.caption).foregroundStyle(.secondary)
             choices("网络 · IPv6", key: \.networkIPv6, options: switches)
             InstrumentRule()
             choices("DNS · IPv6", key: \.ipv6, options: switches)
