@@ -158,3 +158,40 @@ expect_hosts '{"hosts":{"one.test":"192.0.2.1","two.test":"192.0.2.2"}}'
 # The next keyboard action after Edit Hosts removes just this override.
 xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
 expect_hosts '{}'
+
+# Routing: navigation (6), mode and preference actions (6), reload choices,
+# save this group, expand members. The confirmed global preference enables undo.
+xdotool key alt+2
+sleep .4
+pins="$(dirname "$settings")/selection-$(printf 'builtin\0' | sha256sum | cut -d' ' -f1).json"
+focus_action() {
+  local -a keys=()
+  for ((i=0; i<$1; i++)); do keys+=(Tab); done
+  xdotool key --delay 100 "${keys[@]}" space
+  sleep .4
+}
+focus_action 15
+# Select DIRECT temporarily. Collapsing the list removes the focused member.
+focus_action 2
+test ! -e "$pins"
+focus_action 14
+test ! -e "$pins"
+# While the decision is open only the rail, Cancel and Confirm precede the list.
+focus_action 8
+for attempt in {1..24}; do
+  [[ -f $pins ]] && jq -e '. == {"Local policy":"DIRECT"}' "$pins" >/dev/null && break
+  sleep .25
+done
+jq -e '. == {"Local policy":"DIRECT"}' "$pins" >/dev/null
+[[ $(stat -c %a "$pins") == 600 ]]
+sleep .4
+# The offline Clear button is now enabled directly after Reload.
+focus_action 14
+test -f "$pins"
+focus_action 8
+for attempt in {1..24}; do
+  [[ ! -e $pins ]] && break
+  sleep .25
+done
+test ! -e "$pins"
+expect_hosts '{}'

@@ -481,7 +481,8 @@ def exercise(log, dns_logs):
     dns_traffic(dns_logs, False)
     profile = Path("default.yaml").read_bytes() + DNS_PROFILE
     request = b"\0" + frame(profile) + frame(b'["rule",[["Local policy","DIRECT"]]]')
-    for invalid, expected in ((b"\0\xff\xff\xff\xff", b"!protocol"),
+    duplicate = b"\0" + frame(profile) + frame(b'["rule",[["Local policy","REJECT"],["Local policy","DIRECT"]]]')
+    for invalid, expected in ((b"\0\xff\xff\xff\xff", b"!protocol"), (duplicate, b"!profile"),
                               (request.replace(b"DIRECT\"", b"ABSENT\""), b"!profile")):
         with worker() as (stream, _):
             stream.sendall(invalid)
