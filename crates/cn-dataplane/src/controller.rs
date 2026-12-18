@@ -596,6 +596,14 @@ async fn dispatch_request(
             Some(json!({ "network_context": runtime.network_context().as_deref() })),
         ),
         ("PUT", "/v2/network-context") => handle_network_context(&req.body, runtime),
+        ("GET", "/v2/kill-switch") => (
+            "200 OK",
+            Some(json!({
+                "enabled": runtime.kill_switch_enabled(),
+                "tripped": runtime.kill_switch_tripped(),
+            })),
+        ),
+        ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime),
         _ => ("404 Not Found", Some(json!({"message": "Not Found"}))),
     }
 }
@@ -815,6 +823,81 @@ fn handle_network_context(
     };
     runtime.set_network_context(parsed);
     ("204 No Content", None)
+}
+
+fn handle_kill_switch(
+    raw_body: &[u8],
+    runtime: &ProxyRuntime,
+) -> (&'static str, Option<Value>) {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct KillSwitchRequest {
+        enabled: Option<bool>,
+        action: Option<String>,
+        reason: Option<String>,
+    }
+    let invalid = || ("400 Bad Request", Some(json!({"message": "Invalid kill-switch request"})));
+    if raw_body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return invalid();
+    }
+    let Ok(req) = serde_json::from_slice::<KillSwitchRequest>(raw_body) else {
+        return invalid();
+    };
+    match (req.enabled, req.action.as_deref()) {
+        (Some(enabled), None) if req.reason.is_none() => {
+            runtime.set_kill_switch(enabled);
+            (
+                "200 OK",
+                Some(json!({
+                    "enabled": runtime.kill_switch_enabled(),
+                    "tripped": runtime.kill_switch_tripped(),
+                })),
+            )
+        }
+        (None, Some("trip")) => {
+            if !runtime.kill_switch_enabled() {
+                return ("409 Conflict", Some(json!({"message": "Kill switch is not armed"})));
+            }
+            let reason = req.reason.as_deref().unwrap_or("fault");
+            if reason.is_empty()
+                || reason.len() > 64
+                || !reason.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            {
+                return invalid();
+            }
+            let closed = runtime.trip_kill_switch(reason);
+            (
+                "200 OK",
+                Some(json!({
+                    "enabled": true,
+                    "tripped": true,
+                    "closed": closed,
+                })),
+            )
+        }
+        (None, Some("reset")) if req.reason.is_none() => {
+            runtime.reset_kill_switch();
+            (
+                "200 OK",
+                Some(json!({
+                    "enabled": runtime.kill_switch_enabled(),
+                    "tripped": runtime.kill_switch_tripped(),
+                })),
+            )
+        }
+        (None, Some("disconnect")) if req.reason.is_none() => {
+            let closed = runtime.voluntary_disconnect();
+            (
+                "200 OK",
+                Some(json!({
+                    "enabled": runtime.kill_switch_enabled(),
+                    "tripped": runtime.kill_switch_tripped(),
+                    "closed": closed,
+                })),
+            )
+        }
+        _ => invalid(),
+    }
 }
 
 fn handle_reload_configs(

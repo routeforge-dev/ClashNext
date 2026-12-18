@@ -435,6 +435,9 @@ struct Proxy {
     /// Enable bounded non-destructive TLS ClientHello SNI and HTTP Host sniffing on raw-IP connections.
     #[arg(long)]
     sniff: bool,
+    /// Arm fail-closed Kill Switch: block all traffic (including DIRECT) on abnormal fault until explicitly reset or disarmed.
+    #[arg(long)]
+    kill_switch: bool,
     /// Restrict `DIRECT` routes and bootstrap DNS fallback to loopback addresses for deterministic sandboxing.
     #[arg(long)]
     sandbox_loopback: bool,
@@ -1363,6 +1366,7 @@ fn run() -> Result<Option<Value>, String> {
                             }
                         }
                         runtime.set_sniff_enabled(args.sniff);
+                        runtime.set_kill_switch(args.kill_switch);
                         // The desktop engine keeps the bounded request log (`cn requests`).
                         runtime.set_request_log_enabled(true);
                         // Desktop hosts own the probe sockets; true only where a backend exists.

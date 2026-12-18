@@ -148,6 +148,10 @@ pub struct TakeoverSnapshotV2 {
     pub dns_enabled: bool,
     pub sniff_enabled: bool,
     pub fake_ip_pool: Option<FakeIpPoolSnapshotV2>,
+    #[serde(default)]
+    pub kill_switch: bool,
+    #[serde(default)]
+    pub kill_switch_tripped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
