@@ -132,6 +132,12 @@ actor LocalRuntimeDriver {
         return try? JSONDecoder().decode(RouteTraceV2.self, from: data)
     }
 
+    // No suspension between acquiring the handle and returning from the synchronous ABI.
+    func queryDNS(_ query: DNSQuery) -> Data? {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return nil }
+        return query.local(handle)
+    }
+
     func trimMemory() -> Int? {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return nil }
         var evicted = 0
@@ -673,6 +679,24 @@ final class ClashNextStore {
     private(set) var snapshot: RuntimeSnapshotV2?
     private(set) var lastMemoryTrimSummary: String?
 
+    let dnsLookup = DNSLookup()
+    @ObservationIgnored private var tunnelConnectedDate: Date?
+
+    var canQueryDNS: Bool {
+        !changingTakeover && !isLocalRuntimeBusy && !isTunnelBusy && !savingOnDemand && !isCheckingProfile
+            && (isSystemTunnelConnected || isLocalRuntimeRunning)
+    }
+
+    func runDNSQuery() async {
+        guard canQueryDNS else { return }
+        await dnsLookup.run { query in
+            if isSystemTunnelConnected {
+                return await sendTunnelIPC(query.message)
+            }
+            return await localDriver.queryDNS(query)
+        }
+    }
+
     // Route Trace state
     var traceTarget: String = "video.sample.example"
     var tracePortText: String = "443"
@@ -861,6 +885,7 @@ final class ClashNextStore {
     }
 
     private func resetModeSession() {
+        dnsLookup.invalidate()
         snapshotRevision &+= 1
         snapshot = nil
         if settingsFeedback == modeFeedback { settingsFeedback = "" }
@@ -1080,6 +1105,7 @@ final class ClashNextStore {
 
     private func applyProfile(_ profile: InspectedProfile, managedRevision: String? = nil,
                               derivedSample: Bool = false) async {
+        dnsLookup.invalidate()
         syncReview = nil
         syncMessage = nil
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
@@ -1308,6 +1334,7 @@ final class ClashNextStore {
 
     func stopLocalRuntime() async {
         guard !isLocalRuntimeBusy else { return }
+        if !isSystemTunnelConnected { dnsLookup.invalidate() }
         statusBanner = nil
         #if os(macOS) && CN_MACOS_DIRECT
         // Restore the system proxy before the port closes; on failure keep the port open
@@ -1359,6 +1386,7 @@ final class ClashNextStore {
     }
 
     private func applyRoutingMode(_ mode: RoutingModeOption) async -> Bool {
+        dnsLookup.invalidate()
         let local = isLocalRuntimeRunning, tunnel = isSystemTunnelConnected
         var confirmed = true
         var live: RuntimeSnapshotV2?
@@ -1380,6 +1408,8 @@ final class ClashNextStore {
     }
 
     func selectGroupMember(group: String, member: String) async {
+        dnsLookup.invalidate()
+        defer { dnsLookup.invalidate() }
         if isLocalRuntimeRunning {
             _ = await localDriver.selectGroup(group: group, member: member)
         }
@@ -1443,6 +1473,8 @@ final class ClashNextStore {
     }
 
     func triggerMemoryWarningTrim() async {
+        dnsLookup.invalidate()
+        defer { dnsLookup.invalidate() }
         var summaries = [String]()
         if isLocalRuntimeRunning, let evicted = await localDriver.trimMemory() {
             summaries.append("Local runtime evicted \(evicted) Fake-IP entries")
@@ -1487,6 +1519,12 @@ final class ClashNextStore {
         let connection = installedTunnelManager?.connection
         let previousStatus = vpnStatus
         vpnStatus = connection?.status
+        // The app may have missed a disconnect and reconnect while suspended.
+        let connectedDate = connection?.connectedDate
+        if vpnStatus == .connected, previousStatus == .connected, connectedDate != tunnelConnectedDate {
+            dnsLookup.invalidate()
+        }
+        tunnelConnectedDate = connectedDate
         if vpnStatus != previousStatus {
             if previousStatus == .connected || isSystemTunnelConnected {
                 resetModeSession()
@@ -1710,6 +1748,7 @@ final class ClashNextStore {
     @discardableResult
     func stopSystemTunnel() async -> Bool {
         guard canStopSystemTunnel else { return false }
+        dnsLookup.invalidate()
         savingOnDemand = true
         defer { savingOnDemand = false }
         do {

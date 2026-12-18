@@ -41,6 +41,8 @@ private enum PacketResult {
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "io.routeforge.clashnext.tunnel", category: "PacketTunnel")
     private let queue = DispatchQueue(label: "zone.routeforge.clashnext.packet-flow")
+    private let dnsQueue = DispatchQueue(label: "zone.routeforge.clashnext.dns-query")
+    private var dnsBusy = false
     private var tunHandle: CNTunHandle = 0
     private var compiledCnrbURL: URL?
     private var timer: DispatchSourceTimer?
@@ -341,21 +343,42 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         queue.async {
             guard let completionHandler else { return }
-            let response = self.dispatchIPC(messageData)
-            completionHandler(response)
+            guard let payload = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
+                  let op = payload["op"] as? String else {
+                completionHandler(Self.jsonBytes(["status": "error", "error": ["category": "invalid_ipc_request"]]))
+                return
+            }
+            let handle = self.tunHandle
+            guard handle != 0 else {
+                completionHandler(Self.jsonBytes(["status": "error", "error": ["category": "tunnel_not_running"]]))
+                return
+            }
+            guard op == DNSQuery.operation else {
+                completionHandler(self.dispatchIPC(op, payload, handle: handle))
+                return
+            }
+            guard let query = DNSQuery(message: payload) else {
+                completionHandler(Self.jsonBytes(["status": "invalid_query"]))
+                return
+            }
+            guard !self.dnsBusy else {
+                completionHandler(Self.jsonBytes(["status": "error", "error": ["category": "dns_busy"]]))
+                return
+            }
+            // An upstream timeout must not stall packet reads, drains or snapshot messages.
+            let token = self.generation
+            self.dnsBusy = true
+            self.dnsQueue.async {
+                let response = query.tunnel(handle)
+                self.queue.async {
+                    self.dnsBusy = false
+                    completionHandler(self.generation == token ? response : nil)
+                }
+            }
         }
     }
 
-    private func dispatchIPC(_ messageData: Data) -> Data {
-        guard let payload = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
-              let op = payload["op"] as? String else {
-            return Self.jsonBytes(["status": "error", "error": ["category": "invalid_ipc_request"]])
-        }
-        let handle = tunHandle
-        guard handle != 0 else {
-            return Self.jsonBytes(["status": "error", "error": ["category": "tunnel_not_running"]])
-        }
-
+    private func dispatchIPC(_ op: String, _ payload: [String: Any], handle: CNTunHandle) -> Data {
         switch op {
         case "snapshot":
             return snapshot(handle)
@@ -555,7 +578,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         memoryPressure?.cancel()
         memoryPressure = nil
         if tunHandle != 0 {
-            _ = cn_tun_close(&tunHandle)
+            // The query queue posts completions asynchronously and never waits on packet flow.
+            dnsQueue.sync { _ = cn_tun_close(&self.tunHandle) }
         }
         if let compiledCnrbURL {
             self.compiledCnrbURL = nil
