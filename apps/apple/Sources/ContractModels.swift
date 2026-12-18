@@ -78,11 +78,14 @@ enum RoutingModeOption: UInt32, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
-    init(slug: String) {
-        switch slug.lowercased() {
+    var slug: String { title.lowercased() }
+
+    init?(slug: String) {
+        switch slug {
+        case "rule": self = .rule
         case "global": self = .global
         case "direct": self = .direct
-        default: self = .rule
+        default: return nil
         }
     }
 }
@@ -301,6 +304,11 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let connections: [ConnectionSnapshotV2]
     let requests: [RequestSummaryV2]?
     let events: [RuntimeEventV2]
+
+    var routingMode: RoutingModeOption? {
+        guard schema_version == 2 || schema_version == 3, origin == "live_runtime", status == "ok" else { return nil }
+        return RoutingModeOption(slug: mode)
+    }
 
     var orderedGroups: [GroupSnapshotV2] {
         var result = [GroupSnapshotV2]()

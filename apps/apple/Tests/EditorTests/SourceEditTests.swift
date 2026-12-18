@@ -1,3 +1,4 @@
+import Darwin
 import Network
 import NetworkExtension
 import XCTest
@@ -5,9 +6,121 @@ import XCTest
 
 final class SourceEditTests: XCTestCase {
     @MainActor
+    func testPersistedAndOneShotRoutingModesUseRuntimeReadback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("subscription.yaml")
+        let original = Data("# retained\nmode: direct\nrules:\n  - MATCH,REJECT\n".utf8)
+        try original.write(to: source)
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        await store.importProfileFile(at: source)
+        await store.startLocalRuntime()
+        XCTAssertEqual(store.activeMode, .direct)
+        let saved = await store.saveRoutingMode(.rule)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.snapshot?.mode, "rule")
+        XCTAssertFalse(store.settingsPending)
+        await store.setRoutingMode(.global)
+        XCTAssertEqual(store.activeMode, .global)
+        XCTAssertEqual(store.runtimeSettings.routingMode, "rule")
+        await store.stopLocalRuntime()
+        XCTAssertNil(store.activeMode)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)), ["mode": "rule"])
+
+        let reopened = ClashNextStore(preferencesFile: file)
+        await reopened.importProfileFile(at: source)
+        await reopened.startLocalRuntime()
+        XCTAssertEqual(reopened.activeMode, .rule)
+        await reopened.stopLocalRuntime()
+        await reopened.setRoutingMode(.global)
+        XCTAssertNil(reopened.activeMode)
+        await reopened.startLocalRuntime()
+        XCTAssertEqual(reopened.activeMode, .global)
+        await reopened.stopLocalRuntime()
+        await reopened.startLocalRuntime()
+        XCTAssertEqual(reopened.activeMode, .rule)
+        let inherited = await reopened.saveRoutingMode(nil)
+        XCTAssertTrue(inherited)
+        XCTAssertEqual(reopened.activeMode, .direct)
+        await reopened.stopLocalRuntime()
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        XCTAssertEqual(try RuntimePreferences(file: file).compose(format: 0, bytes: original).bytes, original)
+    }
+
+    @MainActor
+    func testProfileReloadDiscardsTemporaryModeAndPreservesPendingDNS() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        await store.startLocalRuntime()
+        let before = store.snapshot
+        await store.saveSettings { $0.ipv6 = false }
+        await store.saveRoutingMode(.direct)
+        XCTAssertTrue(store.settingsPending)
+        await store.setRoutingMode(.rule)
+        let source = root.appendingPathComponent("refreshed.yaml")
+        try Data(SampleProfiles.canaryClashYAML.utf8).write(to: source)
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.currentProfile?.sourceName, "refreshed.yaml")
+        XCTAssertEqual(store.activeMode, .direct)
+        XCTAssertFalse(store.settingsPending)
+        XCTAssertEqual(store.runtimeSettings.ipv6, false)
+        await store.stopLocalRuntime()
+
+        let data = try JSONEncoder().encode(XCTUnwrap(before))
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for (key, badValue) in [("mode", "unknown"), ("origin", "offline_profile"), ("status", "error")] {
+            let original = fields.updateValue(badValue, forKey: key)
+            let invalid = try JSONSerialization.data(withJSONObject: fields)
+            XCTAssertNil(try JSONDecoder().decode(RuntimeSnapshotV2.self, from: invalid).routingMode)
+            fields[key] = original
+        }
+    }
+
+    @MainActor
+    func testStaleOrLockedModeSaveLeavesRuntimeAndNewerPreferencesIntact() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        await store.startLocalRuntime()
+        XCTAssertEqual(store.activeMode, .rule)
+        let external = Data(#"{"mode":"global","dns.ipv6":false,"mixed-port":7891}"#.utf8)
+        try external.write(to: file, options: .atomic)
+        let stale = await store.saveRoutingMode(.direct)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(store.activeMode, .rule)
+        XCTAssertEqual(store.runtimeSettings.routingMode, "global")
+        XCTAssertTrue(store.modeFeedback.contains("版本"))
+        XCTAssertEqual(try Data(contentsOf: file), external)
+        let lock = Darwin.open(file.path + ".lock", O_RDWR | O_EXLOCK | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(lock, 0)
+        let busy = await store.saveRoutingMode(.direct)
+        if lock >= 0 { _ = Darwin.close(lock) }
+        XCTAssertFalse(busy)
+        XCTAssertEqual(store.activeMode, .rule)
+        XCTAssertEqual(try Data(contentsOf: file), external)
+        let retried = await store.saveRoutingMode(.direct)
+        XCTAssertTrue(retried)
+        XCTAssertEqual(store.activeMode, .direct)
+        await store.stopLocalRuntime()
+        let persisted = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(persisted["mode"] as? String, "direct")
+        XCTAssertEqual(persisted["mixed-port"] as? Int, 7891)
+        XCTAssertEqual(persisted["dns.ipv6"] as? Bool, false)
+    }
+
+    @MainActor
     func testLocalDNSPreferencesAreIndependentOfSourceAndRuleCache() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
         let source = Data("# source\nmode: rule\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n".utf8)
         let store = ClashNextStore(preferencesFile: file)
         let preferences = RuntimePreferences(file: file)
@@ -38,14 +151,16 @@ final class SourceEditTests: XCTestCase {
 
     @MainActor
     func testRuntimeOverridesPreserveHiddenKeysAndRejectInvalidSnapshots() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
         let source = Data("mode: rule\nlog-level: info\nipv6: false\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n".utf8)
         let preferences = RuntimePreferences(file: file)
-        let store = ClashNextStore(preferencesFile: file)
         let stale = try preferences.load()
         try Data(#"{"log-level":"warning"}"#.utf8).write(to: file)
         XCTAssertThrowsError(try preferences.save(stale))
+        let store = ClashNextStore(preferencesFile: file)
         await store.saveSettings { $0.ipv6 = false }
         await store.saveSettings { $0.networkIPv6 = true }
         await store.saveSettings { $0.routingMode = "direct" }
@@ -69,7 +184,8 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)), ["log-level": "warning"])
         XCTAssertNil(try preferences.compose(format: 0, bytes: source, cnrbPath: "source.cnrb").cnrbPath)
 
-        for invalid in [#"{"unknown":true}"#, #"{"mode":"bad"}"#, #"{"ipv6":"false"}"#, #"{"dns.ipv6":null}"#] {
+        for invalid in [#"{"unknown":true}"#, #"{"mode":"bad"}"#, #"{"ipv6":"false"}"#, #"{"dns.ipv6":null}"#,
+                        #"{"mode":"direct","mode":"rule"}"#] {
             let before = Data(invalid.utf8)
             try before.write(to: file)
             XCTAssertThrowsError(try preferences.compose(format: 0, bytes: source))

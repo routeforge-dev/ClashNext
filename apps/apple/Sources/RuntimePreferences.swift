@@ -1,10 +1,12 @@
 import CNProfile
+import Darwin
 import Foundation
 
 struct RuntimeProfile: Sendable {
     let format: UInt32
     let bytes: Data
     let cnrbPath: String?
+    let settings: RuntimePreferences.Snapshot
 }
 
 /// Editable projection only. The complete JSON snapshot is authoritative for Rust.
@@ -28,13 +30,26 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
 
 /// The host is the sole writer. App extensions read the same atomic snapshot at each start.
 struct RuntimePreferences: Sendable {
-    enum Failure: Error { case invalid }
+    enum Failure: Error { case invalid, conflict, busy, unconfirmed }
     let file: URL
-    private static let writeLock = NSLock()
 
     struct Snapshot: Sendable {
         fileprivate let data: Data
         var fields: RuntimeSettings
+    }
+
+    struct Saved: Sendable {
+        let snapshot: Snapshot
+        let effectiveMode: String
+    }
+
+    private struct Candidate: Decodable {
+        struct Settings: Decodable {
+            struct Mode: Decodable { let value: String }
+            let mode: Mode
+        }
+        let status: String
+        let settings: Settings
     }
 
     private struct Reply: Decodable {
@@ -44,30 +59,34 @@ struct RuntimePreferences: Sendable {
     }
 
     func compose(format: UInt32, bytes: Data, cnrbPath: String? = nil) throws -> RuntimeProfile {
-        try compose(settings: read(), format: format, bytes: bytes, cnrbPath: cnrbPath)
-    }
-
-    private func compose(settings: Data, format: UInt32 = CN_FORMAT_CLASH,
-                         bytes: Data = Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8),
-                         cnrbPath: String? = nil) throws -> RuntimeProfile {
-        guard !settings.isEmpty, settings.count <= 65536 else { throw Failure.invalid }
-        if settings.filter({ ![9, 10, 13, 32].contains($0) }) == Data("{}".utf8) {
-            return RuntimeProfile(format: format, bytes: bytes, cnrbPath: cnrbPath)
+        let data = try read()
+        let snapshot = try snapshot(from: data)
+        if data.lazy.filter({ ![9, 10, 13, 32].contains($0) }).elementsEqual("{}".utf8) {
+            return RuntimeProfile(format: format, bytes: bytes, cnrbPath: cnrbPath, settings: snapshot)
         }
-        let result = bytes.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
-            settings.withUnsafeBytes { (prefs: UnsafeRawBufferPointer) in
-                cn_profile_runtime_json(format, input.bindMemory(to: UInt8.self).baseAddress, input.count,
-                                        prefs.bindMemory(to: UInt8.self).baseAddress, prefs.count)
-            }
-        }
-        guard let result else { throw RuntimePreferences.Failure.invalid }
-        defer { cn_json_free(result) }
-        let reply = try JSONDecoder().decode(Reply.self, from: Data(bytes: result, count: strlen(result)))
+        let reply: Reply = try report(format: format, bytes: bytes, settings: data, includeProfile: true)
         guard reply.status == "ok", reply.format <= CN_FORMAT_SINGBOX,
               !reply.profile.isEmpty, reply.profile.utf8.count <= Int(CN_MAX_PROFILE_BYTES) else {
             throw RuntimePreferences.Failure.invalid
         }
-        return RuntimeProfile(format: reply.format, bytes: Data(reply.profile.utf8), cnrbPath: nil)
+        return RuntimeProfile(format: reply.format, bytes: Data(reply.profile.utf8), cnrbPath: nil, settings: snapshot)
+    }
+
+    private func report<T: Decodable>(format: UInt32, bytes: Data, settings: Data,
+                                      includeProfile: Bool) throws -> T {
+        guard !settings.isEmpty, settings.count <= 65536 else { throw Failure.invalid }
+        let result = bytes.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
+            settings.withUnsafeBytes { (prefs: UnsafeRawBufferPointer) in
+                let source = input.bindMemory(to: UInt8.self).baseAddress
+                let local = prefs.bindMemory(to: UInt8.self).baseAddress
+                return includeProfile
+                    ? cn_profile_runtime_json(format, source, input.count, local, prefs.count)
+                    : cn_profile_settings_json(format, source, input.count, local, prefs.count)
+            }
+        }
+        guard let result else { throw Failure.invalid }
+        defer { cn_json_free(result) }
+        return try JSONDecoder().decode(T.self, from: Data(bytes: result, count: strlen(result)))
     }
 
     static func appFile(requireGroup: Bool = false) throws -> URL {
@@ -87,25 +106,43 @@ struct RuntimePreferences: Sendable {
             .appendingPathComponent(path)
     }
 
+    private var isLocal: Bool { file.isFileURL && (file.host?.isEmpty != false || file.host == "localhost") }
+
     private func read() throws -> Data {
-        do {
-            let data = try Data(contentsOf: file)
-            guard data.count <= 65536 else { throw Failure.invalid }
-            return data
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return Data("{}".utf8)
+        guard isLocal else { throw Failure.invalid }
+        let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return Data("{}".utf8) }
+            throw Failure.invalid
         }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              (1...65536).contains(info.st_size),
+              let data = try handle.read(upToCount: 65537), data.count == info.st_size else { throw Failure.invalid }
+        return data
+    }
+
+    private func snapshot(from data: Data) throws -> Snapshot {
+        Snapshot(data: data, fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
     }
 
     func load() throws -> Snapshot {
         let data = try read()
         // Reject invalid existing keys before the editor can replace or remove them.
-        _ = try compose(settings: data)
-        return Snapshot(data: data, fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
+        if !data.elementsEqual("{}".utf8) {
+            let candidate: Candidate = try report(format: CN_FORMAT_CLASH,
+                bytes: Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8), settings: data, includeProfile: false)
+            guard candidate.status == "ok" else { throw Failure.invalid }
+        }
+        return try snapshot(from: data)
     }
 
+    @discardableResult
     func save(_ next: Snapshot, format: UInt32 = CN_FORMAT_CLASH,
-              bytes: Data = Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8)) throws {
+              bytes: Data = Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8)) throws -> Saved {
+        guard isLocal else { throw Failure.invalid }
         guard var json = try JSONSerialization.jsonObject(with: next.data) as? [String: Any],
               let edits = try JSONSerialization.jsonObject(with: JSONEncoder().encode(next.fields)) as? [String: Any]
         else { throw Failure.invalid }
@@ -113,7 +150,8 @@ struct RuntimePreferences: Sendable {
             json[key.rawValue] = edits[key.rawValue]
         }
         let data = try JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
-        _ = try compose(settings: data, format: format, bytes: bytes)
+        let candidate: Candidate = try report(format: format, bytes: bytes, settings: data, includeProfile: false)
+        guard candidate.status == "ok" else { throw Failure.invalid }
         var directory = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -122,9 +160,15 @@ struct RuntimePreferences: Sendable {
             flags.isExcludedFromBackup = true
             try directory.setResourceValues(flags)
         }
-        Self.writeLock.lock()
-        defer { Self.writeLock.unlock() }
-        guard try read() == next.data else { throw Failure.invalid }
+        // Share the CLI's sidecar lock across host processes and atomic replacements.
+        let lock = Darwin.open(file.path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_EXLOCK, mode_t(0o600))
+        guard lock >= 0 else { throw errno == EWOULDBLOCK ? Failure.busy : Failure.invalid }
+        defer { _ = Darwin.close(lock) }
+        var info = stat()
+        guard fstat(lock, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw Failure.invalid }
+        guard try read() == next.data else { throw Failure.conflict }
         try data.write(to: file, options: .atomic)
+        guard let confirmed = try? read(), confirmed == data else { throw Failure.unconfirmed }
+        return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: candidate.settings.mode.value)
     }
 }
