@@ -22,6 +22,42 @@ use std::{fs, path::Path};
 
 pub(crate) const MAX_BYTES: usize = cn_client::MAX_PROFILE_BYTES;
 
+use std::collections::BTreeMap;
+
+unsafe fn selection_map(data: *const u8, len: usize) -> Option<BTreeMap<String, String>> {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+    if data.is_null() { return (len == 0).then(BTreeMap::new); }
+    if !(1..=65536).contains(&len) { return None; }
+    struct Pins;
+    impl<'de> Visitor<'de> for Pins {
+        type Value = BTreeMap<String, String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique group names and selected members")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+            let mut pins = BTreeMap::new();
+            while let Some((group, member)) = input.next_entry::<String, String>()? {
+                if group.is_empty() || member.is_empty() || pins.insert(group, member).is_some() {
+                    return Err(serde::de::Error::custom("invalid selection"));
+                }
+            }
+            Ok(pins)
+        }
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let pins = de.deserialize_map(Pins).ok()?;
+    de.end().ok()?;
+    Some(pins)
+}
+
+unsafe fn restore_pins(runtime: &cn_dataplane::runtime::ProxyRuntime, data: *const u8, len: usize) -> Option<()> {
+    for (group, member) in unsafe { selection_map(data, len) }? {
+        runtime.select_group(&group, &member).ok()?;
+    }
+    Some(())
+}
+
 pub const CN_FORMAT_CLASH: u32 = 0;
 pub const CN_FORMAT_SURGE: u32 = 1;
 pub const CN_FORMAT_SINGBOX: u32 = 2;
@@ -291,6 +327,51 @@ rules:
             assert_eq!(diff_val["nodes"]["removed"][0]["name"], "s-old");
             assert_eq!(diff_val["evaluated_targets"], 5);
             assert!(!diff_val["target_changes"].as_array().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn native_choices_precede_listening_and_switch_atomically() {
+        use std::ptr::{null, null_mut};
+        let profile = b"dns: {enable: true, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\nproxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";
+        let pins = br#"{"Main":"REJECT"}"#;
+        let open = |bytes: &[u8], port: &mut u16| unsafe {
+            cn_runtime_open_with_selections(0, profile.as_ptr(), profile.len(), null(), 0,
+                0, 0, port, bytes.as_ptr(), bytes.len())
+        };
+        let tunnel = |bytes: &[u8]| unsafe {
+            cn_tun_open_with_protect_and_selections(profile.as_ptr(), profile.len(), null(), 0,
+                1500, 0, None, null_mut(), bytes.as_ptr(), bytes.len())
+        };
+        let mut port = 0;
+        for bad in [br#"{"Main":"gone"}"#.as_slice(), br#"{"Main":"DIRECT","Main":"REJECT"}"#,
+                    br#"{"Main":"REJECT","Missing":"DIRECT"}"#, b"[]", b"{}{}", &[b' '; 65537]] {
+            assert!(open(bad, &mut port).is_null());
+            assert_eq!(port, 0);
+            assert_eq!(tunnel(bad), 0);
+        }
+        let mut handle = open(pins, &mut port);
+        assert!(!handle.is_null() && port != 0);
+        let mut tun = tunnel(pins);
+        assert_ne!(tun, 0);
+        let check = |raw: *mut std::ffi::c_char, member: &str| unsafe {
+            assert!(!raw.is_null());
+            let value: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+            cn_json_free(raw);
+            assert_eq!(value["groups"]["Main"]["now"], member);
+        };
+        unsafe {
+            check(cn_runtime_snapshot_json(handle), "REJECT");
+            check(cn_tun_snapshot_json(tun), "REJECT");
+            let bad = br#"{"Main":"gone"}"#;
+            assert_ne!(cn_runtime_reload_with_selections(handle, 0, profile.as_ptr(), profile.len(), null(), 0,
+                bad.as_ptr(), bad.len()), 0);
+            check(cn_runtime_snapshot_json(handle), "REJECT");
+            assert_eq!(cn_runtime_reload_with_selections(handle, 0, profile.as_ptr(), profile.len(), null(), 0,
+                null(), 0), 0);
+            check(cn_runtime_snapshot_json(handle), "DIRECT");
+            assert_eq!(cn_runtime_close(&mut handle), 0);
+            assert_eq!(cn_tun_close(&mut tun), 0);
         }
     }
 
