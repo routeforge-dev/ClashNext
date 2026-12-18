@@ -1504,6 +1504,30 @@ impl GroupPreview {
     }
 }
 
+pub(crate) fn run_dns_cache(args: &ControllerArgs, clear: bool) -> Result<Option<Value>, String> {
+    let client = LiveClient::from_args(args)?;
+    let (addr, secret) = settings_controller(&client)?;
+    let (method, path) = if clear { ("POST", "/v2/dns/cache/clear-upstreams") } else { ("GET", "/v2/dns/cache") };
+    let (code, body) = block_on_cli(LiveClient::http_call(
+        addr, Some(secret), method, path, None, DEFAULT_CTRL_TIMEOUT,
+    ))?.map_err(|_| "DNS controller unavailable")?;
+    match code {
+        200 if body["upstreams_cleared"] == clear => {
+            let mut report = json!({"upstreams_cleared":clear});
+            for family in ["ipv4", "ipv6"] {
+                let used = body[family]["used"].as_u64().ok_or("invalid DNS cache report")?;
+                let capacity = body[family]["capacity"].as_u64().ok_or("invalid DNS cache report")?;
+                if used > capacity { return Err("invalid DNS cache report".into()); }
+                report[family] = json!({"used":used,"capacity":capacity});
+            }
+            Ok(Some(report))
+        }
+        401 | 403 => Err("DNS controller authorization required".into()),
+        409 => Err("no active DNS policy".into()),
+        _ => Err("DNS cache request failed".into()),
+    }
+}
+
 pub(crate) fn run_dns_query(args: &ControllerArgs, name: &str, kind: &str) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(args)?;
     let (addr, secret) = settings_controller(&client)?;
