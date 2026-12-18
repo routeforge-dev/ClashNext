@@ -355,6 +355,25 @@ pub unsafe extern "C" fn cn_runtime_trace_query_json(
     }))
 }
 
+pub(crate) unsafe fn dns_query(runtime: &ProxyRuntime, executor: &Runtime, name: *const u8,
+                               len: usize, kind: u8) -> Option<serde_json::Value> {
+    if name.is_null() || !(1..=255).contains(&len) { return None; }
+    let name = str::from_utf8(unsafe { slice::from_raw_parts(name, len) }).ok()?;
+    let ty = match kind { 1 => "A", 28 => "AAAA", 12 => "reverse", _ => return None };
+    Some(executor.block_on(runtime.dns_report(name, ty)))
+}
+
+/// # Safety
+/// Keep the runtime open and the input readable until return. Free results with cn_json_free.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_dns_query_json(handle: *const CNRuntimeHandle,
+    name: *const u8, len: usize, kind: u8) -> *mut c_char {
+    json_result(AssertUnwindSafe(|| {
+        let h = unsafe { handle.as_ref() }?;
+        unsafe { dns_query(&h.proxy_runtime, &h.tokio_rt, name, len, kind) }
+    }))
+}
+
 pub(crate) unsafe fn trace_query(
     runtime: &ProxyRuntime,
     target_ptr: *const u8,

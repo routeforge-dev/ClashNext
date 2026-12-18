@@ -554,9 +554,6 @@ async fn dispatch_request(
         }
         ("POST", "/v2/dns/query") => {
             if config.secret.is_none() { return ("403 Forbidden", None); }
-            let Some(dns) = runtime.dns() else {
-                return ("409 Conflict", Some(json!({"status":"dns_unavailable"})));
-            };
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Query { name: String, #[serde(rename = "type")] kind: String }
@@ -564,27 +561,15 @@ async fn dispatch_request(
                 return ("400 Bad Request", None);
             }
             let Ok(query) = serde_json::from_slice::<Query>(&req.body) else { return ("400 Bad Request", None); };
-            if query.kind == "reverse" {
-                let Ok(ip) = query.name.parse() else { return ("400 Bad Request", None); };
-                return ("200 OK", Some(json!({"status":"ok", "source":"fake_ip_pool", "domain":dns.peek_fake_ip_domain(ip)})));
-            }
-            let ty = match query.kind.as_str() {
-                "A" => cn_dns::resolver::RecordType::A,
-                "AAAA" => cn_dns::resolver::RecordType::AAAA,
-                _ => return ("400 Bad Request", None),
+            let report = runtime.dns_report(&query.name, &query.kind).await;
+            let status = match report["status"].as_str() {
+                Some("invalid_query") => "400 Bad Request",
+                Some("dns_unavailable") => "409 Conflict",
+                Some("timeout") => "504 Gateway Timeout",
+                Some("resolution_failed") => "502 Bad Gateway",
+                _ => "200 OK",
             };
-            let started = std::time::Instant::now();
-            match dns.inspect_addresses(&query.name, ty).await {
-                Ok(report) => {
-                    let status = if report.source == "aaaa_disabled" { "blocked" }
-                        else if report.addresses.is_empty() { "no_records" } else { "ok" };
-                    ("200 OK", Some(json!({"status":status, "source":report.source, "addresses":report.addresses,
-                        "ttl":report.ttl, "fake_ip":report.fake_ip, "elapsed_ms":started.elapsed().as_millis(), "type":query.kind})))
-                }
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => ("504 Gateway Timeout", Some(json!({"status":"timeout"}))),
-                Err(e) if e.kind() == io::ErrorKind::InvalidInput => ("400 Bad Request", Some(json!({"status":"invalid_query"}))),
-                Err(_) => ("502 Bad Gateway", Some(json!({"status":"resolution_failed"}))),
-            }
+            (status, Some(report))
         }
         ("GET", "/v2/settings") => mode_transaction(config, None).await,
         ("PATCH", "/configs") => handle_patch_configs(&req.body, runtime, config).await,
