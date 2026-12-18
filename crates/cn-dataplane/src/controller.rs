@@ -55,7 +55,7 @@ pub trait ModeStore: std::fmt::Debug + Send + Sync {
 pub enum ModeStoreError { Conflict, Unavailable }
 
 pub trait SelectionStore: std::fmt::Debug + Send + Sync {
-    fn revision(&self) -> Result<String, ModeStoreError>;
+    fn revision(&self, runtime: &ProxyRuntime) -> Result<String, ModeStoreError>;
     fn save(&self, runtime: &ProxyRuntime, group: &str, member: &str, expected: &str)
         -> Result<String, ModeStoreError>;
 }
@@ -546,7 +546,8 @@ async fn dispatch_request(
             let (Some(_), Some(store)) = (&config.secret, config.selection_store.clone()) else {
                 return ("403 Forbidden", None);
             };
-            match tokio::task::spawn_blocking(move || store.revision()).await {
+            let runtime = Arc::clone(runtime);
+            match tokio::task::spawn_blocking(move || store.revision(&runtime)).await {
                 Ok(Ok(revision)) => ("200 OK", Some(json!({"status":"ok", "revision":revision}))),
                 _ => ("500 Internal Server Error", None),
             }

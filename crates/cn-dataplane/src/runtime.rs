@@ -52,7 +52,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -287,6 +287,7 @@ pub struct ProxyRuntime {
     selections: RwLock<BTreeMap<String, String>>,
     // Written only while holding the selections write lock, including no-op pins.
     manual_groups: RwLock<std::collections::BTreeSet<String>>,
+    policy_generation: AtomicU64,
     network_context: RwLock<Option<Arc<NetworkContext>>>,
     dns: RwLock<Option<SharedDns>>,
     bootstrap: RwLock<Arc<BootstrapDns>>,
@@ -324,6 +325,7 @@ impl ProxyRuntime {
             policy: ArcSwap::from_pointee(CompiledPolicy::new(rules, outbounds)),
             selections: RwLock::new(selections),
             manual_groups: RwLock::default(),
+            policy_generation: AtomicU64::new(0),
             network_context: RwLock::new(None),
             dns: RwLock::new(None),
             bootstrap: RwLock::new(Arc::new(BootstrapDns::empty())),
@@ -562,6 +564,7 @@ impl ProxyRuntime {
         let short_sha = &sha[..12.min(sha.len())];
         self.policy
             .store(Arc::new(CompiledPolicy::new(Arc::new(rules), outbounds)));
+        self.policy_generation.fetch_add(1, Ordering::Release);
         self.telemetry.record_event(
             RuntimeEventKind::RulesUpdated,
             "rules",
@@ -759,6 +762,7 @@ impl ProxyRuntime {
             let node_count = outbounds.proxy_node_names().count();
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
+            self.policy_generation.fetch_add(1, Ordering::Release);
             self.telemetry.record_event(
                 RuntimeEventKind::ProfileReloaded,
                 "profile",
@@ -1164,6 +1168,10 @@ impl ProxyRuntime {
         } else {
             Err(ProbeError::ConnectFailed)
         }
+    }
+
+    pub fn policy_generation(&self) -> u64 {
+        self.policy_generation.load(Ordering::Acquire)
     }
 
     pub fn select_group(&self, group: &str, member: &str) -> Result<(), SelectionError> {
