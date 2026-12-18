@@ -17,6 +17,10 @@ Use cn dns cache --http-controller ADDR --secret TOKEN to inspect it. Only an
 explicit --clear-upstreams sends a bodyless POST /v2/dns/cache/clear-upstreams.
 It retires bootstrap answers and pooled upstream sessions, retaining existing
 Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
+
+### Offline module review
+
+`cn module apply --preview` returns precedence counts and an opaque `revision`. Repeat the command with `--expect-revision REV` instead of `--preview` to confirm. Changes to the input format, profile bytes, ordered module contents, argument values or rendered YAML require another preview before any profile is printed or saved. Output files must be new. Omitting both flags retains direct application.
 ## 1. Design Principles
 
 1. **Single Rust Source of Truth**: Profile size limits, SHA-256 identity hashing, format parsing, rule evaluation, and error classification live in `cn-client` rather than being duplicated in Swift, Kotlin, or CLI wrappers.

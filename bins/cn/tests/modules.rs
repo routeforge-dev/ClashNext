@@ -56,6 +56,31 @@ fn module_inspect_apply_priority_and_explain() {
     assert_eq!(report["precedence"][0]["duplicate_rule_selectors"], 1);
     assert_eq!(report["precedence"][1]["duplicate_rule_selectors"], 0);
     assert!(!report.to_string().contains("video.example"));
+    let revision = report["revision"].as_str().unwrap();
+    let reviewed = path("reviewed.yaml");
+    let confirm = |first: &str, second: &str| {
+        cn(&["module", "apply", "--profile", &path("profile.yaml"), "--module", &path(first),
+            "--module", &path(second), "--expect-revision", revision, "--output", &reviewed])
+    };
+    let stale = |result: std::process::Output| {
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("preview again"));
+        assert!(result.stdout.is_empty());
+        assert!(!std::path::Path::new(&reviewed).exists());
+    };
+    stale(confirm("ads.sgmodule", "video.yaml"));
+    fs::write(path("profile.yaml"), format!("# changed\n{PROFILE}")).unwrap();
+    stale(confirm("video.yaml", "ads.sgmodule"));
+    fs::write(path("profile.yaml"), PROFILE).unwrap();
+    fs::write(path("video.yaml"), format!("{EGERN_MODULE}# changed\n")).unwrap();
+    stale(confirm("video.yaml", "ads.sgmodule"));
+    fs::write(path("video.yaml"), EGERN_MODULE).unwrap();
+    let single: Value = serde_json::from_slice(&cn(&["module", "apply", "--profile",
+        &path("profile.yaml"), "--module", &path("ads.sgmodule"), "--preview"]).stdout).unwrap();
+    stale(cn(&["module", "apply", "--profile", &path("profile.yaml"), "--module",
+        &path("ads.sgmodule"), "--arg", "policy=DIRECT", "--expect-revision",
+        single["revision"].as_str().unwrap()]));
+    assert!(confirm("video.yaml", "ads.sgmodule").status.success());
     assert!(!cn(&["module", "inspect", "--module", &path("ads.sgmodule"),
         "--arg", "policy=DIRECT", "--arg", "policy=REJECT"]).status.success());
     for existing in ["profile.yaml", "ads.sgmodule"] {
