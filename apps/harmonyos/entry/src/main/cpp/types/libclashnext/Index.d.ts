@@ -19,3 +19,5 @@ export const snapshot: () => string;
 export const stop: () => void;
 export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;
+/** Live TUN only. Asynchronous A (1), AAAA (28) or existing Fake-IP mapping (12). */
+export const dnsQuery: (name: string, kind: number) => Promise<string>;

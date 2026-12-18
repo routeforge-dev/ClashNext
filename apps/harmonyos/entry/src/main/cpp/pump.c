@@ -82,6 +82,15 @@ done:
     return started;
 }
 
+// Capture the numeric ID before queuing work. Rust retains the matching session
+// during the call, or rejects a closed ID; a restart cannot retarget the query.
+uint64_t pump_running_handle(void) {
+    pthread_mutex_lock(&lifecycle);
+    CNTunHandle handle = atomic_load(&running) ? session : 0;
+    pthread_mutex_unlock(&lifecycle);
+    return handle;
+}
+
 char *pump_snapshot(void) {
     pthread_mutex_lock(&lifecycle);
     // A prepared session can be inspected before the system installs routes.
