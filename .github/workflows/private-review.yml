@@ -11,6 +11,11 @@ on:
         description: Successful same-commit notarized macOS build
         type: string
         required: true
+      mac_artifact:
+        description: Select single for a single-strategy build, or the exact strategy from a dual build
+        type: choice
+        options: [single, adhoc-archive, register-device]
+        default: single
       ios_run_id:
         description: Successful same-commit signed and validated IPA build
         type: string
@@ -45,6 +50,7 @@ jobs:
         env:
           RELEASE_COMMIT: ${{ github.sha }}
           MAC_RUN_ID: ${{ inputs.mac_run_id }}
+          MAC_ARTIFACT: ${{ inputs.mac_artifact }}
           IOS_RUN_ID: ${{ inputs.ios_run_id }}
           HARMONY_RUN_ID: ${{ inputs.harmony_run_id }}
           GH_TOKEN: ${{ github.token }}
