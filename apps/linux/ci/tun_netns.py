@@ -205,20 +205,21 @@ def dns_traffic(logs, active):
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
         for qtype in (1, 28):
             for uid, host, zone in ((UID, DNS_PEER, b"main"), (UID, DNS_PEER, b"corp"),
-                                    (UID + 1, DNS_PEER, b"corp"), (UID, STUB, b"corp")):
+                                    (UID + 1, DNS_PEER, b"corp"), (UID, STUB, b"corp"),
+                                    (UID + 1, STUB, b"corp")):
                 # Unique labels prevent a cache hit from hiding the actual upstream.
                 name = b"\x10" + os.urandom(8).hex().encode() + b"\x04" + zone + b"\x04test\0"
                 question = name + struct.pack("!HH", qtype, 1)
                 query = os.urandom(2) + struct.pack("!5H", 0x100, 1, 0, 0, 0) + question
                 with inside(HOST, uid, GID):
                     reply = dns_exchange(host, kind, query)
-                intercepted = active and uid == UID and host != STUB
+                intercepted = active and uid == UID
                 port = (5354 if zone == b"corp" else 5353) if intercepted else 53
                 # The TUN terminates client TCP; configured plain upstreams use UDP.
                 tcp = 10 if kind == socket.SOCK_STREAM else 0
                 event = DNS_PORTS[port] + (0 if intercepted else tcp)
                 observed = dns_counts(upstream), dns_counts(stub)
-                expected = Counter([event]), Counter([1 + tcp] if host == STUB else [])
+                expected = Counter([event]), Counter([1 + tcp] if host == STUB and not intercepted else [])
                 case = (active, uid, host, kind, qtype, zone, port)
                 assert observed == expected, (case, observed, expected)
                 ident, flags, questions, answers, _, _ = struct.unpack("!6H", reply[:12])
@@ -346,7 +347,8 @@ def worker():
 
 def routes():
     return tuple(ip("-N", family, *args) for family in ("-4", "-6")
-                 for args in (("rule", "show"), ("route", "show", "table", "all")))
+                 for args in (("rule", "show"), ("route", "show", "table", "all"))) + (
+                     run("ip", "netns", "exec", HOST, "nft", "list", "tables"),)
 
 
 def restored(before):
