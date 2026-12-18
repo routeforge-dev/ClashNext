@@ -103,6 +103,19 @@ enum Command {
     Mode(live_cli::ModeArgs),
     /// List policy groups or switch a group's selected member on a live runtime.
     Groups(live_cli::GroupsArgs),
+    /// Remove saved choices for one local subscription without opening a listener.
+    ClearSelections {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        selection_id: String,
+        #[arg(long, conflicts_with = "expect_revision", required_unless_present = "expect_revision")]
+        review: bool,
+        #[arg(long)]
+        expect_revision: Option<String>,
+    },
     /// List outbound nodes with 4-metric health, RTTs, failure counts, and exit observations.
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
@@ -1071,6 +1084,12 @@ fn run() -> Result<Option<Value>, String> {
         }
         Command::Mode(args) => live_cli::run_mode(args),
         Command::Groups(args) => live_cli::run_groups(args),
+        Command::ClearSelections { profile, state_dir, selection_id, review, expect_revision } => {
+            let revision = selections::clear_offline(&state_dir, &profile, &selection_id, expect_revision.as_deref())
+                .map_err(|_| "selection state unavailable or changed; review again")?;
+            Ok(Some(if review { json!({"status":"reviewed", "revision":revision}) }
+                else { json!({"status":"cleared"}) }))
+        }
         Command::Nodes(args) => live_cli::run_nodes(args),
         Command::Connections(args) => live_cli::run_connections(args),
         Command::Requests(args) => live_cli::run_requests(args),
