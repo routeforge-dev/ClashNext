@@ -31,17 +31,57 @@ class FixtureInstrumentation : Instrumentation() {
             val source = Profile(0, original.encodeToByteArray(), org.json.JSONObject())
             check(preferences.compose(source).bytes === source.bytes)
             update(null) { it.copy(ipv6 = false) }
-            val servers = listOf("192.168.1.1", "https://1.1.1.1/dns-query")
-            update(source) { it.copy(servers = servers) }
+            val servers = "192.168.1.1\nhttps://1.1.1.1/dns-query"
+            update(source) { it.edit(DnsField.Servers, servers) }
             val saved = RuntimePreferences(dir).snapshot().value
-            check(saved.ipv6 == false && saved.servers == servers)
+            check(saved.ipv6 == false && saved.dns[DnsField.Servers] == servers && "192.168" !in saved.toString())
             val runtime = preferences.compose(source)
             check(runtime.format == 0 && !runtime.bytes.contentEquals(source.bytes))
             check(source.bytes.decodeToString() == original)
             val before = file.readBytes()
-            check(runCatching { update(source) { it.copy(servers = listOf("not a server")) } }.isFailure)
-            check(file.readBytes().contentEquals(before))
-            update(source) { it.copy(servers = emptyList()) }
+            for ((field, value) in listOf(
+                DnsField.Servers to "not a server",
+                DnsField.Direct to "bad://invalid",
+                DnsField.Bootstrap to "https://1.1.1.1/dns-query",
+                DnsField.Hosts to "a.example=192.0.2.8\na.example=192.0.2.9",
+                DnsField.Policy to "a.example=127.0.0.1:5454\na.example=127.0.0.1:5353",
+                DnsField.Policy to "bad.example=bad://invalid",
+                DnsField.Range4 to "not-a-cidr", DnsField.Range6 to "198.18.0.0/15",
+                DnsField.Listen to "0.0.0.0:1053", DnsField.Listen to "127.0.0.1:0",
+            )) {
+                check(runCatching { update(source) { it.edit(field, value) } }.isFailure)
+                check(file.readBytes().contentEquals(before))
+            }
+            update(source) { it.copy(enabled = false) }
+            val disabled = file.readBytes()
+            for (bad in listOf("bad name = 192.0.2.1", "a.test = bad alias", "A.test = 192.0.2.1\na.test = 192.0.2.2")) {
+                check(runCatching { update(source) { it.edit(DnsField.Hosts, bad) } }.isFailure)
+                check(file.readBytes().contentEquals(disabled))
+            }
+            update(source) { it.copy(enabled = null) }
+            val fields = mapOf(
+                DnsField.Direct to "127.0.0.1:5354", DnsField.Bootstrap to "127.0.0.1:5355",
+                DnsField.Hosts to "v4.example = 192.0.2.8", DnsField.Policy to "*.example.org = 127.0.0.1:5454",
+                DnsField.Range4 to "198.18.0.0/15", DnsField.Range6 to "fc00::/18",
+                DnsField.Filter to "*.lan\n*.local", DnsField.Listen to "127.0.0.1:1053",
+            )
+            val staleDns = preferences.snapshot()
+            for ((field, value) in fields) update(source) { it.edit(field, value) }
+            update(source) { it.copy(excludeSimple = false) }
+            val advanced = RuntimePreferences(dir).snapshot().value
+            check(advanced.excludeSimple == false && advanced.dns == fields + (DnsField.Servers to servers))
+            check(runCatching { preferences.update(source, staleDns) { it.edit(DnsField.Listen, null) } }
+                .exceptionOrNull() is SettingsConflict)
+            check(preferences.snapshot().value == advanced)
+            update(source) { it.edit(DnsField.Filter, "") }
+            check(org.json.JSONObject(file.readText()).getJSONArray("dns.fake-ip-filter").length() == 0)
+            for (field in fields.keys) {
+                update(source) { it.edit(field, null) }
+                val json = org.json.JSONObject(file.readText())
+                check(!json.has(field.key) && json.get("dns.x-clashnext-exclude-simple-hostnames") == false)
+            }
+            update(source) { it.copy(excludeSimple = null) }
+            update(source) { it.edit(DnsField.Servers, null) }
             val remaining = org.json.JSONObject(file.readText())
             check(remaining.length() == 1 && remaining.get("dns.ipv6") == false)
             update(source) { it.copy(ipv6 = null) }
@@ -104,6 +144,8 @@ class FixtureInstrumentation : Instrumentation() {
             check(!preferences.compose(source).bytes.contentEquals(source.bytes))
 
             for (invalid in listOf("""{"unknown":true}""", """{"mode":"bad"}""", """{"mode":"direct","mode":"rule"}""",
+                                   """{"hosts":{"a.test":"192.0.2.1","a.test":"192.0.2.2"}}""",
+                                   """{"dns.nameserver-policy":{"a.test":"127.0.0.1","a.test":"127.0.0.2"}}""",
                                    """{"ipv6":"false"}""", """{"dns.ipv6":null}""")) {
                 file.writeText(invalid)
                 check(runCatching { preferences.compose(source) }.isFailure)
@@ -148,11 +190,23 @@ class FixtureInstrumentation : Instrumentation() {
                 val pool = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
                     .getJSONObject("takeover").getJSONObject("fake_ip_pool")
                 check(pool.getLong("ipv4_used") == 0L && pool.getLong("ipv6_used") == 0L)
+                val changed = preferences.update(source, preferences.snapshot()) {
+                    it.edit(DnsField.Hosts, "v4.example = 192.0.2.45\nv6.example = 2001:db8::44")
+                }
+                check(changed.value.dns.containsKey(DnsField.Hosts))
+                check("192.0.2.44" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
                 session.stopping = true
                 check(session.queryDns("v4.example", DnsKind.A) == null)
             }
+            inspect { session, _ ->
+                check("192.0.2.45" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
+                preferences.update(source, preferences.snapshot()) { it.edit(DnsField.Hosts, null) }
+                check("192.0.2.45" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
+            }
+            check(preferences.compose(source).bytes === source.bytes)
             preferences.update(source, preferences.snapshot()) { it.copy(ipv6 = false) }
             inspect { session, _ ->
+                check("192.0.2.44" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
                 check("已禁用 AAAA" in checkNotNull(session.queryDns("v6.example", DnsKind.AAAA)))
             }
             preferences.update(source, preferences.snapshot()) { it.copy(enabled = false) }

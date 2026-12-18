@@ -46,10 +46,11 @@ def exercise_dns(scope):
 
     enter('v4.example')
     fixture.click('查询')
-    fixture.app('真实地址 / 192.0.2.44')
+    expected = '192.0.2.44' if scope == '本地端口' else '192.0.2.45'
+    fixture.app('真实地址 / ' + expected)
     fixture.click('AAAA')
     fixture.app('v4.example')
-    if any('192.0.2.44' in fixture.label(n) for n in fixture.tree()):
+    if any(expected in fixture.label(n) for n in fixture.tree()):
         raise RuntimeError('Stale A answer after switching to AAAA')
     fixture.click('查询')
     fixture.app('AAAA / 没有此类型的记录')
@@ -58,6 +59,20 @@ def exercise_dns(scope):
     fixture.click('查询')
     fixture.app('Fake-IP 反查 / 未找到映射')
     fixture.click('关闭')
+
+    # The next session is the VPN. Only it should load the new local hosts entry.
+    override = scope == '本地端口'
+    fixture.click('静态主机 / ' + ('跟随订阅' if override else '已覆盖 1 项'), scroll=True)
+    fixture.app('网络与 DNS / 当前连接已加载')
+    if override:
+        enter('v4.example=192.0.2.45')
+        fixture.click('保存此项', scroll=True)
+    else:
+        fixture.app('v4.example = 192.0.2.45')
+        fixture.click('跟随订阅')
+    fixture.app('网络与 DNS 设置已保存，待重连。')
+    fixture.click('关闭')
+    fixture.app('静态主机 / ' + ('已覆盖 1 项' if override else '跟随订阅'))
 
 
 def check_home_width(dp):
