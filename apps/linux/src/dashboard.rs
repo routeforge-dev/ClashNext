@@ -186,6 +186,10 @@ enum Message {
     DnsDiscard,
     DnsSave,
     DnsSaved(Result<dns::Replacement, &'static str>),
+    DnsName(String),
+    DnsKind(&'static str),
+    QueryDns,
+    DnsResult(u64, String),
     EditMode(ModeEdit),
     ModeSaved(ModeEdit, bool, Result<dns::Replacement, &'static str>),
     RequestTun,
@@ -238,6 +242,35 @@ enum Message {
     Quit,
 }
 
+struct DnsQuery {
+    name: String,
+    kind: &'static str,
+    revision: u64,
+    pending: bool,
+    result: String,
+}
+
+impl Default for DnsQuery {
+    fn default() -> Self {
+        Self { name: String::new(), kind: "A", revision: 0, pending: false, result: String::new() }
+    }
+}
+
+impl DnsQuery {
+    fn invalidate(&mut self) {
+        self.revision += 1;
+        self.pending = false;
+        self.result.clear();
+    }
+
+    fn finish(&mut self, revision: u64, result: String) {
+        if self.pending && revision == self.revision {
+            self.result = result;
+            self.pending = false;
+        }
+    }
+}
+
 struct Dashboard {
     runtime: Arc<ProxyRuntime>,
     sample: RuntimeSnapshotV2,
@@ -252,6 +285,7 @@ struct Dashboard {
     settings: dns::Settings,
     dns_draft: dns::Settings,
     dns_note: &'static str,
+    query: DnsQuery,
     preview: Option<Source>,
     sync: sync::Form,
     managed: Option<profile::Managed>,
@@ -320,6 +354,7 @@ pub fn run(
                 dns_draft: settings.clone(),
                 settings,
                 dns_note: "",
+                query: DnsQuery::default(),
                 managed,
                 preview: None,
                 sync: sync::Form::default(),
@@ -441,6 +476,7 @@ impl Dashboard {
         self.tun_confirm = false;
         if let Some(pending) = self.pending_mode.take() { self.mode_note = pending.failed(); }
         if self.tun.take().is_some() {
+            self.query.invalidate();
             self.proxy_note = "已断开增强模式，服务将回收路由。".into();
             self.publish_takeover();
         }
@@ -595,6 +631,41 @@ impl Dashboard {
         self.offline() && !self.probing && !self.reading && self.draft.is_none() && self.preview.is_none()
     }
 
+    fn can_query(&self) -> bool {
+        !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
+            && (self.tun.is_none() || self.sample.takeover.tun_active)
+    }
+
+    fn query_dns(&mut self) -> Task<Message> {
+        self.query.invalidate();
+        let name = self.query.name.trim();
+        if name.len() > 255 {
+            self.query.result = "查询内容不能超过 255 字节。".into();
+            return Task::none();
+        }
+        let kind = self.query.kind;
+        let revision = self.query.revision;
+        self.query.pending = true;
+        if let Some(tun) = &self.tun {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if !tun.send(tun_client::Command::Query(name.to_owned(), kind, tx)) {
+                self.query.finish(revision, "增强模式忙，请稍后重试。".into());
+                return Task::none();
+            }
+            return Task::perform(async move {
+                match rx.await {
+                    Ok(report) => dns::describe(&report),
+                    Err(_) => "增强模式连接已中断。".into(),
+                }
+            }, move |result| Message::DnsResult(revision, result));
+        }
+        let runtime = self.runtime.clone();
+        let name = name.to_owned();
+        Task::perform(async move {
+            dns::describe(&runtime.dns_report(&name, kind).await)
+        }, move |result| Message::DnsResult(revision, result))
+    }
+
     fn file_review_pending(&self) -> bool {
         self.draft.is_none() && self.preview.is_some()
     }
@@ -634,6 +705,16 @@ impl Dashboard {
                     return self.update(Message::Service(service::Action::Status));
                 }
             }
+            Message::DnsName(name) if !self.query.pending => {
+                self.query.name = name;
+                self.query.invalidate();
+            }
+            Message::DnsKind(kind) if !self.query.pending => {
+                self.query.kind = kind;
+                self.query.invalidate();
+            }
+            Message::QueryDns if self.can_query() => return self.query_dns(),
+            Message::DnsResult(revision, result) => self.query.finish(revision, result),
             Message::OutboundIpv6(value) => {
                 self.dns_draft.outbound_ipv6 = value;
                 return self.update(Message::DnsSave);
@@ -670,6 +751,7 @@ impl Dashboard {
                         for (group, member) in self.runtime.snapshot().selections {
                             let _ = next.runtime.select_group(&group, &member);
                         }
+                        self.query.invalidate();
                         self.runtime = next.runtime;
                         self.config = next.config;
                         self.settings = next.settings;
@@ -719,6 +801,7 @@ impl Dashboard {
                 let selected = self.runtime.snapshot().selections.into_iter().collect();
                 match tun_client::Session::connect(self.config.format, self.config.bytes.clone(), self.runtime.routing_mode(), selected) {
                     Ok(session) => {
+                        self.query.invalidate();
                         self.tun = Some(session);
                         self.trace.clear();
                         self.proxy_note = "正在等待增强模式服务就绪…".into();
@@ -1072,11 +1155,11 @@ impl Dashboard {
                                 if let Some(document) = managed {
                                     let raw = profile::parse(source.0, &source.1)?;
                                     let outcome = document.commit(&source.1, |verified| {
-                                        verified == &raw && runtime.reload_profile(&ir).is_ok()
+                                        verified == &raw && dns::reload(&runtime, &ir).is_ok()
                                     })?;
                                     return Ok((source, config, Some(outcome)));
                                 }
-                                runtime.reload_profile(&ir).map_err(|_| "内核拒绝配置")?;
+                                dns::reload(&runtime, &ir)?;
                                 Ok((source, config, None))
                             })
                             .await
@@ -1110,6 +1193,7 @@ impl Dashboard {
                                 "已应用预览的配置，仅本次会话。"
                             }
                         };
+                        self.query.invalidate();
                         self.source = source;
                         self.mode_note = "";
                         let port_changed = self.config.port != config.port;
@@ -1857,8 +1941,33 @@ impl Dashboard {
         .spacing(12)
     }
 
-    fn advanced(&self) -> Column<'_, Message> {
+    fn query_panel(&self) -> Element<'_, Message> {
+        let query = &self.query;
+        let choice = |label, kind| action(label, Tone::PanelChoice(query.kind == kind),
+            (!query.pending && query.kind != kind).then_some(Message::DnsKind(kind)));
+        let target = if query.kind == "reverse" { "Fake-IP 地址" } else { "域名" };
+        let field = input(target, &query.name);
+        let submit = self.can_query().then_some(Message::QueryDns);
         let t = &self.sample.takeover;
+        let scope = if t.tun_active { "增强模式" } else if self.tun.is_some() { "增强模式连接中" } else { "本地运行时" };
+        panel(column![
+            heading("DNS / FAKE-IP", "DNS 查询与 Fake-IP", 20),
+            caption(format!("{scope} / DNS {} / 嗅探 {}", enabled(t.dns_enabled), enabled(t.sniff_enabled))),
+            row![choice("A", "A"), choice("AAAA", "AAAA"), choice("Fake-IP 反查", "reverse")].spacing(8),
+            row![
+                ui::with_submit(if query.pending { field } else { field.on_input(Message::DnsName) }, submit.clone()),
+                action("查询", Tone::Primary, submit),
+            ].spacing(8),
+            if query.pending { empty("正在查询…") }
+            else if query.result.is_empty() { empty("查询结果将在此显示。") }
+            else { record(mono(query.result.as_str())) },
+            record(caption(t.fake_ip_pool.as_ref().map(|p| format!(
+                "IPv4 {}/{} / IPv6 {}/{}", p.ipv4_used, p.ipv4_capacity, p.ipv6_used, p.ipv6_capacity
+            )).unwrap_or_else(|| "无活动 Fake-IP 池".into()))),
+        ])
+    }
+
+    fn advanced(&self) -> Column<'_, Message> {
         let mapping = self
             .runtime
             .dns()
@@ -1884,28 +1993,9 @@ impl Dashboard {
                 } else {
                     record(mono(&self.trace))
                 },
+                record(caption(format!("本地 Fake-IP 映射 / {}", mapping.as_deref().unwrap_or("无匹配")))),
             ]),
-            panel(column![
-                heading("DNS / FAKE-IP", "DNS 与 Fake-IP", 20),
-                record(caption(format!(
-                    "DNS {} / 嗅探 {}",
-                    enabled(t.dns_enabled),
-                    enabled(t.sniff_enabled)
-                ))),
-                record(caption(format!(
-                    "映射查询 / {}",
-                    mapping.as_deref().unwrap_or("无匹配")
-                ))),
-                record(caption(
-                    t.fake_ip_pool
-                        .as_ref()
-                        .map(|p| format!(
-                            "IPv4 {}/{} / IPv6 {}/{}",
-                            p.ipv4_used, p.ipv4_capacity, p.ipv6_used, p.ipv6_capacity
-                        ))
-                        .unwrap_or_else(|| "无活动 Fake-IP 池".into())
-                )),
-            ]),
+            self.query_panel(),
             panel(column![
                 heading("PROFILE CHECK", "配置体检", 20),
                 caption("本地配置文件路径"),
@@ -2099,6 +2189,19 @@ fn startup_proxy_note(backend: system_proxy::Backend) -> String {
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[test]
+    fn late_dns_reply_cannot_replace_a_query_from_another_runtime() {
+        let mut query = DnsQuery { pending: true, ..Default::default() };
+        let local = query.revision;
+        query.invalidate();
+        query.pending = true;
+        query.finish(local, "192.0.2.1".into());
+        assert!(query.pending && query.result.is_empty());
+        query.finish(query.revision, "2001:db8::1".into());
+        assert!(!query.pending);
+        assert_eq!(query.result, "2001:db8::1");
+    }
 
     #[tokio::test]
     async fn enhanced_switch_requires_command_and_snapshot_agreement_before_mirroring() {
