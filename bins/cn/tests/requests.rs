@@ -155,7 +155,8 @@ rules:
     let req = &requests[0];
     assert_eq!(req["protocol"], "http");
     assert_eq!(req["method"], "GET");
-    assert_eq!(req["url"], ok_url);
+    assert_eq!(req["url"], format!("http://{origin}/hello"));
+    assert!(!doc.to_string().contains("?x=1"));
     assert_eq!(req["user_agent"], "Mozilla/5.0 (cn-test)");
     assert_eq!(req["rule"], "PROTOCOL[2]");
     assert_eq!(req["node"], "DIRECT");
@@ -178,7 +179,7 @@ rules:
     );
     assert_eq!(limited[0]["url"], format!("http://{origin}/more/2"));
     let human = String::from_utf8(run_cn(&["requests", "--control", &control]).stdout).unwrap();
-    assert!(human.contains("/hello?x=1"), "{human}");
+    assert!(human.contains("/hello") && !human.contains("?x=1"), "{human}");
     assert!(human.contains("PROTOCOL[2]"), "{human}");
 
     let status: Value =
