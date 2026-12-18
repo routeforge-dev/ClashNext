@@ -273,13 +273,16 @@ struct MacRouteStatusMenu: View {
                     InstrumentRule()
                     InstrumentEyebrow("ROUTING")
                     RoutingModeSelectorStrip(store: store)
+                    SelectionStatusView(store: store)
                     if let group = store.snapshot?.orderedGroups.first(where: { $0.isSelectable }) {
-                        Picker(group.name, selection: Binding(
+                        Picker("临时 / \(group.name)", selection: Binding(
                             get: { group.now },
                             set: { member in Task { await store.selectGroupMember(group: group.name, member: member) } }
                         )) {
                             ForEach(group.all, id: \.self) { member in Text(member).tag(member) }
                         }.pickerStyle(.menu)
+                        .disabled(!store.canSelectMember)
+                        SaveGroupSelectionRow(store: store, group: group)
                     }
                     Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
                         .buttonStyle(InstrumentButtonStyle()).disabled(!store.isLocalRuntimeRunning)

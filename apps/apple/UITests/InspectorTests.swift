@@ -132,6 +132,13 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(savedMode.label, savedLabel)
         }
 
+        try selectTab("策略", in: app)
+        let saveMember = app.buttons["save-group-member"].firstMatch
+        XCTAssertTrue(saveMember.waitForExistence(timeout: 10))
+        XCTAssertTrue(saveMember.label.contains("当前选择"))
+        XCTAssertFalse(app.buttons["clear-subscription-selections"].firstMatch.exists)
+        try selectTab("首页", in: app)
+
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
         tapMakingVisible(app.buttons["home-活跃连接"].firstMatch, in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))

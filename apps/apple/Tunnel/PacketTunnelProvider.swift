@@ -215,6 +215,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let sniff = UInt8(sniffInt)
 
+        guard let sourceID = config?["selectionSourceID"] as? String else {
+            throw Failure.configuration("请在 ClashNext 中重新连接以确认订阅来源。")
+        }
+        let selections: Data
+        let expected: [String: String]
         let formatRaw = (config?["format"] as? NSNumber)?.uint32Value ?? CN_FORMAT_CLASH
         guard formatRaw <= CN_FORMAT_SINGBOX else { throw Failure.configuration("invalid profile format") }
         #if os(macOS) && CN_MACOS_DIRECT
@@ -223,6 +228,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let format = formatRaw
         let configuredCnrb: String? = nil
         let savedMode = options?["expectedMode"] as? String
+        guard options?["selectionSourceID"] as? String == sourceID,
+              let payload = options?["CNSelections"] as? Data, (1...65536).contains(payload.count),
+              let choices = try? JSONDecoder().decode([String: String].self, from: payload),
+              (try? PolicySelections.payload(choices)) == payload else {
+            throw Failure.configuration("请在 ClashNext 中检查已保存的策略组选择。")
+        }
+        selections = payload
+        expected = choices
         #else
         // Recompose from the Keychain source even for on-demand, widget and intent starts.
         let runtime: RuntimeProfile
@@ -230,7 +243,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let preferences = RuntimePreferences(file: try RuntimePreferences.appFile(requireGroup: true))
             runtime = try preferences.compose(format: formatRaw, bytes: source,
                                               cnrbPath: config?["cnrbPath"] as? String)
-        } catch { throw Failure.configuration("invalid local runtime settings") }
+            let saved = try PolicySelections(preferences: preferences, sourceID: sourceID).load()
+            guard let payload = saved.payload, let choices = saved.choices else { throw RuntimePreferences.Failure.invalid }
+            selections = payload
+            expected = choices
+        } catch { throw Failure.configuration("请在 ClashNext 中检查运行设置和已保存的策略组选择。") }
         let data = runtime.bytes
         let format = runtime.format
         let configuredCnrb = runtime.cnrbPath
@@ -245,37 +262,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let openedHandle: CNTunHandle = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
-            if let activeCnrbPath {
-                let pathBytes = Array(activeCnrbPath.utf8)
-                let withMmap = pathBytes.withUnsafeBufferPointer { pathBuf in
-                    cn_tun_open_with_protect(
-                        profilePtr,
-                        raw.count,
-                        pathBuf.baseAddress,
-                        pathBuf.count,
-                        mtu,
-                        sniff,
-                        nil,
-                        nil
-                    )
+            return selections.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
+                let choices = pins.bindMemory(to: UInt8.self).baseAddress
+                if let activeCnrbPath {
+                    let mapped = Array(activeCnrbPath.utf8).withUnsafeBufferPointer { path in
+                        cn_tun_open_with_protect_and_selections(profilePtr, raw.count, path.baseAddress,
+                            path.count, mtu, sniff, nil, nil, choices, pins.count)
+                    }
+                    if mapped != 0 { return mapped }
                 }
-                if withMmap != 0 {
-                    return withMmap
-                }
+                return cn_tun_open_with_protect_and_selections(profilePtr, raw.count, nil, 0,
+                    mtu, sniff, nil, nil, choices, pins.count)
             }
-            return cn_tun_open_with_protect(
-                profilePtr,
-                raw.count,
-                nil,
-                0,
-                mtu,
-                sniff,
-                nil,
-                nil
-            )
         }
 
         guard openedHandle != 0 else {
+            if !expected.isEmpty { throw Failure.configuration("已保存的选择可能失效。请在策略页检查或恢复订阅默认值。") }
             throw Failure.session
         }
         // Only this start's explicit option may override the composed profile, never an old VPN preference.
@@ -304,6 +306,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let origin: String
             let mode: String
             let takeover: Takeover
+            struct Group: Decodable { let kind, now: String }
+            let groups: [String: Group]
         }
         let snapshotData = Data(bytes: raw, count: strlen(raw))
         let expectedMode = temporaryMode ?? savedMode
@@ -312,6 +316,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               snapshot.status == "ok", snapshot.origin == "live_runtime",
               ["rule", "global", "direct"].contains(snapshot.mode),
               expectedMode == nil || snapshot.mode == expectedMode,
+              expected.allSatisfy({ key, member in
+                  snapshot.groups[key]?.kind == "select" && snapshot.groups[key]?.now.utf8.elementsEqual(member.utf8) == true
+              }),
               snapshot.takeover.tun_active, snapshot.takeover.dns_enabled else { throw Failure.session }
         buffer = Array(repeating: 0, count: Int(mtu))
 
@@ -417,7 +424,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
             }
             if rc == 0 {
-                return Self.jsonBytes(["status": "ok", "group": group, "member": member])
+                return snapshot(handle)
             }
             return Self.jsonBytes(["status": "error", "code": rc, "error": ["category": "select_group_failed"]])
 

@@ -1,4 +1,5 @@
 import CNProfile
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -126,20 +127,41 @@ struct RuntimePreferences: Sendable {
 
     private var isLocal: Bool { file.isFileURL && (file.host?.isEmpty != false || file.host == "localhost") }
 
+    fileprivate enum Contents: Equatable, Sendable {
+        case missing
+        case bytes(Data)
+        case damaged(inode: UInt64, size: Int64, seconds: Int, nanoseconds: Int)
+    }
+
     private func read() throws -> Data {
+        switch try readFile() {
+        case .missing: return Data("{}".utf8)
+        case .bytes(let data): return data
+        case .damaged: throw Failure.invalid
+        }
+    }
+
+    fileprivate func readFile(limit: Int = 65536, privateFile: Bool = false) throws -> Contents {
         guard isLocal else { throw Failure.invalid }
         let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
-            if errno == ENOENT { return Data("{}".utf8) }
+            if errno == ENOENT { return .missing }
             throw Failure.invalid
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
-              (1...65536).contains(info.st_size),
-              let data = try handle.read(upToCount: 65537), data.count == info.st_size else { throw Failure.invalid }
-        return data
+              !privateFile || (info.st_nlink == 1 && info.st_uid == geteuid()) else { throw Failure.invalid }
+        // Never parse an oversized or exposed record. Explicit offline reset still needs a
+        // version to compare under the lock, without loading unbounded bytes into memory.
+        if info.st_size > limit || (privateFile && info.st_mode & 0o077 != 0) {
+            return .damaged(inode: info.st_ino, size: info.st_size,
+                            seconds: info.st_ctimespec.tv_sec, nanoseconds: info.st_ctimespec.tv_nsec)
+        }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count == info.st_size else { throw Failure.invalid }
+        return .bytes(data)
     }
 
     private func snapshot(from data: Data) throws -> Snapshot {
@@ -173,10 +195,19 @@ struct RuntimePreferences: Sendable {
         let data = try JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
         let candidate: Candidate = try report(format: format, bytes: bytes, settings: data, includeProfile: false)
         guard candidate.status == "ok" else { throw Failure.invalid }
+        let confirmed = try replace(data, expected: .bytes(next.data)) { .bytes(try read()) }
+        return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: candidate.settings.mode.value)
+    }
+
+    fileprivate func replace(_ data: Data, expected: Contents, readBack: () throws -> Contents) throws -> Data {
+        guard isLocal else { throw Failure.invalid }
         var directory = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         if directory.lastPathComponent == "LocalPreferences" {
+            let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory,
+                  attributes[.posixPermissions] as? Int == 0o700 else { throw Failure.invalid }
             var flags = URLResourceValues()
             flags.isExcludedFromBackup = true
             try directory.setResourceValues(flags)
@@ -187,9 +218,95 @@ struct RuntimePreferences: Sendable {
         defer { _ = Darwin.close(lock) }
         var info = stat()
         guard fstat(lock, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw Failure.invalid }
-        guard try read() == next.data else { throw Failure.conflict }
-        try data.write(to: file, options: .atomic)
-        guard let confirmed = try? read(), confirmed == data else { throw Failure.unconfirmed }
-        return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: candidate.settings.mode.value)
+        guard try readBack() == expected else { throw Failure.conflict }
+        let temporary = directory.appendingPathComponent(UUID().uuidString)
+        let fd = Darwin.open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else { throw Failure.invalid }
+        defer { _ = Darwin.unlink(temporary.path) }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try output.write(contentsOf: data)
+        try output.synchronize()
+        try output.close()
+        guard Darwin.rename(temporary.path, file.path) == 0 else { throw Failure.invalid }
+        guard case let .bytes(confirmed)? = try? readBack(), confirmed == data else { throw Failure.unconfirmed }
+        return confirmed
+    }
+}
+
+/// Only opaque source IDs cross the VPN preferences boundary. A revision is retained even
+/// after reset, so a stale window cannot win a save → reset → save race.
+struct PolicySelections: Sendable {
+    typealias Failure = RuntimePreferences.Failure
+    private struct Record: Codable {
+        let version: Int
+        let revision: UUID
+        let sourceID: String
+        let choices: [String: String]
+    }
+
+    struct Snapshot: Sendable {
+        let sourceID: String
+        fileprivate let original: RuntimePreferences.Contents
+        // nil = damaged, distinct from a confirmed, empty selection set.
+        let choices: [String: String]?
+        let payload: Data?
+    }
+
+    static func sourceID(_ identity: String) -> String {
+        SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private let storage: RuntimePreferences
+    private let sourceID: String
+
+    init(preferences: RuntimePreferences, sourceID: String) throws {
+        guard sourceID.utf8.count == 64, sourceID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw Failure.invalid }
+        self.sourceID = sourceID
+        storage = RuntimePreferences(file: preferences.file.deletingLastPathComponent()
+            .appendingPathComponent("policy-\(sourceID).json"))
+    }
+
+    private func read() throws -> RuntimePreferences.Contents {
+        try storage.readFile(limit: 65536 + 1024, privateFile: true)
+    }
+
+    private static func encoded<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+
+    private static func validName(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("://") && !name.contains("\0")
+    }
+
+    static func payload(_ choices: [String: String]) throws -> Data {
+        guard choices.allSatisfy({ validName($0.key) && validName($0.value) }) else { throw Failure.invalid }
+        let data = try encoded(choices)
+        guard data.count <= 65536 else { throw Failure.invalid }
+        return data
+    }
+
+    func load() throws -> Snapshot {
+        let original = try read()
+        if case .missing = original {
+            return Snapshot(sourceID: sourceID, original: original, choices: [:], payload: Data("{}".utf8))
+        }
+        // Require the writer's exact representation: never silently collapse duplicate keys.
+        guard case let .bytes(data) = original, let record = try? JSONDecoder().decode(Record.self, from: data),
+              record.version == 1, record.sourceID == sourceID, try Self.encoded(record) == data,
+              let payload = try? Self.payload(record.choices) else {
+            return Snapshot(sourceID: sourceID, original: original, choices: nil, payload: nil)
+        }
+        return Snapshot(sourceID: sourceID, original: original, choices: record.choices, payload: payload)
+    }
+
+    func save(_ choices: [String: String], replacing previous: Snapshot) throws -> Snapshot {
+        guard previous.sourceID == sourceID, previous.choices != nil || choices.isEmpty else { throw Failure.invalid }
+        let payload = try Self.payload(choices)
+        let data = try Self.encoded(Record(version: 1, revision: UUID(), sourceID: sourceID, choices: choices))
+        let confirmed = try storage.replace(data, expected: previous.original, readBack: read)
+        return Snapshot(sourceID: sourceID, original: .bytes(confirmed), choices: choices, payload: payload)
     }
 }
