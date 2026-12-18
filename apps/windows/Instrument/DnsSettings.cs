@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using ClashNext.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 
 namespace ClashNext.Instrument;
 
@@ -31,25 +32,58 @@ public sealed partial class MainWindow
         return new(hash, $"合成配置 · DNS {Label("dns.enable")} / IPv6 {Label("dns.ipv6")}");
     }
 
-    private static int ChoiceIndex(bool? value) => value switch { true => 1, false => 2, null => 0 };
-    private static bool? ChoiceValue(int index) => index switch { 1 => true, 2 => false, 0 => null, _ => throw new InvalidDataException() };
-    private bool DnsDirty => dnsReady && (DnsEnable.SelectedIndex != ChoiceIndex(dns.Enable) ||
-        NodeIpv6.SelectedIndex != ChoiceIndex(dns.OutboundIpv6) ||
-        DnsIpv6.SelectedIndex != ChoiceIndex(dns.Ipv6) || DnsUpstream.Text != dns.Upstream);
+    private string dnsBaseline = "";
+    private string DnsKey => (string)((ComboBoxItem)DnsField.SelectedItem).Tag;
+    private bool DnsDirty => dnsReady && DnsUpstream.Text != dnsBaseline;
 
     private void LoadDns()
     {
         dnsReady = false;
         try { dns = DnsOverrides.Load(DnsFile); dnsUnreadable = false; }
-        catch { dnsUnreadable = true; }
-        DnsEnable.SelectedIndex = ChoiceIndex(dns.Enable);
-        DnsIpv6.SelectedIndex = ChoiceIndex(dns.Ipv6);
-        NodeIpv6.SelectedIndex = ChoiceIndex(dns.OutboundIpv6);
-        DnsUpstream.Text = dns.Upstream;
+        catch { dns = new(); dnsUnreadable = true; }
+        DnsListen.IsChecked = false;
         DnsNote.Text = "";
         dnsSummary = dns.Empty ? "跟随订阅" : "已读取本机偏好";
         Modes.SelectedItem = dnsUnreadable ? null : dns.Mode;
+        if (DnsField.SelectedIndex < 0) DnsField.SelectedIndex = 0;
+        ShowDnsChoices();
+        ShowDnsField();
         dnsReady = true;
+    }
+
+    private void ShowDnsChoices()
+    {
+        foreach (var choice in new[] { DnsEnable, DnsIpv6, NodeIpv6, DnsEnhanced, DnsExcludeSimple })
+            choice.SelectedIndex = dnsUnreadable ? -1 : dns.Read((string)choice.Tag) switch
+            {
+                "true" or "fake-ip" => 1, "false" or "redir-host" => 2, _ => 0
+            };
+    }
+
+    private void ShowDnsField()
+    {
+        string key = DnsKey;
+        string? current = dns.Read(key);
+        string source = dnsUnreadable ? "无法读取" : !dns.Contains(key) ? "跟随订阅" :
+            current == null ? "本机覆写，已隐藏私密地址。保存将替换整项。" : "本机覆写";
+        DnsOrigin.Text = $"{key} │ {source}";
+        var (hint, example) = key switch
+        {
+            "hosts" => ("域名与 IP 或别名的 JSON 映射，域名不能重复。", "{\"local.test\":\"192.0.2.1\"}"),
+            "dns.nameserver-policy" => ("域名与上游的 JSON 映射，域名不能重复。", "{\"*.example.org\":\"127.0.0.1:5353\"}"),
+            "dns.fake-ip-range" => ("IPv4 网段（CIDR）", "198.18.0.0/16"),
+            "dns.fake-ip-range6" => ("IPv6 网段（CIDR）", "fd00::/64"),
+            "dns.fake-ip-filter" => ("每行一条规则，[] 表示空列表。", "*.example.org"),
+            "dns.listen" => ("仅限回环地址和非零端口。保存不会开启监听。", "127.0.0.1:1053"),
+            "dns.default-nameserver" => ("引导解析使用 IP 地址，每行一个或用英文逗号分隔。", "127.0.0.1:5353"),
+            _ => ("每行一个地址或用英文逗号分隔。含逗号的地址请用 JSON 数组。", "127.0.0.1:5353")
+        };
+        DnsHint.Text = hint;
+        DnsUpstream.PlaceholderText = example;
+        AutomationProperties.SetName(DnsUpstream, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
+        AutomationProperties.SetHelpText(DnsUpstream, hint);
+        dnsBaseline = current ?? "";
+        DnsUpstream.Text = dnsBaseline;
     }
 
     private void RequireDnsReviewed()
@@ -60,49 +94,86 @@ public sealed partial class MainWindow
 
     private void PaintDns()
     {
-        bool editable = !busy && !quitting && !runtime.Running && !hadRuntime && !dnsUnreadable && profilePath != null;
+        bool offline = !busy && !quitting && !runtime.Running && !hadRuntime;
+        bool editable = offline && !dnsUnreadable && profilePath != null;
+        bool dirty = DnsDirty;
         DnsUpstream.IsEnabled = editable;
-        DnsEnable.IsEnabled = DnsIpv6.IsEnabled = NodeIpv6.IsEnabled = editable && DnsUpstream.Text == dns.Upstream;
-        DnsClear.IsEnabled = editable && DnsUpstream.Text.Length > 0;
-        DnsSave.IsEnabled = editable && DnsDirty;
-        DnsDiscard.Content = DnsDirty ? "放弃修改" : "重新读取偏好";
-        DnsDiscard.IsEnabled = !busy && !quitting && !runtime.Running && !hadRuntime;
+        DnsField.IsEnabled = !busy && !quitting && !dirty && !dnsUnreadable;
+        DnsEnable.IsEnabled = DnsIpv6.IsEnabled = NodeIpv6.IsEnabled = DnsEnhanced.IsEnabled =
+            DnsExcludeSimple.IsEnabled = editable && !dirty;
+        bool hasDraft = dirty && !string.IsNullOrWhiteSpace(DnsUpstream.Text);
+        DnsClear.IsEnabled = editable && !hasDraft && dns.Contains(DnsKey);
+        DnsSave.IsEnabled = editable && hasDraft;
+        DnsDiscard.Content = dirty ? "放弃修改" : "重新读取偏好";
+        DnsDiscard.IsEnabled = offline;
         DnsStatus.Text = dnsUnreadable ? "无法读取应用偏好，已阻止连接。请检查应用设置文件。" :
-            profilePath == null ? "选择配置后可校验覆写。" : DnsDirty ? "尚未保存，仍使用上一版。请保存或放弃后再连接。" :
-            runtime.Running || hadRuntime ? $"{dnsSummary} · 断开连接后可修改。" : $"{dnsSummary} · 下次连接使用。";
+            profilePath == null ? "选择配置后可校验覆写。" : dirty ? "尚未保存。保存或放弃后可切换选项和连接。" :
+            runtime.Running ? (bool?)sample?["takeover"]?["dns_enabled"] switch
+            {
+                true => "当前连接的 DNS 已生效。断开后可修改。",
+                false => "当前连接未启用 DNS。断开后可修改。",
+                _ => "正在确认当前连接的 DNS 状态。"
+            } : hadRuntime ? "等待断开连接。" : $"{dnsSummary} · 下次连接使用。";
     }
 
-    private void DnsChanged()
+    private void DnsFieldChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!dnsReady || DnsField.SelectedIndex < 0) return;
+        DnsNote.Text = "";
+        ShowDnsField();
+        PaintDns();
+    }
+
+    private async void DnsChoiceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!dnsReady || busy || quitting || DnsDirty || sender is not ComboBox choice || choice.SelectedIndex < 0) return;
+        var key = (string)choice.Tag;
+        string? value = choice.SelectedIndex switch
+        {
+            1 => choice == DnsEnhanced ? "fake-ip" : "true",
+            2 => choice == DnsEnhanced ? "redir-host" : "false",
+            _ => null
+        };
+        if (value != dns.Read(key)) await CommitDns(key, value);
+    }
+
+    private void DnsTextChanging(TextBox sender, TextBoxTextChangingEventArgs e)
     {
         if (!dnsReady || busy || quitting) return;
         DnsNote.Text = "";
         PaintControls();
     }
-    private void DnsChoiceChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!dnsReady || busy || quitting || !DnsDirty || DnsUpstream.Text != dns.Upstream) return;
-        SaveDns(sender, e);
-    }
-    private void DnsTextChanged(object sender, TextChangedEventArgs e) => DnsChanged();
-    private void ClearDnsUpstream(object sender, RoutedEventArgs e) => DnsUpstream.Text = "";
-    private void DiscardDns(object sender, RoutedEventArgs e) { LoadDns(); PaintControls(); }
 
-    private async void SaveDns(object sender, RoutedEventArgs e) => await Action(async () =>
+    private void DiscardDns(object sender, RoutedEventArgs e) { LoadDns(); PaintControls(); }
+    private async void SaveDns(object sender, RoutedEventArgs e) => await CommitDns(DnsKey, DnsUpstream.Text);
+    private async void ClearDns(object sender, RoutedEventArgs e) => await CommitDns(DnsKey, null);
+
+    private Task CommitDns(string key, string? value) => Action(async () =>
     {
-        if (!DnsDirty || dnsUnreadable || profilePath is not string path || hadRuntime || runtime.Running) return;
+        if (dnsUnreadable || profilePath is not string path || hadRuntime || runtime.Running ||
+            (DnsDirty && key != DnsKey)) return;
         DnsNote.Text = "正在校验 DNS 覆写…";
         try
         {
             using var source = File.OpenRead(path);
             if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != reviewedHash ||
-                !dns.Matches(DnsFile)) throw new InvalidDataException();
-            var next = dns.Edit(ChoiceValue(DnsEnable.SelectedIndex), ChoiceValue(DnsIpv6.SelectedIndex),
-                ChoiceValue(NodeIpv6.SelectedIndex), DnsUpstream.Text);
+                !dns.Matches(DnsFile))
+            {
+                DnsNote.Text = "版本冲突，未保存。请重新读取偏好并检查配置。";
+                return;
+            }
+            var next = dns.Edit(key, value);
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
-            dnsSummary = check.Summary;
-            DnsNote.Text = "已保存，待连接。";
+            dnsSummary = dns.Empty ? "跟随订阅" : check.Summary;
+            DnsListen.IsChecked = false;
+            ShowDnsField();
+            DnsNote.Text = value == null ? "此项已恢复跟随订阅，待重连。" : "此项已保存，待重连。";
         }
-        catch { DnsNote.Text = "覆写未保存，已保留上一版。请检查上游地址、配置版本和写入权限。"; }
+        catch (OperationCanceledException) { DnsNote.Text = "校验超时，未保存。请重试。"; }
+        catch (InvalidDataException) { DnsNote.Text = "未确认保存。请检查格式、重复域名或配置版本，必要时重新读取偏好。"; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { DnsNote.Text = "未确认保存。请检查文件权限或重新读取偏好。"; }
+        finally { ShowDnsChoices(); }
     });
 }

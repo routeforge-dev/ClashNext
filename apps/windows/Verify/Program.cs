@@ -161,15 +161,16 @@ try
             "snapshot must match the bound listener");
     }
     File.Delete(settingsPath);
-    var dns = new DnsOverrides(ipv6: false, upstream: "https://1.1.1.1/dns-query");
+    var inherited = new DnsOverrides();
+    var dns = inherited.Edit("dns.ipv6", "false").Edit("dns.nameserver", "https://1.1.1.1/dns-query");
     var sourceBefore = await File.ReadAllBytesAsync(profile);
-    await dns.Save(settingsPath, bytes => Task.FromResult(bytes.Length));
+    await dns.Save(settingsPath, bytes => Task.FromResult(bytes.Length), inherited);
     var saved = await File.ReadAllBytesAsync(settingsPath);
     Require(Encoding.UTF8.GetString(saved) == "{\"dns.ipv6\":false,\"dns.nameserver\":[\"https://1.1.1.1/dns-query\"]}", "sparse DNS settings");
     Require(DnsOverrides.Load(settingsPath).Ipv6 == false, "explicit DNS false");
     try
     {
-        await new DnsOverrides(true, true).Save<int>(settingsPath, _ => throw new InvalidDataException());
+        await dns.Edit("dns.enable", "true").Save<int>(settingsPath, _ => throw new InvalidDataException(), dns);
         throw new Exception("failed validation accepted");
     }
     catch (InvalidDataException) { Require(saved.SequenceEqual(await File.ReadAllBytesAsync(settingsPath)), "DNS rollback"); }
@@ -178,11 +179,11 @@ try
         await composed.Start(profile, sandbox: true, settingsFile: settingsPath);
         Require(composed.Running && sourceBefore.SequenceEqual(await File.ReadAllBytesAsync(profile)), "DNS startup preserves source");
     }
-    await new DnsOverrides().Save(settingsPath, bytes => Task.FromResult(bytes.Length));
+    await inherited.Save(settingsPath, bytes => Task.FromResult(bytes.Length), dns);
     Require(await File.ReadAllTextAsync(settingsPath) == "{}", "clear DNS overrides");
     await File.WriteAllTextAsync(settingsPath, "{\"mode\":\"rule\",\"ipv6\":false,\"dns.fake-ip-filter\":[\"lan.test\"]}");
     var prior = DnsOverrides.Load(settingsPath);
-    var edited = prior.Edit(null, true, prior.OutboundIpv6, "");
+    var edited = prior.Edit("dns.ipv6", "true");
     await edited.Save(settingsPath, bytes => Task.FromResult(bytes.Length), prior);
     var merged = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(settingsPath))!;
     Require((string?)merged["mode"] == "rule" && (bool?)merged["ipv6"] == false && (bool?)merged["dns.ipv6"] == true &&
@@ -193,6 +194,7 @@ try
         throw new Exception("stale writer accepted");
     }
     catch (InvalidDataException) { Require(DnsOverrides.Load(settingsPath).Ipv6 == true, "stale writer rollback"); }
+    await VerifyDnsEdits(settingsPath);
     await VerifyModes(directory, sourceBefore);
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
     {
@@ -207,6 +209,47 @@ try
 }
 finally { Directory.Delete(directory, true); }
 return 0;
+
+static async Task VerifyDnsEdits(string path)
+{
+    const string exclude = "dns.x-clashnext-exclude-simple-hostnames";
+    const string privateSettings = """{"mode":"direct","ipv6":false,"mixed-port":8080,"log-level":"info","dns.nameserver":["https://resolver.test/private-token/dns-query"],"dns.nameserver-policy":{"a.test":"https://resolver.test/dns-query?token=private"}}""";
+    await File.WriteAllTextAsync(path, privateSettings);
+    var before = DnsOverrides.Load(path);
+    Require(before.Read("dns.nameserver") == null && before.Read("dns.nameserver-policy") == null &&
+        before.Contains("dns.nameserver") && before.Contains("dns.nameserver-policy"), "private upstream prefilled or treated as inherited");
+    var changed = before.Edit(exclude, "false").Edit("hosts", "{}").Edit("dns.fake-ip-filter", "[]");
+    await changed.Save(path, bytes => Task.FromResult(bytes.Length), before);
+    var saved = DnsOverrides.Load(path);
+    Require(saved.Read(exclude) == "false" && saved.Read("hosts") == "{}" && saved.Read("dns.fake-ip-filter") == "[]",
+        "explicit false and empty DNS overrides must survive readback");
+    var reset = saved.Edit("hosts", null).Edit(exclude, null).Edit("dns.fake-ip-filter", null);
+    await reset.Save(path, bytes => Task.FromResult(bytes.Length), saved);
+    Require(before.Matches(path) && !DnsOverrides.Load(path).Contains(exclude), "inheritance damaged hidden endpoints or unrelated preferences");
+    var servers = before.Edit("dns.direct-nameserver", "127.0.0.1:53\r\n[::1]:53");
+    await servers.Save(path, bytes => Task.FromResult(bytes.Length), before);
+    Require(DnsOverrides.Load(path).Read("dns.direct-nameserver") == "127.0.0.1:53, [::1]:53", "lost ordered IPv6 resolver");
+    try
+    {
+        await servers.Edit("dns.listen", "[::1]:1053").Save(path, async bytes =>
+        {
+            await File.WriteAllTextAsync(path, privateSettings);
+            return bytes.Length;
+        }, servers);
+        throw new Exception("concurrent DNS change overwritten");
+    }
+    catch (InvalidDataException) { Require(before.Matches(path), "DNS compare-and-replace modified external preferences"); }
+    foreach (var key in new[] { "hosts", "dns.nameserver-policy" })
+    {
+        const string duplicate = """{"a.test":"192.0.2.1","a\u002etest":"192.0.2.2"}""";
+        try { before.Edit(key, duplicate); throw new Exception("duplicate DNS draft accepted"); }
+        catch (InvalidDataException) { }
+        var external = "{\"" + key + "\":" + duplicate + "}";
+        await File.WriteAllTextAsync(path, external);
+        try { DnsOverrides.Load(path); throw new Exception("duplicate saved DNS domain collapsed"); }
+        catch (InvalidDataException) { Require(await File.ReadAllTextAsync(path) == external, "corrupt DNS preferences overwritten"); }
+    }
+}
 
 static async Task VerifyDns(string profile)
 {
@@ -275,7 +318,7 @@ static async Task VerifyModes(string directory, byte[] original)
     }
     catch (InvalidDataException) { Require(DnsOverrides.Load(path).Mode == "rule", "external mode overwritten"); }
     await File.WriteAllBytesAsync(path, preferences.Encode());
-    var withDns = preferences.Edit(null, false, false, "");
+    var withDns = preferences.Edit("dns.ipv6", "false").Edit("ipv6", "false");
     await withDns.Save(path, bytes => Task.FromResult(bytes.Length), preferences);
     using (var next = new Runtime { PersistMode = true })
     {
