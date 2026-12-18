@@ -98,6 +98,38 @@ pub fn read_settings(path: &Path) -> Result<Value, String> {
     parse_settings(&data)
 }
 
+struct DomainMap(Value);
+
+impl<'de> serde::Deserialize<'de> for DomainMap {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Domains;
+        impl<'de> Visitor<'de> for Domains {
+            type Value = DomainMap;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a domain map with unique keys")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<DomainMap, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some((domain, value)) = input.next_entry::<String, String>()? {
+                    if fields.insert(domain, Value::String(value)).is_some() {
+                        return Err(de::Error::custom("duplicate domain"));
+                    }
+                }
+                Ok(DomainMap(Value::Object(fields)))
+            }
+        }
+        input.deserialize_map(Domains)
+    }
+}
+
+pub fn parse_setting_value(key: &str, data: &str) -> Result<Value, String> {
+    if data.len() > SETTINGS_LIMIT { return Err(INVALID.into()); }
+    match key {
+        "hosts" | "dns.nameserver-policy" => serde_json::from_str::<DomainMap>(data).map(|v| v.0),
+        _ => serde_json::from_str(data),
+    }.map_err(|_| INVALID.into())
+}
+
 pub fn parse_settings(data: &[u8]) -> Result<Value, String> {
     if data.len() > SETTINGS_LIMIT { return Err(INVALID.into()); }
     struct SettingsVisitor;
@@ -108,7 +140,11 @@ pub fn parse_settings(data: &[u8]) -> Result<Value, String> {
         }
         fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
             let mut fields = serde_json::Map::new();
-            while let Some((key, value)) = input.next_entry::<String, Value>()? {
+            while let Some(key) = input.next_key::<String>()? {
+                let value = match key.as_str() {
+                    "hosts" | "dns.nameserver-policy" => input.next_value::<DomainMap>()?.0,
+                    _ => input.next_value::<Value>()?,
+                };
                 if fields.insert(key, value).is_some() {
                     return Err(de::Error::custom("duplicate setting"));
                 }
