@@ -131,6 +131,10 @@ choose an ID or file. No subscription contents or endpoints are stored.
 While a selection ID is active, PUT /configs accepts only an empty body or empty
 object to reload the original host source. Start a new session with a distinct
 ID to switch subscriptions. Reload invalidates all outstanding selection tokens.
+Windows keeps a temporary switch separate from saving a member. It checks both
+the accepted revision and the live member before confirming a save. With the
+host stopped, cn clear-selections --profile FILE --state-dir DIR --selection-id ID
+removes only that scope without opening a listener or starting a tunnel.
 In the CUI candidate pane or TUI node pane, F8 reviews a durable selection.
 Confirm with y or cancel with Esc. Enter keeps the existing session-only behavior.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and

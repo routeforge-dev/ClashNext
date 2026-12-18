@@ -122,8 +122,13 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <ComboBox x:Name="Groups" Header="策略组" MaxWidth="115" SelectionChanged="GroupChanged"/>
                   <ComboBox x:Name="Members" Header="成员" MaxWidth="115"/>
-                  <Button x:Name="ApplyMember" Content="切换节点" Style="{StaticResource CutButton}" VerticalAlignment="Bottom" Click="SelectMember"/>
+                  <Button x:Name="ApplyMember" Content="临时切换节点" Style="{StaticResource CutButton}" VerticalAlignment="Bottom" Click="SelectMember"/>
                 </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="SaveMemberButton" Content="保存并切换节点" Style="{StaticResource CutButton}" Click="SaveMember"/>
+                  <Button x:Name="ClearMembersButton" Content="清除手选节点" Style="{StaticResource CutButton}" Click="ClearMembers"/>
+                </StackPanel>
+                <TextBlock x:Name="SelectionNote" Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock x:Name="Metrics" Style="{StaticResource Reading}"/>
               </StackPanel>
             </Border>
