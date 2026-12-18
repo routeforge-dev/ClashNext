@@ -1,4 +1,5 @@
 use crate::dns;
+use crate::pins::{self, Kind, Pins, Scope};
 use crate::{desktop, listener::Listener, profile, service, system_proxy, tun_client};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
@@ -32,6 +33,28 @@ const PAGES: [(Page, &str, &str); 6] = [
     (Page::Settings, "SETTINGS", "设置"),
 ];
 type Source = (&'static str, Arc<Vec<u8>>);
+
+#[derive(Clone)]
+struct Review {
+    source: Source,
+    pins: Pins,
+}
+
+impl std::fmt::Debug for Review {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Review") }
+}
+
+#[derive(Clone)]
+enum PinEdit {
+    Save(String, String),
+    ClearCurrent,
+    ClearPreview,
+    Reload,
+}
+
+impl std::fmt::Debug for PinEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("PinEdit") }
+}
 
 fn start_allowed(reading: bool, draft: Option<&Draft>, preview: bool, starting: bool) -> bool {
     !reading && draft.is_none() && !preview && !starting
@@ -237,6 +260,10 @@ enum Message {
     TemporaryMode(RoutingMode),
     ToggleGroup(String),
     Select(String, String),
+    EditPins(PinEdit),
+    ConfirmPins,
+    CancelPins,
+    PinsUpdated(PinEdit, Result<Pins, &'static str>),
     Target(String),
     Trace(Option<u64>),
     Path(String),
@@ -255,9 +282,10 @@ enum Message {
     PathStyle(bool),
     Sync(&'static str),
     SyncDone(&'static str, Option<PathBuf>),
-    Profile(bool),
-    Preview(Result<(Source, String), String>),
-    Applied(Result<(Source, dns::Config, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
+    Review,
+    Apply,
+    Preview(Result<(Review, String), String>),
+    Applied(Result<(Review, dns::Config, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
     ProbeUrl(String),
     ExitUrl(String),
     Probe(Option<String>),
@@ -318,7 +346,11 @@ struct Dashboard {
     dns_key: Option<&'static str>,
     dns_note: &'static str,
     query: DnsQuery,
-    preview: Option<Source>,
+    pins: Pins,
+    pin_confirm: Option<PinEdit>,
+    pin_note: &'static str,
+    pending_selection: Option<(String, String)>,
+    preview: Option<Review>,
     sync: sync::Form,
     managed: Option<profile::Managed>,
     draft: Option<Draft>,
@@ -328,6 +360,7 @@ struct Dashboard {
     expanded_group: Option<String>,
     page: Page,
     path: String,
+    path_kind: Kind,
     target: String,
     trace: String,
     doctor: String,
@@ -362,6 +395,7 @@ pub fn run(
     managed: Option<profile::Managed>,
     settings: dns::Settings,
     config: dns::Config,
+    pins: Pins,
 ) -> iced::Result {
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
         .default_font(CJK)
@@ -389,6 +423,10 @@ pub fn run(
                 dns_note: "",
                 query: DnsQuery::default(),
                 managed,
+                pin_note: if pins.blocked() { pins::INVALID } else { "" },
+                pins,
+                pin_confirm: None,
+                pending_selection: None,
                 preview: None,
                 sync: sync::Form::default(),
                 draft: None,
@@ -409,6 +447,7 @@ pub fn run(
                 path: path
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default(),
+                path_kind: Kind::File,
                 target: String::new(),
                 trace: String::new(),
                 doctor: String::new(),
@@ -508,6 +547,8 @@ impl Dashboard {
     fn stop_tun(&mut self) {
         self.tun_confirm = false;
         if let Some(pending) = self.pending_mode.take() { self.mode_note = pending.failed(); }
+        if self.pending_selection.take().is_some() { self.pin_note = "未确认增强模式手选，未修改偏好。"; }
+        if self.tun.is_some() { self.pin_confirm = None; }
         if self.tun.take().is_some() {
             self.query.invalidate();
             self.proxy_note = "已断开增强模式，服务将回收路由。".into();
@@ -547,12 +588,12 @@ impl Dashboard {
                             self.mode_note = pending.acknowledge(&self.runtime, reply, &sample.mode);
                         }
                     }
-                    for (name, group) in &sample.groups {
-                        if group.kind == "select" && self.sample.groups.get(name).is_some_and(|g| g.now != group.now) {
-                            self.routing_note = match self.runtime.select_group(name, &group.now) {
-                                Ok(()) => format!("{name} → {}", group.now),
-                                Err(_) => "本地端口策略未同步。".into(),
-                            };
+                    if let Some(reply) = update.selection_reply {
+                        if let Some((group, member)) = self.pending_selection.take() {
+                            self.pin_note = if reply && pins::matches_current(&sample, &group, &member)
+                                && self.runtime.select_group(&group, &member).is_ok() {
+                                "临时手选已生效，未修改偏好。"
+                            } else { "增强模式手选回读不一致，未同步到本地端口。" };
                         }
                     }
                     self.sample = sample;
@@ -657,11 +698,13 @@ impl Dashboard {
     }
 
     fn can_start(&self) -> bool {
-        self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+        !self.pins.blocked() && self.pin_confirm.is_none() && self.pending_selection.is_none()
+            && self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
     }
 
     fn can_edit_dns(&self) -> bool {
         self.offline() && !self.probing && !self.reading && self.draft.is_none() && self.preview.is_none()
+            && !self.pins.blocked() && self.pin_confirm.is_none()
     }
 
     fn save_dns(&mut self, key: &'static str, input: Option<&'static str>) -> Task<Message> {
@@ -686,16 +729,20 @@ impl Dashboard {
         let expected = self.settings.clone();
         let source = self.source.clone();
         let pins = self.runtime.manual_selections();
+        let saved = self.pins.clone();
         Task::perform(async move {
-            tokio::task::spawn_blocking(move || match candidate {
-                Some(next) => next.save_dns(&expected, source.0, &source.1, &pins),
-                None => expected.reload_dns(source.0, &source.1, &pins),
+            tokio::task::spawn_blocking(move || {
+                saved.check_current()?;
+                match candidate {
+                    Some(next) => next.save_dns(&expected, source.0, &source.1, &pins),
+                    None => expected.reload_dns(source.0, &source.1, &pins),
+                }
             }).await.unwrap_or(Err("校验失败，请重试。"))
         }, Message::DnsSaved)
     }
 
     fn can_query(&self) -> bool {
-        !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
+        !self.pins.blocked() && !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
             && (self.tun.is_none() || self.sample.takeover.tun_active)
     }
 
@@ -735,7 +782,57 @@ impl Dashboard {
 
     fn can_choose_file(&self) -> bool {
         self.tun.is_none() && !self.tun_confirm && !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
-            && self.draft.is_none() && self.preview.is_none() && self.dns_draft.is_none()
+            && self.draft.is_none() && self.preview.is_none() && self.dns_draft.is_none() && self.pin_confirm.is_none()
+    }
+
+    fn can_edit_pins(&self, edit: &PinEdit) -> bool {
+        if self.reading || self.pin_confirm.is_some() { return false; }
+        if let PinEdit::Save(group, member) = edit {
+            return self.pins.persistent() && self.can_save_mode()
+                && pins::matches_current(&self.sample, group, member);
+        }
+        if !self.offline() || self.probing || self.draft.is_some() || self.dns_draft.is_some() { return false; }
+        match edit {
+            PinEdit::ClearPreview => self.preview.as_ref().is_some_and(|review| review.pins.blocked()),
+            PinEdit::ClearCurrent => self.preview.is_none() && self.pins.has_file(),
+            PinEdit::Reload => self.preview.is_none() && self.pins.persistent(),
+            PinEdit::Save(..) => unreachable!(),
+        }
+    }
+
+    fn update_pins(&mut self, edit: PinEdit) -> Task<Message> {
+        if !self.can_edit_pins(&edit) {
+            self.pin_note = "当前状态已变化，请重新核对手选。";
+            return Task::none();
+        }
+        let pins = if matches!(edit, PinEdit::ClearPreview) {
+            self.preview.as_ref().unwrap().pins.clone()
+        } else { self.pins.clone() };
+        let current = pins.scope == self.pins.scope;
+        let runtime = self.runtime.clone();
+        let config = self.config.clone();
+        let source = self.source.1.clone();
+        self.reading = true;
+        self.pin_note = "正在核对手选…";
+        let request = edit.clone();
+        Task::perform(async move {
+            tokio::task::spawn_blocking(move || {
+                if let PinEdit::Save(group, member) = request {
+                    return pins.save(&runtime, &source, &group, &member);
+                }
+                if !current { return pins.clear(); }
+                let mut ir = profile::parse(config.format, &config.bytes)?;
+                ir.mode = runtime.routing_mode();
+                let next = if matches!(request, PinEdit::Reload) {
+                    Pins::review(pins.scope, &ir)?
+                } else { pins.clear()? };
+                if let Some(saved) = next.saved() {
+                    next.check_current()?;
+                    dns::reload(&runtime, &ir, saved.clone())?;
+                }
+                Ok(next)
+            }).await.unwrap_or(Err("未能确认手选，请重新读取。"))
+        }, move |result| Message::PinsUpdated(edit, result))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -746,7 +843,7 @@ impl Dashboard {
         if self.draft.is_none() && !self.can_choose_file()
             && matches!(&message, Message::Path(_) | Message::Sample | Message::Sync(_)
                 | Message::BeginEdit | Message::LoadFields(_) | Message::DraftPort(_)
-                | Message::DraftSetting(_, _) | Message::Profile(false))
+                | Message::DraftSetting(_, _) | Message::Review)
         {
             return Task::none();
         }
@@ -764,6 +861,7 @@ impl Dashboard {
             Message::Page(page) => {
                 if self.page != page {
                     self.trace.clear();
+                    self.pin_confirm = None;
                     if let Some(draft) = &mut self.dns_draft { draft.masked = dns_private(draft.key); }
                 }
                 self.page = page;
@@ -858,6 +956,10 @@ impl Dashboard {
                     self.proxy_note = "增强模式服务不可用，已保留当前接管方式。".into();
                     return Task::none();
                 }
+                if let Err(error) = self.pins.check_current() {
+                    self.proxy_note = error.into();
+                    return Task::none();
+                }
                 if self.proxy_on {
                     self.drop_system_proxy();
                     if self.proxy_on { return Task::none(); }
@@ -881,6 +983,11 @@ impl Dashboard {
                     if self.proxy_on { return Task::none(); }
                 }
                 if enable && !self.listener_running() {
+                    if let Err(error) = self.pins.check_current() {
+                        self.pin_note = error;
+                        self.page = Page::Routing;
+                        return Task::none();
+                    }
                     self.listener.state.mark_unchanged();
                     self.starting = self.listener.commands.try_send(Some((self.runtime.clone(), self.config.port))).is_ok();
                 } else if !enable {
@@ -978,27 +1085,63 @@ impl Dashboard {
                     }
                 }
             }
+            Message::EditPins(edit) if self.can_edit_pins(&edit) => {
+                self.pin_note = "";
+                self.pin_confirm = Some(edit);
+            }
+            Message::CancelPins => self.pin_confirm = None,
+            Message::ConfirmPins => {
+                if let Some(edit) = self.pin_confirm.take() { return self.update_pins(edit); }
+            }
+            Message::PinsUpdated(edit, result) => {
+                self.reading = false;
+                match result {
+                    Err(error) => self.pin_note = error,
+                    Ok(next) => {
+                        self.pin_note = match &edit {
+                            PinEdit::Save(group, member) => {
+                                if pins::matches_current(&self.sample, group, member) {
+                                    "已保存并核对当前组，其他组不变。"
+                                } else { "手选已保存，当前运行成员不一致。" }
+                            }
+                            PinEdit::ClearCurrent => "已清除此来源的手选，已恢复默认策略。",
+                            PinEdit::ClearPreview => "已清除预览来源的手选，配置仍待确认。",
+                            PinEdit::Reload if next.blocked() => pins::INVALID,
+                            PinEdit::Reload => "已重新读取并应用此来源的手选。",
+                        };
+                        if matches!(edit, PinEdit::ClearPreview) {
+                            if let Some(review) = &mut self.preview { review.pins = next.clone(); }
+                        }
+                        if next.scope == self.pins.scope {
+                            self.pins = next;
+                            if !matches!(edit, PinEdit::Save(..)) {
+                                self.query.invalidate();
+                                self.trace.clear();
+                            }
+                            if self.tun.is_none() { self.publish_takeover(); }
+                        }
+                    }
+                }
+            }
             Message::ToggleGroup(group) => {
                 self.expanded_group =
                     (self.expanded_group.as_deref() != Some(group.as_str())).then_some(group);
             }
-            Message::Select(group, member) => {
-                if self.reading {
-                    self.routing_note = "正在处理配置，请稍后切换节点。".into();
-                    return Task::none();
-                }
+            Message::Select(group, member) if self.can_save_mode() => {
                 if let Some(session) = &self.tun {
-                    if session.send(tun_client::Command::Select(group, member)) {
+                    if session.send(tun_client::Command::Select(group.clone(), member.clone())) {
+                        self.pending_selection = Some((group, member));
+                        self.pin_note = "等待增强模式确认手选…";
                         self.expanded_group = None;
-                    } else { self.routing_note = "增强模式正忙。".into(); }
+                    } else { self.pin_note = "增强模式正忙。"; }
                     return Task::none();
                 }
-                self.routing_note = match self.runtime.select_group(&group, &member) {
+                self.pin_note = match self.runtime.select_group(&group, &member) {
                     Ok(()) => {
                         self.expanded_group = None;
-                        format!("{group} → {member}")
+                        "临时手选已生效，未修改偏好。"
                     }
-                    Err(_) => "无法切换到此成员。".into(),
+                    Err(_) => "无法切换到此成员。",
                 };
                 self.sample = self.runtime.snapshot_v2_typed(false);
             }
@@ -1084,7 +1227,7 @@ impl Dashboard {
                 self.draft = Some(Draft::Setting(key, value));
                 self.preview = None;
                 self.profile_report.clear();
-                return self.update(Message::Profile(false));
+                return self.update(Message::Review);
             }
             Message::Edit(action) if !self.reading => {
                 if let Some(Draft::Source { content, .. }) = self.draft.as_mut() {
@@ -1096,12 +1239,15 @@ impl Dashboard {
                 }
             }
             Message::DiscardEdit if !self.reading && (self.draft.is_some() || self.preview.is_some()) => {
+                self.pin_confirm = None;
+                self.pin_note = "";
                 self.draft = None;
                 self.preview = None;
                 self.profile_report.clear();
             }
             Message::Path(path) if !self.reading && self.draft.is_none() => {
                 self.path = path;
+                self.path_kind = Kind::File;
                 self.preview = None;
                 self.profile_report.clear();
             }
@@ -1119,7 +1265,8 @@ impl Dashboard {
                 match written {
                     Some(file) => {
                         self.path = file.to_string_lossy().into_owned();
-                        return self.update(Message::Profile(false));
+                        self.path_kind = Kind::Sample;
+                        return self.update(Message::Review);
                     }
                     None => self.profile_report = "无法写出示例配置".into(),
                 }
@@ -1142,10 +1289,12 @@ impl Dashboard {
                 self.sync.note = note;
                 if let Some(path) = path.and_then(|p| p.into_os_string().into_string().ok()) {
                     self.path = path;
-                    return self.update(Message::Profile(false));
+                    self.path_kind = Kind::Subscription;
+                    return self.update(Message::Review);
                 }
             }
-            Message::Profile(false) if !self.reading => {
+            Message::Review if !self.reading => {
+                let kind = self.path_kind;
                 if self.draft.is_some() && !self.offline() {
                     return Task::none();
                 }
@@ -1176,17 +1325,22 @@ impl Dashboard {
                 let base = self.edit_base();
                 let target = self.target.clone();
                 let settings = self.settings.clone();
+                let draft_scope = if self.managed.is_some() { self.pins.scope.clone() } else { Arc::new(Scope::session()) };
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let (fmt, bytes) = match input {
-                                Input::Text(bytes) => (old.0, bytes),
-                                Input::Setting(key, value) => (base.0, setting_candidate(&base, &key, &value)?),
-                                Input::File(path) => (profile::format(&path), profile::read(&path)?),
+                            let (fmt, bytes, scope) = match input {
+                                Input::Text(bytes) => (old.0, bytes, draft_scope),
+                                Input::Setting(key, value) => (base.0, setting_candidate(&base, &key, &value)?, draft_scope),
+                                Input::File(path) => {
+                                    let scope = Scope::open(kind, Some(&path))?;
+                                    (profile::format(&path), scope.read_source()?, Arc::new(scope))
+                                }
                             };
-                            let (config, _) = settings.compose(fmt, &bytes)?;
+                            let (config, ir) = settings.compose(fmt, &bytes)?;
+                            let pins = Pins::review(scope, &ir)?;
                             let (source, report) = compare_source(&old, fmt, bytes, target)?;
-                            Ok((source, format!("{}\n{report}", config.summary)))
+                            Ok((Review { source, pins }, format!("{}\n{report}", config.summary)))
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -1197,20 +1351,22 @@ impl Dashboard {
             Message::Preview(result) => {
                 self.reading = false;
                 self.profile_report = match result {
-                    Ok((source, report)) => {
-                        self.preview = Some(source);
+                    Ok((review, report)) => {
+                        self.pin_note = "";
+                        self.preview = Some(review);
                         report
                     }
                     Err(e) => e,
                 };
             }
-            Message::Profile(true) if !self.reading => {
+            Message::Apply if !self.reading && self.pin_confirm.is_none() => {
                 if self.draft.is_some() && !self.offline() {
                     self.preview = None;
                     self.profile_report = "请断开连接并重新比较。".into();
                     return Task::none();
                 }
-                if let Some(source) = self.preview.clone() {
+                if let Some(review) = self.preview.clone() {
+                    let active = self.pins.clone();
                     self.reading = true;
                     let runtime = self.runtime.clone();
                     let managed = self.draft.as_ref().and(self.managed.clone());
@@ -1218,16 +1374,18 @@ impl Dashboard {
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
+                                let source = &review.source;
                                 let (config, ir) = settings.compose(source.0, &source.1)?;
+                                let choices = review.pins.for_review(&active, &runtime, &ir)?;
                                 if let Some(document) = managed {
                                     let raw = profile::parse(source.0, &source.1)?;
                                     let outcome = document.commit(&source.1, |verified| {
-                                        verified == &raw && dns::reload(&runtime, &ir).is_ok()
+                                        verified == &raw && dns::reload(&runtime, &ir, choices).is_ok()
                                     })?;
-                                    return Ok((source, config, Some(outcome)));
+                                    return Ok((review, config, Some(outcome)));
                                 }
-                                dns::reload(&runtime, &ir)?;
-                                Ok((source, config, None))
+                                dns::reload(&runtime, &ir, choices)?;
+                                Ok((review, config, None))
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()))
@@ -1239,7 +1397,7 @@ impl Dashboard {
             Message::Applied(result) => {
                 self.reading = false;
                 self.profile_report = match result {
-                    Ok((source, config, saved)) => {
+                    Ok((Review { source, pins }, config, saved)) => {
                         let notice = match saved {
                             Some((revision, outcome)) => {
                                 if let Some(document) = self.managed.as_mut() {
@@ -1264,6 +1422,11 @@ impl Dashboard {
                         };
                         self.query.invalidate();
                         self.source = source;
+                        self.pins = pins;
+                        self.pin_note = "";
+                        self.expanded_group = None;
+                        self.routing_note.clear();
+                        self.publish_takeover();
                         self.mode_note = "";
                         let port_changed = self.config.port != config.port;
                         self.config = config;
@@ -1281,7 +1444,8 @@ impl Dashboard {
             }
             Message::ProbeUrl(url) => self.probe_url = url,
             Message::ExitUrl(url) => self.exit_url = url,
-            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing && !self.reading => {
+            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing && !self.reading
+                && !self.pins.blocked() && self.pin_confirm.is_none() => {
                 self.probing = true;
                 let nodes: Vec<_> = node
                     .map(|n| vec![n])
@@ -1507,6 +1671,10 @@ impl Dashboard {
                 .spacing(10)
             ),
             caption(format!("已保存 / {}   {}", self.saved_mode(), self.mode_note)),
+            column![].push_maybe(self.pins.blocked().then(|| row![
+                caption(pins::INVALID).width(Length::Fill),
+                action("处理手选", Tone::Primary, Some(Message::Page(Page::Routing))),
+            ].spacing(8))),
             caption(route_summary),
         ]);
 
@@ -1622,6 +1790,45 @@ impl Dashboard {
         .into()
     }
 
+    fn pin_actions(&self, pins: &Pins, preview: bool) -> Column<'_, Message> {
+        let label = &pins.scope.label;
+        let mut body = column![].spacing(8);
+        if !pins.persistent() {
+            body = body.push(caption("会话副本 / 手选仅本次有效。"));
+        } else {
+            let status = match pins.saved() {
+                Some(map) => format!("已保存 {} 组", map.len()),
+                None => "记录失效，已暂停应用。".into(),
+            };
+            body = body.push(caption(format!("{label} / {status}")));
+            if let Some(request) = &self.pin_confirm {
+                let (prompt, confirm) = match request {
+                    PinEdit::Save(group, member) => (format!("将 {group} → {member} 保存到此来源？"), "确认保存"),
+                    PinEdit::Reload => ("重新读取并恢复已保存的手选？临时选择将被替换。".to_owned(), "确认恢复"),
+                    PinEdit::ClearCurrent => ("清除此来源的全部手选？默认策略可能包含直连。".to_owned(), "确认清除"),
+                    PinEdit::ClearPreview => ("清除预览来源的全部手选？默认策略可能包含直连。".to_owned(), "确认清除"),
+                };
+                body = body.push(caption(prompt)).push(row![
+                    action("取消", Tone::Panel, Some(Message::CancelPins)),
+                    action(confirm, Tone::Primary, Some(Message::ConfirmPins)),
+                ].spacing(8));
+            } else if !preview || pins.blocked() {
+                let button = |name: &'static str, edit: PinEdit| {
+                    action(name, Tone::Panel, self.can_edit_pins(&edit).then_some(Message::EditPins(edit)))
+                };
+                let controls = if preview {
+                    row![button("清除预览来源手选", PinEdit::ClearPreview)]
+                } else {
+                    row![button("重新读取手选", PinEdit::Reload), button("清除此来源手选", PinEdit::ClearCurrent)]
+                };
+                body = body.push(controls.spacing(8));
+                if !self.offline() { body = body.push(caption("断开连接后可恢复或清除手选。")); }
+            }
+        }
+        if !self.pin_note.is_empty() { body = body.push(caption(self.pin_note)); }
+        body
+    }
+
     fn routing(&self) -> Column<'_, Message> {
         let s = &self.sample;
         let ready = self.can_save_mode();
@@ -1646,7 +1853,8 @@ impl Dashboard {
             action("撤销", Tone::Panel, self.mode_undo.filter(|_| ready).map(Message::EditMode)),
         ].spacing(6));
         if !self.mode_note.is_empty() { groups = groups.push(caption(self.mode_note)); }
-        groups = groups.push(heading("POLICY GROUPS", "策略组", 20));
+        groups = groups.push(heading("POLICY GROUPS", "策略组", 20))
+            .push(self.pin_actions(&self.pins, false));
         if s.group_order.is_empty() {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
         }
@@ -1657,9 +1865,14 @@ impl Dashboard {
                 continue;
             }
             let expanded = self.expanded_group.as_deref() == Some(group.name.as_str());
+            let saved = self.pins.saved().and_then(|map| map.get(&group.name));
+            let save = ready && self.pins.persistent() && saved != Some(&group.now);
             groups = groups.push(record(
                 row![
-                    text(summary).width(Length::Fill),
+                    column![text(summary), caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))]
+                        .spacing(4).width(Length::Fill),
+                    action("保存当前组", Tone::Panel, save.then(|| Message::EditPins(
+                        PinEdit::Save(group.name.clone(), group.now.clone())))),
                     action(
                         if expanded {
                             "收起成员"
@@ -1667,14 +1880,14 @@ impl Dashboard {
                             "选择成员"
                         },
                         Tone::Panel,
-                        Some(Message::ToggleGroup(group.name.clone()))
+                        ready.then(|| Message::ToggleGroup(group.name.clone()))
                     ),
                 ]
                 .spacing(12)
                 .align_y(iced::Alignment::Center),
             ));
             if expanded {
-                let mut members = column![caption("选择此策略组的成员")].spacing(4);
+                let mut members = column![caption("临时切换成员")].spacing(4);
                 for member in &group.all {
                     let selected = *member == group.now;
                     let label = if selected {
@@ -1685,14 +1898,15 @@ impl Dashboard {
                     members = members.push(action(
                         label,
                         Tone::PanelChoice(selected),
-                        Some(Message::Select(group.name.clone(), member.clone())),
+                        ready.then(|| Message::Select(group.name.clone(), member.clone())),
                     ));
                 }
                 groups = groups.push(container(members).padding([0, 16]));
             }
         }
 
-        let can_probe = self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty();
+        let can_probe = self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
+            && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading;
         let probe_all = (can_probe && !s.nodes.is_empty()).then_some(Message::Probe(None));
         let mut measurements = column![
             heading("NODE MEASUREMENTS", "节点测量", 20),
@@ -1843,7 +2057,7 @@ impl Dashboard {
         if ready {
             field = field.on_input(Message::DraftPort);
         }
-        let preview = (ready && !port.is_empty()).then_some(Message::Profile(false));
+        let preview = (ready && !port.is_empty()).then_some(Message::Review);
         column![
             row![caption("路由模式"), choice("规则", "mode", "rule"), choice("全局", "mode", "global"),
                 choice("直连", "mode", "direct")].spacing(4),
@@ -1903,8 +2117,8 @@ impl Dashboard {
                 scrollable(list).height(160),
                 caption(field_label(&field.path)), control,
                 row![action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action("校验并比较", Tone::Panel, (ready && !value.is_empty()).then_some(Message::Profile(false))),
-                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true)))].spacing(8),
+                    action("校验并比较", Tone::Panel, (ready && !value.is_empty()).then_some(Message::Review)),
+                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply))].spacing(8),
                 mono(&self.profile_report),
             ].spacing(10);
         }
@@ -1915,7 +2129,7 @@ impl Dashboard {
                 self.draft_settings(),
                 row![
                     action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action(confirm, Tone::Primary, ready.then_some(Message::Profile(true))),
+                    action(confirm, Tone::Primary, ready.then_some(Message::Apply)),
                 ].spacing(8),
                 caption(if self.reading { "处理中…" } else { scope }),
                 mono(&self.profile_report),
@@ -1927,17 +2141,17 @@ impl Dashboard {
                 heading("SOURCE", "编辑本次配置副本", 20),
                 row![
                     action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action("校验并比较", Tone::Panel, ready.then_some(Message::Profile(false))),
-                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Profile(true))),
+                    action("校验并比较", Tone::Panel, ready.then_some(Message::Review)),
+                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)),
                 ].spacing(8),
                 caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 · 256 KiB · {scope}") }),
                 text_editor(content).height(300).font(CJK).on_action(Message::Edit),
                 mono(&self.profile_report),
             ].spacing(12);
         }
-        let ready = !self.reading && !self.path.is_empty();
+        let ready = !self.reading && !self.path.is_empty() && self.pin_confirm.is_none();
         let choose = self.can_choose_file();
-        let preview = (choose && ready).then_some(Message::Profile(false));
+        let preview = (choose && ready).then_some(Message::Review);
         column![
             panel(column![
                 heading("LOCAL PROFILE", "本地配置", 20),
@@ -1985,13 +2199,14 @@ impl Dashboard {
                         } else {
                             Tone::Panel
                         },
-                        (ready && self.preview.is_some()).then_some(Message::Profile(true))
+                        (ready && self.preview.as_ref().is_some_and(|review| !review.pins.blocked())).then_some(Message::Apply)
                     ),
                 ]
                 .spacing(8),
             ]),
             panel(column![
                 heading("PREVIEW", "配置差异", 20),
+                column![].push_maybe(self.preview.as_ref().map(|review| self.pin_actions(&review.pins, true))),
                 column![].push_maybe(self.preview.as_ref().map(|_| {
                     action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))
                 })),
@@ -2164,7 +2379,9 @@ impl Dashboard {
     fn dns_panel(&self) -> Element<'_, Message> {
         let ready = self.can_edit_dns();
         let idle = ready && self.dns_draft.is_none();
-        let status = if !self.offline() {
+        let status = if self.pins.blocked() {
+            "请先处理失效的策略组手选。"
+        } else if !self.offline() {
             "断开连接后可修改。窗口不开放 DNS 端口，用户服务独立运行。"
         } else if !ready {
             "请先完成审阅或正在进行的操作。"
@@ -2251,6 +2468,11 @@ impl Dashboard {
             ]),
             self.takeover_panel(),
             self.dns_panel(),
+            panel(column![
+                heading("SAVED SELECTIONS", "策略组手选", 20),
+                self.pin_actions(&self.pins, false),
+                action("查看策略组", Tone::Panel, Some(Message::Page(Page::Routing))),
+            ]),
             panel(column![
                 heading("NETWORK LISTENER", "网络监听", 20),
                 figure(self.listener_label()),

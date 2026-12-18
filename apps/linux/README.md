@@ -14,6 +14,10 @@ The window, tray menu and 快捷控制 share one application-wide `mode` in `${X
 
 当前 is the runtime mode; 已保存 shows the last confirmed preference. During enhanced mode the local listener mirrors a switch only after the worker replies with the requested mode. If application fails after saving, use 重新读取 to retry or 撤销 to restore the previous preference. Both saving and undo reject stale file versions. After an external edit, 重新读取 adopts a mode-only change without writing; restart the application if other settings also changed. The worker never receives a preferences path or permission to write preferences.
 
+Selecting a member in 策略 is temporary. Choose 保存当前组 and confirm to remember just that group. 当前 and 已保存 may differ. A refresh of the same source keeps temporary choices; switching sources restores only the destination’s saved choices. The built-in profile, teaching sample, managed document, individual file paths and sync targets have separate identities, even when their contents match. Edits to a session-only copy do not save choices.
+
+If a saved group or member disappears, the window stays disconnected and the headless service refuses to start. Open the same source in the window. While disconnected, use 策略 or 设置 → 策略组手选 to reload the saved choices or confirm clearing just that source. For a blocked incoming profile, use 清除预览来源手选 before applying the preview. Clearing restores profile defaults, which may include direct routing. Choices are stored locally, outside the profile and DNS preferences; the TUN worker receives only the current selections.
+
 ## Install the headless user service
 
 From the extracted package, run the following under the intended user account. The `install` of the default profile is only needed on first setup.

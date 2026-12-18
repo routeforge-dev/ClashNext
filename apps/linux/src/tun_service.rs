@@ -373,8 +373,10 @@ pub fn serve() -> io::Result<()> {
         let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns)
             .map_err(|_| io::Error::other("profile rejected"))?;
         runtime.set_routing_mode(mode);
-        for (group, member) in selections {
-            runtime.select_group(&group, &member).map_err(|_| io::Error::other("invalid selection"))?;
+        let mut seen = std::collections::HashSet::new();
+        for (group, member) in &selections {
+            if !seen.insert(group) { return Err(io::Error::other("duplicate selection")); }
+            runtime.select_group(group, member).map_err(|_| io::Error::other("invalid selection"))?;
         }
         stage = "!network";
         let engine = UserspaceTunEngine::start(runtime.clone(), MTU as u16, executor.handle())?;

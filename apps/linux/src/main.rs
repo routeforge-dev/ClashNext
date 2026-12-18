@@ -2,6 +2,7 @@ mod dashboard;
 mod desktop;
 mod dns;
 mod listener;
+mod pins;
 mod profile;
 mod service;
 mod system_proxy;
@@ -46,18 +47,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let mut managed = None;
-    let (format, bytes) = match (managed_dir, reviewed, path.as_deref()) {
+    let (format, bytes, scope) = match (managed_dir, reviewed, path.as_deref()) {
         (Some(dir), Some(revision), None) => {
             let (document, bytes) = profile::Managed::open(&dir, revision)?;
             managed = Some(document);
-            ("clash", bytes)
+            ("clash", bytes, pins::Scope::open(pins::Kind::Managed, Some(&dir.join("profile.yaml")))?)
         }
-        (None, None, Some(path)) => (profile::format(path), profile::read(path)?),
-        (None, None, None) => ("clash", profile::DEFAULT.to_vec()),
+        (None, None, Some(path)) => {
+            let scope = pins::Scope::open(pins::Kind::File, Some(path))?;
+            (profile::format(path), scope.read_source()?, scope)
+        }
+        (None, None, None) => ("clash", profile::DEFAULT.to_vec(), pins::Scope::open(pins::Kind::Builtin, None)?),
         _ => return Err(USAGE.into()),
     };
     let settings = dns::Settings::load()?;
     let (config, ir) = settings.compose(format, &bytes)?;
+    let mut pins = pins::Pins::load(Arc::new(scope), &ir)?;
     let addr = listener::target(explicit, config.port);
     if !addr.ip().is_loopback() { return Err(USAGE.into()); }
     let executor = tokio::runtime::Runtime::new()?;
@@ -67,11 +72,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         } else {
             dns::local_runtime(&ir).map_err(io::Error::other)?
         };
-        let server =
-            MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await?;
-        Ok::<_, io::Error>((runtime, server))
+        if pins.blocked() {
+            if headless { return Err(io::Error::other(pins::INVALID)); }
+            return Ok((runtime, None));
+        }
+        if let Err(error) = pins.restore(&runtime) {
+            if headless { return Err(io::Error::other(error)); }
+            // Show recovery controls without exposing a partially restored listener.
+            return Ok((dns::local_runtime(&ir).map_err(io::Error::other)?, None));
+        }
+        pins.check_current().map_err(io::Error::other)?;
+        let server = MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await?;
+        Ok::<_, io::Error>((runtime, Some(server)))
     })?;
-    if let Some(document) = &managed {
+    if let Some(document) = managed.as_ref().filter(|_| server.is_some()) {
         // The managed revision and checkpoint always attest to the reviewed source.
         document.checkpoint(&profile::parse(format, &bytes)?)?;
     }
@@ -91,7 +105,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "takeover": sample.takeover,
                 })
             );
-            server
+            server.ok_or_else(|| io::Error::other(pins::INVALID))?
                 .serve(async move {
                     tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {} }
                 })
@@ -99,7 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         })?;
     } else {
         let listener = listener::Listener::new(&executor, server, explicit)?;
-        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config)?;
+        dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config, pins)?;
     }
     Ok(())
 }
