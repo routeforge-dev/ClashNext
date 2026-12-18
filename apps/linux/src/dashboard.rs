@@ -177,14 +177,45 @@ impl ModeSwitch {
     }
 }
 
+#[derive(Clone)]
+struct DnsInput(String);
+
+impl std::fmt::Debug for DnsInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("DnsInput") }
+}
+
+struct DnsDraft {
+    key: &'static str,
+    text: String,
+    masked: bool,
+    oversized: bool,
+}
+
+const DNS_FIELDS: &[(&str, &str, &str)] = &[
+    ("hosts", "Hosts", r#"域名映射 JSON，例如 {"host.test":"192.0.2.1"}"#),
+    ("dns.nameserver", "DNS 上游", "代理上游，英文逗号分隔或 JSON 数组"),
+    ("dns.direct-nameserver", "直连上游", "直连上游，英文逗号分隔或 JSON 数组"),
+    ("dns.default-nameserver", "引导上游", "引导服务器 IP，英文逗号分隔或 JSON 数组"),
+    ("dns.nameserver-policy", "分域策略", r#"分域 JSON，例如 {"*.test":"192.0.2.53"}"#),
+    ("dns.fake-ip-range", "Fake-IP IPv4", "IPv4 网段，例如 198.18.0.0/15"),
+    ("dns.fake-ip-range6", "Fake-IP IPv6", "IPv6 网段，例如 fc00::/18"),
+    ("dns.fake-ip-filter", "Fake-IP 过滤", "域名模式，英文逗号分隔或 JSON 数组。空列表为 []"),
+    ("dns.listen", "DNS 监听", "仅回环地址，例如 127.0.0.1:1053。窗口不开放 DNS 端口。"),
+];
+
+fn dns_private(key: &str) -> bool {
+    matches!(key, "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" | "dns.nameserver-policy")
+}
+
 #[derive(Debug, Clone)]
 enum Message {
-    OutboundIpv6(Option<bool>),
-    DnsEnable(Option<bool>),
-    DnsIpv6(Option<bool>),
-    DnsUpstream(String),
+    DnsOpen(&'static str),
+    DnsInput(DnsInput),
+    DnsMask,
+    DnsChoice(&'static str, Option<&'static str>),
     DnsDiscard,
     DnsSave,
+    DnsReload,
     DnsSaved(Result<dns::Replacement, &'static str>),
     DnsName(String),
     DnsKind(&'static str),
@@ -283,7 +314,8 @@ struct Dashboard {
     source: Source,
     config: dns::Config,
     settings: dns::Settings,
-    dns_draft: dns::Settings,
+    dns_draft: Option<DnsDraft>,
+    dns_key: Option<&'static str>,
     dns_note: &'static str,
     query: DnsQuery,
     preview: Option<Source>,
@@ -351,7 +383,8 @@ pub fn run(
                 listener,
                 source,
                 config,
-                dns_draft: settings.clone(),
+                dns_draft: None,
+                dns_key: None,
                 settings,
                 dns_note: "",
                 query: DnsQuery::default(),
@@ -624,11 +657,41 @@ impl Dashboard {
     }
 
     fn can_start(&self) -> bool {
-        self.settings == self.dns_draft && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
+        self.dns_draft.is_none() && start_allowed(self.reading, self.draft.as_ref(), self.preview.is_some(), self.starting || self.service_starting)
     }
 
     fn can_edit_dns(&self) -> bool {
         self.offline() && !self.probing && !self.reading && self.draft.is_none() && self.preview.is_none()
+    }
+
+    fn save_dns(&mut self, key: &'static str, input: Option<&'static str>) -> Task<Message> {
+        self.dns_key = Some(key);
+        let value = match &self.dns_draft {
+            Some(draft) if draft.oversized => return Task::none(),
+            Some(draft) => Some(draft.text.as_str()),
+            None => input,
+        };
+        match self.settings.edited(key, value) {
+            Ok(candidate) => self.replace_dns(Some(candidate)),
+            Err(error) => {
+                self.dns_note = error;
+                Task::none()
+            }
+        }
+    }
+
+    fn replace_dns(&mut self, candidate: Option<dns::Settings>) -> Task<Message> {
+        self.reading = true;
+        self.dns_note = "正在校验 DNS 覆写…";
+        let expected = self.settings.clone();
+        let source = self.source.clone();
+        let pins = self.runtime.manual_selections();
+        Task::perform(async move {
+            tokio::task::spawn_blocking(move || match candidate {
+                Some(next) => next.save_dns(&expected, source.0, &source.1, &pins),
+                None => expected.reload_dns(source.0, &source.1, &pins),
+            }).await.unwrap_or(Err("校验失败，请重试。"))
+        }, Message::DnsSaved)
     }
 
     fn can_query(&self) -> bool {
@@ -672,7 +735,7 @@ impl Dashboard {
 
     fn can_choose_file(&self) -> bool {
         self.tun.is_none() && !self.tun_confirm && !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
-            && self.draft.is_none() && self.preview.is_none() && self.settings == self.dns_draft
+            && self.draft.is_none() && self.preview.is_none() && self.dns_draft.is_none()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -687,11 +750,13 @@ impl Dashboard {
         {
             return Task::none();
         }
-        if matches!(&message, Message::OutboundIpv6(_) | Message::DnsEnable(_) | Message::DnsIpv6(_) | Message::DnsUpstream(_)
-            | Message::DnsSave | Message::DnsDiscard) {
-            if !self.can_edit_dns() { return Task::none(); }
+        if matches!(&message, Message::DnsOpen(_) | Message::DnsChoice(_, _) | Message::DnsReload) {
+            if !self.can_edit_dns() || self.dns_draft.is_some() { return Task::none(); }
             self.dns_note = "";
+            self.dns_key = None;
         }
+        if matches!(&message, Message::DnsInput(_) | Message::DnsMask | Message::DnsSave | Message::DnsDiscard)
+            && (!self.can_edit_dns() || self.dns_draft.is_none()) { return Task::none(); }
         match message {
             Message::Tick => return self.tick(),
             Message::Focus(true) => return iced::widget::focus_previous(),
@@ -699,6 +764,7 @@ impl Dashboard {
             Message::Page(page) => {
                 if self.page != page {
                     self.trace.clear();
+                    if let Some(draft) = &mut self.dns_draft { draft.masked = dns_private(draft.key); }
                 }
                 self.page = page;
                 if page == Page::Settings && !self.service_busy {
@@ -715,35 +781,35 @@ impl Dashboard {
             }
             Message::QueryDns if self.can_query() => return self.query_dns(),
             Message::DnsResult(revision, result) => self.query.finish(revision, result),
-            Message::OutboundIpv6(value) => {
-                self.dns_draft.outbound_ipv6 = value;
-                return self.update(Message::DnsSave);
+            Message::DnsOpen(key) => {
+                self.dns_draft = Some(DnsDraft {
+                    key, text: self.settings.editor_text(key), masked: dns_private(key), oversized: false,
+                });
+                return iced::widget::text_input::focus(iced::widget::text_input::Id::new("dns-editor"));
             }
-            Message::DnsEnable(value) => {
-                self.dns_draft.enable = value;
-                return self.update(Message::DnsSave);
+            Message::DnsInput(DnsInput(text)) => {
+                let draft = self.dns_draft.as_mut().unwrap();
+                self.dns_note = "";
+                self.dns_key = Some(draft.key);
+                draft.oversized = text.len() > cn_client::runtime_config::SETTINGS_LIMIT;
+                if draft.oversized {
+                    self.dns_note = "内容超过 64 KiB，未接收。请缩短后重新输入。";
+                } else {
+                    draft.text = text;
+                }
             }
-            Message::DnsIpv6(value) => {
-                self.dns_draft.ipv6 = value;
-                return self.update(Message::DnsSave);
+            Message::DnsMask => {
+                let draft = self.dns_draft.as_mut().unwrap();
+                draft.masked = !draft.masked;
             }
-            Message::DnsUpstream(value) => {
-                if value.len() <= 8192 { self.dns_draft.upstream = value; }
-                else { self.dns_note = "上游地址不能超过 8192 字节。"; }
+            Message::DnsChoice(key, value) => return self.save_dns(key, value),
+            Message::DnsReload => return self.replace_dns(None),
+            Message::DnsDiscard => {
+                self.dns_draft = None;
+                self.dns_note = "";
+                self.dns_key = None;
             }
-            Message::DnsDiscard => self.dns_draft = self.settings.clone(),
-            Message::DnsSave => {
-                self.reading = true;
-                self.dns_note = "正在校验 DNS 覆写…";
-                let settings = self.dns_draft.clone();
-                let pins = self.runtime.manual_selections();
-                let expected = self.settings.clone();
-                let source = self.source.clone();
-                return Task::perform(async move {
-                    tokio::task::spawn_blocking(move || settings.save_dns(&expected, source.0, &source.1, &pins))
-                        .await.unwrap_or(Err("校验失败，请重试。"))
-                }, Message::DnsSaved);
-            }
+            Message::DnsSave => return self.save_dns(self.dns_draft.as_ref().unwrap().key, None),
             Message::DnsSaved(result) => {
                 self.reading = false;
                 match result {
@@ -753,10 +819,10 @@ impl Dashboard {
                         self.runtime = next.runtime;
                         self.config = next.config;
                         self.settings = next.settings;
-                        self.dns_draft = self.settings.clone();
+                        self.dns_draft = None;
                         self.trace.clear();
                         self.publish_takeover();
-                        self.dns_note = "已保存。已有用户服务需重启后读取。";
+                        self.dns_note = if self.dns_key.is_some() { "已保存并回读。" } else { "已重新读取。" };
                     }
                     Err(error) => self.dns_note = error,
                 }
@@ -893,7 +959,6 @@ impl Dashboard {
                         }
                         self.config = next.config;
                         self.settings = next.settings;
-                        self.dns_draft = self.settings.clone();
                         if enhanced {
                             // Disconnect during disk I/O must not silently redirect the change to local mode.
                             self.send_mode(ModeSwitch { target, saved: true });
@@ -2098,31 +2163,70 @@ impl Dashboard {
 
     fn dns_panel(&self) -> Element<'_, Message> {
         let ready = self.can_edit_dns();
-        let dirty = self.settings != self.dns_draft;
-        let toggle = |name: &'static str, selected: Option<bool>, event: fn(Option<bool>) -> Message| {
-            let choice = |label: &'static str, value| action(label, Tone::PanelChoice(selected == value),
-                (ready && !dirty && selected != value).then(|| event(value)));
-            row![caption(name).width(90), choice("跟随订阅", None), choice("开启", Some(true)),
-                choice("关闭", Some(false))].spacing(6).align_y(iced::Alignment::Center)
+        let idle = ready && self.dns_draft.is_none();
+        let status = if !self.offline() {
+            "断开连接后可修改。窗口不开放 DNS 端口，用户服务独立运行。"
+        } else if !ready {
+            "请先完成审阅或正在进行的操作。"
+        } else if !idle {
+            "草稿未生效。保存或放弃后可重新连接。"
+        } else {
+            "窗口查询使用合成配置。代理待重连，独立用户服务需重启。"
         };
-        let upstream = input("跟随订阅 · 多个地址用英文逗号分隔", &self.dns_draft.upstream);
-        let status = if !self.offline() { "断开连接后可修改。" }
-            else if !ready { "请先完成审阅或正在进行的操作。" }
-            else if dirty { "尚未保存，仍使用上一版。请保存或放弃后再连接。" }
-            else { "下次连接使用此配置。" };
-        panel(column![
-            heading("DNS OVERRIDES", "应用级 DNS 覆写", 20),
-            toggle("启用 DNS", self.dns_draft.enable, Message::DnsEnable),
-            toggle("DNS AAAA", self.dns_draft.ipv6, Message::DnsIpv6),
-            toggle("节点 IPv6", self.dns_draft.outbound_ipv6, Message::OutboundIpv6),
-            caption("DNS 上游"),
-            row![if ready { upstream.on_input(Message::DnsUpstream) } else { upstream },
-                action("清除上游", Tone::Panel, (ready && !self.dns_draft.upstream.is_empty())
-                    .then(|| Message::DnsUpstream(String::new())))].spacing(8),
-            caption(self.config.summary.as_str()), caption(status), caption(self.dns_note),
-            row![action("保存覆写", Tone::Primary, (ready && dirty).then_some(Message::DnsSave)),
-                action("放弃修改", Tone::Panel, (ready && dirty).then_some(Message::DnsDiscard))].spacing(8),
-        ].spacing(6)).into()
+        let mut body = column![
+            row![heading("DNS OVERRIDES", "应用级 DNS 覆写", 20).width(Length::Fill),
+                action("重新读取", Tone::Panel, idle.then_some(Message::DnsReload))].spacing(8),
+            caption(self.config.summary.as_str()), caption(status),
+        ];
+        if self.dns_key.is_none() && !self.dns_note.is_empty() { body = body.push(caption(self.dns_note)); }
+        for &(key, name, hint) in DNS_FIELDS {
+            let local = self.settings.local(key).is_some();
+            let origin = if local { "本地覆写" } else { "跟随订阅" };
+            let mut field = column![row![
+                action(format!("编辑 {name}"), Tone::Panel, idle.then_some(Message::DnsOpen(key))),
+                action("跟随订阅", Tone::Panel, (idle && local).then_some(Message::DnsChoice(key, None))),
+                caption(format!("{origin} / {}", self.config.readback[key])).width(Length::Fill),
+            ].spacing(8).align_y(iced::Alignment::Center)].spacing(8);
+            if let Some(draft) = self.dns_draft.as_ref().filter(|draft| draft.key == key) {
+                let entry = input(hint, &draft.text).secure(draft.masked)
+                    .id(iced::widget::text_input::Id::new("dns-editor"));
+                let save = (ready && !draft.oversized).then_some(Message::DnsSave);
+                let entry = if ready {
+                    ui::with_submit(entry.on_input(|text| Message::DnsInput(DnsInput(text))), save.clone())
+                } else { entry };
+                let mut actions = row![
+                    action("保存覆写", Tone::Primary, save),
+                    action("放弃修改", Tone::Panel, ready.then_some(Message::DnsDiscard)),
+                ].spacing(8);
+                if dns_private(key) {
+                    actions = actions.push(action(if draft.masked { "显示内容" } else { "隐藏内容" },
+                        Tone::Panel, ready.then_some(Message::DnsMask)));
+                }
+                field = field.push(caption(hint)).push(entry).push(actions);
+            }
+            if self.dns_key == Some(key) && !self.dns_note.is_empty() { field = field.push(caption(self.dns_note)); }
+            body = body.push(record(field));
+        }
+        for (key, name) in [("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS AAAA"), ("ipv6", "节点 IPv6"),
+            ("dns.x-clashnext-exclude-simple-hostnames", "排除单标签主机名"), ("dns.enhanced-mode", "DNS 模式")] {
+            let selected = self.settings.local(key).map(|value| match value {
+                serde_json::Value::Bool(true) => "true",
+                serde_json::Value::Bool(false) => "false",
+                other => other.as_str().unwrap_or_default(),
+            });
+            let choice = |label: &'static str, value: Option<&'static str>| {
+                let current = value == selected;
+                action(if current { format!("{label} / 当前") } else { label.to_owned() },
+                    Tone::PanelChoice(current), (idle && !current).then_some(Message::DnsChoice(key, value)))
+            };
+            let (first, second) = if key == "dns.enhanced-mode" {
+                (choice("Fake-IP", Some("fake-ip")), choice("Redir-Host", Some("redir-host")))
+            } else { (choice("开启", Some("true")), choice("关闭", Some("false"))) };
+            let mut field = column![caption(name), row![choice("跟随订阅", None), first, second].spacing(6)].spacing(6);
+            if self.dns_key == Some(key) && !self.dns_note.is_empty() { field = field.push(caption(self.dns_note)); }
+            body = body.push(record(field));
+        }
+        panel(body)
     }
 
     fn service(&self) -> Column<'_, Message> {
@@ -2193,6 +2297,12 @@ fn startup_proxy_note(backend: system_proxy::Backend) -> String {
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[test]
+    fn dns_input_debug_never_prints_private_endpoints() {
+        let message = Message::DnsInput(DnsInput("https://private.test/credential".into()));
+        assert!(!format!("{message:?}").contains("private.test"));
+    }
 
     #[test]
     fn late_dns_reply_cannot_replace_a_query_from_another_runtime() {
