@@ -21,7 +21,9 @@ const FAMILIES: [(&str, &str, &str); 2] = [
     ("-4", "192.0.2.2/32", "198.51.100.1"),
     ("-6", "2001:2:0:1::2/128", "2001:db8::1"),
 ];
-pub const VERSION: &[u8; 4] = b"CNT1";
+pub const VERSION: &[u8; 4] = b"CNT2";
+pub const QUERY_LIMIT: usize = 2048;
+pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
 pub const SELECT_LIMIT: usize = 8192;
 pub const SNAPSHOT_LIMIT: usize = 16 * 1024 * 1024;
@@ -329,6 +331,27 @@ impl Drop for Routes {
     }
 }
 
+// A query owns the control stream until its one reply. Even a partial frame
+// or a client that stops reading must never stall the TUN packet pump.
+fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>)
+    -> std::sync::mpsc::Receiver<io::Result<()>>
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || {
+        let result = (|| -> io::Result<()> {
+            let request = read_frame(&mut socket, QUERY_LIMIT)?;
+            let report = match serde_json::from_slice::<(String, String)>(&request) {
+                Ok((name, kind)) => tokio::runtime::Handle::current()
+                    .block_on(runtime.dns_report(&name, &kind)),
+                Err(_) => serde_json::json!({"status":"invalid_query"}),
+            };
+            write_frame(&mut socket, &serde_json::to_vec(&report)?, REPORT_LIMIT)
+        })();
+        let _ = tx.send(result);
+    });
+    rx
+}
+
 fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream,
         runtime: Arc<ProxyRuntime>) -> io::Result<()> {
     let mut input = [0u8; MTU + 1];
@@ -337,9 +360,17 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
     let mut last_poll = Instant::now();
     let mut checked = last_poll;
     let mut drain = false;
+    let mut query: Option<std::sync::mpsc::Receiver<io::Result<()>>> = None;
     loop {
+        if let Some(reply) = &query {
+            match reply.try_recv() {
+                Ok(result) => { result?; query = None; }
+                Err(std::sync::mpsc::TryRecvError::Empty) => (),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(io::Error::other("DNS task failed")),
+            }
+        }
         let mut fds = [
-            libc::pollfd { fd: control.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: control.as_raw_fd(), events: if query.is_none() { libc::POLLIN } else { 0 }, revents: 0 },
             libc::pollfd { fd: routes.device.as_raw_fd(), events: if pending == 0 { libc::POLLIN } else { 0 }
                 | if ready > 0 { libc::POLLOUT } else { 0 }, revents: 0 },
         ];
@@ -368,6 +399,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
             match command[0] {
                 b'X' => return Ok(()),
                 b'S' => (),
+                b'Q' => query = Some(start_query(control.try_clone()?, runtime.clone())),
                 b'R' => runtime.set_routing_mode(RoutingMode::Rule),
                 b'G' => runtime.set_routing_mode(RoutingMode::Global),
                 b'D' => runtime.set_routing_mode(RoutingMode::Direct),
@@ -379,7 +411,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
                 }
                 _ => return Err(io::Error::other("invalid desktop control")),
             }
-            send_snapshot(control, &runtime)?;
+            if query.is_none() { send_snapshot(control, &runtime)?; }
         }
         if pending == 0 && fds[1].revents & libc::POLLIN != 0 {
             match routes.device.read(&mut input) {
