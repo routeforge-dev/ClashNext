@@ -805,34 +805,35 @@ impl Dashboard {
             self.pin_note = "当前状态已变化，请重新核对手选。";
             return Task::none();
         }
-        let pins = if matches!(edit, PinEdit::ClearPreview) {
-            self.preview.as_ref().unwrap().pins.clone()
-        } else { self.pins.clone() };
+        let (pins, source) = if matches!(edit, PinEdit::ClearPreview) {
+            let review = self.preview.as_ref().unwrap();
+            (review.pins.clone(), review.source.1.clone())
+        } else { (self.pins.clone(), self.source.1.clone()) };
         let current = pins.scope == self.pins.scope;
         let runtime = self.runtime.clone();
         let config = self.config.clone();
-        let source = self.source.1.clone();
         self.reading = true;
         self.pin_note = "正在核对手选…";
-        let request = edit.clone();
         Task::perform(async move {
-            tokio::task::spawn_blocking(move || {
+            let request = edit.clone();
+            let result = tokio::task::spawn_blocking(move || {
                 if let PinEdit::Save(group, member) = request {
                     return pins.save(&runtime, &source, &group, &member);
                 }
-                if !current { return pins.clear(); }
+                if !current { return pins.clear(&source); }
                 let mut ir = profile::parse(config.format, &config.bytes)?;
                 ir.mode = runtime.routing_mode();
                 let next = if matches!(request, PinEdit::Reload) {
                     Pins::review(pins.scope, &ir)?
-                } else { pins.clear()? };
+                } else { pins.clear(&source)? };
                 if let Some(saved) = next.saved() {
                     next.check_current()?;
                     dns::reload(&runtime, &ir, saved.clone())?;
                 }
                 Ok(next)
-            }).await.unwrap_or(Err("未能确认手选，请重新读取。"))
-        }, move |result| Message::PinsUpdated(edit, result))
+            }).await.unwrap_or(Err("未能确认手选，请重新读取。"));
+            Message::PinsUpdated(edit, result)
+        }, std::convert::identity)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
