@@ -11,12 +11,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  scope:
-    uses: ./.github/workflows/ci-scope.yml
-    if: github.event_name != 'workflow_dispatch'
   debug:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.android != 'false') }}
     name: Android debug import
     runs-on: ubuntu-latest
     timeout-minutes: 70
