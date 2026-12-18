@@ -262,6 +262,7 @@ public sealed partial class MainWindow
                 }
             }
             if (!await Preview(staged, owned: true)) return;
+            selectionId = SelectionScope("subscription:" + url.AbsoluteUri);
             PaintUsage(response.Headers.TryGetValues("Subscription-Userinfo", out var values) ? string.Join(";", values) : "");
         }
         finally { if (profilePath != staged) File.Delete(staged); }

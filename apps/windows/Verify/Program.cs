@@ -202,6 +202,25 @@ static async Task VerifyModes(string directory, byte[] original)
     string source = Path.Combine(directory, "mode-source.yaml");
     string path = Path.Combine(directory, "preferences", "dns-overrides.json");
     await File.WriteAllBytesAsync(source, original);
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    await File.WriteAllTextAsync(path, "{}");
+    using (var pin = new Runtime())
+    {
+        await pin.Start(source, sandbox: true, port: 0, settingsFile: path, selectionId: "first");
+        await pin.Select("Local", "REJECT", persist: true);
+        await pin.Select("Local", "DIRECT");
+        Require((string?)(await pin.Trace("localhost"))["final_action"] == "direct", "temporary group override");
+    }
+    using (var restored = new Runtime())
+    {
+        await restored.Start(source, sandbox: true, port: 0, settingsFile: path, selectionId: "first");
+        Require((string?)(await restored.Trace("localhost"))["final_action"] == "reject", "durable group restoration");
+    }
+    using (var other = new Runtime())
+    {
+        await other.Start(source, sandbox: true, port: 0, settingsFile: path, selectionId: "second");
+        Require((string?)(await other.Trace("localhost"))["final_action"] == "direct", "selection crossed subscriptions");
+    }
     await DnsOverrides.EnsureFile(path);
     using (var first = new Runtime { PersistMode = true })
     {

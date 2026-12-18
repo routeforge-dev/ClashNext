@@ -103,6 +103,15 @@ enum Command {
     Mode(live_cli::ModeArgs),
     /// List policy groups or switch a group's selected member on a live runtime.
     Groups(live_cli::GroupsArgs),
+    /// Remove saved choices for one local subscription without opening a listener.
+    ClearSelections {
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        selection_id: String,
+    },
     /// List outbound nodes with 4-metric health, RTTs, failure counts, and exit observations.
     Nodes(live_cli::NodesArgs),
     /// Inspect, filter, sort, or close active connections on a live runtime.
@@ -1054,6 +1063,11 @@ fn run() -> Result<Option<Value>, String> {
         }
         Command::Mode(args) => live_cli::run_mode(args),
         Command::Groups(args) => live_cli::run_groups(args),
+        Command::ClearSelections { profile, state_dir, selection_id } => {
+            selections::clear_offline(&state_dir, &profile, &selection_id)
+                .map_err(|_| "could not clear subscription selections")?;
+            Ok(Some(json!({"status":"cleared"})))
+        }
         Command::Nodes(args) => live_cli::run_nodes(args),
         Command::Connections(args) => live_cli::run_connections(args),
         Command::Requests(args) => live_cli::run_requests(args),

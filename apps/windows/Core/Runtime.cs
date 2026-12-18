@@ -17,6 +17,8 @@ public sealed class Runtime : IDisposable
     public bool Running => process is { HasExited: false } && controller != null;
     public string? Listener { get; private set; }
     public bool PersistMode { get; init; }
+    private string? selectionRevision;
+    public bool CanSaveSelection => Running && selectionRevision != null;
     public sealed record ModeSetting(string Value, bool Inherited, string Revision, string RuntimeRevision);
     public ModeSetting? ReviewedMode { get; private set; }
     private TunRoutes? routes;
@@ -51,7 +53,8 @@ public sealed class Runtime : IDisposable
     };
 
     public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
-        string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null)
+        string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null,
+        string? selectionId = null)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -91,6 +94,16 @@ public sealed class Runtime : IDisposable
             start.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(profile))!);
             start.ArgumentList.Add("--managed-revision");
             start.ArgumentList.Add(managedRevision);
+        }
+        if (selectionId != null)
+        {
+            if (managedRevision == null)
+            {
+                start.ArgumentList.Add("--state-dir");
+                start.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(settingsFile ?? throw new InvalidOperationException()))!);
+            }
+            start.ArgumentList.Add("--selection-id");
+            start.ArgumentList.Add(selectionId);
         }
         if (ruleStore != null) { start.ArgumentList.Add("--rule-state-dir"); start.ArgumentList.Add(ruleStore); }
         if (sandbox) start.ArgumentList.Add("--sandbox-loopback");
@@ -145,6 +158,7 @@ public sealed class Runtime : IDisposable
             if (routes != null)
                 await routes.Install((ulong)ready["wintun_luid"]!, deadline.Token);
             var initial = await Snapshot();
+            if (selectionId != null) selectionRevision = await ReadSelectionRevision();
             if (PersistMode)
             {
                 var setting = await ReadMode();
@@ -254,10 +268,31 @@ public sealed class Runtime : IDisposable
         return live;
     }
 
-    public async Task Select(string group, string member)
+    private async Task<string> ReadSelectionRevision()
     {
-        using var response = await Send(HttpMethod.Put, "proxies/" + Uri.EscapeDataString(group), new { name = member });
+        var report = JsonNode.Parse(await controller!.GetStringAsync("v2/selections"));
+        if ((string?)report?["status"] != "ok") throw new InvalidDataException();
+        return Revision(report!["revision"]);
+    }
+
+    public async Task Select(string group, string member, bool persist = false)
+    {
+        object change = persist
+            ? new { name = member, persist = true, expect_revision = selectionRevision ?? throw new InvalidOperationException() }
+            : new { name = member };
+        using var response = await Send(HttpMethod.Put, "proxies/" + Uri.EscapeDataString(group), change);
         response.EnsureSuccessStatusCode();
+        if (!persist)
+        {
+            if (response.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException();
+            return;
+        }
+        var receipt = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+        if (response.StatusCode != HttpStatusCode.OK || (string?)receipt?["status"] != "saved") throw new InvalidDataException();
+        var revision = Revision(receipt!["revision"]);
+        if (await ReadSelectionRevision() != revision || (string?)(await Snapshot())["groups"]?[group]?["now"] != member)
+            throw new InvalidDataException();
+        selectionRevision = revision;
     }
     private async Task<HttpResponseMessage> Send(HttpMethod method, string path, object value)
     {
@@ -273,6 +308,7 @@ public sealed class Runtime : IDisposable
     {
         controller?.Dispose(); controller = null;
         ReviewedMode = null;
+        selectionRevision = null;
         Tun = null;
         routes?.Dispose(); routes = null;
         // Keep the job handle alive through normal shutdown. Closing it also
