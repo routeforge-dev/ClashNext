@@ -182,6 +182,47 @@ rules:
     assert!(human.contains("/hello") && !human.contains("?x=1"), "{human}");
     assert!(human.contains("PROTOCOL[2]"), "{human}");
 
+    // Filtering by substring, protocol, status, and --failed.
+    let by_path: Value = serde_json::from_slice(
+        &run_cn(&[
+            "requests", "--control", &control, "--json", "--filter", "/more/1",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(by_path["total"], 4);
+    assert_eq!(by_path["matched"], 1);
+    assert_eq!(by_path["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(by_path["requests"][0]["url"], format!("http://{origin}/more/1"));
+
+    let by_proto: Value = serde_json::from_slice(
+        &run_cn(&[
+            "requests", "--control", &control, "--json", "--protocol", "https",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(by_proto["matched"], 0);
+    assert!(by_proto["requests"].as_array().unwrap().is_empty());
+
+    let by_status: Value = serde_json::from_slice(
+        &run_cn(&[
+            "requests", "--control", &control, "--json", "--status", "200", "--filter", "direct",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(by_status["matched"], 4);
+
+    let failed: Value = serde_json::from_slice(
+        &run_cn(&[
+            "requests", "--control", &control, "--json", "--failed",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(failed["matched"], 0);
+
     let status: Value =
         serde_json::from_slice(&run_cn(&["status", "--control", &control, "--json"]).stdout)
             .unwrap();
