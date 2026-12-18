@@ -30,13 +30,13 @@ public sealed partial class MainWindow
             await ExerciseSourceEdit(args[2]);
             await ExerciseManagedCopy(args[2]);
             var original = await ReadSource();
-            var overrides = new ClashNext.Windows.DnsOverrides(ipv6: false);
-            var check = await overrides.Save(DnsFile, bytes => ComposeDns(ManagedPath, bytes));
-            LoadDns();
+            await ExerciseDnsSettings();
+            var check = await ComposeDns(ManagedPath, dns.Encode());
             if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
                 throw new InvalidDataException("DNS override changed the reviewed source or was ignored");
             await ExerciseDnsQueries();
-            if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || dnsSummary != check.Summary)
+            if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || DnsClear.IsEnabled || DnsExcludeSimple.IsEnabled ||
+                !DnsStatus.Text.Contains("已生效") || dnsSummary != check.Summary)
                 throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
             await SwitchMode("direct");
             if (HeroMode.Text != "DIRECT" || !QuickSaveMode.IsEnabled || dns.Mode != null ||
@@ -72,6 +72,73 @@ public sealed partial class MainWindow
         finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
     }
 
+    private async Task ExerciseDnsSettings()
+    {
+        OpenPage(5);
+        PaintControls();
+        if (SettingsPage.Visibility != Visibility.Visible || !DnsField.IsEnabled || DnsListen.IsChecked == true)
+            throw new InvalidDataException("DNS settings not ready");
+        await CommitDns("dns.ipv6", "false");
+        await CommitDns("dns.x-clashnext-exclude-simple-hostnames", "false");
+        await CommitDns("dns.enhanced-mode", "fake-ip");
+        LoadDns();
+        PaintControls();
+        if (DnsIpv6.SelectedIndex != 2 || NodeIpv6.SelectedIndex != 0 || DnsExcludeSimple.SelectedIndex != 2 ||
+            DnsEnhanced.SelectedIndex != 1 || DnsEnable.SelectedIndex != 0)
+            throw new InvalidDataException("DNS choices lost provenance");
+
+        void Select(string key) => DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
+        foreach (var (key, value) in new[]
+        {
+            ("dns.nameserver", "127.0.0.1:5353"), ("dns.direct-nameserver", "127.0.0.1:5354"),
+            ("dns.default-nameserver", "127.0.0.1:5355"), ("dns.nameserver-policy", "{\"policy.test\":\"127.0.0.1:5356\"}"),
+            ("hosts", "{\"override.test\":\"192.0.2.45\"}"), ("dns.fake-ip-range", "198.18.0.0/16"),
+            ("dns.fake-ip-range6", "fd00::/64"), ("dns.fake-ip-filter", "*.example.org"), ("dns.listen", "[::1]:1053")
+        })
+        {
+            Select(key);
+            if (!DnsOrigin.Text.Contains("跟随订阅") || DnsClear.IsEnabled || DnsUpstream.Text.Length != 0)
+                throw new InvalidDataException("Inherited DNS field prefilled");
+            DnsUpstream.Text = value;
+            if (!DnsSave.IsEnabled || DnsEnable.IsEnabled || DnsField.IsEnabled || Run.IsEnabled)
+                throw new InvalidDataException("DNS draft not isolated");
+            await CommitDns(DnsKey, DnsUpstream.Text);
+            if (DnsDirty || !DnsClear.IsEnabled || DnsUpstream.Text != value || !DnsNote.Text.Contains("待重连") ||
+                DnsListen.IsChecked == true || runtime.Running || !dns.Matches(DnsFile))
+                throw new InvalidDataException($"DNS setting not confirmed: {key}");
+        }
+        await CommitDns(DnsKey, null);
+        if (DnsClear.IsEnabled || DnsUpstream.Text != "" || !DnsOrigin.Text.Contains("跟随订阅") ||
+            dns.Contains("dns.listen") || dns.Ipv6 != false || dns.Read("dns.direct-nameserver") != "127.0.0.1:5354")
+            throw new InvalidDataException("Inheriting listener changed unrelated keys");
+        var preserved = await File.ReadAllBytesAsync(DnsFile);
+        foreach (var (key, invalid) in new[]
+        {
+            ("dns.listen", "0.0.0.0:1053"), ("dns.fake-ip-range6", "198.18.0.0/16"),
+            ("hosts", "{\"a.test\":\"192.0.2.1\",\"a.test\":\"192.0.2.2\"}"), ("dns.direct-nameserver", "bad://127.0.0.1")
+        })
+        {
+            Select(key);
+            DnsUpstream.Text = invalid;
+            await CommitDns(DnsKey, DnsUpstream.Text);
+            if (!DnsDirty || Run.IsEnabled || !preserved.SequenceEqual(await File.ReadAllBytesAsync(DnsFile)))
+                throw new InvalidDataException("Invalid DNS draft committed");
+            LoadDns();
+            PaintControls();
+        }
+        Select("dns.fake-ip-filter");
+        DnsUpstream.Text = "*.changed.test";
+        var external = dns.Edit("dns.x-clashnext-exclude-simple-hostnames", null);
+        await File.WriteAllBytesAsync(DnsFile, external.Encode());
+        await CommitDns(DnsKey, DnsUpstream.Text);
+        if (!DnsNote.Text.Contains("冲突") || !DnsDirty || !external.Matches(DnsFile))
+            throw new InvalidDataException("Stale DNS edit replaced external settings");
+        LoadDns();
+        PaintControls();
+        if (DnsExcludeSimple.SelectedIndex != 0 || DnsUpstream.Text != "*.example.org" || !Run.IsEnabled)
+            throw new InvalidDataException("External DNS changes not reread");
+    }
+
     private async Task ExerciseDnsQueries()
     {
         OpenPage(4);
@@ -79,13 +146,18 @@ public sealed partial class MainWindow
         if (Advanced.Visibility != Visibility.Visible || DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("未启动"))
             throw new InvalidDataException("Offline DNS state missing");
         await StartVerified(true);
-        if (DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用"))
+        if (DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用") || !DnsStatus.Text.Contains("未启用 DNS"))
             throw new InvalidDataException("Missing resolver confused with stopped runtime");
         await StopConnection();
         if (!DnsListen.IsEnabled) throw new InvalidDataException("Cannot opt into DNS while disconnected");
         DnsListen.IsChecked = true;
         await StartVerified(true);
         if (!DnsQueryButton.IsEnabled || DnsListen.IsEnabled) throw new InvalidDataException("Live DNS controls unavailable");
+        DnsName.Text = "override.test";
+        await RunDnsQuery();
+        if (!DnsAnswer.Text.Contains("192.0.2.45") || !DnsAnswer.Text.Contains("本地记录"))
+            throw new InvalidDataException("Saved host override not applied on connection");
+        DnsName.Text = "cached.example";
         await RunDnsQuery();
         if (!DnsAnswer.Text.Contains("192.0.2.44") || !DnsAnswer.Text.Contains("本地记录") || !DnsAnswer.Text.Contains("TTL —"))
             throw new InvalidDataException("Local DNS result missing");
