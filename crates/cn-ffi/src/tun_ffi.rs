@@ -433,6 +433,9 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    // Registering another test's handle can make nonblocking queue calls return AGAIN.
+    static SESSION_TEST: Mutex<()> = Mutex::new(());
+
     unsafe extern "C" fn record_protect(ctx: *mut c_void, fd: i32) -> bool {
         if ctx.is_null() || fd < 0 {
             return false;
@@ -444,6 +447,7 @@ mod tests {
 
     #[test]
     fn tun_queue_abi_leaves_outputs_unchanged_and_invalidates_closed_handles() {
+        let _guard = SESSION_TEST.lock().unwrap();
         unsafe {
             let profile = b"proxies:\n  - {name: s1, type: socks5, server: 127.0.0.1, port: 1080}\nproxy-groups:\n  - {name: Main, type: select, proxies: [s1, DIRECT]}\ndns:\n  nameserver: ['127.0.0.1:5353']\n  direct-nameserver: ['127.0.0.1:5353']\nrules:\n  - DOMAIN-SUFFIX,corp.example,Main\n  - MATCH,REJECT\n";
             let protect_calls = AtomicUsize::new(0);
@@ -482,6 +486,10 @@ mod tests {
             assert_eq!(cn_tun_send_packet(handle, data.as_ptr(), 19), INVALID);
             assert_eq!(len, 99);
             assert_eq!(data, [7; 1500]);
+            {
+                let _busy = sessions().lock().unwrap();
+                assert_eq!(cn_tun_memory_warning(handle), AGAIN);
+            }
             assert_eq!(cn_tun_memory_warning(handle), OK);
 
             // Verify mode switching and group selection over TUN FFI.
@@ -589,6 +597,7 @@ mod tests {
 
     #[test]
     fn tun_open_accepts_default_dns_multiple_nameservers_and_allow_lan() {
+        let _guard = SESSION_TEST.lock().unwrap();
         unsafe {
             let profiles: &[&[u8]] = &[
                 // Profile omitting `dns:` (uses DnsConfig::default() with 2 nameservers)
