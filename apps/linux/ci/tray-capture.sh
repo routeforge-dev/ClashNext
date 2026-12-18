@@ -160,21 +160,22 @@ xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
 expect_hosts '{}'
 
 # Routing: navigation (6), mode and preference actions (6), reload choices,
-# save this group, expand members. The confirmed global preference enables undo.
+# GLOBAL save/expand (2), then Local policy save/expand. Global mode enables undo.
 xdotool key alt+2
 sleep .4
 pins="$(dirname "$settings")/selection-$(printf 'builtin\0' | sha256sum | cut -d' ' -f1).json"
 focus_action() {
   local -a keys=()
   for ((i=0; i<$1; i++)); do keys+=(Tab); done
+  echo "Routing keyboard action: $1 tabs"
   xdotool key --delay 100 "${keys[@]}" space
   sleep .4
 }
-focus_action 15
+focus_action 17
 # Select DIRECT temporarily. Collapsing the list removes the focused member.
 focus_action 2
 test ! -e "$pins"
-focus_action 14
+focus_action 16
 test ! -e "$pins"
 # While the decision is open only the rail, Cancel and Confirm precede the list.
 focus_action 8
