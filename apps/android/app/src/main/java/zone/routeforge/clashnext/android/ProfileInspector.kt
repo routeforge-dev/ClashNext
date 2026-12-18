@@ -32,13 +32,13 @@ internal object NativeProfile {
     external fun diff(oldFormat: Int, old: ByteArray, newFormat: Int, next: ByteArray): ByteArray?
     external fun estimate(format: Int, profile: ByteArray, target: ByteArray, port: Int, udp: Boolean): ByteArray?
     external fun setNetworkContext(json: String?): Int
-    external fun localOpen(format: Int, profile: ByteArray, dnsEnabled: Boolean): Long
+    external fun localOpen(format: Int, profile: ByteArray, dnsEnabled: Boolean, selections: ByteArray?): Long
     external fun localDnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun localSnapshot(handle: Long): ByteArray?
     external fun localMode(handle: Long, value: Int): Int
     external fun localSelect(handle: Long, group: ByteArray, member: ByteArray): Int
     external fun localClose(handle: Long)
-    external fun open(service: VpnService, profile: ByteArray, mtu: Int): Long
+    external fun open(service: VpnService, profile: ByteArray, mtu: Int, selections: ByteArray?): Long
     external fun close(handle: Long)
     external fun send(handle: Long, packet: ByteArray, length: Int): Int
     external fun receive(handle: Long, packet: ByteArray): Int
@@ -85,7 +85,9 @@ internal fun JSONObject.traceSummary(): String = buildList {
 }.joinToString("\n")
 
 internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject,
-    val sampleOnly: Boolean = false, val managedRevision: String? = null)
+    val sampleOnly: Boolean = false, val managedRevision: String? = null, val sourceId: String? = null,
+    val managedSourceId: String? = if (managedRevision != null) sourceId else null)
+internal class SelectionEdit(val before: SelectionSnapshot, val choice: Command.Select?, val session: Session?)
 private class InputFailure(val feedback: String) : Exception()
 private const val LIMIT = 8 * 1024 * 1024
 internal const val EDIT_LIMIT = 256 * 1024
@@ -162,7 +164,7 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     require(bytes.size <= EDIT_LIMIT && !bytes.contentEquals(old.bytes))
     val counts = NativeProfile.inspect(old.format, bytes).contract(1, "offline_profile").getJSONObject("counts")
     val diff = NativeProfile.diff(old.format, old.bytes, old.format, bytes).contract(2, "offline_profile")
-    return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision) to diff
+    return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision, old.sourceId, old.managedSourceId) to diff
 }
 
 internal class ProfileInspector internal constructor(application: Application, private val managedDir: File) : AndroidViewModel(application) {
@@ -170,7 +172,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     private var reviewingManagedFile = false
     var localOnly by mutableStateOf(false)
         private set
-    val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null
+    val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null && selectionPreview == null
     private val preferences = RuntimePreferences(application.noBackupFilesDir)
     var settingsFeedback by mutableStateOf("")
         private set
@@ -179,6 +181,73 @@ internal class ProfileInspector internal constructor(application: Application, p
     val settingsPending get() = Tunnel.session?.startupNetwork?.let { it != runtimeSettings?.networkOnly() } == true
     var modePreview by mutableStateOf<SettingsEdit?>(null)
         private set
+
+    var selectionPreview by mutableStateOf<SelectionEdit?>(null)
+        private set
+    var selectionFeedback by mutableStateOf("")
+        private set
+    var selections by mutableStateOf<SelectionSnapshot?>(null)
+        private set
+    val selectionSource get() = (Tunnel.session?.profile ?: profile)?.takeIf { it.sourceId != null && !it.sampleOnly }
+
+    suspend fun refreshSelections() {
+        if (selectionPreview != null) return
+        val source = selectionSource
+        val previous = selections
+        selectionFeedback = ""
+        if (source == null) { selections = null; return }
+        val latest = try { withContext(Dispatchers.IO) { preferences.selections(source) } }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        if (source !== selectionSource || selections !== previous || selectionPreview != null) return
+        selections = latest
+        if (latest == null) selectionFeedback = "无法读取本订阅的策略组选择。"
+    }
+
+    fun previewSelection(before: SelectionSnapshot, choice: Command.Select?) {
+        if (!canChooseTakeover || modePreview != null || before !== selections || before.profile !== selectionSource) return
+        val session = Tunnel.session
+        val state = Tunnel.state.value
+        if (choice != null) {
+            if (session == null || state.phase != Phase.Live || state.snapshot?.currentMember(choice.group) != choice.member ||
+                before.members == null || before.members[choice.group] == choice.member) return
+        } else if (session != null || state.phase != Phase.Offline || before.members?.isEmpty() == true) return
+        selectionPreview = SelectionEdit(before, choice, session)
+    }
+
+    fun dismissSelection() { selectionPreview = null }
+
+    fun confirmSelection(edit: SelectionEdit) {
+        if (edit !== selectionPreview || busy) return
+        selectionPreview = null
+        work {
+            val source = edit.before.profile
+            try {
+                if (source !== selectionSource || edit.before !== selections || draft != null || comparison != null)
+                    throw SettingsConflict()
+                selections = withContext(Dispatchers.IO) {
+                    preferences.commitSelection(source, edit.before, edit.choice) {
+                        checkManagedVersion(source)
+                        val state = Tunnel.state.value
+                        if (Tunnel.session !== edit.session || edit.session?.stopping == true) throw SettingsConflict()
+                        if (edit.session == null && state.phase == Phase.Offline) null
+                        else if (edit.session != null && state.phase == Phase.Live) state.snapshot ?: throw SettingsConflict()
+                        else throw SettingsConflict()
+                    }
+                }
+                if (edit.choice == null) Tunnel.dismissSelectionFailure()
+                selectionFeedback = if (edit.choice == null) "已清除本订阅的选择。下次连接跟随订阅。"
+                    else "已保存到本机，下次连接此订阅时恢复。"
+            } catch (e: CancellationException) { throw e }
+            catch (_: SettingsConflict) {
+                refreshSelections()
+                selectionFeedback = "版本冲突，未保存。请重新核对订阅和当前成员。"
+            } catch (_: SettingsReadbackFailure) {
+                selections = null
+                selectionFeedback = "写入后回读不一致，请重新读取策略组选择。"
+            } catch (_: Exception) { selectionFeedback = "无法保存策略组选择，请检查配置和本机存储。" }
+        }
+    }
 
     private fun readSettings(): SettingsSnapshot? = try {
         preferences.snapshot()
@@ -246,11 +315,15 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
+    private fun checkManagedVersion(source: Profile) {
+        val revision = source.managedRevision ?: return
+        val current = NativeProfile.inspect(0, readManaged()).contract(1, "offline_profile")
+        if (current.getString("profile_id") != revision ||
+            preferences.managedSource(privateDirectory(false), revision) != source.managedSourceId) throw SettingsConflict()
+    }
+
     private fun commitSettings(source: Profile?, edit: SettingsEdit): SettingsSnapshot {
-        source?.managedRevision?.let { revision ->
-            val current = NativeProfile.inspect(0, readManaged()).contract(1, "offline_profile")
-            if (current.getString("profile_id") != revision) throw SettingsConflict()
-        }
+        if (source != null) checkManagedVersion(source)
         return preferences.commit(source, edit)
     }
 
@@ -305,15 +378,18 @@ internal class ProfileInspector internal constructor(application: Application, p
                 if (session.stopping) return@launch
                 val runtime = preferences.compose(selected)
                 if (session.stopping) return@launch
-                val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled))
+                val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
+                    runtime.dnsEnabled, runtime.selections.data), runtime)
+                var pending: Command.Select? = null
                 while (!session.stopping) {
                     monitor.refresh(android.os.SystemClock.elapsedRealtime())
                     val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
                     val takeover = snapshot.getJSONObject("takeover")
                     check(!takeover.getBoolean("tun_active") && takeover.getBoolean("proxy_listening"))
-                    if (session.savedMode == null) session.verifyStartup(runtime, snapshot)
-                    Tunnel.publish(session, snapshot, null, note)
+                    if (session.startupNetwork == null) session.verifyStartup(runtime, snapshot)
+                    Tunnel.publish(session, snapshot, null, note, pending)
                     val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    pending = cmd as? Command.Select
                     note = when (cmd) {
                         is Command.Mode -> if (NativeProfile.localMode(handle, cmd.index) == 0) "" else "模式切换失败"
                         is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
@@ -322,7 +398,8 @@ internal class ProfileInspector internal constructor(application: Application, p
                         else -> ""
                     }
                 }
-            } catch (_: Exception) { note = "本地端口启动或运行失败。" }
+            } catch (_: SelectionFailure) { note = SELECTION_WARNING }
+            catch (_: Exception) { note = "本地端口启动或运行失败。" }
             catch (_: LinkageError) { note = "本地运行库不可用。" }
             finally {
                 try { session.closeHandle() }
@@ -336,8 +413,16 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     override fun onCleared() { stopLocal(); super.onCleared() }
-    var profile by mutableStateOf<Profile?>(null)
-        private set
+    private var selectedProfile by mutableStateOf<Profile?>(null)
+    var profile: Profile?
+        get() = selectedProfile
+        private set(value) {
+            selectedProfile = value
+            selections = null
+            selectionFeedback = ""
+            selectionPreview = null
+            Tunnel.dismissSelectionFailure()
+        }
     var comparison by mutableStateOf<JSONObject?>(null)
         private set
     private var candidate: Profile? = null
@@ -389,7 +474,11 @@ internal class ProfileInspector internal constructor(application: Application, p
                 else -> 0
             }
             val counts = NativeProfile.inspect(format, bytes).contract(1, "offline_profile").getJSONObject("counts")
-            Profile(format, bytes, counts) to old?.let {
+            val document = if (android.provider.DocumentsContract.isDocumentUri(getApplication<Application>(), uri)) {
+                android.provider.DocumentsContract.buildDocumentUri(checkNotNull(uri.authority),
+                    android.provider.DocumentsContract.getDocumentId(uri))
+            } else uri
+            Profile(format, bytes, counts, sourceId = sourceDigest("document", document.toString())) to old?.let {
                 NativeProfile.diff(it.format, it.bytes, format, bytes).contract(2, "offline_profile")
             }
         }
@@ -445,7 +534,9 @@ internal class ProfileInspector internal constructor(application: Application, p
         val (next, diff) = withContext(Dispatchers.IO) {
             val bytes = readManaged()
             val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
-            Profile(0, bytes, info.getJSONObject("counts"), managedRevision = info.getString("profile_id")) to old?.let {
+            val revision = info.getString("profile_id")
+            Profile(0, bytes, info.getJSONObject("counts"), managedRevision = revision,
+                sourceId = preferences.managedSource(privateDirectory(false), revision)) to old?.let {
                 NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
             }
         }
@@ -470,12 +561,11 @@ internal class ProfileInspector internal constructor(application: Application, p
 
     fun syncProfile(old: Profile, request: JSONObject) = work {
         if (old !== connectableProfileIgnoringBusy() || old.sampleOnly || old.format != 0) return@work
+        val identity = JSONArray(listOf("provider", "endpoint", "username", "region", "bucket", "key", "path_style")
+            .map { request.optString(it) }).toString()
+        val syncId = sourceDigest("", identity) // Keep the existing sync baseline directory.
         val (status, bytes, pending) = withContext(Dispatchers.IO) {
-            val identity = JSONArray(listOf("provider", "endpoint", "username", "region", "bucket", "key", "path_style")
-                .map { request.optString(it) }).toString().encodeToByteArray()
-            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity)
-            val dir = File(getApplication<Application>().noBackupFilesDir.canonicalFile,
-                "sync-" + hash.joinToString("") { "%02x".format(it) })
+            val dir = File(getApplication<Application>().noBackupFilesDir.canonicalFile, "sync-$syncId")
             if ((!dir.isDirectory && !dir.mkdir()) || dir.canonicalFile != dir) throw InputFailure("同步目录不可用。")
             val baseline = File(dir, "profile.yaml.sync.json")
             if (baseline.canonicalFile != baseline || baseline.length() > 65536) throw InputFailure("同步版本无效。")
@@ -506,7 +596,8 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (bytes != null) {
             val (next, diff) = withContext(Dispatchers.Default) {
                 val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
-                Profile(0, bytes, info.getJSONObject("counts"), managedRevision = old.managedRevision) to
+                Profile(0, bytes, info.getJSONObject("counts"), managedRevision = old.managedRevision,
+                    sourceId = syncId, managedSourceId = old.managedSourceId) to
                     NativeProfile.diff(0, old.bytes, 0, bytes).contract(2, "offline_profile")
             }
             if (old !== connectableProfileIgnoringBusy()) return@work
@@ -530,17 +621,21 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (reviewed !== connectableProfileIgnoringBusy() || reviewed.sampleOnly || reviewed.format != 0) return@work
         val revision = withContext(Dispatchers.IO) {
             val dir = privateDirectory(true)
-            val result = NativeProfile.save(dir.absolutePath.encodeToByteArray(), reviewed.bytes,
-                reviewed.managedRevision?.encodeToByteArray()) ?: throw InputFailure("保存失败。")
-            val report = JSONObject(result.decodeToString(throwOnInvalidSequence = true))
-            when (report.getString("status")) {
-                "saved" -> report.getString("revision")
-                "conflict" -> throw InputFailure("已有其他版本，未覆盖。请重新打开托管副本。")
-                else -> throw InputFailure("保存失败，当前配置未变。")
-            }
+            try {
+                preferences.saveManaged(dir, reviewed, { checkManagedVersion(reviewed) }) {
+                    val result = NativeProfile.save(dir.absolutePath.encodeToByteArray(), reviewed.bytes,
+                        reviewed.managedRevision?.encodeToByteArray()) ?: throw InputFailure("保存失败。")
+                    val report = JSONObject(result.decodeToString(throwOnInvalidSequence = true))
+                    when (report.getString("status")) {
+                        "saved" -> report.getString("revision")
+                        "conflict" -> throw SettingsConflict()
+                        else -> throw InputFailure("保存失败，当前配置未变。")
+                    }
+                }
+            } catch (_: SettingsConflict) { throw InputFailure("已有其他版本，未覆盖。请重新打开托管副本。") }
         }
         if (profile !== reviewed) return@work
-        profile = Profile(0, reviewed.bytes, reviewed.counts, managedRevision = revision)
+        profile = Profile(0, reviewed.bytes, reviewed.counts, managedRevision = revision, sourceId = reviewed.sourceId)
         feedback = "托管副本已保存，未启动连接。"
     }
 
@@ -573,7 +668,8 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     val connectableProfile: Profile?
-        get() = if (busy || consentPending || modePreview != null) null else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
+        get() = if (busy || consentPending || modePreview != null || selectionPreview != null) null
+            else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
 
     fun beginEdit() {
         val old = profile ?: return
@@ -674,7 +770,10 @@ internal class ProfileInspector internal constructor(application: Application, p
             val baseline = profile
             work {
                 val matches = withContext(Dispatchers.IO) {
-                    try { readManaged().contentEquals(reviewed.bytes) } catch (_: Exception) { false }
+                    try {
+                        readManaged().contentEquals(reviewed.bytes) &&
+                            preferences.managedSource(privateDirectory(false), checkNotNull(reviewed.managedRevision)) == reviewed.sourceId
+                    } catch (_: Exception) { false }
                 }
                 if (candidate !== reviewed || profile !== baseline) return@work
                 val accepted = matches && Tunnel.session == null
