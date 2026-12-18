@@ -35,7 +35,7 @@ public sealed partial class MainWindow
             LoadDns();
             if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
                 throw new InvalidDataException("DNS override changed the reviewed source or was ignored");
-            await StartVerified(true);
+            await ExerciseDnsQueries();
             if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || dnsSummary != check.Summary)
                 throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
             await SwitchMode("direct");
@@ -70,6 +70,36 @@ public sealed partial class MainWindow
         }
         catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
         finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
+    }
+
+    private async Task ExerciseDnsQueries()
+    {
+        OpenPage(4);
+        DnsName.Text = "cached.example";
+        if (Advanced.Visibility != Visibility.Visible || DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("未启动"))
+            throw new InvalidDataException("Offline DNS state missing");
+        await StartVerified(true);
+        if (DnsQueryButton.IsEnabled || !DnsAnswer.Text.Contains("DNS 不可用"))
+            throw new InvalidDataException("Missing resolver confused with stopped runtime");
+        await StopConnection();
+        if (!DnsListen.IsEnabled) throw new InvalidDataException("Cannot opt into DNS while disconnected");
+        DnsListen.IsChecked = true;
+        await StartVerified(true);
+        if (!DnsQueryButton.IsEnabled || DnsListen.IsEnabled) throw new InvalidDataException("Live DNS controls unavailable");
+        await RunDnsQuery();
+        if (!DnsAnswer.Text.Contains("192.0.2.44") || !DnsAnswer.Text.Contains("本地记录") || !DnsAnswer.Text.Contains("TTL —"))
+            throw new InvalidDataException("Local DNS result missing");
+        DnsKind.SelectedIndex = 1;
+        if (DnsAnswer.Text.Contains("192.0.2.44")) throw new InvalidDataException("Stale DNS family result");
+        await RunDnsQuery();
+        if (!DnsAnswer.Text.Contains("禁用 AAAA")) throw new InvalidDataException("DNS IPv6 preference ignored");
+        DnsKind.SelectedIndex = 2;
+        await RunDnsQuery();
+        if (!DnsAnswer.Text.Contains("查询无效")) throw new InvalidDataException("Invalid Fake-IP accepted");
+        DnsName.Text = "198.18.0.42";
+        await RunDnsQuery();
+        if (!DnsAnswer.Text.Contains("没有此映射")) throw new InvalidDataException("Reverse miss not reported");
+        OpenPage(0);
     }
 
     private async Task ExerciseManagedCopy(string fixture)

@@ -215,7 +215,9 @@ public sealed partial class MainWindow
         foreach (var text in groupRows)
             HomeGroups.Children.Add(RecordRow(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }));
         var takeover = sample?["takeover"]; var pool = takeover?["fake_ip_pool"];
-        Diagnostics.Text = $"DNS · {((bool?)takeover?["dns_enabled"] switch { true => "已启用", false => "已关闭", _ => "—" })}\nIPv4 · {Number(pool?["ipv4_used"])} / {Number(pool?["ipv4_capacity"])}\nIPv6 · {Number(pool?["ipv6_used"])} / {Number(pool?["ipv6_capacity"])}";
+        string dnsState = runtime.DnsListener?.ToString() ?? ((bool?)takeover?["dns_enabled"] switch
+            { true => "已启用", false => "已关闭", _ => "—" });
+        Diagnostics.Text = $"DNS · {dnsState}\nIPv4 · {Number(pool?["ipv4_used"])} / {Number(pool?["ipv4_capacity"])}\nIPv6 · {Number(pool?["ipv6_used"])} / {Number(pool?["ipv6_capacity"])}";
         ListenerInfo.Text = "监听地址　" + (runtime.Listener ?? "—");
         PaintNodes(); PaintSessions();
     }

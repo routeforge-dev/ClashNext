@@ -36,6 +36,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        DnsName.TextChanging += (_, _) => ResetDnsQuery();
+        DnsKind.SelectionChanged += (_, _) => ResetDnsQuery();
         AppWindow.Resize(new SizeInt32(1160, 820));
         Modes.ItemsSource = new[] { "rule", "global", "direct" };
         tray = new(this);
@@ -98,6 +100,7 @@ public sealed partial class MainWindow : Window
         profilePath = path; Profile.Text = identity;
         selectionId = SelectionScope("file:" + Path.GetFullPath(path));
         SelectionNote.Text = "";
+        DnsListen.IsChecked = false;
         Modes.SelectedItem = dns.Mode;
     }
     private async void Choose(object sender, RoutedEventArgs e) => await Action(async () =>
@@ -126,7 +129,9 @@ public sealed partial class MainWindow : Window
         RequireDnsReviewed();
         var composed = dns.Empty ? null : await ComposeDns(profilePath!, dns.Encode());
         await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
-            settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(), selectionId);
+            settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(),
+            enableDns: DnsListen.IsChecked == true && !tun, selectionId: selectionId);
+        DnsListen.IsChecked = false;
         savedMode = runtime.ReviewedMode;
         Modes.SelectedItem = savedMode!.Value;
         dnsSummary = composed?.Summary ?? "跟随订阅";
@@ -145,7 +150,8 @@ public sealed partial class MainWindow : Window
     });
     private async Task StopConnection()
     {
-        await guard.Restore(); runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
+        if (!smoke) await guard.Restore();
+        runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
         // TUN and takeover changes also use this path before restarting the reviewed profile.
         Modes.SelectedItem = dns.Mode;
         await Refresh();
@@ -155,7 +161,11 @@ public sealed partial class MainWindow : Window
         if (profilePath == null) return;
         connectionFailure = null;
         try { await StartVerified(false); }
-        catch { connectionFailure = "本地内核未能启动。"; throw; }
+        catch
+        {
+            connectionFailure = DnsListen.IsChecked == true ? "启动失败，请检查 DNS 是否已启用、监听地址是否为回环地址且端口空闲。" : "本地内核未能启动。";
+            throw;
+        }
         if (!SystemProxyTakeover || smoke || !runtime.Running) return;
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "为当前用户启用系统代理？",
             Content = $"Windows 将使用 {runtime.Listener}。断开或退出时将恢复之前的局域网代理配置。",
@@ -295,6 +305,7 @@ public sealed partial class MainWindow : Window
         if (dnsReady)
         {
             PaintDns();
+            PaintDnsQuery(live);
             if (DnsDirty || dnsUnreadable)
             {
                 Run.IsEnabled = !busy && hadRuntime;
@@ -444,6 +455,42 @@ public sealed partial class MainWindow : Window
     });
     private async void SelectMember(object sender, RoutedEventArgs e) => await Action(async () =>
     { if (Groups.SelectedItem is Choice g && Members.SelectedItem is Choice m) { await runtime.Select(g.Key, m.Key); Route.Text = "等待查询"; await Refresh(); } });
+    private string? dnsAnswer;
+    private void ResetDnsQuery()
+    {
+        dnsAnswer = null;
+        PaintDnsQuery(runtime.Running);
+    }
+    private void PaintDnsQuery(bool live)
+    {
+        bool unavailable = (bool?)sample?["takeover"]?["dns_enabled"] == false;
+        if (!live || unavailable) dnsAnswer = null;
+        DnsListen.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+        if (dns.Enable == false) DnsListen.IsChecked = false;
+        DnsListen.IsEnabled = !busy && !hadRuntime && profilePath != null && !DnsDirty && !dnsUnreadable && dns.Enable != false;
+        DnsQueryButton.IsEnabled = !busy && live && !unavailable && !string.IsNullOrWhiteSpace(DnsName.Text);
+        DnsAnswer.Text = !live ? "本地内核未启动。" : unavailable ? "当前连接的 DNS 不可用。断开后可启用回环监听。" :
+            dnsAnswer ?? "等待查询";
+    }
+    private async void QueryDnsClick(object sender, RoutedEventArgs e) => await RunDnsQuery();
+    private Task RunDnsQuery() => Action(async () =>
+    {
+        if (!runtime.Running || DnsKind.SelectedItem is not ComboBoxItem { Tag: string kind }) return;
+        var name = DnsName.Text.Trim();
+        DnsAnswer.Text = "正在查询 DNS…";
+        DnsName.IsReadOnly = true;
+        DnsKind.IsEnabled = false;
+        try { dnsAnswer = DnsResult(await runtime.QueryDns(name, kind)); }
+        catch (OperationCanceledException) { dnsAnswer = "DNS 查询超时。"; }
+        catch (System.Net.Http.HttpRequestException error)
+        {
+            dnsAnswer = error.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+                ? "本地控制器认证失败。" : "无法连接本地控制器。";
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or InvalidDataException)
+        { dnsAnswer = "本地控制器返回的 DNS 结果无效。"; }
+        finally { DnsName.IsReadOnly = false; DnsKind.IsEnabled = true; }
+    });
     private async void TraceTarget(object sender, RoutedEventArgs e) => await Action(async () =>
     { Route.Text = "正在查询"; Route.Text = Presentation.Trace(await runtime.Trace(Target.Text.Trim())); });
     private void ShowTray(object sender, RoutedEventArgs e) { AppWindow.Hide(); tray.ShowAtTray(); }
