@@ -68,10 +68,14 @@ JNIEXPORT jbyteArray JNICALL METHOD(inspect)(JNIEnv *env, jobject self, jint fmt
     return result(env, json);
 }
 JNIEXPORT jbyteArray JNICALL METHOD(runtimeProfile)(JNIEnv *env, jobject self, jint format,
-                                                   jbyteArray profile, jbyteArray settings) {
+                                                   jbyteArray profile, jbyteArray settings, jboolean includeProfile) {
     Bytes p = borrow(env, profile, CN_MAX_PROFILE_BYTES);
     Bytes s = p.ptr ? borrow(env, settings, 65536) : (Bytes){0};
-    char *json = s.ptr ? cn_profile_runtime_json(format, p.ptr, p.len, s.ptr, s.len) : NULL;
+    char *json = NULL;
+    if (s.ptr) {
+        json = includeProfile ? cn_profile_runtime_json(format, p.ptr, p.len, s.ptr, s.len)
+                              : cn_profile_settings_json(format, p.ptr, p.len, s.ptr, s.len);
+    }
     release(env, s);
     release(env, p);
     return result(env, json);

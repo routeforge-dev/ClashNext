@@ -22,7 +22,7 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
-    external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray): ByteArray?
+    external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?
     external fun fields(profile: ByteArray, offset: Int): ByteArray?
@@ -172,26 +172,115 @@ internal class ProfileInspector internal constructor(application: Application, p
     private val preferences = RuntimePreferences(application.noBackupFilesDir)
     var settingsFeedback by mutableStateOf("")
         private set
-    var runtimeSettings by mutableStateOf(try { preferences.load() } catch (_: Exception) {
+    private var saved by mutableStateOf(readSettings())
+    val runtimeSettings get() = saved?.value
+    val settingsPending get() = Tunnel.session?.settingsPending == true
+    var modePreview by mutableStateOf<SettingsEdit?>(null)
+        private set
+
+    private fun readSettings(): SettingsSnapshot? = try {
+        preferences.snapshot()
+    } catch (_: Exception) {
         settingsFeedback = "无法读取本机运行设置。"
-        RuntimeSettings()
+        null
     } catch (_: LinkageError) {
         settingsFeedback = "运行库不可用。"
-        RuntimeSettings()
-    })
-        private set
-    val settingsPending get() = Tunnel.session?.settingsPending == true
+        null
+    }
 
-    fun saveSettings(change: (RuntimeSettings) -> RuntimeSettings) = work {
-        val source = profile
-        settingsFeedback = "正在校验…"
+    // Never rebase a pending confirmation on another writer's settings.
+    suspend fun refreshSettings() {
+        if (busy || consentPending || modePreview != null) return
+        val before = saved ?: return
+        val session = Tunnel.session
         try {
-            runtimeSettings = withContext(Dispatchers.IO) { preferences.update(source, change) }
-            Tunnel.session?.settingsPending = true
-            settingsFeedback = "已保存到本机。"
+            val latest = withContext(Dispatchers.IO) { preferences.snapshot(before) }
+            if (latest === before) return
+            val expected = session?.let { withContext(Dispatchers.IO) { preferences.effectiveMode(it.profile, latest) } }
+            if (saved !== before || busy || modePreview != null || session !== Tunnel.session) return
+            saved = latest
+            if (session != null && expected != null) session.savedMode = expected
+            settingsFeedback = "已重新读取本机设置。"
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { settingsFeedback = "校验或保存失败，请检查本机运行设置。原设置未更改。" }
-        catch (_: LinkageError) { settingsFeedback = "运行库不可用，原设置未更改。" }
+        catch (_: Exception) {
+            if (saved === before && !busy && modePreview == null) {
+                saved = null
+                settingsFeedback = "无法读取本机运行设置。"
+            }
+        } catch (_: LinkageError) {
+            settingsFeedback = "运行库不可用。"
+        }
+    }
+
+    fun reloadSettings() = work {
+        settingsFeedback = ""
+        saved = withContext(Dispatchers.IO) { readSettings() }
+        refreshSessionMode()
+    }
+
+    private suspend fun refreshSessionMode() {
+        val session = Tunnel.session ?: return
+        val latest = saved ?: return
+        session.savedMode = withContext(Dispatchers.IO) { preferences.effectiveMode(session.profile, latest) }
+    }
+
+    private fun settingsWork(block: suspend (Profile?, SettingsSnapshot) -> Unit) {
+        if (!canChooseTakeover || Tunnel.state.value.phase !in listOf(Phase.Offline, Phase.Live)) return
+        val before = saved ?: return
+        work {
+            settingsFeedback = "正在校验…"
+            try {
+                block(Tunnel.session?.profile ?: profile, before)
+            } catch (e: CancellationException) { throw e }
+            catch (_: SettingsConflict) {
+                settingsFeedback = "版本冲突，未保存。请核对最新配置和本机设置。"
+                saved = withContext(Dispatchers.IO) { readSettings() }
+                refreshSessionMode()
+            } catch (_: SettingsReadbackFailure) {
+                settingsFeedback = "无法确认写入结果，请重新读取本机设置。"
+                saved = null
+            } catch (_: Exception) { settingsFeedback = "无法校验或保存本机设置，原设置未更改。" }
+            catch (_: LinkageError) { settingsFeedback = "运行库不可用，原设置未更改。" }
+        }
+    }
+
+    fun saveSettings(change: (RuntimeSettings) -> RuntimeSettings) = settingsWork { source, before ->
+        saved = withContext(Dispatchers.IO) { preferences.update(source, before, change) }
+        Tunnel.session?.settingsPending = true
+        settingsFeedback = "已保存到本机。"
+    }
+
+    fun previewMode(mode: String?) = settingsWork { source, before ->
+        modePreview = withContext(Dispatchers.IO) {
+            preferences.preview(source, before) { it.copy(routingMode = mode) }
+        }
+        settingsFeedback = ""
+    }
+
+    fun dismissMode() { modePreview = null }
+
+    fun saveMode(edit: SettingsEdit, applyNow: Boolean) {
+        if (edit !== modePreview) return
+        modePreview = null
+        val session = Tunnel.session
+        settingsWork { source, before ->
+            if (before !== edit.before) throw SettingsConflict()
+            saved = withContext(Dispatchers.IO) {
+                source?.managedRevision?.let { revision ->
+                    val current = NativeProfile.inspect(0, readManaged()).contract(1, "offline_profile")
+                    if (current.getString("profile_id") != revision) throw SettingsConflict()
+                }
+                preferences.commit(source, edit)
+            }
+            settingsFeedback = "路由模式已保存到本机。"
+            if (session != null && session === Tunnel.session && !session.stopping) {
+                val mode = checkNotNull(edit.effectiveMode)
+                session.savedMode = mode
+                if (applyNow && !session.commands.offer(Command.Mode(routingModes.indexOf(mode)))) {
+                    settingsFeedback = "已保存，切换队列已满。请重试或重连。"
+                }
+            }
+        }
     }
 
     fun chooseTakeover(local: Boolean) {
@@ -221,6 +310,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                     val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
                     val takeover = snapshot.getJSONObject("takeover")
                     check(!takeover.getBoolean("tun_active") && takeover.getBoolean("proxy_listening"))
+                    if (session.savedMode == null) session.verifyStartup(runtime, snapshot)
                     Tunnel.publish(session, snapshot, null, note)
                     val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                     note = when (cmd) {
@@ -482,7 +572,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     val connectableProfile: Profile?
-        get() = if (busy || consentPending) null else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
+        get() = if (busy || consentPending || modePreview != null) null else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
 
     fun beginEdit() {
         val old = profile ?: return

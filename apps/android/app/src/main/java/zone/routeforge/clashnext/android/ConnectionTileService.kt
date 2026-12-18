@@ -18,6 +18,17 @@ internal fun tileLabel(phase: Phase): String = when (phase) {
     Phase.Stopping -> "正在断开"
 }
 
+internal fun tileStatus(state: VpnState): String {
+    if (state.phase != Phase.Live) return tileLabel(state.phase)
+    val takeover = state.snapshot?.optJSONObject("takeover")
+    val scope = when {
+        takeover?.optBoolean("tun_active") == true -> "增强模式"
+        takeover?.optBoolean("proxy_listening") == true -> "本地端口"
+        else -> tileLabel(state.phase)
+    }
+    return "$scope / ${state.liveMode ?: "未采样"}"
+}
+
 /** Quick Settings tile: shows the real connection phase and toggles it. */
 class ConnectionTileService : TileService() {
     private val scope = MainScope()
@@ -27,11 +38,8 @@ class ConnectionTileService : TileService() {
         super.onStartListening()
         listening?.cancel()
         listening = scope.launch {
-            Tunnel.state.map { it.phase }.distinctUntilChanged().collect { phase ->
+            Tunnel.state.map { it.phase to tileStatus(it) }.distinctUntilChanged().collect { (phase, status) ->
                 val tile = qsTile ?: return@collect
-                val status = if (phase == Phase.Live) {
-                    if (Tunnel.session?.local == true) "已连接 / 本地端口" else "已连接 / 增强模式"
-                } else tileLabel(phase)
                 tile.label = "ClashNext"
                 if (Build.VERSION.SDK_INT >= 29) tile.subtitle = status
                 tile.contentDescription = "ClashNext，$status"
