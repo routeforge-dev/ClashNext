@@ -86,3 +86,37 @@ pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntim
     }
     Ok(Arc::new(store))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_pin_blocks_start_until_its_scope_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("profile.yaml");
+        let original = "proxy-groups:\n  - {name: Main, type: select, proxies: [DIRECT, REJECT]}\nrules: ['MATCH,Main']\n";
+        let changed = original.replace("DIRECT, REJECT", "DIRECT");
+        let runtime = |text: &str| ProxyRuntime::from_profile(&cn_ir::clash::import_clash_yaml(text).unwrap()).unwrap();
+        fs::write(&source, original).unwrap();
+        for id in ["first", "second"] {
+            let engine = runtime(original);
+            let store = open(dir.path(), &source, id, &engine, false).unwrap();
+            let token = store.revision(&engine).ok().unwrap();
+            assert!(store.save(&engine, "Main", "REJECT", &token).is_ok());
+        }
+        fs::write(&source, &changed).unwrap();
+        for id in ["first", "second"] {
+            assert!(open(dir.path(), &source, id, &runtime(&changed), false).is_err());
+        }
+        let cleared = runtime(&changed);
+        open(dir.path(), &source, "first", &cleared, true).unwrap();
+        assert!(open(dir.path(), &source, "second", &runtime(&changed), false).is_err());
+        fs::write(&source, original).unwrap();
+        for (id, expected) in [("first", "DIRECT"), ("second", "REJECT")] {
+            let engine = runtime(original);
+            open(dir.path(), &source, id, &engine, false).unwrap();
+            assert_eq!(engine.snapshot_v2(false)["groups"]["Main"]["now"], expected);
+        }
+    }
+}
