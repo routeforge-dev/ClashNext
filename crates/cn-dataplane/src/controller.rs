@@ -999,7 +999,7 @@ rules:
         let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&direct)).await;
         assert_eq!(code, 400);
         assert!(response["message"].as_str().unwrap().contains("manual selection invalidated"));
-        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
+        assert_eq!(runtime.proxies_json()["Main Group"]["now"], "node-b");
         assert_eq!(runtime.rules().header().rule_count, 2);
 
         // Rule mode compiles reachable groups only. Keep the selector on the default path.
@@ -1011,7 +1011,7 @@ rules:
         let (code, response) = http_call(addr, "PUT", "/configs", auth,
             Some(&json!({"format":"singbox", "payload":compatible.to_string()}))).await;
         assert_eq!(code, 204, "{response}");
-        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
+        assert_eq!(runtime.proxies_json()["Main Group"]["now"], "node-b");
         assert_eq!(runtime.rules().header().rule_count, 2);
 
         // Memory-warning hook evicts the Fake-IP entry
