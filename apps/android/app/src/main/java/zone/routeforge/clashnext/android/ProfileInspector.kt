@@ -176,7 +176,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         private set
     private var saved by mutableStateOf(readSettings())
     val runtimeSettings get() = saved?.value
-    val settingsPending get() = Tunnel.session?.settingsPending == true
+    val settingsPending get() = Tunnel.session?.startupNetwork?.let { it != runtimeSettings?.networkOnly() } == true
     var modePreview by mutableStateOf<SettingsEdit?>(null)
         private set
 
@@ -246,9 +246,16 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
+    private fun commitSettings(source: Profile?, edit: SettingsEdit): SettingsSnapshot {
+        source?.managedRevision?.let { revision ->
+            val current = NativeProfile.inspect(0, readManaged()).contract(1, "offline_profile")
+            if (current.getString("profile_id") != revision) throw SettingsConflict()
+        }
+        return preferences.commit(source, edit)
+    }
+
     fun saveSettings(change: (RuntimeSettings) -> RuntimeSettings) = settingsWork { source, before ->
-        saved = withContext(Dispatchers.IO) { preferences.update(source, before, change) }
-        Tunnel.session?.settingsPending = true
+        saved = withContext(Dispatchers.IO) { commitSettings(source, preferences.preview(source, before, change)) }
         settingsFeedback = "已保存到本机。"
     }
 
@@ -267,13 +274,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         val session = Tunnel.session
         settingsWork { source, before ->
             if (before !== edit.before) throw SettingsConflict()
-            saved = withContext(Dispatchers.IO) {
-                source?.managedRevision?.let { revision ->
-                    val current = NativeProfile.inspect(0, readManaged()).contract(1, "offline_profile")
-                    if (current.getString("profile_id") != revision) throw SettingsConflict()
-                }
-                preferences.commit(source, edit)
-            }
+            saved = withContext(Dispatchers.IO) { commitSettings(source, edit) }
             settingsFeedback = "路由模式已保存到本机。"
             if (session != null && session === Tunnel.session && !session.stopping) {
                 val mode = checkNotNull(edit.effectiveMode)
