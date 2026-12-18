@@ -1216,6 +1216,15 @@ impl ProxyRuntime {
         self.telemetry.record_probe_rtt(node, rtt);
     }
 
+    /// Capture explicit choices only, without sampling traffic or pinning automatic defaults.
+    pub fn manual_selections(&self) -> BTreeMap<String, String> {
+        let selections = self.selections.read();
+        let manual = self.manual_groups.read();
+        manual.iter().filter_map(|group| {
+            selections.get(group).map(|member| (group.clone(), member.clone()))
+        }).collect()
+    }
+
     pub fn snapshot(&self) -> TelemetrySnapshot {
         let selections = self.selections.read().clone();
         self.telemetry.snapshot(selections)
