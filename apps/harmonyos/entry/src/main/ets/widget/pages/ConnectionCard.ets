@@ -23,18 +23,18 @@ struct ConnectionCard {
       }.width('100%')
       Text(this.phase).fontWeight(FontWeight.Bold).fontSize(16)
         .fontColor($r('app.color.ink')).maxLines(1).width('100%')
-      Text('策略 ' + this.policy).fontSize(12).fontColor($r('app.color.secondary')).width('100%')
+      Text('运行策略 ' + this.policy).fontSize(12).fontColor($r('app.color.secondary')).width('100%')
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row() {
         Text('↑ ' + this.up).layoutWeight(1).fontSize(11).fontColor($r('app.color.ink')).maxLines(1)
         Text('↓ ' + this.down).layoutWeight(1).fontSize(11).fontColor($r('app.color.ink')).maxLines(1)
       }.width('100%')
-      Button('打开应用').width('100%').height(36).fontSize(13)
+      Button('打开路由策略').width('100%').height(36).fontSize(13)
         .fontColor($r('app.color.command')).backgroundColor($r('app.color.accent'))
         .border({ width: 1.5, color: $r('app.color.command') }).borderRadius(0)
         .onClick(() => {
           postCardAction(this, {
-            action: 'router', abilityName: 'EntryAbility', params: { targetTab: 'connections' }
+            action: 'router', abilityName: 'EntryAbility', params: { targetTab: 'policy' }
           });
         })
     }

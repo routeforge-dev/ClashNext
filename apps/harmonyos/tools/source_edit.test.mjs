@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch } from '../entry/src/main/ets/SourceEdit.ts';
-import { DnsSettings, DNS_LIMIT } from '../entry/src/main/ets/DnsSettings.ts';
+import { checkedRouting, DnsSettings, DNS_LIMIT } from '../entry/src/main/ets/DnsSettings.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
 const base = bytes('mode: rule');
@@ -88,7 +91,12 @@ const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }
 
 const servers = 'https://1.1.1.1/dns-query\n9.9.9.9';
 const runtimeReply = { status: 'ok', format: 0, profile: '# 运行配置\ndns: { ipv6: false }',
-  effective: { 'dns.ipv6': false } };
+  effective: { mode: 'rule', 'dns.ipv6': false } };
+const report = {
+  status: 'ok', applied: false, revision: digest(base),
+  settings: { mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
+};
+const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
 
 test('local DNS retains false, omits inherited keys and clears upstreams independently', () => {
   for (const [mode, expected] of [['follow', {}], ['on', { 'dns.ipv6': true }], ['off', { 'dns.ipv6': false }]]) {
@@ -98,7 +106,8 @@ test('local DNS retains false, omits inherited keys and clears upstreams indepen
     assert.deepEqual(JSON.parse(new DnsSettings(mode, '').json()), expected);
   }
   for (const bad of ['{', '[]', 'null', '{"dns.ipv6":"false"}', '{"dns.ipv6":true,"dns.ipv6":false}',
-    '{"dns.nameserver":[]}', '{"dns.nameserver":[42]}', '{"dns.nameserver":[""]}', '{"unknown":1}']) {
+    '{"dns.nameserver":[]}', '{"dns.nameserver":[42]}', '{"dns.nameserver":[""]}', '{"unknown":1}',
+    '{"mode":"rule","mode":"global"}', '{"mode":"follow"}', '{"mode":false}', '{"mode":null}', '{"mode":"auto"}']) {
     assert.throws(() => DnsSettings.parse(bad));
   }
 });
@@ -110,6 +119,86 @@ test('changing DNS leaves outbound, routing mode and unexposed lists intact', ()
   assert.deepEqual(JSON.parse(edited.json()), { ...original, 'dns.ipv6': false });
   assert.deepEqual(JSON.parse(edited.edit('follow', '', 'follow').json()),
     { mode: 'rule', 'dns.fake-ip-filter': ['lan.test'] });
+});
+
+test('routing pin survives restart and source switch; inheritance removes only mode', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'dns-settings.json');
+  const source = join(dir, 'profile.yaml');
+  writeFileSync(source, new Uint8Array(base));
+  const prior = { ipv6: false, 'dns.ipv6': false, 'dns.nameserver': servers.split('\n'), 'mixed-port': 7891,
+    'dns.fake-ip-filter': ['lan.test'], hosts: { 'test.invalid': '127.0.0.1' } };
+  writeFileSync(path, JSON.stringify(prior));
+  const read = () => DnsSettings.parse(readFileSync(path, 'utf8'));
+  const replace = text => {
+    writeFileSync(path + '.tmp', text);
+    renameSync(path + '.tmp', path);
+  };
+  const original = read();
+  const pin = original.withRouting('rule');
+  const pinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
+    revision: digest(bytes('pinned')), settings: { ...report.settings, mode: { source: 'local', value: 'rule' } } }));
+  const reviewed = pinned(pin);
+  assert.equal(reviewed.routing, preview(original).routing);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), prior);
+  original.save(pin, pinned, offline, read, replace, reviewed);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...prior, mode: 'rule' });
+  assert.deepEqual(readFileSync(source), Buffer.from(base));
+  const reopened = read();
+  assert.equal(reopened.routing, 'rule');
+  assert.equal(reopened.compose(next, bytes, (profile, settings) => {
+    assert.equal(profile, next);
+    assert.deepEqual(JSON.parse(decode(settings)), { ...prior, mode: 'rule' });
+    return JSON.stringify(runtimeReply);
+  }).routing, 'rule');
+  const inherited = settings => settings.preview(next, bytes, () => JSON.stringify({ ...report,
+    revision: digest(next), settings: { ...report.settings, mode: { source: 'inherited', value: 'global' } } }));
+  const clear = reopened.withRouting('follow');
+  assert.equal(reopened.save(clear, inherited, offline, read, replace, inherited(clear)).routing, 'global');
+  assert.equal(read().routing, 'follow');
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), prior);
+  assert.deepEqual(next, bytes('mode: global'));
+  assert.equal(DnsSettings.parse('{"mode":"direct"}').withRouting('follow').json(), '{}');
+});
+
+test('reviewed mode rejects changed source, concurrent changes, VPN races and unconfirmed writes', () => {
+  const original = DnsSettings.parse('{"mode":"direct","dns.ipv6":false}');
+  const inherited = original.withRouting('follow');
+  const reviewed = preview(inherited);
+  const changed = value => value.preview(next, bytes, () => JSON.stringify({ ...report, revision: digest(next) }));
+  assert.throws(() => original.save(inherited, changed, offline, () => original, unexpected, reviewed), /stale/);
+  for (const current of [original.withRouting('global'), original.edit('on', ''), new DnsSettings()]) {
+    assert.throws(() => original.save(inherited, preview, offline, () => current, unexpected, reviewed), /stale/);
+  }
+  let checks = 0;
+  assert.throws(() => original.save(inherited, preview, () => ++checks === 1, () => original, unexpected, reviewed), /stale/);
+  let writes = 0;
+  assert.throws(() => original.save(inherited, preview, offline, () => original, () => writes++, reviewed), /readback/);
+  assert.equal(writes, 1);
+  assert.equal(original.routing, 'direct');
+});
+
+test('mode preview requires provenance and revision, and launch requires exact live readback', () => {
+  const original = new DnsSettings('off');
+  const candidate = original.withRouting('global');
+  let writes = 0;
+  for (const entry of [{ source: 'inherited', value: 'global' }, { source: 'local', value: 'direct' },
+    { source: 'local', value: 'auto' }, { source: 'local' }, undefined]) {
+    const invalid = { ...report, settings: { ...report.settings, mode: entry } };
+    assert.throws(() => original.save(candidate, value => value.preview(base, bytes, () => JSON.stringify(invalid)),
+      offline, () => original, () => writes++));
+  }
+  assert.equal(writes, 0);
+  for (const change of [{ applied: true }, { revision: 'bad' }, { status: 'invalid' }]) {
+    assert.throws(() => original.preview(base, bytes, () => JSON.stringify({ ...report, ...change })), /invalid/);
+  }
+  for (const mode of [undefined, null, false, 'auto', 'follow', 'direct']) {
+    assert.throws(() => checkedRouting(mode, 'global'), /routing/);
+    assert.throws(() => candidate.compose(base, bytes, () => JSON.stringify({ ...runtimeReply,
+      effective: { ...runtimeReply.effective, mode } })), /routing/);
+  }
+  assert.equal(checkedRouting('global', 'global'), 'global');
 });
 
 test('runtime digest binds the composed UTF-8 output without changing the managed source or save identity', () => {
@@ -132,27 +221,27 @@ test('runtime digest binds the composed UTF-8 output without changing the manage
   });
 });
 
-test('malformed native results and oversized or invalid upstreams cannot publish DNS preferences', () => {
-  const original = new DnsSettings();
+test('runtime rejects malformed native results and oversized or invalid upstreams', () => {
   const candidate = new DnsSettings('off', servers);
-  let writes = 0;
   for (const reply of ['{', null, 'null', ...[{ status: 'invalid' }, { format: 1 }, { profile: ' ' },
     { effective: {} }, { effective: { 'dns.ipv6': true } }].map(change => JSON.stringify({ ...runtimeReply, ...change }))]) {
-    assert.throws(() => original.save(candidate, value => value.compose(base, bytes, () => reply),
-      offline, () => original, () => writes++));
+    assert.throws(() => candidate.compose(base, bytes, () => reply));
   }
   for (const bad of ['a b', '1.1.1.1\n\n9.9.9.9', '界'.repeat(DNS_LIMIT / 2)]) {
     assert.throws(() => new DnsSettings('follow', bad).compose(base, bytes, unexpected), /DNS/);
   }
-  assert.equal(writes, 0);
 });
 
 test('only an offline validated edit replaces the current preferences, once', () => {
   const original = new DnsSettings('off', servers);
   const candidate = new DnsSettings('off');
-  const preview = value => value.compose(base, bytes, () => JSON.stringify(runtimeReply));
   const writes = [];
   const replace = text => writes.push(text);
+  for (const bad of ['{', 'null', '{"status":"invalid"}', JSON.stringify({ ...report, settings: {} }),
+    JSON.stringify({ ...report, settings: { ...report.settings, 'dns.ipv6': { source: 'local', value: true } } })]) {
+    assert.throws(() => original.save(candidate, value => value.preview(base, bytes, () => bad),
+      offline, () => original, replace));
+  }
   let checks = 0;
   assert.throws(() => original.save(candidate, unexpected, () => false, unexpected, replace), /VPN busy/);
   assert.throws(() => original.save(candidate, preview, () => ++checks === 1, () => original, replace), /stale/);
@@ -160,7 +249,8 @@ test('only an offline validated edit replaces the current preferences, once', ()
   assert.throws(() => original.save(candidate, preview, offline, () => original, () => { throw Error('io'); }), /io/);
   assert.equal(original.upstreams, servers);
   assert.deepEqual(writes, []);
-  assert.equal(original.save(candidate, preview, offline, () => original, replace).ipv6, false);
+  const read = () => writes.length ? DnsSettings.parse(writes.at(-1)) : original;
+  assert.equal(original.save(candidate, preview, offline, read, replace).ipv6, false);
   assert.deepEqual(writes, ['{"dns.ipv6":false}']);
 });
 

@@ -9,7 +9,7 @@ import core from 'libclashnext.so';
 import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit } from '../SourceEdit';
 import { DNS_SETTINGS, OBSERVATION, PROFILE, readProfile, replaceFile, reviewedWant, revisionOf,
   RUNTIME, VPN_WANT } from '../Profile';
-import { DNS_LIMIT, DnsSettings, RuntimeConfig } from '../DnsSettings';
+import { DNS_LIMIT, DnsSettings, RuntimeConfig, SettingsPreview } from '../DnsSettings';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
 
@@ -119,6 +119,7 @@ struct EfAction {
 @Component
 struct Index {
   @StorageLink('appearance') appearance: string = 'system';
+  @StorageLink('openRouting') @Watch('openCard') openRouting: boolean = false;
   @State active: number = 0;
   @State wideHome: boolean = false;
   @State summary: string = '';
@@ -130,6 +131,9 @@ struct Index {
   @State dnsLocked: boolean = true;
   @State dnsDraft: string = '';
   @State dnsMessage: string = '';
+  @State nextRouting: string = '';
+  @State routingMessage: string = '';
+  @State routingSaved: boolean = false;
   private titles: string[] = ['运行总览', '路由策略', '请求与实时连接', '配置管理'];
   private sections: string[] = ['OVERVIEW', 'ROUTING POLICY', 'REQUESTS', 'PROFILE MANAGEMENT'];
   @State imported: boolean = false;
@@ -190,11 +194,19 @@ struct Index {
     } catch (_) {
       this.feedback = '无法读取上次保存的配置，请重新导入。';
     }
+    this.openCard();
     this.refresh();
+  }
+
+  private openCard(): void {
+    if (!this.openRouting) return;
+    this.openRouting = false;
+    this.active = 1;
   }
 
   onPageShow(): void {
     this.refresh();
+    if (!this.showTools) this.loadPreferences();
     clearInterval(this.timer);
     this.timer = setInterval(() => this.refresh(), 1500);
   }
@@ -238,6 +250,7 @@ struct Index {
     this.decision = '';
     this.feedback = '';
     this.summary = `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点`;
+    this.loadPreferences();
   }
 
   private managedDir(): string {
@@ -374,6 +387,16 @@ struct Index {
     return text;
   }
 
+  private preferenceSource(verify: boolean): ArrayBuffer {
+    const source = this.profile;
+    if (!source) return new util.TextEncoder().encodeInto(core.sample()).buffer;
+    if (verify && !this.sampleOnly) {
+      const current = this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE);
+      if (!sameBytes(source, current)) throw new Error('stale source');
+    }
+    return source;
+  }
+
   private readDns(): DnsSettings {
     const path = this.context.filesDir + DNS_SETTINGS;
     if (!fs.accessSync(path)) return new DnsSettings();
@@ -388,49 +411,125 @@ struct Index {
     return runtime;
   }
 
-  private previewDns(settings: DnsSettings): RuntimeConfig {
-    const source = this.profile ?? new util.TextEncoder().encodeInto(core.sample()).buffer;
-    return this.runtime(source, settings);
+  private previewDns(settings: DnsSettings, verify: boolean = false): SettingsPreview {
+    return settings.preview(this.preferenceSource(verify),
+      (text: string): ArrayBuffer => new util.TextEncoder().encodeInto(text).buffer,
+      (data: ArrayBuffer, options: ArrayBuffer): string => core.settingsProfile(data, options));
   }
 
-  private dnsSummary(runtime: RuntimeConfig): string {
-    if (!this.profile || this.sampleOnly) return '导入配置后可查看实际解析设置。';
-    const effective = runtime.ipv6 === undefined ? '默认' : (runtime.ipv6 ? '开' : '关');
-    return `下次连接 · IPv6 解析：${effective}`;
+  private showPreview(preview: SettingsPreview): void {
+    const usable = this.imported && !this.sampleOnly;
+    this.nextRouting = usable ? preview.routing : '';
+    this.dnsMessage = usable ? `下次连接 / IPv6 解析：${preview.ipv6 ? '开' : '关'}` : '导入配置后可查看实际解析设置。';
   }
 
   private openTools(): void {
     this.refresh();
     this.showTools = true;
+    this.loadPreferences();
+  }
+
+  private loadPreferences(preserveDraft: boolean = false): void {
+    const draft = preserveDraft && this.dnsDraft !== this.dns.upstreams ? this.dnsDraft : undefined;
     this.dnsReady = false;
-    this.dnsDraft = '';
+    this.nextRouting = '';
+    this.routingMessage = '';
+    this.routingSaved = false;
+    this.dnsDraft = draft ?? '';
     try {
       this.dns = this.readDns();
-      this.dnsDraft = this.dns.upstreams;
+      this.dnsDraft = draft ?? this.dns.upstreams;
       this.dnsReady = true;
-      this.dnsMessage = this.dnsSummary(this.previewDns(this.dns));
+      this.showPreview(this.previewDns(this.dns));
     } catch (_) {
-      this.dnsMessage = this.dnsReady ? '与当前配置合成失败，请检查本机 DNS 设置。' : '无法读取本机 DNS 设置，原文件已保留。';
+      this.dnsMessage = this.dnsReady ? '无法与当前配置合成，请检查本机设置。' : '无法读取本机设置，原文件已保留。';
+      this.routingMessage = this.dnsMessage;
     }
   }
 
   private dnsEditable(): boolean {
-    return this.dnsReady && !this.dnsLocked && !this.busy && !this.vpnAction && !this.view;
+    return this.dnsReady && !this.dnsLocked && !this.busy && !this.vpnAction && !this.view && !this.editing;
+  }
+
+  private savePreferences(original: DnsSettings, candidate: DnsSettings, reviewed?: SettingsPreview): boolean {
+    let replaced = false;
+    try {
+      const next = original.save(candidate, (value: DnsSettings): SettingsPreview => this.previewDns(value, true),
+        (): boolean => !this.editing && this.offline(), (): DnsSettings => this.readDns(),
+        (text: string): void => {
+          replaceFile(this.context.filesDir + DNS_SETTINGS, text);
+          replaced = true;
+        }, reviewed);
+      this.dns = candidate;
+      this.showPreview(next);
+      this.routingMessage = '';
+      this.routingSaved = reviewed !== undefined;
+      if (!reviewed) this.dnsMessage = '已保存。' + this.dnsMessage;
+      this.decision = '';
+      return true;
+    } catch (_) {
+      if (replaced) {
+        this.routingSaved = false;
+        this.dnsReady = false;
+        this.nextRouting = '';
+        this.decision = '';
+        this.routingMessage = '已写入，但回读失败。请重新读取本机设置。';
+        this.dnsMessage = this.routingMessage;
+      } else if (reviewed) {
+        this.routingMessage = '未保存。配置或偏好版本冲突、VPN 忙或写入失败，请重新读取后再试。';
+      } else {
+        this.dnsMessage = '未保存。请检查上游地址、配置版本及 VPN 状态。';
+      }
+      return false;
+    }
   }
 
   private saveDns(mode: string, servers: string, updateDraft: boolean, outbound: string = this.dns.outbound): void {
     if (!this.dnsEditable()) return;
+    const candidate = this.dns.edit(mode, servers, outbound);
+    if (this.savePreferences(this.dns, candidate) && updateDraft) this.dnsDraft = candidate.upstreams;
+  }
+
+  private routingLabel(mode: string): string {
+    switch (mode) {
+      case 'rule': return '规则';
+      case 'global': return '全局';
+      case 'direct': return '直连';
+      case 'follow': return '跟随配置';
+      default: return '未确认';
+    }
+  }
+
+  private routingSummary(): string {
+    if (!this.dnsReady) return '本机偏好 / 未确认';
+    const saved = `本机偏好 / ${this.routingLabel(this.dns.routing)}`;
+    return this.nextRouting ? `${saved}　下次连接 / ${this.routingLabel(this.nextRouting)}` : saved;
+  }
+
+  private reviewRouting(mode: string): void {
+    const original = this.dns;
+    const session = this.session;
+    if (!this.dnsEditable() || original.routing === mode || !this.offline()) return;
+    this.routingSaved = false;
+    this.routingMessage = '';
     try {
-      const candidate = this.dns.edit(mode, servers, outbound);
-      const runtime = this.dns.save(candidate, (value: DnsSettings): RuntimeConfig => this.previewDns(value),
-        (): boolean => this.offline(), (): DnsSettings => this.readDns(),
-        (text: string): void => replaceFile(this.context.filesDir + DNS_SETTINGS, text));
-      this.dns = candidate;
-      if (updateDraft) this.dnsDraft = candidate.upstreams;
-      this.decision = '';
-      this.dnsMessage = '已保存。' + this.dnsSummary(runtime);
+      const candidate = original.withRouting(mode);
+      const preview = this.previewDns(candidate, true);
+      const next = this.imported && !this.sampleOnly ? `下次连接：${this.routingLabel(preview.routing)}。` : '';
+      AlertDialog.show({
+        title: '保存本机路由模式？',
+        message: `${this.routingLabel(original.routing)} → ${this.routingLabel(mode)}\n${next}适用于所有配置，不修改订阅，也不会自动连接。`,
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: '确认保存', action: () => {
+          if (session !== this.session || !this.dnsEditable()) {
+            this.routingMessage = '当前配置或 VPN 状态已变化，未保存。';
+            return;
+          }
+          this.savePreferences(original, candidate, preview);
+        } }
+      });
     } catch (_) {
-      this.dnsMessage = '未保存，原设置不变。请检查上游地址、配置及 VPN 状态。';
+      this.routingMessage = '预览失败，未保存。请检查当前配置和本机设置。';
     }
   }
 
@@ -745,9 +844,9 @@ struct Index {
         const source = this.profile;
         const current = this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE);
         if (!source || !sameBytes(source, current)) throw new Error('stale source');
-        const runtime = this.runtime(source, this.readDns()).bytes;
-        const want = reviewedWant(runtime);
-        replaceFile(this.context.cacheDir + RUNTIME, runtime);
+        const runtime = this.runtime(source, this.readDns());
+        const want = reviewedWant(runtime.bytes, runtime.routing);
+        replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes);
         staged = true;
         await vpnExtension.startVpnExtensionAbility(want);
       } else {
@@ -758,7 +857,7 @@ struct Index {
       if (staged) {
         try { fs.unlinkSync(this.context.cacheDir + RUNTIME); } catch (_) { /* Already consumed. */ }
       }
-      this.vpnError = start && !staged ? '运行配置生成失败，请检查配置原文和本机 DNS 设置。' : '系统 VPN 请求失败或授权被拒绝。';
+      this.vpnError = start && !staged ? '运行配置生成失败，请检查配置原文和本机设置。' : '系统 VPN 请求失败或授权被拒绝。';
     } finally {
       this.vpnDeadline = Date.now() + 2 * MAX_AGE;
       this.busy = false;
@@ -932,7 +1031,9 @@ struct Index {
         if (this.vpnError) { Detail({ value: this.vpnError }) }
         this.shortcuts()
         Divider().strokeWidth(1).color($r('app.color.edge'))
-        Detail({ value: `路由模式 / ${this.view?.mode ?? '未运行'}` })
+        EfAction({ label: `路由模式 / ${this.view ? this.routingLabel(this.view.mode) : '未采样'}`,
+          onPress: () => { this.active = 1; } })
+        Detail({ value: this.routingSummary() })
         if (this.view && this.view.groups.length > 0) {
           Detail({ value: `策略组 ${this.view.groups[0].name} / 当前成员 ${this.view.groups[0].now || '未采样'}` })
         }
@@ -965,12 +1066,44 @@ struct Index {
   }
 
   @Builder
+  routingOption(label: string, mode: string) {
+    EfAction({ label: label, selected: this.dnsReady && this.dns.routing === mode,
+      actionEnabled: this.dnsEditable(), onPress: () => this.reviewRouting(mode) }).layoutWeight(1)
+  }
+
+  @Builder
+  routingPanel() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '路由模式', label: 'ROUTING MODE' })
+      Detail({ value: `运行模式 / ${this.view ? this.routingLabel(this.view.mode) : '未采样'}` })
+      Detail({ value: this.routingSummary() })
+      Row({ space: 6 }) {
+        this.routingOption('继承', 'follow')
+        this.routingOption('规则', 'rule')
+        this.routingOption('全局', 'global')
+        this.routingOption('直连', 'direct')
+      }.width('100%')
+      if (this.view || this.dnsLocked || this.vpnAction) {
+        Detail({ value: '请先断开 VPN，确认停止后才能保存。' })
+      } else if (this.editing) {
+        Detail({ value: '请先结束配置编辑。' })
+      }
+      if (this.routingMessage) {
+        Detail({ value: this.routingMessage })
+        EfAction({ label: '重新读取本机设置', actionEnabled: !this.busy, onPress: () => this.loadPreferences(true) })
+      } else if (this.routingSaved && !this.view) {
+        Detail({ value: '已保存，待下次连接。' })
+      }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   strategy() {
     Column({ space: 16 }) {
+      this.routingPanel()
       if (this.view) {
         Column({ space: 10 }) {
           SectionTitle({ title: '策略组', label: 'POLICY GROUPS' })
-          Detail({ value: `当前模式 / ${this.view.mode}` })
           TextInput({ placeholder: '搜索策略组或节点', text: this.query }).fieldStyle()
             .accessibilityText('搜索策略组或节点').onChange((value: string) => { this.query = value; })
           EfAction({ label: this.sortRtt ? '延迟顺序' : '配置顺序', selected: this.sortRtt,
@@ -1374,6 +1507,7 @@ struct Index {
         Text('系统 VPN').fontColor($r('app.color.ink'))
         Detail({ value: '范围：整台设备' })
       }.alignItems(HorizontalAlign.Start).panel()
+      this.routingPanel()
       this.dnsPanel()
       Column({ space: 12 }) {
         SectionTitle({ title: '外观主题', label: 'APPEARANCE' })
@@ -1442,6 +1576,7 @@ struct Index {
           this.showSync = false;
           this.clearCredentials();
           if (index <= 2) { this.refresh(); }
+          if (index === 1) this.loadPreferences();
         })
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
   }

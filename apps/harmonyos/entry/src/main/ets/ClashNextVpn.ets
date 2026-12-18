@@ -4,6 +4,7 @@ import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { BUNDLE, OBSERVATION, RUNTIME, readProfile, replaceFile, revisionOf, VPN_WANT } from './Profile';
 import { verifiedLaunch } from './SourceEdit';
+import { checkedRouting } from './DnsSettings';
 
 import fs from '@ohos.file.fs';
 import { CardPublisher } from './form/CardPublisher';
@@ -18,12 +19,15 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private closing: boolean = false;
   private timer: number = -1;
   private prepared: boolean = false;
+  private expectedRouting: string = '';
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
   onCreate(want: Want): void {
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在连接');
     const expected = want.parameters?.['runtimeRevision'];
+    const routing = want.parameters?.['routingMode'];
+    this.expectedRouting = typeof routing === 'string' ? routing : '';
     this.setup = this.connect(typeof expected === 'string' ? expected : '');
   }
 
@@ -33,6 +37,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
 
   private async connect(expected: string): Promise<void> {
     try {
+      checkedRouting(this.expectedRouting, 'follow');
       const path = this.context.cacheDir + RUNTIME;
       const profile = verifiedLaunch(readProfile(path), expected, revisionOf);
       fs.unlinkSync(path);
@@ -99,6 +104,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       result.origin !== 'live_runtime' || result.takeover.tun_active !== true || result.takeover.dns_enabled !== true) {
       throw new Error('TUN snapshot unavailable');
     }
+    checkedRouting(result.mode, this.expectedRouting);
     return result;
   }
 
