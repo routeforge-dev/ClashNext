@@ -4,6 +4,7 @@ use cn_ir::model::{IrProfile, RoutingMode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{DirBuilder, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -115,6 +116,16 @@ impl Settings {
     }
 
     fn save_checked(&self, path: &Path, expected: &Self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        self.save_preserving(path, expected, format, source, &BTreeMap::new())
+    }
+
+    pub fn save_dns(&self, expected: &Self, format: &str, source: &[u8],
+                    pins: &BTreeMap<String, String>) -> Result<Replacement, &'static str> {
+        self.save_preserving(&path()?, expected, format, source, pins)
+    }
+
+    fn save_preserving(&self, path: &Path, expected: &Self, format: &str, source: &[u8],
+                       pins: &BTreeMap<String, String>) -> Result<Replacement, &'static str> {
         let dir = path.parent().ok_or(INVALID)?;
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| INVALID)?;
         let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
@@ -122,6 +133,9 @@ impl Settings {
         let (config, ir) = self.compose(format, source)?;
         let runtime = ProxyRuntime::from_profile(&ir).map_err(|_| INVALID)?;
         if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
+        for (group, member) in pins {
+            runtime.select_group(group, member).map_err(|_| "手选节点已失效，未保存设置。请先重新选择节点。")?;
+        }
         let bytes = serde_json::to_vec(&self.json()?).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let write = || -> io::Result<()> {
@@ -217,6 +231,27 @@ mod tests {
     }
 
     #[tokio::test]
+    fn dns_replacement_preserves_manual_reject_or_leaves_preferences_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let source = "proxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";
+        let active = ProxyRuntime::from_profile(&profile::parse("clash", source.as_bytes()).unwrap()).unwrap();
+        assert!(active.manual_selections().is_empty());
+        active.select_group("Main", "REJECT").unwrap();
+        let pins = active.manual_selections();
+        let old = Settings::default();
+        let mut draft = old.clone();
+        draft.ipv6 = Some(false);
+        let removed = source.replace("DIRECT, REJECT", "DIRECT");
+        assert!(draft.save_preserving(&path, &old, "clash", removed.as_bytes(), &pins).is_err());
+        assert!(!path.exists());
+        assert_eq!(active.manual_selections()["Main"], "REJECT");
+        let next = draft.save_preserving(&path, &old, "clash", source.as_bytes(), &pins).unwrap();
+        assert_eq!(next.runtime.manual_selections(), pins);
+        assert_eq!(next.runtime.snapshot_v2_typed(false).groups["Main"].now, "REJECT");
+    }
+
+    #[test]
     async fn mode_refresh_rebases_only_mode_and_undo_checks_exact_file_revision() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
