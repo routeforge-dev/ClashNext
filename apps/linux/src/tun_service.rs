@@ -221,16 +221,16 @@ impl StubDns {
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(&marker).map_err(|e| e.error)?;
         let lease = DnsLease;
-        // Conntrack keys do not include skuid. Keep both directions of our DNS
-        // flows out of the default zone, even when another UID reuses the tuple.
+        // UDP tuples can be immediately reused by another UID. TCP handshake
+        // packets may lack socket ownership, so leave TCP in its normal zone.
         let zone = u16::from_str_radix(&suffix[..4], 16).map_err(io::Error::other)?.max(1);
         let worker = unsafe { libc::geteuid() };
         nft(&format!("create table inet {table} {{ comment \"cnxt-{suffix}\"; }}\n\
             add chain inet {table} isolate {{ type filter hook output priority -300; policy accept; }}\n\
-            add rule inet {table} isolate meta skuid {uid} ip daddr 127.0.0.0/8 meta l4proto {{ tcp, udp }} th dport 53 ct zone set {zone}\n\
-            add rule inet {table} isolate meta skuid {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport 53 ct zone set {zone}\n\
-            add rule inet {table} isolate meta skuid {worker} ip saddr 127.0.0.1 meta l4proto {{ tcp, udp }} th sport {port} ct zone set {zone}\n\
-            add rule inet {table} isolate meta skuid {worker} ip6 saddr ::1 meta l4proto {{ tcp, udp }} th sport {port6} ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {uid} ip daddr 127.0.0.0/8 udp dport 53 ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {uid} ip6 daddr ::1 udp dport 53 ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {worker} ip saddr 127.0.0.1 udp sport {port} ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {worker} ip6 saddr ::1 udp sport {port6} ct zone set {zone}\n\
             add chain inet {table} stub {{ type nat hook output priority -105; policy accept; }}\n\
             add rule inet {table} stub meta skuid {uid} ip daddr 127.0.0.0/8 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to 127.0.0.1:{port}\n\
             add rule inet {table} stub meta skuid {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip6 to [::1]:{port6}\n\
