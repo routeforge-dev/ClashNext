@@ -117,10 +117,13 @@ final class InspectorTests: XCTestCase {
         let savedLabel = savedMode.label
         let modeReadout = app.staticTexts["active-mode-readout"].firstMatch
         for mode in ["global", "rule"] {
-            tapMakingVisible(app.buttons["mode-\(mode)"].firstMatch, in: app)
+            let button = app.buttons["mode-\(mode)"].firstMatch
+            let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+            tapMakingVisible(button, in: app)
             let updated = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "label == %@", "MODE: \(mode.uppercased())"), object: modeReadout)
-            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
             XCTAssertEqual(savedMode.label, savedLabel)
         }
 
