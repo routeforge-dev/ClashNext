@@ -16,12 +16,14 @@
         <StackPanel Spacing="8">
           <TextBlock Text="// CONNECTION" Style="{StaticResource Eyebrow}" CharacterSpacing="0"/>
           <TextBlock x:Name="Reading" Style="{StaticResource Caption}"/>
-          <TextBlock Text="// ROUTING" Style="{StaticResource Eyebrow}" CharacterSpacing="0"/>
+          <TextBlock Text="// ROUTING / 临时切换" Style="{StaticResource Eyebrow}" CharacterSpacing="0"/>
           <StackPanel Orientation="Horizontal" Spacing="6" x:Name="ModeButtons">
             <Button Content="规则" Style="{StaticResource CutButton}" Tag="rule" Click="ModeClick"/>
             <Button Content="全局" Style="{StaticResource CutButton}" Tag="global" Click="ModeClick"/>
             <Button Content="直连" Style="{StaticResource CutButton}" Tag="direct" Click="ModeClick"/>
           </StackPanel>
+          <Button x:Name="SaveCurrent" Content="保存当前模式" Style="{StaticResource CutButton}" Click="SaveModeClick"/>
+          <TextBlock x:Name="ModeFeedback" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
           <StackPanel Orientation="Horizontal" Spacing="6">
             <Button x:Name="RuntimeButton" Style="{StaticResource PrimaryButton}" Click="Toggle"/>
             <Button x:Name="ProxyButton" Style="{StaticResource CutButton}" Click="SystemToggle"/>

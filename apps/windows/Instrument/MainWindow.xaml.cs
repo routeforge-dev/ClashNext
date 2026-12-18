@@ -16,7 +16,9 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow : Window
 {
-    private readonly Runtime runtime = new();
+    private readonly Runtime runtime = new() { PersistMode = true };
+    private Runtime.ModeSetting? savedMode;
+    internal string ModeMessage { get; private set; } = "";
     private readonly GuardClient guard = new();
     private readonly TrayWindow tray;
     private readonly Forms.NotifyIcon icon;
@@ -71,7 +73,7 @@ public sealed partial class MainWindow : Window
     private async Task Action(Func<Task> work, bool clear = true)
     {
         if (busy || quitting) return;
-        busy = true; if (clear) Notice.Text = ""; PaintControls();
+        busy = true; if (clear) Notice.Text = ModeMessage = ""; PaintControls();
         try { await work(); }
         catch { Notice.Text = GuardClient.Pending ? "系统代理等待恢复。请检查 Windows 代理设置后重试。" : "操作失败，请检查配置或重试。"; }
         finally { busy = false; PaintControls(); }
@@ -92,6 +94,7 @@ public sealed partial class MainWindow : Window
         identity = label;
         ruleStore = null; RuleReceipt.Text = "尚未为此配置启用签名规则。";
         profilePath = path; Profile.Text = identity;
+        Modes.SelectedItem = dns.Mode;
     }
     private async void Choose(object sender, RoutedEventArgs e) => await Action(async () =>
     {
@@ -114,11 +117,14 @@ public sealed partial class MainWindow : Window
             requestedPort = checked((int)Port.Value);
         }
         var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
-        using var settings = dns.Empty ? null : File.OpenRead(DnsFile);
+        if (dns.Empty) await DnsOverrides.EnsureFile(DnsFile);
+        using var settings = File.OpenRead(DnsFile);
         RequireDnsReviewed();
-        var composed = settings == null ? null : await ComposeDns(profilePath!, dns.Encode());
+        var composed = dns.Empty ? null : await ComposeDns(profilePath!, dns.Encode());
         await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
-            settings?.Name, composed?.Revision);
+            settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant());
+        savedMode = runtime.ReviewedMode;
+        Modes.SelectedItem = savedMode!.Value;
         dnsSummary = composed?.Summary ?? "跟随订阅";
         DnsNote.Text = "";
         hadRuntime = true;
@@ -135,7 +141,10 @@ public sealed partial class MainWindow : Window
     });
     private async Task StopConnection()
     {
-        await guard.Restore(); runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询"; await Refresh();
+        await guard.Restore(); runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
+        // TUN and takeover changes also use this path before restarting the reviewed profile.
+        Modes.SelectedItem = dns.Mode;
+        await Refresh();
     }
     private async Task StartConnection()
     {
@@ -213,7 +222,12 @@ public sealed partial class MainWindow : Window
         if (hadRuntime && !runtime.Running)
         {
             try { await guard.Restore(); }
-            finally { runtime.Dispose(); hadRuntime = false; sample = null; Route.Text = "等待查询"; Notice.Text = "本地内核已退出。"; Paint(); }
+            finally
+            {
+                runtime.Dispose(); hadRuntime = false; sample = null;
+                Modes.SelectedItem = dns.Mode;
+                Route.Text = "等待查询"; Notice.Text = "本地内核已退出。"; Paint();
+            }
         }
         try { sample = runtime.Running ? await runtime.Snapshot() : null; }
         catch { sample = null; Route.Text = "快照不可用"; throw; }
@@ -233,8 +247,7 @@ public sealed partial class MainWindow : Window
         Chain.Text = chains is { Count: > 0 } ? "最近活动连接的路由 / " + string.Join(" → ", chains.Select(n => Alias((string?)n, "Node"))) : "有活动连接时将在此显示最近的路由。";
         Traffic.Text = $"↑ {Number(s?["traffic"]?["up_bps"])} B/s / ↓ {Number(s?["traffic"]?["down_bps"])} B/s";
         Totals.Text = $"已上传 {Number(s?["traffic"]?["bytes_uploaded"])} B / 已下载 {Number(s?["traffic"]?["bytes_downloaded"])} B";
-        if (s == null) Modes.SelectedItem = null;
-        if (!Modes.IsDropDownOpen && Modes.SelectedItem == null) Modes.SelectedItem = (string?)s?["mode"];
+        if (!Modes.IsDropDownOpen && Modes.SelectedItem == null && s != null) Modes.SelectedItem = (string?)s["mode"];
         var groups = s?["group_order"]?.AsArray().Select(n => (string)n!).ToArray() ?? Array.Empty<string>();
         if (!groups.SequenceEqual(Groups.Items.OfType<Choice>().Select(c => c.Key)))
         {
@@ -270,8 +283,8 @@ public sealed partial class MainWindow : Window
         OpenManaged.IsEnabled = !busy && !hadRuntime && File.Exists(ManagedPath);
         SaveManaged.IsEnabled = !busy && !hadRuntime && ruleStore == null && profilePath != null
             && !IsManaged(profilePath) && Format(profilePath) == "clash";
-        ApplyMode.IsEnabled = ApplyMember.IsEnabled = TraceButton.IsEnabled = Modes.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
-        RoutingControls.IsHitTestVisible = !busy && sample != null;
+        ApplyMember.IsEnabled = TraceButton.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
+        PaintModeControls();
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
         if (dnsReady)
         {
@@ -291,22 +304,112 @@ public sealed partial class MainWindow : Window
         string scope = runtime.TunActive ? "TUN / 双栈" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
         if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
         icon.Text = $"ClashNext / {state} / {scope}";
-        QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
+        QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text} │ {SavedModeLabel}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
         foreach (var button in QuickModes.Children.OfType<Button>())
             button.IsEnabled = ApplyMode.IsEnabled && (string)button.Tag != (string?)sample?["mode"];
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];
         tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
-        tray.Update($"{identity}\n{Status.Text}\n路由模式 / {HeroMode.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, live ? scope : state, busy, profilePath != null && !DnsDirty && !dnsUnreadable);
+        tray.Update($"{identity}\n{Status.Text}\n{ModeReading.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, live ? scope : state, busy, profilePath != null && !DnsDirty && !dnsUnreadable);
     }
-    internal Task TrayMode(string mode) => Action(async () => { await runtime.Mode(mode); Modes.SelectedItem = mode; Route.Text = "等待查询"; await Refresh(); });
+    private string SavedModeLabel => hadRuntime
+        ? savedMode == null ? "偏好未确认" : savedMode.Inherited ? $"跟随订阅 / {savedMode.Value}" : $"已保存 / {savedMode.Value}"
+        : dnsUnreadable ? "偏好不可读" : dns.Mode == null ? "已审阅 / 跟随订阅" : $"已审阅 / {dns.Mode}";
+    private bool ModeEditable => dnsReady && !busy && !quitting && !DnsDirty && !dnsUnreadable && profilePath != null;
+    internal bool CanSaveCurrentMode => ModeEditable && runtime.Running && sample != null &&
+        savedMode != null && savedMode == runtime.ReviewedMode;
+    private void PaintModeControls()
+    {
+        bool offline = !hadRuntime && !runtime.Running;
+        ModeReading.Text = $"运行 / {HeroMode.Text} │ {SavedModeLabel}";
+        Modes.IsEnabled = !busy && (sample != null || (offline && ModeEditable));
+        ApplyMode.IsEnabled = !busy && sample != null && Modes.SelectedItem != null;
+        QuickSaveMode.IsEnabled = CanSaveCurrentMode;
+        SaveModeButton.Content = offline ? "保存模式" : "保存并应用";
+        SaveModeButton.IsEnabled = Modes.SelectedItem != null && (CanSaveCurrentMode || (offline && ModeEditable));
+        InheritMode.Visibility = offline && dns.Mode != null ? Visibility.Visible : Visibility.Collapsed;
+        InheritMode.IsEnabled = offline && ModeEditable;
+    }
+    private void ModeSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (dnsReady) PaintModeControls();
+    }
+    internal Task SwitchMode(string mode, bool persist = false)
+    {
+        if (sample == null || !runtime.Running || (persist && !CanSaveCurrentMode)) return Task.CompletedTask;
+        return Action(async () =>
+        {
+            Route.Text = "等待查询";
+            try
+            {
+                sample = await runtime.Mode(mode, persist);
+                if (persist)
+                {
+                    savedMode = runtime.ReviewedMode;
+                    var next = dns.WithMode(mode);
+                    if (!next.Matches(DnsFile)) throw new InvalidDataException();
+                    dns = next;
+                }
+                ModeMessage = persist ? $"已保存并应用 / {mode}" : $"已临时切换 / {mode}，偏好未更改。";
+            }
+            catch (Exception error)
+            {
+                bool conflict = error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Conflict };
+                ModeMessage = conflict ? "版本冲突，未保存。请断开后重新读取偏好并检查配置。" :
+                    persist ? "未能确认保存和应用结果，请核对偏好与运行模式。" : "未能确认临时切换，请核对运行模式。";
+                savedMode = null;
+                try { savedMode = await runtime.ReadMode(); }
+                catch { ModeMessage += " 无法读取偏好，请断开后检查设置。"; }
+                sample = null;
+                try { await Refresh(); }
+                catch { ModeMessage += " 运行快照不可用。"; }
+            }
+            Notice.Text = ModeMessage;
+            Modes.SelectedItem = (string?)sample?["mode"];
+            Paint();
+        });
+    }
+    private Task SaveOfflineMode(string? mode) => Action(async () =>
+    {
+        if (hadRuntime || runtime.Running || profilePath is not string path || DnsDirty || dnsUnreadable) return;
+        try
+        {
+            using var source = File.OpenRead(path);
+            if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != reviewedHash ||
+                !dns.Matches(DnsFile))
+            {
+                Notice.Text = ModeMessage = "版本冲突，未保存。请重新读取偏好并检查配置。";
+                return;
+            }
+            var next = dns.WithMode(mode);
+            var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
+            dns = next;
+            dnsSummary = dns.Empty ? "跟随订阅" : check.Summary;
+            Modes.SelectedItem = mode;
+            ModeMessage = "已保存，下次连接生效。";
+        }
+        catch { ModeMessage = "保存未确认，请检查配置版本、应用偏好及写入权限。"; }
+        Notice.Text = ModeMessage;
+    });
+    internal async void SaveCurrentMode(object sender, RoutedEventArgs e)
+    {
+        if (sample?["mode"]?.GetValue<string>() is string mode) await SwitchMode(mode, persist: true);
+    }
+    private async void SaveModeClick(object sender, RoutedEventArgs e)
+    {
+        if (Modes.SelectedItem is string mode)
+            await (hadRuntime ? SwitchMode(mode, persist: true) : SaveOfflineMode(mode));
+    }
+    private async void InheritModeClick(object sender, RoutedEventArgs e) => await SaveOfflineMode(null);
     internal Task TrayMember(string group, string key) => Action(async () => { await runtime.Select(group, key); Route.Text = "等待查询"; await Refresh(); MembersForGroup(true); });
     private async void QuickMode(object sender, RoutedEventArgs e)
     {
-        if (!busy && sample != null && sender is Button { Tag: string mode }) await TrayMode(mode);
+        if (sender is Button { Tag: string mode }) await SwitchMode(mode);
     }
-    private async void ChangeMode(object sender, RoutedEventArgs e) => await Action(async () =>
-    { if (Modes.SelectedItem is string mode) { await runtime.Mode(mode); Route.Text = "等待查询"; await Refresh(); } });
+    private async void ChangeMode(object sender, RoutedEventArgs e)
+    {
+        if (Modes.SelectedItem is string mode) await SwitchMode(mode);
+    }
     private async void SelectMember(object sender, RoutedEventArgs e) => await Action(async () =>
     { if (Groups.SelectedItem is Choice g && Members.SelectedItem is Choice m) { await runtime.Select(g.Key, m.Key); Route.Text = "等待查询"; await Refresh(); } });
     private async void TraceTarget(object sender, RoutedEventArgs e) => await Action(async () =>
