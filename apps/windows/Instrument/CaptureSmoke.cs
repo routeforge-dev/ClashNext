@@ -28,7 +28,9 @@ public sealed partial class MainWindow
             };
             await PickProfile(args[2]);
             await ExerciseSourceEdit(args[2]);
+            await ExerciseSubscriptionSelections(args[2]);
             await ExerciseManagedCopy(args[2]);
+            await ExerciseManagedSelections();
             var original = await ReadSource();
             await ExerciseDnsSettings();
             var check = await ComposeDns(ManagedPath, dns.Encode());
@@ -72,6 +74,130 @@ public sealed partial class MainWindow
         finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
     }
 
+    private async Task ExpectMember(string key)
+    {
+        if (!SaveMemberButton.IsEnabled || ClearMembersButton.IsEnabled ||
+            Groups.SelectedItem is not Choice { Key: "Local" } || Members.SelectedItem is not Choice member ||
+            member.Key != key || (string?)(await runtime.Trace("localhost"))["final_action"] != key.ToLowerInvariant())
+            throw new InvalidDataException($"Policy controls and live route must agree on {key}");
+    }
+
+    private async Task PinMember(string key)
+    {
+        Members.SelectedItem = Members.Items.OfType<Choice>().Single(member => member.Key == key);
+        await SaveSelectedMember();
+        if (!SelectionNote.Text.Contains("已保存")) throw new InvalidDataException("Selection not confirmed");
+        await ExpectMember(key);
+    }
+
+    private async Task ExerciseSubscriptionSelections(string fixture)
+    {
+        OpenPage(1);
+        string source = await ReadSource();
+        async Task Import(string account, string body)
+        {
+            var cache = CachePath("yaml");
+            await File.WriteAllTextAsync(cache, body, StrictUtf8);
+            var address = new Uri("https://subscription.invalid/profile?account=" + account);
+            if (!await Preview(cache, owned: true, confirm: _ => Task.FromResult(true), subscription: address))
+                throw new InvalidDataException("Subscription not adopted");
+        }
+        await Import("first", source);
+        await StartVerified(true);
+        await PinMember("REJECT");
+        var file = Directory.EnumerateFiles(smokeDirectory, "selection-*.json").Single();
+        var saved = await File.ReadAllBytesAsync(file);
+        await File.WriteAllTextAsync(file, "{");
+        Members.SelectedItem = Members.Items.OfType<Choice>().Single(member => member.Key == "DIRECT");
+        await SaveSelectedMember();
+        if (!SelectionNote.Text.Contains("未能确认") || SelectionNote.Text.Contains("已保存") ||
+            await File.ReadAllTextAsync(file) != "{") throw new InvalidDataException("Failed save reported success or replaced broken data");
+        await File.WriteAllBytesAsync(file, saved);
+        await ExpectMember("REJECT");
+        await TrayMember("Local", "DIRECT");
+        await ExpectMember("DIRECT");
+        await StopConnection();
+
+        if (!await PreviewEdit(source, source + "\n# edit\n", _ => Task.FromResult(true)))
+            throw new InvalidDataException("Subscription edit not adopted");
+        await StartVerified(true);
+        await ExpectMember("DIRECT");
+        await PinMember("DIRECT");
+        await StopConnection();
+        var refreshed = source + "\n# refresh\n";
+        await Import("first", refreshed);
+        await StartVerified(true);
+        await ExpectMember("REJECT");
+        await StopConnection();
+        await Import("second", refreshed);
+        await StartVerified(true);
+        await ExpectMember("DIRECT");
+        await StopConnection();
+        await Import("first", refreshed.Replace("DIRECT, REJECT", "DIRECT"));
+        try { await StartVerified(true); throw new InvalidDataException("Unavailable saved member silently ignored"); }
+        catch (EndOfStreamException) { }
+        await ClearSelectedMembers(() => Task.FromResult(true));
+        if (!SelectionNote.Text.Contains("已清除")) throw new InvalidDataException("Could not clear unavailable member offline");
+        await StartVerified(true);
+        await ExpectMember("DIRECT");
+        await StopConnection();
+        if (!await Preview(fixture, confirm: _ => Task.FromResult(true))) throw new InvalidDataException("Fixture not restored");
+    }
+
+    private async Task ExerciseManagedSelections()
+    {
+        var original = await ReadSource();
+        await StartVerified(true);
+        await PinMember("REJECT");
+        await StopConnection();
+        if (!ClearMembersButton.IsEnabled || SaveMemberButton.IsEnabled) throw new InvalidDataException("Offline selection controls");
+
+        // Change the profile between the offline review and the destructive action.
+        await ClearSelectedMembers(async () =>
+        {
+            await File.WriteAllTextAsync(ManagedPath, original + "\n# different source\n", StrictUtf8);
+            return true;
+        });
+        if (!SelectionNote.Text.Contains("未确认")) throw new InvalidDataException("Cleared across profile replacement");
+        bool prompted = false;
+        await ClearSelectedMembers(() => Task.FromResult(prompted = true));
+        if (prompted || !SelectionNote.Text.Contains("配置已变化")) throw new InvalidDataException("Unreviewed source reached confirmation");
+        if (!await Preview(ManagedPath, confirm: _ => Task.FromResult(true))) throw new InvalidDataException();
+        await StartVerified(true);
+        await ExpectMember("DIRECT");
+        await StopConnection();
+        await File.WriteAllTextAsync(ManagedPath, original, StrictUtf8);
+        if (!await Preview(ManagedPath, confirm: _ => Task.FromResult(true))) throw new InvalidDataException();
+
+        // Seed a committed updater slot in the isolated store and exercise --rule-state-dir.
+        var rules = Directory.CreateDirectory(Path.Combine(smokeDirectory, "Rules")).FullName;
+        await Tool("rules", "compile", "--profile", ManagedPath, "--output", Path.Combine(rules, "slot-a.cnrb"));
+        await File.WriteAllTextAsync(Path.Combine(rules, "active-slot"), "A", StrictUtf8);
+        File.Create(Path.Combine(rules, "update.lock")).Dispose();
+        ruleStore = rules;
+        await StartVerified(true);
+        await ExpectMember("REJECT");
+        await PinMember("DIRECT");
+        await StopConnection();
+        await ClearSelectedMembers(async () =>
+        {
+            using var writer = new ClashNext.Windows.Runtime();
+            await writer.Start(ManagedPath, sandbox: true, port: 0, settingsFile: DnsFile, selections: selections);
+            await writer.Select("Local", "REJECT", persist: true);
+            return true;
+        });
+        if (!SelectionNote.Text.Contains("未确认")) throw new InvalidDataException("Concurrent selection lost");
+        await ClearSelectedMembers(() => Task.FromResult(false));
+        await StartVerified(true);
+        await ExpectMember("REJECT");
+        await StopConnection();
+        await ClearSelectedMembers(() => Task.FromResult(true));
+        if (!SelectionNote.Text.Contains("已清除") || !await Preview(ManagedPath, confirm: _ => Task.FromResult(true)))
+            throw new InvalidDataException("Explicit clear not confirmed");
+        await StartVerified(true);
+        await ExpectMember("DIRECT");
+        await StopConnection();
+    }
     private async Task ExerciseDnsSettings()
     {
         OpenPage(5);
