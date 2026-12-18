@@ -201,6 +201,7 @@ try
         throw new Exception("stale writer accepted");
     }
     catch (InvalidDataException) { Require(DnsOverrides.Load(settingsPath).Ipv6 == true, "stale writer rollback"); }
+    await VerifyModes(directory, sourceBefore);
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
     {
         var store = new MemorySettings(before); var endpoint = new IPEndPoint(IPAddress.Loopback, 32123);
@@ -214,6 +215,82 @@ try
 }
 finally { Directory.Delete(directory, true); }
 return 0;
+
+static async Task VerifyModes(string directory, byte[] original)
+{
+    string source = Path.Combine(directory, "mode-source.yaml");
+    string path = Path.Combine(directory, "preferences", "dns-overrides.json");
+    await File.WriteAllBytesAsync(source, original);
+    await DnsOverrides.EnsureFile(path);
+    using (var first = new Runtime { PersistMode = true })
+    {
+        await first.Start(source, sandbox: true, port: 0, settingsFile: path);
+        var inherited = first.ReviewedMode;
+        Require(inherited is { Inherited: true, Value: "rule" }, "first launch inherits source mode");
+        Require((string?)(await first.Mode("direct"))["mode"] == "direct" &&
+            await File.ReadAllTextAsync(path) == "{}" && await first.ReadMode() == inherited,
+            "temporary mode changed preferences");
+        await first.Mode("rule", persist: true);
+        Require(first.ReviewedMode is { Inherited: false, Value: "rule" } &&
+            first.ReviewedMode.Revision != inherited!.Revision, "pinning the inherited value lost provenance");
+        await first.Mode("direct", persist: true);
+        Require(DnsOverrides.Load(path).Mode == "direct" && first.ReviewedMode == await first.ReadMode(),
+            "second save did not use confirmed revision");
+        await first.Mode("rule");
+    }
+    await DnsOverrides.EnsureFile(path);
+    var preferences = DnsOverrides.Load(path);
+    Require(preferences.Mode == "direct", "temporary switch survived restart");
+    try
+    {
+        await preferences.WithMode("global").Save(path, async bytes =>
+        {
+            await File.WriteAllTextAsync(path, "{\"mode\":\"rule\"}");
+            return bytes.Length;
+        }, preferences);
+        throw new Exception("offline save overwrote concurrent edit");
+    }
+    catch (InvalidDataException) { Require(DnsOverrides.Load(path).Mode == "rule", "external mode overwritten"); }
+    await File.WriteAllBytesAsync(path, preferences.Encode());
+    var withDns = preferences.Edit(null, false, false, "");
+    await withDns.Save(path, bytes => Task.FromResult(bytes.Length), preferences);
+    using (var next = new Runtime { PersistMode = true })
+    {
+        await next.Start(source, sandbox: true, port: 0, settingsFile: path);
+        Require((string?)(await next.Snapshot())["mode"] == "direct", "saved mode missing after restart");
+        var saved = await File.ReadAllBytesAsync(path);
+        var reviewed = next.ReviewedMode;
+        async Task Reject(HttpStatusCode expected, byte[] untouched)
+        {
+            try { await next.Mode("rule", persist: true); throw new Exception("unconfirmed mode save accepted"); }
+            catch (HttpRequestException error) when (error.StatusCode == expected) { }
+            Require(next.ReviewedMode == reviewed && (string?)(await next.Snapshot())["mode"] == "direct" &&
+                untouched.SequenceEqual(await File.ReadAllBytesAsync(path)), "rejected save changed revision, runtime or disk");
+        }
+        await File.AppendAllTextAsync(source, "\n# externally refreshed\n");
+        await Reject(HttpStatusCode.Conflict, saved);
+        await File.WriteAllBytesAsync(source, original);
+        var external = Encoding.UTF8.GetBytes("{\"mode\":\"rule\",\"dns.ipv6\":true}");
+        await File.WriteAllBytesAsync(path, external);
+        Require((await next.ReadMode()).Value == "rule", "external preference not observed");
+        await Reject(HttpStatusCode.Conflict, external);
+        var invalid = Encoding.UTF8.GetBytes("{\"mode\":\"rule\",\"mode\":\"direct\"}");
+        await File.WriteAllBytesAsync(path, invalid);
+        await Reject(HttpStatusCode.InternalServerError, invalid);
+        await File.WriteAllBytesAsync(path, saved);
+        await next.Mode("rule", persist: true);
+        Require(DnsOverrides.Load(path) is { Mode: "rule", Ipv6: false, OutboundIpv6: false },
+            "live save changed unrelated false preferences");
+    }
+    var beforeReset = DnsOverrides.Load(path);
+    await beforeReset.WithMode(null).Save(path, bytes => Task.FromResult(bytes.Length), beforeReset);
+    Require(DnsOverrides.Load(path) is { Mode: null, Ipv6: false, OutboundIpv6: false } &&
+        original.SequenceEqual(await File.ReadAllBytesAsync(source)), "mode reset damaged preferences or source");
+    using var reset = new Runtime { PersistMode = true };
+    await reset.Start(source, sandbox: true, port: 0, settingsFile: path);
+    Require(reset.ReviewedMode is { Inherited: true, Value: "rule" } &&
+        (string?)(await reset.Snapshot())["mode"] == "rule", "inheritance not restored");
+}
 
 sealed class MemorySettings(ProxyOptions initial) : IProxyOptions
 {

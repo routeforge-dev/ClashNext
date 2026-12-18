@@ -46,6 +46,8 @@ public sealed partial class TrayWindow : Window
     }
     internal void Routing(string? mode, string? group, (string Key, string Label)[] members, bool enabled)
     {
+        SaveCurrent.IsEnabled = owner.CanSaveCurrentMode;
+        ModeFeedback.Text = owner.ModeMessage;
         foreach (Button button in ModeButtons.Children.OfType<Button>())
         {
             var current = (string)button.Tag == mode;
@@ -62,7 +64,8 @@ public sealed partial class TrayWindow : Window
             Choices.Children.Add(button);
         }
     }
-    private async void ModeClick(object sender, RoutedEventArgs args) => await owner.TrayMode((string)((Button)sender).Tag);
+    private async void ModeClick(object sender, RoutedEventArgs args) => await owner.SwitchMode((string)((Button)sender).Tag);
+    private void SaveModeClick(object sender, RoutedEventArgs args) => owner.SaveCurrentMode(sender, args);
     private void PageClick(object sender, RoutedEventArgs args) { AppWindow.Hide(); owner.OpenPage(int.Parse((string)((Button)sender).Tag)); }
     private async void ExitClick(object sender, RoutedEventArgs args) { OpenConsole(sender, args); await owner.Quit(); }
     private void OpenConsole(object sender, RoutedEventArgs args) { AppWindow.Hide(); owner.AppWindow.Show(); owner.Activate(); }
