@@ -1520,7 +1520,7 @@ mod imp {
         };
         let keys = match state.pane.page() {
             0 => " [PgUp/PgDn]翻页 [Home]首屏",
-            1 => " [h/l]Focus [j/k]Move [Enter]Select [t]Probe",
+            1 => " [F8]Save selection [h/l]Focus [j/k]Move [Enter]Select [t]Probe",
             2 => " [/]Filter [j/k]Move [h/l]Focus [s]Sort [t]Trace [x]Close",
             _ => "",
         };
@@ -1602,6 +1602,7 @@ mod imp {
         let refresh = Duration::from_millis(args.refresh_ms.clamp(100, 10_000));
         let mut next_tick = Instant::now() + refresh;
         let mut pending = None;
+        let mut group_preview: Option<crate::live_cli::GroupPreview> = None;
 
         loop {
             terminal
@@ -1613,6 +1614,23 @@ mod imp {
                 match event::read().map_err(|e| format!("TUI event read error: {e}"))? {
                     Event::Key(key) => {
                         if !state.filter_editing && state.connected {
+                            if key.kind == KeyEventKind::Press {
+                                if let Some(preview) = group_preview.take() {
+                                    if let Some(raw) = preview.finish(key, &client, &mut state.status_note) {
+                                        match decode(raw) {
+                                            Ok(sample) => state.update_snapshot(sample),
+                                            Err(e) => state.mark_disconnected(e),
+                                        }
+                                    }
+                                    continue;
+                                }
+                                if pending.is_none() && key.code == KeyCode::F(8) && state.pane == TuiPane::Nodes {
+                                    if let (Some(group), Some(member)) = (state.selected_group_name(), state.current_candidates().get(state.node_idx).cloned()) {
+                                        group_preview = crate::live_cli::GroupPreview::review(&client, group, member, &mut state.status_note);
+                                    }
+                                    continue;
+                                }
+                            }
                             if let Some(update) = crate::live_cli::ModePreview::handle_key(
                                 &mut pending, key, &client, &state.snapshot.mode, &mut state.status_note, true,
                             ) {
@@ -1694,7 +1712,11 @@ mod imp {
                         }
                         }
                     }
-                    Event::Resize(_, _) => { pending = None; }
+                    Event::Resize(_, _) => {
+                        if pending.take().is_some() || group_preview.take().is_some() {
+                            state.status_note = "Save cancelled".into();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1706,6 +1728,7 @@ mod imp {
                     Ok(snap) => state.update_snapshot(snap),
                     Err(err) => {
                         pending = None;
+                        group_preview = None;
                         state.mark_disconnected(err);
                     }
                 }

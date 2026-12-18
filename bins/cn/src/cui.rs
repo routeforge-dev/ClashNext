@@ -1188,12 +1188,12 @@ mod imp {
             }
             if h >= 2 {
                 let help = match w {
-                    80.. => "F2规则 F6临时模式 F7保存模式 Tab换栏 ↑↓移动 /筛选 t探测 Enter应用 Esc退",
-                    43.. => "F2规则 F6临时 F7保存 Tab ↑↓ t Enter Esc",
-                    _ => "F2 F6切 F7存 Tab Enter Esc",
+                    80.. => "F2规则 F6临时模式 F7保存模式 F8保存选组 Tab换栏 ↑↓移动 /筛选 t探测 Enter Esc",
+                    43.. => "F2规则 F6切 F7存模式 F8存组 Tab Enter Esc",
+                    _ => "F2 F6切 F7存 F8组 Enter Esc",
                 };
                 let help = if cfg!(target_os = "linux") && w >= 78 {
-                    "F2规则 F3/F4/F5端口/系统/TUN F6临时模式 F7保存模式 Tab ↑↓ /筛 t测 Enter Esc"
+                    "F2规则 F3/F4/F5端口/系统/TUN F6切 F7存模式 F8存组 Tab ↑↓ /筛 t测 Enter Esc"
                 } else { help };
                 lines.push(row(Tone::Bar, help, w));
             }
@@ -1316,6 +1316,7 @@ mod imp {
         let mut guard = RawModeGuard::enter()?;
         let timeout_ms = args.timeout_ms.clamp(50, 30_000);
         let mut pending = None;
+        let mut group_preview: Option<crate::live_cli::GroupPreview> = None;
 
         loop {
             let (cols, rows) = terminal::size().unwrap_or((100, 24));
@@ -1331,6 +1332,28 @@ mod imp {
             };
 
             if model.rule_page.is_none() {
+                if key.kind == KeyEventKind::Press {
+                    if let Some(preview) = group_preview.take() {
+                        if let Some(raw) = preview.finish(key, &client, &mut model.status_note) {
+                            match serde_json::from_value(raw) {
+                                Ok(snap) => model.update_snapshot(snap, None),
+                                Err(_) => model.status_note = "Invalid runtime snapshot".into(),
+                            }
+                        }
+                        continue;
+                    }
+                    if pending.is_none() && key.code == KeyCode::F(8) {
+                        if model.focus == CuiFocus::Candidates && model.active_group().is_some_and(|g| g.kind == "select") {
+                            if let Some(member) = model.highlighted_candidate() {
+                                group_preview = crate::live_cli::GroupPreview::review(&client,
+                                    model.selected_group_name.clone(), member, &mut model.status_note);
+                                continue;
+                            }
+                        }
+                        model.status_note = "Choose a manual group member".into();
+                        continue;
+                    }
+                }
                 if let Some(update) = crate::live_cli::ModePreview::handle_key(
                     &mut pending, key, &client, &model.snapshot.mode, &mut model.status_note, false,
                 ) {
