@@ -1,6 +1,10 @@
 package zone.routeforge.clashnext.android
 
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
+import android.util.JsonReader
+import android.util.JsonToken
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,12 +13,85 @@ import org.json.JSONObject
 internal val routingModes = listOf("rule", "global", "direct")
 internal fun routingMode(value: Any?): String? = (value as? String)?.takeIf { it in routingModes }
 internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: String, val dnsEnabled: Boolean,
-                              val networkSettings: RuntimeSettings)
+                              val networkSettings: RuntimeSettings, val selections: SelectionSnapshot)
 internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings)
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
                             val revision: String, val effectiveMode: String?)
 internal class SettingsConflict : Exception()
 internal class SettingsReadbackFailure : Exception()
+internal class SelectionFailure : Exception()
+internal const val SELECTION_WARNING = "无法恢复已保存的策略组，成员可能已失效。请检查配置，或在策略页清除当前订阅的选择。"
+
+internal fun sourceDigest(kind: String, identity: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    if (kind.isNotEmpty()) digest.update("$kind:".encodeToByteArray())
+    return digest.digest(identity.encodeToByteArray(throwOnInvalidSequence = true)).joinToString("") { "%02x".format(it) }
+}
+
+private val digestPattern = Regex("[0-9a-f]{64}")
+private const val SELECTION_LIMIT = 65536
+
+// Keep the exact reviewed bytes for compare-and-swap. Invalid records may only be cleared.
+internal class SelectionSnapshot(val profile: Profile, val data: ByteArray?, val members: Map<String, String>?,
+                                 val oversizedDigest: ByteArray? = null) {
+    fun matches(other: SelectionSnapshot) = profile === other.profile && data.contentEquals(other.data) &&
+        oversizedDigest.contentEquals(other.oversizedDigest)
+}
+
+private fun JSONObject.acceptsMember(member: String): Boolean {
+    if (opt("kind") != "select" || member.isBlank()) return false
+    val choices = optJSONArray("all") ?: return false
+    return (0 until choices.length()).any { choices.opt(it) == member }
+}
+
+internal fun JSONObject.currentMember(group: String): String? {
+    val entry = optJSONObject("groups")?.optJSONObject(group) ?: return null
+    return (entry.opt("now") as? String)?.takeIf { entry.acceptsMember(it) }
+}
+
+private fun decodeMembers(data: ByteArray): Map<String, String> = buildMap {
+    JsonReader(data.decodeToString(throwOnInvalidSequence = true).reader()).use { reader ->
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val group = reader.nextName()
+            require(group.isNotBlank() && !containsKey(group) && reader.peek() == JsonToken.STRING)
+            val member = reader.nextString()
+            require(member.isNotBlank())
+            put(group, member)
+        }
+        reader.endObject()
+        require(reader.peek() == JsonToken.END_DOCUMENT)
+    }
+}
+
+private fun File.privateInput(): java.io.FileInputStream? {
+    val fd = try { Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0) }
+    catch (error: ErrnoException) {
+        if (error.errno == OsConstants.ENOENT) return null
+        throw error
+    }
+    return android.os.ParcelFileDescriptor.AutoCloseInputStream(
+        try { android.os.ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
+    ).also { input ->
+        if (!OsConstants.S_ISREG(Os.fstat(input.fd).st_mode)) {
+            input.close()
+            throw SelectionFailure()
+        }
+    }
+}
+
+private fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) {
+    val temp = File.createTempFile("runtime-", ".tmp", parentFile)
+    try {
+        temp.outputStream().use { out ->
+            Os.fchmod(out.fd, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+            out.write(data)
+            out.fd.sync()
+        }
+        validate()
+        Os.rename(temp.path, path)
+    } finally { temp.delete() }
+}
 
 internal enum class DnsFormat { Scalar, Lines, Domains }
 
@@ -101,13 +178,102 @@ internal class RuntimePreferences(private val directory: File) {
         return JSONObject(result.decodeToString(throwOnInvalidSequence = true)).also { check(it.get("status") == "ok") }
     }
 
+    fun managedSource(dir: File, revision: String): String = synchronized(lock) {
+        val marker = File(dir, "selection-source")
+        val fields = marker.privateInput()?.use { input ->
+            require(input.channel.size() in 64L..194L)
+            input.bufferedReader().readText().split(':')
+        } ?: return@synchronized sourceDigest("managed", dir.path)
+        require(fields.all(digestPattern::matches) && (fields.size == 1 || fields.size == 3))
+        if (fields.size == 3 && fields[1] == revision) fields[2] else fields[0]
+    }
+
+    // A pull can change the origin of the managed copy. Until the profile rename succeeds,
+    // the previous source still owns the file. Never store document URIs or sync credentials.
+    fun saveManaged(dir: File, reviewed: Profile, checkVersion: () -> Unit, save: () -> String): String = synchronized(lock) {
+        checkVersion()
+        val id = requireNotNull(reviewed.sourceId)
+        require(digestPattern.matches(id))
+        val marker = File(dir, "selection-source")
+        val previous = reviewed.managedRevision?.let { managedSource(dir, it) }
+        if (previous != reviewed.managedSourceId) throw SettingsConflict()
+        if (previous == null && !File(dir, "profile.yaml").exists()) {
+            marker.replacePrivate(id.encodeToByteArray())
+        } else if (previous != null && previous != id) {
+            val target = NativeProfile.inspect(0, reviewed.bytes).contract(1, "offline_profile").getString("profile_id")
+            if (target != reviewed.managedRevision) marker.replacePrivate("$previous:$target:$id".encodeToByteArray())
+        }
+        val revision = try { save() } catch (failure: Exception) {
+            if (previous != null && previous != id) marker.replacePrivate(previous.encodeToByteArray())
+            throw failure
+        }
+        if (previous != null && previous != id) marker.replacePrivate(id.encodeToByteArray())
+        if (managedSource(dir, revision) != id) throw SettingsReadbackFailure()
+        revision
+    }
+
+    private fun selectionFile(profile: Profile): File {
+        val id = requireNotNull(profile.sourceId)
+        require(digestPattern.matches(id) && !profile.sampleOnly)
+        return File(directory, "selections-$id.json")
+    }
+
+    fun selections(profile: Profile): SelectionSnapshot {
+        val input = selectionFile(profile).privateInput() ?: return SelectionSnapshot(profile, null, emptyMap())
+        return input.use {
+            val size = it.channel.size()
+            if (size > SELECTION_LIMIT) {
+                // Oversized corruption is never parsed or sent to JNI, but can still be reviewed for removal.
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val n = it.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
+                return SelectionSnapshot(profile, null, null, digest.digest())
+            }
+            val data = ByteArray(size.toInt())
+            java.io.DataInputStream(it).readFully(data)
+            check(it.read() == -1)
+            val members = try { decodeMembers(data) } catch (_: Exception) { null }
+            SelectionSnapshot(profile, data, members)
+        }
+    }
+
+    fun commitSelection(profile: Profile, before: SelectionSnapshot, choice: Command.Select?,
+                        live: () -> JSONObject?): SelectionSnapshot = synchronized(lock) {
+        if (before.profile !== profile) throw SettingsConflict()
+        val members = if (choice == null) emptyMap() else checkNotNull(before.members) + (choice.group to choice.member)
+        val data = JSONObject(members).toString().encodeToByteArray(throwOnInvalidSequence = true)
+        require(data.size <= SELECTION_LIMIT && decodeMembers(data) == members)
+        selectionFile(profile).replacePrivate(data) {
+            if (!before.matches(selections(profile))) throw SettingsConflict()
+            val snapshot = live()
+            if (choice == null) {
+                if (snapshot != null) throw SettingsConflict()
+            } else {
+                val groups = snapshot?.optJSONObject("groups") ?: throw SettingsConflict()
+                if (groups.optJSONObject(choice.group)?.opt("now") != choice.member || members.any { (group, member) ->
+                    groups.optJSONObject(group)?.acceptsMember(member) != true
+                }) throw SettingsConflict()
+            }
+        }
+        val after = try { selections(profile) } catch (_: Exception) { throw SettingsReadbackFailure() }
+        if (!data.contentEquals(after.data) || after.members != members) throw SettingsReadbackFailure()
+        after
+    }
+
     fun compose(source: Profile): RuntimeProfile {
+        val choices = if (source.sourceId == null) SelectionSnapshot(source, null, emptyMap()) else try {
+            selections(source).also { checkNotNull(it.members) }
+        } catch (_: Exception) { throw SelectionFailure() }
         val data = read()
         if (data.decodeToString(throwOnInvalidSequence = true).all { it in " \t\r\n{}" }) {
             val settings = report(source, data).getJSONObject("settings")
             return RuntimeProfile(source.format, source.bytes,
                 checkNotNull(routingMode(settings.getJSONObject("mode").get("value"))),
-                settings.getJSONObject("dns.enable").getBoolean("value"), RuntimeSettings())
+                settings.getJSONObject("dns.enable").getBoolean("value"), RuntimeSettings(), choices)
         }
         val reply = report(source, data, includeProfile = true)
         val target = reply.get("format") as Int
@@ -115,7 +281,7 @@ internal class RuntimePreferences(private val directory: File) {
         check(target in 0..2 && runtime.size in 1..(8 * 1024 * 1024))
         val effective = reply.getJSONObject("effective")
         return RuntimeProfile(target, runtime, checkNotNull(routingMode(effective.get("mode"))),
-            effective.getBoolean("dns.enable"), fields(JSONObject(data.decodeToString())).networkOnly())
+            effective.getBoolean("dns.enable"), fields(JSONObject(data.decodeToString())).networkOnly(), choices)
     }
 
     private fun fields(json: JSONObject): RuntimeSettings {
@@ -172,12 +338,9 @@ internal class RuntimePreferences(private val directory: File) {
         val data = edit.after.data
         // The shared revision binds the reviewed candidate to the exact subscription and format.
         if (report(profile, data).getString("revision") != edit.revision) throw SettingsConflict()
-        val temp = File.createTempFile("runtime-", ".tmp", directory)
-        try {
-            temp.outputStream().use { out -> out.write(data); out.fd.sync() }
+        file.replacePrivate(data) {
             if (!read().contentEquals(edit.before.data)) throw SettingsConflict()
-            Os.rename(temp.path, file.path)
-        } finally { temp.delete() }
+        }
         val saved = try { read() } catch (_: Exception) { throw SettingsReadbackFailure() }
         if (!saved.contentEquals(data)) throw SettingsReadbackFailure()
         edit.after

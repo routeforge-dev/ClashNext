@@ -160,9 +160,12 @@ static bool protect_socket(void *token, int32_t fd) {
     if (attach) (*vm)->DetachCurrentThread(vm);
     return ok;
 }
-JNIEXPORT jlong JNICALL METHOD(open)(JNIEnv *env, jobject self, jobject vpn, jbyteArray profile, jint mtu) {
+JNIEXPORT jlong JNICALL METHOD(open)(JNIEnv *env, jobject self, jobject vpn, jbyteArray profile, jint mtu,
+                                     jbyteArray selections) {
     Bytes p = borrow(env, profile, CN_MAX_PROFILE_BYTES);
     if (!p.ptr) return 0;
+    Bytes saved = borrow(env, selections, 65536);
+    if (selections && !saved.ptr) { release(env, p); return 0; }
     jclass cls = (*env)->GetObjectClass(env, vpn);
     jmethodID method = cls ? (*env)->GetMethodID(env, cls, "protect", "(I)Z") : NULL;
     uintptr_t token = 0;
@@ -172,7 +175,9 @@ JNIEXPORT jlong JNICALL METHOD(open)(JNIEnv *env, jobject self, jobject vpn, jby
         token = ++generation;
     }
     pthread_mutex_unlock(&lock);
-    CNTunHandle h = token ? cn_tun_open_with_protect(p.ptr, p.len, NULL, 0, mtu, 1, protect_socket, (void *)token) : 0;
+    CNTunHandle h = token ? cn_tun_open_with_protect_and_selections(
+        p.ptr, p.len, NULL, 0, mtu, 1, protect_socket, (void *)token, saved.ptr, saved.len) : 0;
+    release(env, saved);
     release(env, p);
     if (token) {
         pthread_mutex_lock(&lock);
@@ -243,10 +248,14 @@ JNIEXPORT jbyteArray JNICALL METHOD(localDnsQuery)(JNIEnv *env, jobject self, jl
     release(env, query);
     return result(env, json);
 }
-JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile, jboolean dnsEnabled) {
+JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile,
+                                          jboolean dnsEnabled, jbyteArray selections) {
     Bytes bytes = borrow(env, profile, CN_MAX_PROFILE_BYTES);
+    Bytes saved = bytes.ptr ? borrow(env, selections, 65536) : (Bytes){0};
     uint16_t port = 0;
-    CNRuntimeHandle *handle = bytes.ptr ? cn_runtime_open(format, bytes.ptr, bytes.len, NULL, 0, dnsEnabled, 0, &port) : NULL;
+    CNRuntimeHandle *handle = bytes.ptr && (!selections || saved.ptr) ? cn_runtime_open_with_selections(
+        format, bytes.ptr, bytes.len, NULL, 0, dnsEnabled, 0, &port, saved.ptr, saved.len) : NULL;
+    release(env, saved);
     release(env, bytes);
     return (jlong)(intptr_t)handle;
 }

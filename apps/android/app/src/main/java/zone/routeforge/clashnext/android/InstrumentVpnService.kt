@@ -72,7 +72,8 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     // Only background workers acquire this monitor. Neither the packet pump nor
     // Tunnel.stop waits for DNS; shutdown drains the active borrow before close.
     private var nativeHandle = 0L
-    @Synchronized fun adoptHandle(handle: Long): Long {
+    @Synchronized fun adoptHandle(handle: Long, runtime: RuntimeProfile): Long {
+        if (handle == 0L && !runtime.selections.members.isNullOrEmpty()) throw SelectionFailure()
         check(handle != 0L)
         nativeHandle = handle
         return handle
@@ -106,6 +107,8 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
 
     fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
         check(routingMode(snapshot.opt("mode")) == runtime.mode)
+        if (runtime.selections.members?.all { (group, member) -> snapshot.currentMember(group) == member } != true)
+            throw SelectionFailure()
         startupNetwork = runtime.networkSettings
         savedMode = runtime.mode
     }
@@ -123,8 +126,15 @@ internal object Tunnel {
     @Synchronized fun stop(s: Session) {
         if (s === session) { s.stopping = true; state.value = VpnState(Phase.Stopping) }
     }
-    @Synchronized fun publish(s: Session, snapshot: JSONObject, trace: String?, note: String) {
-        if (s === session && !s.stopping) state.value = VpnState(Phase.Live, snapshot, trace, note)
+    @Synchronized fun publish(s: Session, snapshot: JSONObject, trace: String?, note: String,
+                              selection: Command.Select? = null) {
+        if (s !== session || s.stopping) return
+        val feedback = if (selection != null && snapshot.currentMember(selection.group) != selection.member)
+            "策略组切换后回读不一致，请核对当前成员。" else note
+        state.value = VpnState(Phase.Live, snapshot, trace, feedback)
+    }
+    @Synchronized fun dismissSelectionFailure() {
+        if (session == null && state.value.note == SELECTION_WARNING) state.value = VpnState()
     }
     @Synchronized fun finish(s: Session, note: String) {
         if (s === session) { session = null; state.value = VpnState(note = note) }
@@ -181,7 +191,7 @@ class InstrumentVpnService : VpnService() {
             // App, tile and widget all arrive here after permission and selection checks.
             val runtime = RuntimePreferences(noBackupFilesDir).compose(s.profile)
             if (s.stopping) return
-            val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, MTU))
+            val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, MTU, runtime.selections.data), runtime)
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(MTU).setBlocking(false)
@@ -199,6 +209,8 @@ class InstrumentVpnService : VpnService() {
                 Tunnel.publish(s, first, null, "")
                 pump(s, handle, tun.fileDescriptor, underlay)
             }
+        } catch (_: SelectionFailure) {
+            note = SELECTION_WARNING
         } catch (failure: Exception) {
             // Record only the failure type and code location, never the profile or packet data.
             val frame = failure.stackTrace.firstOrNull { it.className == javaClass.name }
@@ -234,7 +246,7 @@ class InstrumentVpnService : VpnService() {
                 note = ""
                 when (cmd) {
                     is Command.Mode -> if (NativeProfile.mode(h, cmd.index) != 0) note = "Mode change rejected"
-                    is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "Selection rejected"
+                    is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "策略组切换失败"
                     is Command.Trace -> trace = try {
                         "Connection #${cmd.id}\n" + NativeProfile.observed(h, cmd.id).contract(2, "live_runtime").also {
                             check(it.getJSONObject("input").getLong("connection_id") == cmd.id)
@@ -246,7 +258,10 @@ class InstrumentVpnService : VpnService() {
             }
             val now = SystemClock.elapsedRealtime()
             underlay.refresh(now)
-            if (now >= nextSample) { Tunnel.publish(s, snapshot(h), trace, note); nextSample = now + 1000 }
+            if (now >= nextSample) {
+                Tunnel.publish(s, snapshot(h), trace, note, cmd as? Command.Select)
+                nextSample = now + 1000
+            }
             var progressed = false
             if (send == 0) send = nonblocking { Os.read(fd, up, 0, up.size).also { check(it > 0) } }
             if (send > 0) when (NativeProfile.send(h, up, send)) {
