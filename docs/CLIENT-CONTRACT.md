@@ -122,6 +122,8 @@ choose an ID or file. No subscription contents or endpoints are stored.
 While a selection ID is active, PUT /configs accepts only an empty body or empty
 object to reload the original host source. Start a new session with a distinct
 ID to switch subscriptions. Reload invalidates all outstanding selection tokens.
+In the CUI candidate pane or TUI node pane, F8 reviews a durable selection.
+Confirm with y or cancel with Esc. Enter keeps the existing session-only behavior.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
 sparse JSON bytes for the same unfiltered report. It never returns profile bytes.
 Use `revision` for source/preferences conflicts and `runtime_revision` for the
