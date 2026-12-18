@@ -85,6 +85,10 @@ fn module_inspect_apply_priority_and_explain() {
     assert_eq!(applied["modules"], 2);
     assert_eq!(applied["rules"], 4);
     assert_eq!(applied["deferred"]["URL Rewrite"], 1);
+    let effective = fs::read_to_string(&out).unwrap();
+    assert!(!effective.contains("mixed-port:"));
+    assert_eq!(fs::read_to_string(path("profile.yaml")).unwrap(), PROFILE);
+    assert_eq!(cn_ir::clash::import_clash_yaml(&effective).unwrap().dns.hosts["nas.example"], "192.0.2.20");
 
     // The later Egern module overrides the profile's own video rule.
     let explain: Value = serde_json::from_slice(
