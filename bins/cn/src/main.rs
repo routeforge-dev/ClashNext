@@ -230,6 +230,8 @@ enum DnsAction {
         profile: PathBuf,
         #[arg(long)]
         settings_file: Option<PathBuf>,
+        #[arg(long)]
+        global_settings_file: Option<PathBuf>,
         /// Optional additional DER root CA certificate for encrypted DNS.
         #[arg(long)]
         tls_ca_cert: Option<PathBuf>,
@@ -364,6 +366,9 @@ struct Convert {
 
 #[derive(clap::Args)]
 struct Proxy {
+    /// Shared preferences below the subscription-specific --settings-file.
+    #[arg(long)]
+    global_settings_file: Option<PathBuf>,
     /// Private JSON overrides, applied after subscription loading and on every reload.
     #[arg(long)]
     settings_file: Option<PathBuf>,
@@ -650,7 +655,7 @@ async fn handle_control_client(
     profile_path: PathBuf,
     state: PathBuf,
     format: Format,
-    settings_file: Option<PathBuf>,
+    settings: cn_client::runtime_config::SettingsFiles,
 ) {
     let _ = timeout(Duration::from_secs(35), async move {
         let (reader, mut writer) = stream.into_split();
@@ -695,7 +700,7 @@ async fn handle_control_client(
                     }
                 }
                 Some("reload") => {
-                    let outcome = settings::load(format, &profile_path, &state, settings_file.as_deref())
+                    let outcome = settings::load(format, &profile_path, &state, &settings)
                         .and_then(|ir| runtime.reload_profile(&ir).map_err(|e| e.to_string()));
                     match outcome {
                         Ok(()) => json!({"ok": true}),
@@ -823,7 +828,7 @@ async fn serve_control(
     profile_path: PathBuf,
     state: PathBuf,
     format: Format,
-    settings_file: Option<PathBuf>,
+    settings: cn_client::runtime_config::SettingsFiles,
 ) -> io::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
@@ -836,7 +841,7 @@ async fn serve_control(
             profile_path.clone(),
             state.clone(),
             format,
-            settings_file.clone(),
+            settings.clone(),
         ));
     }
 }
@@ -1109,8 +1114,10 @@ fn run() -> Result<Option<Value>, String> {
             profile,
             tls_ca_cert,
             settings_file,
+            global_settings_file,
         }) => {
-            let ir = settings::load(Format::Clash, &profile, profile_dir(&profile), settings_file.as_deref())?;
+            let settings = cn_client::runtime_config::SettingsFiles { global: global_settings_file, local: settings_file };
+            let ir = settings::load(Format::Clash, &profile, profile_dir(&profile), &settings)?;
             let roots = load_root_store(tls_ca_cert.as_deref())?;
             let dns =
                 ConfiguredDns::from_config_with_roots(&ir.dns, roots).map_err(|e| e.to_string())?;
@@ -1159,8 +1166,10 @@ fn run() -> Result<Option<Value>, String> {
                 cn_ir::clash::import_clash_yaml(text).map_err(|_| "invalid managed profile")
             }).transpose()?;
             let mut runtime_revision = None;
-            let ir = if let Some(path) = args.settings_file.as_deref() {
-                let local = cn_client::runtime_config::read_settings(path)?;
+            let settings = cn_client::runtime_config::SettingsFiles {
+                global: args.global_settings_file, local: args.settings_file,
+            };
+            let ir = if let Some(local) = settings.read()? {
                 let bytes = if let Some((_, snapshot)) = &managed {
                     snapshot.bytes().to_vec()
                 } else { profile_bytes(&args.profile)? };
@@ -1411,11 +1420,10 @@ fn run() -> Result<Option<Value>, String> {
                                         selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,
-                                        settings_file: args.settings_file.clone(),
+                                        settings: settings.clone(),
                                         state_dir: Some(state.clone()),
                                         mode_store: if args.persist_mode {
-                                            Some(settings::mode_store(args.format, &args.profile, &state,
-                                                args.settings_file.as_deref().ok_or_else(|| io::Error::other("missing settings"))?)?)
+                                            Some(settings::mode_store(args.format, &args.profile, &state, &settings)?)
                                         } else { None },
                                     },
                                 )
@@ -1493,7 +1501,7 @@ fn run() -> Result<Option<Value>, String> {
                                 state.clone(),
                                 Arc::clone(&runtime),
                                 ir.proxy_providers.clone(),
-                                args.settings_file.clone(),
+                                settings.clone(),
                             ));
                         }
                         if let Some(ctrl) = control_listener {
@@ -1502,7 +1510,7 @@ fn run() -> Result<Option<Value>, String> {
                             let format = args.format;
                             tokio::spawn(async move {
                                 let _ =
-                                    serve_control(ctrl, ctrl_runtime, profile_path, state, format, args.settings_file)
+                                    serve_control(ctrl, ctrl_runtime, profile_path, state, format, settings)
                                         .await;
                             });
                         }

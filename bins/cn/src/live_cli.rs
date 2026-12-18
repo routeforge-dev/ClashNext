@@ -1229,7 +1229,7 @@ fn settings_controller(client: &LiveClient) -> Result<(SocketAddr, &str), String
 fn checked_mode_settings(code: u16, body: &Value) -> Result<(&str, &str, &str), String> {
     let mode = &body["settings"]["mode"];
     match (body["revision"].as_str(), mode["source"].as_str(), mode["value"].as_str()) {
-        (Some(revision), Some(source @ ("local" | "inherited")), Some(value @ ("rule" | "global" | "direct")))
+        (Some(revision), Some(source @ ("local" | "global" | "inherited")), Some(value @ ("rule" | "global" | "direct")))
             if code == 200 && body["status"] == "ok" && body["applied"] == false
                 && valid_mode_revision(revision) => Ok((revision, source, value)),
         _ => Err("GET /v2/settings did not confirm mode settings".into()),
