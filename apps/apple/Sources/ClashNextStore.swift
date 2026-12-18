@@ -18,42 +18,28 @@ actor LocalRuntimeDriver {
         format: ProfileFormat,
         profileData: Data,
         cnrbPath: String?,
+        selections: Data,
         requestedPort: UInt16 = 0
     ) -> UInt16? {
         close()
         var port: UInt16 = 0
         let opened: OpaquePointer? = profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
-            let tryOpen: (Int32) -> OpaquePointer? = { dnsFlag in
-                if let cnrbPath, !cnrbPath.isEmpty {
-                    let pathBytes = Array(cnrbPath.utf8)
-                    if let handle = pathBytes.withUnsafeBufferPointer({ pBuf in
-                        cn_runtime_open(
-                            format.rawValue,
-                            profilePtr,
-                            raw.count,
-                            pBuf.baseAddress,
-                            pBuf.count,
-                            dnsFlag,
-                            requestedPort,
-                            &port
-                        )
-                    }) {
-                        return handle
+            return selections.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
+                let choices = pins.bindMemory(to: UInt8.self).baseAddress
+                func attempt(_ dns: Int32) -> OpaquePointer? {
+                    if let cnrbPath, !cnrbPath.isEmpty {
+                        let mapped = Array(cnrbPath.utf8).withUnsafeBufferPointer { path in
+                            cn_runtime_open_with_selections(format.rawValue, profilePtr, raw.count,
+                                path.baseAddress, path.count, dns, requestedPort, &port, choices, pins.count)
+                        }
+                        if let mapped { return mapped }
                     }
+                    return cn_runtime_open_with_selections(format.rawValue, profilePtr, raw.count,
+                        nil, 0, dns, requestedPort, &port, choices, pins.count)
                 }
-                return cn_runtime_open(
-                    format.rawValue,
-                    profilePtr,
-                    raw.count,
-                    nil,
-                    0,
-                    dnsFlag,
-                    requestedPort,
-                    &port
-                )
+                return attempt(1) ?? attempt(0)
             }
-            return tryOpen(1) ?? tryOpen(0)
         }
         guard let opened, port != 0 else {
             return nil
@@ -63,24 +49,21 @@ actor LocalRuntimeDriver {
         return port
     }
 
-    func reload(format: ProfileFormat, profileData: Data, cnrbPath: String?) -> Bool {
+    func reload(format: ProfileFormat, profileData: Data, cnrbPath: String?, selections: Data) -> Bool {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
-        let rc = profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UInt32 in
+        let rc = profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
-            if let cnrbPath, !cnrbPath.isEmpty {
-                let pathBytes = Array(cnrbPath.utf8)
-                return pathBytes.withUnsafeBufferPointer { pBuf in
-                    cn_runtime_reload(
-                        handle,
-                        format.rawValue,
-                        profilePtr,
-                        raw.count,
-                        pBuf.baseAddress,
-                        pBuf.count
-                    )
+            return selections.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
+                let choices = pins.bindMemory(to: UInt8.self).baseAddress
+                if let cnrbPath, !cnrbPath.isEmpty {
+                    return Array(cnrbPath.utf8).withUnsafeBufferPointer { path in
+                        cn_runtime_reload_with_selections(handle, format.rawValue, profilePtr, raw.count,
+                            path.baseAddress, path.count, choices, pins.count)
+                    }
                 }
+                return cn_runtime_reload_with_selections(handle, format.rawValue, profilePtr, raw.count,
+                    nil, 0, choices, pins.count)
             }
-            return cn_runtime_reload(handle, format.rawValue, profilePtr, raw.count, nil, 0)
         }
         return rc == 0
     }
@@ -362,7 +345,7 @@ final class ClashNextStore {
                 syncReview = nil
                 return
             }
-            await applyProfile(review.profile, managedRevision: openedRevision)
+            await applyProfile(review.profile, sourceID: review.selectionSourceID, managedRevision: openedRevision)
             syncMessage = "已离线应用到当前会话。"
         } catch {
             syncMessage = "无法确认同步版本，未应用配置。"
@@ -567,7 +550,7 @@ final class ClashNextStore {
                 pendingReplacementDiff = diff
             } else {
                 syncIdentity = "managed"
-                await applyProfile(next, managedRevision: next.report.profile_id)
+                await applyProfile(next, sourceID: PolicySelections.sourceID("managed"), managedRevision: next.report.profile_id)
                 statusBanner = "已离线打开托管副本。"
             }
         } catch {
@@ -900,6 +883,7 @@ final class ClashNextStore {
         dnsLookup.invalidate()
         snapshotRevision &+= 1
         snapshot = nil
+        if selectionRecord?.choices != nil { selectionFeedback = "" }
         if settingsFeedback == modeFeedback { settingsFeedback = "" }
         modeFeedback = ""
         modePending = false
@@ -958,7 +942,8 @@ final class ClashNextStore {
             pendingReplacementProfile = nil
             pendingReplacementDiff = nil
             lastProfileDiff = result.1
-            await applyProfile(result.0)
+            guard await applyProfile(result.0, sourceID: PolicySelections.sourceID("sample")) else { return }
+            syncIdentity = "remote"
             statusBanner = "已打开示例配置（\(result.0.report.counts?.rules ?? 0) 条规则）。示例节点是虚构的，不会连接。"
         } catch let err as ProfileInspectionError {
             errorBanner = err.userMessage
@@ -1008,7 +993,7 @@ final class ClashNextStore {
                 statusBanner = "Diff preview ready for \(outcome.0.sourceName). Confirm replacement to apply."
             } else {
                 syncIdentity = url.standardizedFileURL.path
-                await applyProfile(outcome.0)
+                await applyProfile(outcome.0, sourceID: PolicySelections.sourceID("file:" + syncIdentity))
                 statusBanner = "Imported \(outcome.0.sourceName)."
             }
         } catch let err as ProfileInspectionError {
@@ -1041,14 +1026,22 @@ final class ClashNextStore {
         let revision = pendingManagedOpen ? next.report.profile_id : (pendingSourceEdit ? openedRevision : nil)
         let derivedSample = pendingSourceEdit && sampleSession
         if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
-        if pendingManagedOpen { syncIdentity = "managed" }
-        else if !pendingSourceEdit, let pendingImportIdentity { syncIdentity = pendingImportIdentity }
+        let identity = pendingManagedOpen ? "managed" : (pendingImportIdentity ?? syncIdentity)
+        let sourceID: String
+        if pendingManagedOpen {
+            sourceID = PolicySelections.sourceID("managed")
+        } else if pendingSourceEdit, let currentSourceID {
+            sourceID = currentSourceID
+        } else if let pendingImportIdentity {
+            sourceID = PolicySelections.sourceID("file:" + pendingImportIdentity)
+        } else { return }
         pendingImportIdentity = nil
         pendingManagedOpen = false
         pendingSourceEdit = false
         pendingReplacementProfile = nil
         pendingReplacementDiff = nil
-        await applyProfile(next, managedRevision: revision, derivedSample: derivedSample)
+        guard await applyProfile(next, sourceID: sourceID, managedRevision: revision, derivedSample: derivedSample) else { return }
+        syncIdentity = identity
         statusBanner = "Applied replacement profile \(next.sourceName)."
     }
 
@@ -1115,35 +1108,45 @@ final class ClashNextStore {
         }
     }
 
-    private func applyProfile(_ profile: InspectedProfile, managedRevision: String? = nil,
-                              derivedSample: Bool = false) async {
+    @discardableResult
+    private func applyProfile(_ profile: InspectedProfile, sourceID: String, managedRevision: String? = nil,
+                              derivedSample: Bool = false) async -> Bool {
+        let saved = await readSelections(sourceID)
+        let previousCnrb = currentProfile?.compiledCnrbPath
+        if isLocalRuntimeRunning {
+            // A rejected atomic reload leaves the old profile and listener intact.
+            guard let payload = saved?.payload, let runtime = await runtimeProfile(profile),
+                  let format = ProfileFormat(rawValue: runtime.format),
+                  await localDriver.reload(format: format, profileData: runtime.bytes,
+                                           cnrbPath: runtime.cnrbPath, selections: payload) else {
+                if let path = profile.compiledCnrbPath, path != previousCnrb { try? FileManager.default.removeItem(atPath: path) }
+                errorBanner = "未能替换配置，已保留原连接。请断开后重新打开，检查本机设置和已保存的选择。"
+                statusBanner = nil
+                return false
+            }
+            resetModeSession()
+            let live = await localDriver.snapshot()
+            if let live, let choices = saved?.choices, live.confirms(choices) {
+                snapshot = live
+            } else {
+                await stopLocalRuntime()
+                errorBanner = "无法确认新配置的策略组选择，请检查后重连。"
+            }
+        }
         dnsLookup.invalidate()
         syncReview = nil
         syncMessage = nil
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
         openedRevision = managedRevision
         sessionRevision = UUID()
-        let previousCnrb = currentProfile?.compiledCnrbPath
+        currentSourceID = sourceID
         currentProfile = profile
-        if isLocalRuntimeRunning {
-            let reloaded: Bool
-            if let runtime = await runtimeProfile(profile), let format = ProfileFormat(rawValue: runtime.format) {
-                reloaded = await localDriver.reload(format: format, profileData: runtime.bytes, cnrbPath: runtime.cnrbPath)
-            } else {
-                reloaded = false
-            }
-            if reloaded {
-                if !isSystemTunnelConnected { resetModeSession() }
-                await refreshLiveSnapshot()
-            } else {
-                await stopLocalRuntime()
-                errorBanner = "Local listener stopped because it could not load the replacement profile."
-            }
-        }
+        displaySelections(saved)
         if let previousCnrb, previousCnrb != profile.compiledCnrbPath {
             try? FileManager.default.removeItem(atPath: previousCnrb)
         }
         await runTrace()
+        return true
     }
 
     private func makeCnrbFileURL(label: String) -> URL {
@@ -1307,13 +1310,19 @@ final class ClashNextStore {
             errorBanner = "无法合成本机运行配置，请检查运行设置。"
             return
         }
+        guard let saved = await selectionsForStart(), let payload = saved.payload, let choices = saved.choices else {
+            errorBanner = selectionFeedback
+            return
+        }
         guard let port = await localDriver.open(
             format: format,
             profileData: runtime.bytes,
             cnrbPath: runtime.cnrbPath,
+            selections: payload,
             requestedPort: 0
         ) else {
-            errorBanner = "Couldn’t bind local Mixed proxy listener."
+            if !choices.isEmpty { selectionFeedback = Self.invalidSelections }
+            errorBanner = choices.isEmpty ? "Couldn’t bind local Mixed proxy listener." : selectionFeedback
             return
         }
 
@@ -1323,10 +1332,10 @@ final class ClashNextStore {
             return
         }
         let expectedMode = nextConnectionMode?.slug ?? runtime.settings.fields.routingMode
-        guard let initial = await localDriver.snapshot(), initial.routingMode != nil,
+        guard let initial = await localDriver.snapshot(), initial.confirms(choices),
               expectedMode == nil || initial.mode == expectedMode else {
             await localDriver.close()
-            errorBanner = "无法确认本地代理的路由模式。"
+            errorBanner = "无法确认本地代理的路由模式和策略组选择。"
             return
         }
         nextConnectionMode = nil
@@ -1419,19 +1428,142 @@ final class ClashNextStore {
         return confirmed && activeMode == mode
     }
 
+    private static let invalidSelections = "已保存的策略组选择可能失效。请断开连接，在策略页检查或恢复订阅默认值。"
+    private var currentSourceID: String?
+    private var installedSelectionSourceID: String? {
+        let proto = installedTunnelManager?.protocolConfiguration as? NETunnelProviderProtocol
+        return proto?.providerConfiguration?["selectionSourceID"] as? String
+    }
+    private var selectionSourceID: String? { currentSourceID ?? installedSelectionSourceID }
+    private var selectionRecord: PolicySelections.Snapshot?
+    private(set) var selectionRevision = UUID()
+    private(set) var selectionFeedback = ""
+    var savedGroupMembers: [String: String]? { selectionRecord?.choices }
+    var hasSelectionRecord: Bool { selectionRecord != nil && savedGroupMembers?.isEmpty != true }
+    var canRestoreSelections: Bool {
+        canOpenManaged && !changingTakeover && hasSelectionRecord && selectionRecord?.sourceID == selectionSourceID
+    }
+    var canSelectMember: Bool {
+        canEditMode && !savingOnDemand && (isLocalRuntimeRunning || isSystemTunnelConnected) && snapshot?.routingMode != nil
+    }
+    var selectionSourceMatches: Bool {
+        guard let sourceID = selectionSourceID, selectionRecord?.sourceID == sourceID else { return false }
+        if !isSystemTunnelConnected { return currentSourceID == sourceID }
+        guard installedSelectionSourceID == sourceID else { return false }
+        guard let currentProfile else { return true }
+        let proto = installedTunnelManager?.protocolConfiguration as? NETunnelProviderProtocol
+        return currentProfile.report.profile_id != nil && currentProfile.report.profile_id == (proto?.providerConfiguration?["profileID"] as? String)
+    }
+    var canSaveSelection: Bool { canSelectMember && selectionSourceMatches && savedGroupMembers != nil }
+
+    private func readSelections(_ sourceID: String) async -> PolicySelections.Snapshot? {
+        guard let preferences else { return nil }
+        return try? await Task.detached(priority: .userInitiated) {
+            try PolicySelections(preferences: preferences, sourceID: sourceID).load()
+        }.value
+    }
+
+    private func displaySelections(_ record: PolicySelections.Snapshot?) {
+        selectionRecord = record
+        selectionRevision = UUID()
+        if record == nil { selectionFeedback = "无法读取本订阅的策略组选择，请检查本机存储权限。" }
+        else if record?.choices == nil { selectionFeedback = "已保存的选择已损坏。请离线恢复订阅默认值。" }
+        else { selectionFeedback = "" }
+    }
+
+    private func selectionsForStart() async -> PolicySelections.Snapshot? {
+        guard let currentSourceID else { selectionFeedback = "请重新确认配置来源。"; return nil }
+        let record = await readSelections(currentSourceID)
+        displaySelections(record)
+        return record?.payload == nil ? nil : record
+    }
+
     func selectGroupMember(group: String, member: String) async {
+        guard canSelectMember, let shown = snapshot?.groups[group], shown.isSelectable,
+              shown.all.contains(where: { $0.utf8.elementsEqual(member.utf8) }) else { return }
+        isCheckingProfile = true
         dnsLookup.invalidate()
-        defer { dnsLookup.invalidate() }
-        if isLocalRuntimeRunning {
-            _ = await localDriver.selectGroup(group: group, member: member)
+        defer { isCheckingProfile = false; dnsLookup.invalidate() }
+        let revision = snapshotRevision
+        let tunnel = isSystemTunnelConnected
+        let live: RuntimeSnapshotV2?
+        if tunnel {
+            let data = await sendTunnelIPC(["op": "select_group", "group": group, "member": member])
+            live = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+        } else if await localDriver.selectGroup(group: group, member: member) {
+            live = await localDriver.snapshot()
+        } else { live = nil }
+        guard revision == snapshotRevision, tunnel == isSystemTunnelConnected,
+              let live, live.confirms([group: member]) else {
+            selectionFeedback = "未确认临时切换，已保存的选择未更改。"
+            await refreshLiveSnapshot()
+            return
         }
-        if isSystemTunnelConnected {
-            _ = await sendTunnelIPC(["op": "select_group", "group": group, "member": member])
-        }
+        snapshotRevision &+= 1
+        snapshot = live
+        selectionFeedback = "仅本次连接生效。"
+        if lastTrace != nil { await runTrace() }
+    }
+
+    @discardableResult
+    func saveGroupMember(group: String, member: String, revision: UUID) async -> Bool {
+        guard canSaveSelection, revision == selectionRevision, let record = selectionRecord,
+              var choices = record.choices, snapshot?.confirms([group: member]) == true else { return false }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        let session = snapshotRevision
         await refreshLiveSnapshot()
-        if lastTrace != nil {
-            await runTrace()
+        guard session == snapshotRevision, revision == selectionRevision, selectionSourceMatches,
+              snapshot?.confirms([group: member]) == true else {
+            selectionFeedback = "当前选择已变化，请重新核对。"
+            return false
         }
+        choices[group] = member
+        return await persistSelections(choices, replacing: record, success: "已保存到本机，下次连接此订阅时恢复。")
+    }
+
+    @discardableResult
+    func restoreSelections(group: String? = nil, revision: UUID) async -> Bool {
+        guard canRestoreSelections, revision == selectionRevision, let record = selectionRecord else { return false }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        var choices = record.choices ?? [:]
+        if let group {
+            guard choices.removeValue(forKey: group) != nil else { return false }
+        } else { choices.removeAll() }
+        let priorMessage = selectionFeedback
+        let saved = await persistSelections(choices, replacing: record, success: "已恢复订阅默认值，下次连接生效。")
+        if saved {
+            if connectionFailure == priorMessage { connectionFailure = nil }
+            if errorBanner == priorMessage { errorBanner = nil }
+            if tunnelNotice == priorMessage { tunnelNotice = nil }
+        }
+        return saved
+    }
+
+    private func persistSelections(_ choices: [String: String], replacing previous: PolicySelections.Snapshot,
+                                   success: String) async -> Bool {
+        guard let preferences, previous.sourceID == selectionSourceID else { return false }
+        do {
+            let saved = try await Task.detached(priority: .userInitiated) {
+                try PolicySelections(preferences: preferences, sourceID: previous.sourceID).save(choices, replacing: previous)
+            }.value
+            guard selectionSourceID == saved.sourceID else { return false }
+            displaySelections(saved)
+            selectionFeedback = success
+            return true
+        } catch RuntimePreferences.Failure.busy {
+            selectionFeedback = "选择正由其他进程修改，请稍后重试。"
+        } catch RuntimePreferences.Failure.conflict {
+            displaySelections(await readSelections(previous.sourceID))
+            selectionFeedback = "选择版本已变化，未保存。请核对后重试。"
+        } catch RuntimePreferences.Failure.unconfirmed {
+            displaySelections(await readSelections(previous.sourceID))
+            selectionFeedback = "无法确认写入结果，请重新核对选择。"
+        } catch {
+            selectionFeedback = "无法保存，请检查名称、记录大小和本机存储权限。"
+        }
+        return false
     }
 
     func runTrace(connectionID: UInt64 = 0) async {
@@ -1534,7 +1666,7 @@ final class ClashNextStore {
         // The app may have missed a disconnect and reconnect while suspended.
         let connectedDate = connection?.connectedDate
         if vpnStatus == .connected, previousStatus == .connected, connectedDate != tunnelConnectedDate {
-            dnsLookup.invalidate()
+            resetModeSession()
         }
         tunnelConnectedDate = connectedDate
         if vpnStatus != previousStatus {
@@ -1581,6 +1713,10 @@ final class ClashNextStore {
         default: tunnelPreferences = .multiple
         }
         updateTunnelStatus()
+        if currentProfile == nil, !isCheckingProfile, let sourceID = installedSelectionSourceID {
+            let saved = await readSelections(sourceID)
+            if currentProfile == nil, !isCheckingProfile, sourceID == installedSelectionSourceID { displaySelections(saved) }
+        }
     }
 
     @discardableResult
@@ -1615,6 +1751,10 @@ final class ClashNextStore {
         tunnelNotice = nil
         errorBanner = nil
         defer { isTunnelBusy = false }
+        guard let savedSelections = await selectionsForStart() else {
+            tunnelNotice = selectionFeedback
+            return
+        }
 
         #if os(macOS) && CN_MACOS_DIRECT
         guard let runtime = await runtimeProfile(profile) else {
@@ -1685,6 +1825,7 @@ final class ClashNextStore {
         #endif
         var engineConfig: [String: Any] = ["format": tunnelFormat, "mtu": 1500, "sniff": 1]
         engineConfig["profileID"] = profile.report.profile_id
+        engineConfig["selectionSourceID"] = savedSelections.sourceID
         #if os(macOS) && CN_MACOS_DIRECT
         proto.providerConfiguration = engineConfig
         #else
@@ -1721,6 +1862,10 @@ final class ClashNextStore {
         }
 
         await refreshTunnelPreferences()
+        guard installedSelectionSourceID == savedSelections.sourceID else {
+            tunnelNotice = "无法确认系统隧道的订阅来源。"
+            return
+        }
         #if os(macOS) && CN_MACOS_DIRECT
         guard let session = installedTunnelManager?.connection as? NETunnelProviderSession else {
             tunnelNotice = "Couldn’t verify saved NetworkExtension configuration."
@@ -1745,6 +1890,8 @@ final class ClashNextStore {
             if let saved = runtime.settings.fields.routingMode { options["expectedMode"] = saved as NSString }
             // The system extension runs outside the user Keychain context.
             options["CNProfileData"] = runtime.bytes as NSData
+            options["selectionSourceID"] = savedSelections.sourceID as NSString
+            options["CNSelections"] = savedSelections.payload as NSData?
             try session.startTunnel(options: options)
             #else
             try activeManager.connection.startVPNTunnel(options: options)
