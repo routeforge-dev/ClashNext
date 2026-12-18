@@ -11,12 +11,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  scope:
-    uses: ./.github/workflows/ci-scope.yml
-    if: github.event_name != 'workflow_dispatch'
   cli-windows:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.cli != 'false') }}
     name: CLI / windows-latest
     runs-on: windows-latest
     steps: &cli_steps
@@ -118,8 +113,6 @@ jobs:
           python -I .github/scripts/snell45_peer.py
 
   cli-ubuntu:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.cli != 'false') }}
     name: CLI / ubuntu-latest
     runs-on: ubuntu-latest
     steps: *cli_steps

@@ -11,12 +11,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  scope:
-    uses: ./.github/workflows/ci-scope.yml
-    if: github.event_name != 'workflow_dispatch'
   apple-darwin:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-darwin
     runs-on: macos-26
     env:
@@ -167,8 +162,6 @@ jobs:
           retention-days: 7
 
   apple-ios:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
     runs-on: macos-26
     env:
@@ -178,8 +171,6 @@ jobs:
     steps: *apple_steps
 
   apple-ios-sim:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
     runs-on: macos-26
     env:
