@@ -146,6 +146,37 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ModeEdit {
+    Save(Option<RoutingMode>),
+    Reload,
+}
+
+#[derive(Clone, Copy)]
+struct ModeSwitch {
+    target: RoutingMode,
+    saved: bool,
+}
+
+impl ModeSwitch {
+    fn failed(self) -> &'static str {
+        if self.saved { "模式已保存，未确认生效。请重新读取或撤销。" }
+        else { "未确认临时切换，未修改偏好。" }
+    }
+
+    fn acknowledge(self, runtime: &ProxyRuntime, reply: bool, observed: &str) -> &'static str {
+        if !reply || observed != cn_client::routing_mode_slug(self.target) { return self.failed(); }
+        let previous = runtime.routing_mode();
+        runtime.set_routing_mode(self.target);
+        if runtime.routing_mode() != self.target {
+            runtime.set_routing_mode(previous);
+            return self.failed();
+        }
+        if self.saved { "模式已保存，增强模式与本地端口均已生效。" }
+        else { "临时模式已生效，未修改偏好。" }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     OutboundIpv6(Option<bool>),
@@ -155,7 +186,8 @@ enum Message {
     DnsDiscard,
     DnsSave,
     DnsSaved(Result<dns::Replacement, &'static str>),
-    ModeSaved(RoutingMode, Result<dns::Config, &'static str>),
+    EditMode(ModeEdit),
+    ModeSaved(ModeEdit, bool, Result<dns::Replacement, &'static str>),
     RequestTun,
     ConfirmTun,
     LocalOnly,
@@ -167,7 +199,7 @@ enum Message {
     Listener(bool),
     Search(String),
     Sort,
-    Mode(RoutingMode),
+    TemporaryMode(RoutingMode),
     ToggleGroup(String),
     Select(String, String),
     Target(String),
@@ -240,6 +272,9 @@ struct Dashboard {
     exit_url: String,
     probing: bool,
     routing_note: String,
+    mode_note: &'static str,
+    mode_undo: Option<ModeEdit>,
+    pending_mode: Option<ModeSwitch>,
     service_state: String,
     service_busy: bool,
     service_starting: bool,
@@ -316,6 +351,9 @@ pub fn run(
                 exit_url: String::new(),
                 probing: false,
                 routing_note: String::new(),
+                mode_note: "",
+                mode_undo: None,
+                pending_mode: None,
                 service_state: "等待查询".into(),
                 service_busy: false,
                 service_starting: false,
@@ -401,10 +439,30 @@ impl Dashboard {
 
     fn stop_tun(&mut self) {
         self.tun_confirm = false;
+        if let Some(pending) = self.pending_mode.take() { self.mode_note = pending.failed(); }
         if self.tun.take().is_some() {
             self.proxy_note = "已断开增强模式，服务将回收路由。".into();
             self.publish_takeover();
         }
+    }
+
+    fn can_save_mode(&self) -> bool {
+        self.can_start() && !self.proxy_confirm && !self.tun_confirm && self.pending_mode.is_none()
+            && (self.tun.is_none() || self.sample.takeover.tun_active)
+    }
+
+    fn send_mode(&mut self, change: ModeSwitch) {
+        if self.tun.as_ref().is_some_and(|session| session.send(tun_client::Command::Mode(change.target))) {
+            self.pending_mode = Some(change);
+            self.mode_note = if change.saved { "模式已保存，等待增强模式回读…" }
+                else { "等待临时切换结果…" };
+        } else {
+            self.mode_note = change.failed();
+        }
+    }
+
+    fn saved_mode(&self) -> &'static str {
+        self.settings.mode.map(cn_client::routing_mode_slug).unwrap_or("跟随订阅")
     }
 
     fn tick(&mut self) -> Task<Message> {
@@ -413,14 +471,12 @@ impl Dashboard {
             self.proxy_note = "本地端口已断开，增强模式已取消。".into();
         } else if let Some(tun) = &self.tun {
             match tun.sample() {
-                Ok(Some(sample)) => {
-                    // Mirror acknowledged changes only. A queued command can still fail.
-                    if sample.mode != self.sample.mode {
-                        self.runtime.set_routing_mode(match sample.mode.as_str() {
-                            "direct" => RoutingMode::Direct,
-                            "global" => RoutingMode::Global,
-                            _ => RoutingMode::Rule,
-                        });
+                Ok(Some(update)) => {
+                    let sample = update.snapshot;
+                    if let Some(reply) = update.mode_reply {
+                        if let Some(pending) = self.pending_mode.take() {
+                            self.mode_note = pending.acknowledge(&self.runtime, reply, &sample.mode);
+                        }
                     }
                     for (name, group) in &sample.groups {
                         if group.kind == "select" && self.sample.groups.get(name).is_some_and(|g| g.now != group.now) {
@@ -457,15 +513,24 @@ impl Dashboard {
             "state": self.connection_state(), "listener": if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
             "scope": if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "仅本地端口" },
             "system": self.proxy_backend.is_supported(), "mode": self.sample.mode,
+            "saved_mode": self.saved_mode(), "mode_note": self.mode_note,
+            "can_save_mode": self.can_save_mode(), "can_undo_mode": self.mode_undo.is_some(),
+            "tun_session": self.tun.is_some(),
             "service": self.service_state, "up": self.sample.traffic.up_bps, "down": self.sample.traffic.down_bps,
         }).to_string());
         let mut request = self.takeover_inbox.as_ref().and_then(desktop::TakeoverInbox::receive);
         while let Some(key) = request.take().or_else(|| self.tray.actions.try_recv().ok()) {
             let action = match key.as_str() {
                 "quit" => return self.update(Message::Quit),
-                "rule" => Some(Message::Mode(RoutingMode::Rule)),
-                "direct" => Some(Message::Mode(RoutingMode::Direct)),
-                "global" => Some(Message::Mode(RoutingMode::Global)),
+                "rule" => Some(Message::TemporaryMode(RoutingMode::Rule)),
+                "direct" => Some(Message::TemporaryMode(RoutingMode::Direct)),
+                "global" => Some(Message::TemporaryMode(RoutingMode::Global)),
+                "save-rule" => Some(Message::EditMode(ModeEdit::Save(Some(RoutingMode::Rule)))),
+                "save-global" => Some(Message::EditMode(ModeEdit::Save(Some(RoutingMode::Global)))),
+                "save-direct" => Some(Message::EditMode(ModeEdit::Save(Some(RoutingMode::Direct)))),
+                "save-inherit" => Some(Message::EditMode(ModeEdit::Save(None))),
+                "reload-mode" => Some(Message::EditMode(ModeEdit::Reload)),
+                "undo-mode" => self.mode_undo.map(Message::EditMode),
                 "core" => Some(Message::Listener(!self.listener_running())),
                 "local-port" => Some(Message::LocalOnly),
                 "tun" => {
@@ -607,7 +672,8 @@ impl Dashboard {
                         }
                         self.runtime = next.runtime;
                         self.config = next.config;
-                        self.settings = self.dns_draft.clone();
+                        self.settings = next.settings;
+                        self.dns_draft = self.settings.clone();
                         self.trace.clear();
                         self.publish_takeover();
                         self.dns_note = "已保存。已有用户服务需重启后读取。";
@@ -702,44 +768,67 @@ impl Dashboard {
             }
             Message::Search(query) => self.search = query,
             Message::Sort => self.sort = !self.sort,
-            Message::Mode(mode) => {
-                if let Some(session) = &self.tun {
-                    if !session.send(tun_client::Command::Mode(mode)) {
-                        self.routing_note = "增强模式正忙。".into();
-                    } else {
-                        self.routing_note = "已请求临时切换，仅限本次增强模式会话。".into();
+            Message::TemporaryMode(mode) => {
+                if self.can_save_mode() {
+                    self.send_mode(ModeSwitch { target: mode, saved: false });
+                }
+            }
+            Message::EditMode(edit) => {
+                if !self.can_save_mode() {
+                    if !self.reading && self.pending_mode.is_none() {
+                        self.mode_note = "请先完成当前操作或处理设置草稿。";
                     }
                     return Task::none();
                 }
-                if !self.can_choose_file() {
-                    self.routing_note = "请先完成当前操作或处理设置草稿。".into();
-                    return Task::none();
-                }
                 self.reading = true;
-                self.routing_note = "正在保存路由模式…".into();
+                self.mode_note = match edit {
+                    ModeEdit::Save(_) => "正在保存路由模式…",
+                    ModeEdit::Reload => "正在重新读取路由模式…",
+                };
                 let expected = self.settings.clone();
                 let source = self.source.clone();
+                let enhanced = self.tun.is_some();
                 return Task::perform(async move {
-                    tokio::task::spawn_blocking(move || {
-                        expected.with_mode(mode).save(&expected, source.0, &source.1).map(|next| next.config)
+                    tokio::task::spawn_blocking(move || match edit {
+                        ModeEdit::Save(mode) => {
+                            let mut next = expected.clone();
+                            next.mode = mode;
+                            next.save(&expected, source.0, &source.1)
+                        }
+                        ModeEdit::Reload => expected.reload_mode(source.0, &source.1),
                     }).await.unwrap_or(Err("未能确认路由模式，运行配置未切换。"))
-                }, move |result| Message::ModeSaved(mode, result));
+                }, move |result| Message::ModeSaved(edit, enhanced, result));
             }
-            Message::ModeSaved(mode, result) => {
+            Message::ModeSaved(edit, enhanced, result) => {
                 self.reading = false;
                 match result {
-                    Err(error) => self.routing_note = error.into(),
-                    Ok(config) => {
-                        self.config = config;
-                        self.settings = self.settings.with_mode(mode);
-                        self.dns_draft = self.dns_draft.with_mode(mode);
-                        self.runtime.set_routing_mode(mode);
-                        self.sample = self.runtime.snapshot_v2_typed(false);
-                        self.routing_note = if self.runtime.routing_mode() == mode {
-                            "已保存，本地路由模式已生效。".into()
+                    Err(error) => self.mode_note = error,
+                    Ok(next) => {
+                        let target = next.runtime.routing_mode();
+                        if matches!(edit, ModeEdit::Reload) && next.settings != self.settings {
+                            self.mode_undo = None;
+                        } else if self.settings.mode != next.settings.mode {
+                            self.mode_undo = Some(ModeEdit::Save(self.settings.mode));
+                        }
+                        self.config = next.config;
+                        self.settings = next.settings;
+                        self.dns_draft = self.settings.clone();
+                        if enhanced {
+                            // Disconnect during disk I/O must not silently redirect the change to local mode.
+                            self.send_mode(ModeSwitch { target, saved: true });
                         } else {
-                            "已保存，运行模式不一致，请重连。".into()
-                        };
+                            let previous = self.runtime.routing_mode();
+                            self.runtime.set_routing_mode(target);
+                            self.sample = self.runtime.snapshot_v2_typed(false);
+                            self.mode_note = if self.sample.mode == cn_client::routing_mode_slug(target)
+                                && self.runtime.routing_mode() == target {
+                                "已保存，本地路由模式已生效。"
+                            } else {
+                                self.runtime.set_routing_mode(previous);
+                                self.sample = self.runtime.snapshot_v2_typed(false);
+                                "已保存，本地回读不一致。请重新读取或撤销。"
+                            };
+                        }
                     }
                 }
             }
@@ -1022,6 +1111,7 @@ impl Dashboard {
                             }
                         };
                         self.source = source;
+                        self.mode_note = "";
                         let port_changed = self.config.port != config.port;
                         self.config = config;
                         self.dns_note = "";
@@ -1263,6 +1353,7 @@ impl Dashboard {
                 ]
                 .spacing(10)
             ),
+            caption(format!("已保存 / {}   {}", self.saved_mode(), self.mode_note)),
             caption(route_summary),
         ]);
 
@@ -1363,12 +1454,11 @@ impl Dashboard {
 
     fn mode_controls(&self) -> Element<'_, Message> {
         let s = &self.sample;
+        let ready = self.can_save_mode();
         let mode = |label, key, choice| {
-            action(
-                label,
-                Tone::PanelChoice(s.mode == key),
-                Some(Message::Mode(choice)),
-            )
+            let message = if self.tun.is_some() { Message::TemporaryMode(choice) }
+                else { Message::EditMode(ModeEdit::Save(Some(choice))) };
+            action(label, Tone::PanelChoice(s.mode == key), ready.then_some(message))
         };
         row![
             mode("规则", "rule", RoutingMode::Rule),
@@ -1381,13 +1471,29 @@ impl Dashboard {
 
     fn routing(&self) -> Column<'_, Message> {
         let s = &self.sample;
+        let ready = self.can_save_mode();
         let mut groups = column![
             heading("ROUTING MODE", "路由模式", 20),
-            caption(format!("当前模式 / {}", s.mode)),
+            caption(format!("当前 / {}   已保存 / {}", s.mode, self.saved_mode())),
+            caption(if self.tun.is_some() { "临时切换" } else { "保存并应用" }),
             self.mode_controls(),
-            heading("POLICY GROUPS", "策略组", 20),
-        ]
-        .spacing(10);
+        ].spacing(10);
+        let save = |label: &'static str, mode| action(label, Tone::Panel,
+            ready.then_some(Message::EditMode(ModeEdit::Save(mode))));
+        if self.tun.is_some() {
+            groups = groups.push(row![
+                save("保存规则", Some(RoutingMode::Rule)),
+                save("保存全局", Some(RoutingMode::Global)),
+                save("保存直连", Some(RoutingMode::Direct)),
+            ].spacing(6));
+        }
+        groups = groups.push(row![
+            save("跟随订阅", None),
+            action("重新读取", Tone::Panel, ready.then_some(Message::EditMode(ModeEdit::Reload))),
+            action("撤销", Tone::Panel, self.mode_undo.filter(|_| ready).map(Message::EditMode)),
+        ].spacing(6));
+        if !self.mode_note.is_empty() { groups = groups.push(caption(self.mode_note)); }
+        groups = groups.push(heading("POLICY GROUPS", "策略组", 20));
         if s.group_order.is_empty() {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
         }
@@ -1993,6 +2099,21 @@ fn startup_proxy_note(backend: system_proxy::Backend) -> String {
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn enhanced_switch_requires_command_and_snapshot_agreement_before_mirroring() {
+        let ir = profile::parse("clash", profile::DEFAULT).unwrap();
+        let runtime = ProxyRuntime::from_profile(&ir).unwrap();
+        let switch = ModeSwitch { target: RoutingMode::Global, saved: true };
+        assert_eq!(switch.acknowledge(&runtime, false, "global"), switch.failed());
+        assert_eq!(switch.acknowledge(&runtime, true, "direct"), switch.failed());
+        assert_eq!(runtime.routing_mode(), RoutingMode::Rule);
+        switch.acknowledge(&runtime, true, "global");
+        assert_eq!(runtime.snapshot_v2_typed(false).mode, "global");
+        let temporary = ModeSwitch { target: RoutingMode::Direct, saved: false };
+        assert!(temporary.acknowledge(&runtime, true, "direct").contains("临时"));
+        assert_eq!(runtime.snapshot_v2_typed(false).mode, "direct");
+    }
 
     #[test]
     fn draft_limits_are_bytes_and_unchanged_text_is_not_a_candidate() {

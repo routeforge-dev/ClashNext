@@ -6,6 +6,12 @@ The iced window runs its own loopback HTTP/SOCKS listener. 首页 shows the boun
 
 The default appearance follows the desktop portal via `gdbus` and falls back to light when unavailable. Select light or dark in 设置, or launch with `--dark`. The native tray uses Ayatana StatusNotifierItem via the distribution’s `/usr/bin/python3`, PyGObject and GTK 3. On Ubuntu install `python3-gi gir1.2-ayatanaappindicator3-0.1 fonts-noto-cjk libglib2.0-bin`. KDE Plasma supplies a tray host. GNOME needs the AppIndicator extension enabled. Tray commands restore the window, open any of the six pages, switch modes, control the user service or quit. Closing the window exits the application. Headless mode starts neither GTK nor iced.
 
+## Routing preferences
+
+The window, tray menu and 快捷控制 share one application-wide `mode` in `${XDG_CONFIG_HOME:-$HOME/.config}/clashnext/dns-overrides.json`. Outside enhanced mode, the three mode switches save and apply the choice. During 增强模式 they switch temporarily; use 保存规则, 保存全局 or 保存直连 in 策略 or the tray to persist a choice. 跟随订阅 removes only `mode` and reapplies the active profile’s own mode. The source profile and unrelated preferences are not changed. A separate running headless service reads saved changes on restart.
+
+当前 is the runtime mode; 已保存 shows the last confirmed preference. During enhanced mode the local listener mirrors a switch only after the worker replies with the requested mode. If application fails after saving, use 重新读取 to retry or 撤销 to restore the previous preference. Both saving and undo reject stale file versions. After an external edit, 重新读取 adopts a mode-only change without writing; restart the application if other settings also changed. The worker never receives a preferences path or permission to write preferences.
+
 ## Install the headless user service
 
 From the extracted package, run the following under the intended user account. The `install` of the default profile is only needed on first setup.
