@@ -16,14 +16,14 @@ pub struct Listener {
 impl Listener {
     pub fn new(
         executor: &tokio::runtime::Runtime,
-        first: MixedServer,
+        first: Option<MixedServer>,
         explicit: Option<SocketAddr>,
     ) -> std::io::Result<Self> {
-        let addr = first.local_addr()?;
+        let addr = first.as_ref().map(|server| server.local_addr()).transpose()?;
         let (commands, mut rx) = mpsc::channel(1);
-        let (tx, state) = watch::channel(Ok(Some(addr)));
+        let (tx, state) = watch::channel(Ok(addr));
         executor.spawn(async move {
-            let mut next = Some(first);
+            let mut next = first;
             loop {
                 if let Some(server) = next.take() {
                     let _ = tx.send(server.local_addr().map(Some).map_err(|e| e.to_string()));
