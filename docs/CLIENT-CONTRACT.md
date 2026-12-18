@@ -149,7 +149,9 @@ ID to switch subscriptions. Reload invalidates all outstanding selection tokens.
 Windows keeps a temporary switch separate from saving a member. It checks both
 the accepted revision and the live member before confirming a save. With the
 host stopped, cn clear-selections --profile FILE --state-dir DIR --selection-id ID
-removes only that scope without opening a listener or starting a tunnel.
+--review returns a revision. Repeat with --expect-revision TOKEN instead of --review
+to remove only that scope. Changed source bytes or choices invalidate confirmation.
+Neither command opens a listener or starts a tunnel.
 Native hosts pass a private JSON object of unique group/member pairs (64 KiB
 maximum) to cn_runtime_open_with_selections or cn_tun_open_with_protect_and_selections.
 Invalid choices fail before listener or packet processing starts. A host switching

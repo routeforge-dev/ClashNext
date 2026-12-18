@@ -173,6 +173,30 @@ fn durable_group_changes_are_explicit_versioned_and_subscription_scoped() {
     drop(b);
     let restored = start("a");
     assert_eq!(restored.command("groups", &[])["groups"]["Main"]["now"], "DIRECT");
+    drop(restored);
+    let clear = |id: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["clear-selections", "--profile"]).arg(&profile)
+            .arg("--state-dir").arg(dir.path()).args(["--selection-id", id]).args(args)
+            .output().unwrap();
+        assert_private(&String::from_utf8_lossy(&output.stdout));
+        output
+    };
+    let review = || {
+        let output = clear("a", &["--review"]);
+        assert!(output.status.success());
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["status"], "reviewed");
+        doc["revision"].as_str().unwrap().to_owned()
+    };
+    let token = review();
+    assert!(!clear("a", &[]).status.success());
+    assert!(!clear("b", &["--expect-revision", &token]).status.success());
+    fs::write(&profile, source).unwrap();
+    assert!(!clear("a", &["--expect-revision", &token]).status.success());
+    assert_eq!(start("a").command("groups", &[])["groups"]["Main"]["now"], "DIRECT");
+    assert!(clear("a", &["--expect-revision", &review()]).status.success());
+    assert_eq!(start("a").command("groups", &[])["groups"]["Main"]["now"], "REJECT");
     assert_eq!(fs::read_to_string(dir.path().join(SETTINGS)).unwrap(), INITIAL);
 }
 fn revision(doc: &Value, source: &str, mode: &str) -> String {
