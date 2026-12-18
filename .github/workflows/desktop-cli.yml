@@ -87,12 +87,10 @@ jobs:
           cargo +stable test -p cn-dataplane --lib --features direct_edition bridge::tests
           cargo +stable build -p cn --bin cn --features direct_edition
           python -I .github/scripts/xray_bridge_peer.py
-          cargo +stable build --locked --release -p cn --bin cn --features direct_edition
-          release_cn="$GITHUB_WORKSPACE/target/release/cn"
-          if [ "$RUNNER_OS" = Windows ]; then
-            release_cn="$release_cn.exe"
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo +stable build --locked --release -p cn --bin cn --features direct_edition
+            CLASHNEXT_TEST_CN="$GITHUB_WORKSPACE/target/release/cn" python -I .github/scripts/native_recovery.py
           fi
-          CLASHNEXT_TEST_CN="$release_cn" python -I .github/scripts/native_recovery.py
           python -I .github/scripts/singbox_bridge_peer.py
           python -I -c 'import os, subprocess; help_text = subprocess.check_output([os.environ["CLASHNEXT_TEST_CN"], "proxy", "serve", "--help"]); assert b"--tail-control" in help_text and b"--engine-bin" in help_text'
           case "$RUNNER_OS" in
@@ -115,6 +113,14 @@ jobs:
           python -I .github/scripts/mieru_mihomo_peer.py
           cargo +stable build -p cn-dataplane --example snell_quic_peer
           python -I .github/scripts/snell45_peer.py
+      - name: Verify Windows release memory and live rule hits with native Perl
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +stable build --locked --release -p cn --bin cn --features direct_edition
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CLASHNEXT_TEST_CN = "$env:GITHUB_WORKSPACE/target/release/cn.exe"
+          python -I .github/scripts/native_recovery.py
 
   cli-ubuntu:
     needs: scope
