@@ -108,6 +108,51 @@ pub(crate) fn get(args: GetArgs) -> Result<Value, String> {
 }
 
 pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
+    save(args, None)
+}
+
+use cn_dataplane::{controller::{ModeStore, ModeStoreError}, runtime::ProxyRuntime};
+use cn_ir::model::RoutingMode;
+
+pub(crate) fn mode_store(format: Format, profile: &Path, state: &Path, settings: &Path)
+    -> io::Result<std::sync::Arc<dyn ModeStore>> {
+    if !fs::symlink_metadata(settings)?.is_file() || fs::canonicalize(settings)? == fs::canonicalize(profile)? {
+        return Err(io::Error::other("expected separate regular settings file"));
+    }
+    Ok(std::sync::Arc::new(Input {
+        format, profile: profile.to_owned(), settings_file: settings.to_owned(), state_dir: Some(state.to_owned()),
+    }))
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModeStore") }
+}
+
+impl ModeStore for Input {
+    fn query(&self) -> Result<Value, ModeStoreError> {
+        let bytes = profile_bytes(&self.profile).map_err(|_| ModeStoreError::Unavailable)?;
+        let local = read_settings(&self.settings_file).map_err(|_| ModeStoreError::Unavailable)?;
+        self.compose(&bytes, &local)
+            .and_then(|c| c.settings_report(self.format.config_name(), &bytes, &local, Some("mode")))
+            .map_err(|_| ModeStoreError::Unavailable)
+    }
+
+    fn commit(&self, runtime: &ProxyRuntime, mode: RoutingMode, revision: String)
+        -> Result<Value, ModeStoreError> {
+        let args = SetArgs {
+            input: Input { format: self.format, profile: self.profile.clone(),
+                settings_file: self.settings_file.clone(), state_dir: self.state_dir.clone() },
+            preview: false, expect_revision: Some(revision), key: "mode".into(),
+            value: Some(json!(mode).to_string()), inherit: false,
+        };
+        save(args, Some((runtime, mode))).map_err(|error| match error.as_str() {
+            "settings conflict: not saved" | "settings busy" => ModeStoreError::Conflict,
+            _ => ModeStoreError::Unavailable,
+        })
+    }
+}
+
+fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Value, String> {
     let input = args.input;
     let source = fs::canonicalize(&input.profile).map_err(|_| "cannot open profile")?;
     let dir = fs::canonicalize(profile_dir(&input.settings_file)).map_err(|_| "invalid settings directory")?;
@@ -117,6 +162,7 @@ pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
     }
     let _lock = cn_client::runtime_config::lock_settings(&path, Some(&source))?;
     let existing = path.try_exists().map_err(|_| "cannot inspect settings")?;
+    if apply.is_some() && !existing { return Err("settings conflict: not saved".into()); }
     let original = local_or_empty(&path)?;
     let bytes = profile_bytes(&input.profile)?;
     let format = input.format.config_name();
@@ -136,6 +182,7 @@ pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
         map.insert(args.key.clone(), value);
     }
     let result = input.compose(&bytes, &local)?;
+    if apply.is_some_and(|(_, mode)| result.ir.mode != mode) { return Err("invalid candidate mode".into()); }
     if args.preview {
         let before = input.compose(&bytes, &original)?;
         return Ok(json!({"status":"preview", "key":args.key, "revision":revision,
@@ -156,6 +203,12 @@ pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
     }
     let saved = read_settings(&path).map_err(|_| "settings replaced; readback failed")?;
     if saved != local { return Err("settings replaced; readback mismatch".into()); }
+    if let Some((runtime, mode)) = apply {
+        runtime.set_routing_mode(mode);
+        let actual = runtime.routing_mode();
+        return Ok(json!({"status":"saved", "mode":actual, "applied":actual == mode,
+            "revision":settings_revision(format, &bytes, &saved)}));
+    }
     Ok(json!({"status":"saved", "key":args.key, "inherited":args.inherit,
               "revision":settings_revision(format, &bytes, &saved),
               "runtime_revision":result.revision(), "effective":result.effective, "applied":false}))

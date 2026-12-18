@@ -92,6 +92,18 @@ Scope below is one local settings file, shared only by profiles launched with it
 scalar values. `--preview` on set validates without saving. Pass the returned
 `revision` as `--expect-revision` to reject a changed source or preference set.
 Offline saves never assert that a running process adopted a candidate.
+
+Live mode changes are temporary by default (`PATCH /configs` with only `mode`,
+HTTP 204). The local host can opt in to durable mode changes with `cn proxy serve
+--persist-mode` plus an existing `--settings-file`, a loopback `--http-controller`
+and an explicit `--controller-secret`. A subscription secret alone is insufficient.
+With the same authenticated HTTP endpoint, `cn mode --settings --json` reads the
+configured mode and revision (`GET /v2/settings`); `cn mode global --persist
+--expect-revision TOKEN` submits `mode`, `persist: true` and `expect_revision`.
+No request may select a file. The JSON-line socket remains session-only.
+A stale source or settings revision returns 409 without switching. On 200 check
+`status: saved`, `applied: true` and the reported mode, then verify the live
+snapshot. On timeout or unconfirmed write, reread both states before retrying.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
 sparse JSON bytes for the same unfiltered report. It never returns profile bytes.
 Use `revision` for source/preferences conflicts and `runtime_revision` for the
