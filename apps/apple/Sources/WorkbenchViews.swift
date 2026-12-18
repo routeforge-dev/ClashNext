@@ -1523,7 +1523,6 @@ struct ClientSettingsView: View {
 @MainActor
 private struct RuntimePreferencesPlane: View {
     let store: ClashNextStore
-    @State private var draft: String?
 
     private func choices<Value: Equatable>(_ title: String, key: WritableKeyPath<RuntimeSettings, Value?>,
                                            options: [(String, Value?)]) -> some View {
@@ -1537,6 +1536,7 @@ private struct RuntimePreferencesPlane: View {
                         Task { await store.saveSettings { $0[keyPath: key] = value } }
                     }
                     .buttonStyle(InstrumentButtonStyle(selected: selected))
+                    .accessibilityLabel("\(title)，\(label)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -1545,8 +1545,6 @@ private struct RuntimePreferencesPlane: View {
 
     var body: some View {
         let switches: [(String, Bool?)] = [("跟随订阅", nil), ("开启", true), ("关闭", false)]
-        let saved = store.runtimeSettings.servers ?? []
-        let input = Binding(get: { draft ?? saved.joined(separator: "\n") }, set: { draft = $0 })
         InstrumentPlane {
             InstrumentHeading(eyebrow: "LOCAL SETTINGS", title: "本机运行设置")
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
@@ -1567,36 +1565,20 @@ private struct RuntimePreferencesPlane: View {
             Text("网络与 DNS 设置在下次连接时生效。").font(.caption).foregroundStyle(.secondary)
             choices("网络 · IPv6", key: \.networkIPv6, options: switches)
             InstrumentRule()
+            InstrumentHeading(eyebrow: "ADVANCED DNS", title: "高级 DNS")
+            LabeledContent("运行中的 DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "开启" : "关闭" } ?? "未观测")
+                .accessibilityIdentifier("dns-live-state")
             choices("DNS · IPv6", key: \.ipv6, options: switches)
             choices("DNS 开关", key: \.enabled, options: switches)
             if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(.caption) }
             choices("DNS 增强模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
-            InstrumentRule()
-            LabeledContent("DNS 上游", value: saved.isEmpty ? "跟随订阅" : "已覆盖 \(saved.count) 项")
-            TextField("每行一个，留空跟随订阅", text: input, axis: .vertical)
-                .lineLimit(2...5).autocorrectionDisabled().privacySensitive()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .instrumentField()
-                .accessibilityIdentifier("dns-nameserver")
-            Text("公网或私有 IP · DoT / DoH / DoQ / H3").font(.caption).foregroundStyle(.secondary)
-            InstrumentActionRow {
-                Button("保存上游") { saveServers(input.wrappedValue) }
-                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                Button("清除覆盖") { saveServers("") }.buttonStyle(InstrumentButtonStyle())
+            choices("Fake-IP 排除单标签主机名", key: \.excludeSimpleHostnames, options: switches)
+            ForEach(DNSField.allCases, id: \.self) { field in
+                InstrumentRule()
+                DNSSettingRow(store: store, field: field)
             }
         }
-        .disabled(!store.profileReadyToStart || store.isTunnelBusy || store.isLocalRuntimeBusy)
-    }
-
-    private func saveServers(_ text: String) {
-        let servers = text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        Task {
-            let saved = await store.saveSettings { $0.servers = servers.isEmpty ? nil : servers }
-            if saved { draft = nil }
-        }
+        .disabled(!store.canEditMode)
     }
 }
 
