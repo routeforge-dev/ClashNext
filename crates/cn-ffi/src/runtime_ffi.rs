@@ -65,6 +65,18 @@ pub unsafe extern "C" fn cn_runtime_open(
     listen_port: u16,
     bound_port: *mut u16,
 ) -> *mut CNRuntimeHandle {
+    unsafe { cn_runtime_open_with_selections(format, profile, profile_len, cnrb_path, cnrb_path_len,
+        enable_dns, listen_port, bound_port, ptr::null(), 0) }
+}
+
+/// # Safety
+/// Input buffers must be readable for their given lengths and bound_port writable if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_open_with_selections(
+    format: u32, profile: *const u8, profile_len: usize, cnrb_path: *const u8, cnrb_path_len: usize,
+    enable_dns: std::ffi::c_int, listen_port: u16, bound_port: *mut u16,
+    selections: *const u8, selections_len: usize,
+) -> *mut CNRuntimeHandle {
     if profile.is_null() || !(1..=MAX_BYTES).contains(&profile_len) {
         return ptr::null_mut();
     }
@@ -78,6 +90,7 @@ pub unsafe extern "C" fn cn_runtime_open(
             None => ProxyRuntime::from_profile(&ir).ok()?,
         };
 
+        unsafe { crate::restore_pins(&proxy_runtime, selections, selections_len) }?;
         if enable_dns != 0 {
             let dns = SharedDns::from_config(&ir.dns).ok()?;
             proxy_runtime.attach_dns(Some(dns));
@@ -168,6 +181,21 @@ pub unsafe extern "C" fn cn_runtime_reload(
     cnrb_path: *const u8,
     cnrb_path_len: usize,
 ) -> u32 {
+    unsafe { reload(handle, format, profile, profile_len, cnrb_path, cnrb_path_len, None) }
+}
+
+/// # Safety
+/// The runtime must be live and all input buffers readable for their given lengths.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_reload_with_selections(
+    handle: *const CNRuntimeHandle, format: u32, profile: *const u8, profile_len: usize,
+    cnrb_path: *const u8, cnrb_path_len: usize, selections: *const u8, selections_len: usize,
+) -> u32 {
+    unsafe { reload(handle, format, profile, profile_len, cnrb_path, cnrb_path_len, Some((selections, selections_len))) }
+}
+
+unsafe fn reload(handle: *const CNRuntimeHandle, format: u32, profile: *const u8, profile_len: usize,
+                 cnrb_path: *const u8, cnrb_path_len: usize, selections: Option<(*const u8, usize)>) -> u32 {
     if handle.is_null() || profile.is_null() || !(1..=MAX_BYTES).contains(&profile_len) {
         return 1;
     }
@@ -183,11 +211,15 @@ pub unsafe extern "C" fn cn_runtime_reload(
         let Some(ir) = parse_profile_by_format(format, text) else {
             return 2;
         };
-        let res = match cnrb_opt {
-            Some(path) => h
+        let res = match (selections, cnrb_opt) {
+            (Some((data, len)), path) => {
+                let Some(pins) = (unsafe { crate::selection_map(data, len) }) else { return 1; };
+                h.proxy_runtime.reload_subscription(&ir, path, pins)
+            }
+            (None, Some(path)) => h
                 .proxy_runtime
                 .reload_profile_and_cnrb_mmap(&ir, path, true),
-            None => h.proxy_runtime.reload_profile(&ir),
+            (None, None) => h.proxy_runtime.reload_profile(&ir),
         };
         if res.is_ok() {
             0

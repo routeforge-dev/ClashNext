@@ -140,6 +140,12 @@ CNRuntimeHandle *cn_runtime_open(
     uint16_t *bound_port
 );
 
+/* UTF-8 JSON object mapping unique group names to members, at most 65536 bytes.
+ * NULL/0 means no choices. Invalid choices fail before opening the listener. */
+CNRuntimeHandle *cn_runtime_open_with_selections(uint32_t format, const uint8_t *profile,
+    size_t profile_len, const uint8_t *cnrb_path, size_t cnrb_path_len, int enable_dns,
+    uint16_t listen_port, uint16_t *bound_port, const uint8_t *selections, size_t selections_len);
+
 uint32_t cn_runtime_select_group(
     const CNRuntimeHandle *handle,
     const uint8_t *group,
@@ -156,6 +162,11 @@ uint32_t cn_runtime_reload(
     const uint8_t *cnrb_path,
     size_t cnrb_path_len
 );
+
+/* Atomically switch subscription and replace all choices. NULL/0 restores defaults. */
+uint32_t cn_runtime_reload_with_selections(const CNRuntimeHandle *handle, uint32_t format,
+    const uint8_t *profile, size_t profile_len, const uint8_t *cnrb_path, size_t cnrb_path_len,
+    const uint8_t *selections, size_t selections_len);
 
 uint32_t cn_runtime_stats(const CNRuntimeHandle *handle, CNRuntimeStats *out);
 
@@ -232,6 +243,11 @@ CNTunHandle cn_tun_open_with_protect(const uint8_t *profile, size_t profile_len,
                                      const uint8_t *cnrb_path, size_t cnrb_path_len,
                                      uint16_t mtu, uint8_t sniff,
                                      CNSocketProtectFn protect_fn, void *protect_ctx);
+
+/* Same selection contract as cn_runtime_open_with_selections, before packet processing. */
+CNTunHandle cn_tun_open_with_protect_and_selections(const uint8_t *profile, size_t profile_len,
+    const uint8_t *cnrb_path, size_t cnrb_path_len, uint16_t mtu, uint8_t sniff,
+    CNSocketProtectFn protect_fn, void *protect_ctx, const uint8_t *selections, size_t selections_len);
 
 CNTunHandle cn_tun_open(const uint8_t *profile, size_t profile_len,
                         const uint8_t *cnrb_path, size_t cnrb_path_len,

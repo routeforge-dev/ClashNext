@@ -105,6 +105,18 @@ pub unsafe extern "C" fn cn_tun_open_with_protect(
     protect_fn: CNSocketProtectFn,
     protect_ctx: *mut c_void,
 ) -> CNTunHandle {
+    unsafe { cn_tun_open_with_protect_and_selections(profile, profile_len, cnrb_path, cnrb_path_len,
+        mtu, sniff, protect_fn, protect_ctx, ptr::null(), 0) }
+}
+
+/// # Safety
+/// Same buffer and callback lifetimes as cn_tun_open_with_protect. Selections are read only during open.
+#[no_mangle]
+pub unsafe extern "C" fn cn_tun_open_with_protect_and_selections(
+    profile: *const u8, profile_len: usize, cnrb_path: *const u8, cnrb_path_len: usize,
+    mtu: u16, sniff: u8, protect_fn: CNSocketProtectFn, protect_ctx: *mut c_void,
+    selections: *const u8, selections_len: usize,
+) -> CNTunHandle {
     if profile.is_null()
         || !(1..=MAX_BYTES).contains(&profile_len)
         || cnrb_path.is_null() != (cnrb_path_len == 0)
@@ -132,6 +144,7 @@ pub unsafe extern "C" fn cn_tun_open_with_protect(
             }
             ProxyRuntime::from_profile_and_cnrb_mmap(&profile, Path::new(path_str), true).ok()?
         };
+        unsafe { crate::restore_pins(&runtime, selections, selections_len) }?;
         runtime.attach_tun_dns(&profile, dns);
         runtime.set_sniff_enabled(sniff == 1);
         crate::network_ffi::register_runtime(&runtime);
