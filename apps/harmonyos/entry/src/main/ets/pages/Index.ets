@@ -116,6 +116,26 @@ struct EfAction {
   }
 }
 
+interface DnsField extends SelectOption {
+  value: string;
+  key: string;
+  hint: string;
+}
+
+const DNS_FIELDS: DnsField[] = [
+  { value: '主机映射', key: 'hosts', hint: '每行一组：example.org = 127.0.0.1' },
+  { value: '直连上游', key: 'dns.direct-nameserver', hint: '每行一个上游地址' },
+  { value: '引导上游', key: 'dns.default-nameserver', hint: '每行一个 IP 地址' },
+  { value: '域名解析策略', key: 'dns.nameserver-policy', hint: '每行一组：+.example.org = 1.1.1.1' },
+  { value: 'IPv4 地址池', key: 'dns.fake-ip-range', hint: '198.18.0.1/16' },
+  { value: 'IPv6 地址池', key: 'dns.fake-ip-range6', hint: 'fd00::/64' },
+  { value: 'Fake IP 排除域名', key: 'dns.fake-ip-filter', hint: '每行一个域名或匹配规则' },
+  { value: '本机监听', key: 'dns.listen', hint: '仅限回环，例如 127.0.0.1:1053' },
+  { value: '排除单段主机名', key: 'dns.x-clashnext-exclude-simple-hostnames', hint: '' },
+  { value: '启用 DNS', key: 'dns.enable', hint: '' },
+  { value: '增强模式', key: 'dns.enhanced-mode', hint: '' }
+];
+
 @Entry
 @Component
 struct Index {
@@ -131,6 +151,9 @@ struct Index {
   @State dnsReady: boolean = false;
   @State dnsLocked: boolean = true;
   @State dnsDraft: string = '';
+  @State dnsIndex: number = 0;
+  @State advancedText: string = '';
+  @State advancedSaved: string | undefined = undefined;
   @State dnsMessage: string = '';
   @State dnsName: string = '';
   @State dnsType: string = 'A';
@@ -435,7 +458,9 @@ struct Index {
   }
 
   private loadPreferences(preserveDraft: boolean = false): void {
-    const draft = preserveDraft && this.dnsDraft !== this.dns.upstreams ? this.dnsDraft : undefined;
+    const draft = preserveDraft && this.dnsDraft !== this.dns.upstreamDraft() ? this.dnsDraft : undefined;
+    this.advancedText = '';
+    this.advancedSaved = undefined;
     this.dnsReady = false;
     this.nextRouting = '';
     this.routingMessage = '';
@@ -443,7 +468,8 @@ struct Index {
     this.dnsDraft = draft ?? '';
     try {
       this.dns = this.readDns();
-      this.dnsDraft = draft ?? this.dns.upstreams;
+      this.dnsDraft = draft ?? this.dns.upstreamDraft();
+      this.readAdvanced(this.dnsIndex);
       this.dnsReady = true;
       this.showPreview(this.previewDns(this.dns));
     } catch (_) {
@@ -469,7 +495,7 @@ struct Index {
       this.showPreview(next);
       this.routingMessage = '';
       this.routingSaved = reviewed !== undefined;
-      if (!reviewed) this.dnsMessage = '已保存。' + this.dnsMessage;
+      if (!reviewed) this.dnsMessage = '已保存，需重新连接才会生效。' + this.dnsMessage;
       this.decision = '';
       return true;
     } catch (_) {
@@ -483,7 +509,7 @@ struct Index {
       } else if (reviewed) {
         this.routingMessage = '未保存。配置或偏好版本冲突、VPN 忙或写入失败，请重新读取后再试。';
       } else {
-        this.dnsMessage = '未保存。请检查上游地址、配置版本及 VPN 状态。';
+        this.dnsMessage = '未保存。请检查 DNS 值及 VPN 状态；若配置已变化，请重新读取。';
       }
       return false;
     }
@@ -492,7 +518,23 @@ struct Index {
   private saveDns(mode: string, servers: string, updateDraft: boolean, outbound: string = this.dns.outbound): void {
     if (!this.dnsEditable()) return;
     const candidate = this.dns.edit(mode, servers, outbound);
-    if (this.savePreferences(this.dns, candidate) && updateDraft) this.dnsDraft = candidate.upstreams;
+    if (this.savePreferences(this.dns, candidate) && updateDraft) this.dnsDraft = candidate.upstreamDraft();
+  }
+
+  private readAdvanced(index: number): void {
+    this.dnsIndex = index;
+    this.advancedSaved = this.dns.advancedDraft(DNS_FIELDS[index].key);
+    this.advancedText = this.advancedSaved ?? '';
+  }
+
+  private saveAdvanced(value?: string): void {
+    if (!this.dnsEditable()) return;
+    try {
+      const candidate = this.dns.withAdvanced(DNS_FIELDS[this.dnsIndex].key, value);
+      if (this.savePreferences(this.dns, candidate)) this.readAdvanced(this.dnsIndex);
+    } catch (_) {
+      this.dnsMessage = '未保存。请检查格式、空行及重复域名。';
+    }
   }
 
   private routingLabel(mode: string): string {
@@ -1513,6 +1555,55 @@ struct Index {
   }
 
   @Builder
+  advancedChoice(label: string, value: string) {
+    EfAction({ label: label, selected: this.advancedSaved === value,
+      actionEnabled: this.dnsEditable(), onPress: () => this.saveAdvanced(value) }).layoutWeight(1)
+  }
+
+  @Builder
+  advancedDns() {
+    Divider().color($r('app.color.outline'))
+    Text('高级 DNS').fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+    Select(DNS_FIELDS).selected(this.dnsIndex).value(DNS_FIELDS[this.dnsIndex].value)
+      .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+      .accessibilityText('高级 DNS 设置项，' + DNS_FIELDS[this.dnsIndex].value)
+      .enabled(this.dnsReady && this.advancedText === (this.advancedSaved ?? ''))
+      .onSelect((index: number) => this.readAdvanced(index))
+    Detail({ value: DNS_FIELDS[this.dnsIndex].key + (this.advancedSaved === undefined ? ' / 跟随配置' :
+      (this.advancedSaved === '' ? ' / 本机已设置，内容为空或已隐藏' : ' / 本机自定义')) })
+    if (DNS_FIELDS[this.dnsIndex].hint) {
+      TextArea({ text: this.advancedText, placeholder: DNS_FIELDS[this.dnsIndex].hint })
+        .width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
+        .fontColor($r('app.color.ink')).placeholderColor($r('app.color.secondary'))
+        .border({ width: 1, color: $r('app.color.outline') })
+        .accessibilityText(DNS_FIELDS[this.dnsIndex].value + '，' + DNS_FIELDS[this.dnsIndex].hint)
+        .enabled(this.dnsEditable()).onChange((text: string) => {
+          this.advancedText = text;
+          this.dnsMessage = '';
+        })
+      if (this.advancedText !== (this.advancedSaved ?? '')) {
+        Row({ space: 6 }) {
+          EfAction({ label: '保存此项', primary: true, actionEnabled: this.dnsEditable() && !!this.advancedText.trim(),
+            onPress: () => this.saveAdvanced(this.advancedText) }).layoutWeight(1)
+          EfAction({ label: '放弃输入', onPress: () => this.readAdvanced(this.dnsIndex) }).layoutWeight(1)
+        }.width('100%')
+      }
+    } else {
+      Row({ space: 6 }) {
+        if (DNS_FIELDS[this.dnsIndex].key === 'dns.enhanced-mode') {
+          this.advancedChoice('fake-ip', 'fake-ip')
+          this.advancedChoice('redir-host', 'redir-host')
+        } else {
+          this.advancedChoice('开', 'true')
+          this.advancedChoice('关', 'false')
+        }
+      }.width('100%')
+    }
+    EfAction({ label: '此项跟随配置', selected: this.advancedSaved === undefined,
+      actionEnabled: this.dnsEditable() && this.advancedSaved !== undefined, onPress: () => this.saveAdvanced() })
+  }
+
+  @Builder
   dnsPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '本机 DNS', label: 'LOCAL DNS' })
@@ -1549,7 +1640,9 @@ struct Index {
       }.width('100%')
       if (this.dnsReady) {
         Detail({ value: (this.dns.upstreams ? '上游：本机自定义' : '上游：跟随配置') +
-          (this.dnsDraft !== this.dns.upstreams ? ' · 输入尚未保存' : '') })
+          (this.dns.upstreams && !this.dns.upstreamDraft() ? ' / 已隐藏地址，保存将替换所有上游' : '') +
+          (this.dnsDraft !== this.dns.upstreamDraft() ? ' / 输入尚未保存' : '') })
+        this.advancedDns()
       }
       if (this.dnsMessage) { Detail({ value: this.dnsMessage }) }
     }.alignItems(HorizontalAlign.Start).panel()
