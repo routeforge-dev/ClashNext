@@ -400,7 +400,7 @@ final class ClashNextStore {
     }
 
     @discardableResult
-    func saveSettings(modeEdit: Bool = false, _ change: (inout RuntimeSettings) -> Void) async -> Bool {
+    func saveSettings(modeEdit: Bool = false, _ change: (inout RuntimeSettings) throws -> Void) async -> Bool {
         guard canEditMode, let preferences else { return false }
         isCheckingProfile = true
         defer { isCheckingProfile = false }
@@ -410,7 +410,7 @@ final class ClashNextStore {
         do {
             // Compare against the version shown to the user, not a new read at click time.
             guard var next = savedSettings else { throw RuntimePreferences.Failure.conflict }
-            change(&next.fields)
+            try change(&next.fields)
             editingMode = modeEdit || next.fields.routingMode != runtimeSettings.routingMode
             let source = currentProfile
             let saved = try await Task.detached(priority: .userInitiated) { [next] in
@@ -436,25 +436,37 @@ final class ClashNextStore {
                 let canResolve = next.fields.routingMode != nil || (source != nil && (!isSystemTunnelConnected || sameSource))
                 if !transitioning, canResolve, let mode = RoutingModeOption(slug: saved.effectiveMode) {
                     modePending = !(await applyRoutingMode(mode))
-                    settingsFeedback = modePending ? "已保存，未确认生效，请重连。" : "已保存并生效。"
+                    settingsFeedback = modePending ? "路由模式已保存，未确认生效，请重连。" : "路由模式已保存并生效。"
                 } else {
                     modePending = true
                     settingsFeedback = "已保存，重连后生效。"
                 }
             }
             return true
+        } catch let problem as DNSDraft.Problem {
+            settingsFeedback = problem.message
         } catch RuntimePreferences.Failure.busy {
             settingsFeedback = "设置正由其他进程修改，未保存。"
         } catch RuntimePreferences.Failure.conflict {
-            savedSettings = try? await Task.detached { try preferences.load() }.value
+            await reloadPreferencesAfterConflict(preferences)
             settingsFeedback = savedSettings == nil ? "设置不可用，未保存。" : "设置版本已变化，未保存。请核对后重试。"
         } catch RuntimePreferences.Failure.unconfirmed {
-            savedSettings = try? await Task.detached { try preferences.load() }.value
+            await reloadPreferencesAfterConflict(preferences)
             settingsFeedback = "无法确认保存结果，请核对设置。"
         } catch {
             settingsFeedback = "校验或保存失败，请检查配置和本机设置。"
         }
         return false
+    }
+
+    private func reloadPreferencesAfterConflict(_ preferences: RuntimePreferences) async {
+        let latest = try? await Task.detached { try preferences.load() }.value
+        if isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting {
+            var previous = savedSettings?.fields
+            previous?.routingMode = latest?.fields.routingMode
+            if previous != latest?.fields { reconnectPending = true }
+        }
+        savedSettings = latest
     }
 
     private func runtimeProfile(_ source: InspectedProfile) async -> RuntimeProfile? {
