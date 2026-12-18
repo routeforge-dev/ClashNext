@@ -691,9 +691,27 @@ async fn bind_pair_checked(
         return Ok((udp, tcp));
     }
 
-    // Let TCP choose the port: a UDP ephemeral port can be excluded for TCP on Windows.
+    // Windows can exclude a contiguous range for one transport but not the other.
+    // Alternate allocators on conflicts while keeping the first socket reserved.
     let mut retries = 7;
     loop {
+        if cfg!(windows) && retries % 2 == 0 {
+            let udp = UdpSocket::bind(listen).await?;
+            let addr = udp.local_addr()?;
+            let overlap = listener_matches_upstream(addr, upstream, domestic, magic);
+            if !overlap {
+                match TcpListener::bind(addr).await {
+                    Ok(tcp) => return Ok((udp, tcp)),
+                    Err(e) if retries > 0 && (e.kind() == io::ErrorKind::AddrInUse
+                        || e.raw_os_error() == Some(WSAEACCES)) => (),
+                    Err(e) => return Err(e),
+                }
+            } else if retries == 0 {
+                return Err(invalid("DNS upstream points to listener"));
+            }
+            retries -= 1;
+            continue;
+        }
         let tcp = TcpListener::bind(listen).await?;
         let addr = tcp.local_addr()?;
         let overlaps_upstream = listener_matches_upstream(addr, upstream, domestic, magic);
