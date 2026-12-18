@@ -128,6 +128,9 @@ TOKEN to pin a selection. Without these flags a switch is session-only. The host
 restores names before announcing readiness. Invalid pins stop startup; after
 review, --clear-selections discards only this ID's pins. The HTTP client cannot
 choose an ID or file. No subscription contents or endpoints are stored.
+While a selection ID is active, PUT /configs accepts only an empty body or empty
+object to reload the original host source. Start a new session with a distinct
+ID to switch subscriptions. Reload invalidates all outstanding selection tokens.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
 sparse JSON bytes for the same unfiltered report. It never returns profile bytes.
 Use `revision` for source/preferences conflicts and `runtime_revision` for the
