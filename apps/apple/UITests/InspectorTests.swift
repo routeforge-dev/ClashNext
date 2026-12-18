@@ -30,6 +30,11 @@ final class InspectorTests: XCTestCase {
         repeat {
             if let tab = matches.allElementsBoundByIndex.first(where: { $0.isHittable && $0.isEnabled }) {
                 tab.tap()
+                let selected = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == true AND selected == true"),
+                    object: matches.firstMatch)
+                XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed,
+                               "Tab did not become selected: \(title)")
                 return
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
@@ -134,7 +139,15 @@ final class InspectorTests: XCTestCase {
         try selectTab("请求", in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
         try selectTab("配置", in: app)
-        tapMakingVisible(app.buttons["更多"].firstMatch, in: app)
+        let tools = app.buttons["更多"].firstMatch
+        let toolsReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: tools)
+        if !tools.isHittable { app.swipeDown() }
+        guard XCTWaiter.wait(for: [toolsReady], timeout: 10) == .completed else {
+            XCTFail("Tools action unavailable on the profile page\n\(app.debugDescription)")
+            return
+        }
+        tools.tap()
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
         XCTAssertTrue(runTrace.waitForExistence(timeout: 10))
