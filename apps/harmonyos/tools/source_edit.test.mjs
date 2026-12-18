@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT } from '../entry/src/main/ets/DnsSettings.ts';
+import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
 const base = bytes('mode: rule');
@@ -17,6 +18,59 @@ const unexpected = () => assert.fail('unexpected cache access');
 const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
 const offline = () => true;
 const saved = data => JSON.stringify({ status: 'saved', revision: digest(data) });
+
+test('live DNS preserves both families, multiple answers, zero TTL and an existing mapping', async () => {
+  const input = { name: 'example.test', type: 'A' };
+  const report = { type: 'A', source: 'nameserver_policy', status: 'ok', addresses: ['192.0.2.1', '192.0.2.2'],
+    ttl: 0, fake_ip: '198.18.0.2', elapsed_ms: 17 };
+  const answer = await queryDns(input, async (name, kind) => {
+    assert.equal(name, input.name);
+    assert.equal(kind, 1);
+    return JSON.stringify(report);
+  });
+  assert.equal(answer, 'A / 域名策略 / 17 ms\n192.0.2.1\n192.0.2.2\nTTL / 0 秒\nFake-IP / 198.18.0.2');
+  const aaaa = { ...input, type: 'AAAA' };
+  const ipv6 = { ...report, type: 'AAAA', source: 'local', addresses: ['2001:db8::3'], ttl: null, fake_ip: null };
+  assert.match(await queryDns(aaaa, async (_, kind) => {
+    assert.equal(kind, 28);
+    return JSON.stringify(ipv6);
+  }), /2001:db8::3\nTTL \/ 未提供\nFake-IP \/ 暂无映射/);
+  assert.match(await queryDns(aaaa, async () => JSON.stringify({ ...ipv6, status: 'no_records', addresses: [] })),
+    /没有 AAAA 记录/);
+  assert.match(await queryDns(aaaa, async () => JSON.stringify({ ...ipv6, status: 'blocked', source: 'aaaa_disabled',
+    addresses: [] })), /已关闭 AAAA 解析/);
+  for (const bad of [report, { ...ipv6, status: 'no_records' }, { ...ipv6, addresses: [] },
+    { ...ipv6, ttl: -1 }, { ...ipv6, elapsed_ms: null }, { ...ipv6, source: 'system' }]) {
+    await assert.rejects(queryDns(aaaa, async () => JSON.stringify(bad)));
+  }
+});
+
+test('Fake-IP reverse uses only the live pool; a missing entry is not a lookup error', async () => {
+  const input = { name: '198.18.0.2', type: 'reverse' };
+  const hit = { status: 'ok', source: 'fake_ip_pool', domain: 'example.test' };
+  assert.match(await queryDns(input, async (ip, kind) => {
+    assert.equal(ip, input.name);
+    assert.equal(kind, 12);
+    return JSON.stringify(hit);
+  }), /example\.test/);
+  assert.match(await queryDns(input, async () => JSON.stringify({ ...hit, domain: null })), /没有此 Fake-IP/);
+  for (const bad of [{ ...hit, source: 'upstream' }, { ...hit, domain: undefined }, { ...hit, domain: '' }]) {
+    await assert.rejects(queryDns(input, async () => JSON.stringify(bad)), /invalid Fake-IP reply/);
+  }
+});
+
+test('DNS rejects malformed commands without a lookup and keeps failures distinct', async () => {
+  const input = { name: 'example.test', type: 'A' };
+  for (const invalid of [{ ...input, type: 'PTR' }, { ...input, name: '' }, { ...input, name: 'a\0b' },
+    { ...input, name: 'a'.repeat(256) }, { ...input, upstream: '192.0.2.2' }]) {
+    await assert.rejects(queryDns(invalid, unexpected), /invalid DNS request/);
+  }
+  for (const [status, message] of [['invalid_query', /有效的域名/], ['dns_unavailable', /不可用/],
+    ['timeout', /超时/], ['resolution_failed', /解析失败/]]) {
+    assert.match(await queryDns(input, async () => JSON.stringify({ status })), message);
+  }
+  await assert.rejects(queryDns(input, async () => { throw Error('closed session'); }), /closed session/);
+});
 
 test('VPN startup consumes exactly the reviewed bytes and fails closed on stale input', () => {
   const expected = digest(base);

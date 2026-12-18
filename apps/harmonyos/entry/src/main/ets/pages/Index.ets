@@ -10,6 +10,7 @@ import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit
 import { DNS_SETTINGS, OBSERVATION, PROFILE, readProfile, replaceFile, reviewedWant, revisionOf,
   RUNTIME, VPN_WANT } from '../Profile';
 import { DNS_LIMIT, DnsSettings, RuntimeConfig, SettingsPreview } from '../DnsSettings';
+import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
 
@@ -131,6 +132,10 @@ struct Index {
   @State dnsLocked: boolean = true;
   @State dnsDraft: string = '';
   @State dnsMessage: string = '';
+  @State dnsName: string = '';
+  @State dnsType: string = 'A';
+  @State dnsPending: boolean = false;
+  @State dnsReply: string = '';
   @State nextRouting: string = '';
   @State routingMessage: string = '';
   @State routingSaved: boolean = false;
@@ -752,28 +757,32 @@ struct Index {
     }
   }
 
+  private resetCommands(): void {
+    this.pending = '';
+    this.reply = '';
+    this.inspecting = 0;
+    this.dnsPending = false;
+    this.dnsReply = '';
+  }
+
   private refresh(): void {
     try {
       const view = JSON.parse(fs.readTextSync(this.context.cacheDir + LIVE)) as View;
       if (!fresh(view.sampled, Date.now())) throw new Error('Expired snapshot');
-      if (this.view?.session !== view.session) {
+      if (this.view?.session !== view.session) this.resetCommands();
+      // DNS may span two 3 s heartbeats plus the resolver's 5 s timeout.
+      const expired = Date.now() - this.issued > (this.dnsPending ? 2 * MAX_AGE : MAX_AGE);
+      if (this.pending && (view.replyId === this.pending || expired)) {
+        const message = view.replyId === this.pending ? view.reply : '请求超时，请重试。';
+        if (this.dnsPending) this.dnsReply = message;
+        else this.reply = message;
+        this.dnsPending = false;
         this.pending = '';
-        this.reply = '';
-        this.inspecting = 0;
-      }
-      if (this.pending && view.replyId === this.pending) {
-        this.pending = '';
-        this.reply = view.reply;
-      } else if (this.pending && Date.now() - this.issued > MAX_AGE) {
-        this.pending = '';
-        this.reply = '请求超时，请重试。';
       }
       this.view = view;
     } catch (_) {
       this.view = null;
-      this.pending = '';
-      this.reply = '';
-      this.inspecting = 0;
+      this.resetCommands();
     }
     try {
       this.dnsLocked = fs.accessSync(this.context.cacheDir + LIVE);
@@ -796,21 +805,33 @@ struct Index {
     }
   }
 
-  private send(op: string, group: string, member: string, connection: number): void {
+  private send(op: string, group: string, member: string, connection: number, dns?: DnsRequest): void {
     const session = this.view?.session;
     this.refresh();
     if (!session || this.view?.session !== session || this.pending) return;
     const cmd: Command = { session: session, id: util.generateRandomUUID(), issued: Date.now(),
-      op: op, group: group, member: member, connection: connection };
-    this.inspecting = connection;
+      op: op, group: group, member: member, connection: connection, dns: dns };
+    if (!dns) this.inspecting = connection;
     try {
       replaceFile(this.context.cacheDir + COMMAND, JSON.stringify(cmd));
       this.pending = cmd.id;
       this.issued = cmd.issued;
-      this.reply = '等待扩展响应…';
+      this.dnsPending = !!dns;
+      if (dns) this.dnsReply = '';
+      else this.reply = '等待扩展响应…';
     } catch (_) {
-      this.reply = '无法提交请求。';
+      if (dns) this.dnsReply = '无法提交 DNS 查询。';
+      else this.reply = '无法提交请求。';
     }
+  }
+
+  private lookupDns(): void {
+    const name = this.dnsName.trim();
+    if (!name || /[\s\x00-\x1f\x7f]/.test(name) || new util.TextEncoder().encodeInto(name).byteLength > 255) {
+      this.dnsReply = '请填写 1–255 个 UTF-8 字节的域名或 IP 地址，不含空格。';
+      return;
+    }
+    this.send('dns', '', '', 0, { name: name, type: this.dnsType });
   }
 
   private members(group: Group): Member[] {
@@ -1456,6 +1477,42 @@ struct Index {
   }
 
   @Builder
+  dnsChoice(label: string, type: string) {
+    EfAction({ label: label, selected: this.dnsType === type, actionEnabled: !this.dnsPending,
+      onPress: () => {
+        this.dnsType = type;
+        this.dnsReply = '';
+      } }).layoutWeight(type === 'reverse' ? 2 : 1)
+  }
+
+  @Builder
+  dnsLookup() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: 'DNS 查询', label: 'DNS LOOKUP' })
+      Row({ space: 6 }) {
+        this.dnsChoice('A', 'A')
+        this.dnsChoice('AAAA', 'AAAA')
+        this.dnsChoice('Fake-IP 反查', 'reverse')
+      }.width('100%')
+      TextInput({ text: this.dnsName, placeholder: this.dnsType === 'reverse' ? 'Fake-IP 地址' : '域名' })
+        .fieldStyle().enabled(!this.dnsPending)
+        .accessibilityText(this.dnsType === 'reverse' ? '待反查的 Fake-IP 地址' : '待查询的域名')
+        .onChange((value: string) => {
+          this.dnsName = value;
+          this.dnsReply = '';
+        })
+      EfAction({ label: this.dnsPending ? '查询中…' : (this.dnsType === 'reverse' ? '反查映射' : '查询地址'),
+        primary: true, actionEnabled: !!this.view && !this.vpnAction && !this.pending && !!this.dnsName.trim(),
+        onPress: () => this.lookupDns() })
+      if (!this.view) {
+        Detail({ value: '连接 VPN 后可查询当前运行配置的 DNS。' })
+      } else if (this.dnsReply) {
+        Text(this.dnsReply).fontSize(14).fontColor($r('app.color.ink')).width('100%').copyOption(CopyOptions.InApp)
+      }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   dnsPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '本机 DNS', label: 'LOCAL DNS' })
@@ -1508,6 +1565,7 @@ struct Index {
         Detail({ value: '范围：整台设备' })
       }.alignItems(HorizontalAlign.Start).panel()
       this.routingPanel()
+      this.dnsLookup()
       this.dnsPanel()
       Column({ space: 12 }) {
         SectionTitle({ title: '外观主题', label: 'APPEARANCE' })
