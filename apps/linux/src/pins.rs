@@ -222,8 +222,11 @@ impl Pins {
         Ok(Self { scope: self.scope.clone(), revision, saved: Some(Arc::new(entries)) })
     }
 
-    pub fn clear(&self) -> Result<Self, &'static str> {
+    pub fn clear(&self, source: &[u8]) -> Result<Self, &'static str> {
         let _lock = self.scope.lock()?;
+        if self.scope.source.is_some() && self.scope.read_source()?.as_slice() != source {
+            return Err("来源文件已变化，未清除手选。请重新预览配置。");
+        }
         self.check_revision()?;
         if let Some(path) = self.scope.path.as_deref().filter(|_| self.has_file()) {
             fs::remove_file(path).map_err(|_| "无法清除手选记录。")?;
@@ -338,7 +341,9 @@ mod tests {
         assert_eq!(runtime.policy_generation(), generation);
         assert!(candidate.restore(&dns::local_runtime(&changed).unwrap()).is_err());
         assert!(candidate.check_current().is_err());
-        let mut cleared = candidate.clear().unwrap();
+        assert!(candidate.clear(PROFILE.as_bytes()).is_err());
+        assert_eq!(fs::read(candidate.scope.path.as_ref().unwrap()).unwrap(), br#"{"Main":"REJECT"}"#);
+        let mut cleared = candidate.clear(removed.as_bytes()).unwrap();
         let fresh = dns::local_runtime(&changed).unwrap();
         cleared.restore(&fresh).unwrap();
         assert!(fresh.manual_selections().is_empty());
@@ -368,7 +373,7 @@ mod tests {
         let external = br#"{"Main":"REJECT"}"#;
         fs::write(path, external).unwrap();
         assert_eq!(save().unwrap_err(), CONFLICT);
-        assert_eq!(pins.clear().unwrap_err(), CONFLICT);
+        assert_eq!(pins.clear(PROFILE.as_bytes()).unwrap_err(), CONFLICT);
         assert!(pins.check_current().is_err());
         assert!(runtime.manual_selections().is_empty());
         assert_eq!(fs::read(path).unwrap(), external);
@@ -388,7 +393,7 @@ mod tests {
             let bad = Pins::load(scope.clone(), &ir).unwrap();
             assert!(bad.blocked() && bad.check_current().is_err());
             assert_eq!(fs::read(path).unwrap(), invalid);
-            bad.clear().unwrap();
+            bad.clear(PROFILE.as_bytes()).unwrap();
             assert!(!path.exists());
         }
         symlink(&file, path).unwrap();
