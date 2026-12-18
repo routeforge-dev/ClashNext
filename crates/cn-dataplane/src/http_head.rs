@@ -160,7 +160,7 @@ impl RequestContext {
             "https" => Some(format!("https://{}/", self.host.as_deref()?)),
             _ => {
                 let target = self.target.as_deref()?;
-                if target.len() > 7 && target[..7].eq_ignore_ascii_case("http://") {
+                if target.len() > 7 && target.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
                     return Some(target.split('#').next().unwrap_or(target).to_owned());
                 }
                 let host = self.host.as_deref().unwrap_or(fallback_authority);
@@ -171,7 +171,7 @@ impl RequestContext {
     }
 
     /// URL recorded in the request log: HTTPS keeps only the host; HTTP drops userinfo
-    /// and fragments and is capped.
+    /// and query/fragment data before entering the bounded log.
     pub fn log_url(&self, fallback_authority: &str) -> String {
         if self.protocol == Some("https") {
             return self
@@ -179,21 +179,24 @@ impl RequestContext {
                 .clone()
                 .unwrap_or_else(|| fallback_authority.to_owned());
         }
-        let url = self
-            .url(fallback_authority)
-            .unwrap_or_else(|| fallback_authority.to_owned());
-        let url = match url.find("://") {
-            Some(sep) => {
-                let rest = &url[sep + 3..];
-                let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
-                match rest[..authority_end].rfind('@') {
-                    Some(at) => format!("{}{}", &url[..sep + 3], &rest[at + 1..]),
-                    None => url,
-                }
+        let mut url = self.url(fallback_authority).unwrap_or_else(|| fallback_authority.to_owned());
+        if let Some(end) = url.find(['?', '#']) {
+            url.truncate(end);
+        }
+        if let Some(sep) = url.find("://") {
+            let start = sep + 3;
+            let rest = &url[start..];
+            let authority = rest.split('/').next().unwrap_or_default();
+            if let Some(at) = authority.rfind('@') {
+                url.replace_range(start..=start + at, "");
             }
-            None => url,
-        };
-        url.chars().take(MAX_LOG_URL_CHARS).collect()
+        }
+        if url.len() > MAX_LOG_URL_CHARS {
+            if let Some((end, _)) = url.char_indices().nth(MAX_LOG_URL_CHARS) {
+                url.truncate(end);
+            }
+        }
+        url
     }
 }
 
@@ -489,11 +492,11 @@ mod tests {
     fn urls_for_matching_and_logging() {
         let abs = RequestContext::http(HttpRequestHead {
             method: "GET".into(),
-            target: "http://user:pw@a.test/p#frag".into(),
+            target: "http://user:pw@a.test/p?key=private#frag".into(),
             host: None,
             user_agent: None,
         });
-        assert_eq!(abs.url("x").as_deref(), Some("http://user:pw@a.test/p"));
+        assert_eq!(abs.url("x").as_deref(), Some("http://user:pw@a.test/p?key=private"));
         assert_eq!(abs.log_url("x"), "http://a.test/p");
         let origin = RequestContext::http(HttpRequestHead {
             method: "GET".into(),
@@ -505,6 +508,11 @@ mod tests {
             origin.url("127.0.0.1:81").as_deref(),
             Some("http://127.0.0.1:81/p")
         );
+        let mut origin = origin;
+        origin.target = Some("/hello世界%3Fsafe?token=private#frag".into());
+        assert_eq!(origin.log_url("x"), "http://x/hello世界%3Fsafe");
+        origin.target = Some("/path#private".into());
+        assert_eq!(origin.log_url("x"), "http://x/path");
         let tls = RequestContext::tls(Some("secure.test".into()));
         assert_eq!(tls.url("x").as_deref(), Some("https://secure.test/"));
         assert_eq!(tls.log_url("x"), "secure.test");
