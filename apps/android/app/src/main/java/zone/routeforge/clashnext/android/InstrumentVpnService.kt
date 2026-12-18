@@ -14,7 +14,10 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.FileDescriptor
 import java.util.concurrent.ArrayBlockingQueue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal enum class Phase { Offline, Starting, Live, Stopping }
@@ -29,11 +32,76 @@ internal sealed interface Command {
     data class Trace(val id: Long) : Command
     data object Trim : Command
 }
+internal enum class DnsKind(val code: Int, val label: String) { A(1, "A"), AAAA(28, "AAAA"), Reverse(12, "反查") }
+
+internal fun dnsSummary(kind: DnsKind, result: JSONObject): String {
+    val status = result.getString("status")
+    val title = when (status) {
+        "ok" -> if (kind == DnsKind.Reverse) {
+            val domain = result.opt("domain") as? String
+            return "Fake-IP 反查 / ${domain ?: "未找到映射"}\n来源 / ${result.getString("source")}"
+        } else "解析成功"
+        "blocked" -> "当前 DNS 策略已禁用 AAAA"
+        "no_records" -> "没有此类型的记录"
+        "dns_unavailable" -> return "当前连接未启用 DNS。"
+        "timeout" -> return "DNS 查询超时，请重试。"
+        "resolution_failed" -> return "解析失败，请检查当前 DNS 设置。"
+        "invalid_query" -> return if (kind == DnsKind.Reverse) "请输入有效的 IP 地址。" else "请输入有效的域名。"
+        else -> return "无法识别 DNS 查询结果。"
+    }
+    val type = result.getString("type")
+    if (type != kind.name) return "DNS 返回的记录类型不匹配。"
+    return buildString {
+        append("$type / $title")
+        val addresses = result.getJSONArray("addresses")
+        for (i in 0 until addresses.length()) append("\n真实地址 / ${addresses.getString(i)}")
+        append("\nFake-IP / ${result.opt("fake_ip") as? String ?: "未映射"}")
+        append("\n来源 / ${result.getString("source")}   耗时 / ${result.getLong("elapsed_ms")} ms")
+        append("\nTTL / ")
+        append(if (result.isNull("ttl")) "无上游 TTL" else "${result.getLong("ttl")} s")
+    }
+}
+
 internal class Session(val profile: Profile, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
     var settingsPending = false
     @Volatile var savedMode: String? = null
     @Volatile var stopping = false
+
+    // Only background workers acquire this monitor. Neither the packet pump nor
+    // Tunnel.stop waits for DNS; shutdown drains the active borrow before close.
+    private var nativeHandle = 0L
+    @Synchronized fun adoptHandle(handle: Long): Long {
+        check(handle != 0L)
+        nativeHandle = handle
+        return handle
+    }
+
+    @Synchronized fun closeHandle() {
+        val handle = nativeHandle
+        nativeHandle = 0L
+        if (handle != 0L) {
+            if (local) NativeProfile.localClose(handle) else NativeProfile.close(handle)
+        }
+    }
+
+    suspend fun queryDns(name: String, kind: DnsKind): String? = withContext(Dispatchers.IO) {
+        val bytes = name.encodeToByteArray()
+        if (bytes.size !in 1..255) return@withContext "查询内容须为 1 至 255 字节。"
+        try {
+            val reply = synchronized(this@Session) {
+                ensureActive()
+                if (stopping || nativeHandle == 0L) return@withContext null
+                if (local) NativeProfile.localDnsQuery(nativeHandle, bytes, kind.code)
+                else NativeProfile.dnsQuery(nativeHandle, bytes, kind.code)
+            } ?: return@withContext "无法读取内核的 DNS 查询结果。"
+            if (stopping) null else dnsSummary(kind, JSONObject(reply.decodeToString()))
+        } catch (_: org.json.JSONException) {
+            "无法读取内核的 DNS 查询结果。"
+        } catch (_: LinkageError) {
+            "运行库不可用。"
+        }
+    }
 
     fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
         check(routingMode(snapshot.opt("mode")) == runtime.mode)
@@ -103,7 +171,6 @@ class InstrumentVpnService : VpnService() {
     }
 
     private fun serve(s: Session) {
-        var handle = 0L
         var note = ""
         val underlay = UnderlayMonitor(this)
         try {
@@ -112,8 +179,7 @@ class InstrumentVpnService : VpnService() {
             // App, tile and widget all arrive here after permission and selection checks.
             val runtime = RuntimePreferences(noBackupFilesDir).compose(s.profile)
             if (s.stopping) return
-            handle = NativeProfile.open(this, runtime.bytes, MTU)
-            check(handle != 0L)
+            val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, MTU))
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(MTU).setBlocking(false)
@@ -140,7 +206,7 @@ class InstrumentVpnService : VpnService() {
         catch (_: LinkageError) { note = "Native library unavailable." }
         finally {
             underlay.stop()
-            if (handle != 0L) NativeProfile.close(handle)
+            s.closeHandle()
             main.post {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()

@@ -32,6 +32,34 @@ def open_tools():
     fixture.app('返回配置')
 
 
+def exercise_dns(scope):
+    open_tools()
+    fixture.click('DNS 查询与反查', scroll=True)
+    fixture.app(scope + ' / 当前 DNS 策略')
+
+    def enter(value):
+        field = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                             n.get('class') == 'android.widget.EditText', 'DNS input')
+        fixture.tap(field)
+        fixture.adb('shell', 'input', 'text', value)
+        fixture.app(value)
+
+    enter('v4.example')
+    fixture.click('查询')
+    fixture.app('真实地址 / 192.0.2.44')
+    fixture.click('AAAA')
+    fixture.app('v4.example')
+    if any('192.0.2.44' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Stale A answer after switching to AAAA')
+    fixture.click('查询')
+    fixture.app('AAAA / 没有此类型的记录')
+    fixture.click('反查')
+    enter('192.0.2.45')
+    fixture.click('查询')
+    fixture.app('Fake-IP 反查 / 未找到映射')
+    fixture.click('关闭')
+
+
 def check_home_width(dp):
     fixture.adb('shell', 'wm', 'size', f'{dp * 2}x2400')
     deadline = time.monotonic() + 35
@@ -75,8 +103,9 @@ def main():
     adb('shell', 'wm', 'density', '360')
     adb('install', '-r', fixture.APK)
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
-    fixture.publish(fixture.FIXTURE, 0)
-    fixture.publish('mode: global\n' + fixture.FIXTURE, 1)
+    profile = "hosts: {v4.example: '192.0.2.44'}\n" + fixture.FIXTURE
+    fixture.publish(profile, 0)
+    fixture.publish('mode: global\n' + profile, 1)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     open_tools()
     app('本地定时脚本', scroll=True)
@@ -148,6 +177,7 @@ def main():
     click('仅本地端口')
     click('启动本地端口')
     app('HTTP / SOCKS5 · 127.0.0.1:')
+    exercise_dns('本地端口')
     click('策略')
     app('当前运行 / direct / 已生效')
     click('规则')
@@ -159,6 +189,8 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
+    exercise_dns('VPN')
+    click('首页')
     # The live runtime prepends GLOBAL to the two imported groups, A and B.
     click('策略组 / 3', scroll=True)
     app('路由模式 · direct')
