@@ -1,4 +1,5 @@
-use crate::tun_service::{peer_uid, read_frame, write_frame, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
+use crate::tun_service::{peer_uid, read_frame, write_frame, QUERY_LIMIT, REPORT_LIMIT, SELECT_LIMIT, SETTINGS_LIMIT, SNAPSHOT_LIMIT, VERSION};
+use tokio::sync::oneshot;
 use cn_client::{RuntimeSnapshotV2, TakeoverMode};
 use cn_ir::model::RoutingMode;
 use std::{
@@ -20,6 +21,7 @@ pub fn installed() -> bool {
 pub enum Command {
     Mode(RoutingMode),
     Select(String, String),
+    Query(String, &'static str, oneshot::Sender<serde_json::Value>),
 }
 
 pub struct Sample {
@@ -59,6 +61,13 @@ fn decode(frame: &[u8]) -> Result<RuntimeSnapshotV2, &'static str> {
         return Err(invalid);
     }
     Ok(sample)
+}
+
+fn query(socket: &mut UnixStream, name: &str, kind: &str) -> io::Result<serde_json::Value> {
+    let request = serde_json::to_vec(&(name, kind))?;
+    socket.write_all(b"Q")?;
+    write_frame(socket, &request, QUERY_LIMIT)?;
+    Ok(serde_json::from_slice(&read_frame(socket, REPORT_LIMIT)?)?)
 }
 
 impl Session {
@@ -114,6 +123,10 @@ impl Session {
                         Ok(Command::Select(group, member)) => {
                             io.write_all(b"M")?;
                             write_frame(&mut io, &serde_json::to_vec(&(group, member))?, SELECT_LIMIT)?;
+                        }
+                        Ok(Command::Query(name, kind, reply)) => {
+                            let _ = reply.send(query(&mut io, &name, kind)?);
+                            io.write_all(b"S")?;
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => io.write_all(b"S")?,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,

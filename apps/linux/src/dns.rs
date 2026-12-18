@@ -1,5 +1,6 @@
 use crate::profile;
 use cn_dataplane::runtime::ProxyRuntime;
+use cn_dns::configured::SharedDns;
 use cn_ir::model::{IrProfile, RoutingMode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,72 @@ use std::{
 const INVALID: &str = "应用设置无效，请检查覆写和当前配置。";
 const CONFLICT: &str = "设置版本冲突，未保存。请重新读取设置。";
 const LIMIT: u64 = 65536;
+
+// Share the profile resolver with the window's runtime. Do not bind a DNS listener.
+fn resolver(ir: &IrProfile) -> Result<Option<SharedDns>, &'static str> {
+    ir.dns.enable.then(|| SharedDns::from_config(&ir.dns)).transpose().map_err(|_| INVALID)
+}
+
+pub fn local_runtime(ir: &IrProfile) -> Result<Arc<ProxyRuntime>, &'static str> {
+    let runtime = ProxyRuntime::from_profile(ir).map_err(|_| INVALID)?;
+    runtime.attach_dns(resolver(ir)?);
+    Ok(runtime)
+}
+
+pub fn reload(runtime: &ProxyRuntime, ir: &IrProfile) -> Result<(), &'static str> {
+    // Attached resolvers reload atomically with policy, preserving mappings and
+    // the kernel's restart checks. Validate a first attachment before applying.
+    let attach = if runtime.dns().is_none() { resolver(ir)? } else { None };
+    runtime.reload_profile(ir).map_err(|_| "内核拒绝配置，请检查 DNS 设置或重启后应用。")?;
+    if attach.is_some() { runtime.attach_dns(attach); }
+    Ok(())
+}
+
+pub fn describe(report: &Value) -> String {
+    use std::fmt::Write;
+    let status = report["status"].as_str();
+    let mut summary = match status {
+        Some("ok") if report["source"] == "fake_ip_pool" => {
+            return match report["domain"].as_str() {
+                Some(domain) => format!("Fake-IP 池 / 域名 {domain}"),
+                None => "Fake-IP 池 / 未找到映射".into(),
+            };
+        }
+        Some("ok") => {
+            let mut result = String::from("真实地址");
+            if let Some(addresses) = report["addresses"].as_array() {
+                for address in addresses.iter().filter_map(Value::as_str) {
+                    let _ = write!(result, "\n{address}");
+                }
+            }
+            result
+        }
+        Some("blocked") => "DNS 策略已关闭 AAAA 查询。".into(),
+        Some("no_records") => "没有此类型的记录。".into(),
+        Some("dns_unavailable") => return "当前运行配置未启用 DNS。".into(),
+        Some("timeout") => return "DNS 查询超时。".into(),
+        Some("invalid_query") => return "查询无效，请检查域名或 Fake-IP 地址。".into(),
+        Some("resolution_failed") => return "解析失败，请检查当前 DNS 策略和上游连接。".into(),
+        _ => return "无法读取 DNS 查询结果。".into(),
+    };
+    if let Some(fake) = report["fake_ip"].as_str() {
+        let _ = write!(summary, "\n已有 Fake-IP / {fake}");
+    }
+    let source = match report["source"].as_str() {
+        Some("local") => "本地记录",
+        Some("nameserver_policy") => "分域策略",
+        Some("upstream") => "默认上游",
+        Some("direct") => "直连上游",
+        Some("magic_dns") => "MagicDNS",
+        Some("aaaa_disabled") => "AAAA 策略",
+        Some(other) => other,
+        None => "未知来源",
+    };
+    let _ = write!(summary, "\n{} / {source}", report["type"].as_str().unwrap_or("DNS"));
+    if let Some(ms) = report["elapsed_ms"].as_u64() { let _ = write!(summary, " / {ms} ms"); }
+    if let Some(ttl) = report["ttl"].as_u64() { let _ = write!(summary, " / TTL {ttl} s"); }
+    summary
+}
 
 fn path() -> Result<PathBuf, &'static str> {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -106,7 +173,7 @@ impl Settings {
         expected.mode = saved.mode;
         if expected != saved { return Err("其他设置也已变化，请重启应用后重试。"); }
         let (config, ir) = saved.compose(format, source)?;
-        let runtime = ProxyRuntime::from_profile(&ir).map_err(|_| INVALID)?;
+        let runtime = local_runtime(&ir)?;
         Ok(Replacement { runtime, config, settings: saved })
     }
 
@@ -131,7 +198,7 @@ impl Settings {
         let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
         if &Self::read(path)? != expected { return Err(CONFLICT); }
         let (config, ir) = self.compose(format, source)?;
-        let runtime = ProxyRuntime::from_profile(&ir).map_err(|_| INVALID)?;
+        let runtime = local_runtime(&ir)?;
         if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
         for (group, member) in pins {
             runtime.select_group(group, member).map_err(|_| "手选节点已失效，未保存设置。请先重新选择节点。")?;
@@ -193,6 +260,48 @@ impl std::fmt::Debug for Replacement {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn local_queries_follow_reload_and_keep_existing_mappings_read_only() {
+        let mut ir = profile::parse("clash", profile::DEFAULT).unwrap();
+        ir.dns.enable = false;
+        let runtime = local_runtime(&ir).unwrap();
+        assert_eq!(runtime.dns_report("v4.test", "A").await["status"], "dns_unavailable");
+        ir.dns.enable = true;
+        ir.dns.ipv6 = true;
+        ir.dns.hosts.insert("v4.test".into(), "192.0.2.4".into());
+        ir.dns.hosts.insert("v6.test".into(), "2001:db8::6".into());
+        reload(&runtime, &ir).unwrap();
+        let dns = runtime.dns().unwrap();
+        let fake = dns.allocate_fake_ip("v6.test", cn_dns::IpFamily::V6).unwrap().to_string();
+        let a = describe(&runtime.dns_report("v4.test", "A").await);
+        assert!(a.contains("192.0.2.4") && a.contains("本地记录") && !a.contains("TTL"));
+        let aaaa = describe(&runtime.dns_report("v6.test", "AAAA").await);
+        assert!(aaaa.contains("2001:db8::6") && aaaa.contains(&fake));
+        assert!(describe(&runtime.dns_report("v6.test", "A").await).contains("没有此类型"));
+        ir.dns.ipv6 = false;
+        reload(&runtime, &ir).unwrap();
+        let blocked = describe(&runtime.dns_report("v6.test", "AAAA").await);
+        assert!(blocked.contains("关闭 AAAA") && blocked.contains(&fake));
+        assert!(describe(&runtime.dns_report(&fake, "reverse").await).contains("v6.test"));
+        assert!(describe(&runtime.dns_report("198.18.0.1", "reverse").await).contains("未找到"));
+        assert_eq!(runtime.dns().unwrap().fake_ip_count(), 1);
+        ir.dns.enable = false;
+        assert!(reload(&runtime, &ir).is_err());
+        assert_eq!(runtime.dns_report(&fake, "reverse").await["domain"], "v6.test");
+    }
+
+    #[test]
+    fn report_shows_all_answers_zero_ttl_and_distinct_failures() {
+        let text = describe(&json!({"status":"ok", "type":"A", "source":"nameserver_policy",
+            "addresses":["192.0.2.4", "192.0.2.5"], "ttl":0, "elapsed_ms":17, "fake_ip":null}));
+        assert!(text.contains("192.0.2.4\n192.0.2.5") && text.contains("分域策略"));
+        assert!(text.contains("17 ms") && text.contains("TTL 0 s") && !text.contains("Fake-IP"));
+        for (status, message) in [("timeout", "超时"), ("resolution_failed", "解析失败"),
+                                  ("invalid_query", "无效"), ("dns_unavailable", "未启用")] {
+            assert!(describe(&json!({"status":status})).contains(message));
+        }
+    }
 
     #[test]
     fn updating_a_subscription_keeps_overrides_and_reviewed_bytes_separate() {
