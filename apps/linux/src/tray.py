@@ -78,9 +78,13 @@ connection = reading('等待运行状态')
 flow = reading('')
 flow.set_name('flow')
 keys = {}
+tun_session = False
 
 
 def send(button, command):
+    # Preserve the displayed action even if TUN disconnects before the next UI tick.
+    if not tun_session and command in ('rule', 'global', 'direct'):
+        command = 'save-' + command
     print(command, flush=True)
     if command in ('system-proxy', 'tun', 'show'):
         panel.hide()
@@ -94,6 +98,7 @@ def buttons(entries):
         row.pack_start(button, True, True, 0)
         keys[key] = button
     controls.pack_start(row, False, False, 0)
+    return row
 
 
 modes = [('规则', 'rule'), ('全局', 'global'), ('直连', 'direct')]
@@ -106,8 +111,16 @@ try:
         choices.append(('增强模式', 'tun'))
 except OSError:
     pass
-reading('// ROUTING   路由模式')
+routing = reading('// ROUTING   路由模式')
 buttons(modes)
+save_modes = [('保存' + label, 'save-' + key) for label, key in modes]
+mode_actions = [('跟随订阅', 'save-inherit'), ('重新读取', 'reload-mode'), ('撤销', 'undo-mode')]
+save_row = buttons(save_modes)
+save_row.set_no_show_all(True)
+for child in save_row.get_children():
+    child.show_all()
+buttons(mode_actions)
+mode_status = reading('')
 reading('// TAKEOVER   接管方式')
 buttons(choices)
 controls.pack_start(Gtk.Separator(), False, False, 1)
@@ -125,8 +138,19 @@ status = item(menu, 'ClashNext')
 status.set_sensitive(False)
 item(menu, '快捷控制').connect('activate', show_panel)
 menu.append(Gtk.SeparatorMenuItem())
-for label, key in [('规则模式', 'rule'), ('全局模式', 'global'), ('直连模式', 'direct')]:
-    item(menu, label, key)
+mode_items = {}
+for label, key in modes:
+    mode_items[key] = item(menu, label + '模式')
+    mode_items[key].connect('activate', send, key)
+saved_menu = Gtk.Menu()
+item(menu, '路由模式偏好').set_submenu(saved_menu)
+for label, key in save_modes + mode_actions:
+    mode_items[key] = item(saved_menu, label, key)
+for key, entry in mode_items.items():
+    keys[key].set_sensitive(False)
+    entry.set_sensitive(False)
+saved_status = item(saved_menu, '等待运行状态')
+saved_status.set_sensitive(False)
 takeover = Gtk.Menu()
 item(menu, '接管方式').set_submenu(takeover)
 for label, key in choices:
@@ -161,12 +185,28 @@ def mark(widget, name, enabled):
 
 
 def update(data):
+    global tun_session
+    tun_session = data['tun_session']
     mark(panel, 'dark', data['dark'])
     header.set_text('// CLASHNEXT   /   ' + data['state'])
     connection.set_text(data['scope'] + '   │   ' + data['listener'])
     flow.set_text('↑ ' + rate(data['up']) + '    ↓ ' + rate(data['down']))
     status.set_label('ClashNext / ' + data['state'] + ' / ' + data['scope'] + ' / ' + data['mode'])
     service_status.set_label('systemd / ' + data['service'])
+    action = '临时切换' if tun_session else '保存并应用'
+    routing.set_text('// ROUTING   路由模式 / ' + action)
+    save_row.set_visible(tun_session)
+    info = '已保存 / ' + data['saved_mode']
+    if data['mode_note']:
+        info += '   ' + data['mode_note']
+    mode_status.set_text(info)
+    saved_status.set_label(info)
+    for label, key in modes:
+        mode_items[key].set_label(action + ' / ' + label + '模式')
+    for key, entry in mode_items.items():
+        enabled = data['can_save_mode'] and (key != 'undo-mode' or data['can_undo_mode'])
+        keys[key].set_sensitive(enabled)
+        entry.set_sensitive(enabled)
     for label, key in modes + choices:
         selected = key == data['mode'] or label == data['scope']
         mark(keys[key], 'current', selected)
