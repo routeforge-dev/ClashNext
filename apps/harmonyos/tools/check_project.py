@@ -90,8 +90,11 @@ def check_project():
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
     assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection', 'dnsQuery'}
-    assert (service.index('core.prepare(profile)') < service.index('this.checkedSnapshot()')
-            < service.index('this.connection.create(config)') < service.index('core.start(fd)'))
+    assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
+            < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
+            < service.index('core.prepare(profile, selections)') < service.index('saved.verify(this.checkedSnapshot().groups)')
+            < service.index('vpnExtension.createVpnConnection(') < service.index('this.connection.create(config)')
+            < service.index('core.start(fd)'))
     assert 'result.takeover.dns_enabled !== true' in service and 'result.takeover.tun_active !== true' in service
     assert "dnsAddresses: ['192.0.2.53', '2001:2:0:1::53']" in service
     assert 'isIPv6Accepted: true' in service and "address: '::', family: 2 }, prefixLength: 0" in service
@@ -101,6 +104,13 @@ def check_project():
     assert 'runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string' in (package_path / package['types']).read_text()
     assert 'cn_profile_runtime_json(CN_FORMAT_CLASH, bytes, length, settings, settings_len)' in binding
     assert 'settings_len > 65536' in binding and 'cn_json_free(json)' in binding
+    assert 'prepare: (profile: ArrayBuffer, selections: ArrayBuffer) => void' in (package_path / package['types']).read_text()
+    assert 'selections_len > 65536' in binding and 'pump_prepare(bytes, length, selections, selections_len)' in binding
+    pump = (CPP / 'pump.c').read_text()
+    symbol = 'cn_tun_open_with_protect_and_selections'
+    assert symbol in (ROOT / 'tools/build-native.sh').read_text()
+    assert re.search(symbol + r'\(\s*profile, length, NULL, 0, MTU, 0, NULL, NULL, selections, selections_len\)', pump)
+    assert 'cn_tun_open(' not in pump and 'cn_tun_open_with_protect(' not in pump
     assert 'cn_profile_runtime_json' in (ROOT / 'tools/build-native.sh').read_text()
     assert re.findall(r"this\.dnsMode\('[^']+', '([^']+)'\)", ui) == ['follow', 'on', 'off']
     assert 'this.dnsPanel()' in ui and 'this.dnsEditable()' in ui and '清除上游' in ui
@@ -120,11 +130,15 @@ def check_project():
     launch = ui.split('  private async changeVpn(', 1)[1].split('  private trace()', 1)[0]
     assert 'replaceFile(this.context.cacheDir + PROFILE' not in launch
     assert (launch.index('sameBytes(source, current)') < launch.index('this.runtime(source, this.readDns())')
-            < launch.index('reviewedWant(runtime.bytes, runtime.routing)') < launch.index('replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes)')
+            < launch.index('this.selections?.matches(saved)')
+            < launch.index('reviewedWant(runtime.bytes, runtime.routing, saved, this.sourceRevision, this.launchId)')
+            < launch.index('replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes)')
             < launch.index('startVpnExtensionAbility(want)'))
     assert 'runtimeRevision: revisionOf(runtime)' in shared and "['runtimeRevision']" in service
     assert (service.index('this.context.cacheDir + RUNTIME') < service.index('verifiedLaunch(readProfile(path), expected, revisionOf)')
-            < service.index('fs.unlinkSync(path)') < service.index('core.prepare(profile)'))
+            < service.index('fs.unlinkSync(path)') < service.index('core.prepare(profile, selections)'))
+    assert 'selectionRevision: revisionOf(saved.launch())' in shared and "['selectionRevision']" in service
+    assert 'saveSelections(' not in service + worker and 'readSelections(' not in worker
     assert 'core.trace(runtime.bytes,' in ui and 'DNS_SETTINGS' not in worker + service
     assert 'expected_len ? (const uint8_t *)expected : NULL' in binding
     assert 'saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string' in (package_path / package['types']).read_text()

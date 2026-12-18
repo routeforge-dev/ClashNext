@@ -6,9 +6,9 @@ import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, M
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, SourceEdit } from '../SourceEdit';
-import { DNS_SETTINGS, OBSERVATION, PROFILE, readProfile, replaceFile, reviewedWant, revisionOf,
-  RUNTIME, VPN_WANT } from '../Profile';
+import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections, SourceEdit } from '../SourceEdit';
+import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
+  readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { DNS_LIMIT, DnsSettings, RuntimeConfig, SettingsPreview } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
@@ -181,6 +181,11 @@ struct Index {
   @State syncSecret: string = '';
   @State vaultPassword: string = '';
   private session?: ProfileSession;
+  private sourceScope: string = '';
+  private sourceRevision: string = '';
+  private launchId: string = '';
+  @State selections: Selections | null = null;
+  @State selectionMessage: string = '';
   @State editing: boolean = false;
   @State draft: string = '';
   @State fieldView: boolean = false;
@@ -217,7 +222,8 @@ struct Index {
     const path = this.context.cacheDir + PROFILE;
     try {
       if (fs.accessSync(path)) {
-        this.accept(readProfile(path), false);
+        const imported = readImport(path);
+        this.accept(imported.data, false, false, imported.scope);
       }
     } catch (_) {
       this.feedback = '无法读取上次保存的配置，请重新导入。';
@@ -259,15 +265,15 @@ struct Index {
     return result.counts;
   }
 
-  private accept(data: ArrayBuffer, save: boolean, sample: boolean = false): void {
+  private accept(data: ArrayBuffer, save: boolean, sample: boolean = false, scope: string = this.sourceScope): void {
     const counts = this.inspect(data);
-    if (save) {
-      replaceFile(this.context.cacheDir + PROFILE, data);
-    }
-    this.publish(new ProfileSession(data, sample), counts);
+    if (save) replaceFile(this.context.cacheDir + PROFILE, data, scope);
+    this.publish(new ProfileSession(data, sample), counts, scope);
   }
 
-  private publish(session: ProfileSession, counts: Counts): void {
+  private publish(session: ProfileSession, counts: Counts, scope: string = this.sourceScope): void {
+    this.sourceScope = session.sample ? '' : scope;
+    this.sourceRevision = session.sample ? '' : revisionOf(session.data);
     this.session = session;
     this.profile = session.data;
     this.sampleOnly = session.sample;
@@ -328,11 +334,11 @@ struct Index {
               const session = ProfileSession.reopen(data, revisionOf, (): ArrayBuffer => this.readCopy(slot),
                 (): boolean => this.offline());
               this.openedSlot = slot;
-              this.publish(session, counts);
+              this.publish(session, counts, selectionScope('copy', slot, hashText));
               this.feedback = '已离线打开托管副本。';
               this.showSync = false;
               this.clearCredentials();
-            } else if (current && sameBytes(data, readProfile(this.context.cacheDir + PROFILE))) {
+            } else if (current && sameBytes(data, this.currentSource())) {
               this.saveCopy(current, data, slot);
               this.feedback = '已新建副本。重新打开后可编辑托管版本。';
             } else throw new Error('stale');
@@ -408,18 +414,76 @@ struct Index {
     }
   }
 
-  private decodeDraft(data: ArrayBuffer): string {
-    const text = util.TextDecoder.create('utf-8', { fatal: true, ignoreBOM: true })
-      .decodeToString(new Uint8Array(data));
-    if (!sameBytes(data, new util.TextEncoder().encodeInto(text).buffer)) throw new Error('encoding');
-    return text;
+  private currentSource(): ArrayBuffer {
+    if (this.managed) return this.readCopy();
+    const imported = readImport(this.context.cacheDir + PROFILE);
+    if (imported.scope !== this.sourceScope) throw new Error('changed source');
+    return imported.data;
+  }
+
+  private loadSelections(): void {
+    this.selections = null;
+    this.selectionMessage = '';
+    if (!this.sourceScope) return;
+    try {
+      const saved = readSelections(this.context.filesDir, this.sourceScope);
+      this.selections = saved;
+      if (!saved.valid) this.selectionMessage = '已保存的选择损坏，无法连接。请断开后清除此配置的选择。';
+    } catch {
+      this.selectionMessage = '无法读取已保存的选择。请重新读取后再连接。';
+    }
+  }
+
+  private boundToLive(): boolean {
+    return !!this.view && this.view.selectionScope === this.sourceScope && this.view.sourceRevision === this.sourceRevision;
+  }
+
+  private reviewSelection(group?: Group): void {
+    const original = this.selections;
+    const session = this.session;
+    const live = this.view?.session;
+    if (!original || !session || session.sample) return;
+    const current = (): boolean => {
+      this.refresh();
+      if (this.busy || this.editing || this.vpnAction || this.pending || this.session !== session ||
+          this.sourceScope !== original.scope || !sameBytes(session.data, this.currentSource())) return false;
+      if (!group) return !this.view && !this.dnsLocked;
+      return this.boundToLive() && this.view?.session === live && !!this.view?.groups.some((g: Group): boolean =>
+        g.kind === 'select' && g.name === group.name && g.now === group.now &&
+        g.members.some((m: Member): boolean => m.name === group.now));
+    };
+    try {
+      if (!current()) throw new Error('stale source');
+      const bytes = group ? original.pin(group.name, group.now, encodeText) : encodeText('{}');
+      const next = new Selections(original.scope, bytes, decodeText);
+      const summary = group ? group.name + '：' + (original.member(group.name) || '跟随配置') + ' → ' + group.now :
+        '只清除此配置的全部手选记录。下次连接使用配置默认成员，可能直连。';
+      AlertDialog.show({
+        title: group ? '保存当前成员？' : '恢复配置默认选择？',
+        message: summary + '\n不修改订阅原文，也不会自动连接。',
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: group ? '确认保存' : '确认清除', action: () => {
+          let written = false;
+          try {
+            this.selections = saveSelections(this.context.filesDir, original, next, current, (): void => { written = true; });
+            this.selectionMessage = group ? '当前成员已保存，下次连接仍使用此成员。' : '已清除此配置的选择，下次连接跟随配置。';
+            if (!group) this.vpnError = '';
+          } catch {
+            if (written) this.selections = null;
+            this.selectionMessage = written ? '已写入，回读未确认。请重新读取。' : '未保存。配置、选择或连接状态已变化，或写入失败。请重新读取。';
+          }
+        } }
+      });
+    } catch {
+      this.selectionMessage = '无法预览。请检查配置版本、连接状态和成员名称。';
+    }
   }
 
   private preferenceSource(verify: boolean): ArrayBuffer {
     const source = this.profile;
     if (!source) return new util.TextEncoder().encodeInto(core.sample()).buffer;
     if (verify && !this.sampleOnly) {
-      const current = this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE);
+      const current = this.currentSource();
       if (!sameBytes(source, current)) throw new Error('stale source');
     }
     return source;
@@ -428,7 +492,7 @@ struct Index {
   private readDns(): DnsSettings {
     const path = this.context.filesDir + DNS_SETTINGS;
     if (!fs.accessSync(path)) return new DnsSettings();
-    return DnsSettings.parse(this.decodeDraft(readProfile(path, DNS_LIMIT)));
+    return DnsSettings.parse(decodeText(readProfile(path, DNS_LIMIT)));
   }
 
   private runtime(source: ArrayBuffer, settings: DnsSettings): RuntimeConfig {
@@ -458,6 +522,7 @@ struct Index {
   }
 
   private loadPreferences(preserveDraft: boolean = false): void {
+    this.loadSelections();
     const draft = preserveDraft && this.dnsDraft !== this.dns.upstreamDraft() ? this.dnsDraft : undefined;
     this.advancedText = '';
     this.advancedSaved = undefined;
@@ -587,7 +652,7 @@ struct Index {
     }
     try {
       const edit = new SourceEdit(this.profile, this.sampleOnly);
-      const text = this.decodeDraft(this.profile);
+      const text = decodeText(this.profile);
       this.edit = edit;
       this.draft = text;
       this.editing = true;
@@ -618,7 +683,7 @@ struct Index {
       if (!this.offline()) throw new Error('online');
       const page = edit.page(snapshot, offset,
         (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
-        (b: ArrayBuffer): string => this.decodeDraft(b),
+        (b: ArrayBuffer): string => decodeText(b),
         (data: ArrayBuffer, start: number): string => core.fields(data, start));
       if (version !== this.pageVersion || this.edit !== edit || snapshot !== this.draft) return;
       if (!this.offline()) throw new Error('online');
@@ -666,7 +731,7 @@ struct Index {
     try {
       const updated = edit.patch(snapshot, field.path, value,
         (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
-        (b: ArrayBuffer): string => this.decodeDraft(b),
+        (b: ArrayBuffer): string => decodeText(b),
         (data: ArrayBuffer, path: ArrayBuffer, scalar: ArrayBuffer): string => core.patch(data, path, scalar));
       if (this.edit !== edit || this.draft !== snapshot || version !== this.pageVersion || !this.offline()) {
         throw new Error('stale');
@@ -696,7 +761,7 @@ struct Index {
         this.feedback = '配置不能为空或超过 256 KiB。';
         return;
       }
-      if (this.decodeDraft(data) !== this.draft) throw new Error('encoding');
+      if (decodeText(data) !== this.draft) throw new Error('encoding');
       if (sameBytes(this.profile, data)) {
         this.feedback = '配置未修改。';
         return;
@@ -725,7 +790,7 @@ struct Index {
     if (!this.edit) return;
     try {
       this.edit.resolve(apply, apply && this.offline(), this.profile,
-        (): ArrayBuffer => this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE),
+        (): ArrayBuffer => this.currentSource(),
         (data: ArrayBuffer, save: boolean): void => {
           const session = this.session;
           if (!session || session.data !== this.profile || !this.offline()) throw new Error('stale');
@@ -770,10 +835,11 @@ struct Index {
       const selected = await new picker.DocumentViewPicker(this.context).select({ maxSelectNumber: 1 });
       if (!selected.length) return;
       const data = readProfile(selected[0]);
+      const scope = selectionScope('document', selected[0], hashText);
       this.busy = false;
       if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
       if (!current) {
-        this.accept(data, true);
+        this.accept(data, true, false, scope);
         return;
       }
       const counts = this.inspect(data);
@@ -785,8 +851,8 @@ struct Index {
         secondaryButton: { value: '确认替换', action: () => {
           try {
             if (this.editing || current !== this.session || !this.offline()) throw new Error('stale');
-            replaceFile(this.context.cacheDir + PROFILE, data);
-            this.publish(new ProfileSession(data, false), counts);
+            replaceFile(this.context.cacheDir + PROFILE, data, scope);
+            this.publish(new ProfileSession(data, false), counts, scope);
           } catch (_) {
             this.feedback = '无法导入，已保留当前配置。';
           }
@@ -805,6 +871,14 @@ struct Index {
     this.inspecting = 0;
     this.dnsPending = false;
     this.dnsReply = '';
+  }
+
+  private launchFailed(): boolean {
+    try {
+      return !!this.launchId && fs.readTextSync(this.context.cacheDir + LAUNCH_FAILED) === this.launchId;
+    } catch {
+      return false;
+    }
   }
 
   private refresh(): void {
@@ -836,6 +910,10 @@ struct Index {
       if ((this.vpnAction === '正在连接') === (this.view !== null)) {
         this.vpnAction = '';
         this.vpnError = '';
+      } else if (this.vpnAction === '正在连接' && this.launchFailed()) {
+        this.vpnAction = '';
+        this.vpnError = this.selections?.names.length ? '无法启动，已保存的策略组或成员可能已失效。请在「策略」检查或清除此配置的选择。' :
+          '运行配置未通过 VPN 启动检查。';
       } else if (!this.vpnError && Date.now() > this.vpnDeadline) {
         this.vpnError = this.view ? '系统 VPN 断开超时。' : '未收到系统 VPN 的实时采样。';
       }
@@ -902,13 +980,19 @@ struct Index {
     this.vpnError = '';
     this.busy = true;
     let staged = false;
+    let checkingSelections = false;
     try {
       if (start) {
         const source = this.profile;
-        const current = this.managed ? this.readCopy() : readProfile(this.context.cacheDir + PROFILE);
+        const current = this.currentSource();
         if (!source || !sameBytes(source, current)) throw new Error('stale source');
         const runtime = this.runtime(source, this.readDns());
-        const want = reviewedWant(runtime.bytes, runtime.routing);
+        checkingSelections = true;
+        const saved = readSelections(this.context.filesDir, this.sourceScope);
+        if (!this.selections?.matches(saved)) throw new Error('stale selections');
+        this.launchId = util.generateRandomUUID();
+        const want = reviewedWant(runtime.bytes, runtime.routing, saved, this.sourceRevision, this.launchId);
+        checkingSelections = false;
         replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes);
         staged = true;
         await vpnExtension.startVpnExtensionAbility(want);
@@ -920,7 +1004,8 @@ struct Index {
       if (staged) {
         try { fs.unlinkSync(this.context.cacheDir + RUNTIME); } catch (_) { /* Already consumed. */ }
       }
-      this.vpnError = start && !staged ? '运行配置生成失败，请检查配置原文和本机设置。' : '系统 VPN 请求失败或授权被拒绝。';
+      this.vpnError = checkingSelections ? '已保存的选择有变化或已损坏，请在「策略」重新读取或清除。' :
+        start && !staged ? '运行配置生成失败，请检查配置原文和本机设置。' : '系统 VPN 请求失败或授权被拒绝。';
     } finally {
       this.vpnDeadline = Date.now() + 2 * MAX_AGE;
       this.busy = false;
@@ -1161,9 +1246,37 @@ struct Index {
   }
 
   @Builder
+  selectionPanel() {
+    Column({ space: 10 }) {
+      SectionTitle({ title: '下次连接', label: 'SAVED SELECTIONS' })
+      if (this.view && !this.boundToLive()) {
+        Detail({ value: '当前配置与 VPN 使用的版本不同，不能保存本次选择。' })
+      } else if (this.selections?.valid) {
+        Detail({ value: (this.managed ? this.openedSlot || '托管副本' : '导入文件') + ' / ' +
+          (this.selections.names.length ? '已保存 ' + this.selections.names.length + ' 个策略组' : '跟随配置') })
+        if (!this.view) {
+          ForEach(this.selections.names, (name: string) => {
+            Detail({ value: name + ' → ' + this.selections?.member(name) })
+          })
+        }
+      }
+      if (this.vpnError && !this.view) { Detail({ value: this.vpnError }) }
+      if (this.selectionMessage) { Detail({ value: this.selectionMessage }) }
+      if (!this.view && this.selections && (!this.selections.valid || this.selections.names.length > 0)) {
+        EfAction({ label: '清除此配置的选择', actionEnabled: !this.dnsLocked && !this.editing && !this.busy && !this.vpnAction,
+          onPress: () => this.reviewSelection() })
+      }
+      if (this.selectionMessage || this.vpnError) {
+        EfAction({ label: '重新读取选择', actionEnabled: !this.busy, onPress: () => this.loadSelections() })
+      }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   strategy() {
     Column({ space: 16 }) {
       this.routingPanel()
+      if (this.imported && !this.sampleOnly) { this.selectionPanel() }
       if (this.view) {
         Column({ space: 10 }) {
           SectionTitle({ title: '策略组', label: 'POLICY GROUPS' })
@@ -1183,6 +1296,13 @@ struct Index {
             Column({ space: 8 }) {
               SectionTitle({ title: g.name })
               Detail({ value: `${g.kind} / 当前 ${g.now}` })
+              if (g.kind === 'select' && this.boundToLive() && this.selections?.valid) {
+                Detail({ value: '下次连接 / ' + (this.selections.member(g.name) || '跟随配置') })
+                if (this.selections.member(g.name) !== g.now) {
+                  EfAction({ label: '保存当前成员', actionEnabled: !this.pending && !this.busy && !this.vpnAction,
+                    onPress: () => this.reviewSelection(g) })
+                }
+              }
               ForEach(this.members(g), (m: Member) => {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
@@ -1196,7 +1316,7 @@ struct Index {
                   Detail({ value: `${m.protocol || '策略成员'} / RTT ${this.latency(m.probe)}` })
                   Detail({ value: `握手 ${this.latency(m.handshake)} / EWMA ${this.latency(m.ewma)}` })
                   if (m.name !== g.now && g.kind === 'select') {
-                    EfAction({ label: '选择', actionEnabled: !this.pending, onPress: () => this.send('select', g.name, m.name, 0) })
+                    EfAction({ label: '临时切换', actionEnabled: !this.pending, onPress: () => this.send('select', g.name, m.name, 0) })
                   }
                 }.alignItems(HorizontalAlign.Start).record()
               })
@@ -1670,7 +1790,7 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 12 }) {
         SectionTitle({ title: '离线 TCP 路由模拟', label: 'OFFLINE TCP ROUTE SIMULATION' })
-        Detail({ value: this.imported ? '使用当前本地配置评估目标地址。' : '请先在「配置」导入文件。' })
+        Detail({ value: this.imported ? '使用配置默认成员模拟，不含临时和已保存的选择。' : '请先在「配置」导入文件。' })
         TextInput({ placeholder: '域名或 IP 地址', text: this.host }).fieldStyle()
           .accessibilityText('域名或 IP 地址').onChange((value: string) => {
             this.host = value;
