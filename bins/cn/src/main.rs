@@ -212,10 +212,15 @@ enum DnsAction {
     /// Find the first address for a name through an explicit numeric resolver.
     Query {
         name: String,
-        #[arg(long, value_name = "IP:PORT")]
-        resolver: SocketAddr,
-        /// Query just A or AAAA. Omit for the original first-address lookup.
-        #[arg(long = "type", value_parser = ["A", "AAAA", "a", "aaaa"])]
+        #[arg(long, value_name = "IP:PORT", required_unless_present = "http_controller", conflicts_with_all = ["http_controller", "secret"])]
+        resolver: Option<SocketAddr>,
+        /// Use the active DNS policy on an authenticated loopback controller.
+        #[arg(long, requires_all = ["secret", "record_type"])]
+        http_controller: Option<String>,
+        #[arg(long, requires = "http_controller")]
+        secret: Option<String>,
+        /// Query A or AAAA, or inspect an existing Fake-IP mapping with reverse.
+        #[arg(long = "type", value_parser = ["A", "AAAA", "a", "aaaa", "reverse"])]
         record_type: Option<String>,
     },
     /// Serve profile-defined DNS over UDP and TCP on loopback until interrupted.
@@ -1048,7 +1053,13 @@ fn run() -> Result<Option<Value>, String> {
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
         Command::Tui(args) => tui::run(args),
-        Command::Dns(DnsAction::Query { name, resolver, record_type }) => {
+        Command::Dns(DnsAction::Query { name, resolver, record_type, http_controller, secret }) => {
+            if http_controller.is_some() {
+                let controller = live_cli::ControllerArgs { control: None, http_controller, secret };
+                return live_cli::run_dns_query(&controller, &name, record_type.as_deref().ok_or("missing record type")?);
+            }
+            let resolver = resolver.ok_or("missing resolver")?;
+            if record_type.as_deref() == Some("reverse") { return Err("reverse requires --http-controller".into()); }
             if let Some(kind) = record_type {
                 use cn_dns::resolver::{query_ips, RecordType, UpstreamEndpoint};
                 let ty = if kind.eq_ignore_ascii_case("aaaa") { RecordType::AAAA } else { RecordType::A };
@@ -1056,12 +1067,14 @@ fn run() -> Result<Option<Value>, String> {
                 let mut id = [0u8; 2];
                 use ring::rand::SecureRandom;
                 ring::rand::SystemRandom::new().fill(&mut id).map_err(|_| "DNS request ID unavailable")?;
+                let started = std::time::Instant::now();
                 let (addresses, ttl) = tokio::runtime::Builder::new_current_thread().enable_all().build()
                     .map_err(|e| e.to_string())?
                     .block_on(query_ips(&endpoint, &name, ty, u16::from_be_bytes(id), Duration::from_secs(5)))
                     .map_err(|e| e.to_string())?;
                 return Ok(Some(json!({"name":name,"resolver":resolver,"type":kind.to_ascii_uppercase(),
-                    "address":addresses.first(),"addresses":addresses,"ttl":ttl})));
+                    "address":addresses.first(),"addresses":addresses,"ttl":(!addresses.is_empty()).then_some(ttl),
+                    "source":"explicit", "elapsed_ms":started.elapsed().as_millis()})));
             }
             // All routes point at the selected resolver, including domestic and MagicDNS names.
             let endpoint = resolver.to_string();

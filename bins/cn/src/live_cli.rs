@@ -1433,6 +1433,28 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
     })?
 }
 
+pub(crate) fn run_dns_query(args: &ControllerArgs, name: &str, kind: &str) -> Result<Option<Value>, String> {
+    let client = LiveClient::from_args(args)?;
+    let (addr, secret) = settings_controller(&client)?;
+    let ty = if kind == "reverse" { "reverse" } else if kind.eq_ignore_ascii_case("a") { "A" } else { "AAAA" };
+    let request = json!({"name":name, "type":ty});
+    let (code, body) = block_on_cli(LiveClient::http_call(
+        addr, Some(secret), "POST", "/v2/dns/query", Some(&request), DEFAULT_CTRL_TIMEOUT,
+    ))?.map_err(|_| "DNS controller unavailable")?;
+    match code {
+        200 if ty == "reverse" && body["status"] == "ok" && body["source"] == "fake_ip_pool" =>
+            Ok(Some(json!({"status":"ok", "source":"fake_ip_pool", "domain":body["domain"]}))),
+        200 if body["type"] == ty && body["addresses"].is_array()
+            && matches!(body["status"].as_str(), Some("ok" | "blocked" | "no_records")) =>
+            Ok(Some(json!({"name":name, "type":ty, "status":body["status"], "source":body["source"],
+                "addresses":body["addresses"], "ttl":body["ttl"], "elapsed_ms":body["elapsed_ms"], "fake_ip":body["fake_ip"]}))),
+        401 | 403 => Err("DNS controller authorization required".into()),
+        409 => Err("no active DNS policy".into()),
+        504 => Err("DNS query timed out".into()),
+        _ => Err("DNS query failed".into()),
+    }
+}
+
 pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
     let selection_pair: Option<(String, String)> = match (&args.group, &args.select) {
         (None, None) => None,

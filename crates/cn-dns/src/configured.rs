@@ -954,6 +954,24 @@ mod hosts_tests {
     }
 
     #[tokio::test]
+    async fn diagnostics_obey_aaaa_and_never_allocate_a_mapping() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let config = DnsConfig {
+            ipv6: false,
+            fake_ip_enabled: true,
+            nameserver_policy: [("v6.test".into(), socket.local_addr().unwrap().to_string())].into(),
+            ..Default::default()
+        };
+        let dns = SharedDns::from_config(&config).unwrap();
+        let report = dns.inspect_addresses("v6.test", RecordType::AAAA).await.unwrap();
+        assert_eq!(report.source, "aaaa_disabled");
+        assert_eq!(report.ttl, None);
+        assert!(report.addresses.is_empty());
+        assert_eq!(dns.fake_ip_count(), 0);
+        assert_eq!(socket.try_recv_from(&mut [0; 512]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[tokio::test]
     async fn routing_alias_uses_same_policy_for_a_then_optional_aaaa() {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let mut config = DnsConfig {
