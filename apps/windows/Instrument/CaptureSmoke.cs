@@ -38,6 +38,14 @@ public sealed partial class MainWindow
             await StartVerified(true);
             if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || dnsSummary != check.Summary)
                 throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
+            await SwitchMode("direct");
+            if (HeroMode.Text != "DIRECT" || !QuickSaveMode.IsEnabled || dns.Mode != null ||
+                (string?)Modes.SelectedItem != "direct") throw new InvalidDataException("Temporary shortcut state mismatch");
+            await SwitchMode("direct", persist: true);
+            await SwitchMode("rule");
+            if (HeroMode.Text != "RULE" || dns.Mode != "direct" || dns.Ipv6 != false || DnsDirty ||
+                !ModeReading.Text.Contains("direct") || !QuickState.Text.Contains("direct"))
+                throw new InvalidDataException("Saved and live modes must remain distinct");
             var versions = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
             if ((string?)versions["last_applied"] != managedBase || managedBase == null)
                 throw new InvalidDataException("Missing managed startup checkpoint");
