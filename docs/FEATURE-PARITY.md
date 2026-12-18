@@ -58,6 +58,8 @@ Seed the private cache with `cn sub update --profile P --state-dir DIR` (add `--
 
 Use the same `--state-dir DIR` with `cn sub list`, `cn profile inspect`, `cn trace` and `cn proxy serve`. Serving starts from the cache. With `--refresh-providers`, positive intervals schedule background refreshes in seconds; zero disables scheduling. Surge `policy-path` sources use names `surge-1`, `surge-2`, etc. and a daily interval.
 
+`cn sub list` reports `health` offline: `ok` after a successful update, `stale` when a refresh failed but the same source has a previous cache, or `failed` when no matching cache is available. `last_success_at` and `last_error_at` are Unix seconds or null. `last_error` is `network`, `timeout`, `http`, `file`, `too_large`, `invalid_payload` or `storage`, never a URL or response body. A failed refresh leaves the old payload in place. Retry with `cn sub update --profile P --state-dir DIR --provider NAME`; a successful manual or scheduled refresh clears the error.
+
 ## 4. DNS
 
 | Feature | Surge / Egern | ClashNext | Evidence | Phase |
