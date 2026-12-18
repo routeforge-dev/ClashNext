@@ -38,6 +38,20 @@ public sealed class Runtime : IDisposable
         catch { return "驱动或 IPv4 / IPv6 出口不可用"; }
     }
 
+    public static bool IsPreferredGateway(uint expected,
+        IEnumerable<(uint Index, uint RouteMetric, uint LinkMetric)> routes)
+    {
+        ulong lowest = ulong.MaxValue;
+        uint preferred = 0;
+        foreach (var (index, route, link) in routes)
+        {
+            ulong metric = (ulong)route + link;
+            if (metric < lowest) { lowest = metric; preferred = index; }
+            else if (metric == lowest) preferred = 0;
+        }
+        return expected != 0 && preferred == expected;
+    }
+
     // Presence is necessary, not sufficient: TunRoutes also checks both best routes and adapters.
     public static string? MissingDefaultRoute(bool ipv4, bool ipv6) => (ipv4, ipv6) switch
     {

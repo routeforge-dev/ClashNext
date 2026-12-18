@@ -143,6 +143,23 @@ internal sealed class TunRoutes : IDisposable
         (family == V4 ? device.Supports(NetworkInterfaceComponent.IPv4) && device.GetIPProperties().GetIPv4Properties()?.Index == index :
             device.Supports(NetworkInterfaceComponent.IPv6) && device.GetIPProperties().GetIPv6Properties()?.Index == index);
 
+    private static void CheckPreferred(Route gateway, Route[] table)
+    {
+        IEnumerable<(uint Index, uint RouteMetric, uint LinkMetric)> Candidates()
+        {
+            foreach (var row in table)
+            {
+                if (row.Prefix != 0 || row.Luid == 0) continue;
+                var link = new Link { Family = gateway.Network.Family, Luid = row.Luid };
+                Check(GetIpInterfaceEntry(ref link));
+                if (link.Index != row.Index) throw new IOException("Default interface changed");
+                yield return (row.Index, row.Metric, link.Metric);
+            }
+        }
+        if (!Runtime.IsPreferredGateway(gateway.Index, Candidates()))
+            throw new EgressUnavailable("默认出口发生变化或存在等价网关，请重新确认网络");
+    }
+
     private uint Inspect(ushort family, string local, string dns, string probe, string second)
     {
         var table = Table(family);
@@ -155,6 +172,7 @@ internal sealed class TunRoutes : IDisposable
         if (index == 0 || index != Best(second)) throw new InvalidOperationException("Ambiguous egress");
         var gateway = table.Single(r => r.Prefix == 0 && r.Index == index && r.Luid != 0 &&
             r.NextHop.Family == family && !r.NextHop.Unspecified);
+        CheckPreferred(gateway, table);
         originals.Add((gateway, before.Single(n => IsEgress(n, family, index)).Id));
         return index;
     }
@@ -234,6 +252,7 @@ internal sealed class TunRoutes : IDisposable
         {
             var row = gateway;
             Check(GetIpForwardEntry2(ref row));
+            CheckPreferred(gateway, Table(gateway.Network.Family));
             if (row.Index != gateway.Index || row.Luid != gateway.Luid || !row.NextHop.Equals(gateway.NextHop) ||
                 !devices.Any(n => n.Id == id && IsEgress(n, gateway.Network.Family, gateway.Index)))
                 throw new IOException("Egress changed");
