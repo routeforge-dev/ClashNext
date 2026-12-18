@@ -64,11 +64,12 @@ Use the same `--state-dir DIR` with `cn sub list`, `cn profile inspect`, `cn tra
 
 | Feature | Surge / Egern | ClashNext | Evidence | Phase |
 | --- | --- | --- | --- | --- |
-| UDP / TCP, DoT, DoH (HTTP/1.1) | Yes / Yes | **Have.** Upstreams must be IP addresses. | `cn-dns/src/resolver.rs:43-128` | — |
+| UDP / TCP, DoT, DoH (HTTP/1.1) | Yes / Yes | **Have.** Encrypted upstreams may use hostnames with explicit numeric bootstrap servers. | `cn-dns/src/resolver.rs` | — |
 | DoQ, DoH3, hostname upstreams | Yes / Yes | **Have.** Supported upstreams are `quic://host[:853]` (RFC 9250 DoQ) and `h3://host[:443]/path` (DoH over HTTP/3, using the workspace h3/h3-quinn). `tls://` and `https://` upstreams may also name a host. Hostnames resolve only through the IP-only `default-nameserver` list; a hostname upstream without one is rejected at load. Surge imports plain `dns-server` IPs as that bootstrap list. DoQ and DoH3 reuse one live session per configured endpoint, opening a stream per query. A reported network change invalidates bootstrap answers and cached sessions without clearing live Fake-IP mappings. | `cn-dns/src/resolver.rs` | F6 |
 | Per-domain nameserver | Yes / Yes | **Have.** `nameserver-policy` and Surge `[Host] server:` accept every upstream type, including DoQ, DoH3 and hostname upstreams. The three-way proxy / direct / tailnet split remains the default. | `cn-dns/src/configured.rs` | F6 |
 | Fake-IP range and exclusions | Yes / Yes | **Have** | `configured.rs:134-157` | — |
-| `[Host]` local mapping | Yes / Yes | **Missing.** The field exists, but the listener rejects it. | `configured.rs:105` | F1 |
+| `[Host]` local mapping | Yes / Yes | **Have.** Exact names precede the longest wildcard suffix. Addresses and aliases are supported. Edited overrides reject cycles and equivalent duplicate keys even with DNS off. | `cn-dns/src/configured.rs`, `bins/cn/tests/runtime_settings.rs` | F1 |
+| Native DNS settings and queries | Yes / Yes | **Partial.** Per-key overrides and inheritance are separate from A/AAAA queries and read-only Fake-IP lookups on the active session. Device VPN acceptance is pending. | [Client contract](CLIENT-CONTRACT.md) | F6 |
 
 ## 5. Request layer
 
