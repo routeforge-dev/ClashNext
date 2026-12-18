@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch } from '../entry/src/main/ets/SourceEdit.ts';
+import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
+  checkedSelection, SELECTION_LIMIT, unpackImport } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 
@@ -80,6 +81,104 @@ test('VPN startup consumes exactly the reviewed bytes and fails closed on stale 
   for (const invalid of ['', 'x', '0'.repeat(63), 'f'.repeat(65)]) {
     assert.throws(() => verifiedLaunch(base, invalid, unexpected), /stale launch/);
   }
+});
+
+const sourceHash = text => digest(bytes(text));
+const sourceA = selectionScope('document', 'file://picker/a', sourceHash);
+const sourceB = selectionScope('document', 'file://picker/b', sourceHash);
+const decodePins = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+const selections = (scope, data = bytes('{}')) => new Selections(scope, data, decodePins);
+
+test('document identity survives edited bytes and restart; copies and equal documents do not share selections', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-selection-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const copy = selectionScope('copy', 'a', sourceHash);
+  const managed = selectionScope('copy', '', sourceHash);
+  const legacy = unpackImport(base, sourceHash, decodePins);
+  assert.equal(new Set([sourceA, sourceB, copy, managed, legacy.scope]).size, 5);
+  assert.equal(legacy.data, base);
+  assert.throws(() => selectionScope('copy', '../escape', sourceHash));
+  assert.throws(() => selections('../elsewhere'));
+  assert.throws(() => unpackImport(bytes('\0short'), sourceHash, decodePins));
+  const path = scope => join(dir, scope + '.json');
+  const read = scope => {
+    const data = readFileSync(path(scope));
+    return selections(scope, data.buffer.slice(data.byteOffset, data.byteOffset + data.length));
+  };
+  const commit = (original, data) => {
+    const target = path(original.scope);
+    return original.save(selections(original.scope, data), offline, () => read(original.scope), candidate => {
+      writeFileSync(target + '.tmp', new Uint8Array(candidate), { mode: 0o600 });
+      renameSync(target + '.tmp', target);
+    });
+  };
+  for (const scope of [sourceA, sourceB, copy]) writeFileSync(path(scope), '{}');
+  const a = read(sourceA);
+  const pinned = commit(a, a.pin('出口', '香港', bytes));
+  commit(pinned, pinned.pin('media', 'Japan', bytes));
+  const b = read(sourceB);
+  commit(b, b.pin('出口', 'Tokyo', bytes));
+  for (const profile of [base, next]) {
+    const cached = Buffer.concat([Buffer.from('\0' + sourceA), Buffer.from(profile)]);
+    const reopened = unpackImport(Uint8Array.from(cached).buffer, sourceHash, decodePins);
+    assert.deepEqual(reopened.data, profile);
+    assert.equal(reopened.scope, selectionScope('document', 'file://picker/a', sourceHash));
+    assert.deepEqual(JSON.parse(decodePins(read(reopened.scope).launch())), { 出口: '香港', media: 'Japan' });
+  }
+  assert.deepEqual(JSON.parse(decodePins(read(copy).launch())), {});
+  assert.throws(() => commit(pinned, bytes('{}')), /stale/);
+  assert.equal(read(sourceA).member('media'), 'Japan');
+  commit(read(sourceA), bytes('{}'));
+  assert.equal(read(sourceB).member('出口'), 'Tokyo');
+  assert.equal(decodePins(read(sourceA).launch()), '{}');
+});
+
+test('launch rejects changed selection bytes, missing members, automatic groups and unexpected DIRECT', () => {
+  const saved = selections(sourceA, bytes('{"route":"node"}'));
+  const expected = digest(saved.launch());
+  assert.throws(() => verifiedLaunch(bytes('{}'), expected, digest), /stale launch/);
+  const group = { name: 'route', kind: 'select', now: 'node', all: ['DIRECT', 'node'] };
+  saved.verify({ route: group });
+  for (const changed of [undefined, { ...group, kind: 'fallback' }, { ...group, now: 'DIRECT' },
+    { ...group, name: 'other' }, { ...group, all: ['DIRECT'] }]) {
+    assert.throws(() => saved.verify({ route: changed }), /not applied/);
+  }
+  const switched = { ...group, now: 'DIRECT' };
+  checkedSelection(switched, 'route', 'DIRECT');
+  assert.equal(saved.member('route'), 'node');
+  assert.throws(() => checkedSelection(group, 'route', 'DIRECT'), /not applied/);
+});
+
+test('broken records cannot launch or merge but can be explicitly reset at the reviewed revision', () => {
+  const clean = selections(sourceA);
+  const exact = '中'.repeat(Math.floor((SELECTION_LIMIT - 8) / 3));
+  assert.equal(clean.pin('a', exact + 'xx', bytes).byteLength, SELECTION_LIMIT);
+  assert.throws(() => clean.pin('a', exact + '中', bytes), /large/);
+  for (const invalid of ['', 'null', '[]', '{"a":"old","a":"DIRECT"}', '{"a":null}', '{"a":42}',
+    '{"a":""}', '{"":"x"}', '{"a":"https://secret.test"}', '{"a":"token=secret"}',
+    '{"a":"' + exact + '中"}']) {
+    const damaged = selections(sourceA, bytes(invalid));
+    assert.throws(() => damaged.launch(), /invalid/);
+    assert.throws(() => damaged.pin('other', 'new', bytes), /invalid/);
+    let disk = damaged;
+    damaged.save(clean, offline, () => disk, value => { disk = selections(sourceA, value); });
+    assert.equal(decodePins(disk.launch()), '{}');
+  }
+  assert.throws(() => selections(sourceA, Uint8Array.of(255).buffer).launch(), /invalid/);
+});
+
+test('selection confirmation rejects session changes, stale writes, and a mismatching readback', () => {
+  const first = selections(sourceA);
+  const pin = selections(sourceA, first.pin('route', 'node', bytes));
+  assert.throws(() => first.save(pin, () => false, unexpected, unexpected), /stale/);
+  assert.throws(() => first.save(selections(sourceB), offline, unexpected, unexpected), /stale/);
+  assert.throws(() => first.save(pin, offline, () => selections(sourceB), unexpected), /stale/);
+  let disk = first;
+  assert.throws(() => first.save(pin, offline, () => disk, () => {
+    disk = selections(sourceA, bytes('{"route":"other"}'));
+  }), /readback/);
+  assert.equal(disk.member('route'), 'other');
+  assert.throws(() => first.save(pin, offline, () => disk, unexpected), /stale/);
 });
 
 test('cancel and create leave an external session without overwrite authority', () => {

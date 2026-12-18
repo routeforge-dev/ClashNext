@@ -1,4 +1,5 @@
 import { DnsRequest } from './DnsQuery';
+import { SelectedGroup } from './SourceEdit';
 
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
@@ -29,13 +30,14 @@ export interface Connection {
 export interface ConnectionRow extends Connection { exit: string }
 interface RequestSample { protocol: string; method?: string | null; status?: number | null; connection_id: number }
 export interface View {
+  selectionScope?: string;
+  sourceRevision?: string;
   classified?: number[];
   recentRequests?: string[];
   session: string; sampled: number; mode: string; groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
 }
-interface RawGroup { name: string; kind: string; now: string; all: string[] }
 interface Exit { exit_ip: string; asn: string | null; observed_unix_ms: number }
 interface RawNode { exit_observation: Exit | null; protocol: string; probe_rtt_ms: number | null; handshake_rtt_ms: number | null; ewma_rtt_ms: number | null }
 interface Takeover { tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[] }
@@ -59,7 +61,7 @@ export interface Snapshot {
   schema_version: number; origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
   capabilities?: RuntimeCapabilities;
   requests?: RequestSample[];
-  rule_count: number; traffic: Traffic; counts: Counts; mode: string; groups: Record<string, RawGroup>; group_order: string[];
+  rule_count: number; traffic: Traffic; counts: Counts; mode: string; groups: Record<string, SelectedGroup>; group_order: string[];
   nodes: Record<string, RawNode>; connections: Connection[];
 }
 

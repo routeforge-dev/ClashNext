@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-bool pump_prepare(const uint8_t *profile, size_t length);
+bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selections, size_t selections_len);
 bool pump_start(int fd);
 char *pump_snapshot(void);
 uint64_t pump_running_handle(void);

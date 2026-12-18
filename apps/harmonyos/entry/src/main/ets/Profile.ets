@@ -2,6 +2,7 @@ import util from '@ohos.util';
 import fs from '@ohos.file.fs';
 import Want from '@ohos.app.ability.Want';
 import cryptoFramework from '@ohos.security.cryptoFramework';
+import { checkedScope, ImportedProfile, Selections, unpackImport, sameBytes } from './SourceEdit';
 
 export const BUNDLE: string = 'zone.routeforge.clashnext';
 export const VPN_WANT: Want = { bundleName: BUNDLE, abilityName: 'ClashNextVpn' };
@@ -9,6 +10,7 @@ export const PROFILE = '/profile.yaml';
 export const RUNTIME = '/vpn-runtime.yaml';
 export const DNS_SETTINGS = '/dns-settings.json';
 export const OBSERVATION = '/vpn-observation.txt';
+export const LAUNCH_FAILED = '/vpn-launch-failed';
 const MAX_BYTES: number = 8 * 1024 * 1024;
 
 export function revisionOf(data: ArrayBuffer): string {
@@ -19,9 +21,55 @@ export function revisionOf(data: ArrayBuffer): string {
   return revision;
 }
 
-export function reviewedWant(runtime: ArrayBuffer, routing: string): Want {
+export function encodeText(text: string): ArrayBuffer {
+  return new util.TextEncoder().encodeInto(text).buffer;
+}
+
+export function decodeText(data: ArrayBuffer): string {
+  const text = util.TextDecoder.create('utf-8', { fatal: true, ignoreBOM: true }).decodeToString(new Uint8Array(data));
+  if (!sameBytes(data, encodeText(text))) throw new Error('encoding');
+  return text;
+}
+
+export function hashText(text: string): string {
+  return revisionOf(encodeText(text));
+}
+
+export function reviewedWant(runtime: ArrayBuffer, routing: string, saved: Selections,
+  sourceRevision: string, launchId: string): Want {
   return { bundleName: BUNDLE, abilityName: 'ClashNextVpn',
-    parameters: { runtimeRevision: revisionOf(runtime), routingMode: routing } };
+    parameters: { runtimeRevision: revisionOf(runtime), routingMode: routing, launchId: launchId,
+      selectionScope: saved.scope, sourceRevision: sourceRevision, selectionRevision: revisionOf(saved.launch()) } };
+}
+
+export function readImport(path: string): ImportedProfile {
+  const imported = unpackImport(readProfile(path, MAX_BYTES + 65), hashText, decodeText);
+  if (imported.data.byteLength > MAX_BYTES) throw new Error('invalid import');
+  return imported;
+}
+
+export function readSelections(dir: string, scope: string): Selections {
+  const path = dir + '/selections-' + checkedScope(scope) + '.json';
+  if (!fs.accessSync(path)) return new Selections(scope, encodeText('{}'), decodeText);
+  const stat = fs.lstatSync(path);
+  if (!stat.isFile()) throw new Error('invalid selection file');
+  return new Selections(scope, stat.size === 0 ? new ArrayBuffer(0) : readProfile(path), decodeText);
+}
+
+export function saveSelections(dir: string, original: Selections, next: Selections,
+  current: () => boolean, published: () => void): Selections {
+  // Lock a stable inode: the JSON inode is replaced on each commit.
+  const lock = fs.openSync(dir + '/selections.lock', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+  try {
+    lock.tryLock(true);
+    return original.save(next, current, (): Selections => readSelections(dir, original.scope),
+      (bytes: ArrayBuffer): void => {
+        replaceFile(dir + '/selections-' + checkedScope(original.scope) + '.json', bytes);
+        published();
+      });
+  } finally {
+    fs.closeSync(lock);
+  }
 }
 
 export function readProfile(path: string, limit: number = MAX_BYTES): ArrayBuffer {
@@ -42,12 +90,15 @@ export function readProfile(path: string, limit: number = MAX_BYTES): ArrayBuffe
 }
 
 // Both abilities use the entry module's sandbox. Rename publishes a complete file.
-export function replaceFile(path: string, data: ArrayBuffer | string): void {
-  const temp = path + '.tmp';
+export function replaceFile(path: string, data: ArrayBuffer | string, importScope?: string): void {
+  const temp = path + '.' + util.generateRandomUUID() + '.tmp';
   try {
     const file = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
     try {
-      const bytes = typeof data === 'string' ? new util.TextEncoder().encodeInto(data).buffer : data;
+      if (importScope !== undefined && fs.writeSync(file.fd, encodeText('\0' + checkedScope(importScope))) !== 65) {
+        throw new Error('Incomplete import header.');
+      }
+      const bytes = typeof data === 'string' ? encodeText(data) : data;
       if (fs.writeSync(file.fd, bytes) !== bytes.byteLength) {
         throw new Error('Incomplete private file write.');
       }
