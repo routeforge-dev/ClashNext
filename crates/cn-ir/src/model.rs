@@ -912,6 +912,10 @@ impl RuleSpec {
         self.render(!self.target.is_empty())
     }
 
+    pub fn selector_line(&self) -> String {
+        self.render(false)
+    }
+
     fn render(&self, top: bool) -> String {
         let mut line = serde_json::to_value(self.rule_type)
             .unwrap()

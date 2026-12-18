@@ -5,7 +5,7 @@ use cn_ir::{
     modules::{apply, parse, ModuleOverlay},
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::{BTreeMap, HashSet}, fs, io::{Read, Write}, path::PathBuf};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -32,22 +32,29 @@ pub enum Action {
         state_dir: Option<PathBuf>,
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Report precedence conflicts without writing or printing a runtime profile.
+        #[arg(long, conflicts_with = "output")]
+        preview: bool,
     },
 }
 
 fn arguments(raw: &[String]) -> Result<BTreeMap<String, String>, String> {
-    raw.iter()
-        .map(|pair| {
-            pair.split_once('=')
-                .map(|(k, v)| (k.trim().to_owned(), v.to_owned()))
-                .filter(|(k, _)| !k.is_empty())
-                .ok_or_else(|| "--arg expects NAME=VALUE".to_string())
-        })
-        .collect()
+    let mut result = BTreeMap::new();
+    for pair in raw {
+        let (key, value) = pair.split_once('=').ok_or("--arg expects NAME=VALUE")?;
+        let key = key.trim();
+        if key.is_empty() { return Err("--arg expects NAME=VALUE".into()); }
+        if result.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err("duplicate module argument".into());
+        }
+    }
+    Ok(result)
 }
 
 fn load(path: &PathBuf, args: &BTreeMap<String, String>) -> Result<ModuleOverlay, String> {
-    let text = fs::read_to_string(path).map_err(|_| "cannot read module".to_string())?;
+    let mut text = String::new();
+    fs::File::open(path).and_then(|f| f.take(1024 * 1024 + 1).read_to_string(&mut text))
+        .map_err(|_| "cannot read module")?;
     parse(&text, args).map_err(|e| e.to_string())
 }
 
@@ -77,6 +84,7 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
             args,
             state_dir,
             output,
+            preview,
         } => {
             let args = arguments(&args)?;
             let overlays = modules
@@ -88,8 +96,24 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
                 .unwrap_or(profile_dir(&profile))
                 .to_path_buf();
             let mut ir = load_cached(format, &read_profile(&profile)?, &profile, &state)?;
+            let mut conflicts = Vec::new();
+            if preview {
+                let mut hosts: HashSet<&str> = ir.dns.hosts.keys().map(String::as_str).collect();
+                let mut rules = HashSet::new();
+                rules.extend(ir.rules.iter().map(|rule| rule.selector_line()));
+                for (index, overlay) in overlays.iter().enumerate() {
+                    let host_count = overlay.hosts.keys().filter(|k| !hosts.insert(k.as_str())).count();
+                    let rule_count = overlay.rules.iter().filter(|r| !rules.insert(r.selector_line())).count();
+                    conflicts.push(json!({"module":index + 1, "host_overrides":host_count,
+                        "duplicate_rule_selectors":rule_count, "deferred":overlay.deferred}));
+                }
+            }
             apply(&mut ir, &overlays).map_err(|e| e.to_string())?;
             let rendered = export_clash_yaml(&ir).map_err(|e| e.to_string())?;
+            if preview {
+                return Ok(Some(json!({"status":"preview", "modules":overlays.len(),
+                    "rules":ir.rules.len(), "hosts":ir.dns.hosts.len(), "precedence":conflicts})));
+            }
             let deferred: BTreeMap<String, usize> = overlays
                 .iter()
                 .flat_map(|o| o.deferred.clone())
@@ -99,8 +123,11 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
                 });
             match output {
                 Some(path) => {
-                    fs::write(&path, rendered.as_bytes())
-                        .map_err(|_| "cannot write effective profile".to_string())?;
+                    let dir = profile_dir(&path);
+                    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "cannot stage effective profile")?;
+                    tmp.write_all(rendered.as_bytes()).and_then(|_| tmp.as_file().sync_all())
+                        .map_err(|_| "cannot write effective profile")?;
+                    tmp.persist_noclobber(&path).map_err(|_| "choose a new output path; existing files cannot be replaced")?;
                     Ok(Some(json!({
                         "modules": overlays.len(),
                         "rules": ir.rules.len(),

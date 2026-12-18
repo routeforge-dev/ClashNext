@@ -49,6 +49,22 @@ fn module_inspect_apply_priority_and_explain() {
     assert_eq!(inspect["mitm_hostnames"][0], "api.example");
     assert_eq!(inspect["deferred"]["URL Rewrite"], 1);
 
+    let review = cn(&["module", "apply", "--profile", &path("profile.yaml"), "--module",
+        &path("video.yaml"), "--module", &path("ads.sgmodule"), "--preview"]);
+    assert!(review.status.success());
+    let report: Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert_eq!(report["precedence"][0]["duplicate_rule_selectors"], 1);
+    assert_eq!(report["precedence"][1]["duplicate_rule_selectors"], 0);
+    assert!(!report.to_string().contains("video.example"));
+    assert!(!cn(&["module", "inspect", "--module", &path("ads.sgmodule"),
+        "--arg", "policy=DIRECT", "--arg", "policy=REJECT"]).status.success());
+    for existing in ["profile.yaml", "ads.sgmodule"] {
+        let before = fs::read(path(existing)).unwrap();
+        let result = cn(&["module", "apply", "--profile", &path("profile.yaml"), "--module",
+            &path("ads.sgmodule"), "--output", &path(existing)]);
+        assert!(!result.status.success());
+        assert_eq!(fs::read(path(existing)).unwrap(), before);
+    }
     let out = path("effective.yaml");
     let applied: Value = serde_json::from_slice(
         &cn(&[
