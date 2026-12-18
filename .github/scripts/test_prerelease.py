@@ -51,18 +51,22 @@ def items(endpoint, key=None):
 
 
 class Publication:
-    def __init__(self):
+    def __init__(self, *, review=False):
+        self.review = review
         self.repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
         self.repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
         self.commit = os.environ["RELEASE_COMMIT"]
-        self.tag = os.environ["RELEASE_TAG"]
+        self.tag = "" if review else os.environ["RELEASE_TAG"]
         self.mac_run_id = os.environ["MAC_RUN_ID"]
         self.ios_run_id = os.environ["IOS_RUN_ID"]
         self.harmony_run_id = os.environ["HARMONY_RUN_ID"]
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "Dispatch the publisher on main")
         require(re.fullmatch(r"[0-9a-f]{40}", self.commit), "Use a full lowercase commit SHA")
-        require(re.fullmatch(r"(?:test-)?v[0-9][A-Za-z0-9._-]{0,77}", self.tag), "Use a test-v* or v* tag")
-        subprocess.run(["git", "check-ref-format", f"refs/tags/{self.tag}"], check=True)
+        if review:
+            require(self.commit == os.environ["GITHUB_SHA"], "Review only the dispatched main SHA")
+        else:
+            require(re.fullmatch(r"(?:test-)?v[0-9][A-Za-z0-9._-]{0,77}", self.tag), "Use a test-v* or v* tag")
+            subprocess.run(["git", "check-ref-format", f"refs/tags/{self.tag}"], check=True)
         for run_id in (self.mac_run_id, self.ios_run_id, self.harmony_run_id):
             require(re.fullmatch(r"[1-9][0-9]{0,19}", run_id), "Use numeric distribution workflow run IDs")
         self.tag_push = self.tag.startswith("v")
@@ -150,8 +154,9 @@ class Publication:
     def validate(self, stage):
         require(subprocess.run(["git", "merge-base", "--is-ancestor", self.commit, os.environ["GITHUB_SHA"]]).returncode == 0,
                 "The selected commit must already be on main at dispatch")
-        self.check_tag()
-        self.check_release()
+        if not self.review:
+            self.check_tag()
+            self.check_release()
         mac = self.distribution_run(self.mac_run_id, "apple-distribution.yml")
         ios = self.distribution_run(self.ios_run_id, "apple-distribution.yml")
         harmony = self.distribution_run(self.harmony_run_id, "harmonyos-distribution.yml")
@@ -167,11 +172,12 @@ class Publication:
                                         (MAC, MAC + ".sha256", "dmg-proof.json"), mac_dir)
             ios_job = "iOS Store Edition Archive and TestFlight"
             ios_receipt = self.artifact(ios, ios_job, "clashnext-ios-ipa", (IOS, "SHA256SUMS"), ios_dir)
-            upload_receipt = self.artifact(ios, ios_job, "clashnext-ios-testflight-proof-{attempt}",
-                                           ("testflight-proof.json",), receipt_dir)
-            require(upload_receipt == ios_receipt, "IPA and TestFlight proof are from separate attempts")
+            if not self.review:
+                upload_receipt = self.artifact(ios, ios_job, "clashnext-ios-testflight-proof-{attempt}",
+                                               ("testflight-proof.json",), receipt_dir)
+                require(upload_receipt == ios_receipt, "IPA and TestFlight proof are from separate attempts")
+                verify_receipt(receipt_dir / "testflight-proof.json", ios_receipt, ios_dir / IOS)
             verify_receipt(mac_dir / "dmg-proof.json", mac_receipt, mac_dir / MAC)
-            verify_receipt(receipt_dir / "testflight-proof.json", ios_receipt, ios_dir / IOS)
             verify_hashes(mac_dir, (MAC,), MAC + ".sha256")
             verify_hashes(ios_dir, (IOS,))
             self.artifact(android, "Android debug import", "android-inspector",
@@ -187,6 +193,14 @@ class Publication:
                                         (HARMONY, "SHA256SUMS", "hap-proof.json"), harmony_dir)
             verify_receipt(harmony_dir / "hap-proof.json", hap_receipt, harmony_dir / HARMONY)
             verify_hashes(harmony_dir, (HARMONY,))
+            if self.review:
+                records = [(mac, mac_dir, MAC), (ios, ios_dir, IOS), (android, android_dir, APK),
+                           (win, win_dir, win_name), (linux, linux_dir, LINUX), (harmony, harmony_dir, HARMONY)]
+                manifest = {"commit": self.commit, "purpose": "private-artifact-review",
+                            "artifacts": [{"run": run["id"], "name": asset, "sha256": sha256(directory / asset)}
+                                          for run, directory, asset in records]}
+                (stage / "review.json").write_text(json.dumps(manifest, indent=2) + "\n")
+                return
             for directory, asset in ((mac_dir, MAC), (ios_dir, IOS), (android_dir, APK), (harmony_dir, HARMONY)):
                 shutil.move(directory / asset, stage / asset)
             bundle(stage / WIN_ASSET, win_dir, (win_name, *WINDOWS_SIG))
@@ -204,6 +218,7 @@ class Publication:
             f"Workflow evidence\n\n{runs}\n\nVerify the attached assets with `sha256sum -c SHA256SUMS`.\n")
 
     def publish(self, stage):
+        require(not self.review, "Private review cannot publish")
         expected = (*ASSETS, "SHA256SUMS")
         require({file.name for file in stage.iterdir()} == {*expected, "release-notes.md"}, "Unexpected staged files")
         require(all(file.is_file() and not file.is_symlink() and file.stat().st_size for file in stage.iterdir()),
@@ -273,11 +288,11 @@ def bundle(path, directory, names):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("validate", "publish"))
+    parser.add_argument("operation", choices=("review", "validate", "publish"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    publication = Publication()
-    if args.operation == "validate":
+    publication = Publication(review=args.operation == "review")
+    if args.operation in ("review", "validate"):
         publication.validate(args.directory)
     else:
         publication.publish(args.directory)
