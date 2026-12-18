@@ -21,6 +21,7 @@ pub enum Error {
     Io,
     Rejected,
     AppliedWithoutCheckpoint,
+    AppliedWithExternalChange,
     MissingCheckpoint,
 }
 
@@ -135,13 +136,14 @@ impl ProfileStore {
             return Err(Error::Conflict);
         }
         if expected.is_some() {
-            tmp.persist(path).map_err(|_| Error::Io)?;
+            tmp.persist(&path).map_err(|_| Error::Io)?;
         } else {
-            tmp.persist_noclobber(path).map_err(|e| match e.error.kind() {
+            tmp.persist_noclobber(&path).map_err(|e| match e.error.kind() {
                 ErrorKind::AlreadyExists => Error::Conflict,
                 _ => Error::Io,
             })?;
         }
+        if read(&path)?.as_deref() != Some(bytes) { return Err(Error::Conflict); }
         Ok(revision(bytes))
     }
 
@@ -158,7 +160,13 @@ impl ProfileStore {
         let tmp = self.stage(&bytes)?;
         if read(&path)?.as_deref() != Some(bytes.as_slice()) { return Err(Error::Conflict); }
         if !reload(&ir) { return Err(Error::Rejected); }
-        tmp.persist(checkpoint).map_err(|_| Error::AppliedWithoutCheckpoint)?;
+        tmp.persist(&checkpoint).map_err(|_| Error::AppliedWithoutCheckpoint)?;
+        if read(&checkpoint).map_err(|_| Error::AppliedWithoutCheckpoint)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(Error::AppliedWithoutCheckpoint);
+        }
+        if read(&path).map_err(|_| Error::AppliedWithExternalChange)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(Error::AppliedWithExternalChange);
+        }
         Ok(())
     }
 }
@@ -166,6 +174,22 @@ impl ProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_replace_during_apply_preserves_both_versions_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let revision = store.save(None, b"mode: rule\n").unwrap();
+        let changed = store.apply(&revision, |_| {
+            store.stage(b"mode: global\n").unwrap().persist(dir.path().join(SAVED)).unwrap();
+            true
+        });
+        assert_eq!(changed, Err(Error::AppliedWithExternalChange));
+        let reopened = ProfileStore::open(dir.path()).unwrap();
+        assert_eq!(reopened.saved().unwrap().unwrap().bytes(), b"mode: global\n");
+        assert_eq!(reopened.last_applied().unwrap().unwrap().revision(), revision);
+        assert_eq!(reopened.save(Some(&revision), b"mode: direct\n"), Err(Error::Conflict));
+    }
 
     #[test]
     fn rejection_and_restart_keep_the_last_applied_version() {

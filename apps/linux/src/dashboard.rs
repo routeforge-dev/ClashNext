@@ -1099,6 +1099,8 @@ impl Dashboard {
                                 }
                                 match outcome {
                                     Ok(()) => "已保存并应用托管配置。",
+                                    Err(cn_client::profile_store::Error::AppliedWithExternalChange) =>
+                                        "已应用审阅版本，但磁盘文件有变化。请重新读取后再编辑。",
                                     Err(cn_client::profile_store::Error::AppliedWithoutCheckpoint) =>
                                         "配置已生效，但无法保存恢复副本。",
                                     Err(_) => {
