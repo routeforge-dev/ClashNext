@@ -338,6 +338,7 @@ private val Phase.label: String get() = when (this) {
                                    open: () -> Unit, connect: () -> Unit, share: (String) -> Unit) {
     var page by navigation
     inspector.modePreview?.let { ModeConfirmation(it, vpn, inspector) }
+    inspector.selectionPreview?.let { SelectionConfirmation(it, inspector) }
     androidx.activity.compose.BackHandler(enabled = page == Page.More) { page = Page.Profile }
     val session = Tunnel.session
     val command: (Command) -> Unit = { session?.commands?.offer(it) }
@@ -1112,8 +1113,57 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     Reading("${s.field("engine")} · TUN ${if (takeover.getBoolean("tun_active")) "已启用" else "已关闭"}")
 }
 
+@Composable private fun SelectionConfirmation(edit: SelectionEdit, inspector: ProfileInspector) {
+    val choice = edit.choice
+    AlertDialog(onDismissRequest = inspector::dismissSelection,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { SectionTitle(if (choice == null) "清除本订阅的选择？" else "保存当前成员？", "POLICY GROUPS") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (choice == null) {
+                    Reading("下次连接跟随订阅，可能使用直连。其他订阅不受影响。")
+                } else {
+                    Text(choice.group, fontWeight = FontWeight.Bold)
+                    Reading("${edit.before.members?.get(choice.group) ?: "跟随订阅"} → ${choice.member}")
+                    Reading("仅用于本机的当前订阅，下次连接时恢复。")
+                }
+            }
+        },
+        confirmButton = { Action(if (choice == null) "确认清除" else "确认保存", primary = true) {
+            inspector.confirmSelection(edit)
+        } },
+        dismissButton = { Action("取消", onClick = inspector::dismissSelection) })
+}
+
+@Composable private fun SelectionStatus(inspector: ProfileInspector, saved: SelectionSnapshot?, offline: Boolean) {
+    if (inspector.selectionSource == null) return
+    val scope = rememberCoroutineScope()
+    if (inspector.selectionFeedback.isNotEmpty()) Text(inspector.selectionFeedback,
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    if (saved == null) {
+        Action("重新读取策略组选择", enabled = !inspector.busy) { scope.launch { inspector.refreshSelections() } }
+        return
+    }
+    val members = saved.members
+    when {
+        members == null -> Reading("本订阅的选择记录已损坏，无法启动。")
+        !offline -> Reading("切换仅本次生效 / 本订阅已保存 ${members.size} 项")
+        members.isEmpty() -> Reading("下次连接跟随订阅。")
+        else -> {
+            Reading("下次连接 / 本订阅已保存 ${members.size} 项")
+            members.forEach { (group, member) -> Reading("$group → $member") }
+        }
+    }
+    if (offline && members?.isEmpty() != true) {
+        Action("清除本订阅的选择", enabled = inspector.canChooseTakeover) { inspector.previewSelection(saved, null) }
+    }
+}
+
 @Composable private fun Routes(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit) {
     val s = vpn.snapshot
+    val source = inspector.selectionSource
+    LaunchedEffect(source, vpn.phase) { inspector.refreshSelections() }
+    val saved = inspector.selections?.takeIf { it.profile === source }
     val title = if (s == null) "路由模式" else "路由模式 · ${vpn.liveMode ?: "未采样"}"
     Panel(title, "ROUTING MODE") {
         if (s != null) {
@@ -1133,15 +1183,19 @@ internal fun settingChanges(diff: JSONObject): List<String> {
         val groups = s.getJSONObject("groups")
         val order = s.getJSONArray("group_order").strings()
         Panel("策略组", "POLICY GROUPS") {
+            SelectionStatus(inspector, saved, offline = false)
             if (order.isEmpty()) EmptyState("当前运行配置没有策略组。")
             order.forEach { key ->
                 val group = groups.getJSONObject(key)
                 Record(key) {
                     Reading("${group.field("kind")} / 当前成员 ${group.field("now")}")
                     if (group.field("kind") == "select") {
-                        var expanded by remember(key) { mutableStateOf(false) }
+                        val current = group.opt("now") as? String
+                        val pinned = saved?.members?.get(key)
+                        if (saved?.members != null) Reading("下次连接 / ${pinned ?: "跟随订阅"}")
+                        var expanded by remember(source, key) { mutableStateOf(false) }
                         Box {
-                            Action("切换 $key 的成员") { expanded = true }
+                            Action("切换 $key 的成员", enabled = !inspector.busy) { expanded = true }
                             DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 140.dp, max = 320.dp)) {
                                 group.getJSONArray("all").strings().forEach { member ->
                                     Action(member, Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1152,11 +1206,19 @@ internal fun settingChanges(diff: JSONObject): List<String> {
                                 }
                             }
                         }
+                        if (saved?.members != null && current != null) {
+                            Action("保存 $key 的当前成员", enabled = inspector.canChooseTakeover && pinned != current) {
+                                inspector.previewSelection(saved, Command.Select(key, current))
+                            }
+                        }
                     }
                 }
             }
         }
-    } else Panel("运行策略", "LIVE POLICY") { EmptyState("连接后可临时切换模式与策略组。") }
+    } else Panel("策略组", "POLICY GROUPS") {
+        if (source != null && vpn.phase == Phase.Offline) SelectionStatus(inspector, saved, offline = true)
+        else EmptyState("连接后可临时切换模式与策略组。")
+    }
 }
 
 @Composable private fun Connections(vpn: VpnState, command: (Command) -> Unit) {
