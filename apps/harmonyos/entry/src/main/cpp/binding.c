@@ -155,11 +155,13 @@ static napi_value trace(napi_env env, napi_callback_info info) {
 }
 
 static napi_value prepare(napi_env env, napi_callback_info info) {
-    napi_value arg, result;
-    size_t count = 1, length;
-    void *bytes;
-    if (napi_get_cb_info(env, info, &count, &arg, NULL, NULL) != napi_ok || count != 1 ||
-        !profile_arg(env, arg, &bytes, &length) || !pump_prepare(bytes, length))
+    napi_value args[3], result;
+    size_t count = 3, length, selections_len;
+    void *bytes, *selections;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        !profile_arg(env, args[0], &bytes, &length) ||
+        !profile_arg(env, args[1], &selections, &selections_len) || selections_len > 65536 ||
+        !pump_prepare(bytes, length, selections, selections_len))
         return error(env, "Unable to prepare TUN runtime");
     return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
 }

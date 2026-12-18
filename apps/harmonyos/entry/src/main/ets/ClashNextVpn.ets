@@ -2,8 +2,8 @@ import VpnExtensionAbility from '@ohos.app.ability.VpnExtensionAbility';
 import Want from '@ohos.app.ability.Want';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { BUNDLE, OBSERVATION, RUNTIME, readProfile, replaceFile, revisionOf, VPN_WANT } from './Profile';
-import { verifiedLaunch } from './SourceEdit';
+import { BUNDLE, LAUNCH_FAILED, OBSERVATION, RUNTIME, readProfile, readSelections, replaceFile, revisionOf, VPN_WANT } from './Profile';
+import { checkedSelection, checkedScope, verifiedLaunch } from './SourceEdit';
 import { checkedRouting } from './DnsSettings';
 import { queryDns } from './DnsQuery';
 
@@ -22,6 +22,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private timer: number = -1;
   private prepared: boolean = false;
   private expectedRouting: string = '';
+  private selectionScope: string = '';
+  private sourceRevision: string = '';
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
@@ -30,22 +32,32 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     const expected = want.parameters?.['runtimeRevision'];
     const routing = want.parameters?.['routingMode'];
     this.expectedRouting = typeof routing === 'string' ? routing : '';
-    this.setup = this.connect(typeof expected === 'string' ? expected : '');
+    const scope = want.parameters?.['selectionScope'];
+    const source = want.parameters?.['sourceRevision'];
+    const selections = want.parameters?.['selectionRevision'];
+    const launch = want.parameters?.['launchId'];
+    this.selectionScope = typeof scope === 'string' ? scope : '';
+    this.sourceRevision = typeof source === 'string' ? source : '';
+    this.setup = this.connect(typeof expected === 'string' ? expected : '',
+      typeof selections === 'string' ? selections : '', typeof launch === 'string' ? launch : '');
   }
 
   private record(message: string): void {
     replaceFile(this.context.cacheDir + OBSERVATION, new Date().toISOString() + '\n' + message);
   }
 
-  private async connect(expected: string): Promise<void> {
+  private async connect(expected: string, expectedSelections: string, launchId: string): Promise<void> {
     try {
       checkedRouting(this.expectedRouting, 'follow');
       const path = this.context.cacheDir + RUNTIME;
       const profile = verifiedLaunch(readProfile(path), expected, revisionOf);
       fs.unlinkSync(path);
-      core.prepare(profile);
+      checkedScope(this.sourceRevision);
+      const saved = readSelections(this.context.filesDir, this.selectionScope);
+      const selections = verifiedLaunch(saved.launch(), expectedSelections, revisionOf);
+      core.prepare(profile, selections);
       this.prepared = true;
-      this.checkedSnapshot();
+      saved.verify(this.checkedSnapshot().groups);
       this.connection = vpnExtension.createVpnConnection(this.context);
       const config: vpnExtension.VpnConfig = {
         addresses: [
@@ -78,6 +90,9 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     } catch (_) {
       if (!this.closing) {
         this.fail();
+        if (!this.connection && launchId) {
+          try { replaceFile(this.context.cacheDir + LAUNCH_FAILED, launchId); } catch { /* UI heartbeat expires. */ }
+        }
       }
     }
   }
@@ -97,7 +112,12 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     let reply: string;
     try {
       if (cmd.op === 'select') {
-        reply = core.selectGroup(cmd.group, cmd.member) ? '已切换。' : '运行时拒绝了本次选择。';
+        if (core.selectGroup(cmd.group, cmd.member)) {
+          checkedSelection(this.checkedSnapshot().groups[cmd.group], cmd.group, cmd.member);
+          reply = '已临时切换，未修改下次连接的选择。';
+        } else {
+          reply = '运行时拒绝了本次选择。';
+        }
       } else if (cmd.op === 'trace') {
         reply = describeRoute(core.traceConnection(cmd.connection), cmd.connection);
       } else if (cmd.op === 'dns' && cmd.dns) {
@@ -128,6 +148,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     this.consume();
     const result = this.checkedSnapshot();
     const view = project(result, this.session, this.replyId, this.reply);
+    view.selectionScope = this.selectionScope;
+    view.sourceRevision = this.sourceRevision;
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     try {
       this.cards.sample(this.context.filesDir, this.context.cacheDir, view);

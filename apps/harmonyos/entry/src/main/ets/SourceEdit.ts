@@ -108,6 +108,113 @@ export function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
   return true;
 }
 
+export const SELECTION_LIMIT = 65536;
+
+export function checkedScope(scope: string): string {
+  if (typeof scope !== 'string' || !/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid source');
+  return scope;
+}
+
+// The picker URI and the user-confirmed copy slot are identities, not file revisions.
+export function selectionScope(kind: string, id: string, hash: (text: string) => string): string {
+  if (!(kind === 'document' && id.length > 0 || kind === 'copy' && /^[a-z0-9_-]{0,48}$/.test(id) ||
+      kind === 'legacy' && !id)) throw new Error('invalid source');
+  return checkedScope(hash('clashnext:' + kind + ':' + id));
+}
+
+export interface ImportedProfile { scope: string; data: ArrayBuffer }
+
+// A NUL cannot begin a Clash document. Legacy raw caches have their own isolated slot.
+export function unpackImport(bytes: ArrayBuffer, hash: (text: string) => string,
+  decode: (bytes: ArrayBuffer) => string): ImportedProfile {
+  if (new Uint8Array(bytes)[0] !== 0) return { scope: selectionScope('legacy', '', hash), data: bytes };
+  if (bytes.byteLength <= 65) throw new Error('truncated import');
+  return { scope: checkedScope(decode(bytes.slice(1, 65))), data: bytes.slice(65) };
+}
+
+export interface SelectedGroup { name: string; kind: string; now: string; all: string[] }
+
+function validSelectionName(name: string): boolean {
+  return typeof name === 'string' && name.trim().length > 0 &&
+    !/[\x00-\x1f\x7f-\x9f]|:\/\/|(?:password|token|secret|authorization)\s*[:=]/i.test(name);
+}
+
+export function checkedSelection(group: SelectedGroup, name: string, member: string): void {
+  if (!group || group.name !== name || group.kind !== 'select' || group.now !== member || !group.all.includes(member)) {
+    throw new Error('selection not applied');
+  }
+}
+
+export class Selections {
+  readonly scope: string;
+  readonly bytes: ArrayBuffer;
+  readonly valid: boolean;
+  readonly names: string[];
+  private readonly values: Record<string, string>;
+
+  constructor(scope: string, bytes: ArrayBuffer, decode: (data: ArrayBuffer) => string) {
+    this.scope = checkedScope(scope);
+    this.bytes = bytes;
+    // Retain exact malformed bytes for a version-checked, explicit offline reset only.
+    let values: Record<string, string> = {};
+    let valid = false;
+    if (bytes.byteLength > 0 && bytes.byteLength <= SELECTION_LIMIT) {
+      try {
+        const text = decode(bytes);
+        const parsed = JSON.parse(text) as Record<string, string>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && JSON.stringify(parsed) === text &&
+          Object.keys(parsed).every((key: string): boolean => validSelectionName(key) && validSelectionName(parsed[key]))) {
+          values = parsed;
+          valid = true;
+        }
+      } catch {
+        // Invalid UTF-8 or JSON must never become an empty launch.
+      }
+    }
+    this.values = values;
+    this.valid = valid;
+    this.names = Object.keys(values);
+  }
+
+  member(name: string): string {
+    return typeof this.values[name] === 'string' ? this.values[name] : '';
+  }
+
+  launch(): ArrayBuffer {
+    if (!this.valid) throw new Error('invalid selections');
+    return this.bytes;
+  }
+
+  verify(groups: Record<string, SelectedGroup>): void {
+    this.launch();
+    for (const name of this.names) checkedSelection(groups[name], name, this.values[name]);
+  }
+
+  pin(name: string, member: string, encode: (text: string) => ArrayBuffer): ArrayBuffer {
+    if (!this.valid || !validSelectionName(name) || !validSelectionName(member)) throw new Error('invalid selection');
+    const updated = JSON.parse(JSON.stringify(this.values)) as Record<string, string>;
+    updated[name] = member;
+    if (updated[name] !== member) throw new Error('unsupported group');
+    const data = encode(JSON.stringify(updated));
+    if (data.byteLength > SELECTION_LIMIT) throw new Error('selections too large');
+    return data;
+  }
+
+  matches(other: Selections): boolean {
+    return this.scope === other.scope && sameBytes(this.bytes, other.bytes);
+  }
+
+  save(next: Selections, current: () => boolean, read: () => Selections,
+    replace: (data: ArrayBuffer) => void): Selections {
+    if (next.scope !== this.scope || !next.valid || (!this.valid && next.names.length > 0) ||
+        !current() || !this.matches(read())) throw new Error('stale selections');
+    replace(next.bytes);
+    const result = read();
+    if (!next.matches(result) || !current()) throw new Error('selection readback failed');
+    return result;
+  }
+}
+
 interface SaveResult {
   status: string;
   revision: string;

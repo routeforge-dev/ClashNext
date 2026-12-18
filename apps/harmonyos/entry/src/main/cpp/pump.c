@@ -52,9 +52,11 @@ static void *forward(void *unused) {
     return NULL;
 }
 
-bool pump_prepare(const uint8_t *profile, size_t length) {
+bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selections, size_t selections_len) {
     pthread_mutex_lock(&lifecycle);
-    bool prepared = !session && (session = cn_tun_open(profile, length, NULL, 0, MTU, 0)) != 0;
+    // VpnConfig excludes this bundle, so no per-socket protection callback is needed.
+    bool prepared = !session && (session = cn_tun_open_with_protect_and_selections(
+        profile, length, NULL, 0, MTU, 0, NULL, NULL, selections, selections_len)) != 0;
     pthread_mutex_unlock(&lifecycle);
     return prepared;
 }
