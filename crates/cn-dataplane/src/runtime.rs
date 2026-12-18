@@ -1167,9 +1167,17 @@ impl ProxyRuntime {
     }
 
     pub fn select_group(&self, group: &str, member: &str) -> Result<(), SelectionError> {
+        self.select_group_with_commit(group, member, || Ok(()))
+    }
+
+    /// Serialize durable commits with policy swaps. Failure leaves the active selection untouched.
+    pub fn select_group_with_commit<E: From<SelectionError>>(
+        &self, group: &str, member: &str, commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut selections = self.selections.write();
         let policy = self.policy.load_full();
         policy.outbounds.validate_selection(group, member)?;
+        commit()?;
         let mut manual = self.manual_groups.write();
         if !manual.contains(group) {
             manual.insert(group.to_owned());
