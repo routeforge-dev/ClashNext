@@ -112,9 +112,12 @@ fn read(path: Option<&Path>) -> Result<(Revision, Option<Choices>), &'static str
 }
 
 fn available(ir: &IrProfile, choices: &Choices) -> bool {
-    choices.iter().all(|(name, member)| ir.find_group(name).is_some_and(|group| {
-        matches!(group.kind, GroupKind::Select) && group.network.is_none() && group.proxies.contains(member)
-    }))
+    // The synthesized GLOBAL group exists only in compiled policy. Its members
+    // are checked by restore_pins or reload_subscription before activation.
+    choices.iter().all(|(name, member)| match ir.find_group(name) {
+        Some(group) => matches!(group.kind, GroupKind::Select) && group.network.is_none() && group.proxies.contains(member),
+        None => name == "GLOBAL",
+    })
 }
 
 #[derive(Clone)]
@@ -286,6 +289,23 @@ mod tests {
         assert_eq!(both.saved().unwrap()["Main"], "REJECT");
         assert_eq!(both.saved().unwrap()["Other"], "REJECT");
         assert_eq!(fs::read_to_string(file).unwrap(), updated);
+    }
+
+    #[tokio::test]
+    async fn synthesized_global_restores_only_compiled_members() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("profile.yaml"), PROFILE).unwrap();
+        let ir = profile::parse("clash", PROFILE.as_bytes()).unwrap();
+        let runtime = dns::local_runtime(&ir).unwrap();
+        let initial = open(dir.path(), "profile.yaml", Kind::File, &ir);
+        runtime.select_group("GLOBAL", "REJECT").unwrap();
+        let saved = initial.save(&runtime, PROFILE.as_bytes(), "GLOBAL", "REJECT").unwrap();
+        let mut restored = Pins::review(saved.scope.clone(), &ir).unwrap();
+        let fresh = dns::local_runtime(&ir).unwrap();
+        restored.restore(&fresh).unwrap();
+        assert_eq!(fresh.manual_selections()["GLOBAL"], "REJECT");
+        fs::write(saved.scope.path.as_ref().unwrap(), br#"{"GLOBAL":"missing"}"#).unwrap();
+        assert!(Pins::review(saved.scope, &ir).unwrap().blocked());
     }
 
     #[tokio::test]
