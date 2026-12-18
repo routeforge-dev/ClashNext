@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-fn run(args: &[&str]) -> Value {
+fn invoke(args: &[&str]) -> std::process::Output {
     let output = Command::new(env!("CARGO_BIN_EXE_cn"))
         .args(args)
         .env("HTTP_PROXY", "http://127.0.0.1:1")
@@ -19,6 +19,11 @@ fn run(args: &[&str]) -> Value {
     for data in [&output.stdout, &output.stderr] {
         assert!(!String::from_utf8_lossy(data).contains("private-token"));
     }
+    output
+}
+
+fn run(args: &[&str]) -> Value {
+    let output = invoke(args);
     assert!(
         output.status.success(),
         "{}",
@@ -106,4 +111,94 @@ rules: ['MATCH,pick']
         state,
     ]);
     assert_eq!(trace["group_hops"][0]["members"], expected);
+}
+
+#[test]
+fn refresh_failure_preserves_last_success_until_valid_replacement() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for (status, body) in [
+            ("403 Forbidden", "private-token"),
+            ("200 OK", "proxies: [{name: old, type: http, server: 127.0.0.1, port: 8080}]"),
+            ("200 OK", "proxies: []\n# private-token"),
+            ("200 OK", "proxies: [{name: new, type: http, server: 127.0.0.1, port: 8081}]"),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_str().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    let profile = profile.to_str().unwrap();
+    let config = |source: &str| {
+        format!("proxy-providers:\n  feed: {{{source}}}\nproxy-groups:\n  - {{name: pick, type: select, use: [feed]}}\nrules: ['MATCH,pick']\n")
+    };
+    let http = config(&format!("type: http, url: 'http://user:private-token@{addr}/private-token'"));
+    fs::write(profile, &http).unwrap();
+    let update = ["sub", "update", "--profile", profile, "--state-dir", state];
+    let inspect = ["profile", "inspect", "--profile", profile, "--state-dir", state];
+    let list = || run(&["sub", "list", "--state-dir", state])["providers"][0].take();
+    let fail = || {
+        let output = invoke(&update);
+        assert!(!output.status.success());
+        for data in [&output.stderr, &output.stdout] {
+            assert!(!String::from_utf8_lossy(data).contains("http://"));
+        }
+        let record = fs::read_to_string(dir.path().join("providers/feed.error")).unwrap();
+        assert!(!record.contains("private-token"));
+        assert!(!record.contains("127.0.0.1"));
+    };
+    fail();
+    let first = list();
+    assert_eq!(first["health"], "failed");
+    assert_eq!(first["last_error"], "http");
+    assert!(first["last_error_at"].is_number());
+    assert!(first["last_success_at"].is_null());
+
+    let success = run(&update);
+    let fetched = &success["providers"][0]["fetched_at"];
+    assert!(fetched.is_number());
+    let cache = dir.path().join("providers/feed.yaml");
+    let previous = fs::read(&cache).unwrap();
+    fail();
+    let stale = list();
+    assert_eq!(stale["health"], "stale");
+    assert_eq!(stale["last_error"], "invalid_payload");
+    assert_eq!(&stale["last_success_at"], fetched);
+    assert_eq!(stale["sha256"], success["providers"][0]["sha256"]);
+    assert_eq!(fs::read(&cache).unwrap(), previous);
+    assert_eq!(run(&inspect)["group_members"]["pick"], json!(["old"]));
+
+    fs::write(profile, config("type: file, path: private-token.yaml")).unwrap();
+    let lock = fs::OpenOptions::new().write(true).open(dir.path().join("providers/feed.lock")).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    let busy = invoke(&update);
+    assert!(!busy.status.success());
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("refresh already in progress"));
+    assert_eq!(list()["last_error"], "invalid_payload");
+    assert_eq!(fs::read(&cache).unwrap(), previous);
+    drop(lock);
+    fail();
+    let changed = list();
+    assert_eq!(changed["health"], "failed");
+    assert_eq!(changed["last_error"], "file");
+    assert!(changed["last_success_at"].is_null());
+    assert_eq!(fs::read(&cache).unwrap(), previous);
+
+    fs::write(profile, http).unwrap();
+    run(&update);
+    server.join().unwrap();
+    let recovered = list();
+    assert_eq!(recovered["health"], "ok");
+    assert!(recovered["last_error"].is_null());
+    assert!(recovered["last_error_at"].is_null());
+    assert_eq!(recovered["last_success_at"], recovered["fetched_at"]);
+    assert_eq!(run(&inspect)["group_members"]["pick"], json!(["new"]));
 }

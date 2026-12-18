@@ -1,6 +1,6 @@
 use super::{profile_dir, read_profile, Format};
 use clap::Subcommand;
-use cn_client::providers::{redacted_source, update, Metadata};
+use cn_client::providers::{redacted_source, update, Metadata, RefreshFailure};
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::model::ProxyProviderSpec;
 use serde_json::{json, Value};
@@ -26,15 +26,31 @@ pub(crate) enum Action {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Report cached subscription counts, age and usage without contacting providers.
+    /// Report subscription health, cached counts, age and usage offline.
     List {
         #[arg(long)]
         state_dir: PathBuf,
     },
 }
 
-fn report(name: &str, meta: &Metadata) -> Value {
-    json!({"name":name,"node_count":meta.node_count,"age_secs":meta.age(),"fetched_at":meta.fetched_at,"sha256":meta.sha256,"subscription_userinfo":meta.subscription_userinfo})
+fn report(name: &str, meta: Option<&Metadata>, failure: Option<&RefreshFailure>) -> Value {
+    let meta = meta.filter(|m| failure.is_none_or(|f| f.matches(m)));
+    json!({
+        "name": name,
+        "health": match (meta, failure) {
+            (_, None) => "ok",
+            (Some(_), Some(_)) => "stale",
+            (None, Some(_)) => "failed",
+        },
+        "last_success_at": meta.map(|m| m.fetched_at),
+        "last_error": failure.map(|f| f.kind),
+        "last_error_at": failure.map(|f| f.at),
+        "node_count": meta.map(|m| m.node_count),
+        "age_secs": meta.map(Metadata::age),
+        "fetched_at": meta.map(|m| m.fetched_at),
+        "sha256": meta.map(|m| &m.sha256),
+        "subscription_userinfo": meta.map(|m| &m.subscription_userinfo),
+    })
 }
 
 fn list(state: &Path) -> Result<Value, String> {
@@ -44,26 +60,40 @@ fn list(state: &Path) -> Result<Value, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({"providers":[]})),
         Err(_) => return Err("cannot list provider cache".into()),
     };
-    let mut rows = BTreeMap::new();
+    let mut rows = BTreeMap::<String, (Option<Metadata>, Option<RefreshFailure>)>::new();
     for entry in entries {
         let entry = entry.map_err(|_| "cannot list provider cache")?;
         let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_file())
-            || path.extension().and_then(|s| s.to_str()) != Some("json")
-            || !path.with_extension("yaml").is_file()
-        {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
+        let failed = match path.extension().and_then(|s| s.to_str()) {
+            Some("json") if path.with_extension("yaml").is_file() => false,
+            Some("error") => true,
+            _ => continue,
+        };
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
             .ok_or("invalid provider name")?;
         let file = fs::File::open(&path).map_err(|_| "cannot read provider metadata")?;
-        let meta =
-            serde_json::from_reader(file.take(65536)).map_err(|_| "invalid provider metadata")?;
-        rows.insert(name.to_owned(), report(name, &meta));
+        let row = rows.entry(name.to_owned()).or_default();
+        if failed {
+            row.1 = Some(
+                serde_json::from_reader(file.take(1024)).map_err(|_| "invalid provider health")?,
+            );
+        } else {
+            row.0 = Some(
+                serde_json::from_reader(file.take(65536))
+                    .map_err(|_| "invalid provider metadata")?,
+            );
+        }
     }
-    Ok(json!({"providers":rows.into_values().collect::<Vec<_>>() }))
+    let providers: Vec<_> = rows
+        .into_iter()
+        .map(|(name, (meta, failure))| report(&name, meta.as_ref(), failure.as_ref()))
+        .collect();
+    Ok(json!({"providers":providers}))
 }
 
 pub(crate) fn run(action: Action) -> Result<Value, String> {
@@ -100,12 +130,11 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 if provider.as_ref().is_some_and(|s| s != name) {
                     continue;
                 }
-                let source = redacted_source(spec);
                 let meta = rt
                     .block_on(update(&state_dir, base, name, spec))
-                    .map_err(|e| format!("{name} ({source}): {e}"))?;
-                let mut row = report(name, &meta);
-                row["source"] = json!(source);
+                    .map_err(|e| format!("{name}: {e}"))?;
+                let mut row = report(name, Some(&meta), None);
+                row["source"] = json!(redacted_source(spec));
                 rows.push(row);
             }
             Ok(json!({"providers":rows}))
@@ -144,7 +173,7 @@ pub(crate) async fn follow(
                 }
                 match handle.block_on(update(&state, profile_dir(&profile), name, spec)) {
                     Ok(_) => changed = true,
-                    Err(e) => eprintln!("cn: {name} ({}): {e}", redacted_source(spec)),
+                    Err(e) => eprintln!("cn: {name}: {e}"),
                 }
             }
             if changed {

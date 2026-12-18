@@ -21,4 +21,4 @@ serde_json.workspace = true
 runtime-config = ["dep:cn-dns"]
 profile-store = ["dep:fs2", "dep:tempfile", "runtime-config"]
 # Network refresh of proxy providers. Desktop CLI only; the Store Edition C ABI leaves it off.
-subscription-fetch = ["dep:reqwest", "dep:tempfile"]
+subscription-fetch = ["dep:fs2", "dep:reqwest", "dep:tempfile"]

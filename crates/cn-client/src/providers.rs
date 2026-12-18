@@ -78,6 +78,39 @@ pub fn redacted_source(spec: &ProxyProviderSpec) -> String {
         .unwrap_or_else(|| "file".to_owned())
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    Network,
+    Timeout,
+    Http,
+    File,
+    TooLarge,
+    InvalidPayload,
+    Storage,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RefreshFailure {
+    pub kind: FailureKind,
+    pub at: u64,
+    source_sha256: String,
+}
+
+impl RefreshFailure {
+    pub fn matches(&self, meta: &Metadata) -> bool {
+        self.source_sha256 == meta.source_sha256
+    }
+}
+
+fn transport(error: reqwest::Error) -> FailureKind {
+    if error.is_timeout() {
+        FailureKind::Timeout
+    } else {
+        FailureKind::Network
+    }
+}
+
 /// Never propagate HTTP errors: reqwest diagnostics may include subscription credentials.
 pub async fn update(
     state: &Path,
@@ -86,6 +119,52 @@ pub async fn update(
     spec: &ProxyProviderSpec,
 ) -> Result<Metadata, &'static str> {
     providers::validate(name, spec).map_err(|_| "invalid provider")?;
+    let dir = state.join("providers");
+    fs::create_dir_all(&dir).map_err(|_| "cannot create provider directory")?;
+    // Claim the provider before fetching so a slow response cannot replace a newer one.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{name}.lock")))
+        .map_err(|_| "cannot open provider lock")?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
+        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            "provider refresh already in progress"
+        } else {
+            "cannot lock provider cache"
+        }
+    })?;
+    let result = fetch(base, spec).await;
+    let failure = format!("{name}.error");
+    let result = result.and_then(|(meta, cache)| {
+        publish(&dir, name, &failure, &meta, &cache).map_err(|_| FailureKind::Storage)?;
+        Ok(meta)
+    });
+    match result {
+        Ok(meta) => Ok(meta),
+        Err(kind) => {
+            let record = RefreshFailure {
+                kind,
+                at: now(),
+                source_sha256: providers::fingerprint(spec),
+            };
+            let bytes = serde_json::to_vec(&record).map_err(|_| "cannot encode provider failure")?;
+            atomic(&dir, &failure, &bytes).map_err(|_| "cannot record provider failure")?;
+            Err(match kind {
+                FailureKind::Network => "provider request failed",
+                FailureKind::Timeout => "provider request timed out",
+                FailureKind::Http => "provider HTTP error",
+                FailureKind::File => "cannot read provider file",
+                FailureKind::TooLarge => "provider exceeds 8 MiB",
+                FailureKind::InvalidPayload => "invalid provider payload",
+                FailureKind::Storage => "cannot write provider cache",
+            })
+        }
+    }
+}
+
+async fn fetch(base: &Path, spec: &ProxyProviderSpec) -> Result<(Metadata, String), FailureKind> {
     let mut meta = Metadata {
         source_sha256: providers::fingerprint(spec),
         ..Default::default()
@@ -99,14 +178,14 @@ pub async fn update(
                 .referer(false)
                 .no_proxy()
                 .build()
-                .map_err(|_| "cannot initialize provider client")?;
+                .map_err(transport)?;
             let mut response = client
-                .get(spec.url.as_deref().ok_or("missing URL")?)
+                .get(spec.url.as_deref().expect("validated HTTP provider"))
                 .send()
                 .await
-                .map_err(|_| "provider request failed")?;
+                .map_err(transport)?;
             if !response.status().is_success() {
-                return Err("provider HTTP error");
+                return Err(FailureKind::Http);
             }
             let header = |key: &str| {
                 response
@@ -119,42 +198,72 @@ pub async fn update(
             meta.last_modified = header("last-modified");
             meta.subscription_userinfo =
                 userinfo(&header("subscription-userinfo").unwrap_or_default());
-            while let Some(chunk) = response.chunk().await.map_err(|_| "provider read failed")? {
+            while let Some(chunk) = response.chunk().await.map_err(transport)? {
                 if bytes.len() + chunk.len() > LIMIT {
-                    return Err("provider exceeds 8 MiB");
+                    return Err(FailureKind::TooLarge);
                 }
                 bytes.extend_from_slice(&chunk);
             }
         }
         ProxyProviderKind::File => {
-            let file = fs::File::open(base.join(spec.path.as_deref().ok_or("missing file path")?))
-                .map_err(|_| "cannot open provider file")?;
+            let path = spec.path.as_deref().expect("validated file provider");
+            let file = fs::File::open(base.join(path)).map_err(|_| FailureKind::File)?;
             if !file.metadata().is_ok_and(|m| m.is_file()) {
-                return Err("expected regular provider file");
+                return Err(FailureKind::File);
             }
             file.take(LIMIT as u64 + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|_| "cannot read provider file")?;
+                .map_err(|_| FailureKind::File)?;
             if bytes.len() > LIMIT {
-                return Err("provider exceeds 8 MiB");
+                return Err(FailureKind::TooLarge);
             }
         }
     }
     meta.sha256 = hex::encode(digest(&SHA256, &bytes).as_ref());
-    let payload = String::from_utf8(bytes).map_err(|_| "invalid provider encoding")?;
+    let payload = String::from_utf8(bytes).map_err(|_| FailureKind::InvalidPayload)?;
     meta.node_count = providers::parse(spec, &payload)
-        .map_err(|_| "invalid provider payload")?
+        .map_err(|_| FailureKind::InvalidPayload)?
         .len();
     meta.fetched_at = now();
-    let cache = Cache::encode(spec, payload).map_err(|_| "cannot encode provider")?;
-    let metadata = serde_json::to_vec(&meta).map_err(|_| "cannot encode metadata")?;
-    let dir = state.join("providers");
-    fs::create_dir_all(&dir).map_err(|_| "cannot create provider directory")?;
-    atomic(&dir, &format!("{name}.yaml"), cache.as_bytes())
-        .map_err(|_| "cannot write provider cache")?;
-    atomic(&dir, &format!("{name}.json"), &metadata)
-        .map_err(|_| "cannot write provider metadata")?;
-    Ok(meta)
+    let cache = Cache::encode(spec, payload).map_err(|_| FailureKind::Storage)?;
+    Ok((meta, cache))
+}
+
+fn publish(
+    dir: &Path,
+    name: &str,
+    failure: &str,
+    meta: &Metadata,
+    cache: &str,
+) -> std::io::Result<()> {
+    let json = format!("{name}.json");
+    let previous = match fs::File::open(dir.join(&json)) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(65537).read_to_end(&mut bytes)?;
+            if bytes.len() > 65536 {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            Some(bytes)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    match fs::remove_file(dir.join(failure)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    // Commit the offline reader's payload last: a failed refresh never replaces it.
+    atomic(dir, &json, &serde_json::to_vec(meta)?)?;
+    if let Err(error) = atomic(dir, &format!("{name}.yaml"), cache.as_bytes()) {
+        match previous {
+            Some(bytes) => atomic(dir, &json, &bytes)?,
+            None => fs::remove_file(dir.join(json))?,
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
