@@ -25,6 +25,9 @@ type=worldclock
 EOF
 openbox &
 wm=$!
+trap 'kill "$wm" 2>/dev/null || true' EXIT
+# Wait for the window manager before creating the panel and dashboard.
+timeout 15 bash -c 'until xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-fA-F]"; do sleep .1; done'
 lxqt-panel &
 panel=$!
 trap 'kill "$panel" "$wm" 2>/dev/null || true' EXIT
@@ -36,7 +39,12 @@ printf '%s\n' '{"ipv6":false}' > "$settings"
 XDG_CONFIG_HOME="$work/config" "$binary" &
 app=$!
 trap 'kill "$app" "$panel" "$wm" 2>/dev/null || true' EXIT
-window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1)
+if ! window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1); then
+  echo 'Dashboard did not map its X11 window' >&2
+  xprop -root _NET_CLIENT_LIST _NET_ACTIVE_WINDOW >&2
+  ps -p "$app" -o pid,stat,comm >&2 || true
+  exit 1
+fi
 for attempt in {1..60}; do
   items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
     --method org.freedesktop.DBus.Properties.Get "$watcher" RegisteredStatusNotifierItems)
