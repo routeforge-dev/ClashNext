@@ -8,7 +8,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{MetadataExt, OpenOptionsExt}, net::UnixStream}},
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -96,11 +96,87 @@ fn recover(family: &str) -> io::Result<()> {
 }
 
 pub fn cleanup() -> io::Result<()> {
-    // Try both even if one journal is damaged.
-    recover("-6").and(recover("-4"))
+    // Try every lease even when an individual journal is damaged.
+    release_dns().and(recover("-6")).and(recover("-4"))
+}
+
+fn nft(script: &str) -> io::Result<()> {
+    let mut child = Command::new("/usr/sbin/nft").env_clear().args(["-f", "-"])
+        .stdin(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let written = child.stdin.take().unwrap().write_all(script.as_bytes());
+    let status = child.wait()?;
+    written?;
+    if !status.success() { return Err(io::Error::other("DNS redirection unavailable")); }
+    Ok(())
+}
+
+fn release_dns() -> io::Result<()> {
+    let marker = journal("-dns")?;
+    if !marker.try_exists()? { return Ok(()); }
+    let suffix = fs::read_to_string(&marker)?;
+    if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::other("invalid DNS lease"));
+    }
+    // destroy is idempotent if the worker died before the atomic batch committed.
+    nft(&format!("destroy table inet cnxt_{suffix}\n"))?;
+    fs::remove_file(marker)
+}
+
+struct StubDns {
+    tasks: [tokio::task::JoinHandle<io::Result<()>>; 2],
+    table: String,
+}
+
+impl StubDns {
+    fn start(uid: u32, dns: SharedDns, executor: &tokio::runtime::Runtime) -> io::Result<Self> {
+        let marker = journal("-dns")?;
+        let suffix = fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim().replace('-', "");
+        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::other("invalid lease identifier"));
+        }
+        let tcp = executor.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+        let port = tcp.local_addr()?.port();
+        let udp = executor.block_on(tokio::net::UdpSocket::bind(tcp.local_addr()?))?;
+        let tcp6 = executor.block_on(tokio::net::TcpListener::bind("[::1]:0"))?;
+        let port6 = tcp6.local_addr()?.port();
+        let udp6 = executor.block_on(tokio::net::UdpSocket::bind(tcp6.local_addr()?))?;
+        let table = format!("cnxt_{suffix}");
+        let mut tmp = tempfile::NamedTempFile::new_in(marker.parent().unwrap())?;
+        tmp.write_all(suffix.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(marker).map_err(|e| e.error)?;
+        let lease = Self { table: table.clone(), tasks: [
+            executor.spawn(dns.clone().serve(udp, tcp)), executor.spawn(dns.serve(udp6, tcp6)),
+        ] };
+        nft(&format!("create table inet {table}\n\
+            add chain inet {table} stub {{ type nat hook output priority -105; policy accept; }}\n\
+            add rule inet {table} stub meta skuid {uid} ip daddr 127.0.0.0/8 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to 127.0.0.1:{port}\n\
+            add rule inet {table} stub meta skuid {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip6 to [::1]:{port6}\n\
+            add chain inet {table} private {{ type filter hook output priority -5; policy accept; }}\n\
+            add rule inet {table} private meta skuid != {uid} ip daddr 127.0.0.1 meta l4proto {{ tcp, udp }} th dport {port} reject\n\
+            add rule inet {table} private meta skuid != {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport {port6} reject\n"))?;
+        Ok(lease)
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        if self.tasks.iter().any(|t| t.is_finished()) { return Err(io::Error::other("DNS listener stopped")); }
+        let output = Command::new("/usr/sbin/nft").env_clear().args(["list", "table", "inet", &self.table]).output()?;
+        if !output.status.success() || String::from_utf8_lossy(&output.stdout).matches("dnat").count() != 2 {
+            return Err(io::Error::other("DNS lease lost"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StubDns {
+    fn drop(&mut self) {
+        let _ = release_dns();
+        for task in &self.tasks { task.abort(); }
+    }
 }
 
 struct Routes {
+    stub: Option<StubDns>,
     device: File,
     peer: String,
     uid: String,
@@ -125,7 +201,7 @@ impl Routes {
         if unsafe { libc::ioctl(device.as_raw_fd(), libc::TUNSETIFF as _, &mut req) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut guard = Self { device, peer: uid.to_string(), uid: format!("{uid}-{uid}"), families: Vec::new() };
+        let mut guard = Self { stub: None, device, peer: uid.to_string(), uid: format!("{uid}-{uid}"), families: Vec::new() };
         ip(&["link", "set", "dev", DEVICE, "mtu", "1500", "up"])?;
         ip(&["-4", "addr", "add", FAMILIES[0].1, "dev", DEVICE, "noprefixroute"])?;
         ip(&["-6", "addr", "add", FAMILIES[1].1, "dev", DEVICE, "nodad", "noprefixroute"])?;
@@ -147,6 +223,7 @@ impl Routes {
     }
 
     fn verify(&self) -> io::Result<()> {
+        if let Some(stub) = &self.stub { stub.verify()?; }
         for (family, _, probe) in FAMILIES {
             let result = rows(&["-N", "-j", family, "route", "get", probe, "uid", &self.peer])?;
             if !result.first().is_some_and(|row| row["dev"] == DEVICE) {
@@ -370,7 +447,7 @@ pub fn serve() -> io::Result<()> {
         let dns = SharedDns::from_config(&ir.dns)?;
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let _entered = executor.enter();
-        let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns)
+        let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns.clone())
             .map_err(|_| io::Error::other("profile rejected"))?;
         runtime.set_routing_mode(mode);
         let mut seen = std::collections::HashSet::new();
@@ -380,7 +457,9 @@ pub fn serve() -> io::Result<()> {
         }
         stage = "!network";
         let engine = UserspaceTunEngine::start(runtime.clone(), MTU as u16, executor.handle())?;
-        let routes = Routes::new(uid)?;
+        let mut routes = Routes::new(uid)?;
+        routes.stub = Some(StubDns::start(uid, dns, &executor)?);
+        routes.verify()?;
         stage = "!session";
         send_snapshot(&mut socket, &runtime)?;
         pump(routes, engine, &mut socket, runtime)
