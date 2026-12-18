@@ -220,6 +220,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let data = source
         let format = formatRaw
         let configuredCnrb: String? = nil
+        let savedMode = options?["expectedMode"] as? String
         #else
         // Recompose from the Keychain source even for on-demand, widget and intent starts.
         let runtime: RuntimeProfile
@@ -231,6 +232,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let data = runtime.bytes
         let format = runtime.format
         let configuredCnrb = runtime.cnrbPath
+        let savedMode = runtime.settings.fields.routingMode
         #endif
         let activeCnrbPath = resolveCnrbPath(
             for: data,
@@ -274,12 +276,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard openedHandle != 0 else {
             throw Failure.session
         }
-        if let initialMode = (config?["routingMode"] as? NSNumber)?.uint32Value,
-           initialMode <= CN_MODE_DIRECT {
-            _ = cn_tun_set_mode(openedHandle, initialMode)
-        }
-
+        // Only this start's explicit option may override the composed profile, never an old VPN preference.
         tunHandle = openedHandle
+        let temporaryMode = options?["temporaryMode"] as? String
+        if let temporaryMode {
+            let requested: UInt32
+            switch temporaryMode {
+            case "rule": requested = CN_MODE_RULE
+            case "global": requested = CN_MODE_GLOBAL
+            case "direct": requested = CN_MODE_DIRECT
+            default: throw Failure.configuration("invalid temporary mode")
+            }
+            guard cn_tun_set_mode(openedHandle, requested) == 0 else { throw Failure.session }
+        }
         // The caller closes tunHandle on any failure before installing system settings.
         guard let raw = cn_tun_snapshot_json(openedHandle) else { throw Failure.session }
         defer { cn_json_free(raw) }
@@ -291,12 +300,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let schema_version: Int
             let status: String
             let origin: String
+            let mode: String
             let takeover: Takeover
         }
         let snapshotData = Data(bytes: raw, count: strlen(raw))
+        let expectedMode = temporaryMode ?? savedMode
         guard let snapshot = try? JSONDecoder().decode(Readiness.self, from: snapshotData),
               snapshot.schema_version == 2 || snapshot.schema_version == 3,
               snapshot.status == "ok", snapshot.origin == "live_runtime",
+              ["rule", "global", "direct"].contains(snapshot.mode),
+              expectedMode == nil || snapshot.mode == expectedMode,
               snapshot.takeover.tun_active, snapshot.takeover.dns_enabled else { throw Failure.session }
         buffer = Array(repeating: 0, count: Int(mtu))
 
@@ -345,16 +358,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         switch op {
         case "snapshot":
-            guard let raw = cn_tun_snapshot_json(handle) else {
-                return Self.jsonBytes(["status": "error", "error": ["category": "snapshot_unavailable"]])
-            }
-            defer { cn_json_free(raw) }
-            return Data(bytes: raw, count: strlen(raw))
+            return snapshot(handle)
 
         case "set_mode":
             let parsedMode: UInt32?
-            if let num = payload["mode"] as? NSNumber {
-                parsedMode = num.uint32Value
+            if let num = payload["mode"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                parsedMode = UInt32(exactly: num)
             } else if let text = payload["mode"] as? String {
                 switch text.lowercased() {
                 case "rule": parsedMode = CN_MODE_RULE
@@ -370,7 +379,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             let rc = cn_tun_set_mode(handle, mode)
             if rc == 0 {
-                return Self.jsonBytes(["status": "ok", "mode": mode])
+                return snapshot(handle)
             }
             return Self.jsonBytes(["status": "error", "code": rc, "error": ["category": "set_mode_failed"]])
 
@@ -420,6 +429,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         default:
             return Self.jsonBytes(["status": "error", "error": ["category": "unsupported_op"]])
         }
+    }
+
+    private func snapshot(_ handle: CNTunHandle) -> Data {
+        guard let raw = cn_tun_snapshot_json(handle) else {
+            return Self.jsonBytes(["status": "error", "error": ["category": "snapshot_unavailable"]])
+        }
+        defer { cn_json_free(raw) }
+        return Data(bytes: raw, count: strlen(raw))
     }
 
     private static func jsonBytes(_ object: [String: Any]) -> Data {
