@@ -406,6 +406,12 @@ def exercise(log, dns_logs):
                 traffic(log, True, UID + 1)
                 assert snapshot(stream, b"D")["mode"] == "direct"
                 traffic(log, True)
+                assert snapshot(stream, b"G")["mode"] == "global"
+                assert snapshot(stream, b"R")["mode"] == "rule"
+                restored_mode = snapshot(stream, b"S")
+                assert restored_mode["mode"] == "rule"
+                assert restored_mode["groups"]["Local policy"]["now"] == "REJECT"
+                traffic(log, False)
                 stream.sendall(b"X")
             elif stop == "lost-route":
                 ip("-6", "route", "del", "default", "dev", "cnxt0", "table", "40901")

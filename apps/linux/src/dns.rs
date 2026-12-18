@@ -1,7 +1,8 @@
 use crate::profile;
 use cn_dataplane::runtime::ProxyRuntime;
-use cn_ir::model::IrProfile;
+use cn_ir::model::{IrProfile, RoutingMode};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{DirBuilder, OpenOptions},
     io::{self, Read, Write},
@@ -10,7 +11,8 @@ use std::{
     sync::Arc,
 };
 
-const INVALID: &str = "DNS 覆写无效，请检查上游地址和当前配置。";
+const INVALID: &str = "应用设置无效，请检查覆写和当前配置。";
+const CONFLICT: &str = "设置版本冲突，未保存。请重新读取设置。";
 const LIMIT: u64 = 65536;
 
 fn path() -> Result<PathBuf, &'static str> {
@@ -25,7 +27,10 @@ fn path() -> Result<PathBuf, &'static str> {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Settings {
+    // Distinguish an absent file from an existing empty object, including after undo.
+    revision: Option<[u8; 32]>,
     extra: serde_json::Map<String, Value>,
+    pub mode: Option<RoutingMode>,
     pub outbound_ipv6: Option<bool>,
     pub enable: Option<bool>,
     pub ipv6: Option<bool>,
@@ -33,14 +38,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn with_mode(&self, mode: cn_ir::model::RoutingMode) -> Self {
-        let mut next = self.clone();
-        next.extra.insert("mode".into(), json!(mode));
-        next
-    }
-
     pub fn json(&self) -> Result<Value, &'static str> {
         let mut values = Value::Object(self.extra.clone());
+        if let Some(mode) = self.mode { values["mode"] = json!(mode); }
         if let Some(value) = self.outbound_ipv6 { values["ipv6"] = json!(value); }
         if let Some(value) = self.enable { values["dns.enable"] = json!(value); }
         if let Some(value) = self.ipv6 { values["dns.ipv6"] = json!(value); }
@@ -68,14 +68,17 @@ impl Settings {
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let values = cn_client::runtime_config::parse_settings(&bytes).map_err(|_| INVALID)?;
         let mut extra = values.as_object().ok_or(INVALID)?.clone();
-        for key in ["ipv6", "dns.enable", "dns.ipv6", "dns.nameserver"] { extra.remove(key); }
+        for key in ["ipv6", "dns.enable", "dns.ipv6", "dns.nameserver", "mode"] { extra.remove(key); }
         let upstream = match values.get("dns.nameserver") {
             None => String::new(),
             Some(list) => list.as_array().ok_or(INVALID)?.iter()
                 .map(|s| s.as_str().ok_or(INVALID)).collect::<Result<Vec<_>, _>>()?.join(", "),
         };
         let settings = Self {
+            revision: Some(Sha256::digest(&bytes).into()),
             extra,
+            mode: values.get("mode").map(|value| serde_json::from_value(value.clone()))
+                .transpose().map_err(|_| INVALID)?,
             outbound_ipv6: values["ipv6"].as_bool(),
             enable: values["dns.enable"].as_bool(),
             ipv6: values["dns.ipv6"].as_bool(),
@@ -90,6 +93,22 @@ impl Settings {
         self.save_checked(&path()?, expected, format, source)
     }
 
+    // A live mode refresh must not adopt unrelated DNS/listener changes without applying them.
+    pub fn reload_mode(&self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        self.reload_from(&path()?, format, source)
+    }
+
+    fn reload_from(&self, path: &Path, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        let saved = Self::read(path)?;
+        let mut expected = self.clone();
+        expected.revision = saved.revision;
+        expected.mode = saved.mode;
+        if expected != saved { return Err("其他设置也已变化，请重启应用后重试。"); }
+        let (config, ir) = saved.compose(format, source)?;
+        let runtime = ProxyRuntime::from_profile(&ir).map_err(|_| INVALID)?;
+        Ok(Replacement { runtime, config, settings: saved })
+    }
+
     #[cfg(test)]
     fn save_to(&self, path: &Path, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
         self.save_checked(path, &Self::read(path)?, format, source)
@@ -99,11 +118,10 @@ impl Settings {
         let dir = path.parent().ok_or(INVALID)?;
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| INVALID)?;
         let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
-        if Self::read(path)?.json()? != expected.json()? {
-            return Err("设置已在其他位置修改，请重新打开应用。");
-        }
+        if &Self::read(path)? != expected { return Err(CONFLICT); }
         let (config, ir) = self.compose(format, source)?;
         let runtime = ProxyRuntime::from_profile(&ir).map_err(|_| INVALID)?;
+        if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
         let bytes = serde_json::to_vec(&self.json()?).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let write = || -> io::Result<()> {
@@ -115,10 +133,10 @@ impl Settings {
             Ok(())
         };
         write().map_err(|_| "无法写入应用设置。")?;
-        if Self::read(path).and_then(|saved| saved.json()) != self.json() {
-            return Err("写入后无法确认设置，未切换运行配置。请重新加载。");
-        }
-        Ok(Replacement { runtime, config })
+        let unconfirmed = "写入后无法确认设置，未切换运行配置。请重新读取设置。";
+        let settings = Self::read(path).map_err(|_| unconfirmed)?;
+        if settings.revision != Some(Sha256::digest(&bytes).into()) { return Err(unconfirmed); }
+        Ok(Replacement { runtime, config, settings })
     }
 
     pub fn compose(&self, format: &str, source: &[u8]) -> Result<(Config, IrProfile), &'static str> {
@@ -146,6 +164,7 @@ pub struct Config {
 pub struct Replacement {
     pub runtime: Arc<ProxyRuntime>,
     pub config: Config,
+    pub settings: Settings,
 }
 
 // Iced messages must be Debug, but never include runtime profile bytes or endpoints.
@@ -180,12 +199,11 @@ mod tests {
 
     #[tokio::test]
     async fn mode_survives_restart_and_stale_undo_cannot_replace_external_changes() {
-        use cn_ir::model::RoutingMode;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let source = b"mode: rule\nrules: ['MATCH,REJECT']\n";
         let old = Settings::default();
-        let next = old.with_mode(RoutingMode::Global);
+        let next = Settings { mode: Some(RoutingMode::Global), ..old.clone() };
         let saved = next.save_checked(&path, &old, "clash", source).unwrap();
         assert_eq!(saved.runtime.routing_mode(), RoutingMode::Global);
         let restarted = Settings::read(&path).unwrap();
@@ -196,6 +214,37 @@ mod tests {
         std::fs::write(&path, br#"{"ipv6":false}"#).unwrap();
         assert!(next.save_checked(&path, &old, "clash", source).is_err());
         assert_eq!(Settings::read(&path).unwrap().json().unwrap(), json!({"ipv6":false}));
+    }
+
+    #[tokio::test]
+    async fn mode_refresh_rebases_only_mode_and_undo_checks_exact_file_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let source = b"mode: direct\nrules: ['MATCH,REJECT']\n";
+        let external = br#"{ "mode":"global", "dns.ipv6":false, "dns.fake-ip-filter":["local.test"] }"#;
+        std::fs::write(&path, external).unwrap();
+        let previous = Settings::read(&path).unwrap();
+        let mut inherit = previous.clone();
+        inherit.mode = None;
+        let applied = inherit.save_checked(&path, &previous, "clash", source).unwrap();
+        assert_eq!(applied.runtime.routing_mode(), RoutingMode::Direct);
+        assert_eq!(applied.settings.json().unwrap(), json!({
+            "dns.ipv6":false, "dns.fake-ip-filter":["local.test"]
+        }));
+        let replacement = br#"{ "dns.ipv6":false, "dns.fake-ip-filter":["local.test"] }"#;
+        std::fs::write(&path, replacement).unwrap();
+        assert_eq!(previous.save_checked(&path, &applied.settings, "clash", source).unwrap_err(), CONFLICT);
+        assert_eq!(std::fs::read(&path).unwrap(), replacement);
+        std::fs::write(&path, external).unwrap();
+        let refreshed = applied.settings.reload_from(&path, "clash", source).unwrap();
+        assert_eq!(refreshed.runtime.routing_mode(), RoutingMode::Global);
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        std::fs::write(&path, br#"{"ipv6":false}"#).unwrap();
+        assert!(refreshed.settings.reload_from(&path, "clash", source).is_err());
+        let corrupt = br#"{"mode":"global","mode":"rule"}"#;
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(previous.save_checked(&path, &refreshed.settings, "clash", source).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
     }
 
     #[tokio::test]

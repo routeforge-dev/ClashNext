@@ -22,9 +22,22 @@ pub enum Command {
     Select(String, String),
 }
 
+pub struct Sample {
+    pub snapshot: RuntimeSnapshotV2,
+    pub mode_reply: Option<bool>,
+}
+
+// The UI consumes snapshots more slowly than the worker polls. Keep the reply
+// to the single outstanding mode command even when a later poll replaces it.
+fn publish(latest: &mut Option<Sample>, snapshot: RuntimeSnapshotV2, requested: Option<RoutingMode>) {
+    let mode_reply = requested.map(|mode| snapshot.mode == cn_client::routing_mode_slug(mode))
+        .or_else(|| latest.as_ref().and_then(|sample| sample.mode_reply));
+    *latest = Some(Sample { snapshot, mode_reply });
+}
+
 pub struct Session {
     tx: mpsc::SyncSender<Command>,
-    latest: Arc<Mutex<Option<RuntimeSnapshotV2>>>,
+    latest: Arc<Mutex<Option<Sample>>>,
     failure: mpsc::Receiver<&'static str>,
     socket: UnixStream,
 }
@@ -75,6 +88,7 @@ impl Session {
                 write_frame(&mut io, &bytes, cn_client::MAX_PROFILE_BYTES)?;
                 write_frame(&mut io, &serde_json::to_vec(&(mode, &groups))?, SETTINGS_LIMIT)?;
                 let mut first = true;
+                let mut requested = None;
                 loop {
                     let frame = read_frame(&mut io, SNAPSHOT_LIMIT)?;
                     let value = decode(&frame).map_err(|error| {
@@ -89,11 +103,14 @@ impl Session {
                     }
                     first = false;
                     note = "增强模式服务连接中断，请检查服务和路由。";
-                    *updates.lock().unwrap() = Some(value);
+                    publish(&mut updates.lock().unwrap(), value, requested.take());
                     match rx.recv_timeout(Duration::from_millis(500)) {
-                        Ok(Command::Mode(m)) => io.write_all(match m {
-                            RoutingMode::Rule => b"R", RoutingMode::Global => b"G", RoutingMode::Direct => b"D",
-                        })?,
+                        Ok(Command::Mode(m)) => {
+                            requested = Some(m);
+                            io.write_all(match m {
+                                RoutingMode::Rule => b"R", RoutingMode::Global => b"G", RoutingMode::Direct => b"D",
+                            })?;
+                        }
                         Ok(Command::Select(group, member)) => {
                             io.write_all(b"M")?;
                             write_frame(&mut io, &serde_json::to_vec(&(group, member))?, SELECT_LIMIT)?;
@@ -110,7 +127,7 @@ impl Session {
         Ok(Self { tx, latest, failure, socket })
     }
 
-    pub fn sample(&self) -> Result<Option<RuntimeSnapshotV2>, &'static str> {
+    pub fn sample(&self) -> Result<Option<Sample>, &'static str> {
         // Never display a queued ready frame after a terminal error.
         let sample = self.latest.lock().unwrap().take();
         match self.failure.try_recv() {
@@ -142,6 +159,22 @@ mod tests {
         assert!(read_frame(&mut rx, 4).is_err());
         assert!(read_frame(&mut rx, 4).is_err());
         assert_eq!(read_frame(&mut rx, 4).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn mode_reply_is_not_inferred_from_polling_or_lost_when_samples_coalesce() {
+        let ir = crate::profile::parse("clash", crate::profile::DEFAULT).unwrap();
+        let runtime = cn_dataplane::runtime::ProxyRuntime::from_profile(&ir).unwrap();
+        let mut latest = None;
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None);
+        assert_eq!(latest.take().unwrap().mode_reply, None);
+        publish(&mut latest, runtime.snapshot_v2_typed(true), Some(RoutingMode::Global));
+        runtime.set_routing_mode(RoutingMode::Global);
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None);
+        assert_eq!(latest.take().unwrap().mode_reply, Some(false));
+        publish(&mut latest, runtime.snapshot_v2_typed(true), Some(RoutingMode::Global));
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None);
+        assert_eq!(latest.take().unwrap().mode_reply, Some(true));
     }
 
     #[test]
