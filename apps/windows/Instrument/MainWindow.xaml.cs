@@ -27,8 +27,7 @@ public sealed partial class MainWindow : Window
     private readonly bool smoke = Environment.GetCommandLineArgs() is [_, "--ci-capture", _, _, _, _];
     private JsonObject? sample;
     private string? profilePath, reviewedHash, ruleStore;
-    private string? selectionId;
-    private static string SelectionScope(string source) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source)));
+    private Runtime.SelectionScope? selections;
     private string identity = "尚未选择配置";
     private bool busy, quitting, hadRuntime;
     private sealed record Choice(string Key, string Label) { public override string ToString() => Label; }
@@ -82,7 +81,7 @@ public sealed partial class MainWindow : Window
         catch { Notice.Text = GuardClient.Pending ? "系统代理等待恢复。请检查 Windows 代理设置后重试。" : "操作失败，请检查配置或重试。"; }
         finally { busy = false; PaintControls(); }
     }
-    private async Task PickProfile(string path, string? requiredHash = null)
+    private async Task PickProfile(string path, string? requiredHash = null, Uri? subscription = null, bool editing = false)
     {
         // Hold a read-only share across hashing and startup in StartVerified too.
         using var file = File.OpenRead(path);
@@ -92,14 +91,19 @@ public sealed partial class MainWindow : Window
             throw new InvalidDataException();
         var label = $"{Format(path)} · SHA-256 {hash[..12]}";
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
+        bool managed = IsManaged(path);
+        // Cache filenames rotate on every fetch; the managed filename never rotates, even on replacement.
+        string source = managed ? "managed:" + hash : editing ? $"edit:{selections!.Id}:{hash}" :
+            subscription != null ? "subscription:" + subscription.AbsoluteUri : "file:" + Path.GetFullPath(path);
+        selections = new(Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(source))),
+            managed ? ManagedDirectory : Path.GetDirectoryName(DnsFile)!);
         reviewedHash = hash;
-        managedBase = IsManaged(path) ? hash.ToLowerInvariant() : null;
-        ManagedStatus.Text = IsManaged(path) ? "托管副本已选中，尚未启动。" : "";
+        managedBase = managed ? hash.ToLowerInvariant() : null;
+        ManagedStatus.Text = managed ? "托管副本已选中，尚未启动。" : "";
         identity = label;
         ruleStore = null; RuleReceipt.Text = "尚未为此配置启用签名规则。";
         profilePath = path; Profile.Text = identity;
         DnsListen.IsChecked = false;
-        selectionId = SelectionScope("file:" + Path.GetFullPath(path));
         SelectionNote.Text = "";
         Modes.SelectedItem = dns.Mode;
     }
@@ -115,6 +119,7 @@ public sealed partial class MainWindow : Window
 
     private async Task StartVerified(bool sandbox, bool tun = false)
     {
+        SelectionNote.Text = "";
         using var stable = File.OpenRead(profilePath!);
         if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
         int? requestedPort = null;
@@ -129,7 +134,8 @@ public sealed partial class MainWindow : Window
         RequireDnsReviewed();
         var composed = dns.Empty ? null : await ComposeDns(profilePath!, dns.Encode());
         await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
-            settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(), enableDns: DnsListen.IsChecked == true && !tun, selectionId: selectionId);
+            settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(),
+            enableDns: DnsListen.IsChecked == true && !tun, selections: selections);
         DnsListen.IsChecked = false;
         savedMode = runtime.ReviewedMode;
         Modes.SelectedItem = savedMode!.Value;
@@ -151,6 +157,7 @@ public sealed partial class MainWindow : Window
     {
         if (!smoke) await guard.Restore();
         runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
+        SelectionNote.Text = "";
         // TUN and takeover changes also use this path before restarting the reviewed profile.
         Modes.SelectedItem = dns.Mode;
         await Refresh();
@@ -239,6 +246,7 @@ public sealed partial class MainWindow : Window
             {
                 runtime.Dispose(); hadRuntime = false; sample = null;
                 Modes.SelectedItem = dns.Mode;
+                SelectionNote.Text = "";
                 Route.Text = "等待查询"; Notice.Text = "本地内核已退出。"; Paint();
             }
         }
@@ -298,7 +306,7 @@ public sealed partial class MainWindow : Window
             && !IsManaged(profilePath) && Format(profilePath) == "clash";
         ApplyMember.IsEnabled = TraceButton.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
         SaveMemberButton.IsEnabled = ApplyMember.IsEnabled && runtime.CanSaveSelection;
-        ClearMembersButton.IsEnabled = !busy && !hadRuntime && !runtime.Running && selectionId != null;
+        ClearMembersButton.IsEnabled = !busy && !hadRuntime && !runtime.Running && selections != null;
         PaintModeControls();
         Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
         if (dnsReady)
@@ -417,7 +425,13 @@ public sealed partial class MainWindow : Window
             await (hadRuntime ? SwitchMode(mode, persist: true) : SaveOfflineMode(mode));
     }
     private async void InheritModeClick(object sender, RoutedEventArgs e) => await SaveOfflineMode(null);
-    internal Task TrayMember(string group, string key) => Action(async () => { await runtime.Select(group, key); Route.Text = "等待查询"; await Refresh(); MembersForGroup(true); });
+    internal Task TrayMember(string group, string key) => Action(async () =>
+    {
+        SelectionNote.Text = "";
+        await runtime.Select(group, key);
+        Route.Text = "等待查询";
+        await Refresh(); MembersForGroup(true);
+    });
     private async void QuickMode(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string mode }) await SwitchMode(mode);
@@ -426,34 +440,67 @@ public sealed partial class MainWindow : Window
     {
         if (Modes.SelectedItem is string mode) await SwitchMode(mode);
     }
-    private async void SaveMember(object sender, RoutedEventArgs e) => await Action(async () =>
+    private async void SaveMember(object sender, RoutedEventArgs e) => await SaveSelectedMember();
+    private Task SaveSelectedMember() => Action(async () =>
     {
+        SelectionNote.Text = "";
         if (Groups.SelectedItem is not Choice g || Members.SelectedItem is not Choice m) return;
-        try
-        {
-            await runtime.Select(g.Key, m.Key, persist: true);
-            await Refresh(); MembersForGroup(true);
-            Route.Text = "等待查询";
-            SelectionNote.Text = "已保存到当前配置，运行成员已核对。";
-        }
+        Route.Text = "等待查询";
+        const string unconfirmed = "未能确认保存和切换结果，请重连后核对。";
+        try { await runtime.Select(g.Key, m.Key, persist: true); }
         catch (System.Net.Http.HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
-        { SelectionNote.Text = "选择版本冲突，未覆盖。请重连后核对。"; }
+        { SelectionNote.Text = "选择版本冲突，未覆盖。请重连后核对。"; return; }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or
+            InvalidDataException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            SelectionNote.Text = unconfirmed;
+            await Refresh(); MembersForGroup(true);
+            return;
+        }
+        await Refresh(); MembersForGroup(true);
+        SelectionNote.Text = (string?)sample?["groups"]?[g.Key]?["now"] == m.Key
+            ? "已保存到当前配置，运行成员已核对。" : unconfirmed;
     });
-    private async void ClearMembers(object sender, RoutedEventArgs e) => await Action(async () =>
+    private async void ClearMembers(object sender, RoutedEventArgs e) => await ClearSelectedMembers(async () =>
     {
-        if (hadRuntime || runtime.Running || profilePath is not string path || selectionId is not string id) return;
         var prompt = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
             Title = "清除当前配置的全部手选节点？", Content = "下次连接将使用配置中的默认策略，可能包含直连。",
             PrimaryButtonText = "清除选择", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-        if (await prompt.ShowAsync() != ContentDialogResult.Primary || profilePath != path || selectionId != id || hadRuntime || runtime.Running) return;
-        var directory = IsManaged(path) && ruleStore == null ? ManagedDirectory : Path.GetDirectoryName(DnsFile)!;
-        Directory.CreateDirectory(directory);
-        var result = await Tool("clear-selections", "--profile", path, "--selection-id", id, "--state-dir", directory);
-        if ((string?)result["status"] != "cleared") throw new InvalidDataException();
-        SelectionNote.Text = "已清除当前配置的手选节点。";
+        return await prompt.ShowAsync() == ContentDialogResult.Primary;
     });
-    private async void SelectMember(object sender, RoutedEventArgs e) => await Action(async () =>
-    { if (Groups.SelectedItem is Choice g && Members.SelectedItem is Choice m) { await runtime.Select(g.Key, m.Key); Route.Text = "等待查询"; await Refresh(); } });
+    private Task ClearSelectedMembers(Func<Task<bool>> confirm) => Action(async () =>
+    {
+        if (hadRuntime || runtime.Running || profilePath is not string path || selections is not { } scope ||
+            reviewedHash is not string hash) return;
+        SelectionNote.Text = "";
+        try
+        {
+            string revision;
+            using (var source = File.OpenRead(path))
+            {
+                if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != hash)
+                { SelectionNote.Text = "配置已变化，请重新导入后再清除。"; return; }
+                Directory.CreateDirectory(scope.StateDirectory);
+                var review = await Tool("clear-selections", "--profile", path, "--selection-id", scope.Id,
+                    "--state-dir", scope.StateDirectory, "--review");
+                if ((string?)review["status"] != "reviewed" || (string?)review["revision"] is not { Length: 64 } token ||
+                    !token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) throw new InvalidDataException();
+                revision = token;
+            }
+            if (!await confirm() || profilePath != path || selections != scope || reviewedHash != hash ||
+                hadRuntime || runtime.Running || quitting) return;
+            var result = await Tool("clear-selections", "--profile", path, "--selection-id", scope.Id,
+                "--state-dir", scope.StateDirectory, "--expect-revision", revision);
+            if ((string?)result["status"] != "cleared") throw new InvalidDataException();
+            SelectionNote.Text = "已清除当前配置的手选节点。";
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
+        { SelectionNote.Text = "清除未确认，请检查配置和手选节点是否已变化。"; }
+    });
+    private async void SelectMember(object sender, RoutedEventArgs e)
+    {
+        if (Groups.SelectedItem is Choice g && Members.SelectedItem is Choice m) await TrayMember(g.Key, m.Key);
+    }
     private string? dnsAnswer;
     private void ResetDnsQuery()
     {

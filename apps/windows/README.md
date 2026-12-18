@@ -16,6 +16,10 @@ Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-
 
 If the profile or settings changed outside the app, the save is refused. Disconnect, use **设置 → 重新读取偏好** and review the current profile before saving again. An unconfirmed result is not a successful save: check both readings before retrying.
 
+**保存并切换节点** remembers the member for the current source. **临时切换节点** and tray switches last only for this connection. Refreshing the same HTTPS subscription keeps its choices. An edited copy or a different managed version has separate choices; enabling signed rules does not change them.
+
+If a saved member disappears, startup stops instead of silently switching to another route. While disconnected, **清除手选节点** removes all saved choices for this source after confirmation. The next connection uses the profile defaults, which may include direct access. If the profile or choices changed during confirmation, review them again before clearing.
+
 ## Per-user proxy ownership
 
 **Enable user proxy** opens a confirmation displaying the bound endpoint. The guard snapshots the current user’s default WinINet LAN flags and exact server string, including protocol-specific mappings. It writes a current-user DPAPI recovery record before setting those two options. The PAC URL, bypass list and dial-up entries remain outside the write set. The scope excludes WinHTTP, TUN, services and machine proxy policy.

@@ -19,6 +19,7 @@ public sealed class Runtime : IDisposable
     public string? Listener { get; private set; }
     public IPEndPoint? DnsListener { get; private set; }
     public bool PersistMode { get; init; }
+    public sealed record SelectionScope(string Id, string StateDirectory);
     private string? selectionRevision;
     public bool CanSaveSelection => Running && selectionRevision != null;
     public sealed record ModeSetting(string Value, bool Inherited, string Revision, string RuntimeRevision);
@@ -72,7 +73,7 @@ public sealed class Runtime : IDisposable
 
     public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null,
-        bool enableDns = false, string? selectionId = null)
+        bool enableDns = false, SelectionScope? selections = null)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -105,23 +106,22 @@ public sealed class Runtime : IDisposable
             if (settingsFile == null) throw new InvalidOperationException();
             start.ArgumentList.Add("--persist-mode");
         }
+        // Signed rules disable managed checkpoints, not the profile's selection store.
+        if (selections != null || managedRevision != null)
+        {
+            start.ArgumentList.Add("--state-dir");
+            start.ArgumentList.Add(selections?.StateDirectory ?? Path.GetDirectoryName(Path.GetFullPath(profile))!);
+        }
         if (managedRevision != null)
         {
             if (ruleStore != null || format != "clash") throw new InvalidOperationException();
-            start.ArgumentList.Add("--state-dir");
-            start.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(profile))!);
             start.ArgumentList.Add("--managed-revision");
             start.ArgumentList.Add(managedRevision);
         }
-        if (selectionId != null)
+        if (selections != null)
         {
-            if (managedRevision == null)
-            {
-                start.ArgumentList.Add("--state-dir");
-                start.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(settingsFile ?? throw new InvalidOperationException()))!);
-            }
             start.ArgumentList.Add("--selection-id");
-            start.ArgumentList.Add(selectionId);
+            start.ArgumentList.Add(selections.Id);
         }
         if (ruleStore != null) { start.ArgumentList.Add("--rule-state-dir"); start.ArgumentList.Add(ruleStore); }
         if (sandbox) start.ArgumentList.Add("--sandbox-loopback");
@@ -185,7 +185,7 @@ public sealed class Runtime : IDisposable
             if (routes != null)
                 await routes.Install((ulong)ready["wintun_luid"]!, deadline.Token);
             var initial = await Snapshot();
-            if (selectionId != null) selectionRevision = await ReadSelectionRevision();
+            if (selections != null) selectionRevision = await ReadSelectionRevision();
             if (PersistMode)
             {
                 var setting = await ReadMode();

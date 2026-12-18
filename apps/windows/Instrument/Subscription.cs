@@ -261,8 +261,7 @@ public sealed partial class MainWindow
                     await file.WriteAsync(chunk.AsMemory(0, n), deadline.Token);
                 }
             }
-            if (!await Preview(staged, owned: true)) return;
-            selectionId = SelectionScope("subscription:" + url.AbsoluteUri);
+            if (!await Preview(staged, owned: true, subscription: url)) return;
             PaintUsage(response.Headers.TryGetValues("Subscription-Userinfo", out var values) ? string.Join(";", values) : "");
         }
         finally { if (profilePath != staged) File.Delete(staged); }
