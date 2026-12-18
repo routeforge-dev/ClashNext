@@ -8,6 +8,12 @@ static void Require(bool condition, string operation)
 {
     if (!condition) throw new Exception(operation);
 }
+Require(Runtime.IsPreferredGateway(7, [(7, 10, 5), (8, 1, 40)]), "interface metric participates in selection");
+Require(!Runtime.IsPreferredGateway(7, [(7, 10, 5), (8, 1, 10)]), "new preferred gateway invalidates still-present egress");
+Require(!Runtime.IsPreferredGateway(7, [(7, 10, 5), (8, 5, 10)]), "equal cost is ambiguous");
+Require(!Runtime.IsPreferredGateway(7, [(7, 10, 5), (7, 10, 5)]), "two gateways on one interface are ambiguous");
+Require(Runtime.IsPreferredGateway(7, [(8, uint.MaxValue, 1), (7, 1, 1)]), "metric addition cannot wrap");
+Require(!Runtime.IsPreferredGateway(7, []), "default gateway disappeared");
 Require(Runtime.MissingDefaultRoute(true, true) == null, "dual stack proceeds to adapter checks");
 Require(Runtime.MissingDefaultRoute(true, false)?.Contains("缺少 IPv6") == true, "IPv4-only refused");
 Require(Runtime.MissingDefaultRoute(false, true)?.Contains("缺少 IPv4") == true, "IPv6-only refused");
