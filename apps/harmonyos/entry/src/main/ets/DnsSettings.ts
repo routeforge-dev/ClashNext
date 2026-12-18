@@ -38,9 +38,69 @@ interface RuntimeResult {
 }
 
 type SettingValue = boolean | string | number | string[] | Record<string, string>;
-const OTHER_KEYS: string[] = ['mixed-port', 'log-level', 'dns.enable', 'dns.enhanced-mode',
-  'dns.listen', 'dns.fake-ip-range', 'dns.fake-ip-range6', 'dns.x-clashnext-exclude-simple-hostnames',
-  'dns.direct-nameserver', 'dns.default-nameserver', 'dns.fake-ip-filter', 'dns.nameserver-policy', 'hosts'];
+const FLAGS = ['dns.enable', 'dns.x-clashnext-exclude-simple-hostnames'];
+const LISTS = ['dns.direct-nameserver', 'dns.default-nameserver', 'dns.fake-ip-filter'];
+const MAPS = ['hosts', 'dns.nameserver-policy'];
+const SCALARS = ['dns.listen', 'dns.fake-ip-range', 'dns.fake-ip-range6', 'dns.enhanced-mode'];
+const ADVANCED = FLAGS.concat(LISTS, MAPS, SCALARS);
+
+function validToken(text: string): boolean {
+  return typeof text === 'string' && !!text && !/[\s\x00-\x1f\x7f-\x9f]/.test(text);
+}
+
+function checkAdvanced(key: string, value: SettingValue): void {
+  if (FLAGS.includes(key) && typeof value === 'boolean') return;
+  if (LISTS.includes(key) && Array.isArray(value) && value.every(validToken) &&
+      (key === 'dns.fake-ip-filter' || (value.length > 0 && value.length <= 32))) return;
+  if (MAPS.includes(key) && value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const domain of Object.keys(value)) {
+      if (!domain || domain.includes('=') || typeof value[domain] !== 'string' || !value[domain]) {
+        throw new Error('invalid DNS mapping');
+      }
+    }
+    return;
+  }
+  if (typeof value === 'string' && validToken(value)) {
+    if (key === 'dns.enhanced-mode' && ['fake-ip', 'redir-host'].includes(value)) return;
+    if (key === 'dns.listen' && /^(127(?:\.\d{1,3}){3}|\[::1\]):\d{1,5}$/.test(value)) {
+      const port = Number(value.slice(value.lastIndexOf(':') + 1));
+      const host = value.slice(0, value.lastIndexOf(':'));
+      if (port > 0 && port <= 65535 && (host === '[::1]' || host.split('.').every((part: string) => Number(part) <= 255))) return;
+    }
+    if (key === 'dns.fake-ip-range' && /^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(value)) {
+      const parts = value.split('/');
+      if (Number(parts[1]) <= 32 && parts[0].split('.').every((part: string) => Number(part) <= 255)) return;
+    }
+    if (key === 'dns.fake-ip-range6' && /^[a-f0-9:]*:[a-f0-9:]+\/\d{1,3}$/i.test(value) &&
+        Number(value.split('/')[1]) <= 128) return;
+  }
+  throw new Error('invalid DNS setting');
+}
+
+function advancedValue(key: string, draft: string): SettingValue {
+  const text = draft.trim().replace(/\r\n/g, '\n');
+  if (FLAGS.includes(key) && (text === 'true' || text === 'false')) return text === 'true';
+  if (LISTS.includes(key)) return text.split('\n');
+  if (MAPS.includes(key)) {
+    const pairs: Record<string, string> = {};
+    for (const line of text.split('\n')) {
+      const split = line.indexOf('=');
+      const domain = line.slice(0, split).trim();
+      if (split < 1 || domain === '__proto__' || Object.prototype.hasOwnProperty.call(pairs, domain)) {
+        throw new Error('invalid DNS mapping');
+      }
+      pairs[domain] = line.slice(split + 1).trim();
+    }
+    return pairs;
+  }
+  return text;
+}
+
+// Keep private resolver paths, userinfo and query parameters out of prefilled fields.
+function publicEndpoint(value: string): boolean {
+  return /^(?:[a-z]+:\/\/)?[a-z0-9.\[\]:_-]+(?:\/dns-query)?$/i.test(value);
+}
+
 export class DnsSettings {
   readonly mode: string;
   readonly upstreams: string;
@@ -61,6 +121,38 @@ export class DnsSettings {
 
   edit(mode: string, upstreams: string, outbound: string = this.outbound): DnsSettings {
     return new DnsSettings(mode, upstreams, outbound, this.other, this.routing);
+  }
+
+  upstreamDraft(): string {
+    return this.upstreams.split('\n').every(publicEndpoint) ? this.upstreams : '';
+  }
+
+  advancedDraft(key: string): string | undefined {
+    if (!ADVANCED.includes(key)) throw new Error('unknown DNS setting');
+    const value = (JSON.parse(this.other) as Record<string, SettingValue>)[key];
+    if (value === undefined) return undefined;
+    if (Array.isArray(value)) {
+      return key === 'dns.fake-ip-filter' || value.every(publicEndpoint) ? value.join('\n') : '';
+    }
+    if (typeof value === 'object') {
+      const domains = Object.keys(value);
+      if (domains.some((domain: string) => !publicEndpoint(value[domain]))) return '';
+      return domains.map((domain: string) => `${domain} = ${value[domain]}`).join('\n');
+    }
+    return String(value);
+  }
+
+  withAdvanced(key: string, draft?: string): DnsSettings {
+    if (!ADVANCED.includes(key)) throw new Error('unknown DNS setting');
+    const other = JSON.parse(this.other) as Record<string, SettingValue>;
+    if (draft === undefined) {
+      delete other[key];
+    } else {
+      const value = advancedValue(key, draft);
+      checkAdvanced(key, value);
+      other[key] = value;
+    }
+    return new DnsSettings(this.mode, this.upstreams, this.outbound, JSON.stringify(other), this.routing);
   }
 
   withRouting(routing: string): DnsSettings {
@@ -90,7 +182,7 @@ export class DnsSettings {
     const other: Record<string, SettingValue> = {};
     for (const key of Object.keys(values)) {
       if (key === 'mode' || key === 'ipv6' || key === 'dns.ipv6' || key === 'dns.nameserver') continue;
-      if (!OTHER_KEYS.includes(key)) throw new Error('unknown setting');
+      if (key !== 'mixed-port' && key !== 'log-level') checkAdvanced(key, values[key]);
       other[key] = values[key];
     }
     const routing = values['mode'];
@@ -123,6 +215,14 @@ export class DnsSettings {
     const report = JSON.parse(request(source, this.encoded(encode))) as SettingsResult;
     if (report.status !== 'ok' || report.applied !== false || typeof report.revision !== 'string' ||
         !/^[0-9a-f]{64}$/.test(report.revision)) throw new Error('invalid settings report');
+    const local = JSON.parse(this.other) as Record<string, SettingValue>;
+    for (const key of ADVANCED) {
+      const entry = report.settings[key];
+      if (entry?.source !== (local[key] === undefined ? 'inherited' : 'local') ||
+          (local[key] !== undefined && (FLAGS.includes(key) || key === 'dns.enhanced-mode') && entry.value !== local[key])) {
+        throw new Error('invalid DNS settings report');
+      }
+    }
     const mode = report.settings['mode'];
     const dns = report.settings['dns.ipv6'];
     if (mode.source !== (this.routing === 'follow' ? 'inherited' : 'local') ||
