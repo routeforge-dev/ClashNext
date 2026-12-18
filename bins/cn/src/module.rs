@@ -4,6 +4,7 @@ use cn_ir::{
     export::export_clash_yaml,
     modules::{apply, parse, ModuleOverlay},
 };
+use ring::digest::{Context, SHA256};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashSet}, fs, io::{Read, Write}, path::PathBuf};
 
@@ -35,6 +36,9 @@ pub enum Action {
         /// Report precedence conflicts without writing or printing a runtime profile.
         #[arg(long, conflicts_with = "output")]
         preview: bool,
+        /// Only emit the exact result reviewed with --preview.
+        #[arg(long, conflicts_with = "preview")]
+        expect_revision: Option<String>,
     },
 }
 
@@ -51,10 +55,18 @@ fn arguments(raw: &[String]) -> Result<BTreeMap<String, String>, String> {
     Ok(result)
 }
 
-fn load(path: &PathBuf, args: &BTreeMap<String, String>) -> Result<ModuleOverlay, String> {
+fn field(hash: &mut Context, bytes: &[u8]) {
+    hash.update(&(bytes.len() as u64).to_be_bytes());
+    hash.update(bytes);
+}
+
+fn load(path: &PathBuf, args: &BTreeMap<String, String>, hash: Option<&mut Context>) -> Result<ModuleOverlay, String> {
     let mut text = String::new();
     fs::File::open(path).and_then(|f| f.take(1024 * 1024 + 1).read_to_string(&mut text))
         .map_err(|_| "cannot read module")?;
+    if let Some(hash) = hash {
+        field(hash, text.as_bytes());
+    }
     parse(&text, args).map_err(|e| e.to_string())
 }
 
@@ -74,7 +86,7 @@ fn summary(overlay: &ModuleOverlay) -> Value {
 pub fn run(action: Action) -> Result<Option<Value>, String> {
     match action {
         Action::Inspect { module, args } => {
-            let overlay = load(&module, &arguments(&args)?)?;
+            let overlay = load(&module, &arguments(&args)?, None)?;
             Ok(Some(summary(&overlay)))
         }
         Action::Apply {
@@ -85,11 +97,23 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
             state_dir,
             output,
             preview,
+            expect_revision,
         } => {
             let args = arguments(&args)?;
+            let mut review = (preview || expect_revision.is_some()).then(|| {
+                let mut hash = Context::new(&SHA256);
+                hash.update(b"cn-module-review-v1");
+                field(&mut hash, format.config_name().as_bytes());
+                hash.update(&(args.len() as u64).to_be_bytes());
+                for (key, value) in &args {
+                    field(&mut hash, key.as_bytes());
+                    field(&mut hash, value.as_bytes());
+                }
+                hash
+            });
             let overlays = modules
                 .iter()
-                .map(|m| load(m, &args))
+                .map(|m| load(m, &args, review.as_mut()))
                 .collect::<Result<Vec<_>, _>>()?;
             let state = state_dir
                 .as_deref()
@@ -126,9 +150,21 @@ pub fn run(action: Action) -> Result<Option<Value>, String> {
                 .map_err(|_| "cannot validate effective profile")? != ir {
                 return Err("cannot apply modules without changing unrelated settings".into());
             }
-            if preview {
-                return Ok(Some(json!({"status":"preview", "modules":overlays.len(),
+            if let Some(mut hash) = review {
+                field(&mut hash, source.as_bytes());
+                field(&mut hash, rendered.as_bytes());
+                use std::fmt::Write as _;
+                let mut revision = String::with_capacity(64);
+                for byte in hash.finish().as_ref() {
+                    write!(revision, "{byte:02x}").unwrap();
+                }
+                if expect_revision.as_ref().is_some_and(|expected| expected != &revision) {
+                    return Err("module review changed; preview again".into());
+                }
+                if preview {
+                    return Ok(Some(json!({"status":"preview", "revision": revision, "modules":overlays.len(),
                     "rules":ir.rules.len(), "hosts":ir.dns.hosts.len(), "precedence":conflicts})));
+                }
             }
             let deferred: BTreeMap<String, usize> = overlays
                 .iter()
