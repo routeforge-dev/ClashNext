@@ -991,6 +991,14 @@ rules:
         assert_eq!(code, 200);
         assert_eq!(rules["rule_count"], 2);
 
+        let direct = json!({"format":"singbox", "payload":r#"{"outbounds":[{"type":"direct","tag":"DIRECT"}],"route":{"rules":[],"final":"DIRECT"}}"#});
+        let auth = Some("s3cr3t-token");
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&direct)).await;
+        assert_eq!(code, 204, "{response}");
+        assert_eq!(runtime.rules().header().rule_count, 1);
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&json!({"payload":yaml}))).await;
+        assert_eq!(code, 204, "{response}");
+
         // Percent-encoded group lookup & selection update (`Main%20Group`)
         let (code, _) = http_call(
             addr,
@@ -1026,29 +1034,15 @@ rules:
         assert_eq!(runtime.rules().header().rule_count, 2);
 
         // A syntactically valid replacement must not silently discard the pin for DIRECT.
-        let sb_payload = r#"{"outbounds":[{"type":"direct","tag":"DIRECT"}],"route":{"rules":[],"final":"DIRECT"}}"#;
-        let (code, _) = http_call(
-            addr,
-            "PUT",
-            "/configs",
-            Some("s3cr3t-token"),
-            Some(&json!({"format": "singbox", "payload": sb_payload})),
-        )
-        .await;
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&direct)).await;
         assert_eq!(code, 400);
+        assert!(response["message"].as_str().unwrap().contains("manual selection invalidated"));
         assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
         assert_eq!(runtime.rules().header().rule_count, 2);
 
-        let compatible = json!({"outbounds":[
-            {"type":"direct","tag":"DIRECT"},
-            {"type":"socks","tag":"node-b","server":"127.0.0.1","server_port":1082},
-            {"type":"selector","tag":"Main Group","outbounds":["DIRECT","node-b"]}
-        ],"route":{"rules":[],"final":"DIRECT"}});
-        let (code, _) = http_call(
-            addr, "PUT", "/configs", Some("s3cr3t-token"),
-            Some(&json!({"format":"singbox", "payload":compatible.to_string()})),
-        ).await;
-        assert_eq!(code, 204);
+        let compatible = yaml.replace("  - DOMAIN,example.org,Main Group\n  - MATCH,REJECT", "  - MATCH,DIRECT");
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&json!({"payload":compatible}))).await;
+        assert_eq!(code, 204, "{response}");
         assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
         assert_eq!(runtime.rules().header().rule_count, 1);
 
