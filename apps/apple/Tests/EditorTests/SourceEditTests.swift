@@ -1,3 +1,4 @@
+import CNProfile
 import Darwin
 import Network
 import NetworkExtension
@@ -5,6 +6,145 @@ import XCTest
 @testable import ClashNext_iOS
 
 final class SourceEditTests: XCTestCase {
+    @MainActor
+    func testGroupSelectionFollowsConfirmedFileAcrossReloadButNotAnotherSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let first = root.appendingPathComponent("private-source.yaml")
+        let second = root.appendingPathComponent("other.yaml")
+        let input = Data((SampleProfiles.primaryClashYAML + "\n# subscription\n").utf8)
+        try input.write(to: first)
+        try input.write(to: second)
+        let store = ClashNextStore(preferencesFile: file)
+        await store.importProfileFile(at: first)
+        await store.startLocalRuntime()
+        let group = try XCTUnwrap(store.snapshot?.orderedGroups.first { $0.isSelectable && $0.all.count > 1 })
+        let alternate = try XCTUnwrap(group.all.first { $0 != group.now })
+        await store.selectGroupMember(group: group.name, member: alternate)
+        XCTAssertEqual(store.snapshot?.groups[group.name]?.now, alternate)
+        XCTAssertEqual(store.savedGroupMembers, [:])
+        let rejected = await store.saveGroupMember(group: group.name, member: group.now, revision: store.selectionRevision)
+        XCTAssertFalse(rejected)
+        let saved = await store.saveGroupMember(group: group.name, member: alternate, revision: store.selectionRevision)
+        XCTAssertTrue(saved, store.selectionFeedback)
+        let resetWhileLive = await store.restoreSelections(revision: store.selectionRevision)
+        XCTAssertFalse(resetWhileLive)
+        XCTAssertFalse(store.redactedDiagnosticsString().contains(group.name))
+        XCTAssertEqual(try Data(contentsOf: first), input)
+        await store.importProfileFile(at: second)
+        XCTAssertEqual(store.savedGroupMembers, [group.name: alternate])
+        store.discardPendingReplacement()
+        XCTAssertEqual(store.savedGroupMembers, [group.name: alternate])
+        await store.importProfileFile(at: second)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.savedGroupMembers, [:])
+        XCTAssertEqual(store.snapshot?.groups[group.name]?.now, group.now)
+        let stale = store.selectionRevision
+        await store.selectGroupMember(group: group.name, member: alternate)
+        await store.importProfileFile(at: second)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.snapshot?.groups[group.name]?.now, group.now)
+        let changed = input + Data("# refreshed\n".utf8)
+        try changed.write(to: first, options: .atomic)
+        await store.importProfileFile(at: first)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.currentProfile?.bytes, changed)
+        XCTAssertEqual(store.snapshot?.groups[group.name]?.now, alternate)
+        let staleSave = await store.saveGroupMember(group: group.name, member: alternate, revision: stale)
+        XCTAssertFalse(staleSave)
+        await store.selectGroupMember(group: group.name, member: group.now)
+        await store.stopLocalRuntime()
+        let reopened = ClashNextStore(preferencesFile: file)
+        await reopened.importProfileFile(at: first)
+        await reopened.startLocalRuntime()
+        XCTAssertEqual(reopened.snapshot?.groups[group.name]?.now, alternate)
+        try Data("mode: rule\nrules: ['MATCH,DIRECT']\n".utf8).write(to: first, options: .atomic)
+        await reopened.importProfileFile(at: first)
+        await reopened.confirmPendingReplacement()
+        XCTAssertEqual(reopened.currentProfile?.bytes, changed)
+        XCTAssertEqual(reopened.snapshot?.groups[group.name]?.now, alternate)
+        await reopened.stopLocalRuntime()
+        await reopened.refreshTunnelPreferences()
+        await reopened.importProfileFile(at: first)
+        await reopened.confirmPendingReplacement()
+        await reopened.startLocalRuntime()
+        XCTAssertFalse(reopened.isLocalRuntimeRunning)
+        XCTAssertTrue(reopened.selectionFeedback.contains("失效"))
+        let reset = await reopened.restoreSelections(group: group.name, revision: reopened.selectionRevision)
+        XCTAssertTrue(reset, reopened.selectionFeedback)
+        await reopened.startLocalRuntime()
+        XCTAssertTrue(reopened.isLocalRuntimeRunning)
+        await reopened.stopLocalRuntime()
+    }
+
+    func testSelectionRecordsArePrivateBoundedAndVersionedEvenAfterReset() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preferences = RuntimePreferences(file: root.appendingPathComponent("settings.json"))
+        let identity = "https://service.test/vault/private-source"
+        let sourceID = PolicySelections.sourceID(identity)
+        let first = try PolicySelections(preferences: preferences, sourceID: sourceID)
+        let second = try PolicySelections(preferences: preferences, sourceID: PolicySelections.sourceID("other"))
+        let stale = try first.load()
+        let other = try second.save(["Policy": "East"], replacing: second.load())
+        let saved = try first.save(["Policy": "West"], replacing: stale)
+        XCTAssertThrowsError(try first.save([:], replacing: other))
+        XCTAssertThrowsError(try first.save([:], replacing: stale))
+        XCTAssertThrowsError(try first.save(["Policy": String(repeating: "界", count: 22000)], replacing: saved))
+        XCTAssertThrowsError(try first.save(["Policy": identity], replacing: saved))
+        let file = root.appendingPathComponent("policy-\(sourceID).json")
+        let data = try Data(contentsOf: file)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-source"))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+        XCTAssertEqual(try first.load().choices, ["Policy": "West"])
+        let lock = Darwin.open(file.path + ".lock", O_RDWR | O_EXLOCK | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(lock, 0)
+        XCTAssertThrowsError(try first.save([:], replacing: saved))
+        if lock >= 0 { _ = Darwin.close(lock) }
+        _ = try first.save([:], replacing: saved)
+        XCTAssertThrowsError(try first.save(["Policy": "East"], replacing: stale))
+        XCTAssertEqual(try second.load().choices, ["Policy": "East"])
+        try Data("{bad".utf8).write(to: file)
+        let corrupt = try first.load()
+        XCTAssertNil(corrupt.payload)
+        XCTAssertThrowsError(try first.save(["Policy": "West"], replacing: corrupt))
+        try Data(repeating: 0, count: 70_000).write(to: file)
+        XCTAssertThrowsError(try first.save([:], replacing: corrupt))
+        let oversized = try first.load()
+        XCTAssertNil(oversized.payload)
+        _ = try first.save([:], replacing: oversized)
+        XCTAssertEqual(try first.load().payload, Data("{}".utf8))
+    }
+
+    func testTunnelRestoresBeforeFirstSnapshotAndRejectsMissingSelections() throws {
+        let source = Data(SampleProfiles.primaryClashYAML.utf8)
+        func open(_ choices: [String: String]) throws -> CNTunHandle {
+            let payload = try PolicySelections.payload(choices)
+            return source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                payload.withUnsafeBytes { (pins: UnsafeRawBufferPointer) in
+                    cn_tun_open_with_protect_and_selections(raw.bindMemory(to: UInt8.self).baseAddress,
+                        raw.count, nil, 0, 1500, 1, nil, nil, pins.bindMemory(to: UInt8.self).baseAddress, pins.count)
+                }
+            }
+        }
+        func snapshot(_ handle: CNTunHandle) throws -> RuntimeSnapshotV2 {
+            let raw = try XCTUnwrap(cn_tun_snapshot_json(handle))
+            defer { cn_json_free(raw) }
+            return try JSONDecoder().decode(RuntimeSnapshotV2.self, from: Data(bytes: raw, count: strlen(raw)))
+        }
+        var handle = try open([:])
+        defer { if handle != 0 { _ = cn_tun_close(&handle) } }
+        let group = try XCTUnwrap(try snapshot(handle).orderedGroups.first { $0.isSelectable && $0.all.count > 1 })
+        let alternate = try XCTUnwrap(group.all.first { $0 != group.now })
+        _ = cn_tun_close(&handle)
+        handle = try open([group.name: alternate])
+        XCTAssertEqual(try snapshot(handle).groups[group.name]?.now, alternate)
+        _ = cn_tun_close(&handle)
+        handle = try open([group.name: "missing-member"])
+        XCTAssertEqual(handle, 0)
+    }
     @MainActor
     func testPersistedAndOneShotRoutingModesUseRuntimeReadback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -226,7 +366,8 @@ final class SourceEditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: baseline) }
         let profile = try ProfileInspector.inspectBytes(Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8),
             sourceName: "profile.yaml", format: .clash, cnrbOutputURL: nil)
-        let review = ProfileSync.Review(profile: profile, diff: nil, baseline: baseline, previous: nil, next: Data([1]))
+        let review = ProfileSync.Review(profile: profile, diff: nil, selectionSourceID: PolicySelections.sourceID("remote"),
+                                        baseline: baseline, previous: nil, next: Data([1]))
         try Data([2]).write(to: baseline)
         XCTAssertThrowsError(try review.commit())
         XCTAssertEqual(try Data(contentsOf: baseline), Data([2]))

@@ -959,6 +959,89 @@ struct ProfileControlPlaneView: View {
 // MARK: - Policies and connections
 
 @MainActor
+struct SaveGroupSelectionRow: View {
+    let store: ClashNextStore
+    let group: GroupSnapshotV2
+
+    var body: some View {
+        let saved = store.selectionSourceMatches ? store.savedGroupMembers?[group.name] : nil
+        let revision = store.selectionRevision
+        InstrumentActionRow {
+            Button {
+                Task { await store.saveGroupMember(group: group.name, member: group.now, revision: revision) }
+            } label: {
+                Label("保存当前选择", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(InstrumentButtonStyle())
+            .disabled(!store.canSaveSelection || saved == group.now)
+            .accessibilityLabel("保存 \(group.name) 的当前选择 \(group.now)")
+            .accessibilityIdentifier("save-group-member")
+            if store.selectionSourceMatches, store.savedGroupMembers != nil {
+                Text("已保存 / \(saved ?? "跟随订阅")").font(.caption).privacySensitive()
+            }
+        }
+    }
+}
+
+@MainActor
+struct SelectionStatusView: View {
+    let store: ClashNextStore
+    @State private var resetRevision: UUID?
+    @State private var resetGroup: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !store.selectionFeedback.isEmpty {
+                Text(store.selectionFeedback).font(.subheadline).accessibilityIdentifier("selection-feedback")
+            }
+            if store.isSystemTunnelConnected && !store.selectionSourceMatches {
+                Text("系统隧道与当前订阅不匹配，仅可临时切换。").font(.caption)
+            }
+            if store.hasSelectionRecord && !store.isSystemTunnelConnected && !store.isLocalRuntimeRunning {
+                if let choices = store.savedGroupMembers {
+                    ForEach(choices.keys.sorted(), id: \.self) { group in
+                        InstrumentRule()
+                        InstrumentActionRow {
+                            Text("\(group) → \(choices[group] ?? "")").font(.subheadline).privacySensitive()
+                            Button {
+                                resetGroup = group
+                                resetRevision = store.selectionRevision
+                            } label: {
+                                Label("恢复此组默认值", systemImage: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(InstrumentButtonStyle())
+                            .disabled(!store.canRestoreSelections)
+                            .accessibilityLabel("恢复 \(group) 的订阅默认值")
+                        }
+                    }
+                }
+                Button {
+                    resetGroup = nil
+                    resetRevision = store.selectionRevision
+                } label: {
+                    Label("清除本订阅的选择", systemImage: "trash")
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .disabled(!store.canRestoreSelections)
+                .accessibilityIdentifier("clear-subscription-selections")
+                if store.onDemandEnabled { Text("请先关闭按需连接。").font(.caption) }
+            }
+        }
+        .confirmationDialog("恢复订阅默认值？", isPresented: Binding(
+            get: { resetRevision != nil }, set: { if !$0 { resetRevision = nil } }
+        ), titleVisibility: .visible, presenting: resetRevision) { revision in
+            Button("恢复默认值", role: .destructive) {
+                let group = resetGroup
+                Task { await store.restoreSelections(group: group, revision: revision) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text(resetGroup.map { "仅清除本订阅中「\($0)」的选择。" } ?? "仅清除本订阅的已保存选择，下次连接使用订阅默认值。")
+        }
+    }
+}
+
+@MainActor
 struct PolicyGroupsPlaneView: View {
     let store: ClashNextStore
     @State private var query = ""
@@ -968,6 +1051,7 @@ struct PolicyGroupsPlaneView: View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "POLICY GROUPS", title: "策略组")
+                SelectionStatusView(store: store)
                 if let snapshot = store.snapshot, !snapshot.orderedGroups.isEmpty {
                     Text("\(snapshot.orderedGroups.count) 个运行中策略组")
                         .font(.subheadline.monospacedDigit())
@@ -976,7 +1060,7 @@ struct PolicyGroupsPlaneView: View {
                         InstrumentRule()
                         VStack(alignment: .leading, spacing: 8) {
                             Text(group.name).font(.headline).accessibilityAddTraits(.isHeader)
-                            Text("\(group.kind.uppercased()) │ 当前 \(group.now)")
+                            Text("\(group.isSelectable ? "临时切换" : group.kind.uppercased()) │ 当前 \(group.now)")
                                 .font(.subheadline).foregroundStyle(.secondary)
                             ScrollView(.horizontal) {
                                 HStack(spacing: 6) {
@@ -992,6 +1076,8 @@ struct PolicyGroupsPlaneView: View {
                                                     .monospacedDigit()
                                             }
                                             .buttonStyle(InstrumentButtonStyle(selected: selected))
+                                            .disabled(!store.canSelectMember)
+                                            .accessibilityHint("临时切换，仅本次连接生效")
                                             .accessibilityAddTraits(selected ? .isSelected : [])
                                         } else {
                                             InstrumentBadge(label: memberLabel(member, latency: latency, healthy: node?.healthy),
@@ -1001,6 +1087,7 @@ struct PolicyGroupsPlaneView: View {
                                 }
                                 .padding(2)
                             }
+                            if group.isSelectable { SaveGroupSelectionRow(store: store, group: group) }
                         }
                         .padding(.vertical, 4)
                     }
