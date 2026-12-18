@@ -150,6 +150,12 @@ fn durable_group_changes_are_explicit_versioned_and_subscription_scoped() {
     let token = review["revision"].as_str().unwrap();
     a.request("PUT", "/proxies/Main", true, r#"{"name":"DIRECT","path":"other"}"#, 400);
     a.request("GET", "/v2/selections", false, "", 401);
+    a.request("PUT", "/configs", true, "{}", 204);
+    let old = json!({"name":"DIRECT","persist":true,"expect_revision":token});
+    a.request("PUT", "/proxies/Main", true, &old.to_string(), 409);
+    assert_eq!(a.command("groups", &[])["groups"]["Main"]["now"], "REJECT");
+    let review = a.command("groups", &["--settings"]);
+    let token = review["revision"].as_str().unwrap();
     let saved = a.command("groups", &["--select", "Main", "DIRECT", "--persist", "--expect-revision", token]);
     assert_eq!(saved["selected"]["now"], "DIRECT");
     let stale = json!({"name":"REJECT","persist":true,"expect_revision":token});
