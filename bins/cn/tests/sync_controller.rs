@@ -77,6 +77,33 @@ fn http_req(
 }
 
 #[test]
+fn authenticated_dns_cache_reports_real_usage_and_requires_explicit_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("dns.yaml");
+    fs::write(&source, "mixed-port: 0\nsecret: cache-test\ndns: {enable: true, listen: '127.0.0.1:0', enhanced-mode: fake-ip, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}\nrules: ['MATCH,REJECT']\n").unwrap();
+    let mut daemon = Daemon(Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["proxy", "serve", "--enable-dns", "--http-controller", "127.0.0.1:0", "--profile"])
+        .arg(&source).stdout(Stdio::piped()).spawn().unwrap());
+    let stdout = daemon.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+    let line = rx.recv_timeout(WAIT).unwrap().unwrap().unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    for clear in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["dns", "cache", "--http-controller", ready["http_controller"].as_str().unwrap(), "--secret", "cache-test"]);
+        if clear { cmd.arg("--clear-upstreams"); }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["upstreams_cleared"], clear);
+        assert_eq!(report["ipv4"]["used"], 0);
+        assert!(report["ipv4"]["capacity"].as_u64().unwrap() > 0);
+        assert_eq!(report["ipv6"]["used"], 0);
+    }
+}
+
+#[test]
 fn reload_respects_startup_listener_precedence() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.yaml");
