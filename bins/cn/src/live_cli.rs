@@ -173,7 +173,19 @@ pub(crate) struct ConnectionsArgs {
 pub(crate) struct RequestsArgs {
     #[command(flatten)]
     pub controller: ControllerArgs,
-    /// Show at most this many of the most recent requests.
+    /// Case-insensitive substring filter over URL, method, protocol, User-Agent, rule, node, or policy chain.
+    #[arg(long)]
+    pub filter: Option<String>,
+    /// Restrict to one protocol (`http` or `https`).
+    #[arg(long, value_parser = ["http", "https"])]
+    pub protocol: Option<String>,
+    /// Restrict to an exact observed HTTP status code (e.g. 200, 404, 502).
+    #[arg(long)]
+    pub status: Option<u16>,
+    /// Show only failed or unanswered requests (HTTP status >= 400 or no status observed).
+    #[arg(long)]
+    pub failed: bool,
+    /// Show at most this many of the most recent matching requests.
     #[arg(long, default_value_t = 50)]
     pub limit: usize,
     /// Emit structured JSON output.
@@ -1904,13 +1916,64 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
     })?
 }
 
+fn request_matches(entry: &Value, args: &RequestsArgs, needle: Option<&str>) -> bool {
+    if let Some(proto) = args.protocol.as_deref() {
+        if !entry["protocol"]
+            .as_str()
+            .is_some_and(|p| p.eq_ignore_ascii_case(proto))
+        {
+            return false;
+        }
+    }
+    if let Some(code) = args.status {
+        if entry["status"].as_u64() != Some(u64::from(code)) {
+            return false;
+        }
+    }
+    if args.failed && entry["status"].as_u64().is_some_and(|c| c < 400) {
+        return false;
+    }
+    if let Some(needle) = needle {
+        let hit = ["url", "method", "protocol", "user_agent", "rule", "node"]
+            .into_iter()
+            .any(|k| {
+                entry[k]
+                    .as_str()
+                    .is_some_and(|v| v.to_ascii_lowercase().contains(needle))
+            })
+            || entry["chains"].as_array().is_some_and(|chains| {
+                chains.iter().any(|c| {
+                    c.as_str()
+                        .is_some_and(|v| v.to_ascii_lowercase().contains(needle))
+                })
+            });
+        if !hit {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn run_requests(args: RequestsArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
     let snap = block_on_cli(client.snapshot())??;
     let supported = snap["capabilities"]["requests"].as_bool().unwrap_or(false);
     let all = snap["requests"].as_array().cloned().unwrap_or_default();
-    // Newest first, bounded by --limit.
-    let requests: Vec<Value> = all.into_iter().rev().take(args.limit).collect();
+    let total = all.len();
+    let needle = args
+        .filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    // Newest first, filtered and bounded by --limit.
+    let filtered: Vec<Value> = all
+        .into_iter()
+        .rev()
+        .filter(|entry| request_matches(entry, &args, needle.as_deref()))
+        .collect();
+    let matched = filtered.len();
+    let requests: Vec<Value> = filtered.into_iter().take(args.limit).collect();
 
     if args.json {
         return Ok(Some(json!({
@@ -1918,6 +1981,8 @@ pub(crate) fn run_requests(args: RequestsArgs) -> Result<Option<Value>, String> 
             "origin": "live_runtime",
             "status": "ok",
             "supported": supported,
+            "total": total,
+            "matched": matched,
             "requests": requests,
         })));
     }
