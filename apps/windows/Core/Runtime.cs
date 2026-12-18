@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
@@ -16,6 +17,7 @@ public sealed class Runtime : IDisposable
     public int Pid => process is { HasExited: false } ? process.Id : throw new InvalidOperationException();
     public bool Running => process is { HasExited: false } && controller != null;
     public string? Listener { get; private set; }
+    public IPEndPoint? DnsListener { get; private set; }
     public bool PersistMode { get; init; }
     private string? selectionRevision;
     public bool CanSaveSelection => Running && selectionRevision != null;
@@ -54,7 +56,7 @@ public sealed class Runtime : IDisposable
 
     public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null,
-        string? selectionId = null)
+        bool enableDns = false, string? selectionId = null)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -107,6 +109,8 @@ public sealed class Runtime : IDisposable
         }
         if (ruleStore != null) { start.ArgumentList.Add("--rule-state-dir"); start.ArgumentList.Add(ruleStore); }
         if (sandbox) start.ArgumentList.Add("--sandbox-loopback");
+        // Wintun already shares its in-memory resolver with the controller.
+        if (enableDns && !tun) start.ArgumentList.Add("--enable-dns");
         try
         {
             using var trusted = tun ? WintunTrust.Open() : null;
@@ -145,6 +149,12 @@ public sealed class Runtime : IDisposable
             var ready = JsonNode.Parse(line) ?? throw new InvalidDataException();
             if (!tun) _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             Listener = Endpoint(ready["listening"]);
+            if (enableDns && !tun)
+            {
+                if (!IPEndPoint.TryParse((string?)ready["dns_listening"], out var dns) ||
+                    !IPAddress.IsLoopback(dns.Address) || dns.Port == 0) throw new InvalidDataException();
+                DnsListener = dns;
+            }
             if (managedRevision != null && (string?)ready["applied_revision"] != managedRevision)
                 throw new InvalidDataException();
             if (settingsFile != null && ((string?)ready["runtime_revision"] is not { Length: 64 } revision ||
@@ -152,7 +162,8 @@ public sealed class Runtime : IDisposable
             controller = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
             {
                 BaseAddress = new Uri($"http://{Endpoint(ready["http_controller"])}/"),
-                Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 16 * 1024 * 1024
+                // DNS upstream queries have a five-second deadline inside the controller.
+                Timeout = TimeSpan.FromSeconds(enableDns || tun ? 8 : 4), MaxResponseContentBufferSize = 16 * 1024 * 1024
             };
             controller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (routes != null)
@@ -219,6 +230,28 @@ public sealed class Runtime : IDisposable
     {
         if (host.Length > 255 || Uri.CheckHostName(host) == UriHostNameType.Unknown) throw new ArgumentException();
         return Live("v2/trace?target=" + Uri.EscapeDataString(host));
+    }
+    public sealed record DnsReport(string status, string? source, string? type, string[]? addresses,
+        uint? ttl, string? fake_ip, ulong? elapsed_ms, string? domain);
+
+    public async Task<DnsReport> QueryDns(string name, string kind)
+    {
+        if (kind is not ("A" or "AAAA" or "reverse")) throw new ArgumentException(nameof(kind));
+        using var response = await Send(HttpMethod.Post, "v2/dns/query", new { name, type = kind });
+        // Expected DNS failures carry a report too. Never display a transport error body.
+        if (response.StatusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Conflict or
+            HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)) response.EnsureSuccessStatusCode();
+        var report = await response.Content.ReadFromJsonAsync<DnsReport>() ?? throw new InvalidDataException();
+        bool valid = (response.StatusCode, report.status) switch
+        {
+            (HttpStatusCode.OK, "ok") when kind == "reverse" => report.source == "fake_ip_pool",
+            (HttpStatusCode.OK, "ok" or "blocked" or "no_records") => kind != "reverse" && report.type == kind &&
+                report.addresses != null && report.elapsed_ms != null && (report.addresses.Length > 0) == (report.status == "ok"),
+            (HttpStatusCode.BadRequest, "invalid_query") or (HttpStatusCode.Conflict, "dns_unavailable") or
+            (HttpStatusCode.BadGateway, "resolution_failed") or (HttpStatusCode.GatewayTimeout, "timeout") => true,
+            _ => false
+        };
+        return valid ? report : throw new InvalidDataException();
     }
     public async Task Probe(string node)
     {
@@ -332,5 +365,6 @@ public sealed class Runtime : IDisposable
         ownership?.Dispose(); ownership = null;
         machineOwner?.Dispose(); machineOwner = null;
         Listener = null;
+        DnsListener = null;
     }
 }

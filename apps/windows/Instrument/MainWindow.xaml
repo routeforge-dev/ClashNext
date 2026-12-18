@@ -250,8 +250,20 @@
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock Text="// DNS / FAKE-IP" Style="{StaticResource Eyebrow}"/>
-                <TextBlock Text="DNS 与 Fake-IP 池" Style="{StaticResource Section}"/>
+                <TextBlock Text="DNS 查询与 Fake-IP 池" Style="{StaticResource Section}"/>
                 <TextBlock x:Name="Diagnostics" Style="{StaticResource Reading}"/>
+                <CheckBox x:Name="DnsListen" Content="下次连接时启用配置中的 DNS 监听（仅回环）"/>
+                <TextBox x:Name="DnsName" PlaceholderText="域名或 Fake-IP" AutomationProperties.Name="DNS 查询域名或 Fake-IP"
+                         IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="255" CornerRadius="0"/>
+                <Grid ColumnSpacing="8" HorizontalAlignment="Left">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ComboBox x:Name="DnsKind" SelectedIndex="0" CornerRadius="0" MinHeight="44" AutomationProperties.Name="DNS 查询类型">
+                    <ComboBoxItem Content="A" Tag="A"/><ComboBoxItem Content="AAAA" Tag="AAAA"/>
+                    <ComboBoxItem Content="Fake-IP 反查" Tag="reverse"/>
+                  </ComboBox>
+                  <Button Grid.Column="1" x:Name="DnsQueryButton" Content="查询 DNS" Style="{StaticResource PrimaryButton}" Click="QueryDnsClick"/>
+                </Grid>
+                <TextBlock x:Name="DnsAnswer" Style="{StaticResource Reading}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Module}">
