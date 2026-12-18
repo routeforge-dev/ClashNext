@@ -38,6 +38,41 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
+/// Check an editor's host map even when DNS is off. Do not initialize upstreams.
+pub fn validate_host_overrides(config: &DnsConfig) -> io::Result<()> {
+    let mut entries = std::collections::BTreeMap::new();
+    for (pattern, value) in &config.hosts {
+        let name = normalize_domain(pattern.strip_prefix("*.").unwrap_or(pattern))
+            .map_err(|_| invalid("invalid DNS host pattern"))?;
+        let key = if pattern.starts_with("*.") { format!(".{name}") } else { name.into_owned() };
+        let alias = if value.parse::<IpAddr>().is_ok() {
+            None
+        } else {
+            if value.split('.').count() == 4 && value.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                return Err(invalid("invalid DNS host address"));
+            }
+            Some(normalize_domain(value).map_err(|_| invalid("invalid DNS alias"))?)
+        };
+        if entries.insert(key, alias).is_some() { return Err(invalid("duplicate DNS host")); }
+    }
+    for pattern in config.nameserver_policy.keys() {
+        let name = normalize_domain(pattern.strip_prefix("*.").unwrap_or(pattern))
+            .map_err(|_| invalid("invalid DNS policy pattern"))?;
+        let key = if pattern.starts_with("*.") { format!(".{name}") } else { name.into_owned() };
+        if entries.insert(key, None).is_some() { return Err(invalid("conflicting DNS policy")); }
+    }
+    for alias in entries.values().flatten() {
+        let mut target: &str = alias.as_ref();
+        for depth in 1..=16 {
+            if depth == 16 { return Err(invalid("cyclic or excessive DNS alias chain")); }
+            let Some(Some(next)) = entries.get(target).or_else(|| target.match_indices('.')
+                .find_map(|(i, _)| entries.get(&target[i..]))) else { break };
+            target = next.as_ref();
+        }
+    }
+    Ok(())
+}
+
 // The listener uses the primary server only, never falling back across routes.
 fn primary(
     raw: &[String],

@@ -240,6 +240,9 @@ fn check_dns(ir: &IrProfile, settings: &Value) -> Result<(), String> {
     if !settings.as_object().ok_or(INVALID)?.keys().any(|key| key.starts_with("dns.") || key == "hosts") {
         return Ok(());
     }
+    if settings.get("hosts").is_some() {
+        cn_dns::configured::validate_host_overrides(&ir.dns).map_err(|_| "invalid effective DNS hosts")?;
+    }
     let mut dns = ir.dns.clone();
     // Disabling DNS must be possible even when inherited upstreams are invalid.
     if !dns.enable && settings.as_object().unwrap().keys().all(|k| k == "dns.enable" || k == "dns.ipv6" || !k.starts_with("dns.")) {
