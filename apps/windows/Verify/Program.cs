@@ -8,12 +8,25 @@ static void Require(bool condition, string operation)
 {
     if (!condition) throw new Exception(operation);
 }
-Require(Runtime.IsPreferredGateway(7, [(7, 10, 5), (8, 1, 40)]), "interface metric participates in selection");
-Require(!Runtime.IsPreferredGateway(7, [(7, 10, 5), (8, 1, 10)]), "new preferred gateway invalidates still-present egress");
-Require(!Runtime.IsPreferredGateway(7, [(7, 10, 5), (8, 5, 10)]), "equal cost is ambiguous");
-Require(!Runtime.IsPreferredGateway(7, [(7, 10, 5), (7, 10, 5)]), "two gateways on one interface are ambiguous");
-Require(Runtime.IsPreferredGateway(7, [(8, uint.MaxValue, 1), (7, 1, 1)]), "metric addition cannot wrap");
-Require(!Runtime.IsPreferredGateway(7, []), "default gateway disappeared");
+static void VerifyGatewayPreference()
+{
+    var original = new Runtime.Gateway(7, 42, 2, 0, 0x010200c0, 0);
+    var other = original with { Index = 8, Luid = 43 };
+    var replacement = original with { Low = 0x020200c0 };
+    Require(Runtime.IsPreferredGateway(original, [(original, 10, 5), (other, 1, 40)]), "interface metric participates in selection");
+    Require(!Runtime.IsPreferredGateway(original, [(original, 10, 5), (other, 1, 10)]), "new preferred interface");
+    Require(!Runtime.IsPreferredGateway(original, [(original, 10, 5), (other, 5, 10)]), "equal cost is ambiguous");
+    Require(!Runtime.IsPreferredGateway(original, [(original, 10, 5), (replacement, 10, 5)]), "equal cost on the same adapter");
+    Require(!Runtime.IsPreferredGateway(original, [(original, 10, 5), (replacement, 1, 5)]), "new next hop on the same adapter");
+    Require(Runtime.IsPreferredGateway(original, [(replacement, 20, 5), (original, 10, 5)]), "secondary gateway is less preferred");
+    Require(!Runtime.IsPreferredGateway(original, [(original with { Luid = 99 }, 1, 1)]), "reused adapter index");
+    var v6 = new Runtime.Gateway(7, 42, 23, 0x80fe, 1, 7);
+    Require(!Runtime.IsPreferredGateway(v6, [(v6 with { Scope = 8 }, 1, 1)]), "link-local scope changed");
+    Require(!Runtime.IsPreferredGateway(v6, [(v6 with { High = 0x81fe }, 1, 1)]), "IPv6 prefix changed");
+    Require(Runtime.IsPreferredGateway(original, [(other, uint.MaxValue, 1), (original, 1, 1)]), "metric addition cannot wrap");
+    Require(!Runtime.IsPreferredGateway(original, []), "default gateway disappeared");
+}
+VerifyGatewayPreference();
 Require(Runtime.MissingDefaultRoute(true, true) == null, "dual stack proceeds to adapter checks");
 Require(Runtime.MissingDefaultRoute(true, false)?.Contains("缺少 IPv6") == true, "IPv4-only refused");
 Require(Runtime.MissingDefaultRoute(false, true)?.Contains("缺少 IPv4") == true, "IPv6-only refused");

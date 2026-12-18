@@ -38,18 +38,20 @@ public sealed class Runtime : IDisposable
         catch { return "驱动或 IPv4 / IPv6 出口不可用"; }
     }
 
-    public static bool IsPreferredGateway(uint expected,
-        IEnumerable<(uint Index, uint RouteMetric, uint LinkMetric)> routes)
+    public readonly record struct Gateway(uint Index, ulong Luid, ushort Family, ulong High, ulong Low, uint Scope);
+
+    public static bool IsPreferredGateway(Gateway expected,
+        IEnumerable<(Gateway Gateway, uint RouteMetric, uint LinkMetric)> routes)
     {
         ulong lowest = ulong.MaxValue;
-        uint preferred = 0;
-        foreach (var (index, route, link) in routes)
+        bool preferred = false;
+        foreach (var (gateway, route, link) in routes)
         {
             ulong metric = (ulong)route + link;
-            if (metric < lowest) { lowest = metric; preferred = index; }
-            else if (metric == lowest) preferred = 0;
+            if (metric < lowest) { lowest = metric; preferred = gateway == expected; }
+            else if (metric == lowest) preferred = false;
         }
-        return expected != 0 && preferred == expected;
+        return preferred;
     }
 
     // Presence is necessary, not sufficient: TunRoutes also checks both best routes and adapters.

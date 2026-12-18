@@ -145,7 +145,11 @@ internal sealed class TunRoutes : IDisposable
 
     private static void CheckPreferred(Route gateway, Route[] table)
     {
-        IEnumerable<(uint Index, uint RouteMetric, uint LinkMetric)> Candidates()
+        // Ignore sockaddr padding; IPv6 link-local next hops include a scope ID.
+        static Runtime.Gateway Identity(Route row) => row.NextHop.Family == V4
+            ? new(row.Index, row.Luid, V4, 0, row.NextHop.V4Bytes, 0)
+            : new(row.Index, row.Luid, row.NextHop.Family, row.NextHop.High, row.NextHop.Low, row.NextHop.Scope);
+        IEnumerable<(Runtime.Gateway Gateway, uint RouteMetric, uint LinkMetric)> Candidates()
         {
             foreach (var row in table)
             {
@@ -153,10 +157,10 @@ internal sealed class TunRoutes : IDisposable
                 var link = new Link { Family = gateway.Network.Family, Luid = row.Luid };
                 Check(GetIpInterfaceEntry(ref link));
                 if (link.Index != row.Index) throw new IOException("Default interface changed");
-                yield return (row.Index, row.Metric, link.Metric);
+                yield return (Identity(row), row.Metric, link.Metric);
             }
         }
-        if (!Runtime.IsPreferredGateway(gateway.Index, Candidates()))
+        if (!Runtime.IsPreferredGateway(Identity(gateway), Candidates()))
             throw new EgressUnavailable("默认出口发生变化或存在等价网关，请重新确认网络");
     }
 
