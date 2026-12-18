@@ -11,6 +11,12 @@ Real addresses and an existing same-family Fake-IP are separate; reverse reads
 the current mapping without creating or refreshing one. A blocked AAAA reports
 blocked before any lookup. No records and local answers have no upstream TTL.
 DNS unavailable, timeout and resolution failure are distinct from an empty list.
+
+Authenticated GET /v2/dns/cache reports IPv4 and IPv6 Fake-IP usage and capacity.
+Use cn dns cache --http-controller ADDR --secret TOKEN to inspect it. Only an
+explicit --clear-upstreams sends a bodyless POST /v2/dns/cache/clear-upstreams.
+It retires bootstrap answers and pooled upstream sessions, retaining existing
+Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
 ## 1. Design Principles
 
 1. **Single Rust Source of Truth**: Profile size limits, SHA-256 identity hashing, format parsing, rule evaluation, and error classification live in `cn-client` rather than being duplicated in Swift, Kotlin, or CLI wrappers.
