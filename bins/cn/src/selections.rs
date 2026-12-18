@@ -17,7 +17,7 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 impl Store {
-    fn read(&self) -> Result<(BTreeMap<String, String>, String), Error> {
+    fn read(&self, runtime: &ProxyRuntime) -> Result<(BTreeMap<String, String>, String), Error> {
         let mut data = Vec::new();
         let entries = match fs::symlink_metadata(&self.path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
@@ -32,17 +32,17 @@ impl Store {
             _ => return Err(Error::Unavailable),
         };
         let source = super::profile_bytes(&self.profile).map_err(|_| Error::Unavailable)?;
-        let token = hash(format!("{}:{}:{}", self.scope, hash(&source), hash(&data)).as_bytes());
+        let token = hash(format!("{}:{}:{}:{}", self.scope, runtime.policy_generation(), hash(&source), hash(&data)).as_bytes());
         Ok((entries, token))
     }
 }
 
 impl SelectionStore for Store {
-    fn revision(&self) -> Result<String, Error> { self.read().map(|(_, token)| token) }
+    fn revision(&self, runtime: &ProxyRuntime) -> Result<String, Error> { self.read(runtime).map(|(_, token)| token) }
 
     fn save(&self, runtime: &ProxyRuntime, group: &str, member: &str, expected: &str) -> Result<String, Error> {
         let _lock = cn_client::runtime_config::lock_settings(&self.path, Some(&self.profile)).map_err(|_| Error::Conflict)?;
-        let (mut entries, token) = self.read()?;
+        let (mut entries, token) = self.read(runtime)?;
         if token != expected { return Err(Error::Conflict); }
         entries.insert(group.into(), member.into());
         let data = serde_json::to_vec(&entries).map_err(|_| Error::Unavailable)?;
@@ -51,11 +51,11 @@ impl SelectionStore for Store {
             .map_err(|_| Error::Unavailable)?;
         tmp.write_all(&data).and_then(|_| tmp.as_file().sync_all()).map_err(|_| Error::Unavailable)?;
         runtime.select_group_with_commit(group, member, || -> Result<(), Error> {
-            if self.revision()? != expected { return Err(Error::Conflict); }
+            if self.revision(runtime)? != expected { return Err(Error::Conflict); }
             tmp.persist(&self.path).map_err(|_| Error::Unavailable)?;
             Ok(())
         })?;
-        let (saved, revision) = self.read()?;
+        let (saved, revision) = self.read(runtime)?;
         if saved != entries { return Err(Error::Conflict); }
         Ok(revision)
     }
@@ -78,7 +78,7 @@ pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntim
             fs::remove_file(&store.path)?;
         }
     } else {
-        let (entries, _) = store.read().map_err(|_| io::Error::other("invalid saved selections"))?;
+        let (entries, _) = store.read(runtime).map_err(|_| io::Error::other("invalid saved selections"))?;
         for (group, member) in entries {
             runtime.select_group(&group, &member).map_err(|_| io::Error::other(
                 "saved selection is unavailable; review the profile or explicitly clear saved selections"))?;
