@@ -61,8 +61,7 @@ impl SelectionStore for Store {
     }
 }
 
-pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntime, clear: bool)
-    -> io::Result<Arc<dyn SelectionStore>> {
+fn scoped(state: &Path, profile: &Path, id: &str) -> io::Result<Store> {
     if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
         return Err(io::Error::other("invalid subscription identifier"));
     }
@@ -70,13 +69,30 @@ pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntim
     let path = fs::canonicalize(state)?.join(format!("selection-{scope}.json"));
     let profile = fs::canonicalize(profile)?;
     if path == profile { return Err(io::Error::other("selection file conflicts with source")); }
-    let store = Store { path, profile, scope };
+    Ok(Store { path, profile, scope })
+}
+
+fn remove(store: &Store) -> io::Result<()> {
+    match fs::symlink_metadata(&store.path) {
+        Ok(meta) if meta.is_file() => fs::remove_file(&store.path),
+        Ok(_) => Err(io::Error::other("invalid selection file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn clear_offline(state: &Path, profile: &Path, id: &str) -> io::Result<()> {
+    let store = scoped(state, profile, id)?;
+    let _lock = cn_client::runtime_config::lock_settings(&store.path, Some(&store.profile)).map_err(io::Error::other)?;
+    remove(&store)
+}
+
+pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntime, clear: bool)
+    -> io::Result<Arc<dyn SelectionStore>> {
+    let store = scoped(state, profile, id)?;
     let _lock = cn_client::runtime_config::lock_settings(&store.path, Some(&store.profile)).map_err(io::Error::other)?;
     if clear {
-        if store.path.try_exists()? {
-            if !fs::symlink_metadata(&store.path)?.is_file() { return Err(io::Error::other("invalid selection file")); }
-            fs::remove_file(&store.path)?;
-        }
+        remove(&store)?;
     } else {
         let (entries, _) = store.read(runtime).map_err(|_| io::Error::other("invalid saved selections"))?;
         for (group, member) in entries {
@@ -90,6 +106,28 @@ pub(crate) fn open(state: &Path, profile: &Path, id: &str, runtime: &ProxyRuntim
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_clear_preserves_other_subscriptions_and_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("profile.yaml");
+        let text = "proxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";
+        fs::write(&source, text).unwrap();
+        let ir = cn_ir::clash::import_clash_yaml(text).unwrap();
+        for id in ["a", "b"] {
+            let engine = ProxyRuntime::from_profile(&ir).unwrap();
+            let store = open(dir.path(), &source, id, &engine, false).unwrap();
+            let token = store.revision(&engine).ok().unwrap();
+            assert!(store.save(&engine, "Main", "REJECT", &token).is_ok());
+        }
+        clear_offline(dir.path(), &source, "a").unwrap();
+        assert_eq!(fs::read_to_string(&source).unwrap(), text);
+        for (id, expected) in [("a", "DIRECT"), ("b", "REJECT")] {
+            let engine = ProxyRuntime::from_profile(&ir).unwrap();
+            open(dir.path(), &source, id, &engine, false).unwrap();
+            assert_eq!(engine.snapshot_v2(false)["groups"]["Main"]["now"], expected);
+        }
+    }
 
     #[test]
     fn unavailable_pin_blocks_start_until_its_scope_is_cleared() {
