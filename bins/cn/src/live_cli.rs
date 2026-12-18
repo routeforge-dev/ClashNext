@@ -91,6 +91,15 @@ pub(crate) struct StatusArgs {
 pub(crate) struct ModeArgs {
     /// Target routing mode (`rule`, `global`, or `direct`); prints current mode when omitted.
     pub mode: Option<String>,
+    /// Save and apply the mode using the revision from --settings.
+    #[arg(long, requires_all = ["mode", "expect_revision", "http_controller", "secret"])]
+    pub persist: bool,
+    /// Expected settings revision (64 lowercase hexadecimal digits).
+    #[arg(long, value_name = "TOKEN", requires = "persist")]
+    pub expect_revision: Option<String>,
+    /// Read the configured mode, its source and revision without applying changes.
+    #[arg(long, requires_all = ["http_controller", "secret"], conflicts_with_all = ["mode", "persist", "expect_revision"])]
+    pub settings: bool,
     #[command(flatten)]
     pub controller: ControllerArgs,
     /// Emit structured JSON output.
@@ -1194,10 +1203,80 @@ fn mode_readback_never_substitutes_the_requested_mode() {
     assert_eq!(verified_mode(&actual, Some("rule")).unwrap(), "rule");
 }
 
+fn valid_mode_revision(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn settings_controller(client: &LiveClient) -> Result<(SocketAddr, &str), String> {
+    match client {
+        LiveClient::HttpController { addr, secret: Some(secret) }
+            if !secret.trim().is_empty() && !secret.chars().any(char::is_control) =>
+        {
+            Ok((*addr, secret))
+        }
+        _ => Err("mode settings require --http-controller and a non-empty --secret".into()),
+    }
+}
+
+fn checked_mode_settings(code: u16, body: &Value) -> Result<(&str, &str, &str), String> {
+    let mode = &body["settings"]["mode"];
+    match (body["revision"].as_str(), mode["source"].as_str(), mode["value"].as_str()) {
+        (Some(revision), Some(source @ ("local" | "inherited")), Some(value @ ("rule" | "global" | "direct")))
+            if code == 200 && body["status"] == "ok" && body["applied"] == false
+                && valid_mode_revision(revision) => Ok((revision, source, value)),
+        _ => Err("GET /v2/settings did not confirm mode settings".into()),
+    }
+}
+
+fn checked_mode_save<'a>(code: u16, body: &'a Value, requested: &str) -> Result<&'a str, String> {
+    if code == 409 {
+        return Err("settings conflict; refresh with --settings".into());
+    }
+    if code != 200 || body["status"] != "saved" || body["applied"] != true {
+        return Err("PATCH /configs did not confirm a saved and applied mode".into());
+    }
+    verified_mode(body, Some(requested)).map_err(|_| "saved mode not confirmed")?;
+    body["revision"]
+        .as_str()
+        .filter(|token| valid_mode_revision(token))
+        .ok_or_else(|| "invalid saved settings revision".into())
+}
+
 pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
+    if args.settings && (args.mode.is_some() || args.persist || args.expect_revision.is_some()) {
+        return Err("--settings is read-only and cannot be combined with a mode or save flags".into());
+    }
+    if args.persist != args.expect_revision.is_some() || (args.persist && args.mode.is_none()) {
+        return Err("saving requires a mode, --persist and --expect-revision together".into());
+    }
+    let save = if let Some(token) = args.expect_revision.as_deref() {
+        if !valid_mode_revision(token) {
+            return Err("--expect-revision requires 64 lowercase hexadecimal digits".into());
+        }
+        Some((settings_controller(&client)?, token))
+    } else {
+        None
+    };
     block_on_cli(async {
-        let before = client.snapshot().await?;
+        if args.settings {
+            let (addr, secret) = settings_controller(&client)?;
+            let (code, body) = LiveClient::http_call(
+                addr, Some(secret), "GET", "/v2/settings", None, DEFAULT_CTRL_TIMEOUT,
+            )
+            .await
+            .map_err(|_| "GET /v2/settings failed")?;
+            let (revision, source, value) = checked_mode_settings(code, &body)?;
+            if args.json {
+                return Ok(Some(json!({
+                    "status": "ok", "revision": revision, "applied": false,
+                    "settings": {"mode": {"source": source, "value": value}},
+                })));
+            }
+            write_stdout(&format!("Configured Mode: {value} ({source})\nRevision: {revision}\n"))?;
+            return Ok(None);
+        }
+        let before = client.snapshot().await.map_err(|_| "cannot read runtime mode")?;
         let prev_mode = verified_mode(&before, None)?;
         let Some(raw_next) = args.mode.as_deref() else {
             if args.json {
@@ -1223,9 +1302,29 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
             return Err("unsupported mode; expected `rule`, `global`, or `direct`".into());
         };
 
-        client.set_mode(normalized).await?;
-        let after = client.snapshot().await?;
+        let saved_revision = if let Some(((addr, secret), token)) = save {
+            let patch = json!({"mode": normalized, "persist": true, "expect_revision": token});
+            let (code, body) = LiveClient::http_call(
+                addr, Some(secret), "PATCH", "/configs", Some(&patch), DEFAULT_CTRL_TIMEOUT,
+            )
+            .await
+            .map_err(|_| "PATCH /configs failed; save not confirmed")?;
+            Some(checked_mode_save(code, &body, normalized)?.to_owned())
+        } else {
+            client.set_mode(normalized).await.map_err(|_| "failed to switch mode")?;
+            None
+        };
+        let after = client.snapshot().await.map_err(|_| "cannot verify runtime mode")?;
         let cur_mode = verified_mode(&after, Some(normalized))?;
+        if let Some(revision) = saved_revision {
+            if args.json {
+                return Ok(Some(json!({
+                    "status": "saved", "revision": revision, "applied": true, "mode": cur_mode,
+                })));
+            }
+            write_stdout(&format!("Routing Mode: {prev_mode} -> {cur_mode} (saved)\nRevision: {revision}\n"))?;
+            return Ok(None);
+        }
         if args.json {
             return Ok(Some(json!({
                 "schema_version": cn_client::RUNTIME_CONTRACT_SCHEMA_VERSION,
@@ -1971,4 +2070,78 @@ pub(crate) fn run_latency(args: LatencyArgs) -> Result<Option<Value>, String> {
 
     write_stdout(&buf)?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod mode_settings_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: ModeArgs,
+    }
+
+    #[test]
+    fn mode_flags_require_complete_and_exclusive_operations() {
+        let http = ["mode", "--http-controller", "127.0.0.1:1", "--secret", "test"];
+        let parse = |tail: &[&str]| Cli::try_parse_from(http.iter().chain(tail).copied());
+        let token = "a".repeat(64);
+        assert!(parse(&["--settings"]).is_ok());
+        assert!(parse(&["rule", "--persist", "--expect-revision", &token]).is_ok());
+        assert!(parse(&["rule", "--settings"]).is_err());
+        assert!(parse(&["rule", "--persist"]).is_err());
+        assert!(parse(&["rule", "--expect-revision", &token]).is_err());
+        assert!(parse(&["--persist", "--expect-revision", &token]).is_err());
+        assert!(Cli::try_parse_from(["mode", "--control", "127.0.0.1:1", "direct"]).is_ok());
+        assert!(Cli::try_parse_from(["mode", "--http-controller", "127.0.0.1:1", "--settings"]).is_err());
+    }
+
+    #[test]
+    fn settings_require_authenticated_http_and_lowercase_revision() {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+        assert!(settings_controller(&LiveClient::ControlSocket(addr)).is_err());
+        for secret in [None, Some(""), Some(" "), Some("test\r\nheader")] {
+            let client = LiveClient::HttpController { addr, secret: secret.map(str::to_owned) };
+            assert!(settings_controller(&client).is_err());
+        }
+        assert!(valid_mode_revision(&"0abcdef9".repeat(8)));
+        for invalid in ["0".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64)] {
+            assert!(!valid_mode_revision(&invalid));
+        }
+    }
+
+    #[test]
+    fn configured_mode_only_accepts_known_fields() {
+        let token = "0".repeat(64);
+        let mut body = json!({"status":"ok", "revision":token, "applied":false,
+            "settings":{"mode":{"source":"inherited", "value":"global"}}, "message":"private"});
+        assert_eq!(checked_mode_settings(200, &body).unwrap(), (token.as_str(), "inherited", "global"));
+        assert!(checked_mode_settings(201, &body).is_err());
+        for path in ["/settings/mode/source", "/settings/mode/value", "/revision", "/status", "/applied"] {
+            let mut invalid = body.clone();
+            *invalid.pointer_mut(path).unwrap() = json!("private");
+            assert!(!checked_mode_settings(200, &invalid).unwrap_err().contains("private"));
+        }
+        body["settings"]["mode"]["source"] = json!("local");
+        assert!(checked_mode_settings(200, &body).is_ok());
+    }
+
+    #[test]
+    fn only_matching_saved_and_applied_200_confirms_persistence() {
+        let token = "f".repeat(64);
+        let body = json!({"status":"saved", "revision":token, "applied":true,
+            "mode":"direct", "message":"private"});
+        assert_eq!(checked_mode_save(200, &body, "direct").unwrap(), token.as_str());
+        assert!(checked_mode_save(200, &body, "rule").is_err());
+        for code in [201, 204, 409, 500] {
+            assert!(!checked_mode_save(code, &body, "direct").unwrap_err().contains("private"));
+        }
+        for key in ["status", "revision", "applied", "mode"] {
+            let mut invalid = body.clone();
+            invalid[key] = json!("private");
+            assert!(!checked_mode_save(200, &invalid, "direct").unwrap_err().contains("private"));
+        }
+    }
 }

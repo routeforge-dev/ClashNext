@@ -400,6 +400,9 @@ struct Proxy {
     /// Optional Bearer secret for `--http-controller` (inherits `secret` from profile when omitted).
     #[arg(long)]
     controller_secret: Option<String>,
+    /// Allow authenticated HTTP clients to persist mode using the host settings file.
+    #[arg(long, requires_all = ["controller_secret", "http_controller", "settings_file"])]
+    persist_mode: bool,
     /// Also bind the profile's loopback DNS listener and share its Fake-IP/split-DNS state with the proxy.
     #[arg(long)]
     enable_dns: bool,
@@ -1386,6 +1389,10 @@ fn run() -> Result<Option<Value>, String> {
                                         default_format: default_fmt_str,
                                         settings_file: args.settings_file.clone(),
                                         state_dir: Some(state.clone()),
+                                        mode_store: if args.persist_mode {
+                                            Some(settings::mode_store(args.format, &args.profile, &state,
+                                                args.settings_file.as_deref().ok_or_else(|| io::Error::other("missing settings"))?)?)
+                                        } else { None },
                                     },
                                 )
                                 .await?;

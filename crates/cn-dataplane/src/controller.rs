@@ -41,7 +41,17 @@ pub struct ControllerConfig {
     pub settings_file: Option<PathBuf>,
     /// Provider cache for the host's default source only.
     pub state_dir: Option<PathBuf>,
+    pub mode_store: Option<Arc<dyn ModeStore>>,
 }
+
+/// Host capability: requests have no access to filenames or arbitrary settings.
+pub trait ModeStore: std::fmt::Debug + Send + Sync {
+    fn query(&self) -> Result<Value, ModeStoreError>;
+    fn commit(&self, runtime: &ProxyRuntime, mode: RoutingMode, revision: String)
+        -> Result<Value, ModeStoreError>;
+}
+
+pub enum ModeStoreError { Conflict, Unavailable }
 
 pub struct HttpControllerServer {
     listener: TcpListener,
@@ -308,7 +318,7 @@ fn parse_query_params(raw: Option<&str>) -> (Option<String>, Option<u64>) {
 
 async fn dispatch_request(
     req: &HttpRequest,
-    runtime: &ProxyRuntime,
+    runtime: &Arc<ProxyRuntime>,
     config: &ControllerConfig,
 ) -> (&'static str, Option<Value>) {
     match (req.method.as_str(), req.path.as_str()) {
@@ -504,7 +514,8 @@ async fn dispatch_request(
                 "engine": runtime.engine_backend(),
             })),
         ),
-        ("PATCH", "/configs") => handle_patch_configs(&req.body, runtime),
+        ("GET", "/v2/settings") => mode_transaction(config, None).await,
+        ("PATCH", "/configs") => handle_patch_configs(&req.body, runtime, config).await,
         ("PUT", "/configs") => handle_reload_configs(&req.body, runtime, config),
         ("POST", "/memory-warning") => {
             let evicted = runtime.on_memory_warning();
@@ -675,25 +686,47 @@ fn parse_routing_mode(raw: &str) -> Option<RoutingMode> {
     }
 }
 
-fn handle_patch_configs(raw_body: &[u8], runtime: &ProxyRuntime) -> (&'static str, Option<Value>) {
-    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(raw_body) else {
-        return (
-            "400 Bad Request",
-            Some(json!({"message": "Invalid JSON body"})),
-        );
+type ModeChange = (Arc<ProxyRuntime>, RoutingMode, String);
+
+async fn mode_transaction(config: &ControllerConfig, change: Option<ModeChange>)
+    -> (&'static str, Option<Value>) {
+    let (Some(_), Some(store)) = (&config.secret, config.mode_store.clone()) else {
+        return ("403 Forbidden", Some(json!({"message":"mode persistence disabled"})));
     };
-    let Some(mode_raw) = obj.get("mode").and_then(Value::as_str) else {
-        return (
-            "400 Bad Request",
-            Some(json!({"message": "Missing string field `mode`"})),
-        );
-    };
-    let Some(mode) = parse_routing_mode(mode_raw) else {
-        return (
-            "400 Bad Request",
-            Some(json!({"message": "Unsupported routing mode"})),
-        );
-    };
+    match tokio::task::spawn_blocking(move || match change {
+        None => store.query(),
+        Some((runtime, mode, revision)) => store.commit(&runtime, mode, revision),
+    }).await {
+        Ok(Ok(report)) => ("200 OK", Some(report)),
+        Ok(Err(ModeStoreError::Conflict)) => ("409 Conflict", Some(json!({"message":"settings conflict"}))),
+        _ => ("500 Internal Server Error", Some(json!({"message":"cannot confirm settings"}))),
+    }
+}
+
+async fn handle_patch_configs(raw_body: &[u8], runtime: &Arc<ProxyRuntime>, config: &ControllerConfig)
+    -> (&'static str, Option<Value>) {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Patch {
+        mode: String,
+        #[serde(default)]
+        persist: bool,
+        #[serde(default)]
+        expect_revision: String,
+    }
+    let invalid = || ("400 Bad Request", Some(json!({"message":"invalid mode request"})));
+    // Struct deserialization also accepts positional arrays; require a named object.
+    if raw_body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') { return invalid(); }
+    let Ok(patch) = serde_json::from_slice::<Patch>(raw_body) else { return invalid(); };
+    let Some(mode) = parse_routing_mode(&patch.mode) else { return invalid(); };
+    let token = patch.expect_revision;
+    if patch.persist {
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            return invalid();
+        }
+        return mode_transaction(config, Some((Arc::clone(runtime), mode, token))).await;
+    }
+    if !token.is_empty() { return invalid(); }
     runtime.set_routing_mode(mode);
     ("204 No Content", None)
 }
@@ -888,6 +921,7 @@ rules:
                 secret: Some("s3cr3t-token".to_string()),
                 settings_file: None,
                 state_dir: None,
+                mode_store: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },
@@ -1027,6 +1061,7 @@ rules:
                 secret: Some("mode-secret".to_string()),
                 settings_file: None,
                 state_dir: None,
+                mode_store: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },
