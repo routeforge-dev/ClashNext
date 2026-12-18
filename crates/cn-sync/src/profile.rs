@@ -239,7 +239,14 @@ pub fn sync(
             });
     let stale_write = remote_changed && !equal && action == Action::Push;
     let diverged = local_changed && remote_changed && !equal && local.is_some();
-    if reused_tag || stale_write || diverged {
+    // A GET can outlive the local snapshot, even when it matches the remote.
+    // Check before updating the baseline, replacing a backup or issuing a PUT.
+    let local_replaced = || read(path, MAX_PLAINTEXT_LEN).map(|latest| latest != local);
+    if reused_tag
+        || stale_write
+        || diverged
+        || (matches!(action, Action::Push | Action::Pull) && local_replaced()?)
+    {
         if action == Action::Inspect {
             return Ok(Status::Conflict);
         }
@@ -282,7 +289,7 @@ pub fn sync(
                     let Some((winner, tag)) = remote.get()? else {
                         return Ok(Status::Conflict);
                     };
-                    if winner != bytes {
+                    if winner != bytes || local_replaced()? {
                         let copy = Zeroizing::new(decrypt(&winner, password)?);
                         validate(&copy)?;
                         return conflict(path, &copy, &tag);
@@ -305,9 +312,9 @@ pub fn sync(
             if !equal {
                 if let Some(old) = &local {
                     write(&beside(path, ".bak"), old, true)?;
-                }
-                if read(path, MAX_PLAINTEXT_LEN)? != local {
-                    return conflict(path, &data, &tag);
+                    if local_replaced()? {
+                        return conflict(path, &data, &tag);
+                    }
                 }
                 write(path, &data, local.is_some())?;
             }
@@ -347,6 +354,102 @@ mod tests {
             provider: "webdav".into(),
             path: "https://example.invalid/vault".into(),
             credential_ref: "env:CN_WEBDAV_PASSWORD".into(),
+        }
+    }
+
+    const REPLACEMENT: &[u8] = b"mixed-port: 5555\n";
+
+    struct ReplaceDuringGet<'a> {
+        file: &'a Path,
+        remote: Cell<Option<Vec<u8>>>,
+        lose_put_reply: Cell<bool>,
+    }
+
+    impl RemoteVault for ReplaceDuringGet<'_> {
+        fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> {
+            if self.lose_put_reply.get() {
+                return Ok(None);
+            }
+            write(self.file, REPLACEMENT, true)?;
+            Ok(self
+                .remote
+                .take()
+                .map(|bytes| (bytes, Etag::from_bytes(b"\"v1\"").unwrap())))
+        }
+
+        fn put(&self, bytes: &[u8], _: Option<Etag>) -> Result<Etag, SyncError> {
+            assert!(self.lose_put_reply.replace(false), "stale profile uploaded");
+            self.remote.set(Some(bytes.to_vec()));
+            Err(SyncError::Conflict)
+        }
+    }
+
+    #[test]
+    fn replacement_during_get_preserves_profile_backup_and_baseline() {
+        let original = b"mixed-port: 1234\n";
+        let edited = b"mixed-port: 4321\n";
+        let vault = encrypt(original, b"pw").unwrap();
+        for action in [Action::Push, Action::Pull] {
+            for local in [original, edited] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("device.yaml");
+                let backup = beside(&file, ".bak");
+                let sidecar = beside(&file, ".sync.json");
+                std::fs::write(&file, local).unwrap();
+                std::fs::write(&backup, b"previous backup").unwrap();
+                // Equal snapshots would establish a new baseline; differing snapshots
+                // need a trusted revision to reach the normal PUT and backup paths.
+                if local != original {
+                    let state = State {
+                        settings: settings(),
+                        etag_hex: hex::encode(b"\"v1\""),
+                        local_sha256: hash(original),
+                    };
+                    std::fs::write(&sidecar, serde_json::to_vec(&state).unwrap()).unwrap();
+                }
+                let baseline = read(&sidecar, 64 * 1024).unwrap();
+                let remote = ReplaceDuringGet {
+                    file: &file,
+                    remote: Cell::new(Some(vault.clone())),
+                    lose_put_reply: Cell::new(false),
+                };
+                assert_eq!(
+                    sync(&remote, &file, settings(), b"pw", action).unwrap(),
+                    Status::Conflict
+                );
+                assert_eq!(std::fs::read(&file).unwrap(), REPLACEMENT);
+                assert_eq!(std::fs::read(&backup).unwrap(), b"previous backup");
+                assert_eq!(read(&sidecar, 64 * 1024).unwrap(), baseline);
+                let copy = dir.path().join("device.remote-v1.yaml");
+                assert_eq!(std::fs::read(copy).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn replacement_during_initial_or_recovery_get_blocks_push_baseline() {
+        for lose_put_reply in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("device.yaml");
+            let original = b"mixed-port: 1234\n";
+            std::fs::write(&file, original).unwrap();
+            let remote = ReplaceDuringGet {
+                file: &file,
+                remote: Cell::new(None),
+                lose_put_reply: Cell::new(lose_put_reply),
+            };
+            assert_eq!(
+                sync(&remote, &file, settings(), b"pw", Action::Push).unwrap(),
+                Status::Conflict
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), REPLACEMENT);
+            assert!(!beside(&file, ".sync.json").exists());
+            let copy = dir.path().join("device.remote-v1.yaml");
+            if lose_put_reply {
+                assert_eq!(std::fs::read(copy).unwrap(), original);
+            } else {
+                assert!(!copy.exists());
+            }
         }
     }
 
