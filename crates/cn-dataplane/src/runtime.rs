@@ -308,6 +308,7 @@ pub struct ProxyRuntime {
     path_probe_enabled: AtomicBool,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
+    rewrite_enabled: AtomicBool,
     asn_table: RwLock<Arc<AsnTable>>,
     node_paths: RwLock<BTreeMap<String, (PathSummary, u64)>>,
 }
@@ -349,6 +350,7 @@ impl ProxyRuntime {
             path_probe_enabled: AtomicBool::new(false),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
+            rewrite_enabled: AtomicBool::new(false),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
             node_paths: RwLock::new(BTreeMap::new()),
         })
@@ -926,6 +928,14 @@ impl ProxyRuntime {
         self.close_all_connections()
     }
 
+    pub fn set_rewrite_enabled(&self, enabled: bool) {
+        self.rewrite_enabled.store(enabled, Ordering::Release);
+    }
+
+    pub fn rewrite_enabled(&self) -> bool {
+        self.rewrite_enabled.load(Ordering::Acquire)
+    }
+
     /// Replace the offline IP→ASN table from CNAS bytes. Without a table every hop is
     /// unmapped and the verdict stays `unknown`.
     pub fn set_asn_table(&self, bytes: &[u8]) -> io::Result<()> {
@@ -1410,6 +1420,7 @@ impl ProxyRuntime {
         cn_client::RuntimeSnapshotV2 {
             capabilities: cn_client::Capabilities {
                 requests: requests_enabled,
+                rewrite: self.rewrite_enabled(),
                 path_probe: self.path_probe_enabled(),
                 ..cn_client::Capabilities::for_host(takeover, true)
             },

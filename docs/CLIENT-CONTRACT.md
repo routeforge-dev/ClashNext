@@ -211,8 +211,9 @@ Readers support one previous version (`RUNTIME_CONTRACT_MIN_SUPPORTED = 2`). For
 | `capabilities.takeover.local_port` | bool | A mixed listener is bound, including loopback `cn proxy`, Windows and Linux listener sessions. |
 | `capabilities.traffic_history` | bool | Live snapshots include the 60-sample `traffic.history` ring, even before the first sample. No persistence implied. |
 | `capabilities.requests` | bool | The runtime keeps the request log (`ProxyRuntime::set_request_log_enabled`). True for the desktop engine (`cn proxy serve`); false on FFI/mobile hosts. |
+| `capabilities.rewrite` | bool | Active when `cn proxy serve` is started with one or more `--rewrite-module` files containing cleartext HTTP/1.x URL/header/body rewrites or Map Local rules. Order: Map Local → URL rewrite → request headers → policy routing → response headers → bounded response body/JSON rewrite (<= 1 MiB, fail-closed on invalid UTF-8/JSON or overflow). File-backed Map Local requires `--map-local-dir` and rejects traversal/symlinks escaping that directory. |
 | `capabilities.path_probe` | bool | The host enabled path probing (`ProxyRuntime::set_path_probe_enabled`) and this build has a backend (`cn_dataplane::path_probe::supported()`: Linux non-OHOS, macOS). True for `cn proxy serve` on those systems; false on FFI/mobile hosts and Windows. A probe may still fail at runtime (sandboxed sockets); the reason is returned to the caller and nothing is cached. Node latency probes do not imply path probing. |
-| `capabilities.modules`, `rewrite`, `scripts`, `mitm`, `subscriptions` | bool each | All false on every host and edition. |
+| `capabilities.modules`, `scripts`, `mitm`, `subscriptions` | bool each | All false on every host and edition. |
 | `takeover.mode` | string | Active takeover, in priority order: `tun`, `system_proxy`, `local_port`, `off`. Independent of routing `mode`. |
 | `takeover.available` | string[] | Enabled takeover bits in the same order; excludes `off`. |
 

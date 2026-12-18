@@ -467,6 +467,12 @@ struct Proxy {
     /// Add a local rejection rule before dialing a cleartext HTTP loopback target.
     #[arg(long, requires = "sandbox_loopback")]
     http_rule_script: Option<PathBuf>,
+    /// Apply cleartext HTTP/1.x URL/header/body rewrites and Map Local from module files (later wins).
+    #[arg(long = "rewrite-module", value_name = "FILE")]
+    rewrite_modules: Vec<PathBuf>,
+    /// Base directory for file-backed Map Local entries; required when any module uses `file=`.
+    #[arg(long, value_name = "DIR")]
+    map_local_dir: Option<PathBuf>,
     /// Host network as JSON (`{"ssid":..,"bssid":..,"router":..,"kind":"wifi|wired|cellular"}`)
     /// for `SUBNET` rules and `ssid`/`subnet` groups. Unknown when omitted: `SUBNET`
     /// rules never match and network groups use their `default` policy.
@@ -1179,6 +1185,31 @@ fn run() -> Result<Option<Value>, String> {
             let hook = args.http_request_script.as_deref().map(script::request_hook).transpose()?;
             let response_hook = args.http_response_script.as_deref().map(script::response_hook).transpose()?;
             let rule_hook = args.http_rule_script.as_deref().map(script::rule_hook).transpose()?;
+            if !args.rewrite_modules.is_empty() && args.engine != CliEngine::RustNative {
+                return Err("HTTP rewrite modules require --engine rust-native".into());
+            }
+            let rewrite_plan = if args.rewrite_modules.is_empty() {
+                None
+            } else {
+                let mut plans = Vec::with_capacity(args.rewrite_modules.len());
+                let empty_args = std::collections::BTreeMap::new();
+                for path in &args.rewrite_modules {
+                    let mut text = String::new();
+                    fs::File::open(path)
+                        .and_then(|f| f.take(1024 * 1024 + 1).read_to_string(&mut text))
+                        .map_err(|_| format!("cannot read rewrite module {}", path.display()))?;
+                    let parsed = cn_ir::rewrite::parse_rewrite_module(&text, &empty_args)
+                        .map_err(|e| format!("invalid rewrite module {}: {e}", path.display()))?;
+                    plans.push(parsed);
+                }
+                let merged = cn_ir::rewrite::RewritePlan::merge_ordered(&plans);
+                let compiled = cn_ir::rewrite::CompiledRewritePlan::compile(
+                    &merged,
+                    args.map_local_dir.as_deref(),
+                )
+                .map_err(|e| format!("invalid rewrite plan: {e}"))?;
+                Some(Arc::new(compiled))
+            };
             let state = args
                 .state_dir
                 .clone()
@@ -1418,7 +1449,11 @@ fn run() -> Result<Option<Value>, String> {
                             Limits::default(),
                         )
                         .await?;
-                        let server = server.with_http_request_hook(hook).with_http_response_hook(response_hook).with_http_rule_hook(rule_hook);
+                        let server = server
+                            .with_http_request_hook(hook)
+                            .with_http_response_hook(response_hook)
+                            .with_http_rule_hook(rule_hook)
+                            .with_rewrite_plan(rewrite_plan.clone());
                         let proxy_bound = server.local_addr()?;
                         if args.listen.is_none() {
                             runtime.pin_profile_listener_port(ir.mixed_port)?;
