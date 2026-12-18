@@ -27,6 +27,7 @@ mod hysteria2;
 mod hysteria_cc;
 mod juicity;
 mod masque;
+pub mod mitm;
 mod naive;
 pub mod outbound;
 pub mod packet;
@@ -311,6 +312,7 @@ enum SessionMode {
         upstream: BoxStream,
         response_script: Option<ResponseScript>,
         response_rewrite: Option<(Arc<cn_ir::rewrite::CompiledRewritePlan>, String)>,
+        mitm_host: Option<String>,
     },
     UdpAssociate {
         udp_relay: UdpSocket,
@@ -341,8 +343,20 @@ async fn serve_client(
             mut upstream,
             response_script,
             response_rewrite,
+            mitm_host,
         }))) => {
             let prefixed = PrefixedStream::new(initial_client_bytes, client);
+            if let (Some(host), Some(authority)) = (mitm_host, runtime.mitm_authority()) {
+                if authority.should_intercept(&host) {
+                    let roots = runtime.tls_roots_clone();
+                    let mut cancel_rx = guard.cancel_receiver();
+                    tokio::select! {
+                        _ = mitm::relay_mitm_tunnel(prefixed, upstream, &host, &authority, roots) => {}
+                        _ = cancel_rx.changed() => {}
+                    }
+                    return;
+                }
+            }
             // Read-only taps: log the first request head / ClientHello and the response
             // status without altering a single forwarded byte.
             let status = Arc::new(std::sync::atomic::AtomicU16::new(0));
@@ -587,6 +601,7 @@ async fn handshake_socks5(
                         upstream,
                         response_script: None,
                         response_rewrite: None,
+                        mitm_host: None,
                     }))
                 }
                 Err(reply) => {
@@ -717,6 +732,15 @@ async fn handshake_http(
                 }
                 (leftover, domain)
             };
+            let connect_host = match &request.host {
+                Host::Domain(name) => Some(name.clone()),
+                Host::Ip(_) => sniffed.clone(),
+            };
+            let mitm_host = connect_host.filter(|host| {
+                runtime
+                    .mitm_authority()
+                    .is_some_and(|auth| auth.should_intercept(host))
+            });
             match runtime
                 .connect_request_with_context(
                     request,
@@ -739,6 +763,7 @@ async fn handshake_http(
                         upstream,
                         response_script: None,
                         response_rewrite: None,
+                        mitm_host,
                     }))
                 }
                 Err(reply) => {
@@ -850,6 +875,7 @@ async fn handshake_http(
                         upstream,
                         response_script,
                         response_rewrite,
+                        mitm_host: None,
                     }))
                 }
                 Err(reply) => {

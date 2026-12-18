@@ -309,6 +309,7 @@ pub struct ProxyRuntime {
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
     rewrite_enabled: AtomicBool,
+    mitm_authority: RwLock<Option<Arc<crate::mitm::MitmAuthority>>>,
     asn_table: RwLock<Arc<AsnTable>>,
     node_paths: RwLock<BTreeMap<String, (PathSummary, u64)>>,
 }
@@ -351,6 +352,7 @@ impl ProxyRuntime {
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
             rewrite_enabled: AtomicBool::new(false),
+            mitm_authority: RwLock::new(None),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
             node_paths: RwLock::new(BTreeMap::new()),
         })
@@ -936,6 +938,14 @@ impl ProxyRuntime {
         self.rewrite_enabled.load(Ordering::Acquire)
     }
 
+    pub fn set_mitm_authority(&self, authority: Option<Arc<crate::mitm::MitmAuthority>>) {
+        *self.mitm_authority.write() = authority;
+    }
+
+    pub fn mitm_authority(&self) -> Option<Arc<crate::mitm::MitmAuthority>> {
+        self.mitm_authority.read().clone()
+    }
+
     /// Replace the offline IP→ASN table from CNAS bytes. Without a table every hop is
     /// unmapped and the verdict stays `unknown`.
     pub fn set_asn_table(&self, bytes: &[u8]) -> io::Result<()> {
@@ -1421,6 +1431,7 @@ impl ProxyRuntime {
             capabilities: cn_client::Capabilities {
                 requests: requests_enabled,
                 rewrite: self.rewrite_enabled(),
+                mitm: self.mitm_authority().is_some_and(|a| a.is_enabled()),
                 path_probe: self.path_probe_enabled(),
                 ..cn_client::Capabilities::for_host(takeover, true)
             },

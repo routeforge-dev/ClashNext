@@ -604,6 +604,8 @@ async fn dispatch_request(
             })),
         ),
         ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime),
+        ("GET", "/v2/mitm") => handle_get_mitm(runtime),
+        ("PUT", "/v2/mitm") => handle_put_mitm(&req.body, runtime),
         _ => ("404 Not Found", Some(json!({"message": "Not Found"}))),
     }
 }
@@ -898,6 +900,59 @@ fn handle_kill_switch(
         }
         _ => invalid(),
     }
+}
+
+fn handle_get_mitm(runtime: &ProxyRuntime) -> (&'static str, Option<Value>) {
+    match runtime.mitm_authority() {
+        Some(auth) => (
+            "200 OK",
+            Some(json!({
+                "configured": true,
+                "enabled": auth.is_enabled(),
+                "fingerprint_sha256": auth.fingerprint(),
+                "hosts": auth.hosts(),
+            })),
+        ),
+        None => (
+            "200 OK",
+            Some(json!({
+                "configured": false,
+                "enabled": false,
+                "hosts": [],
+            })),
+        ),
+    }
+}
+
+fn handle_put_mitm(raw_body: &[u8], runtime: &ProxyRuntime) -> (&'static str, Option<Value>) {
+    let Some(auth) = runtime.mitm_authority() else {
+        return ("409 Conflict", Some(json!({"message": "MITM CA is not configured"})));
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MitmUpdate {
+        enabled: Option<bool>,
+        hosts: Option<Vec<String>>,
+    }
+    let invalid = || ("400 Bad Request", Some(json!({"message": "Invalid MITM update"})));
+    if raw_body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return invalid();
+    }
+    let Ok(update) = serde_json::from_slice::<MitmUpdate>(raw_body) else {
+        return invalid();
+    };
+    if update.enabled.is_none() && update.hosts.is_none() {
+        return invalid();
+    }
+    if let Some(hosts) = update.hosts {
+        if auth.set_hosts(&hosts).is_err() {
+            return invalid();
+        }
+    }
+    if let Some(enabled) = update.enabled {
+        auth.set_enabled(enabled);
+    }
+    handle_get_mitm(runtime)
 }
 
 fn handle_reload_configs(
