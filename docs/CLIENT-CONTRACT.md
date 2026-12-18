@@ -93,6 +93,15 @@ scalar values. `--preview` on set validates without saving. Pass the returned
 `revision` as `--expect-revision` to reject a changed source or preference set.
 Offline saves never assert that a running process adopted a candidate.
 
+Hosts may supply --global-settings-file to profile get/set/runtime, proxy serve
+and dns serve. Whole setting keys resolve from the source, then global defaults,
+then the subscription's --settings-file. An explicit listener or temporary mode
+switch takes precedence without editing either file. The global file is read-only
+in this combination. Removing a local override exposes the current global value
+or the source. Reports distinguish global, local and inherited. Both files and
+the subscription enter the reviewed revision, including shadowed defaults.
+Without a global file, existing revision tokens remain valid.
+
 Live mode changes are temporary by default (`PATCH /configs` with only `mode`,
 HTTP 204). The local host can opt in to durable mode changes with `cn proxy serve
 --persist-mode` plus an existing `--settings-file`, a loopback `--http-controller`

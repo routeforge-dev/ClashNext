@@ -66,6 +66,29 @@ impl RuntimeConfig {
     }
 }
 
+/// Paths are selected by the host, never by a controller request.
+#[derive(Clone, Debug, Default)]
+pub struct SettingsFiles {
+    pub global: Option<std::path::PathBuf>,
+    pub local: Option<std::path::PathBuf>,
+}
+
+impl SettingsFiles {
+    pub fn read(&self) -> Result<Option<Value>, String> {
+        let local = self.local.as_deref().map(read_settings).transpose()?;
+        match self.global.as_deref() {
+            None => Ok(local),
+            Some(path) => {
+                let mut global = read_settings(path)?;
+                if let Some(Value::Object(fields)) = local {
+                    global.as_object_mut().ok_or(INVALID)?.extend(fields);
+                }
+                Ok(Some(global))
+            }
+        }
+    }
+}
+
 pub fn read_settings(path: &Path) -> Result<Value, String> {
     let meta = fs::symlink_metadata(path).map_err(|_| "cannot read settings")?;
     if !meta.is_file() || meta.len() > SETTINGS_LIMIT as u64 { return Err(INVALID.into()); }
