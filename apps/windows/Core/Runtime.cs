@@ -16,6 +16,9 @@ public sealed class Runtime : IDisposable
     public int Pid => process is { HasExited: false } ? process.Id : throw new InvalidOperationException();
     public bool Running => process is { HasExited: false } && controller != null;
     public string? Listener { get; private set; }
+    public bool PersistMode { get; init; }
+    public sealed record ModeSetting(string Value, bool Inherited, string Revision, string RuntimeRevision);
+    public ModeSetting? ReviewedMode { get; private set; }
     private TunRoutes? routes;
     private ProxyLease? ownership;
     private EventWaitHandle? machineOwner;
@@ -76,6 +79,11 @@ public sealed class Runtime : IDisposable
             start.ArgumentList.Add("--settings-file");
             start.ArgumentList.Add(Path.GetFullPath(settingsFile));
         }
+        if (PersistMode)
+        {
+            if (settingsFile == null) throw new InvalidOperationException();
+            start.ArgumentList.Add("--persist-mode");
+        }
         if (managedRevision != null)
         {
             if (ruleStore != null || format != "clash") throw new InvalidOperationException();
@@ -89,8 +97,8 @@ public sealed class Runtime : IDisposable
         try
         {
             using var trusted = tun ? WintunTrust.Open() : null;
-            using var pinnedProfile = tun ? File.OpenRead(Path.GetFullPath(profile)) : null;
-            using var pinnedSettings = tun && settingsFile != null ? File.OpenRead(Path.GetFullPath(settingsFile)) : null;
+            using var pinnedProfile = tun || PersistMode ? File.OpenRead(Path.GetFullPath(profile)) : null;
+            using var pinnedSettings = (tun || PersistMode) && settingsFile != null ? File.OpenRead(Path.GetFullPath(settingsFile)) : null;
             if (tun)
             {
                 machineOwner = new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\ClashNext-Wintun", out bool first);
@@ -136,7 +144,14 @@ public sealed class Runtime : IDisposable
             controller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (routes != null)
                 await routes.Install((ulong)ready["wintun_luid"]!, deadline.Token);
-            await Snapshot();
+            var initial = await Snapshot();
+            if (PersistMode)
+            {
+                var setting = await ReadMode();
+                if (setting.RuntimeRevision != (string?)ready["runtime_revision"] || setting.Value != (string?)initial["mode"])
+                    throw new InvalidDataException();
+                ReviewedMode = setting;
+            }
         }
         catch { Dispose(); throw; }
     }
@@ -197,9 +212,54 @@ public sealed class Runtime : IDisposable
         using var result = await controller!.GetAsync("proxies/" + Uri.EscapeDataString(node) + "/delay?timeout=2500");
         result.EnsureSuccessStatusCode();
     }
-    public Task Mode(string mode) => Set(HttpMethod.Patch, "configs", new { mode });
-    public Task Select(string group, string member) => Set(HttpMethod.Put, "proxies/" + Uri.EscapeDataString(group), new { name = member });
-    private async Task Set(HttpMethod method, string path, object value)
+    private static string Revision(JsonNode? node) => node?.GetValue<string>() is { Length: 64 } value &&
+        value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? value : throw new InvalidDataException();
+
+    // Observing an external change must not silently rebase the next write onto it.
+    public async Task<ModeSetting> ReadMode()
+    {
+        if (!Running || !PersistMode) throw new InvalidOperationException();
+        var report = JsonNode.Parse(await controller!.GetStringAsync("v2/settings"));
+        if ((string?)report?["status"] != "ok" || (bool?)report?["applied"] != false ||
+            report?["settings"]?["mode"] is not JsonObject entry ||
+            (string?)entry["source"] is not ("local" or "inherited") ||
+            (string?)entry["value"] is not ("rule" or "global" or "direct")) throw new InvalidDataException();
+        return new((string)entry["value"]!, (string?)entry["source"] == "inherited",
+            Revision(report["revision"]), Revision(report["runtime_revision"]));
+    }
+
+    public async Task<JsonObject> Mode(string mode, bool persist = false)
+    {
+        if (mode is not ("rule" or "global" or "direct")) throw new ArgumentException(nameof(mode));
+        object patch = persist
+            ? new { mode, persist = true, expect_revision = ReviewedMode?.Revision ?? throw new InvalidOperationException() }
+            : new { mode };
+        using var response = await Send(HttpMethod.Patch, "configs", patch);
+        response.EnsureSuccessStatusCode();
+        ModeSetting? saved = null;
+        if (persist)
+        {
+            if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
+            var receipt = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+            if ((string?)receipt?["status"] != "saved" || (bool?)receipt?["applied"] != true ||
+                (string?)receipt?["mode"] != mode) throw new InvalidDataException();
+            saved = await ReadMode();
+            if (saved.Inherited || saved.Value != mode || saved.Revision != Revision(receipt["revision"]))
+                throw new InvalidDataException();
+        }
+        else if (response.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException();
+        var live = await Snapshot();
+        if ((string?)live["mode"] != mode) throw new InvalidDataException();
+        if (saved != null) ReviewedMode = saved;
+        return live;
+    }
+
+    public async Task Select(string group, string member)
+    {
+        using var response = await Send(HttpMethod.Put, "proxies/" + Uri.EscapeDataString(group), new { name = member });
+        response.EnsureSuccessStatusCode();
+    }
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, object value)
     {
         if (!Running) throw new InvalidOperationException();
         // The cn controller requires Content-Length and rejects chunked requests.
@@ -207,12 +267,12 @@ public sealed class Runtime : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json")
         };
-        using var response = await controller!.SendAsync(request);
-        response.EnsureSuccessStatusCode();
+        return await controller!.SendAsync(request);
     }
     public void Dispose()
     {
         controller?.Dispose(); controller = null;
+        ReviewedMode = null;
         Tun = null;
         routes?.Dispose(); routes = null;
         // Keep the job handle alive through normal shutdown. Closing it also
