@@ -189,6 +189,7 @@ try
     }
     catch (InvalidDataException) { Require(DnsOverrides.Load(settingsPath).Ipv6 == true, "stale writer rollback"); }
     await VerifyDnsEdits(settingsPath);
+    await VerifySelections(directory, sourceBefore);
     await VerifyModes(directory, sourceBefore);
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
     {
@@ -276,6 +277,46 @@ static async Task VerifyDns(string profile)
     Require((int)(await resolver.Snapshot())["takeover"]!["fake_ip_pool"]!["ipv4_used"]! == 1, "reverse mutated the pool");
 }
 
+static async Task VerifySelections(string directory, byte[] original)
+{
+    string source = Path.Combine(directory, "selection-source.yaml");
+    string path = Path.Combine(directory, "selection-settings.json");
+    await File.WriteAllBytesAsync(source, original);
+    await File.WriteAllTextAsync(path, "{}");
+    var scope = new Runtime.SelectionScope("first", Directory.CreateDirectory(Path.Combine(directory, "pins")).FullName);
+    Task Start(Runtime client, Runtime.SelectionScope store) =>
+        client.Start(source, sandbox: true, port: 0, settingsFile: path, selections: store);
+    using (var pin = new Runtime())
+    using (var stale = new Runtime())
+    {
+        await Start(pin, scope);
+        await Start(stale, scope);
+        await pin.Select("Local", "REJECT", persist: true);
+        try { await stale.Select("Local", "DIRECT", persist: true); throw new Exception("stale selection writer accepted"); }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict) { }
+        await pin.Select("Local", "DIRECT");
+        Require((string?)(await pin.Trace("localhost"))["final_action"] == "direct", "temporary group override");
+    }
+    await File.AppendAllTextAsync(source, "\n# refreshed\n");
+    using (var restored = new Runtime())
+    {
+        await Start(restored, scope);
+        Require((string?)(await restored.Trace("localhost"))["final_action"] == "reject", "durable group restoration");
+        await File.WriteAllBytesAsync(source, original);
+        try { await restored.Select("Local", "DIRECT", persist: true); throw new Exception("changed source accepted"); }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict) { }
+        Require((string?)(await restored.Trace("localhost"))["final_action"] == "reject", "conflict changed live member");
+    }
+    using var other = new Runtime();
+    await Start(other, scope with { Id = "second" });
+    Require((string?)(await other.Trace("localhost"))["final_action"] == "direct", "selection crossed subscriptions");
+    using var separate = new Runtime();
+    await Start(separate, scope with { StateDirectory = directory });
+    Require((string?)(await separate.Trace("localhost"))["final_action"] == "direct", "selection ignored state directory");
+    Require(await File.ReadAllTextAsync(path) == "{}" && original.SequenceEqual(await File.ReadAllBytesAsync(source)),
+        "group save changed profile or mode settings");
+}
+
 static async Task VerifyModes(string directory, byte[] original)
 {
     string source = Path.Combine(directory, "mode-source.yaml");
@@ -283,23 +324,6 @@ static async Task VerifyModes(string directory, byte[] original)
     await File.WriteAllBytesAsync(source, original);
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
     await File.WriteAllTextAsync(path, "{}");
-    using (var pin = new Runtime())
-    {
-        await pin.Start(source, sandbox: true, port: 0, settingsFile: path, selectionId: "first");
-        await pin.Select("Local", "REJECT", persist: true);
-        await pin.Select("Local", "DIRECT");
-        Require((string?)(await pin.Trace("localhost"))["final_action"] == "direct", "temporary group override");
-    }
-    using (var restored = new Runtime())
-    {
-        await restored.Start(source, sandbox: true, port: 0, settingsFile: path, selectionId: "first");
-        Require((string?)(await restored.Trace("localhost"))["final_action"] == "reject", "durable group restoration");
-    }
-    using (var other = new Runtime())
-    {
-        await other.Start(source, sandbox: true, port: 0, settingsFile: path, selectionId: "second");
-        Require((string?)(await other.Trace("localhost"))["final_action"] == "direct", "selection crossed subscriptions");
-    }
     await DnsOverrides.EnsureFile(path);
     using (var first = new Runtime { PersistMode = true })
     {
