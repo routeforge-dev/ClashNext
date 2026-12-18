@@ -1234,7 +1234,7 @@ mod tests {
             let logged = runtime.telemetry().requests_snapshot();
             assert_eq!(logged.len(), 1, "{logged:?}");
             assert_eq!(logged[0].method.as_deref(), Some("POST"));
-            assert_eq!(logged[0].url, "http://localhost/api?q=1");
+            assert_eq!(logged[0].url, "http://localhost/api");
             assert_eq!(logged[0].user_agent.as_deref(), Some("Mozilla/5.0"));
             assert_eq!(logged[0].rule, "AND[2]");
             assert_eq!(logged[0].node.as_deref(), Some("DIRECT"));

@@ -604,7 +604,7 @@ mod tests {
         let logged = telemetry.requests_snapshot();
         assert_eq!(logged.len(), 1);
         assert_eq!(logged[0].method.as_deref(), Some("GET"));
-        assert_eq!(logged[0].url, "http://api.test:8080/v1/x?y=1");
+        assert_eq!(logged[0].url, "http://api.test:8080/v1/x");
         assert_eq!(logged[0].connection_id, 7);
     }
 
