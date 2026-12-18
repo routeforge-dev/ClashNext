@@ -1002,11 +1002,17 @@ rules:
         assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
         assert_eq!(runtime.rules().header().rule_count, 2);
 
-        let compatible = yaml.replace("  - DOMAIN,example.org,Main Group\n  - MATCH,REJECT", "  - MATCH,DIRECT");
-        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&json!({"payload":compatible}))).await;
+        // Rule mode compiles reachable groups only. Keep the selector on the default path.
+        let compatible = json!({"outbounds":[
+            {"type":"direct","tag":"DIRECT"},
+            {"type":"socks","tag":"node-b","server":"127.0.0.1","server_port":1082},
+            {"type":"selector","tag":"Main Group","outbounds":["DIRECT","node-b"]}
+        ],"route":{"rules":[{"domain":["example.org"],"outbound":"DIRECT"}],"final":"Main Group"}});
+        let (code, response) = http_call(addr, "PUT", "/configs", auth,
+            Some(&json!({"format":"singbox", "payload":compatible.to_string()}))).await;
         assert_eq!(code, 204, "{response}");
         assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
-        assert_eq!(runtime.rules().header().rule_count, 1);
+        assert_eq!(runtime.rules().header().rule_count, 2);
 
         // Memory-warning hook evicts the Fake-IP entry
         let (code, mem) =
