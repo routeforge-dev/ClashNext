@@ -74,12 +74,21 @@ public sealed partial class MainWindow
         finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
     }
 
+    private async Task StartSelectionFixture()
+    {
+        await StartVerified(true);
+        // GLOBAL precedes profile groups. MATCH in this fixture targets Local.
+        Groups.SelectedItem = Groups.Items.OfType<Choice>().Single(group => group.Key == "Local");
+    }
+
     private async Task ExpectMember(string key)
     {
-        if (!SaveMemberButton.IsEnabled || ClearMembersButton.IsEnabled ||
-            Groups.SelectedItem is not Choice { Key: "Local" } || Members.SelectedItem is not Choice member ||
-            member.Key != key || (string?)(await runtime.Trace("localhost"))["final_action"] != key.ToLowerInvariant())
-            throw new InvalidDataException($"Policy controls and live route must agree on {key}");
+        if (!SaveMemberButton.IsEnabled || ClearMembersButton.IsEnabled)
+            throw new InvalidDataException("Unexpected online selection controls");
+        if (Groups.SelectedItem is not Choice { Key: "Local" } || Members.SelectedItem is not Choice member || member.Key != key)
+            throw new InvalidDataException($"Local group did not display {key}");
+        if ((string?)(await runtime.Trace("localhost"))["final_action"] != key.ToLowerInvariant())
+            throw new InvalidDataException($"Live rule did not route to {key}");
     }
 
     private async Task PinMember(string key)
@@ -103,7 +112,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException("Subscription not adopted");
         }
         await Import("first", source);
-        await StartVerified(true);
+        await StartSelectionFixture();
         await PinMember("REJECT");
         var file = Directory.EnumerateFiles(smokeDirectory, "selection-*.json").Single();
         var saved = await File.ReadAllBytesAsync(file);
@@ -120,17 +129,17 @@ public sealed partial class MainWindow
 
         if (!await PreviewEdit(source, source + "\n# edit\n", _ => Task.FromResult(true)))
             throw new InvalidDataException("Subscription edit not adopted");
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("DIRECT");
         await PinMember("DIRECT");
         await StopConnection();
         var refreshed = source + "\n# refresh\n";
         await Import("first", refreshed);
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("REJECT");
         await StopConnection();
         await Import("second", refreshed);
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("DIRECT");
         await StopConnection();
         await Import("first", refreshed.Replace("DIRECT, REJECT", "DIRECT"));
@@ -138,7 +147,7 @@ public sealed partial class MainWindow
         catch (EndOfStreamException) { }
         await ClearSelectedMembers(() => Task.FromResult(true));
         if (!SelectionNote.Text.Contains("已清除")) throw new InvalidDataException("Could not clear unavailable member offline");
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("DIRECT");
         await StopConnection();
         if (!await Preview(fixture, confirm: _ => Task.FromResult(true))) throw new InvalidDataException("Fixture not restored");
@@ -147,7 +156,7 @@ public sealed partial class MainWindow
     private async Task ExerciseManagedSelections()
     {
         var original = await ReadSource();
-        await StartVerified(true);
+        await StartSelectionFixture();
         await PinMember("REJECT");
         await StopConnection();
         if (!ClearMembersButton.IsEnabled || SaveMemberButton.IsEnabled) throw new InvalidDataException("Offline selection controls");
@@ -163,7 +172,7 @@ public sealed partial class MainWindow
         await ClearSelectedMembers(() => Task.FromResult(prompted = true));
         if (prompted || !SelectionNote.Text.Contains("配置已变化")) throw new InvalidDataException("Unreviewed source reached confirmation");
         if (!await Preview(ManagedPath, confirm: _ => Task.FromResult(true))) throw new InvalidDataException();
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("DIRECT");
         await StopConnection();
         await File.WriteAllTextAsync(ManagedPath, original, StrictUtf8);
@@ -175,7 +184,7 @@ public sealed partial class MainWindow
         await File.WriteAllTextAsync(Path.Combine(rules, "active-slot"), "A", StrictUtf8);
         File.Create(Path.Combine(rules, "update.lock")).Dispose();
         ruleStore = rules;
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("REJECT");
         await PinMember("DIRECT");
         await StopConnection();
@@ -188,13 +197,13 @@ public sealed partial class MainWindow
         });
         if (!SelectionNote.Text.Contains("未确认")) throw new InvalidDataException("Concurrent selection lost");
         await ClearSelectedMembers(() => Task.FromResult(false));
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("REJECT");
         await StopConnection();
         await ClearSelectedMembers(() => Task.FromResult(true));
         if (!SelectionNote.Text.Contains("已清除") || !await Preview(ManagedPath, confirm: _ => Task.FromResult(true)))
             throw new InvalidDataException("Explicit clear not confirmed");
-        await StartVerified(true);
+        await StartSelectionFixture();
         await ExpectMember("DIRECT");
         await StopConnection();
     }
