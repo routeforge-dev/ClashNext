@@ -110,21 +110,98 @@ fn nft(script: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn nft_output(args: &[&str]) -> io::Result<Vec<u8>> {
+    let output = Command::new("/usr/sbin/nft").env_clear().args(args).output()?;
+    if !output.status.success() { return Err(io::Error::other("DNS lease unavailable")); }
+    Ok(output.stdout)
+}
+
+fn dns_handle(table: &str) -> io::Result<Option<u64>> {
+    let listing: serde_json::Value = serde_json::from_slice(&nft_output(&["-j", "-a", "list", "tables", "inet"])?)?;
+    let entries = listing["nftables"].as_array().ok_or_else(|| io::Error::other("invalid table list"))?;
+    for entry in entries {
+        let row = &entry["table"];
+        if row["family"] == "inet" && row["name"] == table {
+            return row["handle"].as_u64().map(Some).ok_or_else(|| io::Error::other("missing table handle"));
+        }
+    }
+    Ok(None)
+}
+
+fn dns_rules(table: &str) -> io::Result<Vec<u8>> {
+    // No counters or timeouts: numeric output with handles is stable across traffic.
+    nft_output(&["-j", "-n", "-a", "list", "table", "inet", table])
+}
+
+fn initial_handle(table: &str, rules: &[u8], port: u16, port6: u16) -> io::Result<u64> {
+    let listing: serde_json::Value = serde_json::from_slice(rules)?;
+    let entries = listing["nftables"].as_array().ok_or_else(|| io::Error::other("invalid DNS table"))?;
+    let mut counts = [0; 3];
+    let mut destinations = [false; 2];
+    let mut handle = None;
+    for entry in entries {
+        if entry["table"]["name"] == table && entry["table"]["family"] == "inet" {
+            handle = entry["table"]["handle"].as_u64();
+        }
+        if let Some(rule) = entry.get("rule") {
+            match rule["chain"].as_str() {
+                Some("isolate") => counts[0] += 1,
+                Some("stub") => {
+                    counts[1] += 1;
+                    let nat = rule["expr"].as_array().and_then(|expr| expr.iter().find_map(|v| v.get("dnat")))
+                        .ok_or_else(|| io::Error::other("missing DNS target"))?;
+                    if nat["addr"] == "127.0.0.1" && nat["port"] == port { destinations[0] = true; }
+                    if nat["addr"] == "::1" && nat["port"] == port6 { destinations[1] = true; }
+                }
+                Some("private") => counts[2] += 1,
+                _ => return Err(io::Error::other("unexpected DNS rule")),
+            }
+        }
+    }
+    handle.filter(|_| counts == [4, 2, 2] && destinations == [true, true])
+        .ok_or_else(|| io::Error::other("incomplete DNS lease"))
+}
+
 fn release_dns() -> io::Result<()> {
     let marker = journal("-dns")?;
     if !marker.try_exists()? { return Ok(()); }
-    let suffix = fs::read_to_string(&marker)?;
+    let mut value = String::new();
+    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&marker)?.read_to_string(&mut value)?;
+    let (suffix, handle) = match value.split_once(':') {
+        Some((suffix, id)) => (suffix, Some(id.parse::<u64>().map_err(io::Error::other)?)),
+        None => (value.as_str(), None),
+    };
     if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::other("invalid DNS lease"));
     }
-    // destroy is idempotent if the worker died before the atomic batch committed.
-    nft(&format!("destroy table inet cnxt_{suffix}\n"))?;
+    let table = format!("cnxt_{suffix}");
+    if let Some(current) = dns_handle(&table)? {
+        // A crash between the atomic nft batch and the handle journal leaves only
+        // the creation marker. Never delete a replacement table by name.
+        let owned = match handle {
+            Some(id) => id == current,
+            None => {
+                let rules = nft_output(&["-n", "list", "table", "inet", &table])?;
+                String::from_utf8_lossy(&rules).contains(&format!("comment \"cnxt-{suffix}\""))
+            }
+        };
+        if owned { nft(&format!("delete table inet handle {current}\n"))?; }
+    }
     fs::remove_file(marker)
+}
+
+// Own the journal before the first nft operation, including partial startup.
+struct DnsLease;
+
+impl Drop for DnsLease {
+    fn drop(&mut self) { let _ = release_dns(); }
 }
 
 struct StubDns {
     tasks: [tokio::task::JoinHandle<io::Result<()>>; 2],
     table: String,
+    rules: Vec<u8>,
+    _lease: DnsLease,
 }
 
 impl StubDns {
@@ -144,33 +221,44 @@ impl StubDns {
         let mut tmp = tempfile::NamedTempFile::new_in(marker.parent().unwrap())?;
         tmp.write_all(suffix.as_bytes())?;
         tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(marker).map_err(|e| e.error)?;
-        let lease = Self { table: table.clone(), tasks: [
-            executor.spawn(dns.clone().serve(udp, tcp)), executor.spawn(dns.serve(udp6, tcp6)),
-        ] };
-        nft(&format!("create table inet {table}\n\
+        tmp.persist_noclobber(&marker).map_err(|e| e.error)?;
+        let lease = DnsLease;
+        // Conntrack keys do not include skuid. Keep both directions of our DNS
+        // flows out of the default zone, even when another UID reuses the tuple.
+        let zone = u16::from_str_radix(&suffix[..4], 16).map_err(io::Error::other)?.max(1);
+        let worker = unsafe { libc::geteuid() };
+        nft(&format!("create table inet {table} {{ comment \"cnxt-{suffix}\"; }}\n\
+            add chain inet {table} isolate {{ type filter hook output priority -300; policy accept; }}\n\
+            add rule inet {table} isolate meta skuid {uid} ip daddr 127.0.0.0/8 meta l4proto {{ tcp, udp }} th dport 53 ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport 53 ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {worker} ip saddr 127.0.0.1 meta l4proto {{ tcp, udp }} th sport {port} ct zone set {zone}\n\
+            add rule inet {table} isolate meta skuid {worker} ip6 saddr ::1 meta l4proto {{ tcp, udp }} th sport {port6} ct zone set {zone}\n\
             add chain inet {table} stub {{ type nat hook output priority -105; policy accept; }}\n\
             add rule inet {table} stub meta skuid {uid} ip daddr 127.0.0.0/8 meta l4proto {{ tcp, udp }} th dport 53 dnat ip to 127.0.0.1:{port}\n\
             add rule inet {table} stub meta skuid {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip6 to [::1]:{port6}\n\
             add chain inet {table} private {{ type filter hook output priority -5; policy accept; }}\n\
             add rule inet {table} private meta skuid != {uid} ip daddr 127.0.0.1 meta l4proto {{ tcp, udp }} th dport {port} reject\n\
             add rule inet {table} private meta skuid != {uid} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport {port6} reject\n"))?;
-        Ok(lease)
+        let rules = dns_rules(&table)?;
+        let handle = initial_handle(&table, &rules, port, port6)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(marker.parent().unwrap())?;
+        write!(tmp, "{suffix}:{handle}")?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(marker).map_err(|e| e.error)?;
+        Ok(Self { table, rules, _lease: lease, tasks: [
+            executor.spawn(dns.clone().serve(udp, tcp)), executor.spawn(dns.serve(udp6, tcp6)),
+        ] })
     }
 
     fn verify(&self) -> io::Result<()> {
         if self.tasks.iter().any(|t| t.is_finished()) { return Err(io::Error::other("DNS listener stopped")); }
-        let output = Command::new("/usr/sbin/nft").env_clear().args(["list", "table", "inet", &self.table]).output()?;
-        if !output.status.success() || String::from_utf8_lossy(&output.stdout).matches("dnat").count() != 2 {
-            return Err(io::Error::other("DNS lease lost"));
-        }
+        if dns_rules(&self.table)? != self.rules { return Err(io::Error::other("DNS lease changed")); }
         Ok(())
     }
 }
 
 impl Drop for StubDns {
     fn drop(&mut self) {
-        let _ = release_dns();
         for task in &self.tasks { task.abort(); }
     }
 }
@@ -299,6 +387,11 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
         if last_poll.elapsed() > Duration::from_secs(15) {
             return Err(io::Error::other("desktop disconnected"));
         }
+        // Detect a lost lease even when the desktop is idle between snapshots.
+        if checked.elapsed() >= Duration::from_secs(3) {
+            routes.verify()?;
+            checked = Instant::now();
+        }
         if fds[0].revents & libc::POLLIN != 0 {
             last_poll = Instant::now();
             let mut command = [0u8];
@@ -317,10 +410,6 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
                         .map_err(|_| io::Error::other("invalid group selection"))?;
                 }
                 _ => return Err(io::Error::other("invalid desktop control")),
-            }
-            if checked.elapsed() >= Duration::from_secs(3) {
-                routes.verify()?;
-                checked = Instant::now();
             }
             if query.is_none() { send_snapshot(control, &runtime)?; }
         }

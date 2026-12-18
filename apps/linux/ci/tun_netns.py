@@ -45,6 +45,10 @@ def ip(*args, ns=HOST):
     return run("ip", "-n", ns, *args)
 
 
+def nft(*args):
+    return run("ip", "netns", "exec", HOST, "nft", *args)
+
+
 def wait_for(predicate):
     end = time.monotonic() + 12
     while time.monotonic() < end:
@@ -128,10 +132,13 @@ def fixture(ns, serve):
         os.close(log)
 
 
-def dns_exchange(host, kind, query):
+def dns_exchange(host, kind, query, port=53):
     with socket.socket(socket.AF_INET6 if host == "::1" else socket.AF_INET, kind) as client:
         client.settimeout(4)
-        client.connect((host, 53))
+        if kind == socket.SOCK_DGRAM and host in (STUB, "::1"):
+            # Reuse the exact tuple across UIDs and after teardown, before NAT expires.
+            client.bind(("::1" if host == "::1" else "127.0.0.1", 25153))
+        client.connect((host, port))
         if kind == socket.SOCK_STREAM:
             client.sendall(struct.pack("!H", len(query)) + query)
             return bytes(exact(client, struct.unpack("!H", exact(client, 2))[0]))
@@ -201,6 +208,13 @@ def dns_counts(log):
     return counts
 
 
+def dns_question(zone, qtype):
+    # Unique labels prevent a cache hit from hiding the actual upstream.
+    name = b"\x10" + os.urandom(8).hex().encode() + b"\x04" + zone + b"\x04test\0"
+    question = name + struct.pack("!HH", qtype, 1)
+    return os.urandom(2) + struct.pack("!5H", 0x100, 1, 0, 0, 0) + question
+
+
 def dns_traffic(logs, active):
     upstream, stub = logs
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
@@ -209,10 +223,7 @@ def dns_traffic(logs, active):
                                     (UID + 1, DNS_PEER, b"corp"), (UID, STUB, b"corp"),
                                     (UID + 1, STUB, b"corp"), (UID, "::1", b"corp"),
                                     (UID + 1, "::1", b"corp")):
-                # Unique labels prevent a cache hit from hiding the actual upstream.
-                name = b"\x10" + os.urandom(8).hex().encode() + b"\x04" + zone + b"\x04test\0"
-                question = name + struct.pack("!HH", qtype, 1)
-                query = os.urandom(2) + struct.pack("!5H", 0x100, 1, 0, 0, 0) + question
+                query = dns_question(zone, qtype)
                 with inside(HOST, uid, GID):
                     reply = dns_exchange(host, kind, query)
                 intercepted = active and uid == UID
@@ -226,9 +237,61 @@ def dns_traffic(logs, active):
                 assert observed == expected, (case, observed, expected)
                 ident, flags, questions, answers, _, _ = struct.unpack("!6H", reply[:12])
                 assert ident == int.from_bytes(query[:2], "big") and flags & 0x820f == 0x8000, case
-                assert (questions, answers) == (1, 1) and reply[12:].startswith(question), case
+                assert (questions, answers) == (1, 1) and reply[12:].startswith(query[12:]), case
                 assert reply.endswith(dns_record(port, qtype)), (case, reply)
     print(f"DNS A/AAAA UDP+TCP 53: tun={active}, split upstreams and UID/stub counts passed (IPv4 and ::1)", flush=True)
+
+
+def dns_lease():
+    entries = json.loads(nft("-j", "-a", "-n", "list", "ruleset"))["nftables"]
+    table, = (item["table"]["name"] for item in entries if "table" in item
+              and item["table"]["name"].startswith("cnxt_") and item["table"]["name"] != "cnxt_foreign")
+    return table, [item["rule"] for item in entries if "rule" in item and item["rule"]["table"] == table]
+
+
+def private_dns(logs):
+    _, rules = dns_lease()
+    endpoints = {expr["dnat"]["addr"]: expr["dnat"]["port"] for rule in rules
+                 for expr in rule["expr"] if "dnat" in expr}
+    assert endpoints.keys() == {"127.0.0.1", "::1"}, endpoints
+    with inside(HOST, UID + 1, GID):
+        for host, port in endpoints.items():
+            for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                try:
+                    dns_exchange(host, kind, dns_question(b"corp", 1), port)
+                except (ConnectionRefusedError, ConnectionResetError, PermissionError):
+                    continue
+                raise AssertionError(("other UID reached private resolver", host, port, kind))
+    assert all(not dns_counts(log) for log in logs)
+
+
+def dns_faults(request, before, logs):
+    for fault in ("missing-guard", "replaced-dnat", "lost-table", "replaced-table"):
+        with worker() as (stream, _):
+            stream.sendall(request)
+            snapshot(stream)
+            table, rules = dns_lease()
+            if fault == "missing-guard":
+                guard = next(rule for rule in rules if rule["chain"] == "private")
+                nft("delete", "rule", "inet", table, "private", "handle", str(guard["handle"]))
+            elif fault == "replaced-dnat":
+                # Keep the rule handle and both DNAT statements, but redirect to a wrong port.
+                rule = next(rule for rule in rules if any(expr.get("dnat", {}).get("addr") == "::1"
+                                                          for expr in rule["expr"]))
+                nft("replace", "rule", "inet", table, "stub", "handle", str(rule["handle"]),
+                    f"meta skuid {UID} ip6 daddr ::1 meta l4proto {{ tcp, udp }} th dport 53 dnat ip6 to [::1]:25154")
+            elif fault == "lost-table":
+                nft("delete", "table", "inet", table)
+            else:
+                nft(f"delete table inet {table}; create table inet {table}; add chain inet {table} foreign")
+            # No control requests: the periodic check itself must end the session.
+            assert response(stream) == b"!session", fault
+        if fault == "replaced-table":
+            nft("list", "chain", "inet", table, "foreign")
+            nft("delete", "table", "inet", table)
+        restored(before)
+        dns_traffic(logs, False)
+        print(f"DNS lease recovery passed: {fault}", flush=True)
 
 
 def traffic(log, allowed, uid=UID):
@@ -350,7 +413,7 @@ def worker():
 def routes():
     return tuple(ip("-N", family, *args) for family in ("-4", "-6")
                  for args in (("rule", "show"), ("route", "show", "table", "all"))) + (
-                     run("ip", "netns", "exec", HOST, "nft", "list", "tables"),)
+                     nft("-n", "-a", "list", "ruleset"),)
 
 
 def restored(before):
@@ -410,6 +473,7 @@ def exercise(log, dns_logs):
     with connect(uid=0) as root:
         assert not root.recv(1), "root accepted"
     traffic(log, True)
+    nft("create table inet cnxt_foreign; add chain inet cnxt_foreign unrelated")
     before = routes()
     dns_traffic(dns_logs, False)
     profile = Path("default.yaml").read_bytes() + DNS_PROFILE
@@ -449,8 +513,10 @@ def exercise(log, dns_logs):
                 assert "dev cnxt0" in ip("route", "get", host, "uid", str(UID))
                 assert "dev uplink" in ip("route", "get", host, "uid", str(UID + 1))
             traffic(log, True)
-            if stop == "normal":
+            if stop in ("normal", "kill"):
                 dns_traffic(dns_logs, True)
+            if stop == "normal":
+                private_dns(dns_logs)
                 active = snapshot(stream, b"S")
                 assert active["counts"]["direct_connections"] >= 2
                 blocked = snapshot(stream, b"M" + frame(b'["Local policy","REJECT"]'))
@@ -469,8 +535,6 @@ def exercise(log, dns_logs):
                 stream.sendall(b"X")
             elif stop == "lost-route":
                 ip("-6", "route", "del", "default", "dev", "cnxt0", "table", "40901")
-                time.sleep(3.2)
-                stream.sendall(b"S")
                 assert response(stream) == b"!session"
             elif stop == "kill":
                 os.kill(pid, signal.SIGKILL)  # No manual cleanup: only systemd can recover the rules.
@@ -482,6 +546,7 @@ def exercise(log, dns_logs):
         if stop in ("normal", "kill"):
             dns_traffic(dns_logs, False)
         print(f"IPv4+IPv6 TCP/UDP and recovery passed: {stop}", flush=True)
+    dns_faults(request, before, dns_logs)
 
 
 if __name__ == "__main__":

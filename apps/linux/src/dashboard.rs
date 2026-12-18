@@ -2321,7 +2321,7 @@ impl Dashboard {
                 .then_some(Message::SystemProxy(Some(true))),
         );
         let scope = if self.sample.takeover.tun_active {
-            "当前用户 / IPv4 + IPv6 / TUN"
+            "当前用户 / IPv4 + IPv6 / TUN。系统服务通过 IPC 代查的 DNS 不在接管范围内。"
         } else if self.proxy_on {
             "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
         } else {
@@ -2339,7 +2339,7 @@ impl Dashboard {
                     .then_some(Message::RequestTun)));
         }
         if self.tun_confirm {
-            body = body.push(caption("将当前配置交给本机服务，接管当前用户的 IPv4 和 IPv6 路由。若正在使用系统代理，会先恢复原设置；失败后保留本地端口。"))
+            body = body.push(caption("将当前配置交给本机服务，接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。"))
                 .push(row![action("确认启用", Tone::Panel, Some(Message::ConfirmTun)),
                     action("取消", Tone::Panel, Some(Message::SystemProxyCancel))].spacing(8));
         }
