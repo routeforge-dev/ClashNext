@@ -94,6 +94,14 @@ fn sensitive(value: &serde_yaml::Value) -> bool {
             [
                 "password",
                 "passwd",
+                "uuid",
+                "auth",
+                "auth-str",
+                "authentication",
+                "cookie",
+                "api-key",
+                "pre-shared-key",
+                "preshared-key",
                 "access-key",
                 "access-key-id",
                 "secret",
@@ -104,6 +112,7 @@ fn sensitive(value: &serde_yaml::Value) -> bool {
             ]
             .iter()
             .any(|suffix| key.ends_with(suffix))
+                || sensitive(k)
                 || sensitive(v)
         }),
         Sequence(s) => s.iter().any(sensitive),
@@ -142,13 +151,24 @@ fn conflict(path: &Path, data: &[u8], tag: &Etag) -> Result<Status, SyncError> {
         })
         .map(str::to_owned)
         .unwrap_or_else(|| hash(raw));
-    let mut name = path.file_stem().ok_or(SyncError::Io)?.to_owned();
-    name.push(format!(".remote-{id}.yaml"));
-    let copy = path.with_file_name(name);
-    if read(&copy, MAX_PLAINTEXT_LEN)?.as_deref() != Some(data) {
-        write(&copy, data, false)?;
+    let stem = path.file_stem().ok_or(SyncError::Io)?;
+    // A previous copy may have been edited, or the provider may have reused a tag.
+    for index in 0..=u32::MAX {
+        let mut name = stem.to_owned();
+        name.push(format!(".remote-{id}"));
+        if index != 0 {
+            name.push(format!("-{index}"));
+        }
+        name.push(".yaml");
+        let copy = path.with_file_name(name);
+        match read(&copy, MAX_PLAINTEXT_LEN)? {
+            Some(previous) if previous != data => continue,
+            Some(_) => {}
+            None => write(&copy, data, false)?,
+        }
+        return Ok(Status::Conflict);
     }
-    Ok(Status::Conflict)
+    Err(SyncError::Io)
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {
@@ -174,6 +194,14 @@ pub fn sync(
     let expected = state
         .as_ref()
         .map(|s| {
+            if s.local_sha256.len() != 64
+                || !s
+                    .local_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(SyncError::InvalidState);
+            }
             hex::decode(&s.etag_hex)
                 .ok()
                 .and_then(|b| Etag::from_bytes(&b))
@@ -196,7 +224,22 @@ pub fn sync(
         validate(data)?;
     }
     let equal = local.is_some() && local.as_deref() == plaintext.as_ref().map(|p| p.as_slice());
-    if local_changed && remote_changed && !equal && local.is_some() {
+    // A strong tag must not identify different authenticated contents. Do not let
+    // even an explicit pull promote a reused tag to a trusted write condition.
+    let reused_tag = !remote_changed
+        && state
+            .as_ref()
+            .zip(plaintext.as_ref())
+            .is_some_and(|(s, data)| {
+                if equal {
+                    local_changed
+                } else {
+                    hash(data) != s.local_sha256
+                }
+            });
+    let stale_write = remote_changed && !equal && action == Action::Push;
+    let diverged = local_changed && remote_changed && !equal && local.is_some();
+    if reused_tag || stale_write || diverged {
         if action == Action::Inspect {
             return Ok(Status::Conflict);
         }
@@ -233,13 +276,12 @@ pub fn sync(
                 save(data, &current.unwrap().1)?;
                 return Ok(Status::Unchanged);
             }
-            if remote_changed {
-                return Err(SyncError::Conflict);
-            }
             let bytes = encrypt(data, password)?;
             let tag = match remote.put(&bytes, expected) {
                 Err(SyncError::Conflict) => {
-                    let (winner, tag) = remote.get()?.ok_or(SyncError::Conflict)?;
+                    let Some((winner, tag)) = remote.get()? else {
+                        return Ok(Status::Conflict);
+                    };
                     if winner != bytes {
                         let copy = Zeroizing::new(decrypt(&winner, password)?);
                         validate(&copy)?;
@@ -250,21 +292,26 @@ pub fn sync(
                 }
                 result => result?,
             };
+            // Freshly encrypted bytes cannot have the previous strong revision.
+            if current.as_ref().is_some_and(|(_, old)| old == &tag) {
+                return Err(SyncError::Unversioned);
+            }
             save(data, &tag)?;
             Ok(Status::Pushed)
         }
         Action::Pull => {
             let data = plaintext.ok_or(SyncError::NotFound)?;
+            let (_, tag) = current.unwrap();
             if !equal {
                 if let Some(old) = &local {
                     write(&beside(path, ".bak"), old, true)?;
                 }
                 if read(path, MAX_PLAINTEXT_LEN)? != local {
-                    return Err(SyncError::Conflict);
+                    return conflict(path, &data, &tag);
                 }
                 write(path, &data, local.is_some())?;
             }
-            save(&data, &current.unwrap().1)?;
+            save(&data, &tag)?;
             Ok(Status::Pulled)
         }
     }
@@ -341,6 +388,118 @@ mod tests {
             winner
         );
         assert!(!beside(&file, ".sync.json").exists());
+    }
+
+    #[test]
+    fn reused_revision_never_authorizes_replacement_or_destroys_review_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        let initial = b"mixed-port: 1234\n";
+        let winner = b"mixed-port: 4321\n";
+        let mut remote = Race {
+            changed: Cell::new(true),
+            winner: encrypt(initial, b"pw").unwrap(),
+        };
+        sync(&remote, &file, settings(), b"pw", Action::Pull).unwrap();
+        let sidecar = beside(&file, ".sync.json");
+        let baseline = std::fs::read(&sidecar).unwrap();
+        let digest = hash(b"\"../winner\"");
+        let old = dir.path().join(format!("device.remote-{digest}.yaml"));
+        std::fs::write(&old, b"review notes").unwrap();
+        remote.winner = encrypt(winner, b"pw").unwrap();
+        assert_eq!(
+            sync(&remote, &file, settings(), b"pw", Action::Pull).unwrap(),
+            Status::Conflict
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), initial);
+        assert!(!beside(&file, ".bak").exists());
+        let edited = b"mixed-port: 5555\n";
+        std::fs::write(&file, edited).unwrap();
+        assert_eq!(
+            sync(&remote, &file, settings(), b"pw", Action::Push).unwrap(),
+            Status::Conflict
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), edited);
+        assert_eq!(std::fs::read(&sidecar).unwrap(), baseline);
+        assert_eq!(std::fs::read(&old).unwrap(), b"review notes");
+        let copy = dir.path().join(format!("device.remote-{digest}-1.yaml"));
+        assert_eq!(std::fs::read(&copy).unwrap(), winner);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn missing_object_does_not_reset_an_existing_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        let initial = b"mixed-port: 1234\n";
+        let remote = Race {
+            changed: Cell::new(true),
+            winner: encrypt(initial, b"pw").unwrap(),
+        };
+        sync(&remote, &file, settings(), b"pw", Action::Pull).unwrap();
+        let sidecar = beside(&file, ".sync.json");
+        let baseline = std::fs::read(&sidecar).unwrap();
+        remote.changed.set(false);
+        assert_eq!(
+            sync(&remote, &file, settings(), b"pw", Action::Push).unwrap(),
+            Status::Conflict
+        );
+        assert!(!remote.changed.get());
+        assert_eq!(std::fs::read(&file).unwrap(), initial);
+        assert_eq!(std::fs::read(&sidecar).unwrap(), baseline);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn malformed_baseline_fields_cannot_authorize_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        let data = b"mixed-port: 1234\n";
+        std::fs::write(&file, data).unwrap();
+        let remote = Race {
+            changed: Cell::new(false),
+            winner: Vec::new(),
+        };
+        for (tag, digest) in [
+            ("W/\"one\"", hash(data)),
+            ("*", hash(data)),
+            ("\"one\"", "bad".into()),
+        ] {
+            let state = State {
+                settings: settings(),
+                etag_hex: hex::encode(tag),
+                local_sha256: digest,
+            };
+            let json = serde_json::to_vec(&state).unwrap();
+            let sidecar = beside(&file, ".sync.json");
+            std::fs::write(&sidecar, &json).unwrap();
+            assert!(matches!(
+                sync(&remote, &file, settings(), b"pw", Action::Push),
+                Err(SyncError::InvalidState)
+            ));
+            assert_eq!(std::fs::read(&sidecar).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn authenticated_remote_credentials_are_not_materialized_on_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        std::fs::write(&file, b"mixed-port: 1234\n").unwrap();
+        let unsafe_profile = b"mixed-port: 4321\nauthentication: ['user:remote-secret']\n";
+        let remote = Race {
+            changed: Cell::new(true),
+            winner: encrypt(unsafe_profile, b"pw").unwrap(),
+        };
+        let err = sync(&remote, &file, settings(), b"pw", Action::Pull).unwrap_err();
+        assert!(matches!(err, SyncError::InvalidProfile));
+        assert!(!format!("{err:?} {err}").contains("remote-secret"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        for key in ["uuid", "auth-str", "pre-shared-key", "api_key", "cookie"] {
+            let text = format!("mixed-port: 4321\nproxies: [{{{key}: secret}}]\n");
+            let value = serde_yaml::from_str(&text).unwrap();
+            assert!(sensitive(&value));
+        }
     }
 
     #[test]

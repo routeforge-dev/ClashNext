@@ -20,8 +20,13 @@ async fn webdav_two_devices() {
         let mut vault = Vec::new();
         let mut version = 0;
         for method in [
-            "GET", "PROPFIND", "MKCOL", "PUT", "GET", "GET", "GET", "PUT", "GET", "GET", "GET",
-            "PUT", "GET",
+            "GET", "PROPFIND", "MKCOL", "PUT", // A creates v1
+            "GET", "GET", // B tries a bad password, then pulls
+            "GET", "PUT", // A pushes v2
+            "GET", "GET", "GET", // B checks status, tries a stale push, then pulls
+            "GET", "PUT", // A pushes v3
+            "GET", "GET", "GET", // B inspects, conflicts, then pulls reviewed bytes
+            "GET", "PUT", "GET", // B pushes merged edits; A pulls v4
         ] {
             let socket = listener.accept().await.unwrap().0;
             let mut stream = BufReader::new(tls.accept(socket).await.unwrap());
@@ -78,6 +83,7 @@ async fn webdav_two_devices() {
             stream.flush().await.unwrap();
         }
     });
+    let pw = "local-vault-passphrase";
     let run = |action: &str, file: &str, password: &str, expected: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_cn"))
             .args([
@@ -100,7 +106,12 @@ async fn webdav_two_devices() {
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!stdout.contains(password) && !stderr.contains(password));
+        for secret in [password, "ZGVtbzpwYXNz", "Authorization:"] {
+            assert!(!stdout.contains(secret) && !stderr.contains(secret));
+        }
+        if expected.is_empty() && password == pw {
+            assert!(stderr.contains("sync conflict:"), "{stderr}");
+        }
         assert_eq!(
             output.status.success(),
             !expected.is_empty(),
@@ -110,7 +121,6 @@ async fn webdav_two_devices() {
     };
     let a = dir.path().join("a.yaml");
     let b = dir.path().join("b.yaml");
-    let pw = "local-vault-passphrase";
     let first = "mixed-port: 7000\n";
     fs::write(&a, first).unwrap();
     run("push", "a.yaml", pw, "pushed");
@@ -123,6 +133,15 @@ async fn webdav_two_devices() {
     fs::write(&a, "mixed-port: 7001\n").unwrap();
     run("push", "a.yaml", pw, "pushed");
     run("status", "b.yaml", pw, "remote_changed");
+    let sidecar = dir.path().join("b.yaml.sync.json");
+    let baseline = fs::read(&sidecar).unwrap();
+    run("push", "b.yaml", pw, "");
+    assert_eq!(fs::read(&sidecar).unwrap(), baseline);
+    assert_eq!(fs::read_to_string(&b).unwrap(), first);
+    assert_eq!(
+        fs::read(dir.path().join("b.remote-v2.yaml")).unwrap(),
+        fs::read(&a).unwrap()
+    );
     run("pull", "b.yaml", pw, "pulled");
     assert_eq!(
         fs::read_to_string(dir.path().join("b.yaml.bak")).unwrap(),
@@ -131,11 +150,157 @@ async fn webdav_two_devices() {
     fs::write(&a, "mixed-port: 7002\n").unwrap();
     fs::write(&b, "mixed-port: 7003\n").unwrap();
     run("push", "a.yaml", pw, "pushed");
+    let baseline = fs::read(&sidecar).unwrap();
     run("status", "b.yaml", pw, "conflict");
-    assert_eq!(fs::read_to_string(&b).unwrap(), "mixed-port: 7003\n");
-    assert_eq!(
-        fs::read_to_string(dir.path().join("b.remote-v3.yaml")).unwrap(),
-        fs::read_to_string(&a).unwrap()
-    );
+    run("pull", "b.yaml", pw, "");
+    assert_eq!(fs::read(&sidecar).unwrap(), baseline);
+    let edits = fs::read(&b).unwrap();
+    assert_eq!(edits, b"mixed-port: 7003\n");
+    let reviewed = dir.path().join("b.remote-v3.yaml");
+    assert_eq!(fs::read(&reviewed).unwrap(), fs::read(&a).unwrap());
+    fs::copy(&reviewed, &b).unwrap();
+    run("pull", "b.yaml", pw, "pulled");
+    fs::write(&b, &edits).unwrap();
+    run("push", "b.yaml", pw, "pushed");
+    run("pull", "a.yaml", pw, "pulled");
+    assert_eq!(fs::read(&a).unwrap(), edits);
+    assert_eq!(fs::read(&reviewed).unwrap(), b"mixed-port: 7002\n");
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s3_refuses_blind_writes_recovers_race_and_reconciles_lost_ack() {
+    const PASSWORD: &str = "s3-vault-passphrase";
+    const ACCESS: &str = "EXAMPLEACCESSID";
+    const SECRET: &str = "example-s3-secret";
+    const EDITS: &[u8] = b"mixed-port: 8010\n";
+    const WINNER: &[u8] = b"mixed-port: 8020\n";
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("work.yaml");
+    let sidecar = dir.path().join("work.yaml.sync.json");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let base = cn_sync::encrypt(b"mixed-port: 8000\n", PASSWORD.as_bytes()).unwrap();
+        let winner = cn_sync::encrypt(WINNER, PASSWORD.as_bytes()).unwrap();
+        let mut committed = Vec::new();
+        for (method, status, revision) in [
+            ("GET", 200, "base"), // initial pull
+            ("GET", 200, ""),     // no trusted version
+            ("GET", 403, ""),     // denied, not absent
+            ("GET", 200, "base"),
+            ("PUT", 200, "base"), // unchanged ETag is not proof of a new revision
+            ("GET", 200, "base"),
+            ("PUT", 409, "base"), // another device wins after GET
+            ("GET", 200, "winner"),
+            ("GET", 200, "winner"), // pull reviewed copy
+            ("GET", 200, "winner"),
+            ("PUT", 0, "winner"),   // commit but drop the connection
+            ("PUT", 412, "winner"), // retry must retain the old condition
+            ("GET", 200, "committed"),
+        ] {
+            let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut head).await.unwrap(), 0);
+            }
+            assert!(head.starts_with(&format!("{method} /bucket/work.cns HTTP/1.1\r\n")));
+            assert!(head.contains(&format!("Credential={ACCESS}/")));
+            if method == "PUT" {
+                assert!(head.contains("SignedHeaders=host;if-match;x-amz-content-sha256;"));
+                assert!(head.contains(&format!("If-Match: \"{revision}\"\r\n")));
+                assert!(!head.contains("If-None-Match:"));
+                let len = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut bytes = vec![0; len];
+                stream.read_exact(&mut bytes).await.unwrap();
+                if status == 0 {
+                    committed = bytes;
+                    continue;
+                }
+                if status == 412 {
+                    assert_eq!(bytes, committed);
+                }
+            }
+            let body = match (method, status, revision) {
+                ("GET", 200, "winner") => winner.as_slice(),
+                ("GET", 200, "committed") => committed.as_slice(),
+                ("GET", 200, _) => base.as_slice(),
+                ("PUT", 200, _) => &[],
+                _ => SECRET.as_bytes(),
+            };
+            let etag = if revision.is_empty() {
+                String::new()
+            } else {
+                format!("ETag: \"{revision}\"\r\n")
+            };
+            let mut response = format!(
+                "HTTP/1.1 {status} Response\r\n{etag}Content-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            response.extend_from_slice(body);
+            stream.write_all(&response).await.unwrap();
+        }
+        assert_eq!(
+            cn_sync::decrypt(&committed, PASSWORD.as_bytes()).unwrap(),
+            EDITS
+        );
+    });
+    let run = |action: &str, ok: bool, expected: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args([
+                "sync",
+                "s3",
+                action,
+                "--profile",
+                "work.yaml",
+                "--endpoint",
+                &endpoint,
+                "--region",
+                "us-east-1",
+                "--path-style",
+                "--bucket",
+                "bucket",
+                "--key",
+                "work.cns",
+            ])
+            .current_dir(dir.path())
+            .env("CN_SYNC_PASSWORD", PASSWORD)
+            .env("AWS_ACCESS_KEY_ID", ACCESS)
+            .env("AWS_SECRET_ACCESS_KEY", SECRET)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let state = fs::read_to_string(&sidecar).unwrap();
+        for secret in [PASSWORD, ACCESS, SECRET, "Signature="] {
+            assert!(!stdout.contains(secret) && !stderr.contains(secret) && !state.contains(secret));
+        }
+        assert_eq!(output.status.success(), ok, "{stdout} {stderr}");
+        let result = if ok { stdout } else { stderr };
+        assert!(result.contains(expected), "{result}");
+    };
+    run("pull", true, "pulled");
+    let baseline = fs::read(&sidecar).unwrap();
+    fs::write(&file, EDITS).unwrap();
+    for failure in ["strong ETag", "unauthorized", "strong ETag", "sync conflict:"] {
+        run("push", false, failure);
+        assert_eq!(fs::read(&file).unwrap(), EDITS);
+        assert_eq!(fs::read(&sidecar).unwrap(), baseline);
+    }
+    let copy = dir.path().join("work.remote-winner.yaml");
+    assert_eq!(fs::read(&copy).unwrap(), WINNER);
+    fs::copy(&copy, &file).unwrap();
+    run("pull", true, "pulled");
+    fs::write(&file, EDITS).unwrap();
+    run("push", true, "pushed");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved["etag_hex"], hex::encode(b"\"committed\""));
+    assert_eq!(fs::read(&copy).unwrap(), WINNER);
     server.await.unwrap();
 }
