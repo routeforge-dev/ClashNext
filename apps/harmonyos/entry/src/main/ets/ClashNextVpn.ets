@@ -5,6 +5,7 @@ import core from 'libclashnext.so';
 import { BUNDLE, OBSERVATION, RUNTIME, readProfile, replaceFile, revisionOf, VPN_WANT } from './Profile';
 import { verifiedLaunch } from './SourceEdit';
 import { checkedRouting } from './DnsSettings';
+import { queryDns } from './DnsQuery';
 
 import fs from '@ohos.file.fs';
 import { CardPublisher } from './form/CardPublisher';
@@ -13,6 +14,7 @@ import { COMMAND, Command, LIVE, fresh, Snapshot, describeRoute, project } from 
 
 export default class ClashNextVpn extends VpnExtensionAbility {
   private session: string = util.generateRandomUUID();
+  private received: string = '';
   private replyId: string = '';
   private reply: string = '';
   private connection?: vpnExtension.VpnConnection;
@@ -80,22 +82,36 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     }
   }
 
-  private consume(): void {
+  private async consume(): Promise<void> {
     const path = this.context.cacheDir + COMMAND;
+    let cmd: Command;
     try {
       if (!fs.accessSync(path)) return;
-      const cmd = JSON.parse(fs.readTextSync(path)) as Command;
+      cmd = JSON.parse(fs.readTextSync(path)) as Command;
       fs.unlinkSync(path);
-      if (cmd.session !== this.session || cmd.id === this.replyId || !fresh(cmd.issued, Date.now())) return;
-      this.replyId = cmd.id;
+      if (cmd.session !== this.session || !cmd.id || cmd.id === this.received || !fresh(cmd.issued, Date.now())) return;
+    } catch (_) {
+      return;
+    }
+    this.received = cmd.id;
+    let reply: string;
+    try {
       if (cmd.op === 'select') {
-        this.reply = core.selectGroup(cmd.group, cmd.member) ? '已切换。' : '运行时拒绝了本次选择。';
+        reply = core.selectGroup(cmd.group, cmd.member) ? '已切换。' : '运行时拒绝了本次选择。';
       } else if (cmd.op === 'trace') {
-        this.reply = describeRoute(core.traceConnection(cmd.connection), cmd.connection);
+        reply = describeRoute(core.traceConnection(cmd.connection), cmd.connection);
+      } else if (cmd.op === 'dns' && cmd.dns) {
+        reply = await queryDns(cmd.dns, (name: string, kind: number): Promise<string> => core.dnsQuery(name, kind));
+      } else {
+        return;
       }
     } catch (_) {
-      this.reply = '操作不可用，请刷新后重试。';
+      reply = '操作不可用，请刷新后重试。';
     }
+    // Sampling continues during native DNS work. Publish only a completed, current pair.
+    if (this.closing || this.received !== cmd.id) return;
+    this.reply = reply;
+    this.replyId = cmd.id;
   }
 
   private checkedSnapshot(): Snapshot {
