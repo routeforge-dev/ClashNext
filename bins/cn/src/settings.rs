@@ -227,7 +227,7 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
             return Err("no override for this setting".into());
         }
     } else {
-        let value = serde_json::from_str(args.value.as_deref().ok_or("missing setting value")?)
+        let value = cn_client::runtime_config::parse_setting_value(&args.key, args.value.as_deref().ok_or("missing setting value")?)
             .map_err(|_| "use a JSON value or --inherit")?;
         map.insert(args.key.clone(), value);
     }
