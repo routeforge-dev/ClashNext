@@ -209,6 +209,7 @@ struct DesktopWorkbenchView: View {
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
         case .advanced:
             RouteTracePlaneView(store: store)
+            DNSDiagnosticsPlane(store: store)
             DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
         case .settings:
             #if CN_NATIVE_SCRIPTS
@@ -1432,15 +1433,6 @@ struct DoctorDiagnosticsPlaneView: View {
                 }
             }
 
-            InstrumentPlane {
-                InstrumentHeading(eyebrow: "DNS AND FAKE-IP", title: "DNS 与 Fake-IP")
-                LabeledContent("DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "已启用" : "已关闭" } ?? "等待快照")
-                if let pool = store.snapshot?.takeover.fake_ip_pool {
-                    InstrumentRule()
-                    LabeledContent("IPv4 地址池", value: "\(pool.ipv4_used) / \(pool.ipv4_capacity)")
-                    LabeledContent("IPv6 地址池", value: "\(pool.ipv6_used) / \(pool.ipv6_capacity)")
-                }
-            }
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "RUNTIME EVENTS", title: "运行事件")
                 if let events = store.snapshot?.events, !events.isEmpty {

@@ -1,0 +1,86 @@
+import SwiftUI
+
+@MainActor
+struct DNSDiagnosticsPlane: View {
+    let store: ClashNextStore
+    @FocusState private var editing: Bool
+
+    private var canSubmit: Bool {
+        store.canQueryDNS && !store.dnsLookup.running && !store.dnsLookup.name.isEmpty
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        editing = false
+        Task { await store.runDNSQuery() }
+    }
+
+    var body: some View {
+        @Bindable var lookup = store.dnsLookup
+        InstrumentPlane {
+            InstrumentHeading(eyebrow: "DNS LOOKUP", title: "DNS 查询与 Fake-IP")
+            LabeledContent("DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "已启用" : "已关闭" } ?? "等待快照")
+            if store.isSystemTunnelConnected || store.isLocalRuntimeRunning {
+                LabeledContent("当前策略", value: store.isSystemTunnelConnected ? "系统隧道" : "本地代理")
+            } else {
+                InstrumentEmpty(message: "请先连接本地代理或系统隧道。")
+            }
+            InstrumentActionRow {
+                ForEach(DNSQuery.Kind.allCases, id: \.self) { kind in
+                    let selected = lookup.type == kind
+                    Button(kind == .reverse ? "Fake-IP 反查" : kind.rawValue) { lookup.type = kind }
+                        .buttonStyle(InstrumentButtonStyle(selected: selected))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("dns-kind-\(kind.rawValue)")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("查询类型")
+            TextField(lookup.type == .reverse ? "Fake-IP 地址" : "域名", text: $lookup.name)
+                .focused($editing)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.asciiCapable)
+                #endif
+                .submitLabel(.search)
+                .onSubmit(submit)
+                .instrumentField()
+                .accessibilityIdentifier("dns-query-name")
+            Button(action: submit) {
+                Label(lookup.running ? "查询中…" : "查询", systemImage: "magnifyingglass")
+            }
+            .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+            .disabled(!canSubmit)
+            .accessibilityIdentifier("run-dns-query")
+            if let failure = lookup.failure {
+                Label(failure, systemImage: "exclamationmark.square").font(.subheadline)
+            } else if let report = lookup.report {
+                result(report)
+            }
+            if let pool = store.snapshot?.takeover.fake_ip_pool {
+                InstrumentRule()
+                LabeledContent("IPv4 地址池", value: "\(pool.ipv4_used) / \(pool.ipv4_capacity)")
+                LabeledContent("IPv6 地址池", value: "\(pool.ipv6_used) / \(pool.ipv6_capacity)")
+            }
+        }
+    }
+
+    @ViewBuilder private func result(_ report: DNSReport) -> some View {
+        InstrumentRule()
+        InstrumentBadge(label: report.summary, tone: report.status == .ok ? .healthy : .degraded,
+                        textIdentifier: "dns-query-status")
+        VStack(alignment: .leading, spacing: 6) {
+            if let domain = report.domain { LabeledContent("域名", value: domain) }
+            if let addresses = report.addresses, !addresses.isEmpty {
+                LabeledContent(report.type?.rawValue ?? "地址", value: addresses.joined(separator: "\n"))
+            }
+            if let source = report.source { LabeledContent("来源", value: source) }
+            if let ttl = report.ttl { LabeledContent("TTL", value: "\(ttl) 秒") }
+            if let elapsed = report.elapsed_ms { LabeledContent("耗时", value: "\(elapsed) ms") }
+            if report.type != nil { LabeledContent("已有 Fake-IP", value: report.fake_ip ?? "无映射") }
+        }
+        .font(.subheadline.monospacedDigit())
+        .textSelection(.enabled)
+    }
+}

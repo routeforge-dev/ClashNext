@@ -203,7 +203,20 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(ruleSummary.label, observedRule)
         }
 
-        // 6. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
+        // 6. The live Fake-IP pool has no entry for this address. Changing type clears the result.
+        let reverse = app.buttons["dns-kind-reverse"].firstMatch
+        XCTAssertTrue(reverse.waitForExistence(timeout: 10))
+        reverse.tap()
+        let name = app.textFields["dns-query-name"].firstMatch
+        name.tap()
+        name.typeText("198.18.0.254\n")
+        let status = app.staticTexts["dns-query-status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "未找到 Fake-IP 映射")
+        app.buttons["dns-kind-AAAA"].firstMatch.tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+
+        // 7. Verify Policy Groups plane renders live groups from Contract v2 snapshot.
         try selectTab("策略", in: app)
         XCTAssertTrue(app.staticTexts["节点选择"].firstMatch.waitForExistence(timeout: 10))
     }
