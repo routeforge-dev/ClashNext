@@ -2,6 +2,7 @@ package zone.routeforge.clashnext.android
 
 import android.app.Activity
 import android.app.Application
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -53,10 +54,16 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 }
 
+// The tile's settings action and our immutable shortcuts only navigate. No mode or consent extras.
+internal const val OPEN_ROUTING = "android.service.quicksettings.action.QS_TILE_PREFERENCES"
+
 internal fun mainScreen(context: Context): Intent =
     Intent.makeMainActivity(ComponentName(context, MainActivity::class.java))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
             Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+internal fun openRouting(context: Context): PendingIntent = PendingIntent.getActivity(context, 73,
+    mainScreen(context).setAction(OPEN_ROUTING), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
 /**
  * Connect or disconnect from a tile or widget. A stale click (phase changed since the UI was

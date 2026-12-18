@@ -65,6 +65,13 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val inspector: ProfileInspector by viewModels()
+    private var routingRequested by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == OPEN_ROUTING) routingRequested = true
+    }
+
     override fun onStop() {
         if (!isChangingConfigurations) inspector.stopLocal()
         super.onStop()
@@ -91,7 +98,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null && intent.action == OPEN_ROUTING) routingRequested = true
         setContent {
+            val navigation = rememberSaveable { mutableStateOf(Page.Home) }
+            LaunchedEffect(routingRequested) {
+                if (routingRequested) {
+                    navigation.value = Page.Policy
+                    routingRequested = false
+                }
+            }
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
             var theme by remember { mutableStateOf(prefs.getString("theme", "跟随系统") ?: "跟随系统") }
             val dark = theme == "深色" || (theme == "跟随系统" && isSystemInDarkTheme())
@@ -102,7 +117,7 @@ class MainActivity : ComponentActivity() {
             }
             EndfieldTheme(dark) {
                 val vpn by Tunnel.state.collectAsState()
-                Instrument(inspector, vpn, theme, setTheme = { choice ->
+                Instrument(inspector, vpn, navigation, theme, setTheme = { choice ->
                     theme = choice
                     prefs.edit().putString("theme", choice).apply()
                 }, open = {
@@ -314,9 +329,11 @@ private val Phase.label: String get() = when (this) {
     }
 }
 
-@Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, theme: String, setTheme: (String) -> Unit,
+@Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, navigation: MutableState<Page>,
+                                   theme: String, setTheme: (String) -> Unit,
                                    open: () -> Unit, connect: () -> Unit, share: (String) -> Unit) {
-    var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var page by navigation
+    inspector.modePreview?.let { ModeConfirmation(it, vpn, inspector) }
     androidx.activity.compose.BackHandler(enabled = page == Page.More) { page = Page.Profile }
     val session = Tunnel.session
     val command: (Command) -> Unit = { session?.commands?.offer(it) }
@@ -340,7 +357,7 @@ private val Phase.label: String get() = when (this) {
                     }
                     when (page) {
                         Page.Home -> Unit
-                        Page.Policy -> { Routes(vpn, command); Metrics(vpn.snapshot) }
+                        Page.Policy -> { Routes(inspector, vpn, command); Metrics(vpn.snapshot) }
                         Page.Connections -> {
                             val sample = vpn.snapshot
                             if (sample?.optJSONObject("capabilities")?.optBoolean("requests") == true) {
@@ -441,17 +458,75 @@ private val Phase.label: String get() = when (this) {
     }
 }
 
-@Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
+@Composable private fun ModeConfirmation(edit: SettingsEdit, vpn: VpnState, inspector: ProfileInspector) {
+    val from = edit.before.value.routingMode ?: "跟随订阅"
+    val to = edit.after.value.routingMode ?: "跟随订阅"
+    val online = vpn.phase == Phase.Live
+    val enabled = !inspector.busy && (online || vpn.phase == Phase.Offline)
+    AlertDialog(onDismissRequest = inspector::dismissMode,
+        title = { SectionTitle("保存本机路由模式？", "ROUTING MODE") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("$from → $to")
+                if (online) Reading("当前运行 / ${vpn.liveMode ?: "未采样"}")
+                Reading("下次连接 / ${edit.effectiveMode ?: "跟随订阅"}")
+                Reading("用于本机所有配置，不修改订阅原文。")
+            }
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (online && edit.effectiveMode != vpn.liveMode) {
+                    Action("保存并应用", enabled = enabled, primary = true) { inspector.saveMode(edit, applyNow = true) }
+                }
+                Action("确认保存", enabled = enabled, primary = !online || edit.effectiveMode == vpn.liveMode) {
+                    inspector.saveMode(edit, applyNow = false)
+                }
+            }
+        }, dismissButton = { Action("取消", onClick = inspector::dismissMode) })
+}
+
+@Composable private fun ModePreference(inspector: ProfileInspector, vpn: VpnState, quick: Boolean) {
+    LaunchedEffect(vpn.phase) { inspector.refreshSettings() }
+    if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     val settings = inspector.runtimeSettings
-    val enabled = inspector.canChooseTakeover && vpn.phase !in listOf(Phase.Starting, Phase.Stopping)
-    var input by remember(settings.servers) { mutableStateOf(settings.servers.joinToString("\n")) }
+    if (settings == null) {
+        Action("重新读取本机设置", enabled = !inspector.busy, onClick = inspector::reloadSettings)
+        return
+    }
+    val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
+    val live = vpn.liveMode
+    val expected = settings.routingMode ?: Tunnel.session?.savedMode
+    Reading("本机路由模式 / ${settings.routingMode ?: "跟随订阅"}")
+    if (vpn.phase == Phase.Live) {
+        val result = when {
+            live == null || expected == null -> "未确认"
+            live == expected -> "已生效"
+            else -> "待重连 / $expected"
+        }
+        Reading("当前运行 / ${live ?: "未采样"} / $result")
+    } else Reading("下次连接使用本机设置。")
+    if (quick && vpn.phase == Phase.Live) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Action("保存当前模式", Modifier.weight(1f), enabled && live != null && live != settings.routingMode) {
+                if (live != null) inspector.previewMode(live)
+            }
+            Action("恢复继承", Modifier.weight(1f), enabled && settings.routingMode != null) { inspector.previewMode(null) }
+        }
+    } else {
+        SettingChoice("保存路由模式", listOf("跟随订阅" to null, "规则" to "rule", "全局" to "global", "直连" to "direct"),
+            settings.routingMode, enabled, inspector::previewMode)
+    }
+}
+
+@Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
     Panel("本机运行设置", "LOCAL SETTINGS") {
-        if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        Reading(if (inspector.settingsPending) "当前连接仍使用原设置，重连后生效。" else "仅本机 · 下次连接生效")
+        ModePreference(inspector, vpn, quick = false)
+        val settings = inspector.runtimeSettings ?: return@Panel
+        val enabled = inspector.canChooseTakeover && vpn.phase !in listOf(Phase.Starting, Phase.Stopping)
+        var input by remember(settings.servers) { mutableStateOf(settings.servers.joinToString("\n")) }
+        Reading(if (inspector.settingsPending) "网络与 DNS 设置已保存，待重连。" else "网络与 DNS / 下次连接生效")
         val flags = listOf("跟随订阅" to null, "开启" to true, "关闭" to false)
-        SettingChoice("路由模式", listOf("跟随订阅" to null, "规则" to "rule", "全局" to "global", "直连" to "direct"),
-            settings.routingMode, enabled) { value -> inspector.saveSettings { it.copy(routingMode = value) } }
         SettingChoice("网络 · IPv6", flags, settings.networkIPv6, enabled) { value ->
             inspector.saveSettings { it.copy(networkIPv6 = value) }
         }
@@ -652,7 +727,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
                 Action("订阅 / 未采样", Modifier.weight(1f), enabled = false, onClick = {})
             }
             HorizontalDivider(color = colors.outlineVariant)
-            val mode = if (snapshot == null) "未运行" else snapshot.opt("mode") as? String ?: "未采样"
+            val mode = if (snapshot == null) "未运行" else vpn.liveMode ?: "未采样"
             Reading("路由模式 / $mode")
             snapshot?.optJSONArray("group_order")?.optString(0)?.takeIf { it.isNotEmpty() }?.let { group ->
                 val member = snapshot.optJSONObject("groups")?.optJSONObject(group)?.opt("now") as? String
@@ -924,18 +999,24 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     Reading("${s.field("engine")} · TUN ${if (takeover.getBoolean("tun_active")) "已启用" else "已关闭"}")
 }
 
-@Composable private fun Routes(vpn: VpnState, command: (Command) -> Unit) {
+@Composable private fun Routes(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit) {
     val s = vpn.snapshot
-    if (s != null) {
-        Panel("路由模式 · ${s.field("mode")}", "ROUTING MODE") {
+    val title = if (s == null) "路由模式" else "路由模式 · ${vpn.liveMode ?: "未采样"}"
+    Panel(title, "ROUTING MODE") {
+        if (s != null) {
+            Reading("临时切换 / 仅本次连接")
             Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("规则", "全局", "直连").forEachIndexed { i, name ->
-                    Action(name, Modifier.weight(1f), selected = s.field("mode") == listOf("rule", "global", "direct")[i]) {
+                    Action(name, Modifier.weight(1f), enabled = !inspector.busy, selected = vpn.liveMode == routingModes[i]) {
                         command(Command.Mode(i))
                     }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
+        ModePreference(inspector, vpn, quick = true)
+    }
+    if (s != null) {
         val groups = s.getJSONObject("groups")
         val order = s.getJSONArray("group_order").strings()
         Panel("策略组", "POLICY GROUPS") {
@@ -962,7 +1043,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
                 }
             }
         }
-    } else Panel("运行策略", "LIVE POLICY") { EmptyState("连接 VPN 后可切换模式与策略组。") }
+    } else Panel("运行策略", "LIVE POLICY") { EmptyState("连接后可临时切换模式与策略组。") }
 }
 
 @Composable private fun Connections(vpn: VpnState, command: (Command) -> Unit) {

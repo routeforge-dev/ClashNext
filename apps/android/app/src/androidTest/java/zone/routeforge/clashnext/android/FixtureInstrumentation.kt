@@ -25,48 +25,89 @@ class FixtureInstrumentation : Instrumentation() {
         val file = java.io.File(dir, "runtime-settings.json")
         try {
             val preferences = RuntimePreferences(dir)
+            fun update(profile: Profile?, change: (RuntimeSettings) -> RuntimeSettings) =
+                preferences.update(profile, preferences.snapshot(), change).value
             val original = "# source\nmode: rule\nlog-level: info\nipv6: false\ndns:\n  ipv6: true\nrules:\n  - MATCH,DIRECT\n"
             val source = Profile(0, original.encodeToByteArray(), org.json.JSONObject())
             check(preferences.compose(source).bytes === source.bytes)
-            preferences.update(null) { it.copy(ipv6 = false) }
+            update(null) { it.copy(ipv6 = false) }
             val servers = listOf("192.168.1.1", "https://1.1.1.1/dns-query")
-            preferences.update(source) { it.copy(servers = servers) }
-            val saved = RuntimePreferences(dir).load()
+            update(source) { it.copy(servers = servers) }
+            val saved = RuntimePreferences(dir).snapshot().value
             check(saved.ipv6 == false && saved.servers == servers)
             val runtime = preferences.compose(source)
             check(runtime.format == 0 && !runtime.bytes.contentEquals(source.bytes))
             check(source.bytes.decodeToString() == original)
             val before = file.readBytes()
-            check(runCatching { preferences.update(source) { it.copy(servers = listOf("not a server")) } }.isFailure)
+            check(runCatching { update(source) { it.copy(servers = listOf("not a server")) } }.isFailure)
             check(file.readBytes().contentEquals(before))
-            preferences.update(source) { it.copy(servers = emptyList()) }
+            update(source) { it.copy(servers = emptyList()) }
             val remaining = org.json.JSONObject(file.readText())
             check(remaining.length() == 1 && remaining.get("dns.ipv6") == false)
-            preferences.update(source) { it.copy(ipv6 = null) }
+            update(source) { it.copy(ipv6 = null) }
             check(preferences.compose(source).bytes === source.bytes)
 
+            val baseline = preferences.snapshot()
+            val direct = preferences.preview(source, baseline) { it.copy(routingMode = "direct") }
+            check(direct.effectiveMode == "direct" && preferences.compose(source).mode == "rule")
+            val changed = Profile(0, original.replace("mode: rule", "mode: global").encodeToByteArray(), org.json.JSONObject())
+            check(runCatching { preferences.commit(changed, direct) }.exceptionOrNull() is SettingsConflict)
+            check(preferences.compose(changed).mode == "global")
+            preferences.commit(source, direct)
+            val reopened = RuntimePreferences(dir)
+            val pinned = reopened.snapshot()
+            check(pinned.value.routingMode == "direct" && reopened.compose(changed).mode == "direct")
+            val inherit = reopened.preview(changed, pinned) { it.copy(routingMode = null) }
+            check(inherit.effectiveMode == "global" && reopened.compose(changed).mode == "direct")
+            reopened.commit(changed, inherit)
+            check(reopened.compose(changed).bytes === changed.bytes && reopened.compose(source).mode == "rule")
+            check(source.bytes.decodeToString() == original)
+
+            val inherited = reopened.snapshot()
+            val stale = reopened.preview(source, inherited) { it.copy(routingMode = "global") }
+            val replacement = java.io.File(dir, "replacement")
+            replacement.writeText("""{"log-level":"warning","dns.ipv6":false}""")
+            android.system.Os.rename(replacement.path, file.path)
+            val newer = file.readBytes()
+            check(runCatching { preferences.commit(source, stale) }.exceptionOrNull() is SettingsConflict)
+            check(file.readBytes().contentEquals(newer))
+            val oldEditor = preferences.snapshot()
+            update(source) { it.copy(routingMode = "rule") }
+            check(runCatching { reopened.update(source, oldEditor) { it.copy(ipv6 = true) } }
+                .exceptionOrNull() is SettingsConflict)
+            check(reopened.snapshot().value.let { it.routingMode == "rule" && it.ipv6 == false })
+            val runtimeRule = preferences.compose(source)
+            val session = Session(source)
+            for (bad in listOf(org.json.JSONObject(), org.json.JSONObject("""{"mode":"bad"}"""),
+                               org.json.JSONObject("""{"mode":"direct"}"""))) {
+                check(runCatching { session.verifyStartup(runtimeRule, bad) }.isFailure && session.savedMode == null)
+            }
+            session.verifyStartup(runtimeRule, org.json.JSONObject("""{"mode":"rule"}"""))
+            check(session.savedMode == "rule")
+
             file.writeText("""{"log-level":"warning"}""")
-            preferences.update(source) { it.copy(ipv6 = false) }
-            preferences.update(source) { it.copy(networkIPv6 = true) }
-            preferences.update(source) { it.copy(routingMode = "direct") }
-            val restored = RuntimePreferences(dir).load()
+            update(source) { it.copy(ipv6 = false) }
+            update(source) { it.copy(networkIPv6 = true) }
+            update(source) { it.copy(routingMode = "direct") }
+            val restored = RuntimePreferences(dir).snapshot().value
             check(restored.networkIPv6 == true && restored.ipv6 == false && restored.routingMode == "direct")
             val composed = preferences.compose(source)
             val diff = NativeProfile.diff(0, source.bytes, composed.format, composed.bytes).contract(2, "offline_profile")
             check(diff.getString("new_mode") == "direct")
             check(settingChanges(diff).containsAll(listOf("ipv6 false → true", "dns.ipv6 true → false", "log-level info → warning")))
-            val reset = preferences.update(source) { it.copy(networkIPv6 = null) }
+            val reset = update(source) { it.copy(networkIPv6 = null) }
             check(reset.networkIPv6 == null && reset.ipv6 == false && reset.routingMode == "direct")
-            preferences.update(source) { it.copy(routingMode = null) }
-            preferences.update(source) { it.copy(ipv6 = null) }
+            update(source) { it.copy(routingMode = null) }
+            update(source) { it.copy(ipv6 = null) }
             val hidden = org.json.JSONObject(file.readText())
             check(hidden.length() == 1 && hidden.get("log-level") == "warning")
             check(!preferences.compose(source).bytes.contentEquals(source.bytes))
 
-            for (invalid in listOf("""{"unknown":true}""", """{"mode":"bad"}""", """{"ipv6":"false"}""", """{"dns.ipv6":null}""")) {
+            for (invalid in listOf("""{"unknown":true}""", """{"mode":"bad"}""", """{"mode":"direct","mode":"rule"}""",
+                                   """{"ipv6":"false"}""", """{"dns.ipv6":null}""")) {
                 file.writeText(invalid)
                 check(runCatching { preferences.compose(source) }.isFailure)
-                check(runCatching { preferences.update(source) { it.copy(routingMode = "rule") } }.isFailure)
+                check(runCatching { update(source) { it.copy(routingMode = "rule") } }.isFailure)
                 check(file.readBytes().contentEquals(invalid.encodeToByteArray()))
             }
         } finally {
@@ -434,6 +475,13 @@ class FixtureInstrumentation : Instrumentation() {
             liveTakeover.put("tun_active", true)
             check(widgetReading(VpnState(Phase.Live, liveSnapshot)).scope == "增强模式")
             check(widgetReading(VpnState(Phase.Offline, liveSnapshot)).scope == null)
+            check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / rule")
+            liveSnapshot.put("mode", "direct")
+            check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / direct")
+            check(tileStatus(VpnState(Phase.Offline, liveSnapshot)) == "未连接")
+            liveSnapshot.put("mode", "private-sentinel")
+            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).mode == "未采样")
+            check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / 未采样")
             val trace = NativeProfile.estimate(0, payload, "example.org".encodeToByteArray(), 443, false)
                 .contract(2, "offline_profile")
             check(trace.getJSONObject("input").getString("target") == "example.org")

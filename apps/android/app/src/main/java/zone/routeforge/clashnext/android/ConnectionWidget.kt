@@ -35,7 +35,7 @@ private fun observedExit(snapshot: JSONObject): String? {
 
 internal fun widgetReading(state: VpnState): WidgetReading {
     val snapshot = state.snapshot?.takeIf { state.phase == Phase.Live }
-    val mode = (snapshot?.opt("mode") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val mode = state.liveMode
     val takeover = snapshot?.optJSONObject("takeover")
     val scope = when {
         takeover?.optBoolean("tun_active") == true -> "增强模式"
@@ -74,6 +74,8 @@ class ConnectionWidget : AppWidgetProvider() {
                     setTextViewText(R.id.widget_state, tileLabel(reading.phase))
                     val scope = reading.scope ?: "出站模式"
                     setTextViewText(R.id.widget_policy, "$scope / ${reading.mode}")
+                    setContentDescription(R.id.widget_policy, "$scope / ${reading.mode}，打开路由模式")
+                    setOnClickPendingIntent(R.id.widget_policy, openRouting(context))
                     setTextViewText(R.id.widget_exit, "出口样本  ${reading.exit}")
                     setTextViewText(R.id.widget_action, label)
                     setBoolean(R.id.widget_action, "setEnabled", enabled)
