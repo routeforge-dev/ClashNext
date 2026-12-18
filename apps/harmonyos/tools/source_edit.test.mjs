@@ -146,9 +146,23 @@ const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }
 const servers = 'https://1.1.1.1/dns-query\n9.9.9.9';
 const runtimeReply = { status: 'ok', format: 0, profile: '# 运行配置\ndns: { ipv6: false }',
   effective: { mode: 'rule', 'dns.ipv6': false } };
+const advancedCases = [
+  ['hosts', 'test.invalid = 127.0.0.1\nother.invalid = ::1', { 'test.invalid': '127.0.0.1', 'other.invalid': '::1' }],
+  ['dns.direct-nameserver', servers, servers.split('\n')],
+  ['dns.default-nameserver', '1.1.1.1', ['1.1.1.1']],
+  ['dns.nameserver-policy', '+.example.org = 9.9.9.9', { '+.example.org': '9.9.9.9' }],
+  ['dns.fake-ip-range', '198.18.0.1/16', '198.18.0.1/16'],
+  ['dns.fake-ip-range6', 'fd00::/64', 'fd00::/64'],
+  ['dns.fake-ip-filter', '*.lan\nlocalhost', ['*.lan', 'localhost']],
+  ['dns.listen', '[::1]:1053', '[::1]:1053'],
+  ['dns.x-clashnext-exclude-simple-hostnames', 'false', false],
+  ['dns.enable', 'false', false],
+  ['dns.enhanced-mode', 'redir-host', 'redir-host']
+];
+const inheritedDns = Object.fromEntries(advancedCases.map(([key]) => [key, { source: 'inherited' }]));
 const report = {
   status: 'ok', applied: false, revision: digest(base),
-  settings: { mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
+  settings: { ...inheritedDns, mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
 };
 const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
 
@@ -166,7 +180,77 @@ test('local DNS retains false, omits inherited keys and clears upstreams indepen
   }
 });
 
-test('changing DNS leaves outbound, routing mode and unexposed lists intact', () => {
+test('advanced edits persist only the selected key; inheritance restores the prior sparse map', () => {
+  const prior = { ipv6: false, 'dns.ipv6': false, 'dns.nameserver': servers.split('\n'), 'log-level': 'warning' };
+  const original = DnsSettings.parse(JSON.stringify(prior));
+  for (const [key, draft, value] of advancedCases) {
+    let stored = original.json();
+    const read = () => DnsSettings.parse(stored);
+    const replace = text => { stored = text; };
+    const candidate = original.withAdvanced(key, draft);
+    const local = { source: 'local' };
+    if (typeof value === 'boolean' || key === 'dns.enhanced-mode') local.value = value;
+    const validate = settings => settings.preview(base, bytes, (profile, options) => {
+      assert.equal(profile, base);
+      assert.deepEqual(JSON.parse(decode(options)), { ...prior, [key]: value });
+      return JSON.stringify({ ...report, settings: { ...report.settings, [key]: local } });
+    });
+    assert.throws(() => original.save(candidate, preview, offline, read, unexpected), /invalid DNS/);
+    original.save(candidate, validate, offline, read, replace);
+    const saved = read();
+    assert.equal(saved.advancedDraft(key), draft);
+    assert.deepEqual(JSON.parse(stored), { ...prior, [key]: value });
+    const clear = saved.withAdvanced(key);
+    assert.throws(() => saved.save(clear, preview, offline, () => original, unexpected), /stale/);
+    saved.save(clear, preview, offline, read, replace);
+    assert.equal(read().advancedDraft(key), undefined);
+    assert.deepEqual(JSON.parse(stored), prior);
+  }
+});
+
+test('advanced DNS rejects malformed drafts, duplicate domains and non-loopback listeners', () => {
+  const settings = new DnsSettings();
+  for (const key of ['hosts', 'dns.nameserver-policy']) {
+    for (const text of ['example.org', '=127.0.0.1', 'test=', 'test=a\ntest=b', '__proto__=x']) {
+      assert.throws(() => settings.withAdvanced(key, text));
+    }
+    assert.throws(() => DnsSettings.parse(`{"${key}":{"test":"a","test":"b"}}`));
+    assert.throws(() => DnsSettings.parse(`{"${key}":{"test":["a"]}}`));
+  }
+  for (const [key, text] of [['dns.enable', 'off'], ['dns.enhanced-mode', 'auto'], ['dns.listen', '0.0.0.0:53'],
+    ['dns.listen', '[::]:53'], ['dns.listen', '127.0.0.1:0'], ['dns.listen', '127.0.0.1:65536'],
+    ['dns.fake-ip-range', 'fd00::/64'], ['dns.fake-ip-range6', 'fd00::/129'], ['dns.direct-nameserver', 'a\n\nb'],
+    ['dns.default-nameserver', ''], ['dns.fake-ip-filter', 'a b'], ['mode', 'rule']]) {
+    assert.throws(() => settings.withAdvanced(key, text));
+  }
+});
+
+test('disabled DNS still submits both domain spellings for shared validation before replacing settings', () => {
+  const original = DnsSettings.parse('{"dns.enable":false}');
+  const candidate = original.withAdvanced('hosts', 'Test=a\ntest.=b');
+  const validate = settings => settings.preview(base, bytes, (profile, options) => {
+    assert.deepEqual(JSON.parse(decode(options)), { 'dns.enable': false, hosts: { Test: 'a', 'test.': 'b' } });
+    return '{"status":"invalid"}';
+  });
+  assert.throws(() => original.save(candidate, validate, offline, () => original, unexpected), /invalid settings report/);
+});
+
+test('private resolver addresses are not prefilled and survive unrelated edits and runtime composition', () => {
+  const secret = 'https://user:password@example.org/private?token=test';
+  const prior = { 'dns.nameserver': [secret], 'dns.direct-nameserver': [secret],
+    'dns.nameserver-policy': { 'test.invalid': secret } };
+  const saved = DnsSettings.parse(JSON.stringify(prior));
+  assert.equal(saved.upstreamDraft(), '');
+  assert.equal(saved.advancedDraft('dns.direct-nameserver'), '');
+  assert.equal(saved.advancedDraft('dns.nameserver-policy'), '');
+  saved.withAdvanced('dns.listen', '127.0.0.1:1053').compose(base, bytes, (profile, options) => {
+    assert.equal(profile, base);
+    assert.deepEqual(JSON.parse(decode(options)), { ...prior, 'dns.listen': '127.0.0.1:1053' });
+    return JSON.stringify(runtimeReply);
+  });
+});
+
+test('changing DNS leaves outbound, routing mode and unrelated lists intact', () => {
   const original = { mode: 'rule', ipv6: false, 'dns.ipv6': true, 'dns.fake-ip-filter': ['lan.test'] };
   const settings = DnsSettings.parse(JSON.stringify(original));
   const edited = settings.edit('off', '');
@@ -191,10 +275,12 @@ test('routing pin survives restart and source switch; inheritance removes only m
   };
   const original = read();
   const pin = original.withRouting('rule');
+  const entries = { ...report.settings, hosts: { source: 'local' }, 'dns.fake-ip-filter': { source: 'local' } };
+  const unpinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report, settings: entries }));
   const pinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
-    revision: digest(bytes('pinned')), settings: { ...report.settings, mode: { source: 'local', value: 'rule' } } }));
+    revision: digest(bytes('pinned')), settings: { ...entries, mode: { source: 'local', value: 'rule' } } }));
   const reviewed = pinned(pin);
-  assert.equal(reviewed.routing, preview(original).routing);
+  assert.equal(reviewed.routing, unpinned(original).routing);
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), prior);
   original.save(pin, pinned, offline, read, replace, reviewed);
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...prior, mode: 'rule' });
@@ -207,7 +293,7 @@ test('routing pin survives restart and source switch; inheritance removes only m
     return JSON.stringify(runtimeReply);
   }).routing, 'rule');
   const inherited = settings => settings.preview(next, bytes, () => JSON.stringify({ ...report,
-    revision: digest(next), settings: { ...report.settings, mode: { source: 'inherited', value: 'global' } } }));
+    revision: digest(next), settings: { ...entries, mode: { source: 'inherited', value: 'global' } } }));
   const clear = reopened.withRouting('follow');
   assert.equal(reopened.save(clear, inherited, offline, read, replace, inherited(clear)).routing, 'global');
   assert.equal(read().routing, 'follow');

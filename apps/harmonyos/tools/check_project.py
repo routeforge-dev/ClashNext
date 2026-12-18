@@ -104,6 +104,15 @@ def check_project():
     assert 'cn_profile_runtime_json' in (ROOT / 'tools/build-native.sh').read_text()
     assert re.findall(r"this\.dnsMode\('[^']+', '([^']+)'\)", ui) == ['follow', 'on', 'off']
     assert 'this.dnsPanel()' in ui and 'this.dnsEditable()' in ui and '清除上游' in ui
+    advanced = re.findall(r"key: '([^']+)', hint:", ui.split('const DNS_FIELDS:', 1)[1].split('];', 1)[0])
+    assert len(advanced) == len(set(advanced)) and set(advanced) == {
+        'hosts', 'dns.direct-nameserver', 'dns.default-nameserver', 'dns.nameserver-policy',
+        'dns.fake-ip-range', 'dns.fake-ip-range6', 'dns.fake-ip-filter', 'dns.listen',
+        'dns.x-clashnext-exclude-simple-hostnames', 'dns.enable', 'dns.enhanced-mode'}
+    editor = ui.split('  advancedDns() {', 1)[1].split('  dnsPanel() {', 1)[0]
+    assert 'this.advancedDns()' in ui and 'this.saveAdvanced()' in editor and 'this.saveAdvanced(this.advancedText)' in editor
+    assert '.accessibilityText(' in editor and 'this.dnsEditable()' in editor
+    assert not any(key in editor for key in ('core.', 'replaceFile(', 'startVpn', 'this.publish(', 'this.dns.upstreams'))
     dns = ui.split('  private readDns()', 1)[1].split('  private beginEdit()', 1)[0]
     assert 'replaceFile(this.context.filesDir + DNS_SETTINGS, text)' in dns and 'this.offline()' in dns
     assert 'core.runtimeProfile(data, options)' in dns and 'this.inspect(runtime.bytes)' in dns
