@@ -121,7 +121,6 @@ mod imp {
         Quit,
         #[cfg(target_os = "linux")]
         DesktopTakeover(u8),
-        CycleMode(String),
         SelectGroup { group: String, member: String },
         ProbeTarget(String),
         CloseConnection(u64),
@@ -374,14 +373,6 @@ mod imp {
                     self.clamp_indices();
                     self.status_note = format!("Sorted connections by {}", self.sort.label());
                     TuiAction::None
-                }
-                KeyCode::Char('m') | KeyCode::Char('M') => {
-                    let next = match self.snapshot.mode.to_ascii_lowercase().as_str() {
-                        "rule" => "global",
-                        "global" => "direct",
-                        _ => "rule",
-                    };
-                    TuiAction::CycleMode(next.to_owned())
                 }
                 KeyCode::Char('t' | 'T') if self.pane.page() == 2 => self.request_trace(),
                 KeyCode::Char('t' | 'T') if self.pane.page() == 1 => {
@@ -1541,7 +1532,7 @@ mod imp {
             status.push(Span::raw(" │ "));
         }
         status.push(Span::raw(note));
-        let text = vec![Line::from(format!(" [1-6/Tab]Page [m]Mode [q]Quit{quick}{keys}")), Line::from(status)];
+        let text = vec![Line::from(format!(" [1-6/Tab]Page [m/F6]Temp [F7]Save mode [q]Quit{quick}{keys}")), Line::from(status)];
         frame.render_widget(Paragraph::new(text).style(state.theme.command), rect);
     }
 
@@ -1610,6 +1601,7 @@ mod imp {
         let mut state = TuiState::new(initial, client.endpoint_label());
         let refresh = Duration::from_millis(args.refresh_ms.clamp(100, 10_000));
         let mut next_tick = Instant::now() + refresh;
+        let mut pending = None;
 
         loop {
             terminal
@@ -1619,22 +1611,27 @@ mod imp {
             let timeout = next_tick.saturating_duration_since(Instant::now());
             if event::poll(timeout).map_err(|e| format!("TUI event poll error: {e}"))? {
                 match event::read().map_err(|e| format!("TUI event read error: {e}"))? {
-                    Event::Key(key) => match state.handle_key(key) {
+                    Event::Key(key) => {
+                        if !state.filter_editing && state.connected {
+                            if let Some(update) = crate::live_cli::ModePreview::handle_key(
+                                &mut pending, key, &client, &state.snapshot.mode, &mut state.status_note, true,
+                            ) {
+                                if let Some(raw) = update {
+                                    match decode(raw) {
+                                        Ok(sample) => state.update_snapshot(sample),
+                                        Err(e) => state.mark_disconnected(e),
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        match state.handle_key(key) {
                         TuiAction::None => {}
                         TuiAction::Quit => break,
                         #[cfg(target_os = "linux")]
                         TuiAction::DesktopTakeover(key) => {
                             state.status_note = crate::takeover::shortcut(key);
                         }
-                        TuiAction::CycleMode(mode) => match exec_cli(client.set_mode(&mode)) {
-                            Ok(()) => {
-                                state.status_note = format!("Mode -> {mode}");
-                                if let Ok(s) = snapshot() {
-                                    state.update_snapshot(s);
-                                }
-                            }
-                            Err(e) => state.status_note = format!("Mode switch failed: {e}"),
-                        },
                         TuiAction::SelectGroup { group, member } => {
                             match exec_cli(client.select_group(&group, &member)) {
                                 Ok(()) => {
@@ -1695,8 +1692,9 @@ mod imp {
                                 Err(e) => state.status_note = format!("Trace failed: {e}"),
                             }
                         }
-                    },
-                    Event::Resize(_, _) => {}
+                        }
+                    }
+                    Event::Resize(_, _) => { pending = None; }
                     _ => {}
                 }
             }
@@ -1706,7 +1704,10 @@ mod imp {
                     .and_then(decode)
                 {
                     Ok(snap) => state.update_snapshot(snap),
-                    Err(err) => state.mark_disconnected(err),
+                    Err(err) => {
+                        pending = None;
+                        state.mark_disconnected(err);
+                    }
                 }
                 next_tick = Instant::now() + refresh;
             }

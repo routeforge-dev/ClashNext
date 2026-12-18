@@ -1188,12 +1188,12 @@ mod imp {
             }
             if h >= 2 {
                 let help = match w {
-                    80.. => " F2 规则 │ Tab/←→ 切栏 │ ↑↓/jk 移动 │ / 筛选 │ Ctrl+U 清空 │ t 探测 │ Enter 应用 │ Esc 取消",
-                    43.. => "F2规则 Tab换栏 ↑↓移动 /筛 t测 Enter应用 Esc退",
-                    _ => "F2 Tab ↑↓ t Enter Esc",
+                    80.. => "F2规则 F6临时模式 F7保存模式 Tab换栏 ↑↓移动 /筛选 t探测 Enter应用 Esc退",
+                    43.. => "F2规则 F6临时 F7保存 Tab ↑↓ t Enter Esc",
+                    _ => "F2 F6切 F7存 Tab Enter Esc",
                 };
                 let help = if cfg!(target_os = "linux") && w >= 78 {
-                    "F2规则 F3/F4/F5端口/系统/TUN Tab换栏 ↑↓移动 /筛 t测 Enter应用 Esc退"
+                    "F2规则 F3/F4/F5端口/系统/TUN F6临时模式 F7保存模式 Tab ↑↓ /筛 t测 Enter Esc"
                 } else { help };
                 lines.push(row(Tone::Bar, help, w));
             }
@@ -1315,6 +1315,7 @@ mod imp {
 
         let mut guard = RawModeGuard::enter()?;
         let timeout_ms = args.timeout_ms.clamp(50, 30_000);
+        let mut pending = None;
 
         loop {
             let (cols, rows) = terminal::size().unwrap_or((100, 24));
@@ -1329,6 +1330,19 @@ mod imp {
                 continue;
             };
 
+            if model.rule_page.is_none() {
+                if let Some(update) = crate::live_cli::ModePreview::handle_key(
+                    &mut pending, key, &client, &model.snapshot.mode, &mut model.status_note, false,
+                ) {
+                    if let Some(raw) = update {
+                        match serde_json::from_value(raw) {
+                            Ok(snap) => model.update_snapshot(snap, None),
+                            Err(_) => model.status_note = "Invalid runtime snapshot".into(),
+                        }
+                    }
+                    continue;
+                }
+            }
             match model.handle_key(key) {
                 CuiCommand::None => {}
                 #[cfg(target_os = "linux")]

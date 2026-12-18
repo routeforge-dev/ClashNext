@@ -415,6 +415,9 @@ rules:
             encoding="utf-8",
         )
 
+        settings = Path(tmp) / "preferences.json"
+        settings.write_text("{}", encoding="utf-8")
+        secret = os.urandom(16).hex()
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         daemon = subprocess.Popen(
             [
@@ -428,6 +431,9 @@ rules:
                 f"{LOOPBACK}:0",
                 "--profile",
                 str(profile),
+                "--settings-file", str(settings),
+                "--controller-secret", secret,
+                "--persist-mode",
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -524,6 +530,55 @@ rules:
                     tui_sess.close()
             finally:
                 held.close()
+
+            endpoint = ["--http-controller", ready["http_controller"], "--secret", secret]
+            f6, f7 = b"\x1b[17~", b"\x1b[18~"
+            assert json.loads(settings.read_text()) == {}
+            picker = spawn_pty([cn, "cui", *endpoint])
+            try:
+                picker.wait_for("s2-bravo")
+                picker.send(f7)
+                wait_screen(picker, "Save global?")
+                picker.send(b"\x1b")
+                wait_screen(picker, "Save cancelled")
+                assert json.loads(settings.read_text()) == {}
+                picker.send(f7)
+                wait_screen(picker, "Save global?")
+                settings.write_text('{"ipv6":false}', encoding="utf-8")
+                picker.send(b"y")
+                wait_screen(picker, "settings conflict")
+                assert json.loads(settings.read_text()) == {"ipv6": False}
+                assert control_call(ctrl_port, {"op": "snapshot"})["mode"] == "global"
+                picker.send(f7)
+                wait_screen(picker, "Save global?")
+                picker.send(b"y")
+                wait_screen(picker, "Saved mode: global")
+                assert json.loads(settings.read_text()) == {"ipv6": False, "mode": "global"}
+                picker.send(f6)
+                wait_screen(picker, "Temporary mode: direct")
+                assert json.loads(settings.read_text())["mode"] == "global"
+                picker.send(b"\x1b")
+                assert picker.wait_exit() == 0
+            finally:
+                picker.close()
+            panel = spawn_pty([cn, "tui", *endpoint])
+            try:
+                wait_screen(panel, "实时连接")
+                panel.send(f7)
+                wait_screen(panel, "Save direct?")
+                wait_screen(panel, "Configured: global (local)")
+                panel.send(b"y")
+                wait_screen(panel, "Saved mode: direct")
+                panel.send(b"q")
+                assert panel.wait_exit() == 0
+            finally:
+                panel.close()
+            saved = json.loads(subprocess.check_output(
+                [cn, "mode", *endpoint, "--settings", "--json"], timeout=TIMEOUT,
+            ))
+            assert saved["settings"]["mode"] == {"source": "local", "value": "direct"}
+            assert control_call(ctrl_port, {"op": "snapshot"})["mode"] == "direct"
+            print("CUI/TUI mode preview, cancellation, conflict and CLI readback passed", flush=True)
         finally:
             stop_event.set()
             daemon.terminate()

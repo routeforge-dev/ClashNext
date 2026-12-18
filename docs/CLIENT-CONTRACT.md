@@ -104,6 +104,13 @@ No request may select a file. The JSON-line socket remains session-only.
 A stale source or settings revision returns 409 without switching. On 200 check
 `status: saved`, `applied: true` and the reported mode, then verify the live
 snapshot. On timeout or unconfirmed write, reread both states before retrying.
+
+In `cn cui` and `cn tui`, F6 cycles the live mode temporarily (also `m` in TUI).
+F7 previews saving the displayed live mode and shows the configured value and
+source. Press `y` to confirm or Esc to dismiss. Confirmation checks the live
+mode again and submits the reviewed revision; conflicts require a fresh F7.
+The host must opt in as above. A failed save never triggers a temporary switch.
+
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
 sparse JSON bytes for the same unfiltered report. It never returns profile bytes.
 Use `revision` for source/preferences conflicts and `runtime_revision` for the
