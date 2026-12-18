@@ -186,6 +186,9 @@ uint32_t cn_runtime_set_capabilities(const CNRuntimeHandle *handle, uint32_t fla
 /* Returns owned NUL-terminated Contract v3 runtime snapshot JSON, or NULL on invalid handle.
  * Release with cn_json_free. */
 char *cn_runtime_snapshot_json(const CNRuntimeHandle *handle);
+/* Synchronous; call off the UI thread. kind: 1 = A, 28 = AAAA, 12 = local
+ * Fake-IP reverse lookup. Never allocates a mapping. Release with cn_json_free. */
+char *cn_runtime_dns_query_json(const CNRuntimeHandle *handle, const uint8_t *name, size_t len, uint8_t kind);
 
 /* Returns owned NUL-terminated Contract v3 live route trace JSON, or NULL on invalid input.
  * Pass port 0 when unspecified. Release with cn_json_free. */
@@ -254,6 +257,7 @@ int32_t cn_tun_memory_warning(CNTunHandle handle);
 /* Returns owned NUL-terminated Contract v3 snapshot JSON (`tun_active: true`) for a live TUN
  * handle, or NULL on invalid/closed handle. Release with cn_json_free. */
 char *cn_tun_snapshot_json(CNTunHandle handle);
+char *cn_tun_dns_query_json(CNTunHandle handle, const uint8_t *name, size_t len, uint8_t kind);
 /* Removes the handle and clears the caller's slot. A zero slot is already closed. */
 int32_t cn_tun_close(CNTunHandle *handle);
 

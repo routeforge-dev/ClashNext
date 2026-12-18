@@ -602,6 +602,33 @@ impl ProxyRuntime {
         *self.dns.write() = dns;
     }
 
+    pub async fn dns_report(&self, name: &str, kind: &str) -> serde_json::Value {
+        use serde_json::json;
+        let Some(dns) = self.dns() else { return json!({"status":"dns_unavailable"}); };
+        if name.is_empty() || name.len() > 255 { return json!({"status":"invalid_query"}); }
+        if kind == "reverse" {
+            let Ok(ip) = name.parse() else { return json!({"status":"invalid_query"}); };
+            return json!({"status":"ok", "source":"fake_ip_pool", "domain":dns.peek_fake_ip_domain(ip)});
+        }
+        let ty = match kind {
+            "A" => cn_dns::resolver::RecordType::A,
+            "AAAA" => cn_dns::resolver::RecordType::AAAA,
+            _ => return json!({"status":"invalid_query"}),
+        };
+        let started = std::time::Instant::now();
+        match dns.inspect_addresses(name, ty).await {
+            Ok(report) => {
+                let status = if report.source == "aaaa_disabled" { "blocked" }
+                    else if report.addresses.is_empty() { "no_records" } else { "ok" };
+                json!({"status":status, "source":report.source, "addresses":report.addresses,
+                    "ttl":report.ttl, "fake_ip":report.fake_ip, "elapsed_ms":started.elapsed().as_millis(), "type":kind})
+            }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => json!({"status":"timeout"}),
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => json!({"status":"invalid_query"}),
+            Err(_) => json!({"status":"resolution_failed"}),
+        }
+    }
+
     pub fn dns(&self) -> Option<SharedDns> {
         self.dns.read().clone()
     }
