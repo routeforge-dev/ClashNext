@@ -129,7 +129,7 @@ def fixture(ns, serve):
 
 
 def dns_exchange(host, kind, query):
-    with socket.socket(socket.AF_INET, kind) as client:
+    with socket.socket(socket.AF_INET6 if host == "::1" else socket.AF_INET, kind) as client:
         client.settimeout(4)
         client.connect((host, 53))
         if kind == socket.SOCK_STREAM:
@@ -151,11 +151,12 @@ def dns_server(log, stub=False):
     listeners = []
     for port in ((53,) if stub else DNS_PORTS):
         for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
-            server = socket.socket(socket.AF_INET, kind)
-            server.bind((STUB if stub else DNS_PEER, port))
-            if kind == socket.SOCK_STREAM:
-                server.listen()
-            listeners.append(server)
+            for host in ((STUB, "::1") if stub else (DNS_PEER,)):
+                server = socket.socket(socket.AF_INET6 if host == "::1" else socket.AF_INET, kind)
+                server.bind((host, port))
+                if kind == socket.SOCK_STREAM:
+                    server.listen()
+                listeners.append(server)
     # Bind privileged listeners first, but create every forwarding socket as the resolver.
     os.setgroups([])
     os.setgid(GID)
@@ -206,7 +207,8 @@ def dns_traffic(logs, active):
         for qtype in (1, 28):
             for uid, host, zone in ((UID, DNS_PEER, b"main"), (UID, DNS_PEER, b"corp"),
                                     (UID + 1, DNS_PEER, b"corp"), (UID, STUB, b"corp"),
-                                    (UID + 1, STUB, b"corp")):
+                                    (UID + 1, STUB, b"corp"), (UID, "::1", b"corp"),
+                                    (UID + 1, "::1", b"corp")):
                 # Unique labels prevent a cache hit from hiding the actual upstream.
                 name = b"\x10" + os.urandom(8).hex().encode() + b"\x04" + zone + b"\x04test\0"
                 question = name + struct.pack("!HH", qtype, 1)
@@ -219,14 +221,14 @@ def dns_traffic(logs, active):
                 tcp = 10 if kind == socket.SOCK_STREAM else 0
                 event = DNS_PORTS[port] + (0 if intercepted else tcp)
                 observed = dns_counts(upstream), dns_counts(stub)
-                expected = Counter([event]), Counter([1 + tcp] if host == STUB and not intercepted else [])
+                expected = Counter([event]), Counter([1 + tcp] if host in (STUB, "::1") and not intercepted else [])
                 case = (active, uid, host, kind, qtype, zone, port)
                 assert observed == expected, (case, observed, expected)
                 ident, flags, questions, answers, _, _ = struct.unpack("!6H", reply[:12])
                 assert ident == int.from_bytes(query[:2], "big") and flags & 0x820f == 0x8000, case
                 assert (questions, answers) == (1, 1) and reply[12:].startswith(question), case
                 assert reply.endswith(dns_record(port, qtype)), (case, reply)
-    print(f"DNS A/AAAA UDP+TCP 53: tun={active}, split upstreams and UID/stub counts passed", flush=True)
+    print(f"DNS A/AAAA UDP+TCP 53: tun={active}, split upstreams and UID/stub counts passed (IPv4 and ::1)", flush=True)
 
 
 def traffic(log, allowed, uid=UID):
