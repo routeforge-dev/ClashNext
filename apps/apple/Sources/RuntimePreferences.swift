@@ -17,6 +17,15 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
     var ipv6: Bool?
     var mode: String?
     var servers: [String]?
+    var directServers: [String]?
+    var defaultServers: [String]?
+    var hosts: [String: String]?
+    var serverPolicy: [String: String]?
+    var fakeIPRange: String?
+    var fakeIPRange6: String?
+    var fakeIPFilter: [String]?
+    var listen: String?
+    var excludeSimpleHostnames: Bool?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case networkIPv6 = "ipv6"
@@ -25,6 +34,15 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
         case ipv6 = "dns.ipv6"
         case mode = "dns.enhanced-mode"
         case servers = "dns.nameserver"
+        case directServers = "dns.direct-nameserver"
+        case defaultServers = "dns.default-nameserver"
+        case hosts
+        case serverPolicy = "dns.nameserver-policy"
+        case fakeIPRange = "dns.fake-ip-range"
+        case fakeIPRange6 = "dns.fake-ip-range6"
+        case fakeIPFilter = "dns.fake-ip-filter"
+        case listen = "dns.listen"
+        case excludeSimpleHostnames = "dns.x-clashnext-exclude-simple-hostnames"
     }
 }
 
@@ -132,8 +150,11 @@ struct RuntimePreferences: Sendable {
         let data = try read()
         // Reject invalid existing keys before the editor can replace or remove them.
         if !data.elementsEqual("{}".utf8) {
+            // A named upstream may inherit bootstrap DNS from the subscription. This
+            // offline validation profile is never saved or passed to a runtime.
             let candidate: Candidate = try report(format: CN_FORMAT_CLASH,
-                bytes: Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8), settings: data, includeProfile: false)
+                bytes: Data("dns: {default-nameserver: ['192.0.2.53']}\nrules: ['MATCH,DIRECT']\n".utf8),
+                settings: data, includeProfile: false)
             guard candidate.status == "ok" else { throw Failure.invalid }
         }
         return try snapshot(from: data)
