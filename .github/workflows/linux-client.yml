@@ -49,7 +49,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev \
             libfontconfig1-dev libudev-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            xvfb xauth xdotool imagemagick python3-pil python3-license-expression fonts-dejavu dbus-user-session \
+            xvfb xauth xdotool x11-utils imagemagick python3-pil python3-license-expression fonts-dejavu dbus-user-session \
             fonts-noto-cjk python3-gi gir1.2-ayatanaappindicator3-0.1 \
             lxqt-panel openbox tesseract-ocr-chi-sim iproute2 util-linux nftables
           fc-match -f '%{family}\n' 'Noto Sans CJK SC:charset=9996' | grep -F 'Noto Sans CJK SC'
