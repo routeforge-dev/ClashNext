@@ -201,13 +201,14 @@ async fn native_udp_drops_replayed_authenticated_packets() {
 }
 
 async fn bind_tcp_and_udp() -> io::Result<(SocketAddr, TcpListener, UdpSocket)> {
-    // Windows can exclude different ephemeral ports for TCP and UDP.
+    // Windows may allocate UDP ports from a whole range reserved for TCP.
+    // Start with the TCP allocator, keeping the listener bound during UDP bind.
     let mut last_error = None;
     for _ in 0..16 {
-        let udp = UdpSocket::bind("127.0.0.1:0").await?;
-        let local = udp.local_addr()?;
-        match TcpListener::bind(local).await {
-            Ok(tcp) => return Ok((local, tcp, udp)),
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let local = tcp.local_addr()?;
+        match UdpSocket::bind(local).await {
+            Ok(udp) => return Ok((local, tcp, udp)),
             Err(error)
                 if matches!(
                     error.kind(),
