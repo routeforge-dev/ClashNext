@@ -2,6 +2,9 @@
 
 `crates/cn-client` defines the shared JSON contract consumed by `bins/cn` (`cn profile inspect`, `cn profile diff`, `cn rules explain`, `cn trace`, `cn status`, `cn mode`, `cn groups`, `cn nodes`, `cn connections`, `cn traffic`, and `cn latency`), terminal/desktop controllers, and native host clients (`crates/cn-ffi`, `apps/apple`, and `apps/android`).
 
+Use cn dns query NAME --http-controller ADDR --secret TOKEN --type A|AAAA
+for active-policy diagnostics, or supply a mapped IP with --type reverse.
+An explicit --resolver IP:PORT is mutually exclusive with the live controller.
 Authenticated POST /v2/dns/query accepts only name and type (A, AAAA or reverse).
 It uses the attached DNS policy and never accepts a client-selected upstream.
 Real addresses and an existing same-family Fake-IP are separate; reverse reads
