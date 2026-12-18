@@ -86,7 +86,19 @@ def soak(process, control, port, initial):
     loopback = peer['LOOPBACK']
     assert initial['active_connections'] == 0, initial
     time.sleep(0.25)
+    cold = resources(process)
+    # Compare idle snapshots after exercising the same socket and rule paths.
+    with socket.create_server((loopback, 0)) as warmup:
+        warmup.settimeout(5)
+        peer['exercise_tcp'](port, warmup)
+    check_rules(control)
+    baseline = wait_for_active(control, 0)
+    assert baseline['total_connections'] == baseline['direct_connections'] == 1, baseline
+    assert min(baseline['bytes_uploaded'], baseline['bytes_downloaded']) >= 8, baseline
+    time.sleep(0.25)
     idle_before = resources(process)
+    report(f"native warmup: pid={process.pid} cold_resources={cold} idle_resources={idle_before} "
+           f"active={baseline['active_connections']} direct={baseline['direct_connections']}")
     samples, counts = [], []
     with socket.create_server((loopback, 0)) as echo, socket.create_connection((loopback, port), timeout=5) as client:
         echo.settimeout(5)
@@ -124,16 +136,19 @@ def soak(process, control, port, initial):
     peak = peak_rss(process)
     n = len(samples)
     first, last = median(samples[:5]), median(samples[-5:])
+    delta = {key: final[key] - baseline[key] for key in
+             ('total_connections', 'direct_connections', 'bytes_uploaded', 'bytes_downloaded')}
     report(f"native soak: pid={process.pid} requested_s={SOAK_SECONDS} active_elapsed_s={elapsed:.3f} "
-           f"samples={n} traces={4 * n} direct={final['direct_connections']} "
-           f"active={initial['active_connections']}/{state['active_connections']}/{final['active_connections']} "
-           f"upload_bytes={final['bytes_uploaded']} download_bytes={final['bytes_downloaded']} "
+           f"samples={n} traces={4 * n} direct={delta['direct_connections']} "
+           f"active={baseline['active_connections']}/{state['active_connections']}/{final['active_connections']} "
+           f"upload_bytes={delta['bytes_uploaded']} download_bytes={delta['bytes_downloaded']} "
            f"max_rss_bytes={max(samples)} peak_rss_bytes={peak} "
            f"first5_median_rss_bytes={first} last5_median_rss_bytes={last} median_delta_bytes={last - first:+d} "
            f"active_resources_first_max_last={counts[0]}/{max(counts)}/{counts[-1]} "
            f"idle_resources_before_after={idle_before}/{idle_after}")
-    assert final['total_connections'] == final['direct_connections'] == n + 1, final
-    assert min(final['bytes_uploaded'], final['bytes_downloaded']) >= 16 * n, final
+    assert delta['total_connections'] == delta['direct_connections'] == n + 1, delta
+    assert min(delta['bytes_uploaded'], delta['bytes_downloaded']) >= 16 * n, delta
+    assert counts[-1] <= counts[0] + 2, 'active resource count grew during soak'
     assert 0 < min(samples) and max(max(samples), peak) < 32_000_000, 'native soak RSS exceeds 32 MB'
     assert idle_after <= idle_before + 2, 'SOCKS5 or control connection resources not released'
 
