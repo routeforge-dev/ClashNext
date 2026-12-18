@@ -224,8 +224,11 @@ def dns_traffic(logs, active):
                                     (UID + 1, STUB, b"corp"), (UID, "::1", b"corp"),
                                     (UID + 1, "::1", b"corp")):
                 query = dns_question(zone, qtype)
-                with inside(HOST, uid, GID):
-                    reply = dns_exchange(host, kind, query)
+                try:
+                    with inside(HOST, uid, GID):
+                        reply = dns_exchange(host, kind, query)
+                except OSError as error:
+                    raise AssertionError((active, uid, host, kind, qtype, zone)) from error
                 intercepted = active and uid == UID
                 port = (5354 if zone == b"corp" else 5353) if intercepted else 53
                 # The TUN terminates client TCP; configured plain upstreams use UDP.
