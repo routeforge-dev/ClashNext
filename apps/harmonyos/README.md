@@ -4,6 +4,8 @@ The Stage application targets API 12 on ARM64. **配置** imports a local Clash 
 
 The `libclashnext.so` N-API module links the repository's `cn-ffi` static archive. `ClashNextVpn` prepares the Rust session and checks its live `tun_active` and `dns_enabled` flags before creating the VPN. Disabled or invalid DNS aborts startup. The VPN installs IPv4 and IPv6 default routes, synthetic DNS peers `192.0.2.53` and `2001:2:0:1::53`, and MTU 1500. Its own bundle remains excluded so upstream sockets bypass the tunnel. The native worker duplicates the system descriptor and forwards packets through the prepared session. Teardown joins any worker, closes its duplicate and the Rust session, then calls `VpnConnection.destroy()` to release the system descriptor.
 
+**首页 → 路由模式**, **策略** and **配置 → 工具与设置** share one local routing preference. Tap **打开路由策略** on the service card to open the same controls. Disconnect the VPN, choose 规则, 全局, 直连 or 继承 and confirm the preview. Inheritance removes only the mode override. The preference survives restarts and applies across profiles without editing or syncing the subscription. A version conflict requires a fresh review. The next connection still requires normal system authorization; only a fresh extension sample supplies the running mode.
+
 ## Open-toolchain checks
 
 From the repository root, `python3 -I apps/harmonyos/tools/check_project.py` checks the project configuration, Stage entry points, ArkUI navigation, native declarations and N-API registration. The SDK-aware check also reads the VPN declarations packaged with the release.
