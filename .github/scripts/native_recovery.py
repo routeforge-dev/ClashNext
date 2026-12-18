@@ -4,12 +4,138 @@ import os
 from pathlib import Path
 import platform
 import queue
+import runpy
+from statistics import median
 import threading
 import psutil
 import socket
 import subprocess
 import tempfile
 import time
+
+
+SOAK_SECONDS = int(os.environ.get('CLASHNEXT_SOAK_SECONDS', '0'))
+if SOAK_SECONDS and (os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch'
+                     or SOAK_SECONDS not in (120, 600, 1800)):
+    raise ValueError('Native soak requires a supported workflow_dispatch duration')
+
+
+def report(text):
+    print(text, flush=True)
+    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+        print(text, file=summary)
+
+
+def stats(control):
+    state = control(op='stats')
+    assert state['ok'] and state['engine'] == 'rust-native', state
+    return state
+
+
+def check_trace(control, target, expected):
+    trace = control(op='trace', target=target, port=443, network='tcp')
+    assert trace['status'] == 'ok' and trace['rule_step']['rule_index'] == expected, (target, trace)
+
+
+def check_rules(control):
+    check_trace(control, 'n00000.example.org', 0)
+    check_trace(control, 'n99999.example.org', 99_999)
+    check_trace(control, 'unmatched.example.org', 100_000)
+
+
+def resources(process):
+    return process.num_handles() if os.name == 'nt' else process.num_fds()
+
+
+def peak_rss(process):
+    if os.name == 'nt':
+        return process.memory_info().peak_wset
+    status = Path(f'/proc/{process.pid}/status').read_text().splitlines()
+    return int(next(s for s in status if s.startswith('VmHWM:')).split()[1]) * 1024
+
+
+def short_check(process, control):
+    started = time.monotonic()
+    samples, counts = [], []
+    for _ in range(5):
+        stats(control)
+        check_rules(control)
+        time.sleep(0.25)
+        samples.append(process.memory_info().rss)
+        counts.append(resources(process))
+    report(f"native restart: pid={process.pid} elapsed_s={time.monotonic() - started:.3f} "
+           f"rss_bytes={samples} max_rss_bytes={max(samples)} "
+           f"peak_rss_bytes={peak_rss(process)} resources={counts}")
+    assert 0 < min(samples) and max(samples) < 32_000_000, 'native process RSS exceeds 32 MB'
+    assert counts[-1] <= counts[0] + 2, 'control connection resources not released'
+
+
+def wait_for_active(control, expected):
+    deadline = time.monotonic() + 5
+    while True:
+        state = stats(control)['stats']
+        if state['active_connections'] == expected:
+            return state
+        if time.monotonic() >= deadline:
+            raise AssertionError(f'expected {expected} active connections: {state}')
+        time.sleep(0.05)
+
+
+def soak(process, control, port, initial):
+    peer = runpy.run_path(str(Path(__file__).with_name('vmess_singbox_peer.py')))
+    loopback = peer['LOOPBACK']
+    assert initial['active_connections'] == 0, initial
+    time.sleep(0.25)
+    idle_before = resources(process)
+    samples, counts = [], []
+    with socket.create_server((loopback, 0)) as echo, socket.create_connection((loopback, port), timeout=5) as client:
+        echo.settimeout(5)
+        reply, _, _ = peer['socks_request'](client, 1, peer['target'](echo.getsockname()[1]))
+        assert reply == 0, f'loopback SOCKS5 CONNECT failed: {reply}'
+        upstream, _ = echo.accept()
+        with upstream:
+            upstream.settimeout(5)
+            started = time.monotonic()
+            for i in range(SOAK_SECONDS // 2 + 1):
+                time.sleep(max(0, started + 2 * i - time.monotonic()))
+                # Keep one flow alive while cycling a second through the same proxy.
+                payload = i.to_bytes(8, 'big')
+                client.sendall(payload)
+                assert peer['read_exact'](upstream, 8) == payload
+                upstream.sendall(payload)
+                assert peer['read_exact'](client, 8) == payload
+                peer['exercise_tcp'](port, echo)
+                check_rules(control)
+                # Spread reads across the mapped domain index, excluding the loopback rule at 1.
+                hit = 2 + (i * 7919) % 99_997
+                check_trace(control, f'n{hit:05}.example.org', hit)
+                state = wait_for_active(control, 1)
+                elapsed = time.monotonic() - started
+                samples.append(process.memory_info().rss)
+                counts.append(resources(process))
+                print(f"pid={process.pid} sample={i + 1} elapsed_s={elapsed:.3f} rule_hit={hit} "
+                      f"active={state['active_connections']} total={state['total_connections']} "
+                      f"rss_bytes={samples[-1]} resources={counts[-1]}", flush=True)
+                assert elapsed <= 2 * i + 30, 'native soak fell behind schedule'
+
+    final = wait_for_active(control, 0)
+    time.sleep(0.25)
+    idle_after = resources(process)
+    peak = peak_rss(process)
+    n = len(samples)
+    first, last = median(samples[:5]), median(samples[-5:])
+    report(f"native soak: pid={process.pid} requested_s={SOAK_SECONDS} active_elapsed_s={elapsed:.3f} "
+           f"samples={n} traces={4 * n} direct={final['direct_connections']} "
+           f"active={initial['active_connections']}/{state['active_connections']}/{final['active_connections']} "
+           f"upload_bytes={final['bytes_uploaded']} download_bytes={final['bytes_downloaded']} "
+           f"max_rss_bytes={max(samples)} peak_rss_bytes={peak} "
+           f"first5_median_rss_bytes={first} last5_median_rss_bytes={last} median_delta_bytes={last - first:+d} "
+           f"active_resources_first_max_last={counts[0]}/{max(counts)}/{counts[-1]} "
+           f"idle_resources_before_after={idle_before}/{idle_after}")
+    assert final['total_connections'] == final['direct_connections'] == n + 1, final
+    assert min(final['bytes_uploaded'], final['bytes_downloaded']) >= 16 * n, final
+    assert 0 < min(samples) and max(max(samples), peak) < 32_000_000, 'native soak RSS exceeds 32 MB'
+    assert idle_after <= idle_before + 2, 'SOCKS5 or control connection resources not released'
 
 
 with tempfile.TemporaryDirectory(prefix='cn-native-restart-') as temp:
@@ -20,7 +146,10 @@ with tempfile.TemporaryDirectory(prefix='cn-native-restart-') as temp:
     with source.open('w') as stream:
         stream.write('mode: rule\nrules:\n')
         for i in range(100_000):
-            stream.write(f'  - DOMAIN,n{i:05}.example.org,DIRECT\n')
+            if SOAK_SECONDS and i == 1:
+                stream.write('  - IP-CIDR,127.0.0.1/32,DIRECT,no-resolve\n')
+            else:
+                stream.write(f'  - DOMAIN,n{i:05}.example.org,DIRECT\n')
         stream.write('  - MATCH,REJECT\n')
     result = json.loads(subprocess.check_output([
         cn, 'rules', 'compile', '--profile', source, '--output', index], timeout=120))
@@ -42,30 +171,16 @@ with tempfile.TemporaryDirectory(prefix='cn-native-restart-') as temp:
                         return json.loads(reader.readline())
 
             process = psutil.Process(proc.pid)
-            samples, resources = [], []
-            for _ in range(5):
-                state = control(op='stats')
-                assert state['ok'] and state['engine'] == 'rust-native'
-                for target, expected in [('n00000.example.org', 0), ('n99999.example.org', 99999),
-                                         ('unmatched.example.org', 100000)]:
-                    trace = control(op='trace', target=target, port=443, network='tcp')
-                    assert trace['status'] == 'ok' and trace['rule_step']['rule_index'] == expected, target
-                time.sleep(0.25)
-                samples.append(process.memory_info().rss)
-                resources.append(process.num_handles() if os.name == 'nt' else process.num_fds())
-            if os.name == 'nt':
-                peak = process.memory_info().peak_wset
+            initial = stats(control)
+            report(f"{platform.system()} release cn proxy serve: pid={proc.pid} engine={initial['engine']} "
+                   f"started_unix_s={process.create_time():.3f} rules={result['rule_count']} "
+                   f"cnrb_bytes={result['total_bytes']} cnrb_payload_sha256={result['sha256']} "
+                   f"resource_kind={'handles' if os.name == 'nt' else 'fds'} "
+                   f"peak_source={'peak_wset' if os.name == 'nt' else 'VmHWM'} sha={os.environ['GITHUB_SHA']}\n")
+            if SOAK_SECONDS:
+                soak(process, control, int(ready['listening'].rsplit(':', 1)[1]), initial['stats'])
             else:
-                status = Path(f'/proc/{proc.pid}/status').read_text().splitlines()
-                peak = int(next(s for s in status if s.startswith('VmHWM:')).split()[1]) * 1024
-            report = (f"{platform.system()} native restart: engine={state['engine']} rules={result['rule_count']} "
-                      f"cnrb_bytes={index.stat().st_size} rss_bytes={samples} max_rss_bytes={max(samples)} "
-                      f"peak_rss_bytes={peak} resources={resources} sha={os.environ['GITHUB_SHA']}")
-            print(report, flush=True)
-            with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-                print(report, file=summary)
-            assert 0 < min(samples) and max(samples) < 32_000_000, 'native process RSS exceeds 32 MB'
-            assert resources[-1] <= resources[0] + 2, 'control connection resources not released'
+                short_check(process, control)
         finally:
             proc.terminate()
             try:

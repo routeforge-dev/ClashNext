@@ -5,6 +5,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      native_soak_seconds:
+        description: Native release loopback soak duration on Windows and Linux (seconds)
+        type: choice
+        required: true
+        default: '600'
+        options: ['120', '600', '1800']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -119,6 +126,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:CLASHNEXT_TEST_CN = "$env:GITHUB_WORKSPACE/target/release/cn.exe"
           python -I .github/scripts/native_recovery.py
+      - name: Sample native release under sustained loopback traffic
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 35
+        env:
+          CLASHNEXT_SOAK_SECONDS: ${{ inputs.native_soak_seconds }}
+          CLASHNEXT_TEST_CN: ${{ github.workspace }}/target/release/cn${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: python -I .github/scripts/native_recovery.py
 
   cli-ubuntu:
     name: CLI / ubuntu-latest
