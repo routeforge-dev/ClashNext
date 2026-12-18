@@ -8,7 +8,7 @@ import org.json.JSONObject
 // Order matches CN_MODE_* in cn_profile.h. Never render arbitrary snapshot values as modes.
 internal val routingModes = listOf("rule", "global", "direct")
 internal fun routingMode(value: Any?): String? = (value as? String)?.takeIf { it in routingModes }
-internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: String)
+internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: String, val dnsEnabled: Boolean)
 internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings)
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
                             val revision: String, val effectiveMode: String?)
@@ -58,16 +58,18 @@ internal class RuntimePreferences(private val directory: File) {
     fun compose(source: Profile): RuntimeProfile {
         val data = read()
         if (data.decodeToString(throwOnInvalidSequence = true).all { it in " \t\r\n{}" }) {
-            // The report still validates the JSON and supplies the inherited mode.
-            val mode = report(source, data).getJSONObject("settings").getJSONObject("mode")
-            return RuntimeProfile(source.format, source.bytes, checkNotNull(routingMode(mode.get("value"))))
+            val settings = report(source, data).getJSONObject("settings")
+            return RuntimeProfile(source.format, source.bytes,
+                checkNotNull(routingMode(settings.getJSONObject("mode").get("value"))),
+                settings.getJSONObject("dns.enable").getBoolean("value"))
         }
         val reply = report(source, data, includeProfile = true)
         val target = reply.get("format") as Int
         val runtime = (reply.get("profile") as String).encodeToByteArray(throwOnInvalidSequence = true)
         check(target in 0..2 && runtime.size in 1..(8 * 1024 * 1024))
-        val mode = checkNotNull(routingMode(reply.getJSONObject("effective").get("mode")))
-        return RuntimeProfile(target, runtime, mode)
+        val effective = reply.getJSONObject("effective")
+        return RuntimeProfile(target, runtime, checkNotNull(routingMode(effective.get("mode"))),
+            effective.getBoolean("dns.enable"))
     }
 
     private fun fields(json: JSONObject): RuntimeSettings {

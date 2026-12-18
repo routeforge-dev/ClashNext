@@ -32,7 +32,8 @@ internal object NativeProfile {
     external fun diff(oldFormat: Int, old: ByteArray, newFormat: Int, next: ByteArray): ByteArray?
     external fun estimate(format: Int, profile: ByteArray, target: ByteArray, port: Int, udp: Boolean): ByteArray?
     external fun setNetworkContext(json: String?): Int
-    external fun localOpen(format: Int, profile: ByteArray): Long
+    external fun localOpen(format: Int, profile: ByteArray, dnsEnabled: Boolean): Long
+    external fun localDnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun localSnapshot(handle: Long): ByteArray?
     external fun localMode(handle: Long, value: Int): Int
     external fun localSelect(handle: Long, group: ByteArray, member: ByteArray): Int
@@ -42,6 +43,7 @@ internal object NativeProfile {
     external fun send(handle: Long, packet: ByteArray, length: Int): Int
     external fun receive(handle: Long, packet: ByteArray): Int
     external fun snapshot(handle: Long): ByteArray?
+    external fun dnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun mode(handle: Long, value: Int): Int
     external fun select(handle: Long, group: ByteArray, member: ByteArray): Int
     external fun observed(handle: Long, id: Long): ByteArray?
@@ -296,15 +298,13 @@ internal class ProfileInspector internal constructor(application: Application, p
         val session = Tunnel.begin(selected, local = true) ?: return
         val context = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
-            var handle = 0L
             var note = ""
             val monitor = UnderlayMonitor(context)
             try {
                 if (session.stopping) return@launch
                 val runtime = preferences.compose(selected)
                 if (session.stopping) return@launch
-                handle = NativeProfile.localOpen(runtime.format, runtime.bytes)
-                check(handle != 0L)
+                val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled))
                 while (!session.stopping) {
                     monitor.refresh(android.os.SystemClock.elapsedRealtime())
                     val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
@@ -324,7 +324,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             } catch (_: Exception) { note = "本地端口启动或运行失败。" }
             catch (_: LinkageError) { note = "本地运行库不可用。" }
             finally {
-                try { if (handle != 0L) NativeProfile.localClose(handle) }
+                try { session.closeHandle() }
                 finally { try { monitor.stop() } finally { Tunnel.finish(session, note) } }
             }
         }

@@ -8,6 +8,8 @@
 
 **Routing mode** shows the live mode separately from the local preference. The three live controls change only this session. Use **保存当前模式** to pin the current mode, or **恢复继承** to use the subscription again. Review and confirm before saving. **保存并应用** also requests a live switch; the app checks the runtime snapshot before showing it as active. A saved change can instead wait for reconnection. The preference survives a restart and applies to all profiles on this device. A changed subscription or preference file invalidates the preview. Long-press the Quick Settings tile, tap the widget's policy line or select the notification's routing action to open the same page. These shortcuts do not connect or grant VPN permission.
 
+**配置 → 工具与设置 → DNS 与 Fake-IP → DNS 查询与反查** uses the current local-port or VPN session. A and AAAA show real addresses separately from an existing Fake-IP, with the source, elapsed time and upstream TTL when available. **反查** reads the current mapping only. It does not send a PTR query or create a mapping. Changing the input, record type or session clears the displayed answer. Query names and answers are not included in shared diagnostics.
+
 ## CI artifacts and acceptance
 
 The Android workflow builds arm64-v8a and x86_64, checks the C ABI, then installs the debug APK and instrumentation on an API 35 KVM emulator. The scenario imports two synthetic documents, declines and then grants system consent, changes mode and group, and traces a TCP connection to the runner’s loopback echo server through the emulator host alias. It checks the acknowledged payload in both directions and disconnects. Light and dark captures cover the offline profile and live metrics. [Android workflow](../../.github/workflows/android.yml)

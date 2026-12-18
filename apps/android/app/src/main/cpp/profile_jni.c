@@ -227,11 +227,26 @@ JNIEXPORT jint JNICALL METHOD(select)(JNIEnv *env, jobject self, jlong h, jbyteA
 }
 JNIEXPORT void JNICALL METHOD(trim)(JNIEnv *env, jobject self, jlong h) { cn_tun_memory_warning(h); }
 
-// Only the local-session worker owns this pointer; TUN handles use a separate API.
-JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile) {
+// Session holds the handle and VPN protection context open until the lookup returns.
+JNIEXPORT jbyteArray JNICALL METHOD(dnsQuery)(JNIEnv *env, jobject self, jlong h, jbyteArray name, jint kind) {
+    if (!h || (kind != 1 && kind != 28 && kind != 12)) return NULL;
+    Bytes query = borrow(env, name, 255);
+    char *json = query.ptr ? cn_tun_dns_query_json(h, query.ptr, query.len, (uint8_t)kind) : NULL;
+    release(env, query);
+    return result(env, json);
+}
+JNIEXPORT jbyteArray JNICALL METHOD(localDnsQuery)(JNIEnv *env, jobject self, jlong h, jbyteArray name, jint kind) {
+    if (!h || (kind != 1 && kind != 28 && kind != 12)) return NULL;
+    Bytes query = borrow(env, name, 255);
+    char *json = query.ptr ? cn_runtime_dns_query_json((CNRuntimeHandle *)(intptr_t)h,
+                                                       query.ptr, query.len, (uint8_t)kind) : NULL;
+    release(env, query);
+    return result(env, json);
+}
+JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile, jboolean dnsEnabled) {
     Bytes bytes = borrow(env, profile, CN_MAX_PROFILE_BYTES);
     uint16_t port = 0;
-    CNRuntimeHandle *handle = bytes.ptr ? cn_runtime_open(format, bytes.ptr, bytes.len, NULL, 0, 0, 0, &port) : NULL;
+    CNRuntimeHandle *handle = bytes.ptr ? cn_runtime_open(format, bytes.ptr, bytes.len, NULL, 0, dnsEnabled, 0, &port) : NULL;
     release(env, bytes);
     return (jlong)(intptr_t)handle;
 }
