@@ -1242,6 +1242,118 @@ fn checked_mode_save<'a>(code: u16, body: &'a Value, requested: &str) -> Result<
         .ok_or_else(|| "invalid saved settings revision".into())
 }
 
+async fn read_mode_settings(client: &LiveClient) -> Result<Value, String> {
+    let (addr, secret) = settings_controller(client)?;
+    let (code, body) = LiveClient::http_call(
+        addr, Some(secret), "GET", "/v2/settings", None, DEFAULT_CTRL_TIMEOUT,
+    )
+    .await
+    .map_err(|_| "GET /v2/settings failed")?;
+    if code != 200 {
+        return Err("mode settings unavailable; check host authorization".into());
+    }
+    Ok(body)
+}
+
+async fn apply_mode(client: &LiveClient, mode: &str, token: Option<&str>) -> Result<(Value, Option<String>), String> {
+    let revision = if let Some(token) = token {
+        let (addr, secret) = settings_controller(client)?;
+        let patch = json!({"mode": mode, "persist": true, "expect_revision": token});
+        let (code, body) = LiveClient::http_call(
+            addr, Some(secret), "PATCH", "/configs", Some(&patch), DEFAULT_CTRL_TIMEOUT,
+        )
+        .await
+        .map_err(|_| "PATCH /configs failed; save not confirmed")?;
+        Some(checked_mode_save(code, &body, mode)?.to_owned())
+    } else {
+        client.set_mode(mode).await.map_err(|_| "failed to switch mode")?;
+        None
+    };
+    let after = client.snapshot().await.map_err(|_| "cannot verify runtime mode")?;
+    verified_mode(&after, Some(mode))?;
+    Ok((after, revision))
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct ModePreview {
+    mode: String,
+    revision: String,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl ModePreview {
+    pub(crate) fn handle_key(
+        pending: &mut Option<Self>, key: crossterm::event::KeyEvent, client: &LiveClient,
+        mode: &str, note: &mut String, allow_cycle_letter: bool,
+    ) -> Option<Option<Value>> {
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        if key.kind != KeyEventKind::Press {
+            return pending.as_ref().map(|_| None);
+        }
+        let result = if let Some(preview) = pending.take() {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+                return None;
+            }
+            if key.code != KeyCode::Char('y') || !key.modifiers.is_empty() {
+                *note = "Save cancelled".into();
+                return Some(None);
+            }
+            block_on_cli(preview.confirm(client)).and_then(|r| r)
+        } else if key.code == KeyCode::F(7) {
+            match block_on_cli(Self::load(client, mode)).and_then(|r| r) {
+                Ok((preview, prompt)) => {
+                    *pending = Some(preview);
+                    *note = prompt;
+                }
+                Err(e) => *note = e,
+            }
+            return Some(None);
+        } else if key.code == KeyCode::F(6) || (allow_cycle_letter && matches!(key.code, KeyCode::Char('m' | 'M'))) {
+            block_on_cli(cycle_mode(client, mode)).and_then(|r| r)
+        } else {
+            return None;
+        };
+        Some(match result {
+            Ok((snapshot, message)) => {
+                *note = message;
+                Some(snapshot)
+            }
+            Err(e) => {
+                *note = e;
+                None
+            }
+        })
+    }
+
+    pub(crate) async fn load(client: &LiveClient, mode: &str) -> Result<(Self, String), String> {
+        let body = read_mode_settings(client).await?;
+        let (revision, source, value) = checked_mode_settings(200, &body)?;
+        let live = client.snapshot().await.map_err(|_| "cannot read runtime mode")?;
+        verified_mode(&live, Some(mode))?;
+        let prompt = format!("Save {mode}? [y/Esc] Configured: {value} ({source})");
+        Ok((Self { mode: mode.into(), revision: revision.into() }, prompt))
+    }
+
+    pub(crate) async fn confirm(self, client: &LiveClient) -> Result<(Value, String), String> {
+        let live = client.snapshot().await.map_err(|_| "cannot read runtime mode")?;
+        verified_mode(&live, Some(&self.mode))?;
+        let (after, _) = apply_mode(client, &self.mode, Some(&self.revision)).await?;
+        Ok((after, format!("Saved mode: {}", self.mode)))
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) async fn cycle_mode(client: &LiveClient, mode: &str) -> Result<(Value, String), String> {
+    let next = match mode {
+        "rule" => "global",
+        "global" => "direct",
+        "direct" => "rule",
+        _ => return Err("unknown runtime mode".into()),
+    };
+    let (after, _) = apply_mode(client, next, None).await?;
+    Ok((after, format!("Temporary mode: {next}")))
+}
+
 pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
     if args.settings && (args.mode.is_some() || args.persist || args.expect_revision.is_some()) {
@@ -1250,23 +1362,16 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
     if args.persist != args.expect_revision.is_some() || (args.persist && args.mode.is_none()) {
         return Err("saving requires a mode, --persist and --expect-revision together".into());
     }
-    let save = if let Some(token) = args.expect_revision.as_deref() {
+    if let Some(token) = args.expect_revision.as_deref() {
         if !valid_mode_revision(token) {
             return Err("--expect-revision requires 64 lowercase hexadecimal digits".into());
         }
-        Some((settings_controller(&client)?, token))
-    } else {
-        None
-    };
+        settings_controller(&client)?;
+    }
     block_on_cli(async {
         if args.settings {
-            let (addr, secret) = settings_controller(&client)?;
-            let (code, body) = LiveClient::http_call(
-                addr, Some(secret), "GET", "/v2/settings", None, DEFAULT_CTRL_TIMEOUT,
-            )
-            .await
-            .map_err(|_| "GET /v2/settings failed")?;
-            let (revision, source, value) = checked_mode_settings(code, &body)?;
+            let body = read_mode_settings(&client).await?;
+            let (revision, source, value) = checked_mode_settings(200, &body)?;
             if args.json {
                 return Ok(Some(json!({
                     "status": "ok", "revision": revision, "applied": false,
@@ -1302,20 +1407,8 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
             return Err("unsupported mode; expected `rule`, `global`, or `direct`".into());
         };
 
-        let saved_revision = if let Some(((addr, secret), token)) = save {
-            let patch = json!({"mode": normalized, "persist": true, "expect_revision": token});
-            let (code, body) = LiveClient::http_call(
-                addr, Some(secret), "PATCH", "/configs", Some(&patch), DEFAULT_CTRL_TIMEOUT,
-            )
-            .await
-            .map_err(|_| "PATCH /configs failed; save not confirmed")?;
-            Some(checked_mode_save(code, &body, normalized)?.to_owned())
-        } else {
-            client.set_mode(normalized).await.map_err(|_| "failed to switch mode")?;
-            None
-        };
-        let after = client.snapshot().await.map_err(|_| "cannot verify runtime mode")?;
-        let cur_mode = verified_mode(&after, Some(normalized))?;
+        let (_after, saved_revision) = apply_mode(&client, normalized, args.expect_revision.as_deref()).await?;
+        let cur_mode = normalized;
         if let Some(revision) = saved_revision {
             if args.json {
                 return Ok(Some(json!({
