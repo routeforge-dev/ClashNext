@@ -1809,6 +1809,8 @@ mod imp {
                     dns_enabled: true,
                     sniff_enabled: true,
                     fake_ip_pool: None,
+                    kill_switch: false,
+                    kill_switch_tripped: false,
                 },
                 traffic: TrafficSnapshotV2 {
                     up_bps: 1024,

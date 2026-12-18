@@ -305,6 +305,8 @@ pub struct ProxyRuntime {
     signed_rule_source: AtomicBool,
     supervised_outbounds: AtomicBool,
     path_probe_enabled: AtomicBool,
+    kill_switch: AtomicBool,
+    kill_switch_tripped: AtomicBool,
     asn_table: RwLock<Arc<AsnTable>>,
     node_paths: RwLock<BTreeMap<String, (PathSummary, u64)>>,
 }
@@ -343,6 +345,8 @@ impl ProxyRuntime {
             signed_rule_source: AtomicBool::new(false),
             supervised_outbounds: AtomicBool::new(false),
             path_probe_enabled: AtomicBool::new(false),
+            kill_switch: AtomicBool::new(false),
+            kill_switch_tripped: AtomicBool::new(false),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
             node_paths: RwLock::new(BTreeMap::new()),
         })
@@ -860,6 +864,49 @@ impl ProxyRuntime {
         self.path_probe_enabled.load(Ordering::Acquire)
     }
 
+    /// Arm or disarm the optional fail-closed Kill Switch. Disarming always clears
+    /// a tripped state so the user has a guaranteed recovery path.
+    pub fn set_kill_switch(&self, enabled: bool) {
+        self.kill_switch.store(enabled, Ordering::Release);
+        if !enabled {
+            self.kill_switch_tripped.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn kill_switch_enabled(&self) -> bool {
+        self.kill_switch.load(Ordering::Acquire)
+    }
+
+    pub fn kill_switch_tripped(&self) -> bool {
+        self.kill_switch_tripped.load(Ordering::Acquire)
+    }
+
+    /// Trip the Kill Switch on an abnormal fault when armed: block all new TCP/UDP
+    /// connections (including DIRECT) and close active sessions.
+    pub fn trip_kill_switch(&self, reason: &str) -> usize {
+        if !self.kill_switch_enabled() {
+            return 0;
+        }
+        self.kill_switch_tripped.store(true, Ordering::Release);
+        let closed = self.close_all_connections();
+        self.telemetry.record_event(
+            RuntimeEventKind::NodeFailure,
+            "kill_switch",
+            &format!("tripped:{reason}:closed={closed}"),
+        );
+        closed
+    }
+
+    /// Explicit user-confirmed recovery from a tripped Kill Switch while keeping it armed.
+    pub fn reset_kill_switch(&self) {
+        self.kill_switch_tripped.store(false, Ordering::Release);
+    }
+
+    /// Voluntary user disconnect closes active sessions without tripping the Kill Switch.
+    pub fn voluntary_disconnect(&self) -> usize {
+        self.close_all_connections()
+    }
+
     /// Replace the offline IP→ASN table from CNAS bytes. Without a table every hop is
     /// unmapped and the verdict stays `unknown`.
     pub fn set_asn_table(&self, bytes: &[u8]) -> io::Result<()> {
@@ -1372,6 +1419,8 @@ impl ProxyRuntime {
                 dns_enabled: dns_opt.is_some(),
                 sniff_enabled: self.sniff_enabled(),
                 fake_ip_pool,
+                kill_switch: self.kill_switch_enabled(),
+                kill_switch_tripped: self.kill_switch_tripped(),
             },
             traffic: cn_client::TrafficSnapshotV2 {
                 up_bps: traffic_win.up_bps,
@@ -1797,6 +1846,10 @@ impl ProxyRuntime {
         src_port: u16,
         guard: &mut SessionGuard,
     ) -> Result<(BoxStream, Option<SocketAddr>), Reply> {
+        if self.kill_switch_tripped() {
+            self.telemetry.record_rejected();
+            return Err(Reply::NotAllowed);
+        }
         let policy = self.policy.load_full();
         let dns = self.dns.read().clone();
         let net_ctx = self.network_context();
@@ -2933,6 +2986,10 @@ impl ProxyRuntime {
         src_port: u16,
         attempt_timeout: Duration,
     ) -> Result<UdpFlow, Reply> {
+        if self.kill_switch_tripped() {
+            self.telemetry.record_rejected();
+            return Err(Reply::NotAllowed);
+        }
         let port = request.port;
         let policy = self.policy.load_full();
         let dns = self.dns();
