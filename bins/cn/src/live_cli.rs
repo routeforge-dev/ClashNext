@@ -109,6 +109,14 @@ pub(crate) struct ModeArgs {
 
 #[derive(clap::Args)]
 pub(crate) struct GroupsArgs {
+    /// Review the saved selection revision without changing a group.
+    #[arg(long, conflicts_with_all = ["select", "group", "persist", "expect_revision"])]
+    pub settings: bool,
+    /// Save this selection for the current subscription.
+    #[arg(long, requires_all = ["expect_revision", "select"])]
+    pub persist: bool,
+    #[arg(long, requires = "persist")]
+    pub expect_revision: Option<String>,
     /// Target policy group name when paired with `--select <MEMBER>`.
     #[arg(long)]
     pub group: Option<String>,
@@ -1455,6 +1463,69 @@ pub(crate) fn run_dns_query(args: &ControllerArgs, name: &str, kind: &str) -> Re
     }
 }
 
+impl LiveClient {
+    async fn selection_revision(&self) -> Result<String, String> {
+        let (addr, secret) = settings_controller(self)?;
+        let (code, body) = Self::http_call(addr, Some(secret), "GET", "/v2/selections", None, DEFAULT_CTRL_TIMEOUT)
+            .await.map_err(|_| "cannot read saved selections")?;
+        body["revision"].as_str().filter(|r| valid_mode_revision(r) && code == 200 && body["status"] == "ok")
+            .map(str::to_owned).ok_or_else(|| "selection settings unavailable".into())
+    }
+
+    async fn save_selection(&self, group: &str, member: &str, token: &str) -> Result<String, String> {
+        let (addr, secret) = settings_controller(self)?;
+        let path = format!("/proxies/{}", percent_encode_component(group));
+        let patch = json!({"name":member, "persist":true, "expect_revision":token});
+        let (code, body) = Self::http_call(addr, Some(secret), "PUT", &path, Some(&patch), DEFAULT_CTRL_TIMEOUT)
+            .await.map_err(|_| "selection save not confirmed")?;
+        if code == 409 { return Err("selection conflict; review saved selections".into()); }
+        body["revision"].as_str().filter(|r| valid_mode_revision(r) && code == 200 && body["status"] == "saved")
+            .map(str::to_owned).ok_or_else(|| "selection save not confirmed".into())
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct GroupPreview {
+    group: String,
+    member: String,
+    token: String,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl GroupPreview {
+    pub(crate) fn review(client: &LiveClient, group: String, member: String, note: &mut String) -> Option<Self> {
+        match block_on_cli(client.selection_revision()).and_then(|r| r) {
+            Ok(token) => {
+                *note = format!("Save selection? [y/Esc] {group} -> {member}");
+                Some(Self { group, member, token })
+            }
+            Err(error) => { *note = error; None }
+        }
+    }
+
+    pub(crate) fn finish(self, key: crossterm::event::KeyEvent, client: &LiveClient, note: &mut String) -> Option<Value> {
+        if key.code != crossterm::event::KeyCode::Char('y') || !key.modifiers.is_empty() {
+            *note = "Selection save cancelled".into();
+            return None;
+        }
+        let result = block_on_cli(async {
+            client.save_selection(&self.group, &self.member, &self.token).await?;
+            let snap = client.snapshot().await?;
+            if snap["groups"][&self.group]["now"].as_str() != Some(self.member.as_str()) {
+                return Err("runtime selection not confirmed".to_owned());
+            }
+            Ok(snap)
+        }).and_then(|r| r);
+        match result {
+            Ok(snap) => {
+                *note = format!("Saved selection: {} -> {}", self.group, self.member);
+                Some(snap)
+            }
+            Err(error) => { *note = error; None }
+        }
+    }
+}
+
 pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
     let selection_pair: Option<(String, String)> = match (&args.group, &args.select) {
         (None, None) => None,
@@ -1473,8 +1544,20 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
 
     let client = LiveClient::from_args(&args.controller)?;
     block_on_cli(async {
+        if args.settings {
+            let revision = client.selection_revision().await?;
+            if args.json { return Ok(Some(json!({"status":"ok", "revision":revision}))); }
+            write_stdout(&format!("Selection revision: {revision}\n"))?;
+            return Ok(None);
+        }
+        let mut revision = None;
         let selected_group = if let Some((ref grp, ref mem)) = selection_pair {
-            client.select_group(grp, mem).await?;
+            if args.persist {
+                let token = args.expect_revision.as_deref().filter(|r| valid_mode_revision(r)).ok_or("invalid selection revision")?;
+                revision = Some(client.save_selection(grp, mem, token).await?);
+            } else {
+                client.select_group(grp, mem).await?;
+            }
             Some(grp.clone())
         } else {
             None
@@ -1482,6 +1565,11 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
 
         let snap = client.snapshot().await?;
         let groups_obj = snap["groups"].clone();
+        if let Some((group, member)) = &selection_pair {
+            if groups_obj.get(group).and_then(|entry| entry["now"].as_str()) != Some(member.as_str()) {
+                return Err("runtime selection not confirmed".into());
+            }
+        }
         let order: Vec<String> = snap["group_order"]
             .as_array()
             .map(|arr| {
@@ -1506,12 +1594,14 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
                 "origin": "live_runtime",
                 "status": "ok",
                 "selected": selected_info,
+                "saved_revision":revision,
                 "group_order": order,
                 "groups": groups_obj,
             })));
         }
 
         let mut buf = String::new();
+        if let Some(token) = revision { buf.push_str(&format!("Saved revision: {token}\n")); }
         if let Some(ref gname) = selected_group {
             let now = groups_obj
                 .get(gname)

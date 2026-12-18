@@ -44,6 +44,10 @@ impl Drop for Server {
 
 impl Server {
     fn start(dir: &Path, persist: bool) -> Self {
+        Self::with_selection(dir, persist, None)
+    }
+
+    fn with_selection(dir: &Path, persist: bool, id: Option<&str>) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
         cmd.args(["proxy", "serve", "--controller-secret", SECRET])
             .args(["--http-controller", "127.0.0.1:0", "--settings-file"])
@@ -52,6 +56,9 @@ impl Server {
             .arg(dir.join(PROFILE));
         if persist {
             cmd.arg("--persist-mode");
+        }
+        if let Some(id) = id {
+            cmd.arg("--state-dir").arg(dir).args(["--selection-id", id]);
         }
         let mut server = Self {
             child: cmd.stdout(Stdio::piped()).spawn().unwrap(),
@@ -112,8 +119,12 @@ impl Server {
     }
 
     fn cli(&self, args: &[&str]) -> Value {
+        self.command("mode", args)
+    }
+
+    fn command(&self, command: &str, args: &[&str]) -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_cn"))
-            .arg("mode")
+            .arg(command)
             .args(args)
             .arg("--http-controller")
             .arg(format!("http://{}", self.addr))
@@ -127,6 +138,43 @@ impl Server {
     }
 }
 
+#[test]
+fn durable_group_changes_are_explicit_versioned_and_subscription_scoped() {
+    let dir = fixture();
+    let profile = dir.path().join(PROFILE);
+    let source = "mixed-port: 0\nproxy-groups:\n  - {name: Main, type: select, proxies: [REJECT, DIRECT]}\nrules: ['MATCH,Main']\n";
+    fs::write(&profile, source).unwrap();
+    let start = |id| Server::with_selection(dir.path(), false, Some(id));
+    let a = start("a");
+    let review = a.command("groups", &["--settings"]);
+    let token = review["revision"].as_str().unwrap();
+    a.request("PUT", "/proxies/Main", true, r#"{"name":"DIRECT","path":"other"}"#, 400);
+    a.request("GET", "/v2/selections", false, "", 401);
+    for foreign in [json!({"path":"other.yaml"}), json!({"payload":source}), json!({"format":"clash"})] {
+        a.request("PUT", "/configs", true, &foreign.to_string(), 400);
+    }
+    assert_eq!(a.command("groups", &["--settings"])["revision"], token);
+    a.request("PUT", "/configs", true, "{}", 204);
+    let old = json!({"name":"DIRECT","persist":true,"expect_revision":token});
+    a.request("PUT", "/proxies/Main", true, &old.to_string(), 409);
+    assert_eq!(a.command("groups", &[])["groups"]["Main"]["now"], "REJECT");
+    let review = a.command("groups", &["--settings"]);
+    let token = review["revision"].as_str().unwrap();
+    let saved = a.command("groups", &["--select", "Main", "DIRECT", "--persist", "--expect-revision", token]);
+    assert_eq!(saved["selected"]["now"], "DIRECT");
+    let stale = json!({"name":"REJECT","persist":true,"expect_revision":token});
+    a.request("PUT", "/proxies/Main", true, &stale.to_string(), 409);
+    assert_eq!(a.command("groups", &[])["groups"]["Main"]["now"], "DIRECT");
+    a.command("groups", &["--select", "Main", "REJECT"]);
+    drop(a);
+    fs::write(&profile, format!("# refreshed\n{source}")).unwrap();
+    let b = start("b");
+    assert_eq!(b.command("groups", &[])["groups"]["Main"]["now"], "REJECT");
+    drop(b);
+    let restored = start("a");
+    assert_eq!(restored.command("groups", &[])["groups"]["Main"]["now"], "DIRECT");
+    assert_eq!(fs::read_to_string(dir.path().join(SETTINGS)).unwrap(), INITIAL);
+}
 fn revision(doc: &Value, source: &str, mode: &str) -> String {
     let token = doc["revision"].as_str().unwrap();
     assert!(!token.is_empty());

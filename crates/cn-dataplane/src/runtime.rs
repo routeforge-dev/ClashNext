@@ -52,7 +52,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -285,6 +285,9 @@ pub(crate) fn udp_target(host: &Host, port: u16) -> TargetAddr<'_> {
 pub struct ProxyRuntime {
     policy: ArcSwap<CompiledPolicy>,
     selections: RwLock<BTreeMap<String, String>>,
+    // Written only while holding the selections write lock, including no-op pins.
+    manual_groups: RwLock<std::collections::BTreeSet<String>>,
+    policy_generation: AtomicU64,
     network_context: RwLock<Option<Arc<NetworkContext>>>,
     dns: RwLock<Option<SharedDns>>,
     bootstrap: RwLock<Arc<BootstrapDns>>,
@@ -321,6 +324,8 @@ impl ProxyRuntime {
         Arc::new(Self {
             policy: ArcSwap::from_pointee(CompiledPolicy::new(rules, outbounds)),
             selections: RwLock::new(selections),
+            manual_groups: RwLock::default(),
+            policy_generation: AtomicU64::new(0),
             network_context: RwLock::new(None),
             dns: RwLock::new(None),
             bootstrap: RwLock::new(Arc::new(BootstrapDns::empty())),
@@ -559,6 +564,7 @@ impl ProxyRuntime {
         let short_sha = &sha[..12.min(sha.len())];
         self.policy
             .store(Arc::new(CompiledPolicy::new(Arc::new(rules), outbounds)));
+        self.policy_generation.fetch_add(1, Ordering::Release);
         self.telemetry.record_event(
             RuntimeEventKind::RulesUpdated,
             "rules",
@@ -736,7 +742,20 @@ impl ProxyRuntime {
         {
             let mut selections = self.selections.write();
             let mut next = outbounds.default_selections();
+            let manual = self.manual_groups.read();
             for (group, previous_member) in selections.iter() {
+                if manual.contains(group) {
+                    if outbounds.validate_selection(group, previous_member).is_ok() {
+                        next.insert(group.clone(), previous_member.clone());
+                    } else if outbounds.has_target(group) || profile.mode != RoutingMode::Rule
+                        || rules.rule_targets().any(|(_, target)| {
+                            !matches!(target, "REJECT" | "REJECT-DROP") && outbounds.node_upstream_endpoint(target).is_none()
+                        })
+                    {
+                        return Err(ConfigError::new("proxy-groups", "manual selection invalidated; reselect before reloading").into());
+                    }
+                    continue;
+                }
                 if outbounds.validate_selection(group, previous_member).is_ok() {
                     if profile
                         .find_group(group)
@@ -746,6 +765,7 @@ impl ProxyRuntime {
                     }
                 }
             }
+            drop(manual);
             let context = self.network_context();
             next.extend(outbounds.network_selections(context.as_deref()));
             // Last fallible step: existing listener/TUN clones share this policy.
@@ -762,12 +782,14 @@ impl ProxyRuntime {
                 _ => BootstrapDns::from_dns_config(&BootstrapDns::node_config(profile), &self.tls_roots.read()),
             });
             self.telemetry.ensure_nodes(outbounds.proxy_node_names());
+            self.manual_groups.write().retain(|group| next.contains_key(group));
             *selections = next;
             self.set_routing_mode(profile.mode);
             let rule_count = rules.header().rule_count;
             let node_count = outbounds.proxy_node_names().count();
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
+            self.policy_generation.fetch_add(1, Ordering::Release);
             self.telemetry.record_event(
                 RuntimeEventKind::ProfileReloaded,
                 "profile",
@@ -1175,10 +1197,27 @@ impl ProxyRuntime {
         }
     }
 
+    pub fn policy_generation(&self) -> u64 {
+        self.policy_generation.load(Ordering::Acquire)
+    }
+
     pub fn select_group(&self, group: &str, member: &str) -> Result<(), SelectionError> {
+        self.select_group_with_commit(group, member, || Ok(()))
+    }
+
+    /// Serialize durable commits with policy swaps. Failure leaves the active selection untouched.
+    pub fn select_group_with_commit<E: From<SelectionError>>(
+        &self, group: &str, member: &str, commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut selections = self.selections.write();
         let policy = self.policy.load_full();
         policy.outbounds.validate_selection(group, member)?;
+        commit()?;
+        let mut manual = self.manual_groups.write();
+        if !manual.contains(group) {
+            manual.insert(group.to_owned());
+        }
+        drop(manual);
         if selections
             .get(group)
             .is_some_and(|current| current.as_str() == member)
@@ -4006,6 +4045,28 @@ rules:
     }
 }
 
+#[cfg(test)]
+mod manual_reload_tests {
+    use super::*;
+    use cn_ir::clash::import_clash_yaml;
+
+    #[test]
+    fn removing_a_pinned_default_does_not_fall_back_to_direct() {
+        let original = import_clash_yaml("proxies:\n  - {name: edge, type: socks5, server: 127.0.0.1, port: 1081}\nproxy-groups:\n  - {name: Main, type: select, proxies: [edge, REJECT, DIRECT]}\nrules: ['MATCH,Main']\n").unwrap();
+        let changed = import_clash_yaml("proxy-groups:\n  - {name: Main, type: select, proxies: [DIRECT, REJECT]}\nrules: ['MATCH,Main']\n").unwrap();
+        let runtime = ProxyRuntime::from_profile(&original).unwrap();
+        runtime.select_group("Main", "edge").unwrap();
+        let removed = import_clash_yaml("rules: ['MATCH,DIRECT']\n").unwrap();
+        assert!(runtime.reload_profile(&removed).is_err());
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main"]["now"], "edge");
+        let err = runtime.reload_profile(&changed).unwrap_err();
+        assert!(err.to_string().contains("manual selection invalidated"));
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main"]["now"], "edge");
+        runtime.select_group("Main", "REJECT").unwrap();
+        runtime.reload_profile(&changed).unwrap();
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main"]["now"], "REJECT");
+    }
+}
 #[cfg(test)]
 mod dns_reload_tests {
     use super::*;

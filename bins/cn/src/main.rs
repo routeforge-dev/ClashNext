@@ -4,6 +4,7 @@ mod live_cli;
 mod module;
 mod path_cli;
 mod script;
+mod selections;
 mod settings;
 mod sub;
 mod sync_cli;
@@ -408,6 +409,12 @@ struct Proxy {
     /// Allow authenticated HTTP clients to persist mode using the host settings file.
     #[arg(long, requires_all = ["controller_secret", "http_controller", "settings_file"])]
     persist_mode: bool,
+    /// Stable local subscription identifier for restoring and saving manual groups.
+    #[arg(long, requires_all = ["state_dir", "controller_secret", "http_controller"])]
+    selection_id: Option<String>,
+    /// Forget saved selections for this subscription before starting.
+    #[arg(long, requires = "selection_id")]
+    clear_selections: bool,
     /// Also bind the profile's loopback DNS listener and share its Fake-IP/split-DNS state with the proxy.
     #[arg(long)]
     enable_dns: bool,
@@ -1382,6 +1389,9 @@ fn run() -> Result<Option<Value>, String> {
                             }
                             None => None,
                         };
+                        let selection_store = args.selection_id.as_deref().map(|id| {
+                            selections::open(&state, &args.profile, id, &runtime, args.clear_selections)
+                        }).transpose()?;
                         let http_ctrl_server = match args.http_controller {
                             Some(http_addr) => {
                                 if http_addr == proxy_bound
@@ -1398,6 +1408,7 @@ fn run() -> Result<Option<Value>, String> {
                                     Arc::clone(&runtime),
                                     ControllerConfig {
                                         secret: effective_secret,
+                                        selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,
                                         settings_file: args.settings_file.clone(),

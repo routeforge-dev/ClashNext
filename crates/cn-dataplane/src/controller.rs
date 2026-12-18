@@ -42,6 +42,7 @@ pub struct ControllerConfig {
     /// Provider cache for the host's default source only.
     pub state_dir: Option<PathBuf>,
     pub mode_store: Option<Arc<dyn ModeStore>>,
+    pub selection_store: Option<Arc<dyn SelectionStore>>,
 }
 
 /// Host capability: requests have no access to filenames or arbitrary settings.
@@ -52,6 +53,16 @@ pub trait ModeStore: std::fmt::Debug + Send + Sync {
 }
 
 pub enum ModeStoreError { Conflict, Unavailable }
+
+pub trait SelectionStore: std::fmt::Debug + Send + Sync {
+    fn revision(&self, runtime: &ProxyRuntime) -> Result<String, ModeStoreError>;
+    fn save(&self, runtime: &ProxyRuntime, group: &str, member: &str, expected: &str)
+        -> Result<String, ModeStoreError>;
+}
+
+impl From<SelectionError> for ModeStoreError {
+    fn from(_: SelectionError) -> Self { Self::Conflict }
+}
 
 pub struct HttpControllerServer {
     listener: TcpListener,
@@ -397,18 +408,35 @@ async fn dispatch_request(
                     Some(json!({"message": "Invalid group name"})),
                 );
             };
-            let Ok(payload) = serde_json::from_slice::<Value>(&req.body) else {
-                return (
-                    "400 Bad Request",
-                    Some(json!({"message": "Invalid JSON body"})),
-                );
-            };
-            let Some(member) = payload.get("name").and_then(Value::as_str) else {
-                return (
-                    "400 Bad Request",
-                    Some(json!({"message": "Missing string field `name`"})),
-                );
-            };
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Selection {
+                name: String,
+                #[serde(default)]
+                persist: bool,
+                #[serde(default)]
+                expect_revision: String,
+            }
+            let invalid = || ("400 Bad Request", Some(json!({"message":"invalid selection"})));
+            if req.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') { return invalid(); }
+            let Ok(change) = serde_json::from_slice::<Selection>(&req.body) else { return invalid(); };
+            if change.persist {
+                if change.expect_revision.len() != 64 || !change.expect_revision.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return invalid();
+                }
+                let (Some(_), Some(store)) = (&config.secret, config.selection_store.clone()) else {
+                    return ("403 Forbidden", None);
+                };
+                let group = group_name.into_owned();
+                let runtime = Arc::clone(runtime);
+                return match tokio::task::spawn_blocking(move || store.save(&runtime, &group, &change.name, &change.expect_revision)).await {
+                    Ok(Ok(revision)) => ("200 OK", Some(json!({"status":"saved", "revision":revision}))),
+                    Ok(Err(ModeStoreError::Conflict)) => ("409 Conflict", Some(json!({"message":"selection conflict"}))),
+                    _ => ("500 Internal Server Error", None),
+                };
+            }
+            if !change.expect_revision.is_empty() { return invalid(); }
+            let member = change.name.as_str();
             match runtime.select_group(&group_name, member) {
                 Ok(()) => ("204 No Content", None),
                 Err(SelectionError::UnknownGroup(_)) => (
@@ -532,6 +560,16 @@ async fn dispatch_request(
                 _ => "200 OK",
             };
             (status, Some(report))
+        }
+        ("GET", "/v2/selections") => {
+            let (Some(_), Some(store)) = (&config.secret, config.selection_store.clone()) else {
+                return ("403 Forbidden", None);
+            };
+            let runtime = Arc::clone(runtime);
+            match tokio::task::spawn_blocking(move || store.revision(&runtime)).await {
+                Ok(Ok(revision)) => ("200 OK", Some(json!({"status":"ok", "revision":revision}))),
+                _ => ("500 Internal Server Error", None),
+            }
         }
         ("GET", "/v2/settings") => mode_transaction(config, None).await,
         ("PATCH", "/configs") => handle_patch_configs(&req.body, runtime, config).await,
@@ -788,6 +826,11 @@ fn handle_reload_configs(
         }
     };
 
+    // A durable selection ID belongs to the host source, never an inline replacement.
+    if config.selection_store.is_some() && !body.as_object().is_some_and(|fields| fields.is_empty()) {
+        return ("400 Bad Request", Some(json!({"message":"selection scope requires host profile reload"})));
+    }
+
     let format = body
         .get("format")
         .and_then(Value::as_str)
@@ -943,6 +986,7 @@ rules:
                 settings_file: None,
                 state_dir: None,
                 mode_store: None,
+                selection_store: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },
@@ -991,6 +1035,14 @@ rules:
         assert_eq!(code, 200);
         assert_eq!(rules["rule_count"], 2);
 
+        let direct = json!({"format":"singbox", "payload":r#"{"outbounds":[{"type":"direct","tag":"DIRECT"}],"route":{"rules":[],"final":"DIRECT"}}"#});
+        let auth = Some("s3cr3t-token");
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&direct)).await;
+        assert_eq!(code, 204, "{response}");
+        assert_eq!(runtime.rules().header().rule_count, 1);
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&json!({"payload":yaml}))).await;
+        assert_eq!(code, 204, "{response}");
+
         // Percent-encoded group lookup & selection update (`Main%20Group`)
         let (code, _) = http_call(
             addr,
@@ -1025,18 +1077,24 @@ rules:
         assert_eq!(code, 400);
         assert_eq!(runtime.rules().header().rule_count, 2);
 
-        // Valid Sing-box JSON inline reload -> 204
-        let sb_payload = r#"{"outbounds":[{"type":"direct","tag":"DIRECT"}],"route":{"rules":[],"final":"DIRECT"}}"#;
-        let (code, _) = http_call(
-            addr,
-            "PUT",
-            "/configs",
-            Some("s3cr3t-token"),
-            Some(&json!({"format": "singbox", "payload": sb_payload})),
-        )
-        .await;
-        assert_eq!(code, 204);
-        assert_eq!(runtime.rules().header().rule_count, 1);
+        // A syntactically valid replacement must not silently discard the pin for DIRECT.
+        let (code, response) = http_call(addr, "PUT", "/configs", auth, Some(&direct)).await;
+        assert_eq!(code, 400);
+        assert!(response["message"].as_str().unwrap().contains("manual selection invalidated"));
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
+        assert_eq!(runtime.rules().header().rule_count, 2);
+
+        // Rule mode compiles reachable groups only. Keep the selector on the default path.
+        let compatible = json!({"outbounds":[
+            {"type":"direct","tag":"DIRECT"},
+            {"type":"socks","tag":"node-b","server":"127.0.0.1","server_port":1082},
+            {"type":"selector","tag":"Main Group","outbounds":["DIRECT","node-b"]}
+        ],"route":{"rules":[{"domain":["example.org"],"outbound":"DIRECT"}],"final":"Main Group"}});
+        let (code, response) = http_call(addr, "PUT", "/configs", auth,
+            Some(&json!({"format":"singbox", "payload":compatible.to_string()}))).await;
+        assert_eq!(code, 204, "{response}");
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
+        assert_eq!(runtime.rules().header().rule_count, 2);
 
         // Memory-warning hook evicts the Fake-IP entry
         let (code, mem) =
@@ -1101,6 +1159,7 @@ rules:
                 settings_file: None,
                 state_dir: None,
                 mode_store: None,
+                selection_store: None,
                 default_profile_path: None,
                 default_format: "clash".to_string(),
             },

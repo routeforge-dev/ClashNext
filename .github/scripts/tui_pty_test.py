@@ -434,6 +434,7 @@ rules:
                 "--settings-file", str(settings),
                 "--controller-secret", secret,
                 "--persist-mode",
+                "--state-dir", tmp, "--selection-id", "terminal-fixture",
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -534,9 +535,23 @@ rules:
             endpoint = ["--http-controller", ready["http_controller"], "--secret", secret]
             f6, f7 = b"\x1b[17~", b"\x1b[18~"
             assert json.loads(settings.read_text()) == {}
-            picker = spawn_pty([cn, "cui", *endpoint])
+            assert not list(Path(tmp).glob("selection-*.json"))
+            picker = spawn_pty([cn, "cui", "--group", "Main", *endpoint])
             try:
                 picker.wait_for("s2-bravo")
+                f8 = b"\x1b[19~"
+                picker.send(b"bravo")
+                picker.send(f8)
+                wait_screen(picker, "Save selection? [y/Esc] Main -> s2-bravo")
+                picker.send(b"\x1b")
+                wait_screen(picker, "Selection save cancelled")
+                assert not list(Path(tmp).glob("selection-*.json"))
+                picker.send(f8)
+                wait_screen(picker, "Save selection? [y/Esc] Main -> s2-bravo")
+                picker.send(b"y")
+                wait_screen(picker, "Saved selection: Main -> s2-bravo")
+                pins, = Path(tmp).glob("selection-*.json")
+                assert json.loads(pins.read_text()) == {"Main": "s2-bravo"}
                 picker.send(f7)
                 wait_screen(picker, "Save global?")
                 picker.send(b"\x1b")
@@ -569,6 +584,14 @@ rules:
                 wait_screen(panel, "Configured: global (local)")
                 panel.send(b"y")
                 wait_screen(panel, "Saved mode: direct")
+                panel.send(b"2")
+                wait_screen(panel, "s1-alpha")
+                panel.send(b"l")
+                panel.send(f8)
+                wait_screen(panel, "Save selection?")
+                panel.send(b"\x1b")
+                wait_screen(panel, "Selection save cancelled")
+                assert json.loads(pins.read_text()) == {"Main": "s2-bravo"}
                 panel.send(b"q")
                 assert panel.wait_exit() == 0
             finally:
