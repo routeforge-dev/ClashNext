@@ -111,6 +111,14 @@ source. Press `y` to confirm or Esc to dismiss. Confirmation checks the live
 mode again and submits the reviewed revision; conflicts require a fresh F7.
 The host must opt in as above. A failed save never triggers a temporary switch.
 
+For manual group preferences, start the host with --selection-id ID, an existing
+private --state-dir, --http-controller and --controller-secret. Keep ID stable
+across refreshes and distinct across subscriptions. Use cn groups --settings to
+review a revision, then cn groups --select GROUP MEMBER --persist --expect-revision
+TOKEN to pin a selection. Without these flags a switch is session-only. The host
+restores names before announcing readiness. Invalid pins stop startup; after
+review, --clear-selections discards only this ID's pins. The HTTP client cannot
+choose an ID or file. No subscription contents or endpoints are stored.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
 sparse JSON bytes for the same unfiltered report. It never returns profile bytes.
 Use `revision` for source/preferences conflicts and `runtime_revision` for the

@@ -109,6 +109,14 @@ pub(crate) struct ModeArgs {
 
 #[derive(clap::Args)]
 pub(crate) struct GroupsArgs {
+    /// Review the saved selection revision without changing a group.
+    #[arg(long, conflicts_with_all = ["select", "group", "persist", "expect_revision"])]
+    pub settings: bool,
+    /// Save this selection for the current subscription.
+    #[arg(long, requires_all = ["expect_revision", "select"])]
+    pub persist: bool,
+    #[arg(long, requires = "persist")]
+    pub expect_revision: Option<String>,
     /// Target policy group name when paired with `--select <MEMBER>`.
     #[arg(long)]
     pub group: Option<String>,
@@ -1451,8 +1459,31 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
 
     let client = LiveClient::from_args(&args.controller)?;
     block_on_cli(async {
+        if args.settings {
+            let (addr, secret) = settings_controller(&client)?;
+            let (code, body) = LiveClient::http_call(addr, Some(secret), "GET", "/v2/selections", None, DEFAULT_CTRL_TIMEOUT)
+                .await.map_err(|_| "cannot read saved selections")?;
+            let revision = body["revision"].as_str().filter(|r| valid_mode_revision(r) && code == 200 && body["status"] == "ok")
+                .ok_or("selection settings unavailable")?;
+            if args.json { return Ok(Some(json!({"status":"ok", "revision":revision}))); }
+            write_stdout(&format!("Selection revision: {revision}\n"))?;
+            return Ok(None);
+        }
+        let mut revision = None;
         let selected_group = if let Some((ref grp, ref mem)) = selection_pair {
-            client.select_group(grp, mem).await?;
+            if args.persist {
+                let token = args.expect_revision.as_deref().filter(|r| valid_mode_revision(r)).ok_or("invalid selection revision")?;
+                let (addr, secret) = settings_controller(&client)?;
+                let path = format!("/proxies/{}", percent_encode_component(grp));
+                let patch = json!({"name":mem, "persist":true, "expect_revision":token});
+                let (code, body) = LiveClient::http_call(addr, Some(secret), "PUT", &path, Some(&patch), DEFAULT_CTRL_TIMEOUT)
+                    .await.map_err(|_| "selection save not confirmed")?;
+                if code == 409 { return Err("selection conflict; review saved selections".into()); }
+                revision = Some(body["revision"].as_str().filter(|r| valid_mode_revision(r) && code == 200 && body["status"] == "saved")
+                    .ok_or("selection save not confirmed")?.to_owned());
+            } else {
+                client.select_group(grp, mem).await?;
+            }
             Some(grp.clone())
         } else {
             None
@@ -1460,6 +1491,11 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
 
         let snap = client.snapshot().await?;
         let groups_obj = snap["groups"].clone();
+        if let Some((group, member)) = &selection_pair {
+            if groups_obj.get(group).and_then(|entry| entry["now"].as_str()) != Some(member.as_str()) {
+                return Err("runtime selection not confirmed".into());
+            }
+        }
         let order: Vec<String> = snap["group_order"]
             .as_array()
             .map(|arr| {
@@ -1484,12 +1520,14 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
                 "origin": "live_runtime",
                 "status": "ok",
                 "selected": selected_info,
+                "saved_revision":revision,
                 "group_order": order,
                 "groups": groups_obj,
             })));
         }
 
         let mut buf = String::new();
+        if let Some(token) = revision { buf.push_str(&format!("Saved revision: {token}\n")); }
         if let Some(ref gname) = selected_group {
             let now = groups_obj
                 .get(gname)
