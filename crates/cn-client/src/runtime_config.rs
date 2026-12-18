@@ -123,9 +123,33 @@ pub fn parse_settings(data: &[u8]) -> Result<Value, String> {
     Ok(settings)
 }
 
+#[cfg(feature = "profile-store")]
+#[derive(Debug)]
+pub struct SettingsLock(fs::File);
+
+#[cfg(feature = "profile-store")]
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        // A forked child may still hold the same open file description until exec.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+#[cfg(all(test, unix, feature = "profile-store"))]
+#[test]
+fn settings_lock_release_does_not_wait_for_an_inherited_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let guard = lock_settings(&path, None).unwrap();
+    let _duplicate = guard.0.try_clone().unwrap();
+    assert!(lock_settings(&path, None).is_err());
+    drop(guard);
+    let _next = lock_settings(&path, None).unwrap();
+}
+
 /// CLI and native editors must serialize read/validate/replace on the same sidecar.
 #[cfg(feature = "profile-store")]
-pub fn lock_settings(path: &Path, source: Option<&Path>) -> Result<fs::File, String> {
+pub fn lock_settings(path: &Path, source: Option<&Path>) -> Result<SettingsLock, String> {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     let lock_path = Path::new(&name);
@@ -135,7 +159,7 @@ pub fn lock_settings(path: &Path, source: Option<&Path>) -> Result<fs::File, Str
     let lock = fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
         .open(lock_path).map_err(|_| "cannot open settings lock")?;
     fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| "settings busy")?;
-    Ok(lock)
+    Ok(SettingsLock(lock))
 }
 
 fn valid_text(value: &Value) -> bool {
