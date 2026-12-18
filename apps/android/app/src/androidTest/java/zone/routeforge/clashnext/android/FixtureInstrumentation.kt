@@ -166,7 +166,7 @@ class FixtureInstrumentation : Instrumentation() {
             proxy-groups:
               - {name: 入口, type: select, proxies: [DIRECT, REJECT]}
               - {name: 备用, type: select, proxies: [REJECT, DIRECT]}
-            rules: ['MATCH,入口']
+            rules: ['DOMAIN,backup.example,备用', 'MATCH,入口']
         """.trimIndent()
         fun profile(name: String) = Profile(0, yaml.encodeToByteArray(), org.json.JSONObject(),
             sourceId = sourceDigest("document", "content://private/$name?token=not-for-storage"))
