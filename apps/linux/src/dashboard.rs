@@ -714,7 +714,7 @@ impl Dashboard {
                     self.drop_system_proxy();
                     if self.proxy_on { return Task::none(); }
                 }
-                let selected = self.runtime.snapshot().selections.into_iter().collect();
+                let selected = self.runtime.manual_selections().into_iter().collect();
                 match tun_client::Session::connect(self.config.format, self.config.bytes.clone(), self.runtime.routing_mode(), selected) {
                     Ok(session) => {
                         self.tun = Some(session);
