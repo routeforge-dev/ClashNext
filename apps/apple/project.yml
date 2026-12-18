@@ -169,7 +169,7 @@ targets:
   io.routeforge.clashnext.direct.tunnel:
     templates: [DirectMac]
     type: system-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/DNSQuery.swift, Tunnel/SystemExtension/main.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Tunnel/SystemExtension/main.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.direct.tunnel

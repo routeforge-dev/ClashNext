@@ -310,6 +310,13 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
         return RoutingModeOption(slug: mode)
     }
 
+    func confirms(_ choices: [String: String]) -> Bool {
+        routingMode != nil && choices.allSatisfy { name, member in
+            guard let group = groups[name], group.isSelectable,
+                  group.name.utf8.elementsEqual(name.utf8), group.now.utf8.elementsEqual(member.utf8) else { return false }
+            return group.all.contains { $0.utf8.elementsEqual(member.utf8) }
+        }
+    }
     var orderedGroups: [GroupSnapshotV2] {
         var result = [GroupSnapshotV2]()
         var seen = Set<String>()

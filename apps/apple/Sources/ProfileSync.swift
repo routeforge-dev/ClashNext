@@ -49,6 +49,7 @@ enum ProfileSync {
     struct Review: Sendable {
         let profile: InspectedProfile
         let diff: ProfileDiffV2?
+        let selectionSourceID: String
         let baseline: URL
         let previous: Data?
         let next: Data
@@ -123,7 +124,8 @@ enum ProfileSync {
         let diff = try base.map {
             try ProfileInspector.diffProfiles(oldData: $0.bytes, oldFormat: .clash, newData: bytes, newFormat: .clash)
         }
-        return (status, Review(profile: profile, diff: diff, baseline: baseline, previous: previous, next: next))
+        return (status, Review(profile: profile, diff: diff, selectionSourceID: try request.slot(profile: "remote"),
+                               baseline: baseline, previous: previous, next: next))
     }
 }
 
