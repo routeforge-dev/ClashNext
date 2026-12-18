@@ -1,6 +1,6 @@
 # Feature parity with Surge and Egern
 
-**Source baseline: `main@3be430c` ([#152](https://github.com/routeforge-dev/ClashNext/pull/152)).** F1–F7 are the roadmap areas. Surge for iOS/Mac and Egern are feature references, not claims of file compatibility. The comparison targets both unless noted. See [protocol coverage](PROTOCOL-COVERAGE.md) for individual transports.
+**Source baseline: `main@0947ae9` ([#170](https://github.com/routeforge-dev/ClashNext/pull/170)).** F1–F7 are the roadmap areas. Surge for iOS/Mac and Egern are feature references, not claims of file compatibility. The comparison targets both unless noted. See [protocol coverage](PROTOCOL-COVERAGE.md) for individual transports.
 
 Read each row from left to right. **Import** means the parser accepts the input, **execution** means the engine acts on it, and **native** identifies a user-facing control. A CLI option, a capability field or a development build alone does not establish release availability. The [Actions evidence](#actions-evidence) below applies only to the listed revisions and environments. Missing evidence means **unverified**, not necessarily unimplemented.
 
@@ -40,6 +40,8 @@ At this baseline the [runtime capabilities](../crates/cn-client/src/v2.rs) `modu
 - **Terminal controls:** F6 in CUI and TUI (also m in TUI) cycles the temporary mode. F7 reads the configured source and previews a revision-checked save of the displayed mode. Confirm with y or cancel with Esc. Both paths verify the running mode.
 - **Layering:** Proxy and DNS hosts can read a shared `--global-settings-file` below the subscription-specific `--settings-file`. Explicit session arguments override both. Removing a pin reveals the latest lower layer; a change even to a shadowed global default invalidates the review token. Native editor parity remains separate.
 - **Temporary vs saved:** `cn mode`, mode-only `PATCH /configs` and the JSON-line controller change the session by default. Linux has a local save path. Durable HTTP changes require the host to start `cn proxy serve` with `--persist-mode`, an existing `--settings-file`, loopback `--http-controller` and explicit `--controller-secret`. A subscription secret alone is insufficient. `cn mode --settings --json` reads the mode and revision; `cn mode global --persist --expect-revision TOKEN` requests a save. Stale source or preferences return 409 without switching. Requests cannot supply file paths. Check the saved response and live snapshot separately. This does not establish persistence for every native shortcut or group selection.
+- **Native mode saves:** Apple, Android and HarmonyOS separate saved mode from session changes and check the runtime after launch. The macOS menu bar shares the app's mode controls. Real VPN authorization and signed-device forwarding remain separate acceptance steps.
+- **Invalidated choices:** A reload that removes a manually selected member cannot silently change the group to DIRECT. This runtime check does not itself store choices across restarts.
 - **Edition:** `rust-native` is the default. External backends require `direct_edition` and explicit selection. `store_edition` excludes external engines; it does not grant system privileges. A restart with the default engine is not an automatic failover test.
 - **Teaching profile:** `cn profile sample` and all six clients share the [annotated fictional sample](../profiles/sample/clashnext-sample.yaml). Opening it does not connect, grant permissions or replace the active subscription automatically.
 
@@ -104,6 +106,8 @@ Sources: [network groups](../crates/cn-ir/src/network.rs), [resolver](../crates/
 Sources: [client contract](CLIENT-CONTRACT.md), [settings composition](../crates/cn-client/src/runtime_config.rs), [sync and conflict handling](SYNC.md), [Apple intents](../apps/apple/Sources/Intents), [native hosts](../apps).
 
 ## Actions evidence
+
+Native mode: [Apple](https://github.com/routeforge-dev/ClashNext/actions/runs/50257616860), [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/50262165119) and [HarmonyOS](https://github.com/routeforge-dev/ClashNext/actions/runs/50270268136). [Invalidated selection protection](https://github.com/routeforge-dev/ClashNext/actions/runs/50291660877) ran on `8a34bb4`. [Subscription health and recovery](https://github.com/routeforge-dev/ClashNext/actions/runs/50303432140) ran on `0947ae9`.
 
 Terminal mode: [#151](https://github.com/routeforge-dev/ClashNext/pull/151) merged at `9086712`; [Ubuntu PTY and Windows ConPTY](https://github.com/routeforge-dev/ClashNext/actions/runs/50211046655) exercised cancellation, conflict and readback. Layering: [#152 Rust](https://github.com/routeforge-dev/ClashNext/actions/runs/50214994976/job/154875655097) checked subscription and global revisions at `0f649bf` before rebase to `3be430c`.
 
