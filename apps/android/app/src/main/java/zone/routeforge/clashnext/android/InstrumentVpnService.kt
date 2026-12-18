@@ -20,6 +20,9 @@ import org.json.JSONObject
 internal enum class Phase { Offline, Starting, Live, Stopping }
 internal data class VpnState(val phase: Phase = Phase.Offline, val snapshot: JSONObject? = null,
                              val observed: String? = null, val note: String = "")
+internal val VpnState.liveMode: String?
+    get() = if (phase == Phase.Live) routingMode(snapshot?.opt("mode")) else null
+
 internal sealed interface Command {
     data class Mode(val index: Int) : Command
     data class Select(val group: String, val member: String) : Command
@@ -29,7 +32,13 @@ internal sealed interface Command {
 internal class Session(val profile: Profile, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
     var settingsPending = false
+    @Volatile var savedMode: String? = null
     @Volatile var stopping = false
+
+    fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
+        check(routingMode(snapshot.opt("mode")) == runtime.mode)
+        savedMode = runtime.mode
+    }
 }
 
 // Process-local handoff: profile bytes never enter Intent extras, saved state, logs or disk.
@@ -89,7 +98,8 @@ class InstrumentVpnService : VpnService() {
         return Notification.Builder(this, "tunnel").setSmallIcon(R.drawable.ic_connection_tile)
             .setContentTitle("ClashNext / 增强模式").setContentText("系统 VPN · $status")
             .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(open).setOngoing(true).addAction(0, "断开", stop).build()
+            .setContentIntent(open).setOngoing(true).addAction(0, "路由模式", openRouting(this))
+            .addAction(0, "断开", stop).build()
     }
 
     private fun serve(s: Session) {
@@ -105,6 +115,7 @@ class InstrumentVpnService : VpnService() {
             handle = NativeProfile.open(this, runtime.bytes, MTU)
             check(handle != 0L)
             val first = snapshot(handle)
+            s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(MTU).setBlocking(false)
                 .addAddress("192.0.2.2", 24).addAddress("2001:2:0:1::2", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
