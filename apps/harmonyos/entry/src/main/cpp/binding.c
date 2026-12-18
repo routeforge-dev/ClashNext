@@ -14,12 +14,17 @@ static bool profile_arg(napi_env env, napi_value arg, void **data, size_t *lengt
            *data && *length && *length <= CN_MAX_PROFILE_BYTES;
 }
 
-static napi_value owned_json(napi_env env, char *json) {
-    if (!json) return error(env, "Native result unavailable");
+static napi_value json_string(napi_env env, char *json) {
     napi_value value;
     napi_status status = napi_create_string_utf8(env, json, NAPI_AUTO_LENGTH, &value);
     cn_json_free(json);
-    return status == napi_ok ? value : error(env, "Unable to return native result");
+    return status == napi_ok ? value : NULL;
+}
+
+static napi_value owned_json(napi_env env, char *json) {
+    if (!json) return error(env, "Native result unavailable");
+    napi_value value = json_string(env, json);
+    return value ? value : error(env, "Unable to return native result");
 }
 
 static napi_value inspect(napi_env env, napi_callback_info info) {
@@ -207,6 +212,62 @@ static napi_value trace_connection(napi_env env, napi_callback_info info) {
     return owned_json(env, pump_trace((uint64_t)id));
 }
 
+typedef struct {
+    napi_async_work work;
+    napi_deferred deferred;
+    CNTunHandle handle;
+    uint8_t kind;
+    char name[256];
+    size_t length;
+    char *json;
+} DnsWork;
+
+static void dns_execute(napi_env env, void *data) {
+    (void)env;
+    DnsWork *job = data;
+    job->json = cn_tun_dns_query_json(job->handle, (const uint8_t *)job->name, job->length, job->kind);
+}
+
+static void dns_complete(napi_env env, napi_status status, void *data) {
+    DnsWork *job = data;
+    napi_value result = job->json ? json_string(env, job->json) : NULL;
+    if (status == napi_ok && result) {
+        napi_resolve_deferred(env, job->deferred, result);
+    } else {
+        napi_value reason;
+        if (napi_create_string_utf8(env, "DNS query unavailable", NAPI_AUTO_LENGTH, &reason) == napi_ok)
+            napi_reject_deferred(env, job->deferred, reason);
+    }
+    napi_delete_async_work(env, job->work);
+    free(job);
+}
+
+static napi_value dns_query(napi_env env, napi_callback_info info) {
+    napi_value args[3], label, promise;
+    size_t count = 3, length;
+    double kind;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        napi_get_value_string_utf8(env, args[0], NULL, 0, &length) != napi_ok || !length || length > 255 ||
+        napi_get_value_double(env, args[1], &kind) != napi_ok || (kind != 1 && kind != 28 && kind != 12))
+        return error(env, "Invalid DNS query");
+    CNTunHandle handle = pump_running_handle();
+    if (!handle) return error(env, "No live TUN session");
+    DnsWork *job = calloc(1, sizeof(*job));
+    if (!job) return error(env, "Cannot allocate DNS query");
+    job->handle = handle;
+    job->kind = (uint8_t)kind;
+    if (napi_get_value_string_utf8(env, args[0], job->name, sizeof(job->name), &job->length) != napi_ok ||
+        job->length != length || strlen(job->name) != length ||
+        napi_create_string_utf8(env, "ClashNextDns", NAPI_AUTO_LENGTH, &label) != napi_ok ||
+        napi_create_promise(env, &job->deferred, &promise) != napi_ok ||
+        napi_create_async_work(env, NULL, label, dns_execute, dns_complete, job, &job->work) != napi_ok) {
+        free(job);
+        return error(env, "Cannot prepare DNS query");
+    }
+    if (napi_queue_async_work(env, job->work) != napi_ok) dns_complete(env, napi_generic_failure, job);
+    return promise;
+}
+
 static napi_value stop(napi_env env, napi_callback_info info) {
     napi_value result;
     pump_stop();
@@ -230,6 +291,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "snapshot", .method = snapshot },
         { .utf8name = "selectGroup", .method = select_group },
         { .utf8name = "traceConnection", .method = trace_connection },
+        { .utf8name = "dnsQuery", .method = dns_query },
         { .utf8name = "stop", .method = stop },
     };
     return napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods) == napi_ok

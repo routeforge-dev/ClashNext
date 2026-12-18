@@ -1,3 +1,5 @@
+import { DnsRequest } from './DnsQuery';
+
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
 export const COMMAND = '/vpn-command.json';
@@ -16,6 +18,7 @@ export interface Command {
   group: string;
   member: string;
   connection: number;
+  dns?: DnsRequest;
 }
 export interface Member { name: string; protocol: string; probe: number | null; handshake: number | null; ewma: number | null }
 export interface Group { name: string; kind: string; now: string; members: Member[] }

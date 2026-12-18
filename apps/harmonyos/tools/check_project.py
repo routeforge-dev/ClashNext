@@ -89,7 +89,7 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection'}
+    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection', 'dnsQuery'}
     assert (service.index('core.prepare(profile)') < service.index('this.checkedSnapshot()')
             < service.index('this.connection.create(config)') < service.index('core.start(fd)'))
     assert 'result.takeover.dns_enabled !== true' in service and 'result.takeover.tun_active !== true' in service
