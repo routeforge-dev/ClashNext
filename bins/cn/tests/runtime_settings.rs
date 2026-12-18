@@ -82,7 +82,7 @@ fn preview_and_revision_guard_cover_both_source_and_preferences() {
         if success { serde_json::from_slice::<Value>(&out.stdout).unwrap() } else { Value::Null }
     };
     let first = run(&["get"], true);
-    assert_eq!(first["settings"].as_object().unwrap().len(), 17);
+    assert_eq!(first["settings"].as_object().unwrap().len(), 24);
     assert_eq!(first["settings"]["mode"]["source"], "inherited");
     let token = first["revision"].as_str().unwrap();
     let preview = run(&["set", "mode", r#""global""#, "--preview"], true);
@@ -163,4 +163,49 @@ fn query_aaaa_uses_the_requested_record_type_even_over_ipv4() {
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["addresses"], json!(["2001:db8::7"]));
     assert_eq!(result["type"], "AAAA");
+}
+
+#[test]
+fn sniffer_and_tun_settings_validate_round_trip_and_inherit() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    let original = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+    fs::write(&profile, original).unwrap();
+    let run = |args: &[&str], ok: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .arg("profile")
+            .args(args)
+            .arg("--profile")
+            .arg(&profile)
+            .arg("--settings-file")
+            .arg(&settings)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok, "{}", String::from_utf8_lossy(&out.stderr));
+        if ok { serde_json::from_slice::<Value>(&out.stdout).unwrap() } else { Value::Null }
+    };
+    run(&["set", "tun.mtu", "1000"], false);
+    run(&["set", "tun.mtu", "9001"], false);
+    run(&["set", "sniffer.protocols", r#"["quic"]"#], false);
+    run(&["set", "sniffer.protocols", "[]"], false);
+
+    let s1 = run(&["set", "sniffer.enable", "true"], true);
+    assert_eq!(s1["effective"]["sniffer.enable"], true);
+    let s2 = run(&["set", "sniffer.protocols", r#"["tls"]"#], true);
+    assert_eq!(s2["effective"]["sniffer.protocols"], json!(["tls"]));
+    let s3 = run(&["set", "sniffer.skip-domain", r#"["*.local.test"]"#], true);
+    assert_eq!(s3["effective"]["sniffer.skip-domain"], json!(["*.local.test"]));
+    let s4 = run(&["set", "tun.mtu", "1500"], true);
+    assert_eq!(s4["effective"]["tun.mtu"], 1500);
+    let s5 = run(&["set", "tun.strict-route", "false"], true);
+    assert_eq!(s5["effective"]["tun.strict-route"], false);
+
+    let runtime = run(&["runtime"], true);
+    assert_eq!(runtime["effective"]["tun.mtu"], 1500);
+    assert_eq!(runtime["effective"]["sniffer.enable"], true);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), original);
+
+    run(&["set", "tun.mtu", "--inherit"], true);
+    assert_eq!(run(&["get", "tun.mtu"], true)["settings"]["tun.mtu"]["value"], 1420);
 }

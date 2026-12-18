@@ -1377,6 +1377,65 @@ pub(crate) fn import_mapping_cached(
         }
         dns.finish()?;
     }
+    if let Some(map) = root.optional::<Mapping>("sniffer")? {
+        let mut sniffer = Fields {
+            path: "sniffer".into(),
+            map,
+        };
+        if let Some(enable) = sniffer.optional("enable")? {
+            p.sniffer.enable = enable;
+        }
+        if let Some(protocols) = sniffer.optional::<Vec<String>>("protocols")? {
+            if protocols.is_empty() {
+                return Err(error("sniffer.protocols", "must contain at least one protocol"));
+            }
+            let mut normalized = Vec::with_capacity(protocols.len());
+            for raw in protocols {
+                let proto = raw.trim().to_ascii_lowercase();
+                if !matches!(proto.as_str(), "tls" | "http") {
+                    return Err(error("sniffer.protocols", "unsupported sniffer protocol"));
+                }
+                if !normalized.contains(&proto) {
+                    normalized.push(proto);
+                }
+            }
+            p.sniffer.protocols = normalized;
+        }
+        if let Some(domains) = sniffer.optional::<Vec<String>>("skip-domain")? {
+            for d in &domains {
+                if d.trim().is_empty() || d.len() > 255 || d.chars().any(char::is_control) {
+                    return Err(error("sniffer.skip-domain", "invalid skip-domain entry"));
+                }
+            }
+            p.sniffer.skip_domain = domains;
+        }
+        sniffer.finish()?;
+    }
+    if let Some(map) = root.optional::<Mapping>("tun")? {
+        let mut tun = Fields {
+            path: "tun".into(),
+            map,
+        };
+        if let Some(enable) = tun.optional("enable")? {
+            p.tun.enable = enable;
+        }
+        if let Some(mtu) = tun.optional::<u16>("mtu")? {
+            if !(1280..=9000).contains(&mtu) {
+                return Err(error("tun.mtu", "tun.mtu must be between 1280 and 9000"));
+            }
+            p.tun.mtu = mtu;
+        }
+        if let Some(v) = tun.optional("auto-route")? {
+            p.tun.auto_route = v;
+        }
+        if let Some(v) = tun.optional("auto-detect-interface")? {
+            p.tun.auto_detect_interface = v;
+        }
+        if let Some(v) = tun.optional("strict-route")? {
+            p.tun.strict_route = v;
+        }
+        tun.finish()?;
+    }
     p.controller_secret = root.optional("secret")?;
     let builtin_count = p.nodes.len();
     let mut names: HashMap<_, _> = p

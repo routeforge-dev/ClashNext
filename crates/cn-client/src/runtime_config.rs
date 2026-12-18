@@ -18,6 +18,8 @@ pub const SETTING_KEYS: &[&str] = &[
     "dns.listen", "dns.enhanced-mode", "dns.nameserver", "dns.direct-nameserver",
     "dns.default-nameserver", "dns.nameserver-policy", "dns.fake-ip-range",
     "dns.fake-ip-range6", "dns.fake-ip-filter", "dns.x-clashnext-exclude-simple-hostnames",
+    "sniffer.enable", "sniffer.protocols", "sniffer.skip-domain",
+    "tun.mtu", "tun.auto-route", "tun.auto-detect-interface", "tun.strict-route",
 ];
 
 /// Include provenance: inheriting and explicitly pinning the same value differ.
@@ -213,7 +215,18 @@ fn patch(settings: &Value) -> Result<Value, String> {
             "mode" => matches!(value.as_str(), Some("rule" | "global" | "direct")),
             "mixed-port" => value.as_u64().is_some_and(|p| (1..=65535).contains(&p)),
             "log-level" => matches!(value.as_str(), Some("silent" | "error" | "warning" | "info" | "debug")),
-            "ipv6" | "dns.enable" | "dns.ipv6" | "dns.x-clashnext-exclude-simple-hostnames" => value.is_boolean(),
+            "ipv6" | "dns.enable" | "dns.ipv6" | "dns.x-clashnext-exclude-simple-hostnames"
+            | "sniffer.enable" | "tun.auto-route" | "tun.auto-detect-interface" | "tun.strict-route" => value.is_boolean(),
+            "tun.mtu" => value.as_u64().is_some_and(|m| (1280..=9000).contains(&m)),
+            "sniffer.protocols" => value.as_array().is_some_and(|items| {
+                (1..=2).contains(&items.len())
+                    && items.iter().all(|v| matches!(v.as_str(), Some("tls" | "http")))
+            }),
+            "sniffer.skip-domain" => value.as_array().is_some_and(|items| {
+                items.len() <= 128 && items.iter().all(|v| {
+                    v.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 255 && !s.chars().any(char::is_control))
+                })
+            }),
             "dns.listen" => value.as_str().and_then(|s| s.parse::<std::net::SocketAddr>().ok())
                 .is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0),
             "dns.fake-ip-range" | "dns.fake-ip-range6" => valid_text(value),
@@ -229,6 +242,10 @@ fn patch(settings: &Value) -> Result<Value, String> {
         if !valid { return Err(format!("{INVALID}: unsupported field or value")); }
         if let Some(name) = key.strip_prefix("dns.") {
             result["dns"][name] = value.clone();
+        } else if let Some(name) = key.strip_prefix("sniffer.") {
+            result["sniffer"][name] = value.clone();
+        } else if let Some(name) = key.strip_prefix("tun.") {
+            result["tun"][name] = value.clone();
         } else {
             result[key.as_str()] = value.clone();
         }
@@ -302,6 +319,10 @@ pub fn compose_with_state(format: &str, source: &[u8], settings: &Value, base: O
     let effective = json!({"mode":ir.mode,"ipv6":ir.ipv6,"mixed-port":ir.mixed_port,
         "log-level":ir.log_level,"dns.enable":ir.dns.enable,"dns.ipv6":ir.dns.ipv6,
         "dns.enhanced-mode":if ir.dns.fake_ip_enabled {"fake-ip"} else {"redir-host"},
-        "dns.x-clashnext-exclude-simple-hostnames":ir.dns.exclude_simple_hostnames});
+        "dns.x-clashnext-exclude-simple-hostnames":ir.dns.exclude_simple_hostnames,
+        "sniffer.enable":ir.sniffer.enable,"sniffer.protocols":ir.sniffer.protocols,
+        "sniffer.skip-domain":ir.sniffer.skip_domain,"tun.mtu":ir.tun.mtu,
+        "tun.auto-route":ir.tun.auto_route,"tun.auto-detect-interface":ir.tun.auto_detect_interface,
+        "tun.strict-route":ir.tun.strict_route});
     Ok(RuntimeConfig { format, bytes, effective, ir })
 }

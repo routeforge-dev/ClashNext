@@ -1107,6 +1107,30 @@ fn default_tun_mtu() -> u16 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnifferConfig {
+    #[serde(default)]
+    pub enable: bool,
+    #[serde(default = "default_sniffer_protocols")]
+    pub protocols: Vec<String>,
+    #[serde(default)]
+    pub skip_domain: Vec<String>,
+}
+
+impl Default for SnifferConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            protocols: default_sniffer_protocols(),
+            skip_domain: Vec::new(),
+        }
+    }
+}
+
+fn default_sniffer_protocols() -> Vec<String> {
+    vec!["tls".to_string(), "http".to_string()]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IrProfile {
     #[serde(default = "default_profile_name")]
     pub name: String,
@@ -1128,6 +1152,8 @@ pub struct IrProfile {
     pub dns: DnsConfig,
     #[serde(default)]
     pub tun: TunConfig,
+    #[serde(default)]
+    pub sniffer: SnifferConfig,
     #[serde(default)]
     pub nodes: Vec<OutboundNode>,
     #[serde(default)]
@@ -1153,6 +1179,7 @@ impl Default for IrProfile {
             controller_secret: None,
             dns: DnsConfig::default(),
             tun: TunConfig::default(),
+            sniffer: SnifferConfig::default(),
             nodes: vec![
                 OutboundNode::direct(),
                 OutboundNode::reject(),
