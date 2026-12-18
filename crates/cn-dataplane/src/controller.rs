@@ -514,6 +514,16 @@ async fn dispatch_request(
                 "engine": runtime.engine_backend(),
             })),
         ),
+        ("GET", "/v2/dns/cache") | ("POST", "/v2/dns/cache/clear-upstreams") => {
+            if config.secret.is_none() { return ("403 Forbidden", None); }
+            if !req.body.is_empty() { return ("400 Bad Request", None); }
+            let Some(dns) = runtime.dns() else { return ("409 Conflict", None); };
+            let clear = req.method == "POST";
+            if clear { dns.network_changed(); }
+            let [v4, cap4, v6, cap6] = dns.fake_pool_usage();
+            ("200 OK", Some(json!({"upstreams_cleared":clear,
+                "ipv4":{"used":v4,"capacity":cap4},"ipv6":{"used":v6,"capacity":cap6}})))
+        }
         ("POST", "/v2/dns/query") => {
             if config.secret.is_none() { return ("403 Forbidden", None); }
             #[derive(serde::Deserialize)]
@@ -975,6 +985,19 @@ rules:
         assert_eq!(report["source"], "local");
         assert!(report["ttl"].is_null());
         let reverse = json!({"name":mapped.to_string(),"type":"reverse"});
+        let cache = "/v2/dns/cache";
+        let clear = "/v2/dns/cache/clear-upstreams";
+        assert_eq!(http_call(addr, "POST", clear, None, None).await.0, 401);
+        assert_eq!(http_call(addr, "POST", clear, auth, Some(&query)).await.0, 400);
+        let (code, usage) = http_call(addr, "GET", cache, auth, None).await;
+        assert_eq!(code, 200);
+        assert_eq!(usage["upstreams_cleared"], false);
+        assert_eq!(usage["ipv4"]["used"], 1);
+        assert_eq!(usage["ipv6"]["used"], 0);
+        let (code, cleared) = http_call(addr, "POST", clear, auth, None).await;
+        assert_eq!(code, 200);
+        assert_eq!(cleared["upstreams_cleared"], true);
+        assert_eq!(cleared["ipv4"], usage["ipv4"]);
         assert_eq!(http_call(addr, "POST", path, auth, Some(&reverse)).await.1["domain"], "cached.example");
         let blocked = json!({"name":"blocked.example", "type":"AAAA"});
         assert_eq!(http_call(addr, "POST", path, auth, Some(&blocked)).await.1["status"], "blocked");

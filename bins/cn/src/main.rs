@@ -209,6 +209,15 @@ enum ProfileAction {
 
 #[derive(Subcommand)]
 enum DnsAction {
+    /// Inspect Fake-IP usage; optionally retire bootstrap answers and pooled upstream sessions.
+    Cache {
+        #[arg(long)]
+        http_controller: String,
+        #[arg(long)]
+        secret: String,
+        #[arg(long)]
+        clear_upstreams: bool,
+    },
     /// Find the first address for a name through an explicit numeric resolver.
     Query {
         name: String,
@@ -1053,6 +1062,12 @@ fn run() -> Result<Option<Value>, String> {
         Command::Traffic(args) => live_cli::run_traffic(args),
         Command::Cui(args) => cui::run(args),
         Command::Tui(args) => tui::run(args),
+        Command::Dns(DnsAction::Cache { http_controller, secret, clear_upstreams }) => {
+            let controller = live_cli::ControllerArgs {
+                control: None, http_controller: Some(http_controller), secret: Some(secret),
+            };
+            live_cli::run_dns_cache(&controller, clear_upstreams)
+        }
         Command::Dns(DnsAction::Query { name, resolver, record_type, http_controller, secret }) => {
             if http_controller.is_some() {
                 let controller = live_cli::ControllerArgs { control: None, http_controller, secret };
