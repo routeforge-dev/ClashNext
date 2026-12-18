@@ -392,7 +392,14 @@ rules: []
 
         // Allocate 2 Fake-IP entries on the attached SharedDns and verify `cn_runtime_memory_warning` evicts them!
         let dns = unsafe { &*handle }.proxy_runtime.dns().unwrap();
-        let _ = dns.allocate_fake_ip("one.example", IpFamily::V4).unwrap();
+        let mapped = dns.allocate_fake_ip("one.example", IpFamily::V4).unwrap().to_string();
+        let ptr = unsafe { cn_runtime_dns_query_json(handle, mapped.as_ptr(), mapped.len(), 12) };
+        assert!(!ptr.is_null());
+        let report: serde_json::Value = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes()).unwrap();
+        unsafe { cn_json_free(ptr) };
+        assert_eq!(report["domain"], "one.example");
+        assert!(unsafe { cn_runtime_dns_query_json(handle, mapped.as_ptr(), mapped.len(), 2) }.is_null());
+        assert!(unsafe { cn_tun_dns_query_json(0, mapped.as_ptr(), mapped.len(), 12) }.is_null());
         let _ = dns.allocate_fake_ip("two.example", IpFamily::V6).unwrap();
         assert_eq!(dns.fake_ip_count(), 2);
 
