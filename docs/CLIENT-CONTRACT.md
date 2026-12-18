@@ -174,6 +174,12 @@ means inherit; false is an explicit value. Reset removes one key, not its siblin
 Recompose after subscription refresh, at launch and on profile reload. Never sync or
 log the derived profile: it can contain proxy passwords and controller credentials.
 
+- Native DNS edits preserve unrelated overrides and the source profile. Reject
+  stale revisions. A query uses the loaded policy, not an unsaved draft or a
+  setting that is pending reconnect.
+- Host overrides reject duplicate domains after case and trailing-dot normalization,
+  conflicting policy keys and cyclic aliases even with DNS off. Disabling DNS alone
+  does not require a working inherited upstream.
 - `dns.ipv6` controls AAAA queries and answers. `ipv6` independently permits IPv6
   candidates for node hostnames. Node AAAA lookup requires both; neither blocks an
   explicitly specified IPv6 address. The resolver transport family is independent.
