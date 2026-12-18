@@ -158,6 +158,99 @@ class FixtureInstrumentation : Instrumentation() {
         }
     }
 
+    private fun exerciseSelections() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val yaml = """
+            mode: rule
+            proxy-groups:
+              - {name: 入口, type: select, proxies: [DIRECT, REJECT]}
+              - {name: 备用, type: select, proxies: [REJECT, DIRECT]}
+            rules: ['MATCH,入口']
+        """.trimIndent()
+        fun profile(name: String) = Profile(0, yaml.encodeToByteArray(), org.json.JSONObject(),
+            sourceId = sourceDigest("document", "content://private/$name?token=not-for-storage"))
+        val first = profile("one")
+        val other = profile("two")
+        val preferences = RuntimePreferences(dir)
+        val path = java.io.File(dir, "selections-${first.sourceId}.json")
+        val reject = Command.Select("入口", "REJECT")
+        val backup = Command.Select("备用", "DIRECT")
+        val vpn = InstrumentVpnService()
+        fun open(runtime: RuntimeProfile, local: Boolean, data: ByteArray? = runtime.selections.data) =
+            if (local) NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, data)
+            else NativeProfile.open(vpn, runtime.bytes, 1500, data)
+        fun inspect(profile: Profile, local: Boolean, block: (Long, org.json.JSONObject) -> Unit) {
+            val runtime = RuntimePreferences(dir).compose(profile)
+            val session = Session(profile, local)
+            val handle = session.adoptHandle(open(runtime, local), runtime)
+            try {
+                val snapshot = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
+                    .contract(2, "live_runtime")
+                session.verifyStartup(runtime, snapshot)
+                block(handle, snapshot)
+            } finally { session.closeHandle() }
+        }
+        try {
+            val before = preferences.selections(first)
+            inspect(first, true) { handle, snapshot ->
+                check(snapshot.currentMember("入口") == "DIRECT")
+                check(runCatching { preferences.commitSelection(first, before, reject) { snapshot } }
+                    .exceptionOrNull() is SettingsConflict)
+                check(NativeProfile.localSelect(handle, "入口".encodeToByteArray(), "REJECT".encodeToByteArray()) == 0)
+                val switched = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                check(switched.currentMember("入口") == "REJECT" && !path.exists())
+                val pinned = preferences.commitSelection(first, before, reject) { switched }
+                check(pinned.members == mapOf("入口" to "REJECT"))
+                check(NativeProfile.localSelect(handle, "备用".encodeToByteArray(), "DIRECT".encodeToByteArray()) == 0)
+                val second = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                check(runCatching { preferences.commitSelection(first, before, backup) { second } }
+                    .exceptionOrNull() is SettingsConflict)
+                check(runCatching { preferences.commitSelection(other, pinned, backup) { second } }
+                    .exceptionOrNull() is SettingsConflict)
+                preferences.commitSelection(first, pinned, backup) { second }
+                preferences.commitSelection(other, preferences.selections(other), backup) { second }
+                check(NativeProfile.localSelect(handle, "入口".encodeToByteArray(), "DIRECT".encodeToByteArray()) == 0)
+                val temporary = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                check(temporary.currentMember("入口") == "DIRECT")
+                check(runCatching { Session(first, true).verifyStartup(preferences.compose(first), temporary) }
+                    .exceptionOrNull() is SelectionFailure)
+            }
+            check("private" !in path.readText() && "token" !in path.readText() && "rules" !in path.readText())
+            check(android.system.Os.stat(path.path).st_mode and 63 == 0)
+            val updated = editedProfile(first, "# refreshed\n$yaml").first
+            val removed = editedProfile(first, yaml.replace("[DIRECT, REJECT]", "[DIRECT]")).first
+            for (local in listOf(true, false)) {
+                val stale = preferences.compose(removed)
+                check(open(stale, local) == 0L)
+                check(open(stale, local, ByteArray(65537)) == 0L)
+                inspect(updated, local) { _, snapshot ->
+                    check(snapshot.currentMember("入口") == "REJECT" && snapshot.currentMember("备用") == "DIRECT")
+                }
+            }
+            inspect(other, true) { _, snapshot ->
+                check(snapshot.currentMember("入口") == "DIRECT" && snapshot.currentMember("备用") == "DIRECT")
+            }
+            val reviewed = preferences.selections(removed)
+            check(runCatching { preferences.commitSelection(updated, reviewed, null) { null } }
+                .exceptionOrNull() is SettingsConflict)
+            preferences.commitSelection(removed, reviewed, null) { null }
+            inspect(removed, true) { _, snapshot -> check(snapshot.currentMember("备用") == "REJECT") }
+            check(preferences.selections(other).members == mapOf("备用" to "DIRECT"))
+            for (invalid in listOf("""{"入口":"REJECT","入口":"DIRECT"}""", """{"入口":false}""", "x".repeat(65537))) {
+                path.writeText(invalid)
+                val broken = preferences.selections(first)
+                check(broken.members == null && runCatching { preferences.compose(first) }.exceptionOrNull() is SelectionFailure)
+                check(preferences.commitSelection(first, broken, null) { null }.members == emptyMap<String, String>())
+            }
+            val stale = preferences.selections(first)
+            val replacement = java.io.File(dir, "replacement").apply { writeText("""{"入口":"REJECT"}""") }
+            android.system.Os.rename(replacement.path, path.path)
+            check(runCatching { preferences.commitSelection(first, stale, null) { null } }.exceptionOrNull() is SettingsConflict)
+            check(preferences.selections(first).members == mapOf("入口" to "REJECT"))
+        } finally { dir.deleteRecursively() }
+    }
+
     private fun exerciseDns() = kotlinx.coroutines.runBlocking {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
@@ -174,7 +267,8 @@ class FixtureInstrumentation : Instrumentation() {
         suspend fun inspect(block: suspend (Session, Long) -> Unit) {
             val runtime = preferences.compose(source)
             val session = Session(source, local = true)
-            val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled))
+            val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
+                runtime.dnsEnabled, runtime.selections.data), runtime)
             try { block(session, handle) } finally { session.closeHandle() }
             check(session.queryDns("v4.example", DnsKind.A) == null)
         }
@@ -328,6 +422,7 @@ class FixtureInstrumentation : Instrumentation() {
             model.inspect(uri)
         }
         awaitIdle()
+        val importedSource = checkNotNull(model.profile?.sourceId)
         val manual = "# 手工修改\r\nmode: 'rule' # keep\r\n" + payload.decodeToString()
         val changed = manual.replaceFirst("'rule'", "'global'")
         runOnMainSync {
@@ -433,7 +528,7 @@ class FixtureInstrumentation : Instrumentation() {
         }
         runOnMainSync { model.saveManaged(checkNotNull(model.profile)) }
         awaitIdle()
-        runOnMainSync { check(model.profile?.managedRevision?.length == 64) }
+        runOnMainSync { check(model.profile?.managedRevision?.length == 64 && model.profile?.sourceId == importedSource) }
         val saved = java.io.File(directory, "profile.yaml")
         check(saved.readBytes().contentEquals(changed.encodeToByteArray()))
         runOnMainSync { model.openManaged() }
@@ -452,7 +547,10 @@ class FixtureInstrumentation : Instrumentation() {
         awaitIdle()
         runOnMainSync { model.resolve(true) }
         awaitIdle()
-        runOnMainSync { check(checkNotNull(model.connectableProfile).bytes.contentEquals(payload)) }
+        runOnMainSync {
+            val reopened = checkNotNull(model.connectableProfile)
+            check(reopened.bytes.contentEquals(payload) && reopened.sourceId == importedSource)
+        }
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
     }
 
@@ -563,6 +661,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
                 exerciseDns()
+                exerciseSelections()
                 exerciseFields()
                 val old = Profile(0, payload.copyOf(), org.json.JSONObject())
                 val text = payload.decodeToString()

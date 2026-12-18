@@ -230,6 +230,12 @@ def main():
     click('切换 A 的成员', scroll=True)
     click('DIRECT')
     app('当前成员 DIRECT')
+    click('保存 A 的当前成员', scroll=True)
+    app('跟随订阅 → DIRECT')
+    click('取消')
+    click('保存 A 的当前成员', scroll=True)
+    click('确认保存')
+    app('下次连接 / DIRECT', scroll=True)
     for name, dark in [('浅色', False), ('深色', True)]:
         open_tools()
         click(name)
@@ -256,6 +262,11 @@ def main():
     app('VPN 已停止')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
                  'normal connect action after disconnect')
+    click('策略')
+    app('A → DIRECT', scroll=True)
+    click('清除本订阅的选择', scroll=True)
+    click('确认清除')
+    app('已清除本订阅的选择', scroll=True)
     click('请求')
     app('连接 VPN 后可查看实时连接')
 
