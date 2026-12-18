@@ -117,6 +117,8 @@ using var runtime = new Runtime();
 await runtime.Start(profile, sandbox: true);
 using var child = Process.GetProcessById(runtime.Pid);
 var snapshot = await runtime.Snapshot(); Require((string?)snapshot["mode"] == "rule", "rule mode");
+Require((await runtime.QueryDns("cached.example", "A")).status == "dns_unavailable",
+    "running without attached DNS must not resolve through Windows");
 await runtime.Mode("direct"); Require((string?)(await runtime.Snapshot())["mode"] == "direct", "mode mutation");
 await runtime.Mode("rule"); await runtime.Select("Local", "REJECT");
 Require((string?)(await runtime.Trace("localhost"))["final_action"] == "reject", "reject trace");
@@ -141,6 +143,9 @@ using (var proxy = new TcpClient())
 await serve;
 snapshot = await runtime.Snapshot(); Require((ulong)snapshot["traffic"]!["bytes_downloaded"]! > 0, "real byte counters");
 runtime.Dispose(); Require(child.WaitForExit(4000), "supervised stop");
+try { await runtime.QueryDns("cached.example", "A"); throw new Exception("offline DNS query accepted"); }
+catch (InvalidOperationException) { }
+await VerifyDns(profile);
 Require(!Presentation.Alias("https://token@host/path", "Group").Contains("token"), "redaction");
 string directory = Directory.CreateTempSubdirectory().FullName;
 try
@@ -215,6 +220,37 @@ try
 }
 finally { Directory.Delete(directory, true); }
 return 0;
+
+static async Task VerifyDns(string profile)
+{
+    using var resolver = new Runtime();
+    await resolver.Start(profile, sandbox: true, port: 0, enableDns: true);
+    var a = await resolver.QueryDns("cached.example", "A");
+    Require(a is { status: "ok", source: "local", addresses: ["192.0.2.44"], ttl: null, fake_ip: null }, "local A lookup");
+    var v6 = await resolver.QueryDns("cached-v6.example", "AAAA");
+    Require(v6 is { status: "ok", source: "local", addresses: ["2001:db8::44"], fake_ip: null }, "local AAAA lookup");
+    Require((await resolver.QueryDns("cached.example", "AAAA")) is { status: "no_records", addresses: [] },
+        "empty address family must not fall back to another resolver");
+    Require((await resolver.QueryDns("198.18.0.42", "reverse")) is { status: "ok", domain: null }, "unmapped Fake-IP");
+    Require((await resolver.QueryDns("cached.example", "reverse")).status == "invalid_query", "not a Fake-IP literal");
+    var pool = (await resolver.Snapshot())["takeover"]!["fake_ip_pool"]!;
+    Require((int)pool["ipv4_used"]! == 0 && (int)pool["ipv6_used"]! == 0, "queries allocated Fake-IP entries");
+
+    // Only a client DNS packet creates this mapping. The controller must see the same pool.
+    using var udp = new UdpClient(AddressFamily.InterNetwork);
+    udp.Connect(resolver.DnsListener!);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    byte[] query = [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 116, 117, 110,
+        4, 116, 101, 115, 116, 0, 0, 1, 0, 1]; // tun.test A
+    await udp.SendAsync(query, timeout.Token);
+    var reply = (await udp.ReceiveAsync(timeout.Token)).Buffer;
+    Require(reply.Length >= query.Length + 16 && reply[7] == 1 && reply[^4] == 198 && reply[^3] is 18 or 19,
+        "missing synthesized DNS response");
+    var address = new IPAddress(reply.AsSpan(reply.Length - 4)).ToString();
+    var reverse = await resolver.QueryDns(address, "reverse");
+    Require(reverse.domain == "tun.test" && Presentation.DnsResult(reverse).Contains("tun.test"), "shared Fake-IP reverse result");
+    Require((int)(await resolver.Snapshot())["takeover"]!["fake_ip_pool"]!["ipv4_used"]! == 1, "reverse mutated the pool");
+}
 
 static async Task VerifyModes(string directory, byte[] original)
 {

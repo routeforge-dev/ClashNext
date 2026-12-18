@@ -1,4 +1,13 @@
 mode: rule
+hosts:
+  cached.example: 192.0.2.44
+  cached-v6.example: '2001:db8::44'
+dns:
+  enable: true
+  listen: '127.0.0.1:0'
+  enhanced-mode: fake-ip
+  nameserver: ['127.0.0.1:5353']
+  direct-nameserver: ['127.0.0.1:5353']
 proxy-groups:
   - name: Local
     type: select

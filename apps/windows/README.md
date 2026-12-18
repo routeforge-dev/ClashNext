@@ -8,6 +8,10 @@ The console launches its adjacent `cn.exe proxy serve` in a kill-on-close Window
 
 The window and tray share the selected profile’s SHA-256 prefix, current mode, group selection and traffic rates. The window reads the v2 snapshot every two seconds. The active chain comes from an active connection. An em dash indicates a missing observation. Rule evaluation duration is unavailable in the contract. A target trace shows the live controller’s routing decision for that input. Raw profiles, paths, controller diagnostics and bearer tokens are excluded from telemetry. Custom group and node names use stable display aliases so credentials embedded in a name stay private.
 
+In **高级功能 → DNS 查询与 Fake-IP 池**, select **下次连接时启用配置中的 DNS 监听（仅回环）** before connecting to use profile DNS with the local proxy. This opens the profile’s loopback UDP/TCP DNS listener for that session only; it does not change Windows DNS settings. The profile must enable DNS and its listen port must be available. Wintun uses its own resolver without this listener. Without a resolver the connected client reports DNS unavailable, separately from a stopped runtime.
+
+Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-IP 反查** only looks up an existing mapping in this session, not a PTR record. Diagnostics never allocate Fake-IPs, contact a user-supplied resolver or fall back to Windows DNS.
+
 **临时切换** in the policy view, bottom bar and tray changes only the current session. Choose **保存并应用** in the policy view or **保存当前模式** in either shortcut to keep the mode for future connections across profiles. The saved preference and running mode are shown separately. While disconnected, **保存模式** takes effect on the next connection and **恢复跟随订阅** removes only the mode preference. None of these actions edits the subscription or grants system proxy or TUN access.
 
 If the profile or settings changed outside the app, the save is refused. Disconnect, use **设置 → 重新读取偏好** and review the current profile before saving again. An unconfirmed result is not a successful save: check both readings before retrying.
