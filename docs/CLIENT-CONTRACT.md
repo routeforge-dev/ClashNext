@@ -2,6 +2,12 @@
 
 `crates/cn-client` defines the shared JSON contract consumed by `bins/cn` (`cn profile inspect`, `cn profile diff`, `cn rules explain`, `cn trace`, `cn status`, `cn mode`, `cn groups`, `cn nodes`, `cn connections`, `cn traffic`, and `cn latency`), terminal/desktop controllers, and native host clients (`crates/cn-ffi`, `apps/apple`, and `apps/android`).
 
+Authenticated POST /v2/dns/query accepts only name and type (A, AAAA or reverse).
+It uses the attached DNS policy and never accepts a client-selected upstream.
+Real addresses and an existing same-family Fake-IP are separate; reverse reads
+the current mapping without creating or refreshing one. A blocked AAAA reports
+blocked before any lookup. No records and local answers have no upstream TTL.
+DNS unavailable, timeout and resolution failure are distinct from an empty list.
 ## 1. Design Principles
 
 1. **Single Rust Source of Truth**: Profile size limits, SHA-256 identity hashing, format parsing, rule evaluation, and error classification live in `cn-client` rather than being duplicated in Swift, Kotlin, or CLI wrappers.
