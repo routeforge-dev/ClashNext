@@ -231,7 +231,7 @@ mod tests {
     }
 
     #[tokio::test]
-    fn dns_replacement_preserves_manual_reject_or_leaves_preferences_untouched() {
+    async fn dns_replacement_preserves_manual_reject_or_leaves_preferences_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let source = "proxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(next.runtime.snapshot_v2_typed(false).groups["Main"].now, "REJECT");
     }
 
-    #[test]
+    #[tokio::test]
     async fn mode_refresh_rebases_only_mode_and_undo_checks_exact_file_revision() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
