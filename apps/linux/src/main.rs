@@ -62,8 +62,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if !addr.ip().is_loopback() { return Err(USAGE.into()); }
     let executor = tokio::runtime::Runtime::new()?;
     let (runtime, server) = executor.block_on(async {
-        let runtime = ProxyRuntime::from_profile(&ir)
-            .map_err(|_| io::Error::other("Unsupported runtime profile"))?;
+        let runtime = if headless {
+            ProxyRuntime::from_profile(&ir).map_err(|_| io::Error::other("Unsupported runtime profile"))?
+        } else {
+            dns::local_runtime(&ir).map_err(io::Error::other)?
+        };
         let server =
             MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await?;
         Ok::<_, io::Error>((runtime, server))

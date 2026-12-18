@@ -402,7 +402,7 @@ def connect(uid=UID, gid=GID):
 @contextlib.contextmanager
 def worker():
     with connect() as stream:
-        assert exact(stream, 4) == b"CNT1"
+        assert exact(stream, 4) == b"CNT2"
         unit = run("systemctl", "list-units", "--state=running", "--no-legend", "--plain",
                    NAME + "@*.service").split()[0]
         pid = int(run("systemctl", "show", unit, "-p", "MainPID", "--value"))
@@ -422,6 +422,49 @@ def routes():
 def restored(before):
     assert routes() == before, routes()
     assert "cnxt0" not in ip("link", "show")
+
+
+def dns_query(stream, *args):
+    stream.sendall(b"Q" + frame(json.dumps(args).encode()))
+    return json.loads(response(stream))
+
+
+def diagnostics(stream, log, dns_logs):
+    upstream, stub = dns_logs
+    pool = snapshot(stream)["takeover"]["fake_ip_pool"]
+    # Deliberately leave a query frame incomplete until the TUN has forwarded
+    # TCP and UDP in both families. Blocking the pump would deadlock this test.
+    stream.sendall(b"Q\0\0")
+    traffic(log, True)
+    stream.sendall(frame(b'["inspect.corp.test","AAAA"]')[2:])
+    v6 = json.loads(response(stream))
+    assert v6["source"] == "nameserver_policy" and v6["addresses"] == ["2001:db8::3"], v6
+    assert v6["type"] == "AAAA" and v6["ttl"] == 0 and v6["fake_ip"] is None
+    assert dns_counts(upstream) == Counter([3]) and not dns_counts(stub)
+    name = "inspect.main.test"
+    v4 = dns_query(stream, name, "A")
+    assert v4["source"] == "upstream" and v4["addresses"] == ["192.0.2.2"], v4
+    assert v4["status"] == "ok" and v4["elapsed_ms"] >= 0 and v4["fake_ip"] is None
+    assert dns_counts(upstream) == Counter([2]) and not dns_counts(stub)
+    assert dns_query(stream, name, "A", "127.0.0.53:53")["status"] == "invalid_query"
+    assert dns_query(stream, name, "reverse")["status"] == "invalid_query"
+    assert dns_query(stream, "198.18.0.1", "reverse")["domain"] is None
+    assert snapshot(stream, b"S")["takeover"]["fake_ip_pool"] == pool
+    # Only normal intercepted DNS traffic may create this mapping.
+    question = b"\x07inspect\x04main\x04test\0" + struct.pack("!HH", 1, 1)
+    query = os.urandom(2) + struct.pack("!5H", 0x100, 1, 0, 0, 0) + question
+    with inside(HOST, UID, GID):
+        packet = dns_exchange(DNS_PEER, socket.SOCK_DGRAM, query)
+    fake = socket.inet_ntop(socket.AF_INET, packet[-4:])
+    reverse = dns_query(stream, fake, "reverse")
+    assert reverse["domain"] == name and reverse["source"] == "fake_ip_pool", reverse
+    assert not dns_counts(upstream) and not dns_counts(stub)
+    real = dns_query(stream, name, "A")
+    assert real["fake_ip"] == fake and real["addresses"] == ["192.0.2.2"]
+    assert dns_counts(upstream) == Counter([2]) and not dns_counts(stub)
+    used = snapshot(stream, b"S")["takeover"]["fake_ip_pool"]
+    assert used["ipv4_used"] == pool["ipv4_used"] + 1 and used["ipv6_used"] == pool["ipv6_used"]
+    print("Worker DNS diagnostics: split A/AAAA, read-only Fake-IP and concurrent TUN passed", flush=True)
 
 
 def exercise(log, dns_logs):
@@ -455,6 +498,12 @@ def exercise(log, dns_logs):
             assert response(stream) == b"!network"
         restored(foreign)
         ip(family, args[0], "del", *args[1:])
+    restored(before)
+    with worker() as (stream, _):
+        fake_profile = profile.replace(b"redir-host", b"fake-ip")
+        stream.sendall(b"\0" + frame(fake_profile) + frame(b'["rule",[["Local policy","DIRECT"]]]'))
+        diagnostics(stream, log, dns_logs)
+        stream.sendall(b"X")
     restored(before)
     for stop in ("normal", "eof", "bad-control", "lost-route", "kill"):
         with worker() as (stream, pid):
