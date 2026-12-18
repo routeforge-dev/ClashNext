@@ -691,7 +691,7 @@ impl ProxyRuntime {
             let roots = self.tls_roots.read();
             Arc::new(OutboundTable::from_profile_with_roots(profile, &roots)?)
         };
-        self.swap_compiled_policy(profile, rules, outbounds)
+        self.swap_compiled_policy(profile, rules, outbounds, None)
     }
 
     /// Atomically swaps in a memory-mapped `CNRB` v1 rule table and updated outbounds.
@@ -716,7 +716,28 @@ impl ProxyRuntime {
             )?)
         };
         Self::validate_rule_targets(&rules, &outbounds)?;
-        self.swap_compiled_policy(profile, rules, outbounds)
+        self.swap_compiled_policy(profile, rules, outbounds, None)
+    }
+
+    /// Explicit subscription switch. Never carry the previous host's choices across scopes.
+    pub fn reload_subscription(&self, profile: &IrProfile, cnrb: Option<&Path>,
+                               pins: BTreeMap<String, String>) -> Result<(), RuntimeError> {
+        self.allow_profile_reload()?;
+        if profile.allow_lan {
+            return Err(ConfigError::new("profile.allow-lan", "proxy listener must be loopback").into());
+        }
+        let (rules, outbounds) = if let Some(path) = cnrb {
+            let rules = RuleTable::mmap_cnrb(path, true)?;
+            let outbounds = OutboundTable::from_all_outbounds_with_roots(profile, &self.tls_roots.read())?;
+            Self::validate_rule_targets(&rules, &outbounds)?;
+            (rules, outbounds)
+        } else {
+            let (dir, geoip, geosite) = self.rule_assets.read().clone();
+            let catalog = RuleCatalog::from_profile(profile, dir.as_deref(), geoip.as_deref(), geosite.as_deref())?;
+            (RuleTable::compile_profile(profile, &catalog)?,
+             OutboundTable::from_profile_with_roots(profile, &self.tls_roots.read())?)
+        };
+        self.swap_compiled_policy(profile, Arc::new(rules), Arc::new(outbounds), Some(pins))
     }
 
     fn swap_compiled_policy(
@@ -724,6 +745,7 @@ impl ProxyRuntime {
         profile: &IrProfile,
         rules: Arc<RuleTable>,
         outbounds: Arc<OutboundTable>,
+        pins: Option<BTreeMap<String, String>>,
     ) -> Result<(), RuntimeError> {
         #[cfg(feature = "direct_edition")]
         if self.policy.load().outbounds.tail().is_some() {
@@ -743,7 +765,7 @@ impl ProxyRuntime {
             let mut selections = self.selections.write();
             let mut next = outbounds.default_selections();
             let manual = self.manual_groups.read();
-            for (group, previous_member) in selections.iter() {
+            for (group, previous_member) in selections.iter().take(if pins.is_some() { 0 } else { selections.len() }) {
                 if manual.contains(group) {
                     if outbounds.validate_selection(group, previous_member).is_ok() {
                         next.insert(group.clone(), previous_member.clone());
@@ -768,6 +790,16 @@ impl ProxyRuntime {
             drop(manual);
             let context = self.network_context();
             next.extend(outbounds.network_selections(context.as_deref()));
+            let new_manual = if let Some(pins) = pins {
+                let mut groups = std::collections::BTreeSet::new();
+                for (group, member) in pins {
+                    outbounds.validate_selection(&group, &member).map_err(|_|
+                        ConfigError::new("proxy-groups", "saved selection unavailable"))?;
+                    groups.insert(group.clone());
+                    next.insert(group, member);
+                }
+                Some(groups)
+            } else { None };
             // Last fallible step: existing listener/TUN clones share this policy.
             // Block bootstrap readers until the matching empty cache is ready.
             let dns = self.dns.read();
@@ -782,7 +814,11 @@ impl ProxyRuntime {
                 _ => BootstrapDns::from_dns_config(&BootstrapDns::node_config(profile), &self.tls_roots.read()),
             });
             self.telemetry.ensure_nodes(outbounds.proxy_node_names());
-            self.manual_groups.write().retain(|group| next.contains_key(group));
+            if let Some(groups) = new_manual {
+                *self.manual_groups.write() = groups;
+            } else {
+                self.manual_groups.write().retain(|group| next.contains_key(group));
+            }
             *selections = next;
             self.set_routing_mode(profile.mode);
             let rule_count = rules.header().rule_count;

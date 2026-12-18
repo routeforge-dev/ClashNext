@@ -150,6 +150,11 @@ Windows keeps a temporary switch separate from saving a member. It checks both
 the accepted revision and the live member before confirming a save. With the
 host stopped, cn clear-selections --profile FILE --state-dir DIR --selection-id ID
 removes only that scope without opening a listener or starting a tunnel.
+Native hosts pass a private JSON object of unique group/member pairs (64 KiB
+maximum) to cn_runtime_open_with_selections or cn_tun_open_with_protect_and_selections.
+Invalid choices fail before listener or packet processing starts. A host switching
+subscriptions uses cn_runtime_reload_with_selections with the destination's choices;
+NULL/0 clears old choices. Failed reload leaves the active policy and pins intact.
 In the CUI candidate pane or TUI node pane, F8 reviews a durable selection.
 Confirm with y or cancel with Esc. Enter keeps the existing session-only behavior.
 Native hosts can call `cn_profile_settings_json` with the reviewed source and
