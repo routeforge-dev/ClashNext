@@ -1,0 +1,173 @@
+//! End-to-end CLI tests for opt-in MITM CA lifecycle, per-host control, and revocation (4.4 / F3).
+
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    process::{Child, Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Daemon(Child);
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn run_cn(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn ctrl_req(ctrl: SocketAddr, method: &str, path: &str, secret: &str, body: Option<&str>) -> (u16, Value) {
+    let mut s = TcpStream::connect_timeout(&ctrl, WAIT).unwrap();
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    let payload = body.unwrap_or("");
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: {ctrl}\r\nAuthorization: Bearer {secret}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+    .unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    let (head, body_str) = raw.split_once("\r\n\r\n").unwrap();
+    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let json = if body_str.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(body_str).unwrap()
+    };
+    (status, json)
+}
+
+#[test]
+fn mitm_ca_init_per_host_toggle_and_revocation_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca_dir = dir.path().join("mitm-ca");
+    let ca_str = ca_dir.to_str().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    fs::write(&profile, "mixed-port: 0\nrules:\n  - MATCH,DIRECT\n").unwrap();
+
+    // 1. Uninitialized -> init -> duplicate init rejected -> status reports fingerprint only.
+    let st0 = run_cn(&["mitm", "status", "--state-dir", ca_str]);
+    assert!(st0.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&st0.stdout).unwrap()["status"], "uninitialized");
+
+    let init = run_cn(&["mitm", "init", "--state-dir", ca_str]);
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    let init_doc: Value = serde_json::from_slice(&init.stdout).unwrap();
+    assert_eq!(init_doc["status"], "initialized");
+    assert_eq!(init_doc["key_protected"], true);
+    let fp = init_doc["fingerprint_sha256"].as_str().unwrap().to_owned();
+    assert_eq!(fp.len(), 64);
+    assert!(!init_doc.to_string().contains("PRIVATE KEY"));
+
+    let dup = run_cn(&["mitm", "init", "--state-dir", ca_str]);
+    assert!(!dup.status.success());
+
+    // 2. Bare wildcard is rejected at startup.
+    let bad = run_cn(&[
+        "proxy",
+        "serve",
+        "--profile",
+        profile.to_str().unwrap(),
+        "--listen",
+        "127.0.0.1:0",
+        "--mitm-ca-dir",
+        ca_str,
+        "--mitm-host",
+        "*",
+    ]);
+    assert!(!bad.status.success());
+
+    // 3. Explicit per-host MITM enables capabilities.mitm and /v2/mitm toggle.
+    let secret = "mitm-secret";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args([
+            "proxy",
+            "serve",
+            "--profile",
+            profile.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+            "--http-controller",
+            "127.0.0.1:0",
+            "--controller-secret",
+            secret,
+            "--sandbox-loopback",
+            "--mitm-ca-dir",
+            ca_str,
+            "--mitm-host",
+            "api.mitm.test",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let daemon = Daemon(child);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok() {
+            let _ = tx.send(line);
+        }
+    });
+    let ready: Value = serde_json::from_str(&rx.recv_timeout(WAIT).unwrap()).unwrap();
+    let ctrl: SocketAddr = ready["http_controller"].as_str().unwrap().parse().unwrap();
+
+    let (code, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
+    assert_eq!(code, 200);
+    assert_eq!(snap["capabilities"]["mitm"], true);
+
+    let (code, mitm_doc) = ctrl_req(ctrl, "GET", "/v2/mitm", secret, None);
+    assert_eq!(code, 200);
+    assert_eq!(mitm_doc["configured"], true);
+    assert_eq!(mitm_doc["enabled"], true);
+    assert_eq!(mitm_doc["fingerprint_sha256"], fp);
+    assert_eq!(mitm_doc["hosts"], serde_json::json!(["api.mitm.test"]));
+
+    // Reject bare wildcard update via controller.
+    let (code, _) = ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"hosts":["*"]}"#));
+    assert_eq!(code, 400);
+
+    // Disable MITM via controller -> capabilities.mitm becomes false.
+    let (code, off) = ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"enabled":false}"#));
+    assert_eq!(code, 200);
+    assert_eq!(off["enabled"], false);
+    let (_, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
+    assert_eq!(snap["capabilities"]["mitm"], false);
+    drop(daemon);
+
+    // 4. Revoke deletes private key and blocks subsequent proxy startup.
+    let rev = run_cn(&["mitm", "revoke", "--state-dir", ca_str]);
+    assert!(rev.status.success());
+    let rev_doc: Value = serde_json::from_slice(&rev.stdout).unwrap();
+    assert_eq!(rev_doc["status"], "revoked");
+    assert_eq!(rev_doc["revoked_sha256"], fp);
+
+    let blocked = run_cn(&[
+        "proxy",
+        "serve",
+        "--profile",
+        profile.to_str().unwrap(),
+        "--listen",
+        "127.0.0.1:0",
+        "--mitm-ca-dir",
+        ca_str,
+        "--mitm-host",
+        "api.mitm.test",
+    ]);
+    assert!(!blocked.status.success());
+}

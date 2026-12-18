@@ -137,6 +137,28 @@ enum Command {
     /// Zero-knowledge `CNS1` encrypted vault push, pull, and loopback sync server.
     #[command(subcommand)]
     Sync(SyncAction),
+    /// Manage opt-in local MITM CA lifecycle (generate, inspect, revoke).
+    #[command(subcommand)]
+    Mitm(MitmAction),
+}
+
+#[derive(Subcommand)]
+enum MitmAction {
+    /// Generate a new Ed25519 MITM Root CA with 0600 private key protection.
+    Init {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+    /// Show MITM CA status and SHA-256 fingerprint without revealing private keys.
+    Status {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+    /// Revoke and delete the MITM CA and zero-overwrite its private key.
+    Revoke {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -454,6 +476,12 @@ struct Proxy {
     /// Restrict `DIRECT` routes and bootstrap DNS fallback to loopback addresses for deterministic sandboxing.
     #[arg(long)]
     sandbox_loopback: bool,
+    /// Directory containing an initialized MITM CA (`cn mitm init`); default off.
+    #[arg(long, requires = "mitm_hosts")]
+    mitm_ca_dir: Option<PathBuf>,
+    /// Authorized MITM hostname or `*.suffix` pattern (repeatable, never bare `*`).
+    #[arg(long = "mitm-host", requires = "mitm_ca_dir")]
+    mitm_hosts: Vec<String>,
     /// Supervised Wintun session. Requires a job-bound host on stdin.
     #[cfg(windows)]
     #[arg(long, hide = true, requires = "http_controller", conflicts_with_all = ["enable_dns", "refresh_providers"])]
@@ -1210,6 +1238,15 @@ fn run() -> Result<Option<Value>, String> {
                 .map_err(|e| format!("invalid rewrite plan: {e}"))?;
                 Some(Arc::new(compiled))
             };
+            let mitm_authority = match &args.mitm_ca_dir {
+                Some(dir) => {
+                    if args.engine != CliEngine::RustNative {
+                        return Err("MITM requires --engine rust-native".into());
+                    }
+                    Some(cn_dataplane::mitm::MitmAuthority::load(dir, &args.mitm_hosts).map_err(|e| e.to_string())?)
+                }
+                None => None,
+            };
             let state = args
                 .state_dir
                 .clone()
@@ -1417,6 +1454,7 @@ fn run() -> Result<Option<Value>, String> {
                         }
                         runtime.set_sniff_enabled(args.sniff);
                         runtime.set_kill_switch(args.kill_switch);
+                        runtime.set_mitm_authority(mitm_authority.clone());
                         // The desktop engine keeps the bounded request log (`cn requests`).
                         runtime.set_request_log_enabled(true);
                         // Desktop hosts own the probe sockets; true only where a backend exists.
@@ -1630,6 +1668,24 @@ fn run() -> Result<Option<Value>, String> {
             Ok(None)
         }
         Command::Sync(action) => run_sync(action),
+        Command::Mitm(action) => match action {
+            MitmAction::Init { state_dir } => {
+                let info = cn_dataplane::mitm::init_ca(&state_dir).map_err(|e| e.to_string())?;
+                Ok(Some(json!({
+                    "status": "initialized",
+                    "fingerprint_sha256": info.fingerprint_sha256,
+                    "cert_der_path": info.cert_der_path.display().to_string(),
+                    "cert_pem_path": info.cert_pem_path.display().to_string(),
+                    "key_protected": info.key_protected,
+                })))
+            }
+            MitmAction::Status { state_dir } => {
+                cn_dataplane::mitm::ca_status(&state_dir).map_err(|e| e.to_string()).map(Some)
+            }
+            MitmAction::Revoke { state_dir } => {
+                cn_dataplane::mitm::revoke_ca(&state_dir).map_err(|e| e.to_string()).map(Some)
+            }
+        },
     }
 }
 
