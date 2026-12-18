@@ -11,6 +11,16 @@ public sealed class DnsOverrides(bool? enable = null, bool? ipv6 = null, string 
     public string Upstream { get; } = upstream;
     private JsonObject Other { get; init; } = new();
     public bool? OutboundIpv6 { get; private init; }
+    public string? Mode => (string?)Other["mode"];
+
+    public DnsOverrides WithMode(string? mode)
+    {
+        if (mode is not (null or "rule" or "global" or "direct")) throw new ArgumentException(nameof(mode));
+        var other = Other.DeepClone().AsObject();
+        if (mode == null) other.Remove("mode");
+        else other["mode"] = mode;
+        return new(Enable, Ipv6, Upstream) { Other = other, OutboundIpv6 = OutboundIpv6 };
+    }
     public bool Empty => Other.Count == 0 && OutboundIpv6 == null && Enable == null && Ipv6 == null && string.IsNullOrWhiteSpace(Upstream);
 
     public DnsOverrides Edit(bool? enabled, bool? queries, bool? outbound, string upstream) =>
@@ -45,6 +55,8 @@ public sealed class DnsOverrides(bool? enable = null, bool? ipv6 = null, string 
             using var file = File.OpenRead(path);
             if (file.Length is < 2 or > Limit) throw new InvalidDataException();
             var obj = JsonNode.Parse(file)!.AsObject();
+            if (obj.ContainsKey("mode") && (string?)obj["mode"] is not ("rule" or "global" or "direct"))
+                throw new InvalidDataException();
             var other = obj.DeepClone().AsObject();
             foreach (var key in new[] { "dns.enable", "dns.ipv6", "dns.nameserver", "ipv6" }) other.Remove(key);
             var servers = obj["dns.nameserver"]?.AsArray().Select(value => value!.GetValue<string>());
@@ -57,6 +69,16 @@ public sealed class DnsOverrides(bool? enable = null, bool? ipv6 = null, string 
         catch (DirectoryNotFoundException) { return new(); }
     }
 
+    public bool Matches(string path) => JsonNode.DeepEquals(Load(path).Values(), Values());
+
+    // The controller needs an existing private file even when all values are inherited.
+    public static async Task EnsureFile(string path)
+    {
+        if (File.Exists(path)) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await Replace(path, "{}"u8.ToArray(), overwrite: false);
+    }
+
     public async Task<T> Save<T>(string path, Func<byte[], Task<T>> validate, DnsOverrides? expected = null)
     {
         var bytes = Encode();
@@ -64,9 +86,14 @@ public sealed class DnsOverrides(bool? enable = null, bool? ipv6 = null, string 
         var directory = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(directory);
         using var guard = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        if (expected != null && !JsonNode.DeepEquals(Load(path).Values(), expected.Values()))
-            throw new InvalidDataException();
-        var staging = Path.Combine(directory, Path.GetRandomFileName());
+        await Replace(path, bytes, overwrite: true, expected);
+        if (!Matches(path)) throw new InvalidDataException();
+        return validated;
+    }
+
+    private static async Task Replace(string path, byte[] bytes, bool overwrite, DnsOverrides? expected = null)
+    {
+        var staging = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
         bool created = false;
         try
         {
@@ -76,9 +103,9 @@ public sealed class DnsOverrides(bool? enable = null, bool? ipv6 = null, string 
                 await file.WriteAsync(bytes);
                 file.Flush(true);
             }
-            File.Move(staging, path, overwrite: true);
+            if (expected != null && !expected.Matches(path)) throw new InvalidDataException();
+            File.Move(staging, path, overwrite);
             created = false;
-            return validated;
         }
         finally { if (created) File.Delete(staging); }
     }

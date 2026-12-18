@@ -109,13 +109,16 @@
           </StackPanel>
           <StackPanel x:Name="Policy" Spacing="12" Visibility="Collapsed">
             <Border Style="{StaticResource Module}">
-              <StackPanel x:Name="RoutingControls" Spacing="10">
+              <StackPanel Spacing="10">
                 <TextBlock Text="// ROUTING POLICY" Style="{StaticResource Eyebrow}"/>
                 <TextBlock Text="路由策略" Style="{StaticResource Section}"/>
+                <TextBlock x:Name="ModeReading" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+                <ComboBox x:Name="Modes" Header="路由模式" PlaceholderText="选择模式" CornerRadius="0" SelectionChanged="ModeSelected"/>
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <ComboBox x:Name="Modes" Header="模式"/>
-                  <Button x:Name="ApplyMode" Content="应用模式" Style="{StaticResource CutButton}" Click="ChangeMode" VerticalAlignment="Bottom"/>
+                  <Button x:Name="ApplyMode" Content="临时切换" Style="{StaticResource CutButton}" Click="ChangeMode"/>
+                  <Button x:Name="SaveModeButton" Content="保存并应用" Style="{StaticResource PrimaryButton}" Click="SaveModeClick"/>
                 </StackPanel>
+                <Button x:Name="InheritMode" Content="恢复跟随订阅" Style="{StaticResource CutButton}" Click="InheritModeClick"/>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <ComboBox x:Name="Groups" Header="策略组" MaxWidth="115" SelectionChanged="GroupChanged"/>
                   <ComboBox x:Name="Members" Header="成员" MaxWidth="115"/>
@@ -331,11 +334,13 @@
       </ScrollViewer>
     <ScrollViewer Grid.Row="3" Grid.ColumnSpan="2" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
       <StackPanel Orientation="Horizontal" Spacing="6" Padding="12,6">
-        <StackPanel x:Name="QuickModes" Orientation="Horizontal" Spacing="3" AutomationProperties.Name="路由模式">
+        <TextBlock Text="临时切换" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+        <StackPanel x:Name="QuickModes" Orientation="Horizontal" Spacing="3" AutomationProperties.Name="临时切换路由模式">
           <Button Content="规则" Tag="rule" Style="{StaticResource CutButton}" Click="QuickMode"/>
           <Button Content="全局" Tag="global" Style="{StaticResource CutButton}" Click="QuickMode"/>
           <Button Content="直连" Tag="direct" Style="{StaticResource CutButton}" Click="QuickMode"/>
         </StackPanel>
+        <Button x:Name="QuickSaveMode" Content="保存当前模式" Style="{StaticResource CutButton}" Click="SaveCurrentMode"/>
         <Button Content="工具" Tag="4" Style="{StaticResource CutButton}" Click="Jump"/>
         <Border VerticalAlignment="Center" Margin="4,0" Padding="8,3" Background="{ThemeResource CommandBrush}" BorderBrush="{ThemeResource LineBrush}" BorderThickness="1">
           <TextBlock x:Name="QuickState" Style="{StaticResource Caption}" Foreground="{ThemeResource CommandInkBrush}"/>
