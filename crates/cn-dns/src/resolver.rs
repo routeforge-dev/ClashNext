@@ -8,7 +8,7 @@ use crate::{
 use bytes::{Buf, Bytes};
 pub use hickory_proto::rr::RecordType;
 use hickory_proto::{
-    op::{Header, Message, MessageType, OpCode, Query},
+    op::{Header, Message, MessageType, OpCode, Query, ResponseCode},
     rr::{DNSClass, Name, RData},
     serialize::binary::{BinDecodable, BinDecoder},
 };
@@ -603,6 +603,11 @@ fn decode_ips(reply_bytes: &[u8], record_type: RecordType) -> io::Result<(Vec<Ip
     let mut decoder = BinDecoder::new(reply_bytes);
     let msg = Message::read(&mut decoder)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid DNS response"))?;
+    match msg.response_code() {
+        ResponseCode::NoError => {}
+        ResponseCode::NXDomain => return Ok((Vec::new(), 60)),
+        code => return Err(io::Error::other(format!("DNS resolver returned {code}"))),
+    }
     let mut ips = Vec::new();
     let mut min_ttl: Option<u32> = None;
     for answer in msg.answers() {
@@ -1438,6 +1443,29 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[test]
+    fn address_lookup_distinguishes_negative_answers_from_resolver_failures() {
+        let mut reply = Message::new();
+        reply.set_message_type(MessageType::Response);
+        for ty in [RecordType::A, RecordType::AAAA] {
+            for code in [ResponseCode::NoError, ResponseCode::NXDomain] {
+                reply.set_response_code(code);
+                assert!(decode_ips(&reply.to_vec().unwrap(), ty).unwrap().0.is_empty());
+            }
+            for code in [ResponseCode::ServFail, ResponseCode::Refused] {
+                reply.set_response_code(code);
+                assert!(decode_ips(&reply.to_vec().unwrap(), ty).is_err());
+            }
+        }
+        reply.add_answer(hickory_proto::rr::Record::from_rdata(
+            Name::from_ascii("example.test.").unwrap(), 30,
+            RData::A(hickory_proto::rr::rdata::A(Ipv4Addr::LOCALHOST)),
+        ));
+        reply.set_response_code(ResponseCode::ServFail);
+        assert!(decode_ips(&reply.to_vec().unwrap(), RecordType::A).is_err());
+        reply.set_response_code(ResponseCode::NXDomain);
+        assert!(decode_ips(&reply.to_vec().unwrap(), RecordType::A).unwrap().0.is_empty());
+    }
     #[tokio::test]
     async fn query_ips_filters_invalid_records_and_tracks_minimum_ttl() {
         let ns = socket().await;
