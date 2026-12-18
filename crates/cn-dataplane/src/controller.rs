@@ -514,6 +514,40 @@ async fn dispatch_request(
                 "engine": runtime.engine_backend(),
             })),
         ),
+        ("POST", "/v2/dns/query") => {
+            if config.secret.is_none() { return ("403 Forbidden", None); }
+            let Some(dns) = runtime.dns() else {
+                return ("409 Conflict", Some(json!({"status":"dns_unavailable"})));
+            };
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Query { name: String, #[serde(rename = "type")] kind: String }
+            if req.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+                return ("400 Bad Request", None);
+            }
+            let Ok(query) = serde_json::from_slice::<Query>(&req.body) else { return ("400 Bad Request", None); };
+            if query.kind == "reverse" {
+                let Ok(ip) = query.name.parse() else { return ("400 Bad Request", None); };
+                return ("200 OK", Some(json!({"status":"ok", "source":"fake_ip_pool", "domain":dns.peek_fake_ip_domain(ip)})));
+            }
+            let ty = match query.kind.as_str() {
+                "A" => cn_dns::resolver::RecordType::A,
+                "AAAA" => cn_dns::resolver::RecordType::AAAA,
+                _ => return ("400 Bad Request", None),
+            };
+            let started = std::time::Instant::now();
+            match dns.inspect_addresses(&query.name, ty).await {
+                Ok(report) => {
+                    let status = if report.source == "aaaa_disabled" { "blocked" }
+                        else if report.addresses.is_empty() { "no_records" } else { "ok" };
+                    ("200 OK", Some(json!({"status":status, "source":report.source, "addresses":report.addresses,
+                        "ttl":report.ttl, "fake_ip":report.fake_ip, "elapsed_ms":started.elapsed().as_millis(), "type":query.kind})))
+                }
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => ("504 Gateway Timeout", Some(json!({"status":"timeout"}))),
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => ("400 Bad Request", Some(json!({"status":"invalid_query"}))),
+                Err(_) => ("502 Bad Gateway", Some(json!({"status":"resolution_failed"}))),
+            }
+        }
         ("GET", "/v2/settings") => mode_transaction(config, None).await,
         ("PATCH", "/configs") => handle_patch_configs(&req.body, runtime, config).await,
         ("PUT", "/configs") => handle_reload_configs(&req.body, runtime, config),
@@ -898,9 +932,11 @@ rules:
   - DOMAIN,example.org,Main Group
   - MATCH,REJECT
 ";
-        let ir = import_clash_yaml(yaml).unwrap();
+        let mut ir = import_clash_yaml(yaml).unwrap();
+        ir.dns.ipv6 = false;
+        ir.dns.hosts.insert("cached.example".into(), "192.0.2.44".into());
         let dns = SharedDns::from_config(&ir.dns).unwrap();
-        let _ = dns
+        let mapped = dns
             .allocate_fake_ip("cached.example", IpFamily::V4)
             .unwrap();
         let runtime = ProxyRuntime::from_profile_with_dns(&ir, dns).unwrap();
@@ -942,6 +978,24 @@ rules:
                 .0,
             401
         );
+
+        let path = "/v2/dns/query";
+        let auth = Some("s3cr3t-token");
+        let query = json!({"name":"cached.example", "type":"A"});
+        assert_eq!(http_call(addr, "POST", path, None, Some(&query)).await.0, 401);
+        let (code, report) = http_call(addr, "POST", path, auth, Some(&query)).await;
+        assert_eq!(code, 200);
+        assert_eq!(report["addresses"], json!(["192.0.2.44"]));
+        assert_eq!(report["fake_ip"], mapped.to_string());
+        assert_eq!(report["source"], "local");
+        assert!(report["ttl"].is_null());
+        let reverse = json!({"name":mapped.to_string(),"type":"reverse"});
+        assert_eq!(http_call(addr, "POST", path, auth, Some(&reverse)).await.1["domain"], "cached.example");
+        let blocked = json!({"name":"blocked.example", "type":"AAAA"});
+        assert_eq!(http_call(addr, "POST", path, auth, Some(&blocked)).await.1["status"], "blocked");
+        let injected = json!({"name":"blocked.example", "type":"A", "resolver":"127.0.0.1:53"});
+        assert_eq!(http_call(addr, "POST", path, auth, Some(&injected)).await.0, 400);
+        assert_eq!(runtime.dns().unwrap().fake_ip_count(), 1);
 
         // Authenticated /version & /rules
         let (code, ver) = http_call(addr, "GET", "/version", Some("s3cr3t-token"), None).await;

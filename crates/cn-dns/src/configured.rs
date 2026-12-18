@@ -470,6 +470,41 @@ impl SharedDns {
         }
     }
 
+    /// Query real addresses without allocating Fake-IPs or touching mapping recency.
+    pub async fn inspect_addresses(&self, domain: &str, ty: RecordType) -> io::Result<AddressReport> {
+        let family = match ty {
+            RecordType::A => IpFamily::V4,
+            RecordType::AAAA => IpFamily::V6,
+            _ => return Err(invalid("expected A or AAAA")),
+        };
+        let name = normalize_domain(domain).map_err(|_| invalid("invalid DNS hostname"))?;
+        let policy = self.policy();
+        let fake_ip = self.0.pool.lock().peek_ip(&name, family).map_err(|_| invalid("invalid DNS hostname"))?;
+        if ty == RecordType::AAAA && !policy.config.ipv6 {
+            return Ok(AddressReport { source: "aaaa_disabled", addresses: Vec::new(), ttl: None, fake_ip });
+        }
+        let (target, endpoint, source) = match self.lookup(&policy, &name)? {
+            Lookup::Local(mut ips) => {
+                ips.retain(|ip| ip.is_ipv4() == (ty == RecordType::A));
+                return Ok(AddressReport { source: "local", addresses: ips, ttl: None, fake_ip });
+            }
+            Lookup::Policy(target, endpoint) => (target, endpoint, "nameserver_policy"),
+            Lookup::Remote(target) => {
+                let route = policy.classifier.classify_suffix(target);
+                let source = match route {
+                    DnsRoute::Upstream => "upstream",
+                    DnsRoute::Domestic => "direct",
+                    DnsRoute::MagicDns => "magic_dns",
+                };
+                (target, Self::endpoint(&policy, route)?, source)
+            }
+        };
+        let id = self.0.next_query_id.fetch_add(1, Ordering::Relaxed);
+        let (addresses, ttl) = crate::resolver::query_ips(endpoint, target, ty, id, Duration::from_secs(5)).await?;
+        let ttl = (!addresses.is_empty()).then_some(ttl);
+        Ok(AddressReport { source, addresses, ttl, fake_ip })
+    }
+
     /// Resolves a hostname to a real IP address strictly through the route selected
     /// by [`DnsClassifier`], never falling back across domestic/upstream/MagicDNS routes.
     pub async fn resolve_ip_for_routing(&self, domain: &str) -> io::Result<Option<IpAddr>> {
@@ -715,6 +750,13 @@ async fn bind_pair_checked(
             Err(err) => return Err(err),
         }
     }
+}
+
+pub struct AddressReport {
+    pub source: &'static str,
+    pub addresses: Vec<IpAddr>,
+    pub ttl: Option<u32>,
+    pub fake_ip: Option<IpAddr>,
 }
 
 enum Lookup<'a> {
