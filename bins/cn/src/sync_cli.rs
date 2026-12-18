@@ -131,7 +131,10 @@ pub(crate) fn run<T: Provider + Args>(cmd: Command<T>) -> Result<Value, String> 
     )
     .map_err(|e| e.to_string())?;
     if status == Status::Conflict && action != Action::Status {
-        return Err("sync conflict: local profile preserved; inspect remote copy".into());
+        return Err(
+            "sync conflict: local profile preserved; review any .remote-*.yaml copy before pulling"
+                .into(),
+        );
     }
     Ok(json!({"status":status}))
 }

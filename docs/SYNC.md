@@ -1,8 +1,8 @@
 # User-owned profile backups
 
 `cn sync` stores one client-encrypted `CNS1` snapshot in an object you choose.
-There is no ClashNext-hosted service. WebDAV and S3 are manual CLI operations,
-not background replication. iCloud Drive, OneDrive and Google Drive are
+There is no ClashNext-hosted service. WebDAV and S3 sync runs on request,
+not in the background. These examples use the CLI. iCloud Drive, OneDrive and Google Drive are
 host-side document providers and are not implemented in the core.
 
 ## Set up
@@ -40,16 +40,21 @@ cn sync s3 status --profile work.yaml --region us-east-1 \
 Use the **same target options** for `push`, `pull` and `status` on a given
 profile. Both providers use WebPKI roots and support an additional private CA
 with `--tls-ca-cert ca.der`. Redirects are not followed. S3 also accepts HTTP
-on a literal loopback IP for local testing only. The server must issue strong
-ETags and atomically enforce conditional PUT. A network I/O error is retried
-once with the same write precondition.
+on a literal loopback IP for local testing only. The server must issue one
+nonempty strong ETag per revision and atomically enforce conditional PUT.
+S3 signs the write condition along with the payload. A network I/O error is
+retried once with the same ciphertext and condition. If the first PUT succeeded
+but its reply was lost, an exact read-back of that ciphertext with a new strong
+ETag can confirm the write. After an unresolved error, check `status` before
+retrying: lack of a reply does not mean the server left the object untouched.
 
 ## Data and conflicts
 
 Only the encrypted bytes of the selected Clash YAML file (16 MiB maximum)
 are uploaded. The provider can observe the object name, size and access times.
-Sync credentials are never injected into YAML. Inline password, secret, token,
-private-key and similar fields and URLs with credentials or queries are rejected.
+Sync credentials are never injected into YAML. Profiles with inline passwords,
+proxy UUIDs, authentication lists, tokens, cookies, private or pre-shared keys,
+and URLs with credentials or queries are rejected, including on download.
 Use a credential-free profile: comments and arbitrary strings are not a secret
 store and are included verbatim. The profile's local `work.yaml.sync.json`
 sidecar holds provider, path, enabled flag, credential reference, strong ETag
@@ -62,15 +67,36 @@ mismatched sidecar stops sync. To switch destinations, archive it first.
   Push local changes; pull remote changes. Pull authenticates and parses the
   snapshot before replacing the file atomically. An explicit pull can discard
   local-only edits; the previous file is saved as `work.yaml.bak`.
-- Divergent edits (including two different files without a baseline) or a
-  racing PUT preserve the local file and save `work.remote-<etag>.yaml` when
-  the remote is available and valid. Unsafe tags use their SHA-256 instead.
-  No deletion propagates. No automatic merge occurs. Push/pull exit nonzero
-  on conflict. To resolve, set aside local edits, put the remote copy in the
-  profile path and pull to establish the baseline. Merge your edits and push.
-- Backups and conflict files are **plaintext**. Protect the local directory,
-  serialize local edits and sync operations, and remove old copies securely.
-  Storage versioning is recommended; ETags do not prevent server rollback.
+- A GET without a usable revision (missing, weak, empty or duplicate ETag)
+  stops sync before any PUT or local replacement. An access denial is not a
+  missing object. A missing object with an existing baseline is not recreated
+  automatically. Check the target and restore its version from storage, or
+  deliberately archive the sidecar before starting a new backup.
+- If the server reuses a saved ETag for different authenticated contents,
+  even a pull stops with a conflict. A PUT that reports the old tag cannot
+  advance the baseline. Fix the server's revision handling or move to a
+  conforming provider before continuing.
+
+## Resolve a conflict
+
+A stale push, two different files without a baseline, divergent edits or a
+racing PUT leave the local file and sidecar untouched. Push and pull exit
+nonzero. When the remote is available, versioned, authenticated and valid,
+the CLI saves `work.remote-<etag>.yaml` beside the profile. CLI `status` also
+saves a copy on conflict. Unsafe tags use their SHA-256. A different existing
+copy is preserved; look for a numbered sibling such as `work.remote-v3-1.yaml`.
+
+1. Set aside the local edits and compare them with the remote copy. Nothing
+   is merged automatically. If only the remote changed, pull it directly.
+2. For divergent edits, put the reviewed remote bytes at `work.yaml`, then
+   `pull` with the original target options to establish the reviewed baseline.
+   If the remote changed again, review the new copy before continuing.
+3. Merge the saved edits into `work.yaml`, check `status` and `push`. The
+   update is conditional on the revision you just pulled.
+
+Backups and conflict files are **plaintext**. Protect the local directory,
+serialize local edits and sync operations, and remove old copies securely.
+Storage versioning is recommended; ETags do not prevent server rollback.
 
 The `cn-sync` `http` feature gates the transport and profile API. The standalone
 `cn-ffi` store build does not depend on it.

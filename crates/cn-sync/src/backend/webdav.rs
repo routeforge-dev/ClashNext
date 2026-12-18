@@ -66,9 +66,9 @@ impl fmt::Debug for WebDavAuth {
 pub struct WebDavEtag(Vec<u8>);
 
 impl WebDavEtag {
-    /// Reconstitutes a saved tag. Weak tags, lists, wildcards and unquoted values are rejected.
+    /// Requires one nonempty, quoted strong revision, never a wildcard or list.
     pub fn from_bytes(tag: &[u8]) -> Option<Self> {
-        if !(2..=MAX_HTTP_HEADER_BYTES).contains(&tag.len())
+        if !(3..=MAX_HTTP_HEADER_BYTES).contains(&tag.len())
             || tag[0] != b'"'
             || tag[tag.len() - 1] != b'"'
             || !tag[1..tag.len() - 1]
@@ -99,6 +99,15 @@ pub enum WebDavWrite<'a> {
     Create,
     /// Replace only the matching revision of this same object (`If-Match`).
     Update(&'a WebDavEtag),
+}
+
+impl<'a> WebDavWrite<'a> {
+    fn header(self) -> (&'static str, &'a [u8]) {
+        match self {
+            Self::Create => ("If-None-Match", b"*"),
+            Self::Update(tag) => ("If-Match", tag.as_bytes()),
+        }
+    }
 }
 
 /// A ciphertext-only WebDAV client. No ClashNext server is needed.
@@ -317,6 +326,7 @@ impl WebDavClient {
         if method == "MKCOL" {
             head.extend_from_slice(b"Content-Length: 0\r\n");
         }
+        let condition = put.map(|(_, precondition)| precondition.header());
         if let Some(signer) = &self.signer {
             let date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
             let headers = signer.headers(
@@ -325,7 +335,7 @@ impl WebDavClient {
                 path,
                 put.map_or(&[], |p| p.0),
                 &date,
-                "",
+                condition,
             );
             head.extend_from_slice(headers.as_bytes());
         }
@@ -334,7 +344,7 @@ impl WebDavClient {
             head.extend_from_slice(auth.0.as_bytes());
             head.extend_from_slice(b"\r\n");
         }
-        if let Some((vault, precondition)) = put {
+        if let Some((vault, _)) = put {
             head.extend_from_slice(
                 format!(
                     "Content-Type: application/octet-stream\r\nContent-Length: {}\r\n",
@@ -342,14 +352,12 @@ impl WebDavClient {
                 )
                 .as_bytes(),
             );
-            match precondition {
-                WebDavWrite::Create => head.extend_from_slice(b"If-None-Match: *\r\n"),
-                WebDavWrite::Update(etag) => {
-                    head.extend_from_slice(b"If-Match: ");
-                    head.extend_from_slice(etag.as_bytes());
-                    head.extend_from_slice(b"\r\n");
-                }
-            }
+        }
+        if let Some((name, value)) = condition {
+            head.extend_from_slice(name.as_bytes());
+            head.extend_from_slice(b": ");
+            head.extend_from_slice(value);
+            head.extend_from_slice(b"\r\n");
         }
         head.extend_from_slice(b"\r\n");
         if head.len() > MAX_HTTP_HEADER_BYTES {
