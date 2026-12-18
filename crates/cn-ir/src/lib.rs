@@ -6,6 +6,7 @@ pub mod modules;
 pub mod network;
 pub mod overrides;
 pub mod providers;
+pub mod rewrite;
 pub mod singbox;
 pub mod subscription;
 pub mod surge;

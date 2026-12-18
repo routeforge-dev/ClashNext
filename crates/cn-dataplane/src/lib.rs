@@ -12,6 +12,7 @@
 
 mod anytls;
 mod request_script;
+mod rewrite_http;
 pub mod bootstrap;
 #[cfg(feature = "direct_edition")]
 pub mod bridge;
@@ -115,6 +116,7 @@ pub struct MixedServer {
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
     rule_hook: Option<HttpRuleHook>,
+    rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
     listener: TcpListener,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
@@ -171,6 +173,7 @@ impl MixedServer {
             request_hook: None,
             response_hook: None,
             rule_hook: None,
+            rewrite_plan: None,
             listener,
             runtime,
             limits,
@@ -196,6 +199,16 @@ impl MixedServer {
         self
     }
 
+    pub fn with_rewrite_plan(
+        mut self,
+        plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
+    ) -> Self {
+        let active = plan.as_ref().is_some_and(|p| !p.is_empty());
+        self.runtime.set_rewrite_enabled(active);
+        self.rewrite_plan = plan.filter(|p| !p.is_empty());
+        self
+    }
+
     pub fn runtime(&self) -> &Arc<ProxyRuntime> {
         &self.runtime
     }
@@ -208,6 +221,7 @@ impl MixedServer {
             request_hook,
             response_hook,
             rule_hook,
+            rewrite_plan,
             listener,
             runtime,
             limits,
@@ -235,6 +249,7 @@ impl MixedServer {
                                 request_hook.clone(),
                                 response_hook.clone(),
                                 rule_hook.clone(),
+                                rewrite_plan.clone(),
                             ));
                         }
                         Ok(_) => {},
@@ -295,6 +310,7 @@ enum SessionMode {
         initial_client_bytes: Vec<u8>,
         upstream: BoxStream,
         response_script: Option<ResponseScript>,
+        response_rewrite: Option<(Arc<cn_ir::rewrite::CompiledRewritePlan>, String)>,
     },
     UdpAssociate {
         udp_relay: UdpSocket,
@@ -309,6 +325,7 @@ async fn serve_client(
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
     rule_hook: Option<HttpRuleHook>,
+    rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) {
     let mut guard = runtime.telemetry().enter_session();
     guard.src_ip = Some(peer.ip());
@@ -316,13 +333,14 @@ async fn serve_client(
     let opening = handshake_mixed(
         &mut client, peer.port(), &runtime, &mut guard,
         request_hook.as_ref(), response_hook.as_ref(),
-        rule_hook.as_ref(),
+        rule_hook.as_ref(), rewrite_plan.as_ref(),
     );
     match timeout(limits.handshake_timeout, opening).await {
         Ok(Ok(Some(SessionMode::Stream {
             initial_client_bytes,
             mut upstream,
             response_script,
+            response_rewrite,
         }))) => {
             let prefixed = PrefixedStream::new(initial_client_bytes, client);
             // Read-only taps: log the first request head / ClientHello and the response
@@ -338,7 +356,9 @@ async fn serve_client(
             // controller `DELETE /connections` cancels the relay immediately.
             tokio::select! {
                 _ = async {
-                    if let Some(script) = response_script {
+                    if let Some((plan, url)) = response_rewrite {
+                        rewrite_http::relay_rewrite_response(&mut counted_client, &mut upstream, plan, url).await
+                    } else if let Some(script) = response_script {
                         request_script::relay_response(&mut counted_client, &mut upstream, script).await
                     } else {
                         copy_bidirectional(&mut counted_client, &mut upstream).await.map(|_| ())
@@ -473,6 +493,7 @@ async fn handshake_mixed(
     request_hook: Option<&HttpRequestHook>,
     response_hook: Option<&HttpResponseHook>,
     rule_hook: Option<&HttpRuleHook>,
+    rewrite_plan: Option<&Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) -> io::Result<Option<SessionMode>> {
     let mut first = [0u8; 1];
     if client.read(&mut first).await? == 0 {
@@ -481,7 +502,11 @@ async fn handshake_mixed(
     match first[0] {
         VERSION => handshake_socks5(client, src_port, runtime, guard).await,
         b if b.is_ascii_alphabetic() => {
-            handshake_http(client, b, src_port, runtime, guard, request_hook, response_hook, rule_hook).await
+            handshake_http(
+                client, b, src_port, runtime, guard,
+                request_hook, response_hook, rule_hook, rewrite_plan,
+            )
+            .await
         }
         _ => Ok(None),
     }
@@ -561,6 +586,7 @@ async fn handshake_socks5(
                         initial_client_bytes: prefix,
                         upstream,
                         response_script: None,
+                        response_rewrite: None,
                     }))
                 }
                 Err(reply) => {
@@ -612,6 +638,7 @@ async fn handshake_http(
     request_hook: Option<&HttpRequestHook>,
     response_hook: Option<&HttpResponseHook>,
     rule_hook: Option<&HttpRuleHook>,
+    rewrite_plan: Option<&Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) -> io::Result<Option<SessionMode>> {
     let mut buf = Vec::with_capacity(512);
     buf.push(first_byte);
@@ -711,6 +738,7 @@ async fn handshake_http(
                         initial_client_bytes: prefix,
                         upstream,
                         response_script: None,
+                        response_rewrite: None,
                     }))
                 }
                 Err(reply) => {
@@ -722,9 +750,65 @@ async fn handshake_http(
             }
         }
         ParsedHttpProxy::Forward {
-            request,
-            rewritten_payload,
+            mut request,
+            mut rewritten_payload,
         } => {
+            let mut response_rewrite = None;
+            if let Some(plan) = rewrite_plan {
+                let mut target_url = forward_ctx
+                    .as_ref()
+                    .and_then(|ctx| ctx.url(""))
+                    .unwrap_or_default();
+                if let Some(mapped) = plan.match_map_local(&target_url) {
+                    rewrite_http::send_synthetic(
+                        client,
+                        mapped.status,
+                        &mapped.content_type,
+                        &mapped.body,
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+                let mut retarget: Option<(String, String)> = None;
+                if let Some(action) = plan.match_url_rewrite(&target_url) {
+                    match action {
+                        cn_ir::rewrite::UrlAction::Redirect { status, location } => {
+                            rewrite_http::send_redirect(client, status, &location).await?;
+                            return Ok(None);
+                        }
+                        cn_ir::rewrite::UrlAction::Synthetic { status, content_type, body } => {
+                            rewrite_http::send_synthetic(client, status, content_type, body).await?;
+                            return Ok(None);
+                        }
+                        cn_ir::rewrite::UrlAction::RewriteUrl(new_url) => {
+                            if let Some(rest) = new_url.strip_prefix("http://") {
+                                let without_frag = rest.split('#').next().unwrap_or(rest);
+                                let (authority, origin_path) = if let Some(idx) = without_frag.find('/') {
+                                    (&without_frag[..idx], without_frag[idx..].to_owned())
+                                } else if let Some(idx) = without_frag.find('?') {
+                                    (&without_frag[..idx], format!("/{}", &without_frag[idx..]))
+                                } else {
+                                    (without_frag, "/".to_owned())
+                                };
+                                if let Some((host, port)) = parse_authority(authority, Some(80)) {
+                                    request = Request { host, port };
+                                    retarget = Some((authority.to_owned(), origin_path));
+                                    target_url = new_url;
+                                }
+                            }
+                        }
+                    }
+                }
+                rewrite_http::rewrite_request_payload(
+                    plan,
+                    &target_url,
+                    retarget.as_ref().map(|(a, p)| (a.as_str(), p.as_str())),
+                    &mut rewritten_payload,
+                );
+                if plan.has_response_rewrites(&target_url) {
+                    response_rewrite = Some((Arc::clone(plan), target_url));
+                }
+            }
             let endpoint = match &request.host {
                 Host::Ip(ip) if ip.is_loopback() => Some((*ip, request.port)),
                 _ => None,
@@ -761,7 +845,12 @@ async fn handshake_http(
                     let response_script = response_hook.zip(endpoint).and_then(|(hook, (ip, port))| {
                         Some((Arc::clone(hook), forward_ctx.as_ref()?.method.clone()?, ip, port))
                     });
-                    Ok(Some(SessionMode::Stream { initial_client_bytes: payload, upstream, response_script }))
+                    Ok(Some(SessionMode::Stream {
+                        initial_client_bytes: payload,
+                        upstream,
+                        response_script,
+                        response_rewrite,
+                    }))
                 }
                 Err(reply) => {
                     let _ = send_http_error(client, http_status_for_reply(reply)).await;
