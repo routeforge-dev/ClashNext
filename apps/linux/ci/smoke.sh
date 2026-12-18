@@ -36,6 +36,52 @@ systemctl --user stop clashnext.service
 test "$(systemctl --user show -p ActiveState --value clashnext.service)" = inactive
 trap - EXIT
 
+# The same bytes have independent file and managed identities. An invalid saved
+# choice must stop the process before it emits readiness or accepts any traffic.
+python3 - "$binary" <<'PY'
+import hashlib, json, os, pathlib, select, socket, subprocess, sys, tempfile
+
+with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
+    root = pathlib.Path(tmp).resolve()
+    source = root / 'profile.yaml'
+    profile = pathlib.Path('default.yaml').read_bytes().replace(b'REJECT, DIRECT', b'DIRECT, REJECT')
+    source.write_bytes(profile)
+    config = root / 'clashnext'
+    config.mkdir(mode=0o700)
+    key = hashlib.sha256(b'file\0' + os.fsencode(source)).hexdigest()
+    pins = config / f'selection-{key}.json'
+    pins.write_bytes(b'{"Local policy":"REJECT"}')
+    target.bind(('127.0.0.1', 0))
+    target.listen()
+    args = [sys.argv[1], '--headless', '--listen', '127.0.0.1:0']
+    env = dict(os.environ, XDG_CONFIG_HOME=tmp)
+    file = ['--profile', str(source)]
+    managed = ['--managed-dir', tmp, '--managed-revision', hashlib.sha256(profile).hexdigest()]
+    for launch, code in [(file, 2), (managed, 0), (file, 2)]:
+        with subprocess.Popen(args + launch, env=env, stdout=subprocess.PIPE) as proc:
+            try:
+                assert select.select([proc.stdout], [], [], 10)[0], 'no startup snapshot'
+                line = proc.stdout.readline()
+                assert b'Local policy' not in line and os.fsencode(source) not in line
+                port = int(json.loads(line)['takeover']['listen_addr'].split(':')[-1])
+                with socket.create_connection(('127.0.0.1', port), timeout=3) as client, client.makefile('rb') as stream:
+                    client.sendall(b'\x05\x01\x00')
+                    assert stream.read(2) == b'\x05\x00'
+                    client.sendall(bytes.fromhex('05 01 00 01 7f 00 00 01') + target.getsockname()[1].to_bytes(2, 'big'))
+                    assert stream.read(2) == bytes([5, code])
+                    assert bool(select.select([target], [], [], .2)[0]) == (code == 0)
+                    if code == 0:
+                        target.accept()[0].close()
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+        assert source.read_bytes() == profile
+    source.write_bytes(profile.replace(b'DIRECT, REJECT', b'DIRECT'))
+    blocked = subprocess.run(args + file, env=env, capture_output=True, timeout=5)
+    assert blocked.returncode != 0 and not blocked.stdout and '手选'.encode() in blocked.stderr
+    assert b'Local policy' not in blocked.stderr and pins.read_bytes() == b'{"Local policy":"REJECT"}'
+PY
+
 # Capture just the application's mapped X11 window, checking rendered content
 # and the two exact design colors so an empty or stalled surface fails the gate.
 for theme in light dark; do

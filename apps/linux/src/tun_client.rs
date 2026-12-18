@@ -27,14 +27,17 @@ pub enum Command {
 pub struct Sample {
     pub snapshot: RuntimeSnapshotV2,
     pub mode_reply: Option<bool>,
+    pub selection_reply: Option<bool>,
 }
 
-// The UI consumes snapshots more slowly than the worker polls. Keep the reply
-// to the single outstanding mode command even when a later poll replaces it.
-fn publish(latest: &mut Option<Sample>, snapshot: RuntimeSnapshotV2, requested: Option<RoutingMode>) {
+// Keep each outstanding command reply even when a later poll replaces the snapshot.
+fn publish(latest: &mut Option<Sample>, snapshot: RuntimeSnapshotV2, requested: Option<RoutingMode>,
+           selection: Option<(String, String)>) {
     let mode_reply = requested.map(|mode| snapshot.mode == cn_client::routing_mode_slug(mode))
         .or_else(|| latest.as_ref().and_then(|sample| sample.mode_reply));
-    *latest = Some(Sample { snapshot, mode_reply });
+    let selection_reply = selection.map(|(group, member)| crate::pins::matches_current(&snapshot, &group, &member))
+        .or_else(|| latest.as_ref().and_then(|sample| sample.selection_reply));
+    *latest = Some(Sample { snapshot, mode_reply, selection_reply });
 }
 
 pub struct Session {
@@ -98,6 +101,7 @@ impl Session {
                 write_frame(&mut io, &serde_json::to_vec(&(mode, &groups))?, SETTINGS_LIMIT)?;
                 let mut first = true;
                 let mut requested = None;
+                let mut selection = None;
                 loop {
                     let frame = read_frame(&mut io, SNAPSHOT_LIMIT)?;
                     let value = decode(&frame).map_err(|error| {
@@ -105,14 +109,14 @@ impl Session {
                         io::ErrorKind::InvalidData
                     })?;
                     if first && (value.mode != cn_client::routing_mode_slug(mode) || groups.iter().any(|(g, m)| {
-                        !value.groups.get(g).is_some_and(|state| state.now == *m)
+                        !crate::pins::matches_current(&value, g, m)
                     })) {
                         note = "增强模式初始策略与本地不一致。";
                         return Err(io::ErrorKind::InvalidData.into());
                     }
                     first = false;
                     note = "增强模式服务连接中断，请检查服务和路由。";
-                    publish(&mut updates.lock().unwrap(), value, requested.take());
+                    publish(&mut updates.lock().unwrap(), value, requested.take(), selection.take());
                     match rx.recv_timeout(Duration::from_millis(500)) {
                         Ok(Command::Mode(m)) => {
                             requested = Some(m);
@@ -122,7 +126,8 @@ impl Session {
                         }
                         Ok(Command::Select(group, member)) => {
                             io.write_all(b"M")?;
-                            write_frame(&mut io, &serde_json::to_vec(&(group, member))?, SELECT_LIMIT)?;
+                            write_frame(&mut io, &serde_json::to_vec(&(&group, &member))?, SELECT_LIMIT)?;
+                            selection = Some((group, member));
                         }
                         Ok(Command::Query(name, kind, reply)) => {
                             let _ = reply.send(query(&mut io, &name, kind)?);
@@ -179,15 +184,32 @@ mod tests {
         let ir = crate::profile::parse("clash", crate::profile::DEFAULT).unwrap();
         let runtime = cn_dataplane::runtime::ProxyRuntime::from_profile(&ir).unwrap();
         let mut latest = None;
-        publish(&mut latest, runtime.snapshot_v2_typed(true), None);
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
         assert_eq!(latest.take().unwrap().mode_reply, None);
-        publish(&mut latest, runtime.snapshot_v2_typed(true), Some(RoutingMode::Global));
+        publish(&mut latest, runtime.snapshot_v2_typed(true), Some(RoutingMode::Global), None);
         runtime.set_routing_mode(RoutingMode::Global);
-        publish(&mut latest, runtime.snapshot_v2_typed(true), None);
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
         assert_eq!(latest.take().unwrap().mode_reply, Some(false));
-        publish(&mut latest, runtime.snapshot_v2_typed(true), Some(RoutingMode::Global));
-        publish(&mut latest, runtime.snapshot_v2_typed(true), None);
+        publish(&mut latest, runtime.snapshot_v2_typed(true), Some(RoutingMode::Global), None);
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
         assert_eq!(latest.take().unwrap().mode_reply, Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_poll_cannot_turn_a_rejected_selection_into_a_confirmed_one() {
+        let ir = crate::profile::parse("clash", crate::profile::DEFAULT).unwrap();
+        let runtime = cn_dataplane::runtime::ProxyRuntime::from_profile(&ir).unwrap();
+        let mut latest = None;
+        let request = || Some(("Local policy".into(), "DIRECT".into()));
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, request());
+        runtime.select_group("Local policy", "DIRECT").unwrap();
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
+        assert_eq!(latest.take().unwrap().selection_reply, Some(false));
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, request());
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
+        assert_eq!(latest.take().unwrap().selection_reply, Some(true));
+        publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
+        assert_eq!(latest.unwrap().selection_reply, None);
     }
 
     #[test]

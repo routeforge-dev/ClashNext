@@ -28,11 +28,11 @@ pub fn local_runtime(ir: &IrProfile) -> Result<Arc<ProxyRuntime>, &'static str> 
     Ok(runtime)
 }
 
-pub fn reload(runtime: &ProxyRuntime, ir: &IrProfile) -> Result<(), &'static str> {
+pub fn reload(runtime: &ProxyRuntime, ir: &IrProfile, pins: BTreeMap<String, String>) -> Result<(), &'static str> {
     // Attached resolvers reload atomically with policy, preserving mappings and
     // the kernel's restart checks. Validate a first attachment before applying.
     let attach = if runtime.dns().is_none() { resolver(ir)? } else { None };
-    runtime.reload_profile(ir).map_err(|_| "内核拒绝配置，请检查 DNS 设置或重启后应用。")?;
+    runtime.reload_subscription(ir, None, pins).map_err(|_| "内核拒绝配置，请检查手选和 DNS 设置或重启后应用。")?;
     if attach.is_some() { runtime.attach_dns(attach); }
     Ok(())
 }
@@ -82,7 +82,7 @@ pub fn describe(report: &Value) -> String {
     summary
 }
 
-fn path() -> Result<PathBuf, &'static str> {
+pub(crate) fn path() -> Result<PathBuf, &'static str> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -176,7 +176,7 @@ impl Settings {
         self.save_checked(&path()?, expected, format, source)
     }
 
-    fn restore_pins(runtime: &ProxyRuntime, pins: &BTreeMap<String, String>) -> Result<(), &'static str> {
+    pub(crate) fn restore_pins(runtime: &ProxyRuntime, pins: &BTreeMap<String, String>) -> Result<(), &'static str> {
         for (group, member) in pins {
             runtime.select_group(group, member).map_err(|_| "手选节点已失效，未切换配置。请先重新选择节点。")?;
         }
@@ -321,23 +321,28 @@ mod tests {
         ir.dns.ipv6 = true;
         ir.dns.hosts.insert("v4.test".into(), "192.0.2.4".into());
         ir.dns.hosts.insert("v6.test".into(), "2001:db8::6".into());
-        reload(&runtime, &ir).unwrap();
+        reload(&runtime, &ir, BTreeMap::new()).unwrap();
         let dns = runtime.dns().unwrap();
         let fake = dns.allocate_fake_ip("v6.test", cn_dns::IpFamily::V6).unwrap().to_string();
+        runtime.select_group("Local policy", "DIRECT").unwrap();
+        let invalid = BTreeMap::from([("Local policy".to_owned(), "removed".to_owned())]);
+        assert!(reload(&runtime, &ir, invalid).is_err());
+        assert_eq!(runtime.manual_selections()["Local policy"], "DIRECT");
+        assert_eq!(runtime.dns_report(&fake, "reverse").await["domain"], "v6.test");
         let a = describe(&runtime.dns_report("v4.test", "A").await);
         assert!(a.contains("192.0.2.4") && a.contains("本地记录") && !a.contains("TTL"));
         let aaaa = describe(&runtime.dns_report("v6.test", "AAAA").await);
         assert!(aaaa.contains("2001:db8::6") && aaaa.contains(&fake));
         assert!(describe(&runtime.dns_report("v6.test", "A").await).contains("没有此类型"));
         ir.dns.ipv6 = false;
-        reload(&runtime, &ir).unwrap();
+        reload(&runtime, &ir, BTreeMap::new()).unwrap();
         let blocked = describe(&runtime.dns_report("v6.test", "AAAA").await);
         assert!(blocked.contains("关闭 AAAA") && blocked.contains(&fake));
         assert!(describe(&runtime.dns_report(&fake, "reverse").await).contains("v6.test"));
         assert!(describe(&runtime.dns_report("198.18.0.1", "reverse").await).contains("未找到"));
         assert_eq!(runtime.dns().unwrap().fake_ip_count(), 1);
         ir.dns.enable = false;
-        assert!(reload(&runtime, &ir).is_err());
+        assert!(reload(&runtime, &ir, BTreeMap::new()).is_err());
         assert_eq!(runtime.dns_report(&fake, "reverse").await["domain"], "v6.test");
     }
 
