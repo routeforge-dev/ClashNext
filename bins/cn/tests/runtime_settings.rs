@@ -36,6 +36,16 @@ fn sparse_overrides_survive_refresh_and_reset_without_copying_secrets() {
     assert!(!run("set", &["ipv6", "false"]).status.success());
     assert_eq!(fs::read(&settings).unwrap(), saved);
     drop(lock);
+    for key in ["hosts", "dns.nameserver-policy"] {
+        let entries = r#"{"one.test":"192.0.2.1","one\u002etest":"192.0.2.2"}"#;
+        assert!(!run("set", &[key, entries]).status.success());
+        assert_eq!(fs::read(&settings).unwrap(), saved);
+        let duplicate = format!("{{\"{key}\":{entries}}}");
+        fs::write(&settings, &duplicate).unwrap();
+        assert!(!run("set", &["mode", r#""direct""#]).status.success());
+        assert_eq!(fs::read_to_string(&settings).unwrap(), duplicate);
+        fs::write(&settings, &saved).unwrap();
+    }
     let duplicate = br#"{"dns.ipv6":true,"dns.ipv6":false}"#;
     fs::write(&settings, duplicate).unwrap();
     assert!(!run("set", &["ipv6", "true"]).status.success());
