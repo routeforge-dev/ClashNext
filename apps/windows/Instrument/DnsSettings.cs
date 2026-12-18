@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -48,12 +47,14 @@ public sealed partial class MainWindow
         NodeIpv6.SelectedIndex = ChoiceIndex(dns.OutboundIpv6);
         DnsUpstream.Text = dns.Upstream;
         DnsNote.Text = "";
+        dnsSummary = dns.Empty ? "跟随订阅" : "已读取本机偏好";
+        Modes.SelectedItem = dnsUnreadable ? null : dns.Mode;
         dnsReady = true;
     }
 
     private void RequireDnsReviewed()
     {
-        if (!dnsReady || dnsUnreadable || DnsDirty || !DnsOverrides.Load(DnsFile).Encode().SequenceEqual(dns.Encode()))
+        if (!dnsReady || dnsUnreadable || DnsDirty || !dns.Matches(DnsFile))
             throw new InvalidDataException();
     }
 
@@ -63,8 +64,10 @@ public sealed partial class MainWindow
         DnsUpstream.IsEnabled = editable;
         DnsEnable.IsEnabled = DnsIpv6.IsEnabled = NodeIpv6.IsEnabled = editable && DnsUpstream.Text == dns.Upstream;
         DnsClear.IsEnabled = editable && DnsUpstream.Text.Length > 0;
-        DnsDiscard.IsEnabled = DnsSave.IsEnabled = editable && DnsDirty;
-        DnsStatus.Text = dnsUnreadable ? "无法读取 DNS 覆写，已阻止连接。请检查应用设置文件。" :
+        DnsSave.IsEnabled = editable && DnsDirty;
+        DnsDiscard.Content = DnsDirty ? "放弃修改" : "重新读取偏好";
+        DnsDiscard.IsEnabled = !busy && !quitting && !runtime.Running && !hadRuntime;
+        DnsStatus.Text = dnsUnreadable ? "无法读取应用偏好，已阻止连接。请检查应用设置文件。" :
             profilePath == null ? "选择配置后可校验覆写。" : DnsDirty ? "尚未保存，仍使用上一版。请保存或放弃后再连接。" :
             runtime.Running || hadRuntime ? $"{dnsSummary} · 断开连接后可修改。" : $"{dnsSummary} · 下次连接使用。";
     }
@@ -92,7 +95,7 @@ public sealed partial class MainWindow
         {
             using var source = File.OpenRead(path);
             if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != reviewedHash ||
-                !DnsOverrides.Load(DnsFile).Encode().SequenceEqual(dns.Encode())) throw new InvalidDataException();
+                !dns.Matches(DnsFile)) throw new InvalidDataException();
             var next = dns.Edit(ChoiceValue(DnsEnable.SelectedIndex), ChoiceValue(DnsIpv6.SelectedIndex),
                 ChoiceValue(NodeIpv6.SelectedIndex), DnsUpstream.Text);
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
