@@ -15,6 +15,28 @@ class ReviewGuard(unittest.TestCase):
                           GITHUB_SHA='a' * 40, MAC_RUN_ID='1', IOS_RUN_ID='2', HARMONY_RUN_ID='3')
         os.environ.pop('RELEASE_TAG', None)
 
+    def test_mac_job_and_artifact_must_share_strategy(self):
+        review = Publication(review=True)
+        os.environ.pop('MAC_ARTIFACT', None)
+        job = 'macOS Direct Edition Notarized DMG'
+        self.assertEqual(review.mac_artifact(), (job, 'clashnext-macos-dmg'))
+        for strategy in ('adhoc-archive', 'register-device'):
+            os.environ['MAC_ARTIFACT'] = strategy
+            self.assertEqual(review.mac_artifact(),
+                             (f'{job} ({strategy})', f'clashnext-macos-dmg-{strategy}'))
+        os.environ['MAC_ARTIFACT'] = 'both'
+        with self.assertRaisesRegex(SystemExit, 'Unknown macOS'):
+            review.mac_artifact()
+
+    def test_disallow_wrong_build_provenance(self):
+        review = Publication(review=True)
+        repo = {'id': review.repo_id}
+        run = dict(id=1, head_sha=review.commit, head_repository=repo, repository=repo,
+                   event='workflow_dispatch', head_branch='main', status='completed', conclusion='success')
+        for key, wrong in [('head_sha', 'b' * 40), ('head_repository', {'id': -1}),
+                           ('head_branch', 'other'), ('event', 'push'), ('conclusion', 'cancelled')]:
+            with self.subTest(key=key), self.assertRaises(SystemExit):
+                review.check_run({**run, key: wrong}, 'workflow_dispatch', 'main')
     def test_review_cannot_publish(self):
         review = Publication(review=True)
         with self.assertRaisesRegex(SystemExit, 'cannot publish'):

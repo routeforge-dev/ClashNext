@@ -151,6 +151,14 @@ class Publication:
         print(f"Validated archive {name} ({artifact['id']}) from run {run['id']}, job attempt {attempt}")
         return {"commit": self.commit, "run": str(run["id"]), "attempt": str(attempt)}
 
+    def mac_artifact(self):
+        strategy = os.environ.get("MAC_ARTIFACT", "single") if self.review else "single"
+        job, artifact = "macOS Direct Edition Notarized DMG", "clashnext-macos-dmg"
+        if strategy == "single":
+            return job, artifact
+        require(strategy in {"adhoc-archive", "register-device"}, "Unknown macOS artifact strategy")
+        return f"{job} ({strategy})", f"{artifact}-{strategy}"
+
     def validate(self, stage):
         require(subprocess.run(["git", "merge-base", "--is-ancestor", self.commit, os.environ["GITHUB_SHA"]]).returncode == 0,
                 "The selected commit must already be on main at dispatch")
@@ -168,7 +176,7 @@ class Publication:
         with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as work:
             mac_dir, ios_dir, receipt_dir, android_dir, win_dir, linux_dir, harmony_dir = (
                 Path(work) / name for name in ("mac", "ios", "receipt", "android", "win", "linux", "harmony"))
-            mac_receipt = self.artifact(mac, "macOS Direct Edition Notarized DMG", "clashnext-macos-dmg",
+            mac_receipt = self.artifact(mac, *self.mac_artifact(),
                                         (MAC, MAC + ".sha256", "dmg-proof.json"), mac_dir)
             ios_job = "iOS Store Edition Archive and TestFlight"
             ios_receipt = self.artifact(ios, ios_job, "clashnext-ios-ipa", (IOS, "SHA256SUMS"), ios_dir)
