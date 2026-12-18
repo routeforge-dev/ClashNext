@@ -94,6 +94,40 @@ fn preview_and_revision_guard_cover_both_source_and_preferences() {
 }
 
 #[test]
+fn global_defaults_are_read_only_and_part_of_the_reviewed_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("profile.yaml");
+    let global = dir.path().join("global.json");
+    let local = dir.path().join("local.json");
+    fs::write(&source, "mode: rule\nipv6: true\nrules: ['MATCH,REJECT']\n").unwrap();
+    fs::write(&global, r#"{"mode":"global","ipv6":false}"#).unwrap();
+    let run = |args: &[&str], success: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cn")).arg("profile").args(args)
+            .arg("--profile").arg(&source).arg("--settings-file").arg(&local)
+            .arg("--global-settings-file").arg(&global).output().unwrap();
+        assert_eq!(out.status.success(), success, "{}", String::from_utf8_lossy(&out.stderr));
+        if success { serde_json::from_slice::<Value>(&out.stdout).unwrap() } else { Value::Null }
+    };
+    let read = run(&["get"], true);
+    assert_eq!(read["settings"]["mode"], json!({"source":"global","value":"global"}));
+    assert_eq!(read["settings"]["ipv6"]["value"], false);
+    let pin = run(&["set", "mode", r#""rule""#, "--expect-revision", read["revision"].as_str().unwrap()], true);
+    assert_eq!(run(&["runtime"], true)["effective"]["mode"], "rule");
+    assert_eq!(run(&["get", "mode"], true)["settings"]["mode"]["source"], "local");
+    assert_eq!(fs::read_to_string(&local).unwrap(), r#"{"mode":"rule"}"#);
+    let replacement = r#"{"mode":"direct","ipv6":false}"#;
+    fs::write(&global, replacement).unwrap();
+    run(&["set", "mode", "--inherit", "--expect-revision", pin["revision"].as_str().unwrap()], false);
+    assert_eq!(run(&["set", "mode", "--inherit", "--preview"], true)["before"]["mode"], "rule");
+    assert_eq!(run(&["set", "mode", "--inherit"], true)["effective"]["mode"], "direct");
+    assert_eq!(fs::read_to_string(&global).unwrap(), replacement);
+    assert_eq!(fs::read_to_string(&local).unwrap(), "{}");
+    fs::write(&global, r#"{"ipv6":true,"ipv6":false}"#).unwrap();
+    run(&["set", "ipv6", "true"], false);
+    assert_eq!(fs::read_to_string(&local).unwrap(), "{}");
+}
+
+#[test]
 fn query_aaaa_uses_the_requested_record_type_even_over_ipv4() {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

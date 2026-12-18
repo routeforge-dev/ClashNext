@@ -1,7 +1,7 @@
 //! App preferences are never written back to the input profile.
 use super::{profile_bytes, profile_dir, Format};
 use cn_client::runtime_config::{compose_with_state, parse_settings, read_settings, RuntimeConfig, SETTINGS_LIMIT};
-use cn_client::runtime_config::settings_revision;
+use cn_client::runtime_config::{settings_revision, SettingsFiles};
 use serde_json::{json, Value};
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
 
@@ -22,6 +22,8 @@ pub(crate) struct RuntimeArgs {
     #[arg(long)]
     settings_file: Option<PathBuf>,
     #[arg(long)]
+    global_settings_file: Option<PathBuf>,
+    #[arg(long)]
     state_dir: Option<PathBuf>,
 }
 
@@ -40,6 +42,8 @@ struct Input {
     format: Format,
     #[arg(long)]
     settings_file: PathBuf,
+    #[arg(long)]
+    global_settings_file: Option<PathBuf>,
     #[arg(long)]
     state_dir: Option<PathBuf>,
 }
@@ -66,9 +70,9 @@ fn candidate(format: Format, profile: &Path, state: Option<&Path>, local: &Value
     compose_with_state(format.config_name(), &profile_bytes(profile)?, local, Some(parent), Some(state.unwrap_or(parent)))
 }
 
-pub(crate) fn load(format: Format, profile: &Path, state: &Path, settings: Option<&Path>) -> Result<cn_ir::model::IrProfile, String> {
-    match settings {
-        Some(path) => Ok(candidate(format, profile, Some(state), &read_settings(path)?)?.ir),
+pub(crate) fn load(format: Format, profile: &Path, state: &Path, settings: &SettingsFiles) -> Result<cn_ir::model::IrProfile, String> {
+    match settings.read()? {
+        Some(local) => Ok(candidate(format, profile, Some(state), &local)?.ir),
         None => super::load_cached(format, &super::read_profile(profile)?, profile, state),
     }
 }
@@ -81,7 +85,8 @@ pub(crate) fn render(args: RuntimeArgs) -> Result<Value, String> {
     } else {
         read_settings(args.settings_file.as_deref().ok_or("missing settings file")?)?
     };
-    Ok(candidate(args.format, &args.profile, args.state_dir.as_deref(), &settings)?.into_private_json())
+    let global = args.global_settings_file.as_deref().map(read_settings).transpose()?;
+    Ok(candidate(args.format, &args.profile, args.state_dir.as_deref(), &layers(global.as_ref(), &settings))?.into_private_json())
 }
 
 fn local_or_empty(path: &Path) -> Result<Value, String> {
@@ -91,7 +96,43 @@ fn local_or_empty(path: &Path) -> Result<Value, String> {
     }
 }
 
+fn layers<'a>(global: Option<&Value>, local: &'a Value) -> std::borrow::Cow<'a, Value> {
+    let Some(global) = global else { return std::borrow::Cow::Borrowed(local) };
+    let mut merged = global.clone();
+    for (key, value) in local.as_object().expect("validated settings") {
+        merged[key] = value.clone();
+    }
+    std::borrow::Cow::Owned(merged)
+}
+
+fn revision_for(format: &str, bytes: &[u8], global: Option<&Value>, local: &Value) -> String {
+    match global {
+        Some(shared) => settings_revision(format, bytes, &json!([shared, local])),
+        None => settings_revision(format, bytes, local),
+    }
+}
+
 impl Input {
+    fn global(&self) -> Result<Option<Value>, String> {
+        self.global_settings_file.as_deref().map(read_settings).transpose()
+    }
+
+    fn report(&self, bytes: &[u8], local: &Value, key: Option<&str>) -> Result<Value, String> {
+        let global = self.global()?;
+        let config = self.compose(bytes, &layers(global.as_ref(), local))?;
+        let format = self.format.config_name();
+        let mut report = config.settings_report(format, bytes, local, key)?;
+        if let Some(shared) = &global {
+            report["revision"] = revision_for(format, bytes, global.as_ref(), local).into();
+            for (name, entry) in report["settings"].as_object_mut().ok_or("invalid report")? {
+                if local.get(name).is_none() && shared.get(name).is_some() {
+                    entry["source"] = "global".into();
+                }
+            }
+        }
+        Ok(report)
+    }
+
     fn compose(&self, bytes: &[u8], local: &Value) -> Result<RuntimeConfig, String> {
         let parent = profile_dir(&self.profile);
         compose_with_state(self.format.config_name(), bytes, local, Some(parent),
@@ -103,8 +144,7 @@ pub(crate) fn get(args: GetArgs) -> Result<Value, String> {
     let input = args.input;
     let bytes = profile_bytes(&input.profile)?;
     let local = local_or_empty(&input.settings_file)?;
-    let config = input.compose(&bytes, &local)?;
-    config.settings_report(input.format.config_name(), &bytes, &local, args.key.as_deref())
+    input.report(&bytes, &local, args.key.as_deref())
 }
 
 pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
@@ -114,13 +154,15 @@ pub(crate) fn set(args: SetArgs) -> Result<Value, String> {
 use cn_dataplane::{controller::{ModeStore, ModeStoreError}, runtime::ProxyRuntime};
 use cn_ir::model::RoutingMode;
 
-pub(crate) fn mode_store(format: Format, profile: &Path, state: &Path, settings: &Path)
+pub(crate) fn mode_store(format: Format, profile: &Path, state: &Path, files: &SettingsFiles)
     -> io::Result<std::sync::Arc<dyn ModeStore>> {
+    let settings = files.local.as_deref().ok_or_else(|| io::Error::other("missing settings"))?;
     if !fs::symlink_metadata(settings)?.is_file() || fs::canonicalize(settings)? == fs::canonicalize(profile)? {
         return Err(io::Error::other("expected separate regular settings file"));
     }
     Ok(std::sync::Arc::new(Input {
         format, profile: profile.to_owned(), settings_file: settings.to_owned(), state_dir: Some(state.to_owned()),
+        global_settings_file: files.global.clone(),
     }))
 }
 
@@ -132,8 +174,7 @@ impl ModeStore for Input {
     fn query(&self) -> Result<Value, ModeStoreError> {
         let bytes = profile_bytes(&self.profile).map_err(|_| ModeStoreError::Unavailable)?;
         let local = read_settings(&self.settings_file).map_err(|_| ModeStoreError::Unavailable)?;
-        self.compose(&bytes, &local)
-            .and_then(|c| c.settings_report(self.format.config_name(), &bytes, &local, Some("mode")))
+        self.report(&bytes, &local, Some("mode"))
             .map_err(|_| ModeStoreError::Unavailable)
     }
 
@@ -141,6 +182,7 @@ impl ModeStore for Input {
         -> Result<Value, ModeStoreError> {
         let args = SetArgs {
             input: Input { format: self.format, profile: self.profile.clone(),
+                global_settings_file: self.global_settings_file.clone(),
                 settings_file: self.settings_file.clone(), state_dir: self.state_dir.clone() },
             preview: false, expect_revision: Some(revision), key: "mode".into(),
             value: Some(json!(mode).to_string()), inherit: false,
@@ -160,13 +202,21 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
     if path == source || fs::canonicalize(&path).is_ok_and(|p| p == source) {
         return Err("settings must be separate from the subscription".into());
     }
+    let _global_lock = if let Some(shared) = &input.global_settings_file {
+        let global_path = fs::canonicalize(shared).map_err(|_| "cannot open global settings")?;
+        if global_path == source || global_path == path || fs::canonicalize(&path).is_ok_and(|p| p == global_path) {
+            return Err("global settings must use a separate file".into());
+        }
+        Some(cn_client::runtime_config::lock_settings(&global_path, Some(&source))?)
+    } else { None };
     let _lock = cn_client::runtime_config::lock_settings(&path, Some(&source))?;
     let existing = path.try_exists().map_err(|_| "cannot inspect settings")?;
     if apply.is_some() && !existing { return Err("settings conflict: not saved".into()); }
     let original = local_or_empty(&path)?;
     let bytes = profile_bytes(&input.profile)?;
     let format = input.format.config_name();
-    let revision = settings_revision(format, &bytes, &original);
+    let global = input.global()?;
+    let revision = revision_for(format, &bytes, global.as_ref(), &original);
     if args.expect_revision.as_ref().is_some_and(|token| token != &revision) {
         return Err("settings conflict: not saved".into());
     }
@@ -181,10 +231,10 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
             .map_err(|_| "use a JSON value or --inherit")?;
         map.insert(args.key.clone(), value);
     }
-    let result = input.compose(&bytes, &local)?;
+    let result = input.compose(&bytes, &layers(global.as_ref(), &local))?;
     if apply.is_some_and(|(_, mode)| result.ir.mode != mode) { return Err("invalid candidate mode".into()); }
     if args.preview {
-        let before = input.compose(&bytes, &original)?;
+        let before = input.compose(&bytes, &layers(global.as_ref(), &original))?;
         return Ok(json!({"status":"preview", "key":args.key, "revision":revision,
             "changed":original != local, "inherited":args.inherit, "before":before.effective,
             "effective":result.effective, "runtime_revision":result.revision(), "applied":false}));
@@ -193,7 +243,7 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
     if data.len() > SETTINGS_LIMIT { return Err("settings too large".into()); }
     let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|_| "cannot stage settings")?;
     tmp.write_all(&data).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "cannot write settings")?;
-    if profile_bytes(&input.profile)? != bytes || local_or_empty(&path)? != original {
+    if profile_bytes(&input.profile)? != bytes || local_or_empty(&path)? != original || input.global()? != global {
         return Err("settings conflict: not saved".into());
     }
     if existing {
@@ -207,9 +257,9 @@ fn save(args: SetArgs, apply: Option<(&ProxyRuntime, RoutingMode)>) -> Result<Va
         runtime.set_routing_mode(mode);
         let actual = runtime.routing_mode();
         return Ok(json!({"status":"saved", "mode":actual, "applied":actual == mode,
-            "revision":settings_revision(format, &bytes, &saved)}));
+            "revision":revision_for(format, &bytes, global.as_ref(), &saved)}));
     }
     Ok(json!({"status":"saved", "key":args.key, "inherited":args.inherit,
-              "revision":settings_revision(format, &bytes, &saved),
+              "revision":revision_for(format, &bytes, global.as_ref(), &saved),
               "runtime_revision":result.revision(), "effective":result.effective, "applied":false}))
 }

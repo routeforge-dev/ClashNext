@@ -119,13 +119,13 @@ pub(crate) async fn follow(
     state: PathBuf,
     runtime: Arc<ProxyRuntime>,
     providers: BTreeMap<String, ProxyProviderSpec>,
-    settings_file: Option<PathBuf>,
+    settings: cn_client::runtime_config::SettingsFiles,
 ) {
     // Parsing and syncing caches must not stall the proxy's single-threaded reactor.
     let handle = tokio::runtime::Handle::current();
     let providers = Arc::new(providers);
     loop {
-        let settings_file = settings_file.clone();
+        let settings = settings.clone();
         let (profile, state, runtime, providers, handle) = (
             profile.clone(),
             state.clone(),
@@ -148,7 +148,7 @@ pub(crate) async fn follow(
                 }
             }
             if changed {
-                let ir = super::settings::load(format, &profile, &state, settings_file.as_deref())?;
+                let ir = super::settings::load(format, &profile, &state, &settings)?;
                 runtime.reload_profile(&ir).map_err(|e| e.to_string())?;
             }
             Ok(())
