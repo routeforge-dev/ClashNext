@@ -369,6 +369,17 @@ pub unsafe extern "C" fn cn_tun_trace_query_json(
     }))
 }
 
+/// # Safety
+/// Keep the input readable and the session's socket protection context live until return.
+#[no_mangle]
+pub unsafe extern "C" fn cn_tun_dns_query_json(handle: CNTunHandle, name: *const u8,
+    len: usize, kind: u8) -> *mut c_char {
+    json_result(AssertUnwindSafe(|| {
+        let session = sessions().lock().ok()?.by_handle.get(&handle).cloned()?;
+        unsafe { crate::runtime_ffi::dns_query(&session.runtime, session.executor.as_ref()?, name, len, kind) }
+    }))
+}
+
 #[no_mangle]
 pub extern "C" fn cn_tun_memory_warning(handle: u64) -> i32 {
     with_session(handle, |engine| status(engine.on_memory_warning()))
