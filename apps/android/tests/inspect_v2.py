@@ -72,7 +72,10 @@ def exercise_dns(scope):
         fixture.click('跟随订阅')
     fixture.app('网络与 DNS 设置已保存，待重连。')
     fixture.click('关闭')
-    fixture.app('静态主机 / ' + ('已覆盖 1 项' if override else '跟随订阅'))
+    # Save feedback above the row can move it below the visible viewport.
+    summary = '静态主机 / ' + ('已覆盖 1 项' if override else '跟随订阅')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == summary,
+                 summary, scroll=True)
 
 
 def check_home_width(dp):
