@@ -49,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
@@ -433,12 +435,15 @@ private val Phase.label: String get() = when (this) {
                             LocalCronPanel()
                             Panel("DNS 与 Fake-IP", "DNS & FAKE-IP") {
                                 val takeover = vpn.snapshot?.getJSONObject("takeover")
-                                if (takeover == null) EmptyState("连接后显示内核采样。") else {
+                                if (takeover == null) EmptyState("启动本地端口或连接 VPN 后，可查询 DNS 和反查 Fake-IP。") else {
                                     Reading("DNS ${if (takeover.getBoolean("dns_enabled")) "已启用" else "已关闭"} · 嗅探 ${if (takeover.getBoolean("sniff_enabled")) "已启用" else "已关闭"}")
                                     val pool = takeover.optJSONObject("fake_ip_pool")
                                     if (pool == null) Text("暂无 Fake-IP 池观测") else {
                                         Reading("IPv4 ${pool.field("ipv4_used")} / ${pool.field("ipv4_capacity")}")
                                         Reading("IPv6 ${pool.field("ipv6_used")} / ${pool.field("ipv6_capacity")}")
+                                    }
+                                    if (session != null && vpn.phase == Phase.Live && !session.stopping) {
+                                        key(session, vpn.liveMode) { DnsQuery(session) }
                                     }
                                 }
                             }
@@ -454,6 +459,62 @@ private val Phase.label: String get() = when (this) {
                 }
             }
             Tabs(page) { page = it }
+        }
+    }
+}
+
+@Composable private fun DnsQuery(session: Session) {
+    var open by remember { mutableStateOf(false) }
+    Action("DNS 查询与反查") { open = true }
+    if (!open) return
+    Dialog(onDismissRequest = { open = false }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        var name by remember { mutableStateOf("") }
+        var kind by remember { mutableStateOf(DnsKind.A) }
+        val keyboard = LocalSoftwareKeyboardController.current
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Panel("DNS 查询", "DNS LOOKUP") {
+                Reading(if (session.local) "本地端口 / 当前 DNS 策略" else "VPN / 当前 DNS 策略")
+                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DnsKind.entries.forEach { option ->
+                        Action(option.label, Modifier.weight(1f), selected = kind == option) {
+                            if ((kind == DnsKind.Reverse) != (option == DnsKind.Reverse)) name = ""
+                            kind = option
+                        }
+                    }
+                }
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    label = { Text(if (kind == DnsKind.Reverse) "Fake-IP 地址" else "域名") })
+                if (kind == DnsKind.Reverse) Reading("仅查本次连接已有的 Fake-IP 映射。")
+                // Editing or dismissing disposes the old result and cancels delivery, even on A → AAAA → A.
+                key(kind, name) {
+                    val scope = rememberCoroutineScope()
+                    var pending by remember { mutableStateOf(false) }
+                    var result by remember { mutableStateOf<String?>(null) }
+                    val target = name.trim()
+                    val oversized = target.length > 255
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action("关闭", Modifier.weight(1f)) { open = false }
+                        Action(if (pending) "查询中…" else "查询", Modifier.weight(1f),
+                            enabled = !pending && target.isNotEmpty() && !oversized, primary = true) {
+                            keyboard?.hide()
+                            pending = true
+                            result = null
+                            scope.launch {
+                                val reply = session.queryDns(target, kind)
+                                if (session === Tunnel.session && !session.stopping) result = reply
+                                pending = false
+                            }
+                        }
+                    }
+                    if (oversized) Reading("查询内容不能超过 255 字节。")
+                    result?.let {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                    }
+                }
+            }
         }
     }
 }

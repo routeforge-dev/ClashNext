@@ -116,6 +116,63 @@ class FixtureInstrumentation : Instrumentation() {
         }
     }
 
+    private fun exerciseDns() = kotlinx.coroutines.runBlocking {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val preferences = RuntimePreferences(dir)
+        val source = Profile(0, """
+            hosts: {v4.example: '192.0.2.44', v6.example: '2001:db8::44'}
+            dns:
+              enable: true
+              ipv6: true
+              nameserver: ['127.0.0.1:5353']
+              direct-nameserver: ['127.0.0.1:5353']
+            rules: ['MATCH,DIRECT']
+        """.trimIndent().encodeToByteArray(), org.json.JSONObject())
+        suspend fun inspect(block: suspend (Session, Long) -> Unit) {
+            val runtime = preferences.compose(source)
+            val session = Session(source, local = true)
+            val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled))
+            try { block(session, handle) } finally { session.closeHandle() }
+            check(session.queryDns("v4.example", DnsKind.A) == null)
+        }
+        try {
+            inspect { session, handle ->
+                val v4 = checkNotNull(session.queryDns("v4.example", DnsKind.A))
+                check("真实地址 / 192.0.2.44" in v4 && "来源 / local" in v4 && "无上游 TTL" in v4 && "未映射" in v4)
+                check("2001:db8::44" in checkNotNull(session.queryDns("v6.example", DnsKind.AAAA)))
+                check("没有此类型的记录" in checkNotNull(session.queryDns("v4.example", DnsKind.AAAA)))
+                check("未找到映射" in checkNotNull(session.queryDns("198.18.0.1", DnsKind.Reverse)))
+                check("有效的 IP" in checkNotNull(session.queryDns("v4.example", DnsKind.Reverse)))
+                check("255 字节" in checkNotNull(session.queryDns("界".repeat(86), DnsKind.A)))
+                val pool = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                    .getJSONObject("takeover").getJSONObject("fake_ip_pool")
+                check(pool.getLong("ipv4_used") == 0L && pool.getLong("ipv6_used") == 0L)
+                session.stopping = true
+                check(session.queryDns("v4.example", DnsKind.A) == null)
+            }
+            preferences.update(source, preferences.snapshot()) { it.copy(ipv6 = false) }
+            inspect { session, _ ->
+                check("已禁用 AAAA" in checkNotNull(session.queryDns("v6.example", DnsKind.AAAA)))
+            }
+            preferences.update(source, preferences.snapshot()) { it.copy(enabled = false) }
+            inspect { session, _ ->
+                check("未启用 DNS" in checkNotNull(session.queryDns("v4.example", DnsKind.A)))
+            }
+        } finally {
+            java.io.File(dir, "runtime-settings.json").delete()
+            dir.delete()
+        }
+        val answer = org.json.JSONObject("""{"status":"ok","type":"A","source":"upstream","addresses":["192.0.2.3","192.0.2.4"],"ttl":0,"fake_ip":"198.18.0.1","elapsed_ms":37}""")
+        val summary = dnsSummary(DnsKind.A, answer)
+        check("192.0.2.3" in summary && "192.0.2.4" in summary && "Fake-IP / 198.18.0.1" in summary)
+        check("TTL / 0 s" in summary && "37 ms" in summary)
+        val reverse = org.json.JSONObject("""{"status":"ok","source":"fake_ip_pool","domain":"mapped.example"}""")
+        check("mapped.example" in dnsSummary(DnsKind.Reverse, reverse))
+        check("超时" in dnsSummary(DnsKind.A, org.json.JSONObject().put("status", "timeout")))
+        check("解析失败" in dnsSummary(DnsKind.A, org.json.JSONObject().put("status", "resolution_failed")))
+    }
+
     private fun exerciseCron() {
         val now = java.time.OffsetDateTime.parse("2026-12-15T12:15:00+08:00")
         val source = """
@@ -451,6 +508,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(classifiedCounts(sample.put("rejected_connections", -1)) == null)
             check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
+                exerciseDns()
                 exerciseFields()
                 val old = Profile(0, payload.copyOf(), org.json.JSONObject())
                 val text = payload.decodeToString()
