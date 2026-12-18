@@ -987,7 +987,7 @@ rules:
         assert_eq!(code, 400);
         assert_eq!(runtime.rules().header().rule_count, 2);
 
-        // Valid Sing-box JSON inline reload -> 204
+        // A syntactically valid replacement must not silently discard the pin for DIRECT.
         let sb_payload = r#"{"outbounds":[{"type":"direct","tag":"DIRECT"}],"route":{"rules":[],"final":"DIRECT"}}"#;
         let (code, _) = http_call(
             addr,
@@ -997,7 +997,21 @@ rules:
             Some(&json!({"format": "singbox", "payload": sb_payload})),
         )
         .await;
+        assert_eq!(code, 400);
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
+        assert_eq!(runtime.rules().header().rule_count, 2);
+
+        let compatible = json!({"outbounds":[
+            {"type":"direct","tag":"DIRECT"},
+            {"type":"socks","tag":"node-b","server":"127.0.0.1","server_port":1082},
+            {"type":"selector","tag":"Main Group","outbounds":["DIRECT","node-b"]}
+        ],"route":{"rules":[],"final":"DIRECT"}});
+        let (code, _) = http_call(
+            addr, "PUT", "/configs", Some("s3cr3t-token"),
+            Some(&json!({"format":"singbox", "payload":compatible.to_string()})),
+        ).await;
         assert_eq!(code, 204);
+        assert_eq!(runtime.snapshot_v2(false)["groups"]["Main Group"]["now"], "node-b");
         assert_eq!(runtime.rules().header().rule_count, 1);
 
         // Memory-warning hook evicts the Fake-IP entry
