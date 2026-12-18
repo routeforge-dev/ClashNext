@@ -86,7 +86,16 @@ fn spawn_proxy_with_status(cfg: &Profile, extra_args: &[&str]) -> (Server, Value
     let line = rx
         .recv_timeout(WAIT)
         .expect("timed out waiting for cn proxy serve readiness")
-        .expect("cn proxy serve exited before binding")
+        .unwrap_or_else(|| {
+            let mut error = String::new();
+            if let Some(stderr) = server.0.stderr.take() {
+                let _ = stderr.take(4096).read_to_string(&mut error);
+            }
+            let category = ["os error 10013", "os error 10048", "os error 98", "os error 13",
+                "DNS upstream points to listener", "invalid subscription profile"]
+                .into_iter().find(|marker| error.contains(marker)).unwrap_or("unclassified");
+            panic!("cn proxy serve exited before binding: {category}")
+        })
         .unwrap();
     (server, serde_json::from_str(&line).unwrap())
 }
