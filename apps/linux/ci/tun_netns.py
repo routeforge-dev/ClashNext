@@ -23,6 +23,7 @@ UID, GID = 41001, 41002
 TARGETS = [(socket.AF_INET, "203.0.113.2"), (socket.AF_INET6, "2001:db8:42::2")]
 PORT = 28413
 RESOLVER_UID = UID + 2
+RESOLVER_IPC = "\0" + NAME + "-dns"
 STUB, DNS_PEER = "127.0.0.53", TARGETS[0][1]
 DNS_PORTS = {53: 1, 5353: 2, 5354: 3}
 DNS_PROFILE = f"""
@@ -164,6 +165,11 @@ def dns_server(log, stub=False):
                 if kind == socket.SOCK_STREAM:
                     server.listen()
                 listeners.append(server)
+    if stub:
+        ipc = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        ipc.bind(RESOLVER_IPC)
+        ipc.listen()
+        listeners.append(ipc)
     # Bind privileged listeners first, but create every forwarding socket as the resolver.
     os.setgroups([])
     os.setgid(GID)
@@ -187,7 +193,17 @@ def dns_server(log, stub=False):
 
     while True:
         for server in select.select(listeners, [], [])[0]:
-            if server.type == socket.SOCK_STREAM:
+            if server.family == socket.AF_UNIX:
+                conn, _ = server.accept()
+                with conn:
+                    conn.settimeout(4)
+                    _, uid, _ = struct.unpack("iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    assert uid == UID and os.geteuid() == RESOLVER_UID
+                    request = conn.recv(4096)
+                    kind = socket.SOCK_STREAM if request[0] else socket.SOCK_DGRAM
+                    os.write(log, b"I")
+                    conn.sendall(dns_exchange(DNS_PEER, kind, request[1:]))
+            elif server.type == socket.SOCK_STREAM:
                 conn, _ = server.accept()
                 with conn:
                     conn.settimeout(4)
@@ -242,6 +258,18 @@ def dns_traffic(logs, active):
                 assert ident == int.from_bytes(query[:2], "big") and flags & 0x820f == 0x8000, case
                 assert (questions, answers) == (1, 1) and reply[12:].startswith(query[12:]), case
                 assert reply.endswith(dns_record(port, qtype)), (case, reply)
+            # Same caller and split domain, but the independent service owns the IP socket.
+            query = dns_question(b"corp", qtype)
+            with inside(HOST, UID, GID), socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+                client.settimeout(6)
+                client.connect(RESOLVER_IPC)
+                client.sendall(bytes([kind == socket.SOCK_STREAM]) + query)
+                reply = client.recv(4096)
+            assert reply[:2] == query[:2] and reply[12:].startswith(query[12:])
+            assert reply.endswith(dns_record(53, qtype)), (active, kind, qtype, reply)
+            assert dns_counts(stub) == Counter(b"I")
+            assert dns_counts(upstream) == Counter([1 if kind == socket.SOCK_DGRAM else 11])
+    print(f"Delegated DNS IPC A/AAAA UDP+TCP: tun={active}, independent resolver UID preserved", flush=True)
     print(f"DNS A/AAAA UDP+TCP 53: tun={active}, split upstreams and UID/stub counts passed (IPv4 and ::1)", flush=True)
 
 
