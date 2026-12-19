@@ -1,6 +1,6 @@
 //! Local, per-source choices. No profile bytes, paths or sync credentials in the file.
 use crate::{dns, profile};
-use cn_client::runtime_config::{lock_settings, SETTINGS_LIMIT};
+use cn_client::runtime_config::{lock_settings, SettingsLock, SETTINGS_LIMIT};
 use cn_dataplane::{outbound::SelectionError, runtime::ProxyRuntime};
 use cn_ir::model::{GroupKind, IrProfile};
 use sha2::{Digest, Sha256};
@@ -67,7 +67,7 @@ impl Scope {
         profile::read(self.source.as_deref().ok_or(UNAVAILABLE)?)
     }
 
-    fn lock(&self) -> Result<fs::File, &'static str> {
+    fn lock(&self) -> Result<SettingsLock, &'static str> {
         let path = self.path.as_deref().ok_or("会话副本不能保存手选。")?;
         DirBuilder::new().recursive(true).mode(0o700).create(path.parent().ok_or(UNAVAILABLE)?)
             .map_err(|_| UNAVAILABLE)?;
