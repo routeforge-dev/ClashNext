@@ -140,8 +140,10 @@ public sealed partial class MainWindow
         var composed = dns.Empty ? null : await ComposeDns(path, dns.Encode());
         if (composed != null) summary += "\n" + composed.Summary;
         if (!await (confirm ?? ConfirmProfile)(summary)) return false;
+        var previousSelection = selectionId;
         var inherited = editing ? managedBase : null;
         await PickProfile(path);
+        if (editing && previousSelection != null) selectionId = previousSelection;
         dnsSummary = composed?.Summary ?? "跟随订阅";
         if (inherited != null && !IsManaged(path))
         {
