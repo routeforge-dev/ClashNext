@@ -42,6 +42,38 @@ fn recovery_does_not_overwrite_a_damaged_profile_or_an_existing_copy() {
 }
 
 #[test]
+fn rollback_after_restart_requires_both_reviewed_revisions() {
+    let root = tempfile::tempdir().unwrap();
+    let store = cn_client::profile_store::ProfileStore::open(root.path()).unwrap();
+    let rollback = |saved: &str, applied: &str| Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["profile", "rollback", "--state-dir"]).arg(root.path())
+        .args(["--expected", saved, "--expected-applied", applied]).output().unwrap();
+    let original = b"# reviewed\r\nmode: rule\r\nsecret: private\r\n";
+    let first = store.save(None, original).unwrap();
+    let missing = rollback(&first, &first);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("MissingCheckpoint"));
+    store.apply(&first, |_| true).unwrap();
+    let second = store.save(Some(&first), b"mode: global").unwrap();
+    assert!(store.apply(&second, |_| false).is_err());
+    let third = store.save(Some(&second), b"mode: direct").unwrap();
+    for (saved, applied) in [(&second, &first), (&third, &second)] {
+        let out = rollback(saved, applied);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Conflict"));
+        assert_eq!(store.saved().unwrap().unwrap().bytes(), b"mode: direct");
+    }
+    let out = rollback(&third, &first);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"status":"rolled_back", "revision":first, "applied":false}));
+    assert_eq!(store.saved().unwrap().unwrap().bytes(), original);
+    assert_eq!(store.last_applied().unwrap().unwrap().bytes(), original);
+    assert!(!rollback(&third, &first).status.success());
+    assert!(!rollback(&first, &first).status.success());
+}
+
+#[test]
 fn managed_save_preserves_imports_and_rejects_stale_writes() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
