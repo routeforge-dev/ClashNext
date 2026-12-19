@@ -490,7 +490,9 @@ impl CompiledRewritePlan {
                 }
                 UrlRewriteKind::Header => {
                     let rewritten = rule.regex.replace(url, rule.replacement.as_str()).into_owned();
-                    if has_ctl(&rewritten) || !rewritten.starts_with("http://") {
+                    if has_ctl(&rewritten)
+                        || !(rewritten.starts_with("http://") || rewritten.starts_with("https://"))
+                    {
                         return None;
                     }
                     Some(UrlAction::RewriteUrl(rewritten))
