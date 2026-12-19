@@ -5,6 +5,7 @@ use cn_ir::model::{IrProfile, RoutingMode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{DirBuilder, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -175,8 +176,17 @@ impl Settings {
         self.save_checked(&path()?, expected, format, source)
     }
 
-    pub fn reload_dns(&self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
-        self.read_dns(&path()?, format, source)
+    fn restore_pins(runtime: &ProxyRuntime, pins: &BTreeMap<String, String>) -> Result<(), &'static str> {
+        for (group, member) in pins {
+            runtime.select_group(group, member).map_err(|_| "手选节点已失效，未切换配置。请先重新选择节点。")?;
+        }
+        Ok(())
+    }
+
+    pub fn reload_dns(&self, format: &str, source: &[u8], pins: &BTreeMap<String, String>) -> Result<Replacement, &'static str> {
+        let next = self.read_dns(&path()?, format, source)?;
+        Self::restore_pins(&next.runtime, pins)?;
+        Ok(next)
     }
 
     fn read_dns(&self, path: &Path, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
@@ -211,6 +221,16 @@ impl Settings {
     }
 
     fn save_checked(&self, path: &Path, expected: &Self, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
+        self.save_preserving(path, expected, format, source, &BTreeMap::new())
+    }
+
+    pub fn save_dns(&self, expected: &Self, format: &str, source: &[u8],
+                    pins: &BTreeMap<String, String>) -> Result<Replacement, &'static str> {
+        self.save_preserving(&path()?, expected, format, source, pins)
+    }
+
+    fn save_preserving(&self, path: &Path, expected: &Self, format: &str, source: &[u8],
+                       pins: &BTreeMap<String, String>) -> Result<Replacement, &'static str> {
         let dir = path.parent().ok_or(INVALID)?;
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| INVALID)?;
         let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
@@ -218,6 +238,7 @@ impl Settings {
         let (config, ir) = self.compose(format, source)?;
         let runtime = local_runtime(&ir)?;
         if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
+        Self::restore_pins(&runtime, pins)?;
         let bytes = serde_json::to_vec(&self.json()).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let write = || -> io::Result<()> {
@@ -367,6 +388,29 @@ mod tests {
         std::fs::write(&path, br#"{"ipv6":false}"#).unwrap();
         assert!(next.save_checked(&path, &old, "clash", source).is_err());
         assert_eq!(Settings::read(&path).unwrap().json(), json!({"ipv6":false}));
+    }
+
+    #[tokio::test]
+    async fn dns_replacement_preserves_manual_reject_or_leaves_preferences_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let source = "proxy-groups: [{name: Main, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Main']\n";
+        let active = ProxyRuntime::from_profile(&profile::parse("clash", source.as_bytes()).unwrap()).unwrap();
+        assert!(active.manual_selections().is_empty());
+        active.select_group("Main", "REJECT").unwrap();
+        let pins = active.manual_selections();
+        let old = Settings::default();
+        let draft = old.edited("dns.ipv6", Some("false")).unwrap();
+        let removed = source.replace("DIRECT, REJECT", "DIRECT");
+        assert!(draft.save_preserving(&path, &old, "clash", removed.as_bytes(), &pins).is_err());
+        assert!(!path.exists());
+        assert_eq!(active.manual_selections()["Main"], "REJECT");
+        let next = draft.save_preserving(&path, &old, "clash", source.as_bytes(), &pins).unwrap();
+        assert_eq!(next.runtime.manual_selections(), pins);
+        assert_eq!(next.runtime.snapshot_v2_typed(false).groups["Main"].now, "REJECT");
+        let refreshed = old.read_dns(&path, "clash", source.as_bytes()).unwrap();
+        Settings::restore_pins(&refreshed.runtime, &pins).unwrap();
+        assert_eq!(refreshed.runtime.snapshot_v2_typed(false).groups["Main"].now, "REJECT");
     }
 
     #[tokio::test]

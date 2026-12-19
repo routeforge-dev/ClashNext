@@ -685,10 +685,11 @@ impl Dashboard {
         self.dns_note = "正在校验 DNS 覆写…";
         let expected = self.settings.clone();
         let source = self.source.clone();
+        let pins = self.runtime.manual_selections();
         Task::perform(async move {
             tokio::task::spawn_blocking(move || match candidate {
-                Some(next) => next.save(&expected, source.0, &source.1),
-                None => expected.reload_dns(source.0, &source.1),
+                Some(next) => next.save_dns(&expected, source.0, &source.1, &pins),
+                None => expected.reload_dns(source.0, &source.1, &pins),
             }).await.unwrap_or(Err("校验失败，请重试。"))
         }, Message::DnsSaved)
     }
@@ -814,9 +815,6 @@ impl Dashboard {
                 match result {
                     Ok(next) => {
                         next.runtime.set_routing_mode(self.runtime.routing_mode());
-                        for (group, member) in self.runtime.snapshot().selections {
-                            let _ = next.runtime.select_group(&group, &member);
-                        }
                         self.query.invalidate();
                         self.runtime = next.runtime;
                         self.config = next.config;
@@ -864,7 +862,7 @@ impl Dashboard {
                     self.drop_system_proxy();
                     if self.proxy_on { return Task::none(); }
                 }
-                let selected = self.runtime.snapshot().selections.into_iter().collect();
+                let selected = self.runtime.manual_selections().into_iter().collect();
                 match tun_client::Session::connect(self.config.format, self.config.bytes.clone(), self.runtime.routing_mode(), selected) {
                     Ok(session) => {
                         self.query.invalidate();
@@ -985,6 +983,10 @@ impl Dashboard {
                     (self.expanded_group.as_deref() != Some(group.as_str())).then_some(group);
             }
             Message::Select(group, member) => {
+                if self.reading {
+                    self.routing_note = "正在处理配置，请稍后切换节点。".into();
+                    return Task::none();
+                }
                 if let Some(session) = &self.tun {
                     if session.send(tun_client::Command::Select(group, member)) {
                         self.expanded_group = None;
