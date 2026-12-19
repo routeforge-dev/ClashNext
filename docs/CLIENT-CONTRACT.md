@@ -12,6 +12,11 @@ the current mapping without creating or refreshing one. A blocked AAAA reports
 blocked before any lookup. No records and local answers have no upstream TTL.
 DNS unavailable, timeout and resolution failure are distinct from an empty list.
 
+`cn doctor --dns-name NAME` reports the route selected after resolving aliases.
+`local` has a null `configured_transport`; `nameserver_policy` uses the matching
+resolver's transport. Network routes report `udp_tcp`, `tls`, `https`, `quic`
+or `h3` even when a selected upstream fails. The report omits endpoint addresses.
+
 Authenticated GET /v2/dns/cache reports IPv4 and IPv6 Fake-IP usage and capacity.
 Use cn dns cache --http-controller ADDR --secret TOKEN to inspect it. Only an
 explicit --clear-upstreams sends a bodyless POST /v2/dns/cache/clear-upstreams.
