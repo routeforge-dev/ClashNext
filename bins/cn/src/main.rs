@@ -197,6 +197,15 @@ enum ProfileAction {
         #[arg(long)]
         state_dir: PathBuf,
     },
+    /// Discard a pending save using both reviewed revisions. Does not switch a live session.
+    Rollback {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        expected: String,
+        #[arg(long)]
+        expected_applied: String,
+    },
     /// Show the saved and last successfully applied revisions in a private directory.
     Revisions {
         #[arg(long)]
@@ -1068,6 +1077,13 @@ fn run() -> Result<Option<Value>, String> {
                 "revision": revision,
                 "file": path.file_name().and_then(|name| name.to_str()),
             })))
+        }
+        Command::Profile(ProfileAction::Rollback { state_dir, expected, expected_applied }) => {
+            let store = cn_client::profile_store::ProfileStore::open(&state_dir)
+                .map_err(|e| format!("profile store: {e:?}"))?;
+            let revision = store.rollback(&expected, &expected_applied)
+                .map_err(|e| format!("profile rollback: {e:?}"))?;
+            Ok(Some(json!({"status":"rolled_back", "revision":revision, "applied":false})))
         }
         Command::Profile(ProfileAction::Revisions { state_dir }) => {
             let store = cn_client::profile_store::ProfileStore::open(&state_dir)

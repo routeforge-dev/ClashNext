@@ -103,6 +103,7 @@ credentials. Do not use a shared folder or the source subscription directory.
 - `cn profile save --state-dir DIR --profile FILE` creates `DIR/profile.yaml`. Subsequent saves require `--expected SHA256` from the reviewed version. The lock coordinates cooperating writers; an unrelated external editor does not participate in this lock.
 - `cn profile revisions --state-dir DIR` reports `saved` and `last_applied` separately. `cn proxy serve --state-dir DIR --profile DIR/profile.yaml --managed-revision SHA256` verifies the reviewed bytes and checkpoints them after binding listeners. The checkpoint describes startup, not subsequent runtime overrides.
 - `cn profile recover --state-dir DIR` creates `recovered-SHA256.yaml` from the validated checkpoint even if `profile.yaml` is broken. It never replaces an existing copy, changes the saved document or starts a listener. Review the copy before explicitly importing it.
+- To discard a pending save after a failed or interrupted startup, review `cn profile revisions`, then run `cn profile rollback --state-dir DIR --expected SAVED --expected-applied LAST_APPLIED`. This replaces `profile.yaml` with the validated checkpoint only when the revisions still match and differ from one another. Keep a copy first if you need the pending edits. `applied:false` means no running session was switched. For a damaged document use `recover` instead.
 
 ## 3.3 Local settings and runtime profiles
 

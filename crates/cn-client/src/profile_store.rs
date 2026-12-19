@@ -129,7 +129,21 @@ impl ProfileStore {
     /// `None` is create-only. Never overwrite an imported source document.
     pub fn save(&self, expected: Option<&str>, bytes: &[u8]) -> Result<String, Error> {
         validate(bytes)?;
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
+        self.save_locked(&lock, expected, bytes)
+    }
+
+    /// Discard a reviewed pending save, never a newer document or checkpoint.
+    pub fn rollback(&self, expected: &str, expected_applied: &str) -> Result<String, Error> {
+        let lock = self.lock()?;
+        let checkpoint = self.last_applied()?.ok_or(Error::MissingCheckpoint)?;
+        if checkpoint.revision() != expected_applied || expected == expected_applied {
+            return Err(Error::Conflict);
+        }
+        self.save_locked(&lock, Some(expected), checkpoint.bytes())
+    }
+
+    fn save_locked(&self, _lock: &ProfileLock, expected: Option<&str>, bytes: &[u8]) -> Result<String, Error> {
         let path = self.0.join(SAVED);
         let tmp = self.stage(bytes)?;
         if read(&path)?.as_deref().map(revision).as_deref() != expected {
