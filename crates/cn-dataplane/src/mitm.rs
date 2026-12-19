@@ -896,7 +896,7 @@ mod tests {
 
         let module_text = r#"#!name=https-mitm-rewrite
 [Map Local]
-^https://api\.mitm\.test/local$ data="{\"local\":true}" header="Content-Type: application/json"
+^https://api\.mitm\.test/local$ data="{\"local\":true}" data-type=json status-code=200
 
 [URL Rewrite]
 ^https://api\.mitm\.test/old$ https://api.mitm.test/new 302
@@ -907,7 +907,8 @@ http-request ^https://api\.mitm\.test/v2/profile$ header-add X-Mitm-Req rewritte
 http-response ^https://api\.mitm\.test/v2/profile$ header-add X-Mitm-Resp injected
 
 [Body Rewrite]
-http-response-jq ^https://api\.mitm\.test/v2/profile$ '.pro = true | del(.ads)'
+http-response ^https://api\.mitm\.test/v2/profile$ json-set /pro true
+http-response ^https://api\.mitm\.test/v2/profile$ json-del /ads
 "#;
         let empty_args = std::collections::BTreeMap::new();
         let plan = cn_ir::rewrite::parse_rewrite_module(module_text, &empty_args).unwrap();
