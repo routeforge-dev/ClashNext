@@ -312,7 +312,7 @@ enum SessionMode {
         upstream: BoxStream,
         response_script: Option<ResponseScript>,
         response_rewrite: Option<(Arc<cn_ir::rewrite::CompiledRewritePlan>, String)>,
-        mitm_host: Option<String>,
+        mitm_host: Option<(String, u16)>,
     },
     UdpAssociate {
         udp_relay: UdpSocket,
@@ -346,12 +346,12 @@ async fn serve_client(
             mitm_host,
         }))) => {
             let prefixed = PrefixedStream::new(initial_client_bytes, client);
-            if let (Some(host), Some(authority)) = (mitm_host, runtime.mitm_authority()) {
+            if let (Some((host, port)), Some(authority)) = (mitm_host, runtime.mitm_authority()) {
                 if authority.should_intercept(&host) {
                     let roots = runtime.tls_roots_clone();
                     let mut cancel_rx = guard.cancel_receiver();
                     tokio::select! {
-                        _ = mitm::relay_mitm_tunnel(prefixed, upstream, &host, &authority, roots) => {}
+                        _ = mitm::relay_mitm_tunnel(prefixed, upstream, &host, port, &authority, roots, rewrite_plan.clone()) => {}
                         _ = cancel_rx.changed() => {}
                     }
                     return;
@@ -736,11 +736,14 @@ async fn handshake_http(
                 Host::Domain(name) => Some(name.clone()),
                 Host::Ip(_) => sniffed.clone(),
             };
-            let mitm_host = connect_host.filter(|host| {
-                runtime
-                    .mitm_authority()
-                    .is_some_and(|auth| auth.should_intercept(host))
-            });
+            let mitm_port = request.port;
+            let mitm_host = connect_host
+                .filter(|host| {
+                    runtime
+                        .mitm_authority()
+                        .is_some_and(|auth| auth.should_intercept(host))
+                })
+                .map(|host| (host, mitm_port));
             match runtime
                 .connect_request_with_context(
                     request,

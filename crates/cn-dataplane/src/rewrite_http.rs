@@ -9,10 +9,7 @@
 
 use cn_ir::rewrite::{CompiledRewritePlan, HeaderPhase, MAX_REWRITE_BODY_BYTES};
 use std::io;
-use tokio::{
-    io::{self as aio, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
-};
+use tokio::io::{self as aio, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 fn reason_phrase(status: u16) -> &'static str {
     match status {
@@ -31,8 +28,8 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-pub(super) async fn send_redirect(
-    client: &mut TcpStream,
+pub(super) async fn send_redirect<W: AsyncWrite + Unpin>(
+    client: &mut W,
     status: u16,
     location: &str,
 ) -> io::Result<()> {
@@ -45,8 +42,8 @@ pub(super) async fn send_redirect(
     client.shutdown().await
 }
 
-pub(super) async fn send_synthetic(
-    client: &mut TcpStream,
+pub(super) async fn send_synthetic<W: AsyncWrite + Unpin>(
+    client: &mut W,
     status: u16,
     content_type: &str,
     body: &[u8],
