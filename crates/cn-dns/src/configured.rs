@@ -543,18 +543,40 @@ impl SharedDns {
     /// Resolves a hostname to a real IP address strictly through the route selected
     /// by [`DnsClassifier`], never falling back across domestic/upstream/MagicDNS routes.
     pub async fn resolve_ip_for_routing(&self, domain: &str) -> io::Result<Option<IpAddr>> {
+        self.resolve_ip_observed(domain, |_, _| {}).await
+    }
+
+    /// Report the post-alias selection before network I/O, including on timeout.
+    pub async fn resolve_ip_observed(
+        &self,
+        domain: &str,
+        selected: impl FnOnce(&'static str, Option<&'static str>),
+    ) -> io::Result<Option<IpAddr>> {
         let normalized = normalize_domain(domain).map_err(|_| invalid("invalid DNS hostname"))?;
         let policy = self.policy();
-        let (normalized, endpoint) = match self.lookup(&policy, &normalized)? {
+        let (normalized, endpoint, source) = match self.lookup(&policy, &normalized)? {
             Lookup::Local(ips) => {
-                return Ok(ips.into_iter().find(|ip| ip.is_ipv4() || policy.config.ipv6))
+                selected("local", None);
+                return Ok(ips.into_iter().find(|ip| ip.is_ipv4() || policy.config.ipv6));
             }
-            Lookup::Remote(name) => (
-                name,
-                Self::endpoint(&policy, policy.classifier.classify_suffix(name))?,
-            ),
-            Lookup::Policy(name, endpoint) => (name, endpoint),
+            Lookup::Remote(name) => {
+                let route = policy.classifier.classify_suffix(name);
+                let label = match route {
+                    DnsRoute::Domestic => "domestic",
+                    DnsRoute::Upstream => "upstream",
+                    DnsRoute::MagicDns => "magic",
+                };
+                (name, Self::endpoint(&policy, route)?, label)
+            }
+            Lookup::Policy(name, endpoint) => (name, endpoint, "nameserver_policy"),
         };
+        selected(source, Some(match endpoint {
+            UpstreamEndpoint::UdpTcp(_) => "udp_tcp",
+            UpstreamEndpoint::Tls { .. } => "tls",
+            UpstreamEndpoint::Https { .. } => "https",
+            UpstreamEndpoint::Quic { .. } => "quic",
+            UpstreamEndpoint::H3 { .. } => "h3",
+        }));
         let qid_v4 = self.0.next_query_id.fetch_add(1, Ordering::Relaxed);
         if let Some(v4) = query_first_ip(
             endpoint,

@@ -43,6 +43,41 @@ fn reports_six_dimensions_and_redacts_inputs() {
 }
 
 #[test]
+fn dns_report_follows_aliases_and_keeps_policy_on_upstream_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+    fs::write(&profile, format!("hosts: {{alias.test: local.test, local.test: 192.0.2.8, remote.test: split.test}}\n\
+        dns:\n  enable: true\n  nameserver: ['tls://127.0.0.1:853']\n  nameserver-policy: {{split.test: '{}'}}\n\
+        rules: ['MATCH,REJECT']\n", peer.local_addr().unwrap())).unwrap();
+    let check = |name: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cn")).args(["doctor", "--profile"]).arg(&profile)
+            .args(["--dns-name", name]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["checks"]["dns"].take()
+    };
+    let local = check("alias.test");
+    assert_eq!(local["status"], "answered");
+    assert_eq!(local["selected_route"], "local");
+    assert_eq!(local.get("configured_transport"), Some(&Value::Null));
+    assert_eq!(check("bad name")["status"], "invalid_query");
+    let server = std::thread::spawn(move || {
+        let mut buf = [0; 512];
+        let (len, addr) = peer.recv_from(&mut buf).unwrap();
+        assert!(buf[..len].ends_with(b"\x05split\x04test\0\0\x01\0\x01"));
+        buf[2..4].copy_from_slice(&0x8182u16.to_be_bytes()); // SERVFAIL
+        peer.send_to(&buf[..len], addr).unwrap();
+    });
+    let remote = check("remote.test");
+    server.join().unwrap();
+    assert_eq!(remote["status"], "query_failed");
+    assert_eq!(remote["selected_route"], "nameserver_policy");
+    assert_eq!(remote["configured_transport"], "udp_tcp");
+}
+
+#[test]
 fn reports_observed_pool_and_probe_refusal() {
     use std::{
         io::{BufRead, BufReader, Write},

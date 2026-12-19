@@ -1,5 +1,4 @@
 use super::*;
-use cn_dns::{DnsClassifier, DnsRoute};
 use ring::digest::{digest, SHA256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -103,36 +102,18 @@ async fn dns_check(ir: &IrProfile, roots: &RootCertStore, name: Option<&str>) ->
     let Some(name) = name else {
         return json!({"status":"configured", "probe":"not_requested"});
     };
-    let route = DnsClassifier::new(&ir.dns.tailscale_magic_domain, &ir.dns.domestic_suffixes)
-        .ok()
-        .and_then(|c| c.classify(name).ok());
-    let Some(route) = route else {
-        return json!({"status":"invalid_query"});
-    };
-    let (label, endpoint) = match route {
-        DnsRoute::Domestic => ("domestic", ir.dns.direct_nameservers.first()),
-        DnsRoute::Upstream => ("upstream", ir.dns.proxy_nameservers.first()),
-        DnsRoute::MagicDns => ("magic", ir.dns.magic_nameserver.as_ref()),
-    };
-    let transport = endpoint.map(|s| {
-        if s.starts_with("https://") {
-            "https"
-        } else if s.starts_with("tls://") {
-            "tls"
-        } else {
-            "udp_tcp"
-        }
+    let mut selection = None;
+    let query = resolver.resolve_ip_observed(name, |source, transport| {
+        selection = Some((source, transport));
     });
-    let outcome = match timeout(
-        Duration::from_secs(5),
-        resolver.resolve_ip_for_routing(name),
-    )
-    .await
-    {
+    let outcome = match timeout(Duration::from_secs(5), query).await {
         Ok(Ok(Some(_))) => "answered",
         Ok(Ok(None)) => "no_address",
         Ok(Err(_)) => "query_failed",
         Err(_) => "timeout",
+    };
+    let Some((label, transport)) = selection else {
+        return json!({"status":"invalid_query"});
     };
     json!({"status":outcome, "selected_route":label, "configured_transport":transport,"policy":"selected_resolver_only"})
 }
