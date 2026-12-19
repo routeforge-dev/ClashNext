@@ -42,6 +42,59 @@ fn recovery_does_not_overwrite_a_damaged_profile_or_an_existing_copy() {
 }
 
 #[test]
+fn killed_apply_preserves_pending_save_and_releases_writer_lock() {
+    use cn_client::profile_store::{Error, ProfileStore};
+    use std::{thread, time::{Duration, Instant}};
+
+    const CHILD_DIR: &str = "CN_TEST_KILLED_APPLY_DIR";
+    if let Some(path) = std::env::var_os(CHILD_DIR) {
+        let dir = Path::new(&path);
+        let store = ProfileStore::open(dir).unwrap();
+        let saved = store.saved().unwrap().unwrap();
+        store.apply(saved.revision(), |_| {
+            // The checkpoint is staged, but the runtime has not acknowledged the switch.
+            fs::write(dir.join("applying"), b"ready").unwrap();
+            thread::sleep(Duration::from_secs(60));
+            false
+        }).unwrap();
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(root.path()).unwrap();
+    let original = b"# active\r\nmode: rule\r\n";
+    let first = store.save(None, original).unwrap();
+    store.apply(&first, |_| true).unwrap();
+    let pending = store.save(Some(&first), b"mode: global").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "killed_apply_preserves_pending_save_and_releases_writer_lock"])
+        .env(CHILD_DIR, root.path()).spawn().unwrap();
+    let marker = root.path().join("applying");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !marker.exists() {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("apply exited before reaching the callback: {status}");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("apply did not reach the callback");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let competing = store.rollback(&pending, &first);
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(competing, Err(Error::Busy));
+
+    let reopened = ProfileStore::open(root.path()).unwrap();
+    assert_eq!(reopened.saved().unwrap().unwrap().bytes(), b"mode: global");
+    assert_eq!(reopened.last_applied().unwrap().unwrap().bytes(), original);
+    assert_eq!(reopened.rollback(&pending, &first).unwrap(), first);
+    assert_eq!(reopened.saved().unwrap().unwrap().bytes(), original);
+}
+
+#[test]
 fn rollback_after_restart_requires_both_reviewed_revisions() {
     let root = tempfile::tempdir().unwrap();
     let store = cn_client::profile_store::ProfileStore::open(root.path()).unwrap();
