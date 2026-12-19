@@ -224,3 +224,80 @@ fn sniffer_and_tun_settings_validate_round_trip_and_inherit() {
     run(&["set", "tun.mtu", "--inherit"], true);
     assert_eq!(run(&["get", "tun.mtu"], true)["settings"]["tun.mtu"]["value"], 1420);
 }
+
+#[test]
+fn non_clash_settings_require_lossless_conversion_and_reject_stale_source_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("local.json");
+    let run = |profile: &std::path::Path, format: &str, args: &[&str], ok: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .arg("profile")
+            .args(args)
+            .arg("--format")
+            .arg(format)
+            .arg("--profile")
+            .arg(profile)
+            .arg("--settings-file")
+            .arg(&settings)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            ok,
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if ok {
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        } else {
+            json!({ "stderr": String::from_utf8_lossy(&out.stderr) })
+        }
+    };
+
+    // 1. Lossy sing-box profile: empty settings read succeeds, override is refused without creating settings.
+    let lossy = dir.path().join("lossy.json");
+    let lossy_body = json!({
+        "outbounds": [{
+            "type": "vless",
+            "tag": "edge",
+            "server": "127.0.0.1",
+            "server_port": 443,
+            "uuid": "a2597bca-ffff-4aab-ae86-2a0b93d50caf",
+            "tls": { "enabled": true },
+            "transport": {
+                "type": "http",
+                "method": "POST",
+                "headers": { "x-one": "one", "x-many": ["one", "two"] }
+            }
+        }],
+        "route": { "final": "edge" }
+    })
+    .to_string();
+    fs::write(&lossy, &lossy_body).unwrap();
+    let read_lossy = run(&lossy, "singbox", &["get", "mode"], true);
+    assert_eq!(read_lossy["settings"]["mode"]["value"], "rule");
+    let refused = run(&lossy, "singbox", &["set", "mode", "\"direct\""], false);
+    assert!(refused["stderr"].as_str().unwrap().contains("cannot be converted"));
+    assert!(!settings.exists());
+    assert_eq!(fs::read_to_string(&lossy).unwrap(), lossy_body);
+
+    // 2. Lossless Surge profile: override succeeds without mutating source, and rejects stale source revision.
+    let surge = dir.path().join("source.conf");
+    let surge_v1 = "[General]\nloglevel = info\n[Proxy]\nSocks = socks5, 127.0.0.1, 1080\n[Rule]\nFINAL, DIRECT\n";
+    let surge_v2 = "[General]\nloglevel = warning\n[Proxy]\nSocks = socks5, 127.0.0.1, 1080\n[Rule]\nFINAL, DIRECT\n";
+    fs::write(&surge, surge_v1).unwrap();
+    let before = run(&surge, "surge", &["get", "mode"], true);
+    let rev1 = before["revision"].as_str().unwrap().to_string();
+    let saved = run(&surge, "surge", &["set", "mode", "\"direct\"", "--expect-revision", &rev1], true);
+    assert_eq!(saved["effective"]["mode"], "direct");
+    let rev2 = saved["revision"].as_str().unwrap().to_string();
+    assert_eq!(fs::read_to_string(&surge).unwrap(), surge_v1);
+
+    // External replacement of source profile invalidates draft revision.
+    fs::write(&surge, surge_v2).unwrap();
+    let conflict = run(&surge, "surge", &["set", "mode", "\"global\"", "--expect-revision", &rev2], false);
+    assert!(conflict["stderr"].as_str().unwrap().contains("conflict"));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"mode":"direct"}"#);
+    assert_eq!(fs::read_to_string(&surge).unwrap(), surge_v2);
+}
