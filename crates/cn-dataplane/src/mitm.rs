@@ -32,9 +32,7 @@ use std::{
         Arc,
     },
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional},
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use zeroize::Zeroizing;
 
@@ -405,12 +403,16 @@ impl MitmAuthority {
 
 /// Perform strict-verification MITM relay for an authorized HTTPS CONNECT tunnel.
 /// Upstream certificate verification uses `roots` and never skips validation.
+/// When `rewrite_plan` is supplied, executes the bounded HTTP/1.x Map Local, URL,
+/// header, and body/JSON rewrite pipeline on decrypted traffic.
 pub(super) async fn relay_mitm_tunnel<C, U>(
     client: C,
     upstream: U,
     host: &str,
+    port: u16,
     authority: &MitmAuthority,
     roots: RootCertStore,
+    rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) -> io::Result<()>
 where
     C: AsyncRead + AsyncWrite + Unpin,
@@ -435,9 +437,168 @@ where
     let acceptor = TlsAcceptor::from(server_cfg);
     let mut client_tls = acceptor.accept(client).await?;
 
-    let _ = copy_bidirectional(&mut client_tls, &mut upstream_tls).await;
+    if let Some(plan) = rewrite_plan {
+        let _ = relay_mitm_http_rewrite(&mut client_tls, &mut upstream_tls, host, port, plan).await;
+    } else {
+        let _ = copy_bidirectional(&mut client_tls, &mut upstream_tls).await;
+    }
     let _ = client_tls.shutdown().await;
     let _ = upstream_tls.shutdown().await;
+    Ok(())
+}
+
+fn parse_same_origin_https_retarget(new_url: &str, host: &str, port: u16) -> Option<(String, String)> {
+    let rest = new_url.strip_prefix("https://")?;
+    let without_frag = rest.split('#').next().unwrap_or(rest);
+    let (authority, origin_path) = if let Some(idx) = without_frag.find('/') {
+        (&without_frag[..idx], without_frag[idx..].to_owned())
+    } else if let Some(idx) = without_frag.find('?') {
+        (&without_frag[..idx], format!("/{}", &without_frag[idx..]))
+    } else {
+        (without_frag, "/".to_owned())
+    };
+    let (auth_host, auth_port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.contains(']') => (h, p.parse::<u16>().ok()?),
+        _ => (authority, 443),
+    };
+    if auth_host.eq_ignore_ascii_case(host) && auth_port == port {
+        Some((authority.to_owned(), origin_path))
+    } else {
+        None
+    }
+}
+
+async fn relay_mitm_http_rewrite<C, U>(
+    client_tls: &mut C,
+    upstream_tls: &mut U,
+    host: &str,
+    port: u16,
+    plan: Arc<cn_ir::rewrite::CompiledRewritePlan>,
+) -> io::Result<()>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut req_buf = Vec::with_capacity(1024);
+    let mut scratch = [0u8; 1024];
+    let mut header_end = None;
+    while req_buf.len() < super::MAX_HTTP_HEADER_BYTES {
+        let remaining = (super::MAX_HTTP_HEADER_BYTES - req_buf.len()).min(scratch.len());
+        let n = client_tls.read(&mut scratch[..remaining]).await?;
+        if n == 0 {
+            break;
+        }
+        req_buf.extend_from_slice(&scratch[..n]);
+        if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = Some(pos);
+            break;
+        }
+    }
+
+    let Some(head_end) = header_end else {
+        if !req_buf.is_empty() {
+            upstream_tls.write_all(&req_buf).await?;
+            upstream_tls.flush().await?;
+        }
+        let _ = copy_bidirectional(client_tls, upstream_tls).await;
+        return Ok(());
+    };
+
+    let parsed_head = std::str::from_utf8(&req_buf[..head_end]).ok().and_then(|head_str| {
+        let mut lines = head_str.split("\r\n");
+        let req_line = lines.next()?;
+        let mut parts = req_line.split_whitespace();
+        let _method = parts.next()?;
+        let raw_target = parts.next()?;
+        let version = parts.next()?;
+        if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+            return None;
+        }
+        let mut host_hdr = None;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("host") {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        host_hdr = Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        Some((raw_target.to_owned(), host_hdr))
+    });
+
+    let Some((raw_target, host_hdr)) = parsed_head else {
+        upstream_tls.write_all(&req_buf).await?;
+        upstream_tls.flush().await?;
+        let _ = copy_bidirectional(client_tls, upstream_tls).await;
+        return Ok(());
+    };
+
+    let default_authority = host_hdr.unwrap_or_else(|| {
+        if port == 443 {
+            host.to_owned()
+        } else {
+            format!("{host}:{port}")
+        }
+    });
+    let mut target_url = if raw_target.starts_with("https://") || raw_target.starts_with("http://") {
+        raw_target
+    } else if raw_target.starts_with('/') {
+        format!("https://{default_authority}{raw_target}")
+    } else {
+        format!("https://{default_authority}/{raw_target}")
+    };
+
+    // 1. Map Local short-circuits inside the decrypted HTTPS tunnel.
+    if let Some(mapped) = plan.match_map_local(&target_url) {
+        crate::rewrite_http::send_synthetic(
+            client_tls,
+            mapped.status,
+            &mapped.content_type,
+            &mapped.body,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    // 2. URL Rewrite (redirect, synthetic reject, or same-origin HTTPS path rewrite).
+    let mut retarget: Option<(String, String)> = None;
+    if let Some(action) = plan.match_url_rewrite(&target_url) {
+        match action {
+            cn_ir::rewrite::UrlAction::Redirect { status, location } => {
+                crate::rewrite_http::send_redirect(client_tls, status, &location).await?;
+                return Ok(());
+            }
+            cn_ir::rewrite::UrlAction::Synthetic { status, content_type, body } => {
+                crate::rewrite_http::send_synthetic(client_tls, status, content_type, body).await?;
+                return Ok(());
+            }
+            cn_ir::rewrite::UrlAction::RewriteUrl(new_url) => {
+                if let Some((auth, path)) = parse_same_origin_https_retarget(&new_url, host, port) {
+                    retarget = Some((auth, path));
+                    target_url = new_url;
+                }
+            }
+        }
+    }
+
+    // 3. Request Header Rewrite and forward to verified upstream.
+    crate::rewrite_http::rewrite_request_payload(
+        &plan,
+        &target_url,
+        retarget.as_ref().map(|(a, p)| (a.as_str(), p.as_str())),
+        &mut req_buf,
+    );
+    upstream_tls.write_all(&req_buf).await?;
+    upstream_tls.flush().await?;
+
+    // 4. Response Header and bounded Body/JSON Rewrite.
+    if plan.has_response_rewrites(&target_url) {
+        crate::rewrite_http::relay_rewrite_response(client_tls, upstream_tls, plan, target_url).await?;
+    } else {
+        let _ = copy_bidirectional(client_tls, upstream_tls).await;
+    }
     Ok(())
 }
 
@@ -647,7 +808,6 @@ mod tests {
 
     #[tokio::test]
     async fn mitm_tunnel_verifies_upstream_strictly_and_signs_client_leaf() {
-        use tokio::io::AsyncReadExt;
         let dir = TempDir::new();
         let info = init_ca(dir.path()).unwrap();
         let auth = MitmAuthority::load(dir.path(), &["api.mitm.test".into()]).unwrap();
@@ -686,8 +846,10 @@ mod tests {
                 proxy_client_side,
                 proxy_upstream_side,
                 "api.mitm.test",
+                443,
                 &relay_auth,
                 upstream_roots,
+                None,
             )
             .await
         });
@@ -715,11 +877,172 @@ mod tests {
             proxy_client_side2,
             proxy_upstream_side2,
             "api.mitm.test",
+            443,
             &auth,
             empty_roots,
+            None,
         )
         .await;
         assert!(res.is_err());
         drop(client_side2);
+    }
+
+    #[tokio::test]
+    async fn mitm_tunnel_executes_https_map_local_url_header_and_json_rewrites() {
+        let dir = TempDir::new();
+        let info = init_ca(dir.path()).unwrap();
+        let auth = MitmAuthority::load(dir.path(), &["api.mitm.test".into()]).unwrap();
+        let origin_chain = cn_dns::test_pki::issue_localhost_chain("api.mitm.test", [3; 32], [4; 32]);
+
+        let module_text = r#"#!name=https-mitm-rewrite
+[Map Local]
+^https://api\.mitm\.test/local$ data="{\"local\":true}" header="Content-Type: application/json"
+
+[URL Rewrite]
+^https://api\.mitm\.test/old$ https://api.mitm.test/new 302
+^https://api\.mitm\.test/v1/profile$ https://api.mitm.test/v2/profile header
+
+[Header Rewrite]
+http-request ^https://api\.mitm\.test/v2/profile$ header-add X-Mitm-Req rewritten
+http-response ^https://api\.mitm\.test/v2/profile$ header-add X-Mitm-Resp injected
+
+[Body Rewrite]
+http-response-jq ^https://api\.mitm\.test/v2/profile$ '.pro = true | del(.ads)'
+"#;
+        let empty_args = std::collections::BTreeMap::new();
+        let plan = cn_ir::rewrite::parse_rewrite_module(module_text, &empty_args).unwrap();
+        let compiled = Arc::new(cn_ir::rewrite::CompiledRewritePlan::compile(&plan, None).unwrap());
+
+        let mut client_roots = RootCertStore::empty();
+        client_roots
+            .add(CertificateDer::from(fs::read(&info.cert_der_path).unwrap()))
+            .unwrap();
+        let client_cfg = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(client_roots)
+        .with_no_client_auth();
+        let client_connector = TlsConnector::from(Arc::new(client_cfg));
+
+        // Case 1: Map Local over verified HTTPS MITM tunnel.
+        let (c1, pc1) = tokio::io::duplex(16 * 1024);
+        let (pu1, o1) = tokio::io::duplex(16 * 1024);
+        let acc1 = TlsAcceptor::from(origin_chain.server_config());
+        let _ot1 = tokio::spawn(async move {
+            let _ = acc1.accept(o1).await;
+        });
+        let a1 = Arc::clone(&auth);
+        let p1 = Arc::clone(&compiled);
+        let roots1 = origin_chain.root_store();
+        let r1 = tokio::spawn(async move {
+            relay_mitm_tunnel(pc1, pu1, "api.mitm.test", 443, &a1, roots1, Some(p1)).await
+        });
+        let mut ct1 = client_connector
+            .connect(ServerName::try_from("api.mitm.test".to_owned()).unwrap(), c1)
+            .await
+            .unwrap();
+        ct1.write_all(b"GET /local HTTP/1.1\r\nHost: api.mitm.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out1 = Vec::new();
+        ct1.read_to_end(&mut out1).await.unwrap();
+        let s1 = String::from_utf8_lossy(&out1);
+        assert!(s1.contains("200 OK") && s1.contains(r#"{"local":true}"#), "unexpected map local: {s1}");
+        r1.await.unwrap().unwrap();
+
+        // Case 2: 302 URL Redirect over verified HTTPS MITM tunnel.
+        let (c2, pc2) = tokio::io::duplex(16 * 1024);
+        let (pu2, o2) = tokio::io::duplex(16 * 1024);
+        let acc2 = TlsAcceptor::from(origin_chain.server_config());
+        let _ot2 = tokio::spawn(async move {
+            let _ = acc2.accept(o2).await;
+        });
+        let a2 = Arc::clone(&auth);
+        let p2 = Arc::clone(&compiled);
+        let roots2 = origin_chain.root_store();
+        let r2 = tokio::spawn(async move {
+            relay_mitm_tunnel(pc2, pu2, "api.mitm.test", 443, &a2, roots2, Some(p2)).await
+        });
+        let mut ct2 = client_connector
+            .connect(ServerName::try_from("api.mitm.test".to_owned()).unwrap(), c2)
+            .await
+            .unwrap();
+        ct2.write_all(b"GET /old HTTP/1.1\r\nHost: api.mitm.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out2 = Vec::new();
+        ct2.read_to_end(&mut out2).await.unwrap();
+        let s2 = String::from_utf8_lossy(&out2);
+        assert!(s2.contains("302 Found") && s2.contains("Location: https://api.mitm.test/new"), "unexpected redirect: {s2}");
+        r2.await.unwrap().unwrap();
+
+        // Case 3: Same-origin URL path rewrite + request/response headers + JSON body rewrite.
+        let (c3, pc3) = tokio::io::duplex(16 * 1024);
+        let (pu3, o3) = tokio::io::duplex(16 * 1024);
+        let acc3 = TlsAcceptor::from(origin_chain.server_config());
+        let ot3 = tokio::spawn(async move {
+            let mut tls = acc3.accept(o3).await.unwrap();
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = tls.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                req.extend_from_slice(&chunk[..n]);
+            }
+            let req_s = String::from_utf8_lossy(&req);
+            assert!(req_s.starts_with("GET /v2/profile HTTP/1.1\r\n"), "missing path rewrite: {req_s}");
+            assert!(req_s.contains("X-Mitm-Req: rewritten"), "missing req header: {req_s}");
+            let body = r#"{"pro":false,"ads":1,"keep":"ok"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            tls.write_all(resp.as_bytes()).await.unwrap();
+            let _ = tls.shutdown().await;
+        });
+        let a3 = Arc::clone(&auth);
+        let p3 = Arc::clone(&compiled);
+        let roots3 = origin_chain.root_store();
+        let r3 = tokio::spawn(async move {
+            relay_mitm_tunnel(pc3, pu3, "api.mitm.test", 443, &a3, roots3, Some(p3)).await
+        });
+        let mut ct3 = client_connector
+            .connect(ServerName::try_from("api.mitm.test".to_owned()).unwrap(), c3)
+            .await
+            .unwrap();
+        ct3.write_all(b"GET /v1/profile HTTP/1.1\r\nHost: api.mitm.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let _ = ct3.shutdown().await;
+        let mut out3 = Vec::new();
+        ct3.read_to_end(&mut out3).await.unwrap();
+        let s3 = String::from_utf8_lossy(&out3);
+        assert!(s3.contains("X-Mitm-Resp: injected"), "missing resp header: {s3}");
+        let body_json: Value = serde_json::from_str(s3.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body_json, json!({"pro": true, "keep": "ok"}));
+        ot3.await.unwrap();
+        r3.await.unwrap().unwrap();
+
+        // Case 4: Untrusted upstream cert still fails closed even with Map Local configured.
+        let (c4, pc4) = tokio::io::duplex(16 * 1024);
+        let (pu4, o4) = tokio::io::duplex(16 * 1024);
+        let acc4 = TlsAcceptor::from(origin_chain.server_config());
+        let _ot4 = tokio::spawn(async move {
+            let _ = acc4.accept(o4).await;
+        });
+        let res4 = relay_mitm_tunnel(
+            pc4,
+            pu4,
+            "api.mitm.test",
+            443,
+            &auth,
+            RootCertStore::empty(),
+            Some(compiled),
+        )
+        .await;
+        assert!(res4.is_err());
+        drop(c4);
     }
 }
