@@ -322,6 +322,24 @@ class FixtureInstrumentation : Instrumentation() {
                 check(note(broken, change) == "无法校验或保存本机设置，原设置未更改。")
                 check(file.readBytes().contentEquals(saved))
             }
+            for (local in listOf(true, false)) {
+                val attempt = checkNotNull(Tunnel.begin(lossy, local))
+                val failure = runCatching { preferences.compose(lossy) }.exceptionOrNull() as Exception
+                Tunnel.finish(attempt, attempt.failureNote(failure))
+                val refused = Tunnel.state.value
+                check(refused.phase == Phase.Offline && refused.note ==
+                    "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。")
+                val invalid = runCatching { preferences.compose(broken) }.exceptionOrNull() as Exception
+                check(attempt.failureNote(invalid) == if (local) "本地端口启动或运行失败。"
+                    else "VPN session ended. Check permission and profile settings.")
+                check(file.readBytes().contentEquals(saved))
+                val retry = checkNotNull(Tunnel.begin(lossy, local))
+                check(Tunnel.state.value.note.isEmpty())
+                Tunnel.finish(retry, "")
+            }
+            preferences.update(null, preferences.snapshot()) { it.copy(ipv6 = null) }
+            check(preferences.compose(lossy).bytes === lossy.bytes)
+            android.util.Log.i("ClashNextVPN", "lossy startup: local and VPN refusals cleared on retry, inherited source preserved")
             android.util.Log.i("ClashNextVPN", "lossy conversion: reason shown, generic note kept for syntax errors, saved settings unchanged")
         } finally {
             file.delete()

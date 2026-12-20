@@ -398,8 +398,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                         else -> ""
                     }
                 }
-            } catch (_: SelectionFailure) { note = SELECTION_WARNING }
-            catch (_: Exception) { note = "本地端口启动或运行失败。" }
+            } catch (failure: Exception) { note = session.failureNote(failure) }
             catch (_: LinkageError) { note = "本地运行库不可用。" }
             finally {
                 try { session.closeHandle() }
