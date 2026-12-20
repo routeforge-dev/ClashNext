@@ -273,9 +273,13 @@ xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
 sleep 1
 xdotool key alt+4
 sleep .4
-# The first 开启 in the general settings enables LAN access. The kernel refuses
-# it, so retry must leave the original checkpoint intact and offer disk undo.
+# Put allow-lan first so the field editor presents just one 开启 button.
+# The kernel refuses LAN access; retry must preserve the startup checkpoint.
+replace_managed 'allow-lan: false' "$(sed '/^allow-lan:/d' default.yaml)"
+click_label 选择配置字段
+expect_text FIELDS 局域网
 click_label 开启
+click_label 校验并比较
 expect_text CNRB
 click_label 保存并应用
 expect_text 重试应用 恢复上次生效版
