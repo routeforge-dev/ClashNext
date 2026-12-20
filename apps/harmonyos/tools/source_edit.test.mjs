@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
+import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
   checkedSelection, SELECTION_LIMIT, unpackImport, editFailure } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation } from '../entry/src/main/ets/DnsSettings.ts';
@@ -810,6 +810,142 @@ test('field pages are bounded, sanitized and tied to the current draft and revis
   }
   assert.throws(() => edit.page('\ud800', 0, bytes, decode, unexpected), /encoding/);
   assert.throws(() => edit.page(text, -1, bytes, decode, unexpected), /invalid page/);
+});
+
+const spanOf = (source, value) => {
+  const at = source.indexOf(value);
+  assert.ok(at >= 0);
+  const start = bytes(source.slice(0, at)).byteLength;
+  return { start, end: start + bytes(value).byteLength };
+};
+const listRules = (edit, text, values, offset = 0) => edit.rulePage(text, offset, bytes, decode, (data, field, scalar) => {
+  assert.equal(decode(data), text);
+  assert.equal(decode(field), 'rule.list');
+  assert.equal(decode(scalar), String(offset));
+  return JSON.stringify({ total: values.length, next: offset + 32 < values.length ? offset + 32 : null,
+    rules: values.slice(offset, offset + 32).map(value => spanOf(text, value)) });
+});
+const applyRule = (edit, text, index, action, value, plan) =>
+  edit.changeRule(text, index, action, value, bytes, decode, (data, field, scalar) => {
+    assert.equal(decode(data), text);
+    assert.equal(decode(field), `rule.${action}.${index}`);
+    assert.equal(decode(scalar), value);
+    return JSON.stringify(plan);
+  });
+
+test('empty rule list accepts a first insertion; deleting the last item retains the header, BOM and comments', () => {
+  const head = '\ufeff# 手工配置\r\nsecret: hidden\r\nrules:';
+  const note = ' # 原注释';
+  const tail = '\r\nmode: rule\r\n';
+  const empty = head + ' []' + note + tail;
+  const edit = new SourceEdit(bytes(empty), true);
+  const first = listRules(edit, empty, []);
+  assert.equal(first.total, 0);
+  assert.equal(first.fields[0].kind, 'append');
+  const value = 'MATCH,DIRECT';
+  const row = `  - '${value}'`;
+  const added = applyRule(edit, empty, 0, 'insert', value, { ...spanOf(empty, ' []' + note),
+    parts: [spanOf(empty, note), '\r\n' + row] });
+  assert.equal(added, head + note + '\r\n' + row + tail);
+  const listed = listRules(edit, added, [value]);
+  assert.equal(listed.fields[0].rule, value);
+  assert.doesNotMatch(JSON.stringify(listed), /hidden|原注释/);
+  const restored = applyRule(edit, added, 0, 'delete', 'delete', {
+    ...spanOf(added, note + '\r\n' + row + '\r\n'), parts: [' []', spanOf(added, note + '\r\n')] });
+  assert.equal(restored, empty);
+  assert.throws(() => edit.resolve(true, true, bytes(empty), unexpected, unexpected), /stale edit/);
+});
+
+test('moving across pages rearranges original UTF-8 lines and never publishes before comparison and confirmation', () => {
+  const prefix = '# 保留\r\nrules:\r\n';
+  const values = Array.from({ length: 33 }, (_, i) => `DOMAIN,n${i}.test,DIRECT`);
+  const rows = values.map((value, i) => `  - "${value}" # 注释${i}`);
+  const text = prefix + rows.join('\r\n');
+  const original = bytes(text);
+  const edit = new SourceEdit(original, false);
+  const first = listRules(edit, text, values);
+  assert.equal(first.next, 32);
+  assert.equal(first.fields[31].rule, values[31]);
+  const last = listRules(edit, text, values, 32);
+  assert.equal(last.next, null);
+  assert.equal(last.fields[0].path, 'rule.32');
+  assert.equal(last.fields[1].kind, 'append');
+  assert.throws(() => edit.changeRule(text, 0, 'move', '32', bytes, decode, unexpected), /stale/);
+  const lastLine = spanOf(text, rows[32]);
+  const start = bytes(prefix).byteLength;
+  const moved = applyRule(edit, text, 32, 'move', '0', { start, end: lastLine.end,
+    parts: [lastLine, { start: lastLine.start - 2, end: lastLine.start }, { start, end: lastLine.start - 2 }] });
+  assert.equal(moved, prefix + [rows[32], ...rows.slice(0, 32)].join('\r\n'));
+  const undo = new DraftUndo(text, moved);
+  assert.equal(undo.restore(moved), text);
+  assert.throws(() => undo.restore(moved + '\n# new'), /stale undo/);
+  assert.throws(() => edit.changeRule(text, 32, 'delete', 'delete', bytes, decode, unexpected), /stale/);
+  assert.throws(() => edit.resolve(true, true, original, unexpected, unexpected), /stale/);
+  edit.preview(bytes(moved), compare);
+  assert.throws(() => edit.resolve(true, true, original, () => next, unexpected), /stale source/);
+  let published;
+  edit.resolve(true, true, original, () => original, data => { published = decode(data); });
+  assert.equal(published, moved);
+});
+
+test('a rule can be inserted before another, replaced and removed without rewriting its neighbors', () => {
+  const before = 'rules:\n';
+  const target = 'MATCH,DIRECT';
+  const text = before + `  - ${target} # 留下\n`;
+  const edit = new SourceEdit(bytes(text), false);
+  listRules(edit, text, [target]);
+  const value = 'DOMAIN,example.org,DIRECT';
+  const row = `  - '${value}'\n`;
+  const start = bytes(before).byteLength;
+  const inserted = applyRule(edit, text, 0, 'insert', value, { start, end: start, parts: [row] });
+  assert.equal(inserted, before + row + text.slice(before.length));
+  listRules(edit, inserted, [value, target]);
+  const replacement = 'DOMAIN,example.org,REJECT';
+  const replace = span => edit.patch(inserted, 'rule.0', replacement, bytes, decode,
+    () => JSON.stringify({ ...span, replacement }));
+  assert.throws(() => replace(spanOf(inserted, target)), /invalid target/);
+  const replaced = replace(spanOf(inserted, value));
+  assert.equal(replaced, inserted.replace(value, replacement));
+  listRules(edit, replaced, [replacement, target]);
+  assert.equal(applyRule(edit, replaced, 0, 'delete', 'delete', {
+    ...spanOf(replaced, row.replace(value, replacement)), parts: [] }), text);
+});
+
+test('rule pages reject invalid byte boundaries, stale drafts, malformed splices and invalid destinations', () => {
+  const value = 'DOMAIN,example.org,DIRECT';
+  const other = 'MATCH,REJECT';
+  const text = `# 中文\nrules:\n  - ${value}\n  - ${other}`;
+  const edit = new SourceEdit(bytes(text), false);
+  const span = spanOf(text, value);
+  const split = spanOf(text, '中文').start + 1;
+  for (const rules of [[{ start: split, end: span.end }], [span, span], [{ start: -1, end: 0 }],
+    [{ start: span.start, end: 1e8 }], [{ start: span.end, end: span.start }]]) {
+    assert.throws(() => edit.rulePage(text, 0, bytes, decode,
+      () => JSON.stringify({ rules, total: rules.length, next: null })), /invalid range/);
+  }
+  assert.throws(() => edit.rulePage(text, 0, bytes, decode,
+    () => JSON.stringify({ rules: [span], total: 33, next: 1 })), /invalid page/);
+  listRules(edit, text, [value, other]);
+  for (const to of ['0', '-1', '2', '01', '1.5']) {
+    assert.throws(() => edit.changeRule(text, 0, 'move', to, bytes, decode, unexpected), /destination/);
+  }
+  for (const input of ['界'.repeat(342), 'MATCH,DIRECT\nsecret: leaked', '', '\ud800']) {
+    assert.throws(() => edit.changeRule(text, 0, 'insert', input, bytes, decode, unexpected), /invalid/);
+  }
+  assert.throws(() => edit.changeRule(text + '\n', 0, 'delete', 'delete', bytes, decode, unexpected), /stale/);
+  for (const plan of [{ ...span, parts: [null] }, { ...span, parts: ['private'] },
+    { ...span, parts: [{ start: 0, end: span.start }] }, { ...span, parts: [{ start: split, end: span.end }] },
+    { ...span, parts: null }, { start: split, end: span.end, parts: [] }]) {
+    assert.throws(() => applyRule(edit, text, 0, 'delete', 'delete', plan), /invalid/);
+  }
+  assert.throws(() => edit.changeRule(text, 0, 'delete', 'delete', bytes, decode, () => {
+    edit.invalidate();
+    return JSON.stringify({ ...span, parts: [] });
+  }), /stale/);
+  const large = text.padEnd(EDIT_LIMIT - (bytes(text).byteLength - text.length));
+  listRules(edit, large, [value, other]);
+  assert.throws(() => applyRule(edit, large, 0, 'insert', value,
+    { start: span.start, end: span.start, parts: [`  - '${value}'\n`] }), /size/);
 });
 
 test('nested values replace one UTF-8 span, preserving manual changes and rejecting invalid input', () => {

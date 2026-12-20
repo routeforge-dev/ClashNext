@@ -12,6 +12,8 @@ The `libclashnext.so` N-API module links the repository's `cn-ffi` static archiv
 
 **配置 → 工具与设置 → DNS 查询** uses the connected VPN’s DNS policy. Choose **A** or **AAAA** and enter a domain to see real addresses, source, elapsed time, TTL when supplied, and any existing Fake-IP. **Fake-IP 反查** accepts an IP address and only checks the current tunnel’s mapping pool. Neither action allocates a mapping. Disconnecting clears the result.
 
+**编辑源文本 → 规则** lists up to 32 rules per page. Select a rule to replace it, insert before it, move it to a final position numbered from 1, or delete it. The last page also offers **在末尾添加规则**, including for `rules: []`. **撤销** restores the previous draft. Changes stay in the draft until **校验并比较** and confirmation. For aliases, multiline rules or nonempty inline lists, edit the source text instead.
+
 ## Open-toolchain checks
 
 From the repository root, `python3 -I apps/harmonyos/tools/check_project.py` checks the project configuration, Stage entry points, ArkUI navigation, native declarations and N-API registration. The SDK-aware check also reads the VPN declarations packaged with the release.

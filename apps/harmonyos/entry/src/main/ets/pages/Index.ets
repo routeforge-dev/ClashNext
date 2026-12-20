@@ -6,7 +6,7 @@ import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, M
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
+import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
   SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
@@ -199,13 +199,15 @@ struct Index {
   @State editing: boolean = false;
   @State draft: string = '';
   @State fieldView: boolean = false;
+  @State ruleView: boolean = false;
+  @State destination: string = '';
   @State fields: EditField[] = [];
   @State fieldOffset: number = 0;
   @State fieldTotal: number = 0;
   @State fieldInput: string = '';
   @State selectedPath: string = '';
   @State pageVersion: number = 0;
-  @State undoText: string = '';
+  @State undo: DraftUndo | null = null;
   @State comparison: string = '';
   private edit: SourceEdit | null = null;
   @State busy: boolean = false;
@@ -757,33 +759,37 @@ struct Index {
     this.fieldOffset = 0;
     this.fieldTotal = 0;
     this.fieldInput = '';
+    this.destination = '';
     this.selectedPath = '';
   }
 
-  private showPage(offset: number): void {
+  private showPage(offset: number, rules: boolean = this.ruleView): void {
     const edit = this.edit;
     if (!edit || this.comparison) return;
     const snapshot = this.draft;
     this.resetFields();
     const version = this.pageVersion;
     this.fieldView = true;
+    this.ruleView = rules;
     try {
       if (!this.offline()) throw new Error('online');
-      const page = edit.page(snapshot, offset,
-        (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
-        (b: ArrayBuffer): string => decodeText(b),
-        (data: ArrayBuffer, start: number): string => core.fields(data, start));
+      const page = rules ? edit.rulePage(snapshot, offset, encodeText, decodeText,
+        (data: ArrayBuffer, path: ArrayBuffer, value: ArrayBuffer): string => core.patch(data, path, value)) :
+        edit.page(snapshot, offset, encodeText, decodeText,
+          (data: ArrayBuffer, start: number): string => core.fields(data, start));
       if (version !== this.pageVersion || this.edit !== edit || snapshot !== this.draft) return;
       if (!this.offline()) throw new Error('online');
       this.fields = page.fields;
       this.fieldOffset = offset;
       this.fieldTotal = page.total;
-      this.feedback = page.total ? '按源文件顺序编号。' : '草稿中没有可编辑字段。';
+      this.feedback = rules ? `规则 / ${page.total} 条，按源文件顺序匹配。` :
+        (page.total ? '按源文件顺序编号。' : '草稿中没有可编辑字段。');
     } catch (_) {
       if (version !== this.pageVersion || this.edit !== edit) return;
       this.resetFields();
       this.fieldView = false;
-      this.feedback = '无法读取字段，请检查源文本并确认 VPN 已断开。';
+      this.feedback = rules ? '无法读取规则。请确认 VPN 已断开。仅支持单行块列表或 rules: []，复杂写法请编辑源文本。' :
+        '无法读取字段，请检查源文本并确认 VPN 已断开。';
     }
   }
 
@@ -791,43 +797,52 @@ struct Index {
     if (!this.edit || text === this.draft) return;
     this.edit.invalidate();
     if (this.fieldView) this.resetFields();
-    this.undoText = '';
+    this.undo = null;
     this.comparison = '';
     this.draft = text;
     this.feedback = this.sampleOnly ? '示例草稿已修改，仅在内存中生效。' : '草稿已修改，尚未应用。';
   }
 
   private undoField(): void {
-    if (!this.edit || !this.undoText || this.comparison || !this.offline()) return;
+    if (!this.edit || !this.undo || this.comparison || !this.offline()) return;
     const offset = this.fieldOffset;
-    this.changeDraft(this.undoText);
-    if (this.fieldView) this.showPage(offset);
+    try {
+      this.changeDraft(this.undo.restore(this.draft));
+    } catch (_) {
+      this.undo = null;
+      this.feedback = '草稿已变化，无法撤销。';
+      return;
+    }
+    if (this.fieldView) this.showPage(this.ruleView ? 0 : offset);
     else this.pageVersion++;
-    this.feedback = '已撤销上一次字段修改。';
+    this.feedback = '已撤销上一次草稿修改。';
   }
 
-  private patchField(field: EditField, value: string, version: number): void {
+  private patchField(field: EditField, value: string, version: number, action: string = 'replace'): void {
     const edit = this.edit;
     const snapshot = this.draft;
     if (!edit || !this.fieldView || this.comparison || version !== this.pageVersion ||
         field.path !== this.selectedPath) return;
     const offset = this.fieldOffset;
+    const total = this.fieldTotal;
     if (!this.offline()) {
       this.feedback = '请先确认 VPN 已断开。';
       return;
     }
     try {
-      const updated = edit.patch(snapshot, field.path, value,
-        (s: string): ArrayBuffer => new util.TextEncoder().encodeInto(s).buffer,
-        (b: ArrayBuffer): string => decodeText(b),
-        (data: ArrayBuffer, path: ArrayBuffer, scalar: ArrayBuffer): string => core.patch(data, path, scalar));
+      const request = (data: ArrayBuffer, path: ArrayBuffer, scalar: ArrayBuffer): string => core.patch(data, path, scalar);
+      const index = Number(field.path.slice(5));
+      const updated = action === 'replace' ? edit.patch(snapshot, field.path, value, encodeText, decodeText, request) :
+        edit.changeRule(snapshot, index, action, value, encodeText, decodeText, request);
       if (this.edit !== edit || this.draft !== snapshot || version !== this.pageVersion || !this.offline()) {
         throw new Error('stale');
       }
       this.changeDraft(updated);
-      this.undoText = snapshot;
-      this.showPage(offset);
-      this.feedback = `${field.label} 已写入${this.sampleOnly ? '示例' : ''}草稿，尚未应用。`;
+      this.undo = new DraftUndo(snapshot, updated);
+      const destination = action === 'move' ? Number(value) : action === 'delete' ? Math.max(0, Math.min(index, total - 2)) : index;
+      this.showPage(this.ruleView ? Math.floor(destination / PAGE_SIZE) * PAGE_SIZE : offset);
+      if (this.fieldView) this.feedback = this.ruleView ? '已更新规则草稿，尚未应用。' :
+        `${field.label} 已写入${this.sampleOnly ? '示例' : ''}草稿，尚未应用。`;
     } catch (_) {
       if (version === this.pageVersion) this.feedback = '草稿未改动。请检查新值是否有效且与原值不同，复杂写法请编辑源文本。';
     }
@@ -835,7 +850,7 @@ struct Index {
 
   private previewEdit(): void {
     if (!this.edit || !this.profile || this.comparison) return;
-    if (this.fieldInput) {
+    if (this.fieldInput || this.destination) {
       this.feedback = '新值尚未写入，请先写入草稿或返回列表。';
       return;
     }
@@ -891,7 +906,7 @@ struct Index {
       this.editing = false;
       this.fieldView = false;
       this.resetFields();
-      this.undoText = '';
+      this.undo = null;
       this.comparison = '';
       this.draft = '';
       this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
@@ -1576,10 +1591,53 @@ struct Index {
   }
 
   @Builder
+  ruleControl(field: EditField, version: number) {
+    if (field.rule) {
+      Text(field.rule).width('100%').fontSize(14).fontColor($r('app.color.ink')).privacySensitive(true)
+    }
+    TextInput({ text: this.fieldInput, placeholder: '完整的单行规则' }).fieldStyle()
+      .accessibilityText('新规则').privacySensitive(true).enabled(!this.destination)
+      .onChange((value: string) => {
+        if (version === this.pageVersion && this.selectedPath === field.path) this.fieldInput = value;
+      })
+    Row({ space: 6 }) {
+      if (field.kind !== 'append') {
+        EfAction({ label: '替换此条', actionEnabled: !!this.fieldInput,
+          onPress: () => this.patchField(field, this.fieldInput, version) }).layoutWeight(1)
+      }
+      EfAction({ label: field.kind === 'append' ? '添加到末尾' : '在此条前插入', actionEnabled: !!this.fieldInput,
+        onPress: () => this.patchField(field, this.fieldInput, version, 'insert') }).layoutWeight(1)
+    }.width('100%')
+    if (field.kind !== 'append') {
+      if (this.fieldTotal > 1) {
+        Row({ space: 6 }) {
+          TextInput({ text: this.destination, placeholder: `目标序号 1–${this.fieldTotal}` }).fieldStyle()
+            .type(InputType.Number).accessibilityText('移动后的规则序号').enabled(!this.fieldInput).layoutWeight(1)
+            .onChange((value: string) => {
+              if (version === this.pageVersion && this.selectedPath === field.path) this.destination = value;
+            })
+          EfAction({ label: '移动到此序号', actionEnabled: /^[1-9]\d*$/.test(this.destination) &&
+            Number(this.destination) <= this.fieldTotal && field.path !== `rule.${Number(this.destination) - 1}`,
+            onPress: () => this.patchField(field, String(Number(this.destination) - 1), version, 'move') }).layoutWeight(1)
+        }.width('100%')
+      }
+      EfAction({ label: '删除此条', actionEnabled: !this.destination && !this.fieldInput, onPress: () => {
+        AlertDialog.show({
+          title: `删除${field.label}？`, message: '仅修改当前草稿。',
+          primaryButton: { value: '取消', action: () => {} },
+          secondaryButton: { value: '确认删除', action: () => this.patchField(field, 'delete', version, 'delete') }
+        });
+      } })
+    }
+  }
+
+  @Builder
   fieldControl(field: EditField, version: number) {
     Column({ space: 12 }) {
       SectionTitle({ title: field.label })
-      if (field.kind === 'bool') {
+      if (this.ruleView) {
+        this.ruleControl(field, version)
+      } else if (field.kind === 'bool') {
         Row({ space: 4 }) {
           EfAction({ label: '开启', onPress: () => this.patchField(field, 'true', version) }).layoutWeight(1)
           EfAction({ label: '关闭', onPress: () => this.patchField(field, 'false', version) }).layoutWeight(1)
@@ -1616,11 +1674,17 @@ struct Index {
 
   @Builder
   fieldEntry(field: EditField, version: number) {
-    EfAction({ label: field.label, onPress: () => {
-      if (version !== this.pageVersion || this.selectedPath) return;
-      this.selectedPath = field.path;
-      this.feedback = '新值仅写入草稿。';
-    } })
+    Column({ space: 4 }) {
+      if (field.rule) {
+        Text(field.rule).width('100%').fontSize(14).fontColor($r('app.color.ink')).maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).privacySensitive(true)
+      }
+      EfAction({ label: field.label, onPress: () => {
+        if (version !== this.pageVersion || this.selectedPath) return;
+        this.selectedPath = field.path;
+        this.feedback = '新值仅写入草稿。';
+      } })
+    }.width('100%')
   }
 
   @Builder
@@ -1689,9 +1753,11 @@ struct Index {
         Row({ space: 4 }) {
           EfAction({ label: '源文本', selected: !this.fieldView,
             onPress: () => { if (this.fieldView) { this.fieldView = false; this.resetFields(); } } }).layoutWeight(1)
-          EfAction({ label: '字段', selected: this.fieldView,
-            onPress: () => { if (!this.fieldView) this.showPage(0); } }).layoutWeight(1)
-          if (this.undoText) {
+          EfAction({ label: '字段', selected: this.fieldView && !this.ruleView,
+            onPress: () => { if (!this.fieldView || this.ruleView) this.showPage(0, false); } }).layoutWeight(1)
+          EfAction({ label: '规则', selected: this.fieldView && this.ruleView,
+            onPress: () => { if (!this.fieldView || !this.ruleView) this.showPage(0, true); } }).layoutWeight(1)
+          if (this.undo) {
             EfAction({ label: '撤销', onPress: () => this.undoField() }).layoutWeight(1)
           }
         }.width('100%')
