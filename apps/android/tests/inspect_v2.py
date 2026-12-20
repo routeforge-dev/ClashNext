@@ -67,7 +67,7 @@ def exercise_settings_replacement():
     fixture.click('跟随订阅')
     fixture.app('已保存到本机。')
     fixture.click('关闭')
-    fixture.app('DNS 监听地址 / 跟随订阅')
+    fixture.app('DNS 监听地址 / 跟随订阅', scroll=True)
     fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     fixture.app('本地配置')
     print('settings replacement: editor reread, stale save rejected, file unchanged', flush=True)
