@@ -424,6 +424,7 @@ public sealed partial class MainWindow : Window
             Modes.SelectedItem = mode;
             ModeMessage = "已保存，下次连接生效。";
         }
+        catch (LossyConversion) { ModeMessage = LossyNotice; }
         catch { ModeMessage = "保存未确认，请检查配置版本、应用偏好及写入权限。"; }
         Notice.Text = ModeMessage;
     });

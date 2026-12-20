@@ -35,6 +35,7 @@ public sealed partial class MainWindow
             await ExerciseManagedSelections();
             var original = await ReadSource();
             await ExerciseDnsSettings();
+            await ExerciseLossyConversion();
             var check = await ComposeDns(ManagedPath, dns.Encode());
             if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
                 throw new InvalidDataException("DNS override changed the reviewed source or was ignored");
@@ -296,6 +297,37 @@ public sealed partial class MainWindow
         OpenPage(5);
         if (dns.Mode != null || !external.Matches(DnsFile)) throw new InvalidDataException("Saved mode not reread");
         Console.WriteLine("draft-conflict: stale DNS draft refused, preferences reread when settings reopen");
+    }
+
+    // A sing-box profile with a multi-valued transport header reads alone but cannot carry local settings.
+    private async Task ExerciseLossyConversion()
+    {
+        var preserved = await File.ReadAllBytesAsync(DnsFile);
+        var kept = dns;
+        async Task Refused(string name, string text, string dnsNote, string modeNote)
+        {
+            var path = Path.Combine(smokeDirectory, name);
+            await File.WriteAllTextAsync(path, text, StrictUtf8);
+            await PickProfile(path);
+            await CommitDns("dns.ipv6", "true");
+            if (DnsNote.Text != dnsNote || dns != kept || DnsIpv6.SelectedIndex != 2 ||
+                !preserved.SequenceEqual(await File.ReadAllBytesAsync(DnsFile)))
+                throw new InvalidDataException($"DNS save refusal not explained: {name}");
+            await SaveOfflineMode("direct");
+            if (ModeMessage != modeNote || Notice.Text != modeNote || dns != kept ||
+                !preserved.SequenceEqual(await File.ReadAllBytesAsync(DnsFile)))
+                throw new InvalidDataException($"Mode save refusal not explained: {name}");
+        }
+        const string lossy = "{\"outbounds\":[{\"type\":\"vless\",\"tag\":\"edge\",\"server\":\"127.0.0.1\",\"server_port\":443," +
+            "\"uuid\":\"a2597bca-ffff-4aab-ae86-2a0b93d50caf\",\"tls\":{\"enabled\":true},\"transport\":{\"type\":\"http\"," +
+            "\"method\":\"POST\",\"headers\":{\"x-one\":\"one\",\"x-many\":[\"one\",\"two\"]}}}],\"route\":{\"final\":\"edge\"}}";
+        await Refused("lossy.json", lossy, LossyNotice, LossyNotice);
+        var alone = await Tool("profile", "inspect", "--profile", profilePath!, "--format", "singbox");
+        if ((string?)alone["status"] != "ok" || kept.Empty) throw new InvalidDataException("Lossy fixture did not isolate the override");
+        await Refused("broken.json", "{", "未确认保存。请检查格式、重复域名或配置版本，必要时重新读取偏好。",
+            "保存未确认，请检查配置版本、应用偏好及写入权限。");
+        await PickProfile(ManagedPath);
+        Console.WriteLine("lossy-conversion: sing-box override refused with the lossless notice, syntax error kept the general notice, preferences unchanged");
     }
 
     private async Task ExerciseDnsQueries()
