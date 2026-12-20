@@ -6,6 +6,8 @@ The `libclashnext.so` N-API module links the repository's `cn-ffi` static archiv
 
 **首页 → 路由模式**, **策略** and **配置 → 工具与设置** share one local routing preference. Tap **打开路由策略** on the service card to open the same controls. Disconnect the VPN, choose 规则, 全局, 直连 or 继承 and confirm the preview. Inheritance removes only the mode override. The preference survives restarts and applies across profiles without editing or syncing the subscription. A version conflict requires a fresh review. The next connection still requires normal system authorization; only a fresh extension sample supplies the running mode.
 
+**编辑源文本** rereads the saved profile before the editor opens. A copy that cannot be read or checked blocks editing. If the saved profile or the local settings change while a draft is open, saving is refused and the replacement stays untouched: discard the draft, reopen and review the new content. After a save the profile and routing panels show 已保存，待重连生效 until the running VPN session reports the same runtime revision and mode; only that readback shows 已生效.
+
 **配置 → 工具与设置 → DNS 查询** uses the connected VPN’s DNS policy. Choose **A** or **AAAA** and enter a domain to see real addresses, source, elapsed time, TTL when supplied, and any existing Fake-IP. **Fake-IP 反查** accepts an IP address and only checks the current tunnel’s mapping pool. Neither action allocates a mapping. Disconnecting clears the result.
 
 ## Open-toolchain checks

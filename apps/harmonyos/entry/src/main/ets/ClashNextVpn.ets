@@ -24,6 +24,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private expectedRouting: string = '';
   private selectionScope: string = '';
   private sourceRevision: string = '';
+  private runtimeRevision: string = '';
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
@@ -57,6 +58,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       const selections = verifiedLaunch(saved.launch(), expectedSelections, revisionOf);
       core.prepare(profile, selections);
       this.prepared = true;
+      // The digest verified above identifies the bytes this session now runs.
+      this.runtimeRevision = expected;
       saved.verify(this.checkedSnapshot().groups);
       this.connection = vpnExtension.createVpnConnection(this.context);
       const config: vpnExtension.VpnConfig = {
@@ -150,6 +153,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     const view = project(result, this.session, this.replyId, this.reply);
     view.selectionScope = this.selectionScope;
     view.sourceRevision = this.sourceRevision;
+    view.runtimeRevision = this.runtimeRevision;
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     try {
       this.cards.sample(this.context.filesDir, this.context.cacheDir, view);

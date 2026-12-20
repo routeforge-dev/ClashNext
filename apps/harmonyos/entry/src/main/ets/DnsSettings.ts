@@ -8,8 +8,46 @@ export interface RuntimeConfig {
 
 export interface SettingsPreview {
   revision: string;
+  // Digest of the runtime bytes the next connection would load.
+  runtime: string;
   routing: string;
   ipv6: boolean;
+}
+
+// Reported by the running VPN session about itself: the digest of the runtime bytes it
+// verified and prepared, and the mode in its latest snapshot.
+export interface LiveReadback {
+  runtimeRevision?: string;
+  mode: string;
+}
+
+export const SAVED_PENDING = '已保存，待重连生效。';
+
+// "已生效" is a readback from the running session, never an inference from a successful save.
+export function applyStatus(saved: SettingsPreview | null, live: LiveReadback | null, failed: boolean): string {
+  if (!saved) return '';
+  if (!live) return failed ? '已保存，尚未生效。连接失败，原因见「首页」。' : SAVED_PENDING;
+  return live.runtimeRevision === saved.runtime && live.mode === saved.routing ?
+    '已生效。运行中的连接回读与已保存的版本一致。' : SAVED_PENDING + '运行中的连接仍在使用此前的版本。';
+}
+
+export const SETTINGS_CONFLICT = '未保存。本机设置已在别处更改，本次修改没有写入，新内容未被覆盖。请放弃当前输入并重新读取本机设置。';
+
+// What the settings panels tell the user when a change was not written.
+export function settingsFailure(error: Error, reviewed: boolean): string {
+  switch (error.message) {
+    case 'stale settings':
+      return SETTINGS_CONFLICT;
+    case 'stale review':
+      return '未保存。预览之后配置已变化，本次修改没有写入。请重新读取本机设置后再确认。';
+    case 'stale source':
+      return '未保存。当前配置已被外部替换，本次修改没有写入。请到「配置」重新打开副本或重新导入后再修改。';
+    case 'VPN busy':
+      return '未保存。请先断开 VPN，确认停止后再保存。';
+    default:
+      return reviewed ? '未保存。预览或写入失败，请重新读取本机设置后再试。' :
+        '未保存。请检查 DNS 值；若仍失败，请重新读取本机设置。';
+  }
 }
 
 interface SettingEntry {
@@ -21,6 +59,7 @@ interface SettingsResult {
   status: string;
   applied: boolean;
   revision: string;
+  runtime_revision: string;
   settings: Record<string, SettingEntry>;
 }
 
@@ -214,7 +253,8 @@ export class DnsSettings {
     request: (profile: ArrayBuffer, settings: ArrayBuffer) => string): SettingsPreview {
     const report = JSON.parse(request(source, this.encoded(encode))) as SettingsResult;
     if (report.status !== 'ok' || report.applied !== false || typeof report.revision !== 'string' ||
-        !/^[0-9a-f]{64}$/.test(report.revision)) throw new Error('invalid settings report');
+        !/^[0-9a-f]{64}$/.test(report.revision) || typeof report.runtime_revision !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(report.runtime_revision)) throw new Error('invalid settings report');
     const local = JSON.parse(this.other) as Record<string, SettingValue>;
     for (const key of ADVANCED) {
       const entry = report.settings[key];
@@ -228,7 +268,8 @@ export class DnsSettings {
     if (mode.source !== (this.routing === 'follow' ? 'inherited' : 'local') ||
         dns.source !== (this.mode === 'follow' ? 'inherited' : 'local') || typeof dns.value !== 'boolean' ||
         (this.mode !== 'follow' && dns.value !== (this.mode === 'on'))) throw new Error('invalid settings report');
-    return { revision: report.revision, routing: checkedRouting(mode.value, this.routing), ipv6: dns.value };
+    return { revision: report.revision, runtime: report.runtime_revision,
+      routing: checkedRouting(mode.value, this.routing), ipv6: dns.value };
   }
 
   compose(source: ArrayBuffer, encode: (text: string) => ArrayBuffer,
@@ -250,10 +291,13 @@ export class DnsSettings {
     reviewed?: SettingsPreview): SettingsPreview {
     if (!offline()) throw new Error('VPN busy');
     const next = preview(candidate);
+    if (!offline()) throw new Error('VPN busy');
     // The core revision binds the source bytes and proposed map. Also compare the full
     // prior map: a concurrent edit to the very key being replaced must conflict too.
-    if ((reviewed && (reviewed.revision !== next.revision || reviewed.routing !== next.routing)) ||
-        !offline() || read().json() !== this.json()) throw new Error('stale settings');
+    if (reviewed && (reviewed.revision !== next.revision || reviewed.routing !== next.routing)) {
+      throw new Error('stale review');
+    }
+    if (read().json() !== this.json()) throw new Error('stale settings');
     const text = candidate.json();
     replace(text);
     if (read().json() !== text) throw new Error('settings readback failed');

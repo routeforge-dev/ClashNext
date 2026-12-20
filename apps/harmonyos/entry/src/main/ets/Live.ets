@@ -1,4 +1,5 @@
 import { DnsRequest } from './DnsQuery';
+import { LiveReadback } from './DnsSettings';
 import { SelectedGroup } from './SourceEdit';
 
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
@@ -29,12 +30,12 @@ export interface Connection {
 }
 export interface ConnectionRow extends Connection { exit: string }
 interface RequestSample { protocol: string; method?: string | null; status?: number | null; connection_id: number }
-export interface View {
+export interface View extends LiveReadback {
   selectionScope?: string;
   sourceRevision?: string;
   classified?: number[];
   recentRequests?: string[];
-  session: string; sampled: number; mode: string; groups: Group[]; connections: ConnectionRow[];
+  session: string; sampled: number; groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
 }

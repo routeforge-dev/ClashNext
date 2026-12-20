@@ -245,12 +245,21 @@ export class ProfileSession {
     return session;
   }
 
+  // An editor opens on the saved bytes, never on a session that predates an external replacement.
+  refreshed(read: () => ArrayBuffer, digest: (bytes: ArrayBuffer) => string, offline: () => boolean): ProfileSession {
+    if (this.sample) return this;
+    const data = read();
+    if (sameBytes(data, this.data)) return this;
+    return this.managed() ? ProfileSession.reopen(data, digest, read, offline) : new ProfileSession(data, false);
+  }
+
   save(candidate: ArrayBuffer, confirmed: boolean, offline: () => boolean,
     write: (data: ArrayBuffer, expected: string) => string): ProfileSession {
     if (!confirmed) return this;
     if (this.sample || (this.managed() ? sameBytes(candidate, this.data) : candidate !== this.data) ||
         !offline()) throw new Error('invalid save');
     const result = JSON.parse(write(candidate, this.revision)) as SaveResult;
+    if (result.status === 'conflict' || result.status === 'busy') throw new Error('save ' + result.status);
     if (result.status !== 'saved' || typeof result.revision !== 'string' ||
         !/^[0-9a-f]{64}$/.test(result.revision)) throw new Error('save failed');
     // Creating a copy never grants an external session update rights.
@@ -258,6 +267,19 @@ export class ProfileSession {
     const updated = new ProfileSession(candidate, false);
     updated.revision = result.revision;
     return updated;
+  }
+}
+
+// What the editor tells the user when a confirmed draft was not written.
+export function editFailure(error: Error, managed: boolean): string {
+  switch (error.message) {
+    case 'stale source':
+    case 'save conflict':
+      return '草稿未保存。已保存的配置在编辑期间被外部替换，新内容未被覆盖。请点「保留原配置」放弃这份草稿，再重新打开「编辑源文本」读取最新内容。';
+    case 'save busy':
+      return '草稿未保存。另一项保存正在进行，请稍后再确认。';
+    default:
+      return managed ? '版本冲突或保存失败，已保留草稿与原会话。' : '无法应用，请检查连接状态和本地配置。';
   }
 }
 
@@ -384,8 +406,9 @@ export class SourceEdit {
     if (apply) {
       const candidate = this.candidate;
       const revision = this.revision;
-      if (!offline || !candidate || current !== this.base || (!this.sample && !sameBytes(this.base, read())) ||
-          revision !== this.revision || candidate !== this.candidate) throw new Error('stale edit');
+      if (!offline || !candidate || current !== this.base) throw new Error('stale edit');
+      if (!this.sample && !sameBytes(this.base, read())) throw new Error('stale source');
+      if (revision !== this.revision || candidate !== this.candidate) throw new Error('stale edit');
       publish(candidate, !this.sample);
     }
     this.invalidate();
