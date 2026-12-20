@@ -32,6 +32,9 @@ internal sealed interface Command {
     data class Trace(val id: Long) : Command
     data object Trim : Command
 }
+internal const val MODE_REJECTED = "路由模式切换未生效，仍在使用原模式。"
+// The status only says whether the core took the command. The mode in use still comes from the next snapshot.
+internal fun modeNote(status: Int) = if (status == 0) "" else MODE_REJECTED
 internal enum class DnsKind(val code: Int, val label: String) { A(1, "A"), AAAA(28, "AAAA"), Reverse(12, "反查") }
 
 internal fun dnsSummary(kind: DnsKind, result: JSONObject): String {
@@ -245,7 +248,7 @@ class InstrumentVpnService : VpnService() {
             if (cmd != null) {
                 note = ""
                 when (cmd) {
-                    is Command.Mode -> if (NativeProfile.mode(h, cmd.index) != 0) note = "Mode change rejected"
+                    is Command.Mode -> note = modeNote(NativeProfile.mode(h, cmd.index))
                     is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "策略组切换失败"
                     is Command.Trace -> trace = try {
                         "Connection #${cmd.id}\n" + NativeProfile.observed(h, cmd.id).contract(2, "live_runtime").also {

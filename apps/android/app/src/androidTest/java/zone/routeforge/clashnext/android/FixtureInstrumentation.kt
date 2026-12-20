@@ -251,6 +251,55 @@ class FixtureInstrumentation : Instrumentation() {
         } finally { dir.deleteRecursively() }
     }
 
+    // The UI only offers valid modes, so the rejection is driven against the real cores here.
+    private fun exerciseModeRejection() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val file = java.io.File(dir, "runtime-settings.json")
+        val source = Profile(0, "mode: rule\nrules:\n  - MATCH,DIRECT\n".encodeToByteArray(), org.json.JSONObject())
+        val vpn = InstrumentVpnService()
+        try {
+            val preferences = RuntimePreferences(dir)
+            preferences.update(source, preferences.snapshot()) { it.copy(routingMode = "direct") }
+            val saved = file.readBytes()
+            for (local in listOf(true, false)) {
+                val runtime = preferences.compose(source)
+                val session = checkNotNull(Tunnel.begin(source, local))
+                try {
+                    val handle = session.adoptHandle(
+                        if (local) NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, null)
+                        else NativeProfile.open(vpn, runtime.bytes, 1500, null), runtime)
+                    fun switch(index: Int) =
+                        modeNote(if (local) NativeProfile.localMode(handle, index) else NativeProfile.mode(handle, index))
+                    fun publish(note: String) {
+                        val snapshot = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
+                            .contract(2, "live_runtime")
+                        Tunnel.publish(session, snapshot, null, note)
+                    }
+                    session.verifyStartup(runtime, (if (local) NativeProfile.localSnapshot(handle)
+                        else NativeProfile.snapshot(handle)).contract(2, "live_runtime"))
+                    check(switch(routingModes.indexOf("rule")) == "")
+                    publish("")
+                    check(Tunnel.state.value.liveMode == "rule" && Tunnel.state.value.note == "")
+                    publish(switch(routingModes.size))
+                    val rejected = Tunnel.state.value
+                    check(rejected.note == "路由模式切换未生效，仍在使用原模式。" && rejected.liveMode == "rule")
+                    check(modeReadback(rejected.liveMode, preferences.snapshot().value.routingMode) == "待重连 / direct")
+                    check(file.readBytes().contentEquals(saved))
+                    publish(switch(routingModes.indexOf("direct")))
+                    check(Tunnel.state.value.note == "" && modeReadback(Tunnel.state.value.liveMode, "direct") == "已生效")
+                } finally {
+                    session.closeHandle()
+                    Tunnel.finish(session, "")
+                }
+            }
+            android.util.Log.i("ClashNextVPN", "mode rejection: note shown, live mode kept, saved preference unchanged")
+        } finally {
+            file.delete()
+            dir.delete()
+        }
+    }
+
     private fun exerciseDns() = kotlinx.coroutines.runBlocking {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
@@ -740,6 +789,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(Tunnel.state.value.phase == Phase.Offline && Tunnel.session == null)
             exerciseUnderlay()
             exerciseRuntimePreferences()
+            exerciseModeRejection()
             exerciseCron()
             val diagnosticInput = org.json.JSONObject("""{"schema_version":3,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
             val report = diagnostics(VpnState(Phase.Live, diagnosticInput))

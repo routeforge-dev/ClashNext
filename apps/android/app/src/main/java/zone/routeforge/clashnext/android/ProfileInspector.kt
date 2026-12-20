@@ -391,7 +391,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                     val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                     pending = cmd as? Command.Select
                     note = when (cmd) {
-                        is Command.Mode -> if (NativeProfile.localMode(handle, cmd.index) == 0) "" else "模式切换失败"
+                        is Command.Mode -> modeNote(NativeProfile.localMode(handle, cmd.index))
                         is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
                             cmd.member.encodeToByteArray()) == 0) "" else "策略组切换失败"
                         is Command.Trace -> "本地端口模式不支持连接追踪。"
