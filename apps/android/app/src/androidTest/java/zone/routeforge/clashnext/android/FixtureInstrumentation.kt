@@ -300,6 +300,35 @@ class FixtureInstrumentation : Instrumentation() {
         }
     }
 
+    // Local overrides on a source that cannot become Clash YAML losslessly are refused with their own note.
+    private fun exerciseLossyConversion() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val file = java.io.File(dir, "runtime-settings.json")
+        val lossy = Profile(2, """{"outbounds":[{"type":"vless","tag":"edge","server":"127.0.0.1","server_port":443,"uuid":"a2597bca-ffff-4aab-ae86-2a0b93d50caf","tls":{"enabled":true},"transport":{"type":"http","method":"POST","headers":{"x-one":"one","x-many":["one","two"]}}}],"route":{"final":"edge"}}"""
+            .encodeToByteArray(), org.json.JSONObject())
+        val broken = Profile(2, """{"outbounds":[""".encodeToByteArray(), org.json.JSONObject())
+        try {
+            val preferences = RuntimePreferences(dir)
+            check(preferences.compose(lossy).bytes === lossy.bytes)
+            preferences.update(null, preferences.snapshot()) { it.copy(ipv6 = false) }
+            val saved = file.readBytes()
+            fun note(profile: Profile, change: (RuntimeSettings) -> RuntimeSettings) = settingsFailureNote(
+                runCatching { preferences.update(profile, preferences.snapshot(), change) }.exceptionOrNull() as Exception)
+            for (change in listOf<(RuntimeSettings) -> RuntimeSettings>(
+                { it.copy(routingMode = "direct") }, { it.edit(DnsField.Servers, "192.0.2.53") })) {
+                check(note(lossy, change) == "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。")
+                check(file.readBytes().contentEquals(saved))
+                check(note(broken, change) == "无法校验或保存本机设置，原设置未更改。")
+                check(file.readBytes().contentEquals(saved))
+            }
+            android.util.Log.i("ClashNextVPN", "lossy conversion: reason shown, generic note kept for syntax errors, saved settings unchanged")
+        } finally {
+            file.delete()
+            dir.delete()
+        }
+    }
+
     private fun exerciseDns() = kotlinx.coroutines.runBlocking {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
@@ -790,6 +819,7 @@ class FixtureInstrumentation : Instrumentation() {
             exerciseUnderlay()
             exerciseRuntimePreferences()
             exerciseModeRejection()
+            exerciseLossyConversion()
             exerciseCron()
             val diagnosticInput = org.json.JSONObject("""{"schema_version":3,"rule_count":1,"counts":{"total_connections":0,"rejected_connections":0},"events":[{"seq":1,"kind":"mode_changed","subject":"fixture-private","detail":"fixture-private"}]}""")
             val report = diagnostics(VpnState(Phase.Live, diagnosticInput))

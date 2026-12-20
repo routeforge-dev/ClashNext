@@ -310,7 +310,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             } catch (_: SettingsReadbackFailure) {
                 settingsFeedback = "无法确认写入结果，请重新读取本机设置。"
                 saved = null
-            } catch (_: Exception) { settingsFeedback = "无法校验或保存本机设置，原设置未更改。" }
+            } catch (failure: Exception) { settingsFeedback = settingsFailureNote(failure) }
             catch (_: LinkageError) { settingsFeedback = "运行库不可用，原设置未更改。" }
         }
     }
