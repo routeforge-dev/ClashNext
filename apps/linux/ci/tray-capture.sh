@@ -363,3 +363,35 @@ for attempt in {1..12}; do
 done
 echo "$text"
 [[ $text == *回读确认* ]]
+
+# Delete the last item, add to the empty list, then undo twice. Only a reviewed
+# replacement after that sequence may reach the managed document.
+xdotool mousemove --window "$window" 470 350 click --repeat 12 4
+sleep .4
+click_label 编辑规则列表
+expect_text RULES MATCH
+click_label 删除规则
+expect_text 空列表
+click_label 新规则
+xdotool type --delay 35 'MATCH,DIRECT'
+click_label 末尾追加
+expect_text DIRECT
+click_label 撤销修改
+expect_text 空列表
+click_label 撤销修改
+expect_text MATCH
+click_label 新规则
+xdotool type --delay 35 'MATCH,REJECT'
+click_label 替换规则
+expect_text REJECT
+click_label 校验并比较
+expect_text CNRB
+grep -qx '  - MATCH,Local policy' "$managed/profile.yaml"
+click_label 保存并应用
+for attempt in {1..24}; do
+  grep -qx '  - MATCH,REJECT' "$managed/profile.yaml" && cmp -s "$managed/profile.yaml" "$managed/last-applied.yaml" && break
+  sleep .25
+done
+grep -qx '  - MATCH,REJECT' "$managed/profile.yaml"
+cmp "$managed/profile.yaml" "$managed/last-applied.yaml"
+echo 'LXQt rule list: delete to empty, append, undo, replace and reviewed checkpoint passed.'

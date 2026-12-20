@@ -12,6 +12,8 @@ In 高级功能 → DNS 查询与 Fake-IP, select A or AAAA and enter a domain, 
 
 The default appearance follows the desktop portal via `gdbus` and falls back to light when unavailable. Select light or dark in 设置, or launch with `--dark`. The native tray uses Ayatana StatusNotifierItem via the distribution’s `/usr/bin/python3`, PyGObject and GTK 3. On Ubuntu install `python3-gi gir1.2-ayatanaappindicator3-0.1 fonts-noto-cjk libglib2.0-bin`. KDE Plasma supplies a tray host. GNOME needs the AppIndicator extension enabled. Tray commands restore the window, open any of the six pages, switch modes, control the user service or quit. Closing the window exits the application. Headless mode starts neither GTK nor iced.
 
+While disconnected, choose 配置 → 编辑规则列表 for a Clash block list or an explicit empty list. Select a numbered row to move or delete it. Enter a rule to insert before the selection, append, or replace it. The editor keeps up to 16 undo steps. Changes stay in the draft until you compare and confirm; use source editing for flow-style or ambiguous YAML.
+
 ## Local overrides
 
 Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed port (1–65535), log level, sniffer, TLS/HTTP protocols, excluded domains (JSON array, `[]` clears the list), TUN MTU (1280–9000) or routing switches. Choose 校验并预览, then 保存覆写. 跟随订阅 previews removing just that key. 重新读取 reloads the saved overrides; discard a conflicting draft first. Reconnect to use the new listener and sniffer. The log level and the three TUN routing switches are candidate values only: they do not change Linux logging or the worker’s per-user routing policy.
