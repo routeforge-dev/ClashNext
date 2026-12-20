@@ -64,7 +64,9 @@ if (args is ["--isolated-wintun"] && Environment.GetEnvironmentVariable("GITHUB_
     Require(Runtime.TunUnavailable() != null, "production TUN must be disabled on CI");
     Require(Runtime.TunUnavailable(sandbox: true) == null, "trusted driver, elevation and clean IPv4 gateway required");
     using var tunnel = new Runtime();
-    await tunnel.Start(Path.Combine(AppContext.BaseDirectory, "local.yaml"), sandbox: true, tun: true);
+    var mtuFile = Path.Combine(AppContext.BaseDirectory, "isolated-mtu.json");
+    await tunnel.Start(Path.Combine(AppContext.BaseDirectory, "local.yaml"), sandbox: true, tun: true,
+        settingsFile: File.Exists(mtuFile) ? mtuFile : null);
     using var kernel = Process.GetProcessById(tunnel.Pid);
     // Keep the process object alive across supervised teardown to read its exit code.
     _ = kernel.Handle;

@@ -16,7 +16,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MTU: usize = 1500;
 type Handle = *mut c_void;
 type Close = unsafe extern "system" fn(Handle);
 type Receive = unsafe extern "system" fn(Handle, *mut u32) -> *mut u8;
@@ -128,6 +127,7 @@ pub(super) struct Session {
     allocate: Allocate,
     send: Release,
     luid: u64,
+    mtu: u16,
     engine: UserspaceTunEngine,
 }
 
@@ -147,6 +147,7 @@ impl Session {
         runtime: &Arc<ProxyRuntime>,
         profile: &cn_ir::model::IrProfile,
         index: u32,
+        mtu: u16,
     ) -> io::Result<Self> {
         let mut command = [0u8; 8];
         io::stdin().read_exact(&mut command)?;
@@ -176,7 +177,7 @@ impl Session {
         runtime.attach_tun_dns(profile, dns);
         let engine = UserspaceTunEngine::start(
             Arc::clone(runtime),
-            MTU as u16,
+            mtu,
             &tokio::runtime::Handle::current(),
         )?;
         if trace { eprintln!("tun: engine"); }
@@ -220,6 +221,7 @@ impl Session {
             allocate,
             send,
             luid: 0,
+            mtu,
             engine,
         };
         unsafe { get_luid(adapter, &mut session.luid) };
@@ -246,7 +248,7 @@ impl Session {
                 }
             }
         });
-        let mut out = [0; MTU];
+        let mut out = vec![0; usize::from(self.mtu)];
         let (mut rx, mut tx, mut drops) = (0u64, 0u64, 0u64);
         let mut report = Instant::now();
         loop {

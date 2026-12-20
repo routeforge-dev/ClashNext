@@ -115,6 +115,7 @@ internal sealed class TunRoutes : IDisposable
     private readonly List<(Route Gateway, string Id)> originals = new(2);
     private readonly NetworkInterface[] before;
     private Guid adapter;
+    private uint mtu;
     public uint Egress { get; }
     public uint Egress6 { get; }
     public uint Index { get; private set; }
@@ -181,9 +182,11 @@ internal sealed class TunRoutes : IDisposable
         return index;
     }
 
-    public async Task Install(ulong luid, CancellationToken token)
+    public async Task Install(ulong luid, uint requestedMtu, CancellationToken token)
     {
-        if (luid == 0 || originals.Any(o => o.Gateway.Luid == luid)) throw new InvalidDataException();
+        if (requestedMtu is < 1280 or > 9000 || luid == 0 || originals.Any(o => o.Gateway.Luid == luid))
+            throw new InvalidDataException();
+        mtu = requestedMtu;
         Check(ConvertInterfaceLuidToGuid(ref luid, out adapter));
         if (adapter == Guid.Empty || before.Any(n => Guid.TryParse(n.Id, out var id) && id == adapter))
             throw new InvalidDataException("Expected a new adapter");
@@ -213,7 +216,7 @@ internal sealed class TunRoutes : IDisposable
             throw new InvalidDataException();
         Index = link.Index;
         link.SitePrefix = 0;
-        link.Mtu = 1500;
+        link.Mtu = mtu;
         if (!isolated) { link.AutomaticMetric = 0; link.Metric = 1; }
         Check(SetIpInterfaceEntry(ref link));
         InitializeUnicastIpAddressEntry(out Address address);
@@ -263,6 +266,9 @@ internal sealed class TunRoutes : IDisposable
         }
         foreach (var address in assigned)
         {
+            var link = new Link { Family = address.Local.Family, Luid = address.Luid };
+            Check(GetIpInterfaceEntry(ref link));
+            if (link.Index != Index || link.Mtu != mtu) throw new IOException("Capture interface or MTU changed");
             var source = address;
             Check(GetUnicastIpAddressEntry(ref source));
             if (source.Dad != 4 || source.Prefix != address.Prefix) throw new IOException("Capture address unavailable");

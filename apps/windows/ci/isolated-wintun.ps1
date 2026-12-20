@@ -35,6 +35,10 @@ try {
     if ($LASTEXITCODE) { throw 'Bad Wintun digest was not rejected' }
     [IO.File]::WriteAllText($pinFile, $env:WINTUN_AMD64_SHA256)
     foreach ($mode in 'normal','route-lost','kill-owner') {
+        $mtu = switch ($mode) { 'normal' { 1280 } 'route-lost' { 9000 } 'kill-owner' { 1500 } }
+        $settings = Join-Path $Tools 'isolated-mtu.json'
+        if ($mode -eq 'kill-owner') { Remove-Item $settings -ErrorAction Stop }
+        else { [IO.File]::WriteAllText($settings, (@{ 'tun.mtu' = $mtu } | ConvertTo-Json -Compress)) }
         $start = [Diagnostics.ProcessStartInfo]::new("$Tools/Verify.exe")
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
@@ -46,6 +50,11 @@ try {
             if (!$ready -or $ready -notmatch '^(\d+) (\d+) ([1-9]\d*) ([1-9]\d*)$') { throw 'Missing Wintun traffic evidence' }
             $kernel = [Diagnostics.Process]::GetProcessById([int]$Matches[1])
             $index = [int]$Matches[2]
+            foreach ($family in 'IPv4','IPv6') {
+                $link = Get-NetIPInterface -InterfaceIndex $index -AddressFamily $family -PolicyStore ActiveStore
+                if ($link.NlMtu -ne $mtu) { throw "Unexpected $family Wintun MTU" }
+            }
+            Write-Host "Wintun $mode both families confirmed MTU $mtu"
             $rows = @(Get-NetRoute -InterfaceIndex $index -PolicyStore ActiveStore)
             $ips = @(Get-NetIPAddress -InterfaceIndex $index -AddressState Preferred)
             if ('192.0.2.123/32' -notin $rows.DestinationPrefix -or '2001:db8::123/128' -notin $rows.DestinationPrefix -or
