@@ -447,7 +447,7 @@ final class SourceEditTests: XCTestCase {
         await store.openManagedCopy()
         await store.confirmPendingReplacement()
         for editor in [store, reopened] {
-            editor.beginSourceEdit()
+            await editor.beginSourceEdit()
             editor.updateSourceDraft(edited)
             await editor.previewSourceEdit()
             XCTAssertTrue(editor.pendingSourceEdit)
@@ -490,6 +490,61 @@ final class SourceEditTests: XCTestCase {
     }
 
     @MainActor
+    func testSourceEditorReopensReplacedManagedCopyAndRejectsStaleSave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let external = root.appendingPathComponent("input.yaml")
+        let original = "mode: rule\nrules:\n  - MATCH,DIRECT\n"
+        let replaced = original.replacingOccurrences(of: "mode: rule", with: "mode: global")
+        let edited = original.replacingOccurrences(of: "mode: rule", with: "mode: direct")
+        try Data(original.utf8).write(to: external)
+        let copy = ManagedClashCopy(root: root)
+        let creator = ClashNextStore(managedRoot: root)
+        await creator.refreshTunnelPreferences()
+        await creator.importProfileFile(at: external)
+        await creator.confirmManagedSave(session: creator.sessionRevision)
+        XCTAssertEqual(try copy.read(), Data(original.utf8))
+
+        func replaceOutside(_ text: String) async throws {
+            let other = ClashNextStore(managedRoot: root)
+            await other.refreshTunnelPreferences()
+            await other.openManagedCopy()
+            await other.beginSourceEdit()
+            other.updateSourceDraft(text)
+            await other.previewSourceEdit()
+            await other.confirmPendingReplacement()
+            await other.confirmManagedSave(session: other.sessionRevision)
+            XCTAssertEqual(try copy.read(), Data(text.utf8))
+        }
+
+        // Replaced before the editor opens: no draft starts from the stale session text.
+        let store = ClashNextStore(managedRoot: root)
+        await store.refreshTunnelPreferences()
+        await store.openManagedCopy()
+        try await replaceOutside(replaced)
+        await store.beginSourceEdit()
+        XCTAssertNil(store.sourceDraft)
+        XCTAssertTrue(store.pendingManagedOpen)
+        XCTAssertEqual(store.statusBanner, "托管副本已在别处更改。请先确认最新版本，再编辑。")
+        await store.confirmPendingReplacement()
+        await store.beginSourceEdit()
+        XCTAssertTrue(store.sourceDraft == replaced)
+
+        // Replaced while the draft is open: the save is refused and nothing is overwritten.
+        store.updateSourceDraft(edited)
+        try await replaceOutside(original)
+        await store.previewSourceEdit()
+        await store.confirmPendingReplacement()
+        XCTAssertTrue(store.canSaveManaged)
+        await store.confirmManagedSave(session: store.sessionRevision)
+        XCTAssertEqual(store.errorBanner, "托管副本已存在或版本已变化，未保存。已保留会话，请重新打开并比较。")
+        XCTAssertEqual(try copy.read(), Data(original.utf8))
+        XCTAssertEqual(store.currentProfile?.bytes, Data(edited.utf8))
+        XCTAssertTrue(store.canSaveManaged)
+    }
+
+    @MainActor
     func testSampleEditsCannotCreateManagedCopy() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = ClashNextStore(managedRoot: root)
@@ -497,7 +552,7 @@ final class SourceEditTests: XCTestCase {
         await store.loadSampleProfile()
         XCTAssertFalse(store.canSaveManaged)
         await store.confirmManagedSave(session: store.sessionRevision)
-        store.beginSourceEdit()
+        await store.beginSourceEdit()
         store.updateSourceDraft("mode: rule\nrules:\n  - MATCH,DIRECT\n")
         await store.previewSourceEdit()
         XCTAssertTrue(store.pendingSourceEdit)
@@ -593,7 +648,7 @@ final class SourceEditTests: XCTestCase {
         await store.refreshTunnelPreferences()
         await store.loadSampleProfile()
         let original = try XCTUnwrap(store.currentProfile)
-        store.beginSourceEdit()
+        await store.beginSourceEdit()
         let prefix = "# 手工修改 e\u{301}\r\n"
         let suffix = "\r\ndns:\r\n  ipv6: false"
         store.updateSourceDraft(prefix + "mode: 'rule' # keep\r\nmixed-port: 7890\r\nallow-lan: false\r\nipv6: false\r\nlog-level: info" + suffix)
@@ -639,7 +694,7 @@ final class SourceEditTests: XCTestCase {
             .replacingOccurrences(of: "port: 8443", with: "port: 8444")
         XCTAssertNotEqual(changed, source)
         XCTAssertTrue(original.bytes == Data(source.utf8))
-        store.beginSourceEdit()
+        await store.beginSourceEdit()
         XCTAssertTrue(store.sourceDraft == source)
         store.updateSourceDraft(String(repeating: "界", count: 100_000))
         XCTAssertTrue(store.sourceDraft == source)
@@ -654,7 +709,7 @@ final class SourceEditTests: XCTestCase {
         XCTAssertFalse(store.isLocalRuntimeRunning)
 
         for confirm in [false, true] {
-            if store.sourceDraft == nil { store.beginSourceEdit() }
+            if store.sourceDraft == nil { await store.beginSourceEdit() }
             store.updateSourceDraft(source)
             await store.patchSourceDraft(key: "mode", value: "global", revision: store.draftRevision)
             await store.patchSourceDraft(key: "node.1.port", value: "8444", revision: store.draftRevision)

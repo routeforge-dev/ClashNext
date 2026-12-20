@@ -48,7 +48,7 @@ struct DNSSettingRow: View {
             }
             Spacer(minLength: 6)
             if draft == nil && !inline {
-                Button(action: edit) { Image(systemName: "pencil") }
+                Button(action: reopen) { Image(systemName: "pencil") }
                     .buttonStyle(InstrumentButtonStyle())
                     .accessibilityLabel("编辑\(field.title)")
                     .accessibilityValue(summary)
@@ -60,8 +60,16 @@ struct DNSSettingRow: View {
             editor(draft ?? DNSDraft(field, settings: store.runtimeSettings))
         }
         if saved {
-            Text(store.settingsPending ? "已保存，待重连生效。" : "已保存到本机。")
+            Text(store.settingsAdoption.savedLabel)
                 .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("dns-\(field.rawValue)-saved")
+        }
+    }
+
+    private func reopen() {
+        Task {
+            await store.reloadSettings()
+            edit()
         }
     }
 
@@ -95,7 +103,7 @@ struct DNSSettingRow: View {
         }
         InstrumentActionRow {
             if stale {
-                Button("重新载入", action: edit).buttonStyle(InstrumentButtonStyle())
+                Button("重新载入", action: reopen).buttonStyle(InstrumentButtonStyle())
             } else {
                 Button(field == .servers ? "保存上游" : "保存") { save(draft ?? current, inherit: false) }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))

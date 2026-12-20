@@ -199,6 +199,29 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Whether the running session reports the saved settings as the ones it loaded.
+enum SettingsAdoption: Equatable, Sendable {
+    case offline, unobserved, pending, applied
+
+    var savedLabel: String {
+        switch self {
+        case .offline: "已保存到本机。"
+        case .unobserved: "已保存，未确认当前连接是否采用。"
+        case .pending: "已保存，待重连生效。"
+        case .applied: "已保存，已生效。"
+        }
+    }
+
+    var sessionLabel: String {
+        switch self {
+        case .offline: "未连接"
+        case .unobserved: "未观测"
+        case .pending: "待重连生效"
+        case .applied: "已生效"
+        }
+    }
+}
+
 /// The five states of the one connection switch.
 enum ConnectionPhase: Equatable, Sendable {
     case off, connecting, on, stopping, failed(String)
@@ -361,9 +384,23 @@ final class ClashNextStore {
     }
     private(set) var settingsFeedback = ""
     private(set) var modeFeedback = ""
-    private var reconnectPending = false
     private var modePending = false
-    var settingsPending: Bool { reconnectPending || modePending }
+    // The settings each session confirmed loading, never inferred from a successful save.
+    private var localSettings: RuntimePreferences.Snapshot?
+    private var tunnelLoaded: (revision: String, settings: RuntimePreferences.Snapshot?)?
+    private var sessionActive: Bool {
+        isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting
+    }
+    var settingsAdoption: SettingsAdoption {
+        guard sessionActive else { return .offline }
+        let loaded = isSystemTunnelConnected ? tunnelLoaded?.settings : (isLocalRuntimeRunning ? localSettings : nil)
+        guard var fields = loaded?.fields else { return .unobserved }
+        guard let saved = savedSettings?.fields, !modePending else { return .pending }
+        // A saved mode is switched live and confirmed by its own snapshot.
+        fields.routingMode = saved.routingMode
+        return fields == saved ? .applied : .pending
+    }
+    var settingsPending: Bool { settingsAdoption == .pending || settingsAdoption == .unobserved }
     private(set) var nextConnectionMode: RoutingModeOption?
     var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover }
 
@@ -407,7 +444,6 @@ final class ClashNextStore {
             let transitioning = vpnStatus == .connecting || vpnStatus == .reasserting
             if editingMode { nextConnectionMode = nil }
             if !editingMode {
-                reconnectPending = running || transitioning
                 settingsFeedback = "已保存到本机。"
             } else if !running && !transitioning {
                 modePending = false
@@ -431,10 +467,10 @@ final class ClashNextStore {
         } catch RuntimePreferences.Failure.busy {
             settingsFeedback = "设置正由其他进程修改，未保存。"
         } catch RuntimePreferences.Failure.conflict {
-            await reloadPreferencesAfterConflict(preferences)
+            savedSettings = await latestSettings(preferences)
             settingsFeedback = savedSettings == nil ? "设置不可用，未保存。" : "设置版本已变化，未保存。请核对后重试。"
         } catch RuntimePreferences.Failure.unconfirmed {
-            await reloadPreferencesAfterConflict(preferences)
+            savedSettings = await latestSettings(preferences)
             settingsFeedback = "无法确认保存结果，请核对设置。"
         } catch {
             settingsFeedback = "校验或保存失败，请检查配置和本机设置。"
@@ -442,14 +478,37 @@ final class ClashNextStore {
         return false
     }
 
-    private func reloadPreferencesAfterConflict(_ preferences: RuntimePreferences) async {
-        let latest = try? await Task.detached { try preferences.load() }.value
-        if isLocalRuntimeRunning || isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting {
-            var previous = savedSettings?.fields
-            previous?.routingMode = latest?.fields.routingMode
-            if previous != latest?.fields { reconnectPending = true }
-        }
+    private func latestSettings(_ preferences: RuntimePreferences) async -> RuntimePreferences.Snapshot? {
+        try? await Task.detached { try preferences.load() }.value
+    }
+
+    /// An editor opens on what is saved now, not on what this window read earlier.
+    func reloadSettings() async {
+        guard let preferences, !isCheckingProfile else { return }
+        let shown = savedSettings?.revision
+        let latest = await latestSettings(preferences)
+        // A save that finished meanwhile already holds a newer version.
+        guard !isCheckingProfile, savedSettings?.revision == shown else { return }
         savedSettings = latest
+        if latest == nil { settingsFeedback = "无法读取本机运行设置。" }
+    }
+
+    private func readTunnelSettings() async {
+        struct Reply: Decodable { let status, revision: String }
+        guard let preferences, isSystemTunnelConnected, tunnelLoaded == nil else { return }
+        let session = tunnelConnectedDate
+        let data = await sendTunnelIPC(["op": "settings"])
+        guard let reply = data.flatMap({ try? JSONDecoder().decode(Reply.self, from: $0) }), reply.status == "ok",
+              isSystemTunnelConnected, session == tunnelConnectedDate, tunnelLoaded == nil else { return }
+        if savedSettings?.revision == reply.revision {
+            tunnelLoaded = (reply.revision, savedSettings)
+            return
+        }
+        // Without the bytes the tunnel loaded, nothing confirms what it applied.
+        tunnelLoaded = (reply.revision, nil)
+        let latest = await latestSettings(preferences)
+        guard latest?.revision == reply.revision, tunnelLoaded?.revision == reply.revision else { return }
+        tunnelLoaded?.settings = latest
     }
 
     private func runtimeProfile(_ source: InspectedProfile) async -> RuntimeProfile? {
@@ -509,7 +568,7 @@ final class ClashNextStore {
             syncMessage = nil
             statusBanner = expected == nil ? "已创建托管副本。重新打开后可编辑并更新。" : "已更新托管副本。"
         } catch ManagedClashCopy.Failure.conflict {
-            errorBanner = "托管副本已存在或版本已变化。已保留会话，请重新打开并比较。"
+            errorBanner = "托管副本已存在或版本已变化，未保存。已保留会话，请重新打开并比较。"
         } catch ManagedClashCopy.Failure.busy {
             errorBanner = "托管副本正忙，请稍后重试。"
         } catch {
@@ -578,12 +637,24 @@ final class ClashNextStore {
         }
     }
 
-    func beginSourceEdit() {
+    func beginSourceEdit() async {
         guard canOpenManaged, let profile = currentProfile else { return }
         guard profile.bytes.count <= Self.sourceLimit,
               let text = String(data: profile.bytes, encoding: .utf8) else {
             errorBanner = "仅支持 256 KiB 以内的 UTF-8 配置。"
             return
+        }
+        if let openedRevision {
+            // A draft over a replaced copy could never be saved.
+            isCheckingProfile = true
+            let saved = await Task.detached { [managedCopy] in try? managedCopy.read() }.value
+            isCheckingProfile = false
+            guard canOpenManaged, currentProfile == profile else { return }
+            guard saved?.sha256Hex == openedRevision else {
+                await openManagedCopy()
+                if pendingManagedOpen { statusBanner = "托管副本已在别处更改。请先确认最新版本，再编辑。" }
+                return
+            }
         }
         errorBanner = nil
         sourceFeedback = "仅编辑当前会话，不修改原文件。"
@@ -887,7 +958,6 @@ final class ClashNextStore {
         if settingsFeedback == modeFeedback { settingsFeedback = "" }
         modeFeedback = ""
         modePending = false
-        reconnectPending = false
     }
 
     private func ensurePollingState() {
@@ -1128,6 +1198,7 @@ final class ClashNextStore {
             let live = await localDriver.snapshot()
             if let live, let choices = saved?.choices, live.confirms(choices) {
                 snapshot = live
+                localSettings = runtime.settings
             } else {
                 await stopLocalRuntime()
                 errorBanner = "无法确认新配置的策略组选择，请检查后重连。"
@@ -1343,6 +1414,7 @@ final class ClashNextStore {
             resetModeSession()
             snapshot = initial
         }
+        localSettings = runtime.settings
         #if os(macOS) && CN_MACOS_DIRECT
         _ = await localDriver.setSystemProxy(offered: true, active: false)
         #endif
@@ -1385,6 +1457,7 @@ final class ClashNextStore {
         let note = statusBanner
         await localDriver.close()
         isLocalRuntimeRunning = false
+        localSettings = nil
         if !isSystemTunnelConnected { resetModeSession() }
         localProxyPort = 0
         ensurePollingState()
@@ -1643,6 +1716,7 @@ final class ClashNextStore {
             let data = await sendTunnelIPC(["op": "snapshot"])
             guard revision == snapshotRevision, isSystemTunnelConnected else { return }
             snapshot = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+            await readTunnelSettings()
         } else if isLocalRuntimeRunning {
             let live = await localDriver.snapshot()
             guard revision == snapshotRevision, isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
@@ -1667,9 +1741,11 @@ final class ClashNextStore {
         let connectedDate = connection?.connectedDate
         if vpnStatus == .connected, previousStatus == .connected, connectedDate != tunnelConnectedDate {
             resetModeSession()
+            tunnelLoaded = nil
         }
         tunnelConnectedDate = connectedDate
         if vpnStatus != previousStatus {
+            tunnelLoaded = nil
             if previousStatus == .connected || isSystemTunnelConnected {
                 resetModeSession()
             }
@@ -1888,6 +1964,7 @@ final class ClashNextStore {
             if let nextConnectionMode { options["temporaryMode"] = nextConnectionMode.slug as NSString }
             #if os(macOS) && CN_MACOS_DIRECT
             if let saved = runtime.settings.fields.routingMode { options["expectedMode"] = saved as NSString }
+            options["settingsRevision"] = runtime.settings.revision as NSString
             // The system extension runs outside the user Keychain context.
             options["CNProfileData"] = runtime.bytes as NSData
             options["selectionSourceID"] = savedSelections.sourceID as NSString
