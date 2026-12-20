@@ -13,10 +13,15 @@ import org.json.JSONObject
 internal val routingModes = listOf("rule", "global", "direct")
 internal fun routingMode(value: Any?): String? = (value as? String)?.takeIf { it in routingModes }
 internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: String, val dnsEnabled: Boolean,
-                              val networkSettings: RuntimeSettings, val selections: SelectionSnapshot)
+                              val networkSettings: RuntimeSettings, val selections: SelectionSnapshot) {
+    // Android has always requested an ephemeral loopback port and a 1500-byte VPN interface.
+    // Only an explicit local preference changes these host parameters.
+    val localPort = networkSettings.overrides[RuntimeField.Port]?.toInt() ?: 0
+    val vpnMtu = networkSettings.overrides[RuntimeField.Mtu]?.toInt() ?: 1500
+}
 internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings)
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
-                            val revision: String, val effectiveMode: String?)
+                            val revision: String, val effectiveMode: String?, val candidateSummary: String?)
 internal class SettingsConflict : Exception()
 internal class SettingsReadbackFailure : Exception()
 internal class SelectionFailure : Exception()
@@ -140,6 +145,44 @@ internal enum class DnsField(val key: String, val title: String, val hint: Strin
     }
 }
 
+internal enum class RuntimeField(val key: String, val title: String, val hint: String) {
+    Port("mixed-port", "本地混合端口", "1 至 65535，仅监听 127.0.0.1。未覆盖时自动分配。"),
+    Log("log-level", "日志级别", "仅作为配置候选，不改变 Android 系统日志。"),
+    Sniff("sniffer.enable", "流量嗅探", "连接后可在 DNS 与 Fake-IP 查看内核回读。"),
+    Protocols("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
+    Skip("sniffer.skip-domain", "跳过嗅探的域名", "每行一项，最多 128 项，每项不超过 255 字节。留空保存空列表。"),
+    Mtu("tun.mtu", "VPN MTU", "1280 至 9000 字节。未覆盖时使用 1500。"),
+    AutoRoute("tun.auto-route", "自动路由", "仅作为配置候选，Android VPN 仍使用双栈默认路由。"),
+    Detect("tun.auto-detect-interface", "自动检测接口", "仅作为配置候选，Android 仍由系统选择底层网络。"),
+    Strict("tun.strict-route", "严格路由", "仅作为配置候选，不改变 Android VPN 的系统路由。");
+
+    fun read(value: Any): String = when (this) {
+        Port, Mtu -> (value as Int).toString()
+        Log -> value as String
+        Protocols, Skip -> (value as JSONArray).strings().joinToString("\n")
+        else -> (value as Boolean).toString()
+    }
+
+    fun encode(text: String): Any = when (this) {
+        Port, Mtu -> {
+            require(text.all { it in '0'..'9' })
+            text.toInt()
+        }
+        Log -> text
+        Protocols, Skip -> JSONArray(if (text.isEmpty()) emptyList<String>() else text.lines())
+        else -> text.toBooleanStrict()
+    }
+
+    fun summary(text: String?): String = when {
+        text == null -> "跟随订阅"
+        this == Skip -> "已覆盖 ${if (text.isEmpty()) 0 else text.count { it == '\n' } + 1} 项"
+        this == Protocols -> text.replace("\n", " + ").uppercase()
+        text == "true" -> "开启"
+        text == "false" -> "关闭"
+        else -> text
+    }
+}
+
 /** Editable projection only. Rust receives the complete JSON snapshot. */
 internal data class RuntimeSettings(
     val networkIPv6: Boolean? = null,
@@ -149,7 +192,9 @@ internal data class RuntimeSettings(
     val mode: String? = null,
     val excludeSimple: Boolean? = null,
     val dns: Map<DnsField, String> = emptyMap(),
+    val overrides: Map<RuntimeField, String> = emptyMap(),
 ) {
+    fun edit(field: RuntimeField, text: String?) = copy(overrides = if (text == null) overrides - field else overrides + (field to text))
     fun edit(field: DnsField, text: String?) = copy(dns = if (text == null) dns - field else dns + (field to text))
     fun networkOnly() = if (routingMode == null) this else copy(routingMode = null)
     override fun toString() = "RuntimeSettings(redacted)"
@@ -161,6 +206,19 @@ internal class RuntimePreferences(private val directory: File) {
     private companion object {
         val lock = Any()
         val validationProfile = "mode: rule\nrules:\n  - MATCH,DIRECT\n".encodeToByteArray()
+    }
+
+    // This is a UI preference, never a runtime override or an authorization token.
+    private val takeover = File(directory, "takeover-choice")
+    fun localOnly(): Boolean = takeover.privateInput()?.use {
+        val choice = it.read()
+        require(choice in 0..1 && it.read() == -1)
+        choice == 1
+    } ?: false
+
+    fun saveTakeover(local: Boolean) = synchronized(lock) {
+        takeover.replacePrivate(byteArrayOf(if (local) 1 else 0))
+        if (localOnly() != local) throw SettingsReadbackFailure()
     }
 
     private fun read(): ByteArray {
@@ -301,6 +359,9 @@ internal class RuntimePreferences(private val directory: File) {
             mode = json.opt("dns.enhanced-mode") as String?,
             excludeSimple = json.opt("dns.x-clashnext-exclude-simple-hostnames") as Boolean?,
             dns = buildMap { for (field in DnsField.entries) if (json.has(field.key)) put(field, field.read(json)) },
+            overrides = buildMap {
+                for (field in RuntimeField.entries) if (json.has(field.key)) put(field, field.read(json.get(field.key)))
+            },
         )
     }
 
@@ -317,7 +378,7 @@ internal class RuntimePreferences(private val directory: File) {
         return checkNotNull(routingMode(mode.get("value")))
     }
 
-    fun preview(profile: Profile?, before: SettingsSnapshot,
+    fun preview(profile: Profile?, before: SettingsSnapshot, reviewed: RuntimeField? = null,
                 change: (RuntimeSettings) -> RuntimeSettings): SettingsEdit {
         val json = JSONObject(before.data.decodeToString(throwOnInvalidSequence = true))
         val old = before.value
@@ -332,21 +393,36 @@ internal class RuntimePreferences(private val directory: File) {
         for (field in DnsField.entries) {
             if (old.dns[field] != next.dns[field]) json.put(field.key, next.dns[field]?.let(field::encode))
         }
+        for (field in RuntimeField.entries) {
+            if (old.overrides[field] != next.overrides[field]) json.put(field.key, next.overrides[field]?.let(field::encode))
+        }
         val data = json.toString().encodeToByteArray(throwOnInvalidSequence = true)
         val candidate = report(profile, data)
         val mode = candidate.getJSONObject("settings").getJSONObject("mode")
         val effective = checkNotNull(routingMode(mode.get("value")))
         check(mode.get("source") == (if (next.routingMode == null) "inherited" else "local"))
         check(next.routingMode == null || effective == next.routingMode)
+        val summary = reviewed?.let { field ->
+            val entry = candidate.getJSONObject("settings").getJSONObject(field.key)
+            val local = json.has(field.key)
+            check(entry.get("source") == if (local) "local" else "inherited")
+            when {
+                !local && profile == null -> null
+                entry.isNull("value") -> "未指定"
+                field == RuntimeField.Skip -> "${entry.getJSONArray("value").length()} 项"
+                else -> field.summary(field.read(entry.get("value")))
+            }
+        }
         return SettingsEdit(before, SettingsSnapshot(data, fields(json)), candidate.getString("revision"),
-            if (profile != null) effective else next.routingMode)
+            if (profile != null) effective else next.routingMode, summary)
     }
 
-    fun commit(profile: Profile?, edit: SettingsEdit): SettingsSnapshot = synchronized(lock) {
+    fun commit(profile: Profile?, edit: SettingsEdit, checkSource: () -> Unit = {}): SettingsSnapshot = synchronized(lock) {
         val data = edit.after.data
         // The shared revision binds the reviewed candidate to the exact subscription and format.
         if (report(profile, data).getString("revision") != edit.revision) throw SettingsConflict()
         file.replacePrivate(data) {
+            checkSource()
             if (!read().contentEquals(edit.before.data)) throw SettingsConflict()
         }
         val saved = try { read() } catch (_: Exception) { throw SettingsReadbackFailure() }
@@ -356,7 +432,7 @@ internal class RuntimePreferences(private val directory: File) {
 
     fun update(profile: Profile?, before: SettingsSnapshot,
                change: (RuntimeSettings) -> RuntimeSettings): SettingsSnapshot {
-        val edit = preview(profile, before, change)
+        val edit = preview(profile, before, change = change)
         return commit(profile, edit)
     }
 }

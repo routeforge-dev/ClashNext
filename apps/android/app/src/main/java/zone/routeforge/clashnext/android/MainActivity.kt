@@ -427,6 +427,7 @@ private val Phase.label: String get() = when (this) {
                             Panel("接管方式", "TAKEOVER") {
                                 TakeoverChoices(inspector, vpn)
                                 Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式 / 系统 VPN")
+                                RuntimeOverrides(inspector, vpn)
                             }
                             Panel("外观", "APPEARANCE") {
                                 Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -625,6 +626,105 @@ internal fun modeReadback(live: String?, expected: String?) = when {
     }
 }
 
+@Composable private fun RuntimeOverrides(inspector: ProfileInspector, vpn: VpnState) {
+    var open by remember { mutableStateOf(false) }
+    val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
+    Action("端口、日志、嗅探与 TUN", Modifier.fillMaxWidth(), enabled) { open = true }
+    if (!open) return
+    Dialog(onDismissRequest = { if (!inspector.busy) open = false },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        var editing by remember { mutableStateOf<RuntimeField?>(null) }
+        val settings = inspector.runtimeSettings
+        LaunchedEffect(editing) { inspector.refreshSettings() }
+        val field = editing
+        key(field) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Panel(field?.title ?: "本机运行设置", "LOCAL SETTINGS") {
+                    if (settings == null || field == null) {
+                        Reading("用于本机所有配置。保存不会连接或更改系统接管方式。")
+                        if (settings != null) {
+                            for (option in RuntimeField.entries) {
+                                val summary = option.summary(settings.overrides[option])
+                                Action("${option.title} / $summary", Modifier.fillMaxWidth(), enabled) { editing = option }
+                            }
+                        }
+                        if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        Action("重新读取本机设置", Modifier.fillMaxWidth(), enabled) {
+                            editing = null
+                            inspector.reloadSettings()
+                        }
+                        Action("关闭", Modifier.fillMaxWidth(), !inspector.busy) { open = false }
+                    } else {
+                        OverrideEditor(inspector, settings, field, enabled) { editing = null }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun OverrideEditor(inspector: ProfileInspector, settings: RuntimeSettings, field: RuntimeField,
+                                       enabled: Boolean, back: () -> Unit) {
+    val saved = settings.overrides[field]
+    var input by remember(settings) { mutableStateOf(saved.orEmpty()) }
+    var review by remember { mutableStateOf<SettingsEdit?>(null) }
+    var submitted by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun preview(text: String?) {
+        keyboard?.hide()
+        submitted = true
+        inspector.previewOverride(settings, field, text) { review = it }
+    }
+    Reading(field.key)
+    Reading(field.hint)
+    val edit = review
+    if (edit != null) {
+        val next = edit.after.value.overrides[field]
+        Text("${field.summary(edit.before.value.overrides[field])} → ${field.summary(next)}")
+        edit.candidateSummary?.let { Reading("合成候选 / $it") }
+        Reading("只保存本机设置，不修改订阅或当前连接。")
+        Action("确认保存", Modifier.fillMaxWidth(), enabled, primary = true) {
+            review = null
+            inspector.saveOverride(edit)
+        }
+        Action("取消", Modifier.fillMaxWidth()) { review = null; submitted = false }
+        return
+    }
+    Reading("已保存 / ${field.summary(saved)}")
+    when (field) {
+        RuntimeField.Port, RuntimeField.Mtu, RuntimeField.Skip -> {
+            val list = field == RuntimeField.Skip
+            OutlinedTextField(input, { input = it; submitted = false }, Modifier.fillMaxWidth(), enabled = enabled,
+                singleLine = !list, minLines = if (list) 3 else 1, maxLines = if (list) 6 else 1,
+                keyboardOptions = KeyboardOptions(keyboardType = if (list) KeyboardType.Password else KeyboardType.Number),
+                label = { Text(field.title) })
+        }
+        else -> {
+            val values = when (field) {
+                RuntimeField.Log -> logLevels
+                RuntimeField.Protocols -> listOf("tls", "http", "tls\nhttp")
+                else -> listOf("true", "false")
+            }
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (value in values) {
+                    Action(field.summary(value), Modifier.fillMaxWidth(), enabled, selected = input == value) {
+                        input = value
+                        submitted = false
+                    }
+                }
+            }
+        }
+    }
+    if (submitted) Text(inspector.settingsFeedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    Action("校验并预览", Modifier.fillMaxWidth(), enabled && input != saved &&
+        (input.isNotEmpty() || field == RuntimeField.Skip), primary = true) { preview(input) }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Action("返回列表", Modifier.weight(1f), !inspector.busy, onClick = back)
+        Action("恢复继承", Modifier.weight(1f), enabled && saved != null) { preview(null) }
+    }
+}
+
 @Composable private fun DnsEditor(field: DnsField, settings: RuntimeSettings, inspector: ProfileInspector,
                                   enabled: Boolean, status: String, dismiss: () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
@@ -774,12 +874,14 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
         for (local in listOf(false, true)) {
             Action(if (local) "仅本地端口" else "增强模式", Modifier.weight(1f), enabled = enabled,
                 selected = inspector.localOnly == local) {
-                if (local != inspector.localOnly) {
+                if (local != inspector.localOnly || inspector.takeoverFeedback.isNotEmpty()) {
                     if (Tunnel.session == null) inspector.chooseTakeover(local) else pending = local
                 }
             }
         }
     }
+    if (inspector.takeoverFeedback.isNotEmpty()) Text(inspector.takeoverFeedback,
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     pending?.let { target ->
         AlertDialog(onDismissRequest = { pending = null },
             title = { Text("断开并切换接管方式？") },
