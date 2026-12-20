@@ -201,6 +201,10 @@ def main():
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + fixture.FIXTURE
     fixture.publish(profile, 0)
     fixture.publish('mode: global\n' + profile, 1)
+    rejection = [line for line in adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines() if 'mode rejection:' in line]
+    if not rejection:
+        raise RuntimeError('Mode rejection was not exercised by the fixture instrumentation')
+    print(rejection[-1].split('ClashNextVPN: ')[-1], flush=True)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     open_tools()
     app('本地定时脚本', scroll=True)
