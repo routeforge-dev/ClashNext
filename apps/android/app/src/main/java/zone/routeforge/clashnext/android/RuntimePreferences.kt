@@ -20,6 +20,11 @@ internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSna
 internal class SettingsConflict : Exception()
 internal class SettingsReadbackFailure : Exception()
 internal class SelectionFailure : Exception()
+// The shared layer refused to compose local overrides because the source cannot become Clash YAML losslessly.
+internal class LossyConversion : Exception()
+internal fun settingsFailureNote(failure: Exception) =
+    if (failure is LossyConversion) "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。"
+    else "无法校验或保存本机设置，原设置未更改。"
 internal const val SELECTION_WARNING = "无法恢复已保存的策略组，成员可能已失效。请检查配置，或在策略页清除当前订阅的选择。"
 
 internal fun sourceDigest(kind: String, identity: String): String {
@@ -175,7 +180,10 @@ internal class RuntimePreferences(private val directory: File) {
         require(settings.size in 1..65536)
         val result = checkNotNull(NativeProfile.runtimeProfile(source?.format ?: 0,
             source?.bytes ?: validationProfile, settings, includeProfile))
-        return JSONObject(result.decodeToString(throwOnInvalidSequence = true)).also { check(it.get("status") == "ok") }
+        return JSONObject(result.decodeToString(throwOnInvalidSequence = true)).also {
+            if (it.opt("reason") == "lossy_conversion") throw LossyConversion()
+            check(it.get("status") == "ok")
+        }
     }
 
     fun managedSource(dir: File, revision: String): String = synchronized(lock) {
