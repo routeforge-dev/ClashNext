@@ -45,12 +45,17 @@ impl Managed {
         -> Result<(String, Result<(), StoreError>), String>
     {
         let revision = self.store.save(Some(&self.revision), bytes).map_err(|err| match err {
-            StoreError::Conflict => "托管文件已变化，未覆盖外部修改。请重新核对版本。",
+            StoreError::Conflict => "托管文件已在外部变化，草稿未保存，也未覆盖外部内容。请放弃编辑后重新打开。",
             StoreError::Busy => "托管文件正在写入，请稍后重试。",
             _ => "保存失败，已保留草稿。",
         })?;
         let outcome = self.store.apply(&revision, reload);
         Ok((revision, outcome))
+    }
+
+    /// The durable checkpoint, read in one transaction with the saved revision.
+    pub fn applied_revision(&self) -> Option<String> {
+        self.store.revisions().ok().and_then(|(_, applied)| applied)
     }
 
     pub fn saved_bytes(&self) -> Arc<Vec<u8>> { self.saved.clone() }
