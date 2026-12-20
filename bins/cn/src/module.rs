@@ -10,6 +10,19 @@ use std::{collections::{BTreeMap, HashSet}, fs, io::{Read, Write}, path::PathBuf
 
 #[derive(clap::Subcommand)]
 pub enum Action {
+    /// Read one local library operation as JSON on stdin. Changes require a reviewed revision.
+    Library {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        profile: PathBuf,
+        /// Confirm the same operation on the same source and library.
+        #[arg(long)]
+        expect_revision: Option<String>,
+        /// New private output file, only for a confirmed render.
+        #[arg(long, requires = "expect_revision")]
+        output: Option<PathBuf>,
+    },
     /// Show what a module would change: rules, hosts, MITM hostnames, and deferred sections.
     Inspect {
         #[arg(long)]
@@ -85,6 +98,24 @@ fn summary(overlay: &ModuleOverlay) -> Value {
 
 pub fn run(action: Action) -> Result<Option<Value>, String> {
     match action {
+        Action::Library { state_dir, profile, expect_revision, output } => {
+            use cn_client::module_library::{request, REQUEST_LIMIT};
+            let mut input = Vec::new();
+            std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut input)
+                .map_err(|_| "cannot read module request")?;
+            if output.is_some() && serde_json::from_slice::<Value>(&input).ok()
+                .is_none_or(|value| value["op"] != "render") { return Err("output requires render".into()); }
+            let response = request(&state_dir, &crate::profile_bytes(&profile)?, &input, expect_revision.as_deref())
+                .map_err(|e| format!("module library: {e:?}"))?;
+            if let Some(document) = response.profile {
+                let path = output.ok_or("confirmed render requires a new output file")?;
+                let mut tmp = tempfile::NamedTempFile::new_in(profile_dir(&path)).map_err(|_| "cannot stage effective profile")?;
+                tmp.write_all(document.as_bytes()).and_then(|_| tmp.as_file().sync_all())
+                    .map_err(|_| "cannot write effective profile")?;
+                tmp.persist_noclobber(path).map_err(|_| "choose a new output path; existing files cannot be replaced")?;
+            }
+            Ok(Some(response.report))
+        }
         Action::Inspect { module, args } => {
             let overlay = load(&module, &arguments(&args)?, None)?;
             Ok(Some(summary(&overlay)))
