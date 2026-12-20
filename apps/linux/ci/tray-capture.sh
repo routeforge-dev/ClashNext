@@ -270,6 +270,7 @@ click_label() {
           print int((left[n] + $7 + $9) / 4), int(($8 + $10 / 2) / 2); exit
         }
       }' "$work/page.tsv"); then
+      y=$((y + ${2:-0}))
       echo "Clicking $1 at $x,$y"
       xdotool mousemove --window "$window" "$x" "$y" click 1
       sleep .4
@@ -403,10 +404,10 @@ cp "$managed/profile.yaml" "$work/before-modules.yaml"
 scope=$(printf 'managed\0%s' "$(realpath "$managed/profile.yaml")" | sha256sum | cut -d' ' -f1)
 library="$work/managed-config/clashnext/selection-$scope.modules/modules.json"
 click_label 本地模块
-expect_text MODULES 模块库为空 导入模块
-# The multiline source editor sits directly above the parameter field.
-click_label 参数
-xdotool mousemove_relative -- 0 -65 click 1
+expect_text MODULES 导入模块 关闭模块库
+test ! -e "$library"
+# Anchor the empty editor to its action, across the 50px parameter row.
+click_label 导入模块 -110
 xdotool type --delay 35 '[Rule]'
 xdotool key Return
 xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
@@ -422,12 +423,12 @@ read -r toggle_x toggle_y < <(xdotool getmouselocation --shell | awk -F= '$1=="X
 expect_text 确认保存模块
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 确认保存模块
-expect_text 开启 上移 移除
+expect_text MODULES 上移 移除
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 xdotool mousemove "$toggle_x" "$toggle_y" click 1
 expect_text 确认保存模块 取消审阅
 click_label 取消审阅
-expect_text 开启 生成离线候选
+expect_text MODULES 移除 生成离线候选
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 click_label 生成离线候选
 click_label 确认生成候选
