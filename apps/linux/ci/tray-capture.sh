@@ -275,7 +275,7 @@ xdotool key alt+4
 sleep .4
 # Put allow-lan first so the field editor presents just one 开启 button.
 # The kernel refuses LAN access; retry must preserve the startup checkpoint.
-replace_managed 'allow-lan: false' "$(sed '/^allow-lan:/d' default.yaml)"
+replace_managed "$(sed '/^mode:/d' default.yaml)"
 click_label 选择配置字段
 expect_text FIELDS 局域网
 click_label 开启
