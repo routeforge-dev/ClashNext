@@ -98,6 +98,22 @@ public sealed partial class MainWindow
     // Only structured counters and known diagnostic fields reach the UI.
     private static Task<JsonObject> Tool(params string[] arguments) => ToolInput(null, arguments);
 
+    private const string LossyNotice = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。";
+    private sealed class LossyConversion : InvalidDataException { }
+
+    // Stderr may name local paths. Only whether it carries the fixed refusal text leaves this method.
+    private static async Task<bool> RefusedAsLossy(Stream errors, CancellationToken token)
+    {
+        var kept = new byte[4096]; var buffer = new byte[4096]; int used = 0, count;
+        while ((count = await errors.ReadAsync(buffer, token)) > 0)
+        {
+            int take = Math.Min(count, kept.Length - used);
+            Buffer.BlockCopy(buffer, 0, kept, used, take); used += take;
+        }
+        return System.Text.Encoding.ASCII.GetString(kept, 0, used)
+            .Contains("profile cannot be converted without loss", StringComparison.Ordinal);
+    }
+
     private static async Task<JsonObject> ToolInput(byte[]? input, params string[] arguments)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
@@ -106,7 +122,7 @@ public sealed partial class MainWindow
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
         using var child = Process.Start(start) ?? throw new IOException();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+        var errors = RefusedAsLossy(child.StandardError.BaseStream, timeout.Token);
         try
         {
             if (input != null)
@@ -122,8 +138,8 @@ public sealed partial class MainWindow
                 if (output.Length + count > limit * 1024 * 1024) throw new InvalidDataException();
                 output.Write(buffer, 0, count);
             }
-            await child.WaitForExitAsync(timeout.Token); await errors;
-            if (child.ExitCode != 0) throw new InvalidDataException();
+            await child.WaitForExitAsync(timeout.Token); bool lossy = await errors;
+            if (child.ExitCode != 0) throw lossy ? new LossyConversion() : new InvalidDataException();
             output.Position = 0; return JsonNode.Parse(output)!.AsObject();
         }
         finally { if (!child.HasExited) child.Kill(true); }
