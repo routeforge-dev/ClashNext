@@ -81,6 +81,41 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
     assert blocked.returncode != 0 and not blocked.stdout and '手选'.encode() in blocked.stderr
     assert b'Local policy' not in blocked.stderr and pins.read_bytes() == b'{"Local policy":"REJECT"}'
 
+    settings = config / 'dns-overrides.json'
+    (config / 'takeover-preference').write_bytes(b'system-proxy')
+    with socket.socket() as held:
+        held.bind(('127.0.0.1', 0))
+        held.listen()
+        port = held.getsockname()[1]
+        settings.write_text(json.dumps({'mixed-port': port, 'sniffer.enable': True,
+                                        'sniffer.skip-domain': ['private.test'], 'log-level': 'silent'}))
+        blocked = subprocess.run(args[:2], env=env, capture_output=True, timeout=5)
+        assert blocked.returncode != 0 and not blocked.stdout and b'private.test' not in blocked.stderr
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE) as proc:
+            try:
+                assert select.select([proc.stdout], [], [], 10)[0]
+                actual = json.loads(proc.stdout.readline())['takeover']['listen_addr']
+                assert actual.startswith('127.0.0.1:') and int(actual.split(':')[1]) not in (0, port)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+    for _ in range(2):
+        with subprocess.Popen(args[:2], env=env, stdout=subprocess.PIPE) as proc:
+            try:
+                assert select.select([proc.stdout], [], [], 10)[0]
+                line = proc.stdout.readline()
+                assert b'private.test' not in line
+                state = json.loads(line)['takeover']
+                assert state['listen_addr'] == f'127.0.0.1:{port}' and state['sniff_enabled']
+                assert not state['tun_active'] and state['mode'] == 'local_port'
+                with socket.create_connection(('127.0.0.1', port), timeout=3) as client:
+                    client.sendall(b'\x05\x01\x00')
+                    assert client.makefile('rb').read(2) == b'\x05\x00'
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+    print('Restart preserved loopback binding and sniffer; explicit address won, busy port failed, no takeover.')
+
     # A pending override cannot be composed losslessly on this sing-box source.
     # Both launch modes must surface the specific reason before announcing readiness.
     lossy = root / 'private-source.json'
@@ -89,7 +124,6 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
         "transport":{"type":"http","method":"POST","headers":{"x-one":"one","x-many":["one","two"]}}}],
         "route":{"final":"edge"}}'''
     lossy.write_bytes(original)
-    settings = config / 'dns-overrides.json'
     settings.write_bytes(b'{"dns.ipv6":true}')
     for launch in [args, [sys.argv[1]]]:
         blocked = subprocess.run(launch + ['--profile', str(lossy)], env=env, capture_output=True, timeout=5)

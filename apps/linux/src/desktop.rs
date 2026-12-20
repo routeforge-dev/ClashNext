@@ -7,6 +7,78 @@ use std::{
 
 use std::os::unix::{fs::{FileTypeExt, MetadataExt}, net::UnixDatagram};
 
+// A preference is only a label. Only the window's confirmation flow may acquire a lease.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Preference { Local, System, Tun }
+
+impl Preference {
+    pub fn label(self) -> &'static str {
+        match self { Self::Local => "仅本地端口", Self::System => "系统代理", Self::Tun => "增强模式" }
+    }
+
+    pub fn load() -> Result<Self, &'static str> {
+        Self::read(&crate::dns::path()?.with_file_name("takeover-preference"))
+    }
+
+    fn read(path: &std::path::Path) -> Result<Self, &'static str> {
+        use std::{fs::OpenOptions, io::{ErrorKind, Read}, os::unix::fs::OpenOptionsExt};
+        let invalid = "接管偏好无效或不可读。";
+        let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::Local),
+            Err(_) => return Err(invalid),
+        };
+        if !file.metadata().map_err(|_| invalid)?.is_file() { return Err(invalid); }
+        let mut value = String::new();
+        file.take(16).read_to_string(&mut value).map_err(|_| invalid)?;
+        match value.as_str() {
+            "local-port" => Ok(Self::Local),
+            "system-proxy" => Ok(Self::System),
+            "tun" => Ok(Self::Tun),
+            _ => Err(invalid),
+        }
+    }
+
+    pub fn save(self, expected: Self) -> Result<(), &'static str> {
+        self.save_to(&crate::dns::path()?.with_file_name("takeover-preference"), expected)
+    }
+
+    fn save_to(self, path: &std::path::Path, expected: Self) -> Result<(), &'static str> {
+        use std::os::unix::fs::DirBuilderExt;
+        let failed = "无法确认接管偏好，请重新读取。";
+        let dir = path.parent().ok_or(failed)?;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| failed)?;
+        let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| failed)?;
+        if Self::read(path)? != expected { return Err("接管偏好已更改，请重新读取。"); }
+        let value = match self { Self::Local => "local-port", Self::System => "system-proxy", Self::Tun => "tun" };
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|_| failed)?;
+        temp.write_all(value.as_bytes()).map_err(|_| failed)?;
+        temp.as_file().sync_all().map_err(|_| failed)?;
+        temp.persist(path).map_err(|_| failed)?;
+        if Self::read(path)? != self { return Err(failed); }
+        Ok(())
+    }
+}
+
+#[test]
+fn preference_round_trip_and_stale_writer_do_not_touch_the_proxy_lease() {
+    use Preference::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("takeover-preference");
+    assert_eq!(Preference::read(&path), Ok(Local));
+    System.save_to(&path, Local).unwrap();
+    assert!(Tun.save_to(&path, Local).is_err());
+    assert_eq!(Preference::read(&path), Ok(System));
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    Tun.save_to(&path, System).unwrap();
+    assert_eq!(Preference::read(&path), Ok(Tun));
+    Local.save_to(&path, Tun).unwrap();
+    assert_eq!(Preference::read(&path), Ok(Local));
+    std::fs::write(&path, b"system-proxy\nconfirm").unwrap();
+    assert!(Preference::read(&path).is_err());
+    assert!(System.save_to(&path, Local).is_err());
+}
+
 // Only the local, owner-private session directory is eligible. There is no TCP control port.
 pub struct TakeoverInbox {
     socket: UnixDatagram,

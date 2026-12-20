@@ -430,7 +430,7 @@ def connect(uid=UID, gid=GID):
 @contextlib.contextmanager
 def worker():
     with connect() as stream:
-        assert exact(stream, 4) == b"CNT2"
+        assert exact(stream, 4) == b"CNT3"
         unit = run("systemctl", "list-units", "--state=running", "--no-legend", "--plain",
                    NAME + "@*.service").split()[0]
         pid = int(run("systemctl", "show", unit, "-p", "MainPID", "--value"))
@@ -508,9 +508,14 @@ def exercise(log, dns_logs):
     before = routes()
     dns_traffic(dns_logs, False)
     profile = Path("default.yaml").read_bytes() + DNS_PROFILE
-    request = b"\0" + frame(profile) + frame(b'["rule",[["Local policy","DIRECT"]]]')
-    duplicate = b"\0" + frame(profile) + frame(b'["rule",[["Local policy","REJECT"],["Local policy","DIRECT"]]]')
+    def start(source, mtu=None):
+        settings = json.dumps(["rule", [["Local policy", "DIRECT"]], mtu]).encode()
+        return b"\0" + frame(source) + frame(settings)
+
+    request = start(profile)
+    duplicate = b"\0" + frame(profile) + frame(b'["rule",[["Local policy","REJECT"],["Local policy","DIRECT"]],null]')
     for invalid, expected in ((b"\0\xff\xff\xff\xff", b"!protocol"), (duplicate, b"!profile"),
+                              (start(profile, 1280), b"!profile"),
                               (request.replace(b"DIRECT\"", b"ABSENT\""), b"!profile")):
         with worker() as (stream, _):
             stream.sendall(invalid)
@@ -530,16 +535,28 @@ def exercise(log, dns_logs):
     restored(before)
     with worker() as (stream, _):
         fake_profile = profile.replace(b"redir-host", b"fake-ip")
-        stream.sendall(b"\0" + frame(fake_profile) + frame(b'["rule",[["Local policy","DIRECT"]]]'))
+        stream.sendall(start(fake_profile))
         diagnostics(stream, log, dns_logs)
         stream.sendall(b"X")
     restored(before)
+    for mtu in (1280, 9000):
+        with worker() as (stream, _):
+            source = profile + f"\ntun: {{mtu: {mtu}}}\nsniffer: {{enable: true, protocols: [http]}}\n".encode()
+            stream.sendall(start(source, mtu))
+            assert snapshot(stream)["takeover"]["sniff_enabled"]
+            assert json.loads(ip("-j", "link", "show", "cnxt0"))[0]["mtu"] == mtu
+            traffic(log, True)
+            ip("link", "set", "dev", "cnxt0", "mtu", "1500")
+            assert response(stream) == b"!session"
+        restored(before)
+        print(f"TUN MTU {mtu}, sniffer, dual-stack traffic and MTU drift recovery passed", flush=True)
     for stop in ("normal", "eof", "bad-control", "lost-route", "kill"):
         with worker() as (stream, pid):
             stream.sendall(request)
             first = snapshot(stream)
             assert first["mode"] == "rule" and first["groups"]["Local policy"]["now"] == "DIRECT"
             assert "tun" in ip("-d", "link", "show", "cnxt0")
+            assert json.loads(ip("-j", "link", "show", "cnxt0"))[0]["mtu"] == 1500
             for _, host in TARGETS:
                 assert "dev cnxt0" in ip("route", "get", host, "uid", str(UID))
                 assert "dev uplink" in ip("route", "get", host, "uid", str(UID + 1))
