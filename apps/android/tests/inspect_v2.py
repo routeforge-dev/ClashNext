@@ -1,4 +1,5 @@
 """Run from the repository root with the debug APKs and a disposable API 35 emulator."""
+import ast
 import io
 import json
 import re
@@ -267,11 +268,13 @@ def main():
     adb('shell', 'wm', 'density', '360')
     adb('install', '-r', fixture.APK)
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
-    profile = "hosts: {v4.example: '192.0.2.44'}\n" + fixture.FIXTURE
+    base, rules = fixture.FIXTURE.split('\nrules: ', 1)
+    profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
+        f"  - '{rule}'\n" for rule in ast.literal_eval(rules))
     fixture.publish(profile, 0)
     fixture.publish('mode: global\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'cron grants:'):
+    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'cron grants:', 'rule plans:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
@@ -300,8 +303,36 @@ def main():
         app('本地配置')
         capture('profile-' + ('dark' if dark else 'light'), dark)
     click('编辑源文本', scroll=True)
+    click('规则列表')
+    app('规则总数 / 3')
+    click('2 / DOMAIN,example.org,B')
+    click('移动规则')
+
+    def write_rule(text):
+        fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                                 n.get('class') == 'android.widget.EditText', 'rule editor'))
+        adb('shell', 'input', 'text', text)
+        click('写入规则草稿', scroll=True)
+        app('规则已写入草稿')
+
+    write_rule('1')
+    app('1 / DOMAIN,example.org,B')
+    click('撤销')
+    click('重新读取规则')
+    click('2 / DOMAIN,example.org,B')
+    click('删除规则')
+    click('确认从草稿删除')
+    app('规则总数 / 2')
+    click('撤销')
+    click('重新读取规则')
+    click('3 / MATCH,REJECT')
+    click('在前面插入')
+    write_rule('DOMAIN,added.test,DIRECT')
+    app('3 / DOMAIN,added.test,DIRECT')
+    click('撤销')
     click('校验并比较')
     app('配置未修改。')
+    print('rule editor UI: reordered, deleted and inserted rules, undo restored the unchanged profile', flush=True)
     click('放弃编辑')
     app('已放弃编辑。')
     app('节点 1 · 策略组 2 · 规则 3')
