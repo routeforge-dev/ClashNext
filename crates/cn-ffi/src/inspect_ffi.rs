@@ -62,7 +62,7 @@ pub unsafe extern "C" fn cn_profile_patch_json(
         let source = str::from_utf8(unsafe { slice::from_raw_parts(profile, len) }).ok()?;
         let field = str::from_utf8(unsafe { slice::from_raw_parts(key, key_len) }).ok()?;
         let text = str::from_utf8(unsafe { slice::from_raw_parts(value, value_len) }).ok()?;
-        serde_json::to_value(cn_ir::edit::clash_patch(source, field, text).ok()?).ok()
+        cn_ir::edit::clash_patch_json(source, field, text).ok()
     })
 }
 
@@ -92,6 +92,22 @@ fn offline_patch_returns_only_a_bounded_byte_edit() {
     assert!(call(ptr, len, b"mode", &[0xff]).is_null());
     assert!(call(ptr::null(), len, b"mode", b"global").is_null());
     assert!(call(ptr, usize::MAX, b"mode", b"global").is_null());
+
+    let draft = "secret: private\nrules:\n  - DOMAIN,private.example,DIRECT\n  - MATCH,REJECT";
+    let request = |field: &[u8], value: &[u8]| {
+        let raw = call(draft.as_ptr(), draft.len(), field, value);
+        assert!(!raw.is_null());
+        let json: Value = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes()).unwrap();
+        unsafe { cn_json_free(raw) };
+        assert!(!json.to_string().contains("private"));
+        json
+    };
+    let page = request(b"rule.list", b"0");
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["rules"][0]["start"], draft.find("DOMAIN").unwrap());
+    assert_eq!(request(b"rule.delete.0", b"delete")["parts"], json!([]));
+    assert_eq!(request(b"rule.move.1", b"0")["parts"][0]["start"], draft.rfind("  -").unwrap());
+    assert!(call(draft.as_ptr(), draft.len(), b"rule.insert.0", b"MATCH,missing").is_null());
 }
 
 /// # Safety

@@ -2,7 +2,9 @@
 use crate::{clash::import_clash_yaml, model::RoutingMode};
 mod nested;
 mod fields;
+mod rules;
 pub use fields::{clash_fields, FieldPage};
+pub use rules::{clash_rules, Part, RulePlan};
 
 pub const EDIT_LIMIT: usize = 256 * 1024;
 
@@ -43,6 +45,15 @@ impl ScalarPatch<'_> {
         candidate.replace_range(self.start..self.end, self.replacement);
         candidate
     }
+}
+
+/// Shared CLI/FFI representation. Scalar edits retain their original wire format.
+pub fn clash_patch_json(source: &str, key: &str, value: &str) -> Result<serde_json::Value, EditError> {
+    if key == "rule.list" || key.starts_with("rule.insert.") || key.starts_with("rule.delete.") || key.starts_with("rule.move.") {
+        serde_json::to_value(clash_rules(source, key, value)?)
+    } else {
+        serde_json::to_value(clash_patch(source, key, value)?)
+    }.map_err(|_| EditError::Invalid)
 }
 
 pub fn clash_patch<'a>(source: &str, key: &str, value: &'a str) -> Result<ScalarPatch<'a>, EditError> {

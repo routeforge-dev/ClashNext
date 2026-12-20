@@ -9,7 +9,7 @@ enum Step<'a> {
     Item(usize),
 }
 
-fn index(raw: &str) -> Result<usize, EditError> {
+pub(super) fn index(raw: &str) -> Result<usize, EditError> {
     let i = raw.parse::<usize>().map_err(|_| EditError::Invalid)?;
     if i.to_string() != raw || i >= EDIT_LIMIT {
         return Err(EditError::Invalid);
