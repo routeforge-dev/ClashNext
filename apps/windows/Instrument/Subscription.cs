@@ -28,7 +28,7 @@ public sealed partial class MainWindow
     private const int EditLimit = 256 * 1024;
     private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
     // The message is shown as is. The reviewed bytes are no longer the file on disk.
-    private sealed class SourceReplaced(string message) : InvalidDataException(message) { }
+    private sealed class SourceReplaced(string message) : IOException(message) { }
 
     private async Task<string> ReadSource()
     {
