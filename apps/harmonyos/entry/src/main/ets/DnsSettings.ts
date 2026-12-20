@@ -237,7 +237,7 @@ export class DnsSettings {
     }
     const result = new DnsSettings(ipv6 === undefined ? 'follow' : (ipv6 ? 'on' : 'off'),
       Array.isArray(servers) ? servers.join('\n') : '', outbound === undefined ? 'follow' : (outbound ? 'on' : 'off'),
-      JSON.stringify(other), routing === undefined ? 'follow' : checkedRouting(routing, 'follow'));
+      JSON.stringify(other), typeof routing === 'string' ? checkedRouting(routing, 'follow') : 'follow');
     // Validate upstream syntax here. The core validates the entire map before save or launch.
     result.json();
     return result;
@@ -283,7 +283,8 @@ export class DnsSettings {
         (this.mode !== 'follow' && ipv6 !== (this.mode === 'on'))) throw new Error('invalid effective IPv6');
     const bytes = encode(result.profile);
     if (!bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) throw new Error('runtime size');
-    return { bytes: bytes, routing: checkedRouting(result.effective['mode'], this.routing), ipv6: ipv6 };
+    return { bytes: bytes, routing: checkedRouting(result.effective['mode'], this.routing),
+      ipv6: typeof ipv6 === 'boolean' ? ipv6 : undefined };
   }
 
   save(candidate: DnsSettings, preview: (settings: DnsSettings) => SettingsPreview,
