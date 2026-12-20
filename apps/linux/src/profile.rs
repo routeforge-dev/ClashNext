@@ -13,6 +13,10 @@ pub struct Managed {
     saved: Arc<Vec<u8>>,
 }
 
+impl std::fmt::Debug for Managed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Managed") }
+}
+
 impl Managed {
     pub fn open(dir: &Path, revision: String) -> Result<(Self, Vec<u8>), &'static str> {
         let store = Arc::new(ProfileStore::open(dir).map_err(|_| "Invalid managed directory")?);
@@ -21,6 +25,15 @@ impl Managed {
         if saved.revision() != revision { return Err("Managed profile changed"); }
         let bytes = saved.bytes().to_vec();
         Ok((Self { store, revision, saved: Arc::new(bytes.clone()) }, bytes))
+    }
+
+    pub fn refreshed(mut self) -> Result<Self, &'static str> {
+        let saved = self.store.saved().map_err(|_| "托管配置无效或无法读取，未开始编辑。")?
+            .ok_or("托管配置已移除，未开始编辑。")?;
+        if saved.revision() != self.revision {
+            self.advance(saved.revision().to_owned(), Arc::new(saved.bytes().to_vec()));
+        }
+        Ok(self)
     }
 
     pub fn checkpoint(&self, ir: &IrProfile) -> Result<(), &'static str> {
@@ -124,6 +137,28 @@ mod tests {
         let (third, result) = doc.commit(b"mode: direct", |ir| ir.mode == RoutingMode::Direct).unwrap();
         result.unwrap();
         assert_eq!(store.last_applied().unwrap().unwrap().revision(), third);
+    }
+
+    #[test]
+    fn reopening_editor_adopts_only_valid_replacements_without_rebasing_a_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let first = store.save(None, DEFAULT).unwrap();
+        let (draft, _) = Managed::open(dir.path(), first.clone()).unwrap();
+        draft.checkpoint(&parse("clash", DEFAULT).unwrap()).unwrap();
+        let next = store.save(Some(&first), b"mode: global").unwrap();
+        let fresh = draft.clone().refreshed().unwrap();
+        assert_eq!(fresh.saved_bytes().as_slice(), b"mode: global");
+        assert_eq!(draft.saved_bytes().as_slice(), DEFAULT);
+        assert!(draft.commit(b"mode: direct", |_| panic!()).is_err());
+        assert_eq!(store.revisions().unwrap(), (Some(next), Some(first)));
+        let (_, result) = fresh.commit(b"mode: direct", |ir| ir.mode == RoutingMode::Direct).unwrap();
+        result.unwrap();
+        let path = dir.path().join("profile.yaml");
+        std::fs::write(&path, b"rules: [").unwrap();
+        assert!(fresh.clone().refreshed().is_err());
+        std::fs::remove_file(path).unwrap();
+        assert!(fresh.refreshed().is_err());
     }
 
     #[test]
