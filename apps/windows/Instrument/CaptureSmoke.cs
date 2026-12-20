@@ -30,6 +30,8 @@ public sealed partial class MainWindow
             await ExerciseSourceEdit(args[2]);
             await ExerciseSubscriptionSelections(args[2]);
             await ExerciseManagedCopy(args[2]);
+            await ExerciseManagedReadback();
+            await ExerciseExternalReplacement();
             await ExerciseManagedSelections();
             var original = await ReadSource();
             await ExerciseDnsSettings();
@@ -49,7 +51,8 @@ public sealed partial class MainWindow
                 !ModeReading.Text.Contains("direct") || !QuickState.Text.Contains("direct"))
                 throw new InvalidDataException("Saved and live modes must remain distinct");
             var versions = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
-            if ((string?)versions["last_applied"] != managedBase || managedBase == null)
+            if (managedBase == null || (string?)versions["last_applied"] != managedBase ||
+                ManagedStatus.Text != $"托管版本 {managedBase[..12]} 已生效。")
                 throw new InvalidDataException("Missing managed startup checkpoint");
             try { await ReadSource(); throw new InvalidDataException("Live editing allowed"); }
             catch (InvalidOperationException) { }
@@ -266,12 +269,33 @@ public sealed partial class MainWindow
         var external = dns.Edit("dns.x-clashnext-exclude-simple-hostnames", null);
         await File.WriteAllBytesAsync(DnsFile, external.Encode());
         await CommitDns(DnsKey, DnsUpstream.Text);
-        if (!DnsNote.Text.Contains("冲突") || !DnsDirty || !external.Matches(DnsFile))
+        if (!DnsNote.Text.Contains("冲突") || !DnsNote.Text.Contains("草稿未保存") || !DnsNote.Text.Contains("放弃修改") ||
+            !DnsDirty || !external.Matches(DnsFile))
             throw new InvalidDataException("Stale DNS edit replaced external settings");
         LoadDns();
         PaintControls();
         if (DnsExcludeSimple.SelectedIndex != 0 || DnsUpstream.Text != "*.example.org" || !Run.IsEnabled)
             throw new InvalidDataException("External DNS changes not reread");
+
+        // Preferences replaced while the page was closed are read when it opens again.
+        OpenPage(0);
+        var replaced = dns.Edit("dns.fake-ip-filter", "*.reopened.test");
+        await File.WriteAllBytesAsync(DnsFile, replaced.Encode());
+        OpenPage(5);
+        if (DnsUpstream.Text != "*.reopened.test" || DnsDirty || !DnsNote.Text.Contains("已重新读取") || !replaced.Matches(DnsFile))
+            throw new InvalidDataException("Reopened settings showed stale preferences");
+        DnsUpstream.Text = "*.example.org";
+        await CommitDns(DnsKey, DnsUpstream.Text);
+        if (!DnsNote.Text.Contains("待重连") || !external.Matches(DnsFile))
+            throw new InvalidDataException("Reread preferences could not be saved");
+        await File.WriteAllBytesAsync(DnsFile, external.WithMode("global").Encode());
+        OpenPage(1);
+        if (dns.Mode != "global" || (string?)Modes.SelectedItem != "global" || !ModeReading.Text.Contains("global"))
+            throw new InvalidDataException("Reopened policy showed a stale saved mode");
+        await File.WriteAllBytesAsync(DnsFile, external.Encode());
+        OpenPage(5);
+        if (dns.Mode != null || !external.Matches(DnsFile)) throw new InvalidDataException("Saved mode not reread");
+        Console.WriteLine("draft-conflict: stale DNS draft refused, preferences reread when settings reopen");
     }
 
     private async Task ExerciseDnsQueries()
@@ -321,17 +345,89 @@ public sealed partial class MainWindow
         var staged = profilePath;
         var external = source + "\n# external\n";
         await File.WriteAllTextAsync(ManagedPath, external, StrictUtf8);
-        try
-        {
-            await SaveManagedCopy(_ => Task.FromResult(true));
-            throw new InvalidOperationException("Stale update accepted");
-        }
-        catch (InvalidDataException) { }
+        if (await SaveManagedCopy(_ => Task.FromResult(true)) || !ManagedStatus.Text.Contains("草稿未保存") ||
+            !ManagedStatus.Text.Contains("重新打开托管副本"))
+            throw new InvalidDataException("Stale update accepted or conflict not explained");
         if (profilePath != staged || await File.ReadAllTextAsync(ManagedPath) != external ||
             await File.ReadAllTextAsync(fixture) != source || !await Preview(ManagedPath, confirm: _ => Task.FromResult(true)))
             throw new InvalidDataException("Managed conflict damaged source or selection");
         if (!await PreviewEdit(external, source, _ => Task.FromResult(true)) || !await SaveManagedCopy(_ => Task.FromResult(true)))
             throw new InvalidDataException("Managed retry failed");
+        Console.WriteLine("draft-conflict: stale managed save refused with notice, external copy kept");
+    }
+
+    // A saved version is pending until a session and the store both report it.
+    private async Task ExerciseManagedReadback()
+    {
+        async Task<bool> Stored(string saved, string? applied)
+        {
+            var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
+            return (string?)report["saved"] == saved && (string?)report["last_applied"] == applied;
+        }
+        var first = managedBase!;
+        if (ManagedStatus.Text != $"托管版本 {first[..12]} 已保存，待重连生效。" || !await Stored(first, null))
+            throw new InvalidDataException("Saved version shown as applied");
+        await StartVerified(true);
+        if (ManagedStatus.Text != $"托管版本 {first[..12]} 已生效。" || runtime.AppliedRevision != first || !await Stored(first, first))
+            throw new InvalidDataException("Applied version not read back");
+        await StopConnection();
+        if (!ManagedStatus.Text.Contains("待重连生效") || ManagedStatus.Text.Contains("已生效"))
+            throw new InvalidDataException("Stopped session still shown as applied");
+
+        var source = await ReadSource();
+        if (!await PreviewEdit(source, source + "\n# second\n", _ => Task.FromResult(true)) || !await SaveManagedCopy(_ => Task.FromResult(true)))
+            throw new InvalidDataException("Second managed version not saved");
+        var second = managedBase!;
+        if (second == first || !ManagedStatus.Text.Contains($"{second[..12]} 已保存，待重连生效") ||
+            !ManagedStatus.Text.Contains(first[..12]) || ManagedStatus.Text.Contains("已生效") || !await Stored(second, first))
+            throw new InvalidDataException("Pending version shown as applied");
+
+        // The listener cannot bind, so no session adopts the pending version.
+        using (var occupied = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            occupied.ExclusiveAddressUse = true;
+            occupied.Start();
+            OverridePort.IsChecked = true;
+            Port.Value = ((System.Net.IPEndPoint)occupied.LocalEndpoint).Port;
+            try { await StartVerified(true); throw new InvalidDataException("Occupied port accepted"); }
+            catch (EndOfStreamException) { }
+            finally { OverridePort.IsChecked = false; Port.Value = 0; }
+        }
+        if (runtime.Running || hadRuntime || !ManagedStatus.Text.Contains($"{second[..12]} 应用失败，未生效") ||
+            !ManagedStatus.Text.Contains($"{first[..12]} 仍保留") || ManagedStatus.Text.Contains("已生效") || !await Stored(second, first))
+            throw new InvalidDataException("Failed start hid the failure or replaced the applied version");
+
+        await StartVerified(true);
+        if (ManagedStatus.Text != $"托管版本 {second[..12]} 已生效。" || runtime.AppliedRevision != second || !await Stored(second, second))
+            throw new InvalidDataException("Pending version did not become applied after reconnecting");
+        await StopConnection();
+        Console.WriteLine("applied-readback: pending, applied, failed start keeps previous version, applied after reconnect");
+    }
+
+    // The source editor opens on the file on disk and never publishes a draft over a replaced file.
+    private async Task ExerciseExternalReplacement()
+    {
+        if (await OpenSource(_ => throw new InvalidOperationException("Unchanged profile reviewed again")) is not string opened)
+            throw new InvalidDataException("Editor did not open the saved profile");
+        var external = opened + "\n# replaced outside\n";
+        await File.WriteAllTextAsync(ManagedPath, external, StrictUtf8);
+        try
+        {
+            await PreviewEdit(opened, opened + "\n# stale draft\n", _ => throw new InvalidOperationException("Stale draft reached confirmation"));
+            throw new InvalidOperationException("Stale draft accepted");
+        }
+        catch (SourceReplaced refused) when (refused.Message.Contains("草稿未保存") && refused.Message.Contains("放弃编辑")) { }
+        if (profilePath != ManagedPath || await File.ReadAllTextAsync(ManagedPath) != external)
+            throw new InvalidDataException("Stale draft replaced or mixed with the external profile");
+
+        bool asked = false;
+        if (await OpenSource(summary => { asked = summary.Contains("应用外更改"); return Task.FromResult(false); }) != null ||
+            !asked || !Notice.Text.Contains("未载入旧内容"))
+            throw new InvalidDataException("Replaced profile reached the editor without review");
+        if (await OpenSource(_ => Task.FromResult(true)) != external || await ReadSource() != external ||
+            !ManagedStatus.Text.Contains("待重连生效"))
+            throw new InvalidDataException("Editor did not reread the replaced profile");
+        Console.WriteLine("draft-conflict: stale source draft refused with notice, editor reread the replaced profile");
     }
 
     private async Task ExerciseSourceEdit(string fixture)

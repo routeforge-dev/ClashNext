@@ -27,6 +27,8 @@ public sealed partial class MainWindow
     }
     private const int EditLimit = 256 * 1024;
     private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
+    // The message is shown as is. The reviewed bytes are no longer the file on disk.
+    private sealed class SourceReplaced(string message) : InvalidDataException(message) { }
 
     private async Task<string> ReadSource()
     {
@@ -36,8 +38,21 @@ public sealed partial class MainWindow
         var bytes = new byte[(int)file.Length];
         await file.ReadExactlyAsync(bytes);
         if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) != reviewedHash)
-            throw new InvalidDataException();
+            throw new SourceReplaced("配置文件已在应用外被替换，未载入旧内容。请重新导入后再编辑。");
         return StrictUtf8.GetString(bytes);
+    }
+
+    // The editor opens on the bytes on disk. A file replaced outside the app passes the import review first.
+    // A replaced cache copy has lost its subscription and must be imported again.
+    private async Task<string?> OpenSource(Func<string, Task<bool>>? confirm = null)
+    {
+        try { return await ReadSource(); }
+        catch (SourceReplaced) when (profilePath != subscriptionCache) { }
+        var review = confirm ?? ConfirmProfile;
+        if (await Preview(profilePath!, confirm: summary => review("配置文件已在应用外更改。确认后编辑器将载入磁盘上的当前内容。\n" + summary)))
+            return await ReadSource();
+        Notice.Text = "配置文件已在应用外被替换，未载入旧内容。确认当前内容后才能编辑。";
+        return null;
     }
 
     private async Task<bool> PreviewEdit(string original, string draft, Func<string, Task<bool>>? confirm = null)
@@ -102,7 +117,12 @@ public sealed partial class MainWindow
     private async void EditProfile(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         string source;
-        try { source = await ReadSource(); }
+        try
+        {
+            if (await OpenSource() is not string current) return;
+            source = current;
+        }
+        catch (SourceReplaced replaced) { Notice.Text = replaced.Message; return; }
         catch (Exception ex) when (ex is InvalidDataException or System.Text.DecoderFallbackException)
         { Notice.Text = "请重新导入未变更的 UTF-8 配置，编辑上限为 256 KiB。"; return; }
         var editor = new TextBox { Text = source, AcceptsReturn = true, IsSpellCheckEnabled = false,
@@ -234,6 +254,7 @@ public sealed partial class MainWindow
                 if (await PreviewEdit(source, draft)) return;
                 editor.Header = "已保留原配置。";
             }
+            catch (SourceReplaced replaced) { editor.Header = replaced.Message; }
             catch (Exception) { editor.Header = result == ContentDialogResult.Secondary
                 ? "请检查字段是否存在、值是否有效且有变化。已保留草稿。" : "校验或应用失败，已保留草稿。"; }
         }

@@ -80,6 +80,7 @@ public sealed partial class MainWindow
         HomeSubtitle.Visibility = Home.Visibility;
         Scroller.ChangeView(null, 0, null, true);
         PaintNodes(); PaintSessions();
+        if (selected is 1 or 5) ReopenDns();
     }
 
     // Settings › 接管方式: 0 = local port only, 1 = also take over the WinINet system proxy.

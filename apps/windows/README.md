@@ -16,6 +16,10 @@ Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-
 
 If the profile or settings changed outside the app, the save is refused. Disconnect, use **设置 → 重新读取偏好** and review the current profile before saving again. An unconfirmed result is not a successful save: check both readings before retrying.
 
+The policy and settings pages reread saved preferences when opened while disconnected, and the profile editor opens on the file as it is on disk. A file replaced outside the app must pass the import preview before it is edited. If the file is replaced while a draft is open, the draft is not saved and never overwrites or merges with the new file: discard it and reopen the editor or the managed copy.
+
+A saved managed version reads **已保存，待重连生效** until a connection starts with it. **已生效** appears only when the running session and `cn profile revisions` both report that version. A failed start shows **应用失败，未生效** and names the version that last took effect. The store keeps that version for `cn profile recover` and `cn profile rollback`.
+
 **保存并切换节点** remembers the member for the current source. **临时切换节点** and tray switches last only for this connection. Refreshing the same HTTPS subscription keeps its choices. An edited copy or a different managed version has separate choices; enabling signed rules does not change them.
 
 If a saved member disappears, startup stops instead of silently switching to another route. While disconnected, **清除手选节点** removes all saved choices for this source after confirmation. The next connection uses the profile defaults, which may include direct access. If the profile or choices changed during confirmation, review them again before clearing.

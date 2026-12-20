@@ -24,6 +24,8 @@ public sealed class Runtime : IDisposable
     public bool CanSaveSelection => Running && selectionRevision != null;
     public sealed record ModeSetting(string Value, bool Inherited, string Revision, string RuntimeRevision);
     public ModeSetting? ReviewedMode { get; private set; }
+    // The managed revision this session reported after binding its listeners.
+    public string? AppliedRevision { get; private set; }
     private TunRoutes? routes;
     private ProxyLease? ownership;
     private EventWaitHandle? machineOwner;
@@ -171,8 +173,8 @@ public sealed class Runtime : IDisposable
                     !IPAddress.IsLoopback(dns.Address) || dns.Port == 0) throw new InvalidDataException();
                 DnsListener = dns;
             }
-            if (managedRevision != null && (string?)ready["applied_revision"] != managedRevision)
-                throw new InvalidDataException();
+            AppliedRevision = (string?)ready["applied_revision"];
+            if (managedRevision != null && AppliedRevision != managedRevision) throw new InvalidDataException();
             if (settingsFile != null && ((string?)ready["runtime_revision"] is not { Length: 64 } revision ||
                 (runtimeRevision != null && revision != runtimeRevision))) throw new InvalidDataException();
             controller = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
@@ -357,6 +359,7 @@ public sealed class Runtime : IDisposable
     {
         controller?.Dispose(); controller = null;
         ReviewedMode = null;
+        AppliedRevision = null;
         selectionRevision = null;
         Tun = null;
         routes?.Dispose(); routes = null;

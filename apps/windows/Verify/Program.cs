@@ -147,6 +147,7 @@ try { await runtime.QueryDns("cached.example", "A"); throw new Exception("offlin
 catch (InvalidOperationException) { }
 await VerifyDns(profile);
 Require(!Presentation.Alias("https://token@host/path", "Group").Contains("token"), "redaction");
+VerifyManagedVersion();
 string directory = Directory.CreateTempSubdirectory().FullName;
 try
 {
@@ -223,6 +224,32 @@ try
 }
 finally { Directory.Delete(directory, true); }
 return 0;
+
+static void VerifyManagedVersion()
+{
+    string first = new('a', 64), second = new('b', 64);
+    Require(Presentation.ManagedVersion(first, first, null, null) == "托管版本 aaaaaaaaaaaa 已保存，待重连生效。",
+        "first save is pending");
+    var pending = Presentation.ManagedVersion(second, second, first, null);
+    Require(pending.Contains("bbbbbbbbbbbb 已保存，待重连生效") && pending.Contains("aaaaaaaaaaaa") && !pending.Contains("已生效"),
+        "save alone reported as applied");
+    Require(Presentation.ManagedVersion(second, second, second, second) == "托管版本 bbbbbbbbbbbb 已生效。",
+        "session and checkpoint readback");
+    foreach (var (applied, session) in new[] { (first, second), (second, first) })
+    {
+        var unconfirmed = Presentation.ManagedVersion(second, second, applied, session);
+        Require(unconfirmed.Contains("未确认") && !unconfirmed.Contains("已生效"), "applied without both readbacks");
+    }
+    var failure = Presentation.ManagedVersion(second, second, first, null, failed: true);
+    Require(failure.Contains("bbbbbbbbbbbb 应用失败，未生效") && failure.Contains("aaaaaaaaaaaa 仍保留") && !failure.Contains("已生效"),
+        "failed start hid the failure or the previous version");
+    foreach (var saved in new string?[] { first, null })
+    {
+        var replaced = Presentation.ManagedVersion(second, saved, second, null);
+        Require(replaced.Contains("应用外") && !replaced.Contains("生效"), "externally replaced copy described as saved");
+    }
+    Console.WriteLine("managed version status: pending, applied readback, failed start and external replacement verified");
+}
 
 static async Task VerifyDnsEdits(string path)
 {
