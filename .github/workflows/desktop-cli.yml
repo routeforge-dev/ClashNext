@@ -43,7 +43,12 @@ jobs:
       - name: Run protocol peers against cn proxy serve
         shell: bash
         run: |
-          cargo +stable build -p cn --bin cn
+          # Request a map only for the final executable, not its dependencies.
+          map_arg="-Wl,-Map,$RUNNER_TEMP/store.map"
+          if [ "$RUNNER_OS" = Windows ]; then
+            map_arg="/MAP:$RUNNER_TEMP/store.map"
+          fi
+          cargo +stable rustc -p cn --bin cn -- -C "link-arg=$map_arg"
           export CLASHNEXT_TEST_CN="$GITHUB_WORKSPACE/target/debug/cn"
           if [ "$RUNNER_OS" = Windows ]; then
             export CLASHNEXT_TEST_CN="$CLASHNEXT_TEST_CN.exe"
@@ -90,7 +95,27 @@ jobs:
           cargo +stable test -p cn-dataplane --lib snell::tests
           cargo +stable test -p cn-dataplane --lib --features direct_edition tail::tests
           cargo +stable test -p cn-dataplane --lib --features direct_edition bridge::tests
-          cargo +stable build -p cn --bin cn --features direct_edition
+          map_arg="-Wl,-Map,$RUNNER_TEMP/direct.map"
+          if [ "$RUNNER_OS" = Windows ]; then
+            map_arg="/MAP:$RUNNER_TEMP/direct.map"
+          fi
+          cargo +stable rustc -p cn --bin cn --features direct_edition -- -C "link-arg=$map_arg"
+          for edition in store direct; do
+            map="$RUNNER_TEMP/$edition.map"
+            grep -Fq ProxyRuntime "$map" || { echo "::error::Missing runtime symbols in $edition map"; exit 1; }
+            if grep -Fq BridgeSupervisor "$map"; then
+              found=yes
+            else
+              [ "$?" = 1 ] || exit 1
+              found=no
+            fi
+            echo "$edition CLI: ProxyRuntime=yes BridgeSupervisor=$found"
+            if [ "$edition" = store ]; then
+              test "$found" = no
+            else
+              test "$found" = yes
+            fi
+          done
           python -I .github/scripts/xray_bridge_peer.py
           if [ "$RUNNER_OS" = Linux ]; then
             cargo +stable build --locked --release -p cn --bin cn --features direct_edition
