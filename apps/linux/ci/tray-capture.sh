@@ -417,10 +417,17 @@ click_label 确认保存模块
 expect_text 启用
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 启用
+# The same toggle changes to inverse text after enabling. Test the action itself.
+read -r toggle_x toggle_y < <(xdotool getmouselocation --shell | awk -F= '$1=="X" {x=$2} $1=="Y" {print x, $2}')
 expect_text 确认保存模块
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 确认保存模块
-expect_text 停用
+expect_text 开启 上移 移除
+jq -e '.entries[0].enabled == true' "$library" >/dev/null
+xdotool mousemove "$toggle_x" "$toggle_y" click 1
+expect_text 确认保存模块 取消审阅
+click_label 取消审阅
+expect_text 开启 生成离线候选
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 click_label 生成离线候选
 click_label 确认生成候选
