@@ -398,6 +398,10 @@ private val Phase.label: String get() = when (this) {
                                     Action("打开托管副本", enabled = !inspector.busy, onClick = inspector::openManaged)
                                     if (current != null && current.format == 0 && !current.sampleOnly) {
                                         SyncDialog(inspector, current)
+                                        if (current.sourceId != null) {
+                                            Action("本地模块", enabled = !inspector.busy) { inspector.openModules(current) }
+                                            inspector.modules?.let { ModuleDialog(inspector, current, it) }
+                                        }
                                         Action("保存托管副本", enabled = !inspector.busy) { confirming = true }
                                         if (confirming) AlertDialog(
                                             onDismissRequest = { confirming = false },
@@ -1065,6 +1069,105 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                         expanded = false
                         inspector.patchDraft("log-level", level)
                     })
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun ModuleDialog(inspector: ProfileInspector, current: Profile, before: ModuleList) {
+    val enabled = !inspector.busy
+    val review = inspector.moduleReview
+    var editing by remember(before) { mutableStateOf<Int?>(null) }
+    var source by remember(before, editing) { mutableStateOf("") }
+    var arguments by remember(before, editing) { mutableStateOf("") }
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun close() {
+        if (!enabled) return
+        when {
+            review != null -> inspector.cancelModuleReview()
+            editing != null -> editing = null
+            else -> inspector.closeModules()
+        }
+    }
+    Dialog(onDismissRequest = ::close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        val target = editing
+        val list = review?.result ?: before
+        key(list, target) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Panel(review?.title ?: "本地模块", "LOCAL MODULES") {
+                    Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    Reading("只合成规则与主机映射。脚本、重写和 MITM 均不生效。")
+                    if (review == null && target != null) {
+                        val index = target.takeIf { it < before.entries.size }
+                        val title = if (index == null) "导入模块（默认停用）" else "替换模块 ${index + 1} 的原文与参数"
+                        Text(title, fontWeight = FontWeight.Bold)
+                        Reading("原文与参数将以明文保存在应用私有目录。")
+                        OutlinedTextField(source, { source = it }, Modifier.fillMaxWidth(), enabled = enabled,
+                            minLines = 3, maxLines = 8, label = { Text("本地模块原文") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                        OutlinedTextField(arguments, { arguments = it }, Modifier.fillMaxWidth(), enabled = enabled,
+                            maxLines = 4, label = { Text("可选参数 / 每行 名称=值") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = PasswordVisualTransformation())
+                        Action("预览模块", Modifier.fillMaxWidth(), enabled && source.isNotBlank(), primary = true) {
+                            keyboard?.hide()
+                            inspector.previewModule(before, title) { moduleImport(index, source, arguments) }
+                        }
+                        Action("取消编辑", Modifier.fillMaxWidth(), enabled, onClick = ::close)
+                        return@Panel
+                    }
+                    if (review == null) {
+                        Action("导入模块", Modifier.fillMaxWidth(), enabled && list.entries.size < 64) { editing = list.entries.size }
+                        if (list.rollback) Action("回滚上次更改", Modifier.fillMaxWidth(), enabled) {
+                            inspector.previewModule(before, "回滚上次更改") { JSONObject().put("op", "rollback") }
+                        }
+                        Action("生成离线候选", Modifier.fillMaxWidth(), enabled &&
+                            (list.entries.any { it.enabled } || current.moduleBase != null), primary = true) {
+                            inspector.previewModule(before, "生成离线候选") { JSONObject().put("op", "render") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Action("重新读取", Modifier.weight(1f), enabled) { inspector.openModules(current) }
+                            Action("关闭模块库", Modifier.weight(1f), enabled, onClick = ::close)
+                        }
+                    } else {
+                        Reading("当前连接和订阅原文不会改变。")
+                        Action("取消预览", Modifier.fillMaxWidth(), enabled, onClick = ::close)
+                    }
+                    Reading("模块总数 / ${list.entries.size}")
+                    for (row in list.entries) {
+                        val n = row.index + 1
+                        val toggle = if (row.enabled) "停用" else "启用"
+                        val state = if (row.enabled) "已启用" else "已停用"
+                        Record("$n / $state / ${row.digest.take(12)}") {
+                            Reading(row.summary)
+                            if (review != null) return@Record
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Action("$toggle $n", Modifier.weight(1f), enabled) {
+                                    inspector.previewModule(before, "${toggle}模块 $n") {
+                                        JSONObject().put("op", "enable").put("index", row.index).put("enabled", !row.enabled)
+                                    }
+                                }
+                                Action("替换 $n", Modifier.weight(1f), enabled) { editing = row.index }
+                                Action("移除 $n", Modifier.weight(1f), enabled) {
+                                    inspector.previewModule(before, "移除模块 $n") { JSONObject().put("op", "remove").put("index", row.index) }
+                                }
+                            }
+                            if (list.entries.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for (delta in listOf(-1, 1)) {
+                                    val to = row.index + delta
+                                    Action(if (delta < 0) "上移 $n" else "下移 $n", Modifier.weight(1f),
+                                        enabled && to in list.entries.indices) {
+                                        inspector.previewModule(before, "模块 $n 移至 ${to + 1}") {
+                                            JSONObject().put("op", "move").put("index", row.index).put("to", to)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (review != null) Action(if (review.render) "确认生成候选" else "确认保存模块库",
+                        Modifier.fillMaxWidth(), enabled, primary = true) { inspector.confirmModule(review) }
                 }
             }
         }

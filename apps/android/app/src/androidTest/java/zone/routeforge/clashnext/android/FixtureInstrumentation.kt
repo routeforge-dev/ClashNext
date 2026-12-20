@@ -848,6 +848,60 @@ class FixtureInstrumentation : Instrumentation() {
         check(!java.io.File(dir, "last-applied.yaml").exists())
     }
 
+    private fun exerciseModules() {
+        val root = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(root.mkdir())
+        val yaml = "secret: fixture-private\nrules:\n  - MATCH,DIRECT\n"
+        fun profile(id: String) = Profile(0, yaml.encodeToByteArray(), org.json.JSONObject(), sourceId = sourceDigest("document", id))
+        val source = profile("one")
+        val library = ModuleLibrary(root, source)
+        fun action(op: String) = org.json.JSONObject().put("op", op)
+        fun preview(op: org.json.JSONObject) = library.preview(library.list(), op, "review")
+        fun save(op: org.json.JSONObject): ModuleList {
+            check(library.confirm(preview(op)) == null)
+            return library.list()
+        }
+        try {
+            val module = "#!arguments=policy:DIRECT\n[Rule]\nDOMAIN,private.test,{{{policy}}}\n" +
+                "[Script]\nx = type=http-response,script-path=x.js\n[MITM]\nhostname = %APPEND% private.test"
+            val add = moduleImport(null, module, "policy=REJECT")
+            val pending = preview(add)
+            check(library.list().entries.isEmpty() && !pending.result.entries.single().enabled)
+            check(runCatching { preview(moduleImport(null, module, "policy=DIRECT\npolicy=REJECT")) }.isFailure)
+            check(runCatching { preview(moduleImport(null, module, "other=private")) }.isFailure)
+            check(library.confirm(pending) == null)
+            val reopened = ModuleLibrary(root, source).list()
+            val first = reopened.entries.single()
+            check(!first.enabled && "private" !in first.summary && "未生效段 1" in first.summary && "MITM 域名 1" in first.summary)
+            check(ModuleLibrary(root, profile("other")).list().entries.isEmpty())
+            val stale = preview(action("remove").put("index", 0))
+            val enable = action("enable").put("index", 0).put("enabled", true)
+            check(save(enable).entries.single().enabled)
+            check(runCatching { library.confirm(stale) }.exceptionOrNull() is SettingsConflict)
+            check(runCatching { library.preview(reopened, enable, "stale") }.exceptionOrNull() is SettingsConflict)
+            val render = preview(action("render"))
+            val result = checkNotNull(library.confirm(render)).decodeToString()
+            check("DOMAIN,private.test,REJECT" in result && "x.js" !in result && "fixture-private" in result)
+            check(source.bytes.decodeToString() == yaml && Tunnel.session == null)
+            val replacement = save(moduleImport(0, "[Rule]\nDOMAIN,new.test,DIRECT", "")).entries.single()
+            check(replacement.enabled && first.digest != replacement.digest)
+            check(runCatching { library.confirm(render) }.exceptionOrNull() is SettingsConflict)
+            check(save(action("rollback")).entries.single().digest == first.digest)
+            save(moduleImport(null, "[Rule]\nDOMAIN,private.test,DIRECT", ""))
+            val both = save(action("enable").put("index", 1).put("enabled", true))
+            check("重复规则 1" in both.entries.last().summary)
+            val reordered = save(action("move").put("index", 0).put("to", 1))
+            check(reordered.entries.last().digest == first.digest)
+            check(!save(action("enable").put("index", 1).put("enabled", false)).entries.last().enabled)
+            check(save(action("remove").put("index", 0)).entries.single().digest == first.digest)
+            val altered = preview(action("remove").put("index", 0))
+            val other = ModuleReview(library, action("rollback").toString().encodeToByteArray(), "other", false, altered.result)
+            check(runCatching { library.confirm(other) }.exceptionOrNull() is SettingsConflict)
+            check(library.list().entries.single().digest == first.digest)
+            android.util.Log.i("ClashNextVPN", "module library: private import, conflicts, order, rollback and reviewed render verified")
+        } finally { root.deleteRecursively() }
+    }
+
     private fun exerciseRules() {
         val header = "# 样例\r\nsecret: private\r\nrules: # keep\r\n"
         val first = "  - 'DOMAIN,one.test,DIRECT' # 标签"
@@ -1006,6 +1060,7 @@ class FixtureInstrumentation : Instrumentation() {
             exerciseRuntimePreferences()
             exerciseOverrides()
             exerciseRules()
+            exerciseModules()
             exerciseModeRejection()
             exerciseLossyConversion()
             exerciseCron()

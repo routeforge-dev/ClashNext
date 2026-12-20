@@ -24,6 +24,7 @@ internal object NativeProfile {
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
+    external fun moduleLibrary(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
     external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?
     external fun fields(profile: ByteArray, offset: Int): ByteArray?
     external fun patch(profile: ByteArray, key: ByteArray, value: ByteArray): ByteArray?
@@ -86,7 +87,8 @@ internal fun JSONObject.traceSummary(): String = buildList {
 
 internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject,
     val sampleOnly: Boolean = false, val managedRevision: String? = null, val sourceId: String? = null,
-    val managedSourceId: String? = if (managedRevision != null) sourceId else null)
+    val managedSourceId: String? = if (managedRevision != null) sourceId else null,
+    val moduleBase: ByteArray? = null)
 internal class SelectionEdit(val before: SelectionSnapshot, val choice: Command.Select?, val session: Session?)
 private class InputFailure(val feedback: String) : Exception()
 private const val LIMIT = 8 * 1024 * 1024
@@ -244,6 +246,89 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     val counts = NativeProfile.inspect(old.format, bytes).contract(1, "offline_profile").getJSONObject("counts")
     val diff = NativeProfile.diff(old.format, old.bytes, old.format, bytes).contract(2, "offline_profile")
     return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision, old.sourceId, old.managedSourceId) to diff
+}
+
+internal class ModuleRow(row: JSONObject, val index: Int) {
+    val enabled = row.get("enabled") as Boolean
+    val digest = (row.get("digest") as String).also { require(it.matches(Regex("[0-9a-f]{64}"))) }
+    val summary: String
+    init {
+        require(row.get("index") == index)
+        val deferred = row.getJSONObject("deferred")
+        val skipped = deferred.keys().asSequence().sumOf { deferred.getInt(it) }
+        summary = "规则 ${row.getInt("rules")} / 主机 ${row.getInt("hosts")} / 参数 ${row.getInt("arguments")}\n" +
+            "重复规则 ${row.getInt("duplicate_rule_selectors")} / 主机覆盖 ${row.getInt("host_overrides")}\n" +
+            "未生效段 ${deferred.length()}（$skipped 项） / 未授权 MITM 域名 ${row.getInt("mitm_hostnames")}"
+    }
+}
+
+internal class ModuleList(report: JSONObject) {
+    val revision = (report.get("revision") as String).also { require(it.matches(Regex("[0-9a-f]{64}"))) }
+    val rollback = report.get("can_rollback") as Boolean
+    val entries = report.getJSONArray("entries").objects().mapIndexed { index, row -> ModuleRow(row, index) }
+}
+
+internal class ModuleReview(val library: ModuleLibrary, val request: ByteArray, val title: String,
+                            val render: Boolean, val result: ModuleList)
+
+internal fun moduleImport(index: Int?, source: String, parameters: String): JSONObject {
+    val args = JSONArray()
+    for (line in parameters.lineSequence()) {
+        if (line.isBlank()) continue
+        val split = line.indexOf('=')
+        require(split > 0)
+        args.put(JSONArray().put(line.substring(0, split).trim()).put(line.substring(split + 1)))
+    }
+    return JSONObject().put("op", if (index == null) "add" else "update").put("index", index)
+        .put("source", source).put("arguments", args)
+}
+
+internal class ModuleLibrary(root: File, val profile: Profile) {
+    private val location: ByteArray
+    private val base = profile.moduleBase ?: profile.bytes
+    private val listing = """{"op":"list"}""".encodeToByteArray()
+
+    init {
+        val id = checkNotNull(profile.sourceId)
+        require(profile.format == 0 && !profile.sampleOnly && id.matches(Regex("[0-9a-f]{64}")))
+        val dir = File(root.canonicalFile, "modules-$id")
+        if (!dir.exists()) check(dir.mkdir())
+        require(dir.canonicalFile == dir && dir.isDirectory)
+        location = dir.path.encodeToByteArray(throwOnInvalidSequence = true)
+    }
+
+    private fun call(request: ByteArray, revision: String?, status: String): JSONObject {
+        val bytes = checkNotNull(NativeProfile.moduleLibrary(location, base, request, revision?.encodeToByteArray()))
+        val report = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+        when (report.optString("status")) {
+            "conflict" -> throw SettingsConflict()
+            "busy" -> throw InputFailure("模块库正在写入，请稍后重新读取。")
+            "io" -> throw InputFailure("无法读写本机模块库，请检查存储空间。")
+            status -> check(report.get("applied") == false && report.has("profile") == (status == "rendered"))
+            else -> throw InputFailure("模块、参数或操作无效，请核对内容并重新读取。")
+        }
+        if (revision != null) check(report.get("revision") == revision)
+        return report
+    }
+
+    fun list() = ModuleList(call(listing, null, "ok"))
+
+    fun preview(before: ModuleList, operation: JSONObject, title: String): ModuleReview {
+        val request = operation.toString().encodeToByteArray(throwOnInvalidSequence = true)
+        require(request.size in 1..2 * 1024 * 1024)
+        if (list().revision != before.revision) throw SettingsConflict()
+        val result = ModuleList(call(request, null, "preview"))
+        if (list().revision != before.revision) throw SettingsConflict()
+        return ModuleReview(this, request, title, operation.getString("op") == "render", result)
+    }
+
+    fun confirm(review: ModuleReview): ByteArray? {
+        require(review.library === this)
+        val report = call(review.request, review.result.revision, if (review.render) "rendered" else "saved")
+        if (!review.render) return null
+        return (report.get("profile") as String).encodeToByteArray(throwOnInvalidSequence = true)
+            .also { require(it.size in 1..LIMIT) }
+    }
 }
 
 internal class ProfileInspector internal constructor(application: Application, private val managedDir: File) : AndroidViewModel(application) {
@@ -524,6 +609,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         get() = selectedProfile
         private set(value) {
             selectedProfile = value
+            closeModules()
             selections = null
             selectionFeedback = ""
             selectionPreview = null
@@ -743,8 +829,87 @@ internal class ProfileInspector internal constructor(application: Application, p
             } catch (_: SettingsConflict) { throw InputFailure("托管副本已被外部替换，未覆盖，当前修改未保存。请重新打开托管副本。") }
         }
         if (profile !== reviewed) return@work
-        profile = Profile(0, reviewed.bytes, reviewed.counts, managedRevision = revision, sourceId = reviewed.sourceId)
+        profile = Profile(0, reviewed.bytes, reviewed.counts, managedRevision = revision, sourceId = reviewed.sourceId,
+            moduleBase = reviewed.moduleBase)
         feedback = "托管副本已保存，未启动连接。"
+    }
+
+    var modules by mutableStateOf<ModuleList?>(null)
+        private set
+    var moduleReview by mutableStateOf<ModuleReview?>(null)
+        private set
+    private var moduleLibrary: ModuleLibrary? = null
+    private var renderedReview: ModuleReview? = null
+
+    fun closeModules() {
+        modules = null
+        moduleLibrary = null
+        moduleReview = null
+    }
+
+    fun cancelModuleReview() { moduleReview = null }
+
+    private fun moduleWork(source: Profile, block: suspend () -> Unit) {
+        if (source !== connectableProfileIgnoringBusy() || source.sampleOnly || source.format != 0 || consentPending) return
+        work {
+            try {
+                withContext(Dispatchers.IO) { checkManagedVersion(source) }
+                block()
+            } catch (e: CancellationException) { throw e }
+            catch (_: SettingsConflict) {
+                moduleReview = null
+                feedback = "配置或模块版本已变化，请重新读取后再确认。"
+            } catch (e: InputFailure) { feedback = e.feedback }
+            catch (_: Exception) { feedback = "无法校验模块或参数，请重新读取模块库。" }
+        }
+    }
+
+    fun openModules(source: Profile) = moduleWork(source) {
+        val (library, list) = withContext(Dispatchers.IO) {
+            val library = ModuleLibrary(getApplication<Application>().noBackupFilesDir, source)
+            library to library.list()
+        }
+        moduleLibrary = library
+        modules = list
+        moduleReview = null
+        feedback = "仅在本机保存，序号越大优先级越高。"
+    }
+
+    fun previewModule(before: ModuleList, title: String, operation: () -> JSONObject) {
+        val library = moduleLibrary ?: return
+        if (before !== modules || moduleReview != null) return
+        moduleWork(library.profile) {
+            val request = operation()
+            moduleReview = withContext(Dispatchers.IO) { library.preview(before, request, title) }
+            feedback = "请核对操作和处理后的模块顺序。"
+        }
+    }
+
+    fun confirmModule(edit: ModuleReview) {
+        if (edit !== moduleReview || edit.library !== moduleLibrary) return
+        val source = edit.library.profile
+        moduleWork(source) {
+            moduleReview = null
+            val bytes = withContext(Dispatchers.IO) { edit.library.confirm(edit) }
+            if (bytes == null) {
+                modules = withContext(Dispatchers.IO) { edit.library.list() }
+                feedback = "模块库已保存，当前配置未改变。"
+            } else {
+                if (source.bytes.contentEquals(bytes)) throw InputFailure("生成结果与当前配置相同。")
+                val (next, diff) = withContext(Dispatchers.Default) {
+                    val counts = NativeProfile.inspect(0, bytes).contract(1, "offline_profile").getJSONObject("counts")
+                    val diff = NativeProfile.diff(0, source.bytes, 0, bytes).contract(2, "offline_profile")
+                    Profile(0, bytes, counts, false, source.managedRevision, source.sourceId, source.managedSourceId,
+                        source.moduleBase ?: source.bytes) to diff
+                }
+                if (connectableProfileIgnoringBusy() !== source) throw SettingsConflict()
+                closeModules()
+                renderedReview = edit
+                candidate = next
+                comparison = diff
+                feedback = "已生成离线候选，请比较后确认。"
+            }
+        }
     }
 
     private fun connectableProfileIgnoringBusy(): Profile? =
@@ -776,7 +941,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     val connectableProfile: Profile?
-        get() = if (busy || consentPending || modePreview != null || selectionPreview != null || takeoverFeedback.isNotEmpty()) null
+        get() = if (busy || consentPending || modePreview != null || selectionPreview != null || takeoverFeedback.isNotEmpty() || modules != null) null
             else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
 
     fun beginEdit() {
@@ -938,6 +1103,23 @@ internal class ProfileInspector internal constructor(application: Application, p
 
     fun resolve(apply: Boolean) {
         if (busy || comparison == null || (apply && Tunnel.session != null)) return
+        val render = renderedReview
+        if (apply && render != null) {
+            val reviewed = candidate ?: return
+            work {
+                val accepted = try {
+                    withContext(Dispatchers.IO) {
+                        checkManagedVersion(render.library.profile)
+                        reviewed.bytes.contentEquals(render.library.confirm(render))
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { false }
+                val valid = accepted && render.library.profile === profile && reviewed === candidate && Tunnel.session == null
+                finishReview(valid)
+                if (!valid) feedback = "模块或配置已变化，未应用，请重新生成候选。"
+            }
+            return
+        }
         val pending = syncBaseline
         if (apply && pending != null) {
             work {
@@ -967,6 +1149,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     private fun finishReview(apply: Boolean) {
+        renderedReview = null
         syncBaseline = null
         reviewingManagedFile = false
         if (apply) { profile = candidate ?: return; estimate = null }

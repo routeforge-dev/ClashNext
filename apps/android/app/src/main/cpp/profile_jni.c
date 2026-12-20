@@ -52,6 +52,21 @@ JNIEXPORT jint JNICALL METHOD(setNetworkContext)(JNIEnv *env, jobject self, jstr
     return status;
 }
 
+JNIEXPORT jbyteArray JNICALL METHOD(moduleLibrary)(JNIEnv *env, jobject self, jbyteArray directory,
+                                                   jbyteArray profile, jbyteArray request, jbyteArray expected) {
+    Bytes dir = borrow(env, directory, 4096);
+    Bytes base = dir.ptr ? borrow(env, profile, CN_MAX_PROFILE_BYTES) : (Bytes){0};
+    Bytes op = base.ptr ? borrow(env, request, 2 * 1024 * 1024) : (Bytes){0};
+    Bytes rev = op.ptr ? borrow(env, expected, 64) : (Bytes){0};
+    char *json = op.ptr && (!expected || (rev.ptr && rev.len == 64))
+        ? cn_module_library_json(dir.ptr, dir.len, base.ptr, base.len, op.ptr, op.len, rev.ptr, rev.len) : NULL;
+    release(env, rev);
+    release(env, op);
+    release(env, base);
+    release(env, dir);
+    return result(env, json);
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyteArray directory, jbyteArray request) {
     Bytes dir = borrow(env, directory, 4096);
     Bytes data = dir.ptr ? borrow(env, request, 65536) : (Bytes){0};
