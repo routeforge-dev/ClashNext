@@ -436,25 +436,27 @@ impl CompiledRewritePlan {
         self.body_rewrites.iter().any(|r| r.url_regex.is_match(url))
     }
 
+    pub fn rule_counts(&self) -> JsonValue {
+        serde_json::json!({"map_local": self.map_locals.len(), "url": self.url_rewrites.len(),
+            "header": self.header_rewrites.len(), "body": self.body_rewrites.len()})
+    }
+
+    fn local_match(&self, url: &str) -> Option<(usize, &CompiledMapLocal)> {
+        self.map_locals.iter().enumerate().find(|(_, r)| r.url_regex.is_match(url))
+    }
+
     pub fn match_map_local(&self, url: &str) -> Option<MapLocalResponse> {
-        for rule in &self.map_locals {
-            if rule.url_regex.is_match(url) {
-                return Some(MapLocalResponse {
-                    status: rule.status,
-                    content_type: rule.content_type.clone(),
-                    body: rule.body.clone(),
-                });
-            }
-        }
-        None
+        let (_, rule) = self.local_match(url)?;
+        Some(MapLocalResponse { status: rule.status, content_type: rule.content_type.clone(), body: rule.body.clone() })
     }
 
     pub fn match_url_rewrite(&self, url: &str) -> Option<UrlAction> {
-        for rule in &self.url_rewrites {
-            if !rule.regex.is_match(url) {
-                continue;
-            }
-            return match rule.kind {
+        self.url_match(url).map(|(_, action)| action)
+    }
+
+    fn url_match(&self, url: &str) -> Option<(usize, UrlAction)> {
+        let (index, rule) = self.url_rewrites.iter().enumerate().find(|(_, r)| r.regex.is_match(url))?;
+        let action = match rule.kind {
                 UrlRewriteKind::Reject => Some(UrlAction::Synthetic {
                     status: 403,
                     content_type: "text/plain; charset=utf-8",
@@ -497,9 +499,58 @@ impl CompiledRewritePlan {
                     }
                     Some(UrlAction::RewriteUrl(rewritten))
                 }
-            };
+        }?;
+        Some((index, action))
+    }
+
+    /// An offline URL can identify eligible rules, not prove a message was rewritten.
+    /// Only return zero-based positions and action metadata, never matched bytes.
+    pub fn preview_url(&self, input: &str) -> Option<JsonValue> {
+        use serde_json::json;
+        fn parse(raw: &str) -> Option<url::Url> {
+            let rest = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("https://"))?;
+            let authority = rest.split(['/', '?', '#']).next()?;
+            if authority.is_empty() || authority.contains('@') || raw.contains('\\')
+                || raw.chars().any(|c| c.is_whitespace() || c.is_control()) { return None; }
+            let url = url::Url::parse(raw).ok()?;
+            (url.host().is_some() && url.port() != Some(0)).then_some(url)
         }
-        None
+        if input.len() > 8192 { return None; }
+        let original = parse(input)?;
+        let mut target = input.split('#').next()?;
+        if let Some((index, rule)) = self.local_match(target) {
+            return Some(json!({"action":"map_local", "index":index, "status":rule.status}));
+        }
+        let action = self.url_match(target);
+        let mut result = match &action {
+            Some((index, UrlAction::Redirect { status, .. })) =>
+                return Some(json!({"action":"redirect", "index":index, "status":status})),
+            Some((index, UrlAction::Synthetic { status, .. })) =>
+                return Some(json!({"action":"synthetic", "index":index, "status":status})),
+            Some((index, UrlAction::RewriteUrl(next))) => {
+                let allowed = parse(next).is_some_and(|url| match original.scheme() {
+                    "http" => url.scheme() == "http",
+                    _ => original.origin() == url.origin(),
+                });
+                if allowed { target = next; }
+                json!({"action":if allowed { "retarget" } else { "ignored_retarget" }, "index":index})
+            }
+            None => json!({"action":"forward"}),
+        };
+        let mut request = Vec::new();
+        let mut response = Vec::new();
+        for (index, rule) in self.header_rewrites.iter().enumerate() {
+            if rule.url_regex.is_match(target) {
+                match rule.phase {
+                    HeaderPhase::Request => request.push(index),
+                    HeaderPhase::Response => response.push(index),
+                }
+            }
+        }
+        let bodies: Vec<_> = self.body_rewrites.iter().enumerate()
+            .filter_map(|(i, rule)| rule.url_regex.is_match(target).then_some(i)).collect();
+        result["eligible"] = json!({"request_headers":request, "response_headers":response, "response_bodies":bodies});
+        Some(result)
     }
 
     pub fn apply_headers(&self, phase: HeaderPhase, url: &str, headers: &mut Vec<(String, String)>) {
@@ -1103,6 +1154,38 @@ http-response ^http://api\\.example/text hello world\n
         assert_eq!(mapped.status, 201);
         assert_eq!(mapped.content_type, "application/json; charset=utf-8");
         assert_eq!(mapped.body, br#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn preview_stops_on_terminal_actions_and_ignores_cross_origin_https_retargets() {
+        let text = "[URL Rewrite]\n^https://a.test/block - reject-dict\n^https://a.test/go https://b.test/ 307\n^https://a.test/old https://b.test/new header\n[Header Rewrite]\nhttp-request ^https://a.test/old header-del X-Original\nhttp-request ^https://b.test/new header-del X-Other\n";
+        let plan = parse_rewrite_module(text, &BTreeMap::new()).unwrap();
+        let compiled = CompiledRewritePlan::compile(&plan, None).unwrap();
+        assert_eq!(compiled.preview_url("https://a.test/block").unwrap(),
+            serde_json::json!({"action":"synthetic", "index":0, "status":200}));
+        assert_eq!(compiled.preview_url("https://a.test/go").unwrap(),
+            serde_json::json!({"action":"redirect", "index":1, "status":307}));
+        let ignored = compiled.preview_url("https://a.test/old").unwrap();
+        assert_eq!(ignored["action"], "ignored_retarget");
+        assert_eq!(ignored["eligible"]["request_headers"], serde_json::json!([0]));
+    }
+
+    #[test]
+    fn invalid_or_oversize_bodies_never_publish_partial_rewrites() {
+        let text = "[Body Rewrite]\nhttp-response ^http://a.test/ start finish\nhttp-response ^http://a.test/json json-set /ready true\n";
+        let plan = parse_rewrite_module(text, &BTreeMap::new()).unwrap();
+        let compiled = CompiledRewritePlan::compile(&plan, None).unwrap();
+        let apply = |bytes: &[u8]| compiled.apply_response_body("http://a.test/text", bytes);
+        assert_eq!(apply(b"start\xff"), None);
+        assert_eq!(compiled.apply_response_body("http://a.test/json", b"start {"), None);
+        let mut payload = vec![b'x'; MAX_REWRITE_BODY_BYTES - 1];
+        payload[..5].copy_from_slice(b"start");
+        let rewritten = apply(&payload).unwrap();
+        assert!(rewritten.starts_with(b"finish") && rewritten.len() == MAX_REWRITE_BODY_BYTES);
+        payload.push(b'x');
+        assert_eq!(apply(&payload), None);
+        payload.push(b'x');
+        assert_eq!(apply(&payload), None);
     }
 
     #[test]

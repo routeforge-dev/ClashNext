@@ -3,6 +3,7 @@ mod doctor;
 mod live_cli;
 mod module;
 mod path_cli;
+mod rewrite_cli;
 mod script;
 mod selections;
 mod settings;
@@ -72,6 +73,9 @@ enum Command {
     /// Inspect Surge `.sgmodule` / Egern modules or apply them to a profile.
     #[command(subcommand)]
     Module(module::Action),
+    /// Inspect or test local rewrite modules without opening a connection.
+    #[command(subcommand)]
+    Rewrite(rewrite_cli::Action),
     /// Run an explicit local JavaScript file, offline by default.
     Script(script::Args),
     /// Inspect profile integrity, DNS, TLS, outbounds, and the running controller.
@@ -918,6 +922,7 @@ fn run() -> Result<Option<Value>, String> {
     match Cli::parse().command {
         Command::Sub(action) => sub::run(action).map(Some),
         Command::Module(action) => module::run(action),
+        Command::Rewrite(action) => rewrite_cli::run(action).map(Some),
         Command::Script(args) => script::run(args),
         Command::Doctor(args) => doctor::run(args).map(Some),
         Command::Rules(RulesAction::Update(args)) => update_rules::run(args).map(Some),
@@ -1230,24 +1235,7 @@ fn run() -> Result<Option<Value>, String> {
             let rewrite_plan = if args.rewrite_modules.is_empty() {
                 None
             } else {
-                let mut plans = Vec::with_capacity(args.rewrite_modules.len());
-                let empty_args = std::collections::BTreeMap::new();
-                for path in &args.rewrite_modules {
-                    let mut text = String::new();
-                    fs::File::open(path)
-                        .and_then(|f| f.take(1024 * 1024 + 1).read_to_string(&mut text))
-                        .map_err(|_| format!("cannot read rewrite module {}", path.display()))?;
-                    let parsed = cn_ir::rewrite::parse_rewrite_module(&text, &empty_args)
-                        .map_err(|e| format!("invalid rewrite module {}: {e}", path.display()))?;
-                    plans.push(parsed);
-                }
-                let merged = cn_ir::rewrite::RewritePlan::merge_ordered(&plans);
-                let compiled = cn_ir::rewrite::CompiledRewritePlan::compile(
-                    &merged,
-                    args.map_local_dir.as_deref(),
-                )
-                .map_err(|e| format!("invalid rewrite plan: {e}"))?;
-                Some(Arc::new(compiled))
+                Some(Arc::new(rewrite_cli::load(&args.rewrite_modules, args.map_local_dir.as_deref())?))
             };
             let mitm_authority = match &args.mitm_ca_dir {
                 Some(dir) => {
