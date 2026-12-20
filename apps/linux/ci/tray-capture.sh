@@ -425,10 +425,13 @@ jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 确认保存模块
 expect_text MODULES 上移 移除
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
+cp "$library" "$work/enabled-modules.json"
 xdotool mousemove "$toggle_x" "$toggle_y" click 1
-expect_text 确认保存模块 取消审阅
-click_label 取消审阅
+# OCR can miss the first glyph on the inverse button; the suffix is unique.
+expect_text 确认保存模块 消审阅
+click_label 消审阅
 expect_text MODULES 移除 生成离线候选
+cmp "$library" "$work/enabled-modules.json"
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 click_label 生成离线候选
 click_label 确认生成候选
