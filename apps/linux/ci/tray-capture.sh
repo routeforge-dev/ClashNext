@@ -403,9 +403,10 @@ cp "$managed/profile.yaml" "$work/before-modules.yaml"
 scope=$(printf 'managed\0%s' "$(realpath "$managed/profile.yaml")" | sha256sum | cut -d' ' -f1)
 library="$work/managed-config/clashnext/selection-$scope.modules/modules.json"
 click_label 本地模块
-expect_text MODULES 模块原文
-click_label 模块原文
-xdotool mousemove_relative -- 0 40 click 1
+expect_text MODULES 模块库为空 导入模块
+# The multiline source editor sits directly above the parameter field.
+click_label 参数
+xdotool mousemove_relative -- 0 -65 click 1
 xdotool type --delay 35 '[Rule]'
 xdotool key Return
 xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
