@@ -32,6 +32,83 @@ def open_tools():
     fixture.app('返回配置')
 
 
+def private_file(path, content=None):
+    """Read, or replace as another writer would, a file in the debug app's private storage."""
+    if content is None:
+        return fixture.adb('shell', 'run-as', fixture.PACKAGE, 'cat', path)
+    subprocess.run(['adb', '-e', 'shell', '-T', 'run-as', fixture.PACKAGE, 'sh', '-c', f"'cat > {path}'"],
+                   input=content.encode(), check=True, timeout=30)
+    if private_file(path) != content:
+        raise RuntimeError('Could not replace ' + path)
+
+
+def page_feedback(text):
+    """Profile feedback sits above the actions, which may have scrolled it out of view."""
+    for _ in range(2):
+        fixture.adb('shell', 'input', 'swipe', '540', '700', '540', '2000', '200')
+    fixture.app(text)
+
+
+def exercise_settings_replacement():
+    settings = 'no_backup/runtime-settings.json'
+    open_tools()
+    fixture.app('DNS 监听地址 / 跟随订阅', scroll=True)
+    private_file(settings, '{"dns.listen":"127.0.0.1:1055"}')
+    # Opening the editor reads the replaced file instead of the value the panel loaded.
+    fixture.click('DNS 监听地址 / 跟随订阅')
+    fixture.app('127.0.0.1:1055')
+    newer = '{"dns.listen":"127.0.0.1:1056"}'
+    private_file(settings, newer)
+    fixture.click('跟随订阅')
+    fixture.app('版本冲突，未保存')
+    fixture.app('127.0.0.1:1056')
+    if private_file(settings) != newer:
+        raise RuntimeError('Rejected settings save changed the replaced file')
+    fixture.click('跟随订阅')
+    fixture.app('已保存到本机。')
+    fixture.click('关闭')
+    fixture.app('DNS 监听地址 / 跟随订阅')
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    fixture.app('本地配置')
+    print('settings replacement: editor reread, stale save rejected, file unchanged', flush=True)
+
+
+def exercise_managed_replacement(profile):
+    managed = 'no_backup/managed/profile.yaml'
+    fixture.click('保存托管副本', scroll=True)
+    fixture.click('确认保存')
+    page_feedback('托管副本已保存，未启动连接。')
+    first = profile.rstrip('\n') + '\n# external 1'
+    private_file(managed, first)
+    # The editor never opens on the stale copy. It reviews the file on disk first.
+    fixture.click('编辑源文本', scroll=True)
+    page_feedback('托管副本已被外部替换，请先确认差异再编辑。')
+    fixture.click('应用变更', scroll=True)
+    page_feedback('Profile replaced')
+    fixture.click('编辑源文本', scroll=True)
+    fixture.app('# external 1')
+    fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                             n.get('class') == 'android.widget.EditText', 'source draft'))
+    fixture.adb('shell', 'input', 'text', 'unsaved-draft')
+    fixture.app('unsaved-draft')
+    second = profile.rstrip('\n') + '\n# external 2'
+    private_file(managed, second)
+    fixture.click('校验并比较')
+    fixture.app('托管副本已被外部替换，草稿未保存。请放弃编辑并重新打开托管副本。')
+    fixture.click('放弃编辑')
+    page_feedback('已放弃编辑。')
+    fixture.click('保存托管副本', scroll=True)
+    fixture.click('确认保存')
+    page_feedback('托管副本已被外部替换，未覆盖')
+    if private_file(managed) != second:
+        raise RuntimeError('Rejected draft changed the replaced managed copy')
+    fixture.click('打开托管副本', scroll=True)
+    page_feedback('请确认托管副本的差异。')
+    fixture.click('应用变更', scroll=True)
+    page_feedback('Profile replaced')
+    print('managed replacement: draft rejected, managed copy unchanged', flush=True)
+
+
 def exercise_dns(scope):
     open_tools()
     fixture.click('DNS 查询与反查', scroll=True)
@@ -132,6 +209,7 @@ def main():
     click('工具与设置')
     click('跟随系统')
     click('返回配置')
+    exercise_settings_replacement()
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
     for dark in (False, True):
@@ -144,6 +222,7 @@ def main():
     click('放弃编辑')
     app('已放弃编辑。')
     app('节点 1 · 策略组 2 · 规则 3')
+    exercise_managed_replacement(profile)
     fixture.choose('比较新配置', 'instrument-next.yaml')
     app('模式 rule → global')
     click('保留当前配置', scroll=True)
@@ -222,6 +301,7 @@ def main():
     click('恢复继承')
     click('保存并应用')
     app('当前运行 / rule / 已生效')
+    print('apply readback: saved mode pending until the live VPN mode matched', flush=True)
     click('直连')
     app('路由模式 · direct')
     app('本机路由模式 / 跟随订阅')

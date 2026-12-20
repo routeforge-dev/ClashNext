@@ -551,6 +551,38 @@ class FixtureInstrumentation : Instrumentation() {
             val reopened = checkNotNull(model.connectableProfile)
             check(reopened.bytes.contentEquals(payload) && reopened.sourceId == importedSource)
         }
+        // Another writer replaces the managed copy. The editor reviews the file on disk before editing.
+        val external = "# 外部替换\n" + payload.decodeToString()
+        saved.writeText(external)
+        runOnMainSync { model.beginEdit() }
+        awaitIdle()
+        runOnMainSync {
+            check(model.draft == null && model.comparison != null && model.feedback.contains("外部替换"))
+            check(checkNotNull(model.profile).bytes.contentEquals(payload))
+            model.resolve(true)
+        }
+        awaitIdle()
+        runOnMainSync { model.beginEdit() }
+        awaitIdle()
+        val newer = "# 再次替换\n" + payload.decodeToString()
+        runOnMainSync {
+            check(model.draft == external)
+            model.updateDraft("$external# 草稿\n")
+        }
+        saved.writeText(newer)
+        runOnMainSync { model.previewEdit() }
+        awaitIdle()
+        runOnMainSync {
+            check(model.feedback == "托管副本已被外部替换，草稿未保存。请放弃编辑并重新打开托管副本。")
+            check(model.comparison == null && model.draft == "$external# 草稿\n")
+            model.updateDraft(null)
+            model.saveManaged(checkNotNull(model.profile))
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.feedback.contains("未覆盖") && checkNotNull(model.profile).bytes.contentEquals(external.encodeToByteArray()))
+        }
+        check(saved.readText() == newer)
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
     }
 
@@ -692,6 +724,15 @@ class FixtureInstrumentation : Instrumentation() {
             check(tileStatus(VpnState(Phase.Offline, liveSnapshot)) == "未连接")
             liveSnapshot.put("mode", "private-sentinel")
             check(widgetReading(VpnState(Phase.Live, liveSnapshot)).mode == "未采样")
+            // An unsampled or foreign live mode is never reported as applied, whatever was saved.
+            check(modeReadback(VpnState(Phase.Live, liveSnapshot).liveMode, "direct") == "未确认")
+            liveSnapshot.put("mode", "rule")
+            check(modeReadback(VpnState(Phase.Offline, liveSnapshot).liveMode, "rule") == "未确认")
+            check(modeReadback(VpnState(Phase.Live, liveSnapshot).liveMode, "direct") == "待重连 / direct")
+            check(modeReadback(VpnState(Phase.Live, liveSnapshot).liveMode, null) == "未确认")
+            liveSnapshot.put("mode", "direct")
+            check(modeReadback(VpnState(Phase.Live, liveSnapshot).liveMode, "direct") == "已生效")
+            liveSnapshot.put("mode", "private-sentinel")
             check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / 未采样")
             val trace = NativeProfile.estimate(0, payload, "example.org".encodeToByteArray(), 443, false)
                 .contract(2, "offline_profile")

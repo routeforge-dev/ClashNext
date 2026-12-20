@@ -528,18 +528,20 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
     }
 
+    private fun loadManaged(old: Profile?): Pair<Profile, JSONObject?> {
+        val bytes = readManaged()
+        val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
+        val revision = info.getString("profile_id")
+        return Profile(0, bytes, info.getJSONObject("counts"), managedRevision = revision,
+            sourceId = preferences.managedSource(privateDirectory(false), revision)) to old?.let {
+            NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
+        }
+    }
+
     fun openManaged() = work {
         val old = profile
         if (draft != null || comparison != null || Tunnel.session != null) return@work
-        val (next, diff) = withContext(Dispatchers.IO) {
-            val bytes = readManaged()
-            val info = NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
-            val revision = info.getString("profile_id")
-            Profile(0, bytes, info.getJSONObject("counts"), managedRevision = revision,
-                sourceId = preferences.managedSource(privateDirectory(false), revision)) to old?.let {
-                NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
-            }
-        }
+        val (next, diff) = withContext(Dispatchers.IO) { loadManaged(old) }
         if (profile !== old || Tunnel.session != null || draft != null || comparison != null) return@work
         reviewingManagedFile = diff != null
         if (diff == null) { profile = next; estimate = null } else { candidate = next; comparison = diff }
@@ -632,7 +634,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                         else -> throw InputFailure("保存失败，当前配置未变。")
                     }
                 }
-            } catch (_: SettingsConflict) { throw InputFailure("已有其他版本，未覆盖。请重新打开托管副本。") }
+            } catch (_: SettingsConflict) { throw InputFailure("托管副本已被外部替换，未覆盖，当前修改未保存。请重新打开托管副本。") }
         }
         if (profile !== reviewed) return@work
         profile = Profile(0, reviewed.bytes, reviewed.counts, managedRevision = revision, sourceId = reviewed.sourceId)
@@ -678,6 +680,29 @@ internal class ProfileInspector internal constructor(application: Application, p
             feedback = "源文本编辑上限为 256 KiB。"
             return
         }
+        if (old.managedRevision == null) {
+            openDraft(old)
+            return
+        }
+        // Never edit a managed copy another writer has replaced. Review the file on disk first.
+        work {
+            val latest = withContext(Dispatchers.IO) {
+                try { checkManagedVersion(old); null }
+                catch (_: SettingsConflict) { loadManaged(old) }
+            }
+            if (profile !== old || draft != null || comparison != null || Tunnel.session != null) return@work
+            if (latest == null) {
+                openDraft(old)
+                return@work
+            }
+            reviewingManagedFile = true
+            candidate = latest.first
+            comparison = latest.second
+            feedback = "托管副本已被外部替换，请先确认差异再编辑。"
+        }
+    }
+
+    private fun openDraft(old: Profile) {
         requestedProfile = null
         draft = runCatching { old.bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
         feedback = if (draft == null) "配置不是有效的 UTF-8 文本。" else "仅编辑当前会话，不修改原文件。"
@@ -740,6 +765,12 @@ internal class ProfileInspector internal constructor(application: Application, p
         val old = profile ?: return@work
         val source = draft ?: return@work
         if (comparison != null || Tunnel.session != null) return@work
+        withContext(Dispatchers.IO) {
+            try { checkManagedVersion(old) }
+            catch (_: SettingsConflict) {
+                throw InputFailure("托管副本已被外部替换，草稿未保存。请放弃编辑并重新打开托管副本。")
+            }
+        }
         val (next, diff) = withContext(Dispatchers.Default) {
             if (source.encodeToByteArray().size > EDIT_LIMIT) throw InputFailure("源文本编辑上限为 256 KiB。")
             if (source == old.bytes.decodeToString()) throw InputFailure("配置未修改。")
