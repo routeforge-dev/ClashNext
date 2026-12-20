@@ -76,6 +76,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     // Tunnel.stop waits for DNS; shutdown drains the active borrow before close.
     private var nativeHandle = 0L
     @Synchronized fun adoptHandle(handle: Long, runtime: RuntimeProfile): Long {
+        if (handle == 0L && local && runtime.localPort != 0) throw LocalStartupFailure()
         if (handle == 0L && !runtime.selections.members.isNullOrEmpty()) throw SelectionFailure()
         check(handle != 0L)
         nativeHandle = handle
@@ -108,7 +109,9 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         }
     }
 
+    private class LocalStartupFailure : Exception()
     fun failureNote(error: Exception): String = when (error) {
+        is LocalStartupFailure -> "无法启动本地代理，请检查端口占用和策略组选择，或恢复端口继承。"
         is LossyConversion -> "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
         is SelectionFailure -> SELECTION_WARNING
         else -> if (local) "本地端口启动或运行失败。" else "VPN session ended. Check permission and profile settings."
@@ -116,6 +119,12 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
 
     fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
         check(routingMode(snapshot.opt("mode")) == runtime.mode)
+        if (local) {
+            val address = snapshot.getJSONObject("takeover").getString("listen_addr")
+            val port = address.substringAfterLast(':').toInt()
+            check(port in 1..65535 && address == "127.0.0.1:$port")
+            check(runtime.localPort == 0 || runtime.localPort == port)
+        }
         if (runtime.selections.members?.all { (group, member) -> snapshot.currentMember(group) == member } != true)
             throw SelectionFailure()
         startupNetwork = runtime.networkSettings
@@ -154,7 +163,6 @@ class InstrumentVpnService : VpnService() {
     companion object {
         const val START = "zone.routeforge.clashnext.android.START"
         const val STOP = "zone.routeforge.clashnext.android.STOP"
-        private const val MTU = 1500
     }
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var owner: Session? = null
@@ -200,10 +208,11 @@ class InstrumentVpnService : VpnService() {
             // App, tile and widget all arrive here after permission and selection checks.
             val runtime = RuntimePreferences(noBackupFilesDir).compose(s.profile)
             if (s.stopping) return
-            val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, MTU, runtime.selections.data), runtime)
+            val mtu = runtime.vpnMtu
+            val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, mtu, runtime.selections.data), runtime)
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
-            val builder = Builder().setSession("ClashNext").setMtu(MTU).setBlocking(false)
+            val builder = Builder().setSession("ClashNext").setMtu(mtu).setBlocking(false)
                 .addAddress("192.0.2.2", 24).addAddress("2001:2:0:1::2", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
                 .addDnsServer("192.0.2.53").addDnsServer("2001:2:0:1::53")
@@ -216,7 +225,7 @@ class InstrumentVpnService : VpnService() {
                     // Notification permission can change while the VPN is establishing.
                 }
                 Tunnel.publish(s, first, null, "")
-                pump(s, handle, tun.fileDescriptor, underlay)
+                pump(s, handle, tun.fileDescriptor, underlay, mtu)
             }
         } catch (failure: Exception) {
             note = s.failureNote(failure)
@@ -244,8 +253,8 @@ class InstrumentVpnService : VpnService() {
     }
 
     // Each side retains one complete packet across EAGAIN. Short writes are fatal for L3.
-    private fun pump(s: Session, h: Long, fd: FileDescriptor, underlay: UnderlayMonitor) {
-        val up = ByteArray(MTU); val down = ByteArray(MTU)
+    private fun pump(s: Session, h: Long, fd: FileDescriptor, underlay: UnderlayMonitor, mtu: Int) {
+        val up = ByteArray(mtu); val down = ByteArray(mtu)
         var send = 0; var write = 0; var nextSample = 0L
         var idleDelayMs = 1L
         var trace: String? = null; var note = ""

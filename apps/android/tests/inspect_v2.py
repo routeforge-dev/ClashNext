@@ -1,5 +1,6 @@
 """Run from the repository root with the debug APKs and a disposable API 35 emulator."""
 import io
+import json
 import re
 import subprocess
 import sys
@@ -71,6 +72,73 @@ def exercise_settings_replacement():
     fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     fixture.app('本地配置')
     print('settings replacement: editor reread, stale save rejected, file unchanged', flush=True)
+
+
+def exercise_overrides():
+    adb, click, app = fixture.adb, fixture.click, fixture.app
+    settings = 'no_backup/runtime-settings.json'
+    open_tools()
+    click('仅本地端口')
+    app('本地端口 / 仅前台')
+    click('端口、日志、嗅探与 TUN')
+    for title in ('本地混合端口', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'VPN MTU',
+                  '自动路由', '自动检测接口', '严格路由'):
+        app(title + ' / 跟随订阅', scroll=True)
+    click('重新读取本机设置', scroll=True)
+    click('关闭', scroll=True)
+    click('端口、日志、嗅探与 TUN')
+    click('日志级别 / 跟随订阅')
+    click('warning')
+    click('校验并预览')
+    app('合成候选 / warning')
+    click('取消')
+    if 'log-level' in json.loads(private_file(settings)):
+        raise RuntimeError('Cancelled preview was saved')
+    click('校验并预览')
+    app('合成候选 / warning')
+    private_file(settings, '{"mode":"direct","dns.ipv6":false}')
+    click('确认保存')
+    app('版本冲突，未保存')
+    click('返回列表')
+    click('嗅探协议 / 跟随订阅')
+    click('TLS + HTTP')
+    click('校验并预览')
+    app('合成候选 / TLS + HTTP')
+    click('确认保存')
+    app('已保存 / TLS + HTTP')
+    click('恢复继承')
+    app('TLS + HTTP → 跟随订阅')
+    click('确认保存')
+    app('已保存 / 跟随订阅')
+    click('返回列表')
+
+    def number(title, value):
+        click(title + ' / 跟随订阅', scroll=True)
+        fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                                 n.get('class') == 'android.widget.EditText', title))
+        adb('shell', 'input', 'text', value)
+        app(value)
+        click('校验并预览', scroll=True)
+        app('合成候选 / ' + value)
+        click('确认保存')
+        app('已保存 / ' + value)
+        click('返回列表')
+
+    number('本地混合端口', '21879')
+    number('VPN MTU', '1380')
+    if json.loads(private_file(settings)) != {'mode': 'direct', 'dns.ipv6': False, 'mixed-port': 21879, 'tun.mtu': 1380}:
+        raise RuntimeError('Unexpected override types or lost unrelated settings')
+    adb('shell', 'am', 'force-stop', fixture.PACKAGE)
+    adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    app('本地端口 已停止')
+    app('启动本地端口')
+    open_tools()
+    click('端口、日志、嗅探与 TUN')
+    app('本地混合端口 / 21879')
+    app('VPN MTU / 1380', scroll=True)
+    click('关闭', scroll=True)
+    click('返回配置')
+    print('override UI: preview cancellation, conflict, reset, restart and takeover preference without connection verified', flush=True)
 
 
 def exercise_managed_replacement(profile):
@@ -202,7 +270,7 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:'):
+    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
@@ -273,13 +341,12 @@ def main():
     click('直连')
     click('确认保存')
     app('本机路由模式 / direct')
-    click('配置')
+    exercise_overrides()
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
     click('首页')
-    click('仅本地端口')
     click('启动本地端口')
-    app('HTTP / SOCKS5 · 127.0.0.1:')
+    app('HTTP / SOCKS5 · 127.0.0.1:21879')
     exercise_dns('本地端口')
     click('策略')
     app('当前运行 / direct / 已生效')
@@ -292,6 +359,9 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
+    if not re.search(r'\btun\d+:.*\bmtu 1380\b', adb('shell', 'ip', 'link', 'show')):
+        raise RuntimeError('Android VPN interface did not take the reviewed MTU')
+    print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
     click('首页')
     # The live runtime prepends GLOBAL to the two imported groups, A and B.

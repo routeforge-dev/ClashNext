@@ -249,12 +249,17 @@ JNIEXPORT jbyteArray JNICALL METHOD(localDnsQuery)(JNIEnv *env, jobject self, jl
     return result(env, json);
 }
 JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile,
-                                          jboolean dnsEnabled, jbyteArray selections) {
+                                          jboolean dnsEnabled, jint listenPort, jbyteArray selections) {
+    if (listenPort < 0 || listenPort > UINT16_MAX) return 0;
     Bytes bytes = borrow(env, profile, CN_MAX_PROFILE_BYTES);
     Bytes saved = bytes.ptr ? borrow(env, selections, 65536) : (Bytes){0};
     uint16_t port = 0;
     CNRuntimeHandle *handle = bytes.ptr && (!selections || saved.ptr) ? cn_runtime_open_with_selections(
-        format, bytes.ptr, bytes.len, NULL, 0, dnsEnabled, 0, &port, saved.ptr, saved.len) : NULL;
+        format, bytes.ptr, bytes.len, NULL, 0, dnsEnabled, (uint16_t)listenPort, &port, saved.ptr, saved.len) : NULL;
+    if (handle && (!port || (listenPort && port != listenPort))) {
+        cn_runtime_close(&handle);
+        handle = NULL;
+    }
     release(env, saved);
     release(env, bytes);
     return (jlong)(intptr_t)handle;

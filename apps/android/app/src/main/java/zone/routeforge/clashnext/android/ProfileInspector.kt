@@ -32,7 +32,7 @@ internal object NativeProfile {
     external fun diff(oldFormat: Int, old: ByteArray, newFormat: Int, next: ByteArray): ByteArray?
     external fun estimate(format: Int, profile: ByteArray, target: ByteArray, port: Int, udp: Boolean): ByteArray?
     external fun setNetworkContext(json: String?): Int
-    external fun localOpen(format: Int, profile: ByteArray, dnsEnabled: Boolean, selections: ByteArray?): Long
+    external fun localOpen(format: Int, profile: ByteArray, dnsEnabled: Boolean, listenPort: Int, selections: ByteArray?): Long
     external fun localDnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun localSnapshot(handle: Long): ByteArray?
     external fun localMode(handle: Long, value: Int): Int
@@ -170,10 +170,15 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
 internal class ProfileInspector internal constructor(application: Application, private val managedDir: File) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, File(application.noBackupFilesDir, "managed"))
     private var reviewingManagedFile = false
-    var localOnly by mutableStateOf(false)
+    private val preferences = RuntimePreferences(application.noBackupFilesDir)
+    var takeoverFeedback by mutableStateOf("")
+        private set
+    var localOnly by mutableStateOf(try { preferences.localOnly() } catch (_: Exception) {
+        takeoverFeedback = "无法读取接管方式，请重新选择。"
+        true // Never fall back to system takeover on a damaged preference.
+    })
         private set
     val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null && selectionPreview == null
-    private val preferences = RuntimePreferences(application.noBackupFilesDir)
     var settingsFeedback by mutableStateOf("")
         private set
     private var saved by mutableStateOf(readSettings())
@@ -322,13 +327,28 @@ internal class ProfileInspector internal constructor(application: Application, p
             preferences.managedSource(privateDirectory(false), revision) != source.managedSourceId) throw SettingsConflict()
     }
 
-    private fun commitSettings(source: Profile?, edit: SettingsEdit): SettingsSnapshot {
+    private fun commitSettings(source: Profile?, edit: SettingsEdit) = preferences.commit(source, edit) {
         if (source != null) checkManagedVersion(source)
-        return preferences.commit(source, edit)
+    }
+
+    fun previewOverride(settings: RuntimeSettings, field: RuntimeField, value: String?,
+                        review: (SettingsEdit) -> Unit) = settingsWork { source, before ->
+        if (settings !== before.value) throw SettingsConflict()
+        val edit = withContext(Dispatchers.IO) {
+            preferences.preview(source, before, field) { it.edit(field, value) }
+        }
+        settingsFeedback = ""
+        review(edit)
+    }
+
+    fun saveOverride(edit: SettingsEdit) = settingsWork { source, before ->
+        if (before !== edit.before) throw SettingsConflict()
+        saved = withContext(Dispatchers.IO) { commitSettings(source, edit) }
+        settingsFeedback = if (Tunnel.session == null) "已保存到本机。" else "已保存到本机，当前连接未改变。"
     }
 
     fun saveSettings(change: (RuntimeSettings) -> RuntimeSettings) = settingsWork { source, before ->
-        saved = withContext(Dispatchers.IO) { commitSettings(source, preferences.preview(source, before, change)) }
+        saved = withContext(Dispatchers.IO) { commitSettings(source, preferences.preview(source, before, change = change)) }
         settingsFeedback = "已保存到本机。"
     }
 
@@ -360,9 +380,17 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     fun chooseTakeover(local: Boolean) {
-        if (!canChooseTakeover || local == localOnly) return
-        Tunnel.session?.let(Tunnel::stop)
-        localOnly = local
+        if (!canChooseTakeover || (local == localOnly && takeoverFeedback.isEmpty())) return
+        val session = Tunnel.session
+        work {
+            try {
+                withContext(Dispatchers.IO) { preferences.saveTakeover(local) }
+                session?.let(Tunnel::stop)
+                localOnly = local
+                takeoverFeedback = ""
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { takeoverFeedback = "无法确认接管方式已保存，请重新选择。" }
+        }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -379,7 +407,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                 val runtime = preferences.compose(selected)
                 if (session.stopping) return@launch
                 val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
-                    runtime.dnsEnabled, runtime.selections.data), runtime)
+                    runtime.dnsEnabled, runtime.localPort, runtime.selections.data), runtime)
                 var pending: Command.Select? = null
                 while (!session.stopping) {
                     monitor.refresh(android.os.SystemClock.elapsedRealtime())
@@ -669,7 +697,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     val connectableProfile: Profile?
-        get() = if (busy || consentPending || modePreview != null || selectionPreview != null) null
+        get() = if (busy || consentPending || modePreview != null || selectionPreview != null || takeoverFeedback.isNotEmpty()) null
             else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
 
     fun beginEdit() {
