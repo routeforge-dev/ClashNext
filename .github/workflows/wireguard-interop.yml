@@ -11,7 +11,12 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  scope:
+    uses: ./.github/workflows/ci-scope.yml
+    if: github.event_name == 'pull_request'
   kernel-peer:
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.wireguard != 'false') }}
     name: WireGuard kernel peer
     runs-on: ubuntu-latest
     timeout-minutes: 15
