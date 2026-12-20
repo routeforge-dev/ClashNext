@@ -343,6 +343,16 @@ final class DNSSettingsTests: XCTestCase {
         XCTAssertNotEqual(store.settingsAdoption, .applied)
 
         try Data("{}".utf8).write(to: file, options: .atomic)
+        // The minimal profile also drops the sample's live DNS configuration.
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertNotNil(store.errorBanner)
+        XCTAssertTrue(store.currentProfile == running)
+        XCTAssertEqual(store.activeMode, .rule)
+
+        // Keep listener and Fake-IP settings compatible with the running session.
+        let compatible = SampleProfiles.primaryClashYAML.replacingOccurrences(of: "mode: rule", with: "mode: direct")
+        try Data(compatible.utf8).write(to: source, options: .atomic)
         await store.importProfileFile(at: source)
         XCTAssertEqual(store.activeMode, .rule)
         await store.confirmPendingReplacement()
