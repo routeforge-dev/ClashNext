@@ -185,7 +185,7 @@ public sealed class Runtime : IDisposable
             };
             controller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (routes != null)
-                await routes.Install((ulong)ready["wintun_luid"]!, deadline.Token);
+                await routes.Install((ulong)ready["wintun_luid"]!, (uint)ready["wintun_mtu"]!, deadline.Token);
             var initial = await Snapshot();
             if (selections != null) selectionRevision = await ReadSelectionRevision();
             if (PersistMode)
