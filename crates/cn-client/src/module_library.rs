@@ -1,0 +1,250 @@
+//! User-reviewed module collections. No downloads, script grants, or live activation.
+use crate::{profile_store::Error, runtime_config::lock_settings, MAX_PROFILE_BYTES};
+use cn_ir::{clash::import_clash_yaml, modules::{apply, parse, ModuleOverlay}, overrides::render_clash};
+use ring::digest::{digest, Context, SHA256};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap, HashSet}, fs, io::{Read, Write}, path::Path};
+use tempfile::NamedTempFile;
+
+pub const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
+const COLLECTION_LIMIT: usize = 4 * 1024 * 1024;
+const STORE_LIMIT: usize = 2 * COLLECTION_LIMIT + 128;
+const MAX_ENTRIES: usize = 64;
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    source: String,
+    arguments: Vec<(String, String)>,
+    enabled: bool,
+}
+
+impl Entry {
+    fn parse(&self) -> Result<ModuleOverlay, Error> {
+        if self.source.trim().is_empty() || self.arguments.len() > 128 { return Err(Error::Invalid); }
+        let mut args = BTreeMap::new();
+        for (key, value) in &self.arguments {
+            if key.trim().is_empty() || key.len() > 128 || value.len() > 4096 || value.contains(['\r', '\n'])
+                || args.insert(key.clone(), value.clone()).is_some() { return Err(Error::Invalid); }
+        }
+        let overlay = parse(&self.source, &args).map_err(|_| Error::Invalid)?;
+        if args.keys().any(|key| !overlay.arguments.contains_key(key)) { return Err(Error::Invalid); }
+        Ok(overlay)
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Library {
+    entries: Vec<Entry>,
+    previous: Option<Vec<Entry>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
+enum Action {
+    List,
+    Add { source: String, #[serde(default)] arguments: Vec<(String, String)> },
+    Update { index: usize, source: String, #[serde(default)] arguments: Vec<(String, String)> },
+    Enable { index: usize, enabled: bool },
+    Move { index: usize, to: usize },
+    Remove { index: usize },
+    Rollback,
+    Render,
+}
+
+impl Library {
+    fn change(&mut self, action: Action) -> Result<(), Error> {
+        let list = &mut self.entries;
+        let len = list.len();
+        match action {
+            Action::Add { source, arguments } if len < MAX_ENTRIES => {
+                list.push(Entry { source, arguments, enabled: false });
+            }
+            Action::Update { index, source, arguments } if index < len => {
+                list[index] = Entry { source, arguments, enabled: list[index].enabled };
+            }
+            Action::Enable { index, enabled } if index < len => list[index].enabled = enabled,
+            Action::Move { index, to } if index < len && to < len => {
+                let entry = list.remove(index);
+                list.insert(to, entry);
+            }
+            Action::Remove { index } if index < len => { list.remove(index); }
+            Action::Rollback => *list = self.previous.take().ok_or(Error::MissingCheckpoint)?,
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= STORE_LIMIT as u64 => {}
+        Ok(_) => return Err(Error::Invalid),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Io),
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path).and_then(|f| f.take(STORE_LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| Error::Io)?;
+    if bytes.len() > STORE_LIMIT { return Err(Error::Invalid); }
+    Ok(Some(bytes))
+}
+
+fn store(path: &Path, before: Option<&[u8]>, library: &Library) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(library).map_err(|_| Error::Invalid)?;
+    if bytes.len() > STORE_LIMIT { return Err(Error::Invalid); }
+    let mut tmp = NamedTempFile::new_in(path.parent().ok_or(Error::Invalid)?).map_err(|_| Error::Io)?;
+    tmp.write_all(&bytes).and_then(|_| tmp.as_file().sync_all()).map_err(|_| Error::Io)?;
+    if read(path)?.as_deref() != before { return Err(Error::Conflict); }
+    if before.is_none() {
+        tmp.persist_noclobber(path).map_err(|e| if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::Conflict
+        } else { Error::Io })?;
+    } else {
+        tmp.persist(path).map_err(|_| Error::Io)?;
+    }
+    if read(path)?.as_deref() != Some(bytes.as_slice()) { return Err(Error::Conflict); }
+    Ok(())
+}
+
+fn review(entries: &[Entry], source: &str) -> Result<(Vec<Value>, Option<String>), Error> {
+    let mut ir = import_clash_yaml(source).map_err(|_| Error::Invalid)?;
+    let mut hosts: HashSet<String> = ir.dns.hosts.keys().map(|s| s.trim_end_matches('.').to_ascii_lowercase()).collect();
+    let mut selectors: HashSet<_> = ir.rules.iter().map(|r| r.selector_line()).collect();
+    let mut active = Vec::new();
+    let mut rows = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let overlay = entry.parse()?;
+        let mut duplicate = 0;
+        let mut overrides = 0;
+        if entry.enabled {
+            for rule in &overlay.rules {
+                if !selectors.insert(rule.selector_line()) { duplicate += 1; }
+            }
+            for host in overlay.hosts.keys() {
+                if !hosts.insert(host.trim_end_matches('.').to_ascii_lowercase()) { overrides += 1; }
+            }
+        }
+        rows.push(json!({"index":index, "enabled":entry.enabled, "format":overlay.format,
+            "digest":hex::encode(digest(&SHA256, entry.source.as_bytes()).as_ref()),
+            "arguments":entry.arguments.len(), "rules":overlay.rules.len(), "hosts":overlay.hosts.len(),
+            "host_overrides":overrides, "duplicate_rule_selectors":duplicate,
+            "deferred":overlay.deferred, "mitm_hostnames":overlay.mitm_hostnames.len()}));
+        if entry.enabled { active.push(overlay); }
+    }
+    if active.is_empty() { return Ok((rows, None)); }
+    apply(&mut ir, &active).map_err(|_| Error::Rejected)?;
+    let mut patch = json!({});
+    if active.iter().any(|o| !o.rules.is_empty()) {
+        patch["rules"] = Value::Array(ir.rules.iter().map(|r| Value::String(r.to_clash_line())).collect());
+    }
+    if active.iter().any(|o| !o.hosts.is_empty()) {
+        cn_dns::configured::validate_host_overrides(&ir.dns).map_err(|_| Error::Rejected)?;
+        patch["hosts"] = json!(ir.dns.hosts);
+    }
+    if patch.as_object().is_some_and(|map| map.is_empty()) { return Ok((rows, None)); }
+    let rendered = render_clash(source, &patch).map_err(|_| Error::Invalid)?;
+    if rendered.len() > MAX_PROFILE_BYTES || import_clash_yaml(&rendered).map_err(|_| Error::Rejected)? != ir {
+        return Err(Error::Rejected);
+    }
+    Ok((rows, Some(rendered)))
+}
+
+/// Only a confirmed Render produces private bytes. Never include them in a status report.
+pub struct Response {
+    pub report: Value,
+    pub profile: Option<String>,
+}
+
+pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -> Result<Response, Error> {
+    if !dir.is_absolute() || !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        || !(1..=MAX_PROFILE_BYTES).contains(&profile.len()) || !(1..=REQUEST_LIMIT).contains(&raw.len()) {
+        return Err(Error::Invalid);
+    }
+    let source = std::str::from_utf8(profile).map_err(|_| Error::Invalid)?;
+    let action: Action = serde_json::from_slice(raw).map_err(|_| Error::Invalid)?;
+    let path = dir.join("modules.json");
+    let _lock = lock_settings(&path, None).map_err(|e| if e == "settings busy" { Error::Busy } else { Error::Io })?;
+    let before = read(&path)?;
+    let mut library: Library = match &before {
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?,
+        None => Library::default(),
+    };
+    let list = matches!(action, Action::List);
+    let render = matches!(action, Action::Render);
+    if list && expected.is_some() { return Err(Error::Invalid); }
+    if !list && !render {
+        library.change(action)?;
+    }
+    if library.entries.len() > MAX_ENTRIES || serde_json::to_vec(&library.entries).map_err(|_| Error::Invalid)?.len() > COLLECTION_LIMIT {
+        return Err(Error::Invalid);
+    }
+    let (rows, rendered) = review(&library.entries, source)?;
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"cn-module-library-v1");
+    for bytes in [before.as_deref().unwrap_or_default(), profile, raw, rendered.as_deref().unwrap_or(source).as_bytes()] {
+        hash.update(digest(&SHA256, bytes).as_ref());
+    }
+    let revision = hex::encode(hash.finish().as_ref());
+    let mut output = None;
+    let status = if let Some(expected) = expected {
+        if revision != expected { return Err(Error::Conflict); }
+        if render {
+            output = Some(rendered.unwrap_or_else(|| source.to_owned()));
+            "rendered"
+        } else {
+            let previous = match &before {
+                Some(bytes) => serde_json::from_slice::<Library>(bytes).map_err(|_| Error::Invalid)?.entries,
+                None => Vec::new(),
+            };
+            if previous == library.entries { return Err(Error::Invalid); }
+            library.previous = Some(previous);
+            store(&path, before.as_deref(), &library)?;
+            "saved"
+        }
+    } else if list { "ok" } else { "preview" };
+    Ok(Response { report: json!({"status":status,"revision":revision,"entries":rows,
+        "can_rollback":library.previous.is_some(),"applied":false}), profile:output })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_or_stale_module_changes_leave_the_reviewed_collection_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = |input: Value, revision: Option<&str>| {
+            request(dir.path(), b"rules: ['MATCH,DIRECT']", input.to_string().as_bytes(), revision)
+        };
+        let save = |input: Value| {
+            let preview = call(input.clone(), None).unwrap();
+            call(input, preview.report["revision"].as_str()).unwrap().report
+        };
+        let saved = save(json!({"op":"add","source":"[Rule]\nDOMAIN,a.test,DIRECT"}));
+        let old = saved["entries"][0]["digest"].clone();
+        save(json!({"op":"enable","index":0,"enabled":true}));
+        let update = json!({"op":"update","index":0,"source":"[Rule]\nDOMAIN,a.test,REJECT"});
+        let preview = call(update.clone(), None).unwrap();
+        let file = dir.path().join("modules.json");
+        let bytes = fs::read(&file).unwrap();
+        for bad in [json!({"op":"update","index":0,"source":"[Rule]\nDOMAIN,a.test,missing"}),
+            json!({"op":"add","source":"[Rule]\nMATCH,DIRECT", "arguments":[["undeclared","value"]]}),
+            json!({"op":"add","source":"#!arguments=x:y", "arguments":[["x","one"],["x","two"]]}),
+            json!({"op":"move","index":0,"to":1}), json!({"op":"remove","index":2})] {
+            assert!(call(bad, None).is_err());
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+        }
+        let next = save(update.clone());
+        assert_eq!(next["entries"][0]["enabled"], true);
+        assert_ne!(next["entries"][0]["digest"], old);
+        assert!(matches!(call(update, preview.report["revision"].as_str()), Err(Error::Conflict)));
+        assert_eq!(save(json!({"op":"rollback"}))["entries"][0]["digest"], old);
+        assert_eq!(save(json!({"op":"enable","index":0,"enabled":false}))["entries"][0]["enabled"], false);
+        assert_eq!(save(json!({"op":"remove","index":0}))["entries"], json!([]));
+        let _held = lock_settings(&file, None).unwrap();
+        assert!(matches!(call(json!({"op":"list"}), None), Err(Error::Busy)));
+    }
+}

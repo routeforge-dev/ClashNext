@@ -95,8 +95,14 @@ fn substitute(input: &str, arguments: &BTreeMap<String, String>) -> Result<Strin
                 "argument contains a newline",
             ));
         }
+        if value.len() > MAX_MODULE_BYTES.saturating_sub(out.len()) {
+            return Err(error("module", "expanded module exceeds 1 MiB"));
+        }
         out.push_str(value);
         rest = &after[end + 3..];
+    }
+    if out.len() + rest.len() > MAX_MODULE_BYTES {
+        return Err(error("module", "expanded module exceeds 1 MiB"));
     }
     out.push_str(rest);
     Ok(out)
@@ -592,6 +598,14 @@ mod tests {
     use crate::clash::import_clash_yaml;
 
     const PROFILE: &str = "proxy-groups:\n  - {name: Proxy, type: select, proxies: [DIRECT]}\nrules:\n  - MATCH,Proxy\n";
+
+    #[test]
+    fn bound_the_expanded_module_even_when_the_last_bytes_are_literal() {
+        let args = BTreeMap::from([("name".to_owned(), "x".repeat(MAX_MODULE_BYTES / 2))]);
+        assert!(substitute("{{{name}}}{{{name}}}suffix", &args).is_err());
+        assert!(substitute("{{{name}}}{{{name}}}{{{name}}}", &args).is_err());
+        assert_eq!(substitute("{{{name}}}{{{name}}}", &args).unwrap().len(), MAX_MODULE_BYTES);
+    }
 
     #[test]
     fn surge_module_rules_hosts_mitm_arguments_and_deferred_sections() {

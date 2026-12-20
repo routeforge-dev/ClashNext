@@ -22,6 +22,69 @@ const SURGE_MODULE: &str = "#!name=Block sample ads\n#!arguments=policy:REJECT\n
 const EGERN_MODULE: &str = "name: Route video\nrules:\n  - domain_suffix:\n      match: video.example\n      policy: DIRECT\n";
 
 #[test]
+fn library_reviews_are_private_ordered_and_reversible_across_processes() {
+    use serde_json::json;
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("base.yaml");
+    let output = dir.path().join("effective.yaml");
+    fs::write(&source, PROFILE).unwrap();
+    let call = |action: &Value, revision: Option<&str>, render: bool, success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["module", "library", "--state-dir"]).arg(dir.path()).arg("--profile").arg(&source);
+        if let Some(rev) = revision { cmd.arg("--expect-revision").arg(rev); }
+        if render { cmd.arg("--output").arg(&output); }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(action.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert_eq!(result.status.success(), success, "{}", String::from_utf8_lossy(&result.stderr));
+        for bytes in [&result.stdout, &result.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("private.example") && !text.contains("video.example"));
+        }
+        if !success { assert!(result.stdout.is_empty()); return Value::Null; }
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let preview = |action: &Value| call(action, None, false, true);
+    let commit = |action: &Value| {
+        let candidate = preview(action);
+        call(action, candidate["revision"].as_str(), false, true)
+    };
+    let add = json!({"op":"add", "source":"#!arguments=policy:REJECT\n[Rule]\nDOMAIN-SUFFIX,video.example,{{{policy}}}\nDOMAIN,private.example,REJECT\n[Script]\nx=ignored",
+        "arguments":[["policy","REJECT"]]});
+    let old = preview(&add);
+    assert!(!dir.path().join("modules.json").exists());
+    let saved = commit(&add);
+    assert_eq!(saved["entries"][0]["enabled"], false);
+    assert_eq!(saved["entries"][0]["deferred"]["Script"], 1);
+    call(&add, old["revision"].as_str(), false, false);
+    let enable = json!({"op":"enable", "index":0,"enabled":true});
+    let reviewed = preview(&enable);
+    fs::write(&source, format!("# changed\n{PROFILE}")).unwrap();
+    call(&enable, reviewed["revision"].as_str(), false, false);
+    fs::write(&source, PROFILE).unwrap();
+    assert_eq!(commit(&enable)["entries"][0]["duplicate_rule_selectors"], 1);
+    commit(&json!({"op":"add","source":EGERN_MODULE}));
+    commit(&json!({"op":"enable","index":1,"enabled":true}));
+    let render = json!({"op":"render"});
+    let prior = preview(&render);
+    let moved = commit(&json!({"op":"move","index":1,"to":0}));
+    assert_eq!(moved["entries"][1]["digest"], saved["entries"][0]["digest"]);
+    call(&render, prior["revision"].as_str(), true, false);
+    assert!(!output.exists());
+    let current = preview(&render);
+    call(&render, current["revision"].as_str(), true, true);
+    assert_eq!(cn_ir::clash::import_clash_yaml(&fs::read_to_string(&output).unwrap()).unwrap().rules[0].target, "REJECT");
+    commit(&json!({"op":"rollback"}));
+    let restored = preview(&render);
+    call(&render, restored["revision"].as_str(), true, false);
+    fs::remove_file(&output).unwrap();
+    call(&render, restored["revision"].as_str(), true, true);
+    assert_eq!(cn_ir::clash::import_clash_yaml(&fs::read_to_string(&output).unwrap()).unwrap().rules[0].target, "DIRECT");
+    assert_eq!(fs::read_to_string(source).unwrap(), PROFILE);
+}
+
+#[test]
 fn module_inspect_apply_priority_and_explain() {
     let dir =
         TempDir(std::env::temp_dir().join(format!("clashnext-modules-{}", std::process::id())));
