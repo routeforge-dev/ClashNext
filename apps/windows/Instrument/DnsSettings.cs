@@ -101,7 +101,7 @@ public sealed partial class MainWindow
             "sniffer.enable" => ("合成配置中的嗅探开关，不开启系统接管。", ""),
             "sniffer.protocols" => ("tls、http 至少选一项，用英文逗号分隔。", "tls, http"),
             "sniffer.skip-domain" => ("每行一个域名，最多 128 项，每项最多 255 字节。[] 表示空列表。", "example.org"),
-            "tun.mtu" => ("1280 至 9000，仅合成候选。Windows 双栈 Wintun 仍固定为 1500。", "1500"),
+            "tun.mtu" => ("1280 至 9000。启用 Wintun 后应用并核对双栈 MTU；未在本机覆写时使用 1500。", "1500"),
             "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" =>
                 ("仅合成候选，不改变 Windows 路由或接口。启用 Wintun 仍需单独确认。", ""),
             "dns.default-nameserver" => ("引导解析使用 IP 地址，每行一个或用英文逗号分隔。", "127.0.0.1:5353"),

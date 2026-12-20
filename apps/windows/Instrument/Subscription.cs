@@ -103,6 +103,118 @@ public sealed partial class MainWindow
             return StrictUtf8.GetString(bytes, 0, start) + value + StrictUtf8.GetString(bytes, end, bytes.Length - end);
         });
 
+    private sealed record RulePage(string Draft, int Offset, int Total, List<string> Rows);
+
+    private Task<RulePage> ReadRules(string draft, int offset) => WithDraft(draft, async (path, bytes) =>
+    {
+        var result = await ToolInput(StrictUtf8.GetBytes(FormattableString.Invariant($"{offset}")),
+            "profile", "patch", "--profile", path, "--field", "rule.list", "--value-stdin");
+        int total = result["total"]!.GetValue<int>();
+        var entries = result["rules"]!.AsArray();
+        if (offset < 0 || total < offset || total > bytes.Length || entries.Count != Math.Min(32, total - offset) ||
+            (int?)result["next"] != (offset + entries.Count < total ? offset + entries.Count : (int?)null))
+            throw new InvalidDataException();
+        var rows = new List<string>(entries.Count);
+        foreach (var range in entries) rows.Add(RuleSplice.Slice(bytes, range));
+        return new RulePage(draft, offset, total, rows);
+    });
+
+    private async Task<string> ChangeRule(RulePage page, string draft, string action, int index, string value)
+    {
+        if (page.Draft != draft || index < 0 || index > page.Total || (action != "insert" && index == page.Total) ||
+            StrictUtf8.GetByteCount(value) is < 1 or > 1024) throw new InvalidDataException();
+        if (action == "replace") return await PatchDraft(draft, FormattableString.Invariant($"rule.{index}"), value);
+        if (action is not ("move" or "insert" or "delete")) throw new InvalidDataException();
+        return await WithDraft(draft, async (path, bytes) =>
+        {
+            var plan = await ToolInput(StrictUtf8.GetBytes(value), "profile", "patch", "--profile", path,
+                "--field", FormattableString.Invariant($"rule.{action}.{index}"), "--value-stdin");
+            if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
+            return RuleSplice.Apply(bytes, plan);
+        });
+    }
+
+    private async Task<string> EditRules(string draft)
+    {
+        var rows = new ListView { Height = 190, SelectionMode = ListViewSelectionMode.Single };
+        var action = new ComboBox { Header = "操作", ItemsSource = new[] { "在前面插入", "追加到末尾", "替换", "删除", "移动" }, SelectedIndex = 0 };
+        var value = new TextBox { Header = "新规则", IsSpellCheckEnabled = false, IsTextPredictionEnabled = false,
+            PlaceholderText = "DOMAIN,example.org,DIRECT", MaxLength = 1024 };
+        var to = new NumberBox { Header = "移动后的序号（从 1 开始）", Minimum = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var back = new Button { Content = "上一页" };
+        var next = new Button { Content = "下一页" };
+        var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { back, next, count } };
+        var panel = new StackPanel { Spacing = 8, Children = { toolbar, rows, action, value, to, note } };
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "编辑规则草稿",
+            Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "写入草稿", SecondaryButtonText = "撤销",
+            CloseButtonText = "返回编辑器", DefaultButton = ContentDialogButton.Close };
+        int offset = 0, requested = 0;
+        var undo = new Stack<(string Draft, int Offset)>();
+        back.Click += (_, _) => { requested = offset - 32; dialog.Hide(); };
+        next.Click += (_, _) => { requested = offset + 32; dialog.Hide(); };
+        void Options()
+        {
+            value.Visibility = action.SelectedIndex is 0 or 1 or 2 ? Visibility.Visible : Visibility.Collapsed;
+            to.Visibility = action.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        action.SelectionChanged += (_, _) => Options();
+        Options();
+        while (true)
+        {
+            RulePage page;
+            try { page = await ReadRules(draft, requested); }
+            catch (Exception) when (undo.Count > 0)
+            {
+                (draft, requested) = undo.Pop();
+                note.Text = "无法重新读取规则，已撤销上一步。";
+                continue;
+            }
+            offset = requested;
+            var labels = new List<string>();
+            foreach (string rule in page.Rows) labels.Add($"{offset + labels.Count + 1} · {rule}");
+            rows.ItemsSource = labels;
+            rows.SelectedIndex = labels.Count == 0 ? -1 : 0;
+            count.Text = page.Total == 0 ? "空列表" : $"{offset + 1}–{offset + labels.Count} / {page.Total}";
+            back.IsEnabled = offset > 0;
+            next.IsEnabled = offset + labels.Count < page.Total;
+            dialog.IsSecondaryButtonEnabled = undo.Count > 0;
+            var result = await dialog.ShowAsync();
+            if (requested != offset) continue;
+            if (result == ContentDialogResult.None) return draft;
+            if (result == ContentDialogResult.Secondary)
+            {
+                (draft, requested) = undo.Pop();
+                note.Text = "已撤销。";
+                continue;
+            }
+            try
+            {
+                int index = offset + rows.SelectedIndex;
+                if (page.Total == 0 || action.SelectedIndex == 1) index = page.Total;
+                else if (rows.SelectedIndex < 0) throw new InvalidDataException();
+                string op = action.SelectedIndex switch { 2 => "replace", 3 => "delete", 4 => "move", _ => "insert" };
+                int target = index;
+                if (op == "move")
+                {
+                    if (!double.IsFinite(to.Value) || to.Value != Math.Truncate(to.Value) || to.Value < 1 || to.Value > page.Total)
+                        throw new InvalidDataException();
+                    target = (int)to.Value - 1;
+                }
+                string input = op switch { "delete" => "delete", "move" => FormattableString.Invariant($"{target}"), _ => value.Text };
+                var changed = await ChangeRule(page, draft, op, index, input);
+                undo.Push((draft, offset));
+                draft = changed;
+                if (op == "delete") target = Math.Max(0, Math.Min(index, page.Total - 2));
+                requested = target / 32 * 32;
+                note.Text = "草稿已更新，返回后可预览差异。";
+                value.Text = "";
+            }
+            catch (Exception) { note.Text = "规则、序号或目标策略无效，或内容未变化。草稿未修改。"; }
+        }
+    }
+
     private static string FieldTitle(string path) => path.Split('.') switch
     {
         ["mode"] => "路由模式", ["mixed-port"] => "混合端口", ["allow-lan"] => "允许局域网访问",
@@ -223,9 +335,34 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "编辑本次配置副本",
             Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "预览差异", SecondaryButtonText = clash ? "写入草稿" : "",
             CloseButtonText = "放弃编辑", DefaultButton = ContentDialogButton.Close };
+        bool openRules = false;
+        if (clash)
+        {
+            var rules = new Button { Content = "编辑规则列表…" };
+            rules.Click += (_, _) => { if (!loading) { openRules = true; dialog.Hide(); } };
+            panel.Children.Insert(0, rules);
+        }
         while (true)
         {
             var result = await dialog.ShowAsync();
+            if (openRules)
+            {
+                openRules = false;
+                var prior = DraftText();
+                try
+                {
+                    var changed = await EditRules(prior);
+                    if (changed == prior) continue;
+                    if (prior != DraftText() || hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
+                    exact = changed;
+                    editor.Text = exact;
+                    displayed = editor.Text;
+                    editor.Header = "规则草稿已更新，尚未确认。";
+                    await LoadPage(0);
+                }
+                catch (Exception) { editor.Header = "规则读取失败。仅支持显式单行块列表或 rules: []，可继续编辑原文。"; }
+                continue;
+            }
             if (result == ContentDialogResult.None) return;
             var draft = DraftText();
             try
