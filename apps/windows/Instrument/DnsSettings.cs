@@ -187,7 +187,7 @@ public sealed partial class MainWindow
             DnsNote.Text = value == null ? "此项已恢复跟随订阅，待重连。" : "此项已保存，待重连。";
         }
         catch (OperationCanceledException) { DnsNote.Text = "校验超时，未保存。请重试。"; }
-        catch (LossyConversion) { DnsNote.Text = LossyNotice; }
+        catch (Exception error) when (Lossy(error)) { DnsNote.Text = LossyNotice; }
         catch (InvalidDataException) { DnsNote.Text = "未确认保存。请检查格式、重复域名或配置版本，必要时重新读取偏好。"; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { DnsNote.Text = "未确认保存。请检查文件权限或重新读取偏好。"; }

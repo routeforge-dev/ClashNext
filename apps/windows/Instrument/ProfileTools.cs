@@ -99,7 +99,8 @@ public sealed partial class MainWindow
     private static Task<JsonObject> Tool(params string[] arguments) => ToolInput(null, arguments);
 
     private const string LossyNotice = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。";
-    private sealed class LossyConversion : InvalidDataException { }
+    // Every other tool failure carries the default message, so existing handlers see the same exception type.
+    private static bool Lossy(Exception error) => error is InvalidDataException && error.Message == LossyNotice;
 
     // Stderr may name local paths. Only whether it carries the fixed refusal text leaves this method.
     private static async Task<bool> RefusedAsLossy(Stream errors, CancellationToken token)
@@ -139,7 +140,7 @@ public sealed partial class MainWindow
                 output.Write(buffer, 0, count);
             }
             await child.WaitForExitAsync(timeout.Token); bool lossy = await errors;
-            if (child.ExitCode != 0) throw lossy ? new LossyConversion() : new InvalidDataException();
+            if (child.ExitCode != 0) throw lossy ? new InvalidDataException(LossyNotice) : new InvalidDataException();
             output.Position = 0; return JsonNode.Parse(output)!.AsObject();
         }
         finally { if (!child.HasExited) child.Kill(true); }
