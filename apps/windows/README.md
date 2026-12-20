@@ -4,7 +4,9 @@ The x64 portable client targets Windows 10 build 19041 and later. Extract the co
 
 ## Runtime and observations
 
-The console launches its adjacent `cn.exe proxy serve` in a kill-on-close Windows job and waits for the child’s ready message. Both sockets bind to ephemeral IPv4 loopback ports. The app uses a fresh bearer token for the HTTP controller and bypasses the system proxy for these requests.
+The console launches its adjacent `cn.exe proxy serve` in a kill-on-close Windows job and waits for the child’s ready message. Both sockets bind to IPv4 loopback. The HTTP controller uses an ephemeral port and a fresh bearer token, bypassing the system proxy.
+
+While disconnected, open **设置 → 本机覆写** to select a mixed port, log level, sniffing options, TUN preferences or advanced DNS settings. **预览合成** checks the candidate without writing or starting anything. **保存此项** persists just that preference; **此项跟随订阅** removes it. A temporary port takes precedence over the saved port (0 requests automatic allocation). Check the connected listener for the actual address. Windows Wintun still uses MTU 1500 and its own routing and interface selection; TUN overrides are configuration candidates only. Saving a takeover choice does not authorize system changes.
 
 The window and tray share the selected profile’s SHA-256 prefix, current mode, group selection and traffic rates. The window reads the v2 snapshot every two seconds. The active chain comes from an active connection. An em dash indicates a missing observation. Rule evaluation duration is unavailable in the contract. A target trace shows the live controller’s routing decision for that input. Raw profiles, paths, controller diagnostics and bearer tokens are excluded from telemetry. Custom group and node names use stable display aliases so credentials embedded in a name stay private.
 

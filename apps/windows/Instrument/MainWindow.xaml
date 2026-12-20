@@ -335,9 +335,23 @@
                           MinHeight="44" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
                   <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
                 </ComboBox>
-                <TextBlock Text="// DNS SETTINGS" Style="{StaticResource Eyebrow}" Margin="0,8,0,0"/>
-                <ComboBox x:Name="DnsField" Header="高级 DNS 选项" CornerRadius="0" MinHeight="44" SelectedIndex="0"
-                          AutomationProperties.Name="高级 DNS 选项" SelectionChanged="DnsFieldChanged">
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// LOCAL OVERRIDES" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="端口、日志、嗅探、TUN 与高级 DNS" Style="{StaticResource Section}" TextWrapping="Wrap"/>
+                <ComboBox x:Name="DnsField" Header="本机覆写" CornerRadius="0" MinHeight="44" SelectedIndex="0"
+                          AutomationProperties.Name="本机覆写" SelectionChanged="DnsFieldChanged">
+                  <ComboBoxItem Content="混合端口" Tag="mixed-port"/>
+                  <ComboBoxItem Content="日志级别" Tag="log-level"/>
+                  <ComboBoxItem Content="启用嗅探" Tag="sniffer.enable"/>
+                  <ComboBoxItem Content="嗅探协议" Tag="sniffer.protocols"/>
+                  <ComboBoxItem Content="跳过嗅探的域名" Tag="sniffer.skip-domain"/>
+                  <ComboBoxItem Content="TUN / MTU" Tag="tun.mtu"/>
+                  <ComboBoxItem Content="TUN / 自动路由" Tag="tun.auto-route"/>
+                  <ComboBoxItem Content="TUN / 自动检测接口" Tag="tun.auto-detect-interface"/>
+                  <ComboBoxItem Content="TUN / 严格路由" Tag="tun.strict-route"/>
                   <ComboBoxItem Content="DNS 上游" Tag="dns.nameserver"/>
                   <ComboBoxItem Content="直连上游" Tag="dns.direct-nameserver"/>
                   <ComboBoxItem Content="引导解析服务器" Tag="dns.default-nameserver"/>
@@ -349,6 +363,8 @@
                   <ComboBoxItem Content="回环监听地址" Tag="dns.listen"/>
                 </ComboBox>
                 <TextBlock x:Name="DnsOrigin" Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <ComboBox x:Name="LocalChoice" CornerRadius="0" MinHeight="44" Visibility="Collapsed"
+                          PlaceholderText="选择覆写值" SelectionChanged="LocalChoiceChanged"/>
                 <TextBox x:Name="DnsUpstream" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AcceptsReturn="True"
                          MinHeight="68" MaxHeight="180" CornerRadius="0" TextWrapping="Wrap" TextChanging="DnsTextChanging"/>
                 <TextBlock x:Name="DnsHint" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
@@ -356,7 +372,10 @@
                   <Button x:Name="DnsSave" Content="保存此项" Style="{StaticResource PrimaryButton}" Click="SaveDns"/>
                   <Button x:Name="DnsClear" Content="此项跟随订阅" Style="{StaticResource CutButton}" Click="ClearDns"/>
                 </StackPanel>
-                <Button x:Name="DnsDiscard" Content="重新读取偏好" Style="{StaticResource CutButton}" Click="DiscardDns"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="LocalPreview" Content="预览合成" Style="{StaticResource CutButton}" Click="PreviewLocal"/>
+                  <Button x:Name="DnsDiscard" Content="重新读取偏好" Style="{StaticResource CutButton}" Click="DiscardDns"/>
+                </StackPanel>
                 <TextBlock x:Name="DnsStatus" Style="{StaticResource Reading}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock x:Name="DnsNote" Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>

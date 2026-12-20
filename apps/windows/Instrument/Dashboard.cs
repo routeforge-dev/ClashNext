@@ -85,7 +85,7 @@ public sealed partial class MainWindow
 
     // Settings › 接管方式: 0 = local port only, 1 = also take over the WinINet system proxy.
     // Picking a radio button is a draft; SaveTakeover applies it.
-    private static string TakeoverFile => Path.Combine(GuardClient.StateDirectory, "takeover");
+    private string TakeoverFile => Path.Combine(smoke ? smokeDirectory : GuardClient.StateDirectory, "takeover");
     private static readonly string[] TakeoverScopes =
     {
         "范围：只有手动指向本地端口的应用。不接管整台电脑。",
@@ -96,9 +96,9 @@ public sealed partial class MainWindow
     private bool SystemProxyTakeover => takeover == 1;
     private void LoadTakeover()
     {
-        try { if (!smoke && File.Exists(TakeoverFile)) int.TryParse(File.ReadAllText(TakeoverFile), out takeover); }
+        takeover = 0;
+        try { if (File.Exists(TakeoverFile) && File.ReadAllText(TakeoverFile) == "1") takeover = 1; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        takeover = Math.Clamp(takeover, 0, 1);
         TakeoverChoice.SelectedIndex = takeover;
         PaintTakeover();
         takeoverReady = true;
@@ -116,28 +116,19 @@ public sealed partial class MainWindow
         QuickTun.IsEnabled = CanToggleTun;
         TunAvailability.Text = runtime.TunActive ? "Wintun 双栈已启用" : tunReason ?? "Wintun 双栈预检通过";
         bool changed = draft != takeover;
-        TakeoverSave.IsEnabled = changed && !busy;
-        TakeoverDraftNote.Text = !changed ? "" : hadRuntime ? "保存后会断开并用新方式重新连接，约 2 秒中断。" : "保存后下次连接生效。";
+        TakeoverChoice.IsEnabled = !busy && !hadRuntime;
+        TakeoverSave.IsEnabled = changed && TakeoverChoice.IsEnabled;
+        TakeoverDraftNote.Text = hadRuntime ? "断开后可修改接管方式。" : "仅保存下次连接偏好，启用系统代理仍需确认。";
     }
     private void DraftTakeover(object sender, SelectionChangedEventArgs e)
     {
         if (takeoverReady) PaintTakeover();
     }
-    private async void SaveTakeover(object sender, RoutedEventArgs e) => await Action(async () =>
+    private void SaveTakeover(object sender, RoutedEventArgs e)
     {
-        int draft = TakeoverChoice.SelectedIndex;
-        if (draft < 0 || draft == takeover) return;
-        bool wasLive = hadRuntime;
-        if (wasLive)
-        {
-            var confirm = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "断开并重新连接？",
-                Content = "切换接管方式会中断当前连接约 2 秒。", PrimaryButtonText = "断开并重连", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) { TakeoverChoice.SelectedIndex = takeover; PaintTakeover(); return; }
-            await StopConnection();
-        }
-        StoreTakeover(draft);
-        if (wasLive) await StartConnection();
-    });
+        if (!TakeoverSave.IsEnabled || hadRuntime || runtime.Running || busy || quitting) return;
+        StoreTakeover(TakeoverChoice.SelectedIndex);
+    }
 
     internal string QuickTakeoverTitle => guard.Active || (!smoke && GuardClient.Pending)
         ? "恢复为仅本地端口" : !runtime.Running && SystemProxyTakeover ? "切换到仅本地端口" : "切换到系统代理";
@@ -146,7 +137,16 @@ public sealed partial class MainWindow
     {
         takeover = value;
         TakeoverChoice.SelectedIndex = value;
-        try { if (!smoke) File.WriteAllText(TakeoverFile, takeover.ToString()); }
+        try
+        {
+            var directory = Path.GetDirectoryName(TakeoverFile)!;
+            Directory.CreateDirectory(directory);
+            var staging = Path.Combine(directory, Path.GetRandomFileName());
+            using (var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                file.WriteByte((byte)('0' + value));
+            try { File.Move(staging, TakeoverFile, true); }
+            finally { File.Delete(staging); }
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice.Text = "本次接管方式已应用，无法保存偏好。"; }
         PaintTakeover();
     }

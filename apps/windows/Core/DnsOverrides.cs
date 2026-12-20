@@ -29,6 +29,13 @@ public sealed class DnsOverrides
             "mode" => Text(value) is "rule" or "global" or "direct",
             "log-level" => Text(value) is "silent" or "error" or "warning" or "info" or "debug",
             "mixed-port" => value?.GetValue<int>() is > 0 and <= 65535,
+            "tun.mtu" => value?.GetValue<int>() is >= 1280 and <= 9000,
+            "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" =>
+                value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
+            "sniffer.protocols" => value is JsonArray protocols && protocols.Count is 1 or 2 &&
+                protocols.All(item => Text(item) is "tls" or "http"),
+            "sniffer.skip-domain" => value is JsonArray domains && domains.Count <= 128 &&
+                domains.All(item => System.Text.Encoding.UTF8.GetByteCount(Text(item)) <= 255),
             "dns.enable" or "dns.ipv6" or "ipv6" or "dns.x-clashnext-exclude-simple-hostnames" =>
                 value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
             "dns.enhanced-mode" => Text(value) is "fake-ip" or "redir-host",
@@ -54,9 +61,14 @@ public sealed class DnsOverrides
             {
                 value = key switch
                 {
+                    "mixed-port" or "tun.mtu" => text.All(char.IsAsciiDigit) && int.TryParse(text, out int number)
+                        ? JsonValue.Create(number) : throw new InvalidDataException(),
+                    "log-level" => JsonValue.Create(text),
+                    "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" or
                     "dns.enable" or "dns.ipv6" or "ipv6" or "dns.x-clashnext-exclude-simple-hostnames" =>
                         text switch { "true" => JsonValue.Create(true), "false" => JsonValue.Create(false), _ => throw new InvalidDataException() },
                     "hosts" or "dns.nameserver-policy" => JsonNode.Parse(text),
+                    "sniffer.protocols" or "sniffer.skip-domain" or
                     "dns.nameserver" or "dns.direct-nameserver" or "dns.default-nameserver" or "dns.fake-ip-filter" =>
                         text.StartsWith('[') && text.EndsWith(']') ? JsonNode.Parse(text) :
                         JsonSerializer.SerializeToNode(text.ReplaceLineEndings(",").Split(',', StringSplitOptions.TrimEntries)),
@@ -90,7 +102,8 @@ public sealed class DnsOverrides
         if (value is JsonArray items)
         {
             if (key != "dns.fake-ip-filter" && items.Any(item => PrivateEndpoint(Text(item)))) return null;
-            if (items.Count == 0 || items.Any(item => Text(item).Contains(','))) return items.ToJsonString();
+            if (items.Count == 0 || items.Any(item => Text(item).Contains(',') || Text(item).Trim() != Text(item) ||
+                (key == "sniffer.skip-domain" && Text(item).StartsWith('[')))) return items.ToJsonString();
             return string.Join(", ", items.Select(Text));
         }
         if (key == "dns.nameserver-policy" && value.AsObject().Any(item => PrivateEndpoint(Text(item.Value))))
