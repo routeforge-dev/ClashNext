@@ -714,6 +714,30 @@ class FixtureInstrumentation : Instrumentation() {
             model.loadFields(32, stale)
             model.patchDraft("rule.0", "MATCH,DIRECT", stale)
             check(model.fieldPage == null && model.draft == manual && !model.busy)
+            model.updateDraft(paged)
+            model.loadRules()
+        }
+        awaitIdle()
+        lateinit var staleRules: RulePage
+        runOnMainSync {
+            staleRules = checkNotNull(model.rulePage)
+            check(staleRules.next == 32 && staleRules.total == 33)
+            model.loadRules(32, staleRules)
+        }
+        awaitIdle()
+        runOnMainSync {
+            val last = checkNotNull(model.rulePage)
+            check(last.next == null && last.rows.single() == "DOMAIN,private.example,DIRECT")
+            model.editRule(last, RuleAction.Delete, 32)
+        }
+        awaitIdle()
+        runOnMainSync {
+            check(model.rulePage?.total == 32 && model.rulePage?.offset == 0)
+            model.undoLastField()
+            check(model.draft == paged && model.rulePage == null)
+            model.updateDraft(manual)
+            model.editRule(staleRules, RuleAction.Delete, 0)
+            check(model.draft == manual && !model.feedback.contains("private") && model.comparison == null)
         }
         for (apply in listOf(false, true)) {
             runOnMainSync {
@@ -822,6 +846,32 @@ class FixtureInstrumentation : Instrumentation() {
         check(current.readBytes().contentEquals(changed))
         check(NativeProfile.save(location, initial, byteArrayOf()) == null)
         check(!java.io.File(dir, "last-applied.yaml").exists())
+    }
+
+    private fun exerciseRules() {
+        val header = "# 样例\r\nsecret: private\r\nrules: # keep\r\n"
+        val first = "  - 'DOMAIN,one.test,DIRECT' # 标签"
+        val last = "  - MATCH,REJECT"
+        val source = "$header$first\r\n$last"
+        val page = RulePage.read(source)
+        check(page.rows == listOf("DOMAIN,one.test,DIRECT", "MATCH,REJECT"))
+        val moved = page.edit(RuleAction.Move, 0, "1")
+        check(moved == "$header$last\r\n$first")
+        check(RulePage.read(moved).edit(RuleAction.Move, 1, "0") == source)
+        val inserted = page.edit(RuleAction.Insert, 1, "DOMAIN,two.test,DIRECT")
+        check(inserted == "$header$first\r\n  - 'DOMAIN,two.test,DIRECT'\r\n$last")
+        check(RulePage.read(inserted).edit(RuleAction.Delete, 1, "") == source)
+        check(page.edit(RuleAction.Replace, 1, "MATCH,DIRECT") == source.replace("MATCH,REJECT", "MATCH,DIRECT"))
+        val one = RulePage.read("rules: # keep\n  - MATCH,DIRECT\n")
+        val empty = one.edit(RuleAction.Delete, 0, "")
+        check(empty == "rules: [] # keep\n")
+        check(RulePage.read(empty).edit(RuleAction.Insert, 0, "MATCH,REJECT") == "rules: # keep\n  - 'MATCH,REJECT'\n")
+        check(runCatching { page.edit(RuleAction.Insert, 0, "MATCH,missing") }.isFailure)
+        check(runCatching { page.edit(RuleAction.Move, 0, "2") }.isFailure)
+        check(runCatching { RulePage.read("rules: ['MATCH,DIRECT']") }.isFailure)
+        val split = org.json.JSONObject("""{"start":0,"end":0,"parts":[{"start":1,"end":3}]}""")
+        check(runCatching { applyRulePlan("界".encodeToByteArray(), split) }.isFailure)
+        android.util.Log.i("ClashNextVPN", "rule plans: UTF-8, CRLF, empty list, insert, replace, move and delete verified")
     }
 
     private fun exerciseFields() {
@@ -955,6 +1005,7 @@ class FixtureInstrumentation : Instrumentation() {
             exerciseUnderlay()
             exerciseRuntimePreferences()
             exerciseOverrides()
+            exerciseRules()
             exerciseModeRejection()
             exerciseLossyConversion()
             exerciseCron()
