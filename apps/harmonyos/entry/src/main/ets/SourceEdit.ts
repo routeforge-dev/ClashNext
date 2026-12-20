@@ -271,6 +271,182 @@ export class Selections {
   }
 }
 
+export interface ModuleAction {
+  op: string;
+  index?: number;
+  enabled?: boolean;
+  to?: number;
+  source?: string;
+  arguments?: string[][];
+}
+
+interface ModuleEntry {
+  index: number;
+  digest: string;
+  format: string;
+  enabled: boolean;
+  arguments: number;
+  rules: number;
+  hosts: number;
+  host_overrides: number;
+  duplicate_rule_selectors: number;
+  deferred: Record<string, number>;
+  mitm_hostnames: number;
+}
+
+interface ModuleReport {
+  status: string;
+  applied: boolean;
+  revision: string;
+  can_rollback: boolean;
+  entries: ModuleEntry[];
+  profile?: string;
+}
+
+export interface ModuleRow {
+  index: number;
+  digest: string;
+  enabled: boolean;
+  summary: string;
+}
+
+export interface ModuleList {
+  revision: string;
+  rollback: boolean;
+  rows: ModuleRow[];
+}
+
+type ModuleCall = (operation: ArrayBuffer, expected: string) => string;
+
+export function importModule(source: string, args: string, index: number, encode: (s: string) => ArrayBuffer): ModuleAction {
+  if (!source.trim() || source.length > 1048576 || encode(source).byteLength > 1048576 || args.length > 2097152) {
+    throw new Error('invalid module');
+  }
+  const pairs: string[][] = [];
+  const names = new Set<string>();
+  if (args.length) {
+    for (const line of args.replace(/\r\n/g, '\n').split('\n')) {
+      const at = line.indexOf('=');
+      const name = line.slice(0, at).trim();
+      const value = line.slice(at + 1);
+      if (at < 1 || !name || names.has(name) || pairs.length >= 128 || encode(name).byteLength > 128 ||
+          encode(value).byteLength > 4096 || value.includes('\r')) throw new Error('invalid arguments');
+      names.add(name);
+      pairs.push([name, value]);
+    }
+  }
+  if (index === -1) return { op: 'add', source: source, arguments: pairs };
+  return { op: 'update', index: index, source: source, arguments: pairs };
+}
+
+function moduleCount(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('invalid module count');
+  return value;
+}
+
+function moduleRows(report: ModuleReport): ModuleList {
+  if (!Array.isArray(report.entries) || report.entries.length > 64 || typeof report.can_rollback !== 'boolean') {
+    throw new Error('invalid modules');
+  }
+  const rows = report.entries.map((entry: ModuleEntry, index: number): ModuleRow => {
+    if (entry.index !== index || typeof entry.enabled !== 'boolean' || !['surge', 'egern'].includes(entry.format) ||
+        !entry.deferred || typeof entry.deferred !== 'object' || Array.isArray(entry.deferred)) throw new Error('invalid module');
+    const digest = checkedScope(entry.digest);
+    const sections = Object.keys(entry.deferred);
+    let ignored = 0;
+    for (const section of sections) ignored += moduleCount(entry.deferred[section]);
+    const summary = `${index + 1}. ${entry.format} / ${digest.slice(0, 12)} / ${entry.enabled ? '已启用' : '已停用'}` +
+      `\n参数 ${moduleCount(entry.arguments)} / 规则 ${moduleCount(entry.rules)} / 主机 ${moduleCount(entry.hosts)}` +
+      `\n重复规则 ${moduleCount(entry.duplicate_rule_selectors)} / 主机覆盖 ${moduleCount(entry.host_overrides)}` +
+      `\n不生效 ${sections.length} 段 ${ignored} 项 / MITM 域名 ${moduleCount(entry.mitm_hostnames)}`;
+    return { index: index, digest: digest, enabled: entry.enabled, summary: summary };
+  });
+  return { revision: checkedScope(report.revision), rollback: report.can_rollback, rows: rows };
+}
+
+function moduleReport(json: string, status: string): ModuleReport {
+  const result = JSON.parse(json) as ModuleReport;
+  if (result.status === 'conflict' || result.status === 'busy' || result.status === 'no_history') throw new Error(result.status);
+  if (result.status !== status || result.applied !== false || (status !== 'rendered' && result.profile !== undefined)) {
+    throw new Error('invalid module report');
+  }
+  return result;
+}
+
+export function readModules(call: ModuleCall, encode: (s: string) => ArrayBuffer): ModuleList {
+  return moduleRows(moduleReport(call(encode('{"op":"list"}'), ''), 'ok'));
+}
+
+// The token covers the exact operation, base, collection and rendered bytes. Do not rebuild
+// the operation from editable fields on confirmation or keep private bytes in display rows.
+export class ModuleReview {
+  readonly preview: ModuleList;
+  readonly render: boolean;
+  private operation: ArrayBuffer;
+  private call: ModuleCall;
+  private encode: (s: string) => ArrayBuffer;
+  private active: boolean = true;
+
+  constructor(action: ModuleAction, current: ModuleList, call: ModuleCall, encode: (s: string) => ArrayBuffer) {
+    this.call = call;
+    this.encode = encode;
+    this.render = action.op === 'render';
+    this.operation = encode(JSON.stringify(action));
+    if (this.operation.byteLength > 2097152) throw new Error('invalid module request');
+    try {
+      this.preview = moduleRows(moduleReport(call(this.operation, ''), 'preview'));
+      // Reject an index selected before another writer reordered or replaced the collection.
+      if (readModules(call, encode).revision !== current.revision) throw new Error('conflict');
+    } catch (error) {
+      this.cancel();
+      throw error;
+    }
+  }
+
+  cancel(): void {
+    this.active = false;
+    new Uint8Array(this.operation).fill(0);
+  }
+
+  private confirm(status: string): ModuleReport {
+    if (!this.active) throw new Error('conflict');
+    const result = moduleReport(this.call(this.operation, this.preview.revision), status);
+    if (result.revision !== this.preview.revision) throw new Error('conflict');
+    return result;
+  }
+
+  save(): ModuleList {
+    if (this.render) throw new Error('invalid operation');
+    try {
+      this.confirm('saved');
+      const saved = readModules(this.call, this.encode);
+      if (JSON.stringify(saved.rows) !== JSON.stringify(this.preview.rows)) throw new Error('conflict');
+      return saved;
+    } finally {
+      this.cancel();
+    }
+  }
+
+  candidate(): ArrayBuffer {
+    if (!this.render) throw new Error('invalid operation');
+    const result = this.confirm('rendered');
+    if (typeof result.profile !== 'string' || !result.profile.trim()) throw new Error('invalid candidate');
+    const bytes = this.encode(result.profile);
+    if (bytes.byteLength > 8388608) throw new Error('invalid candidate');
+    return bytes;
+  }
+
+  saveCandidate(reviewed: ArrayBuffer, save: (bytes: ArrayBuffer) => void): void {
+    try {
+      const actual = this.candidate();
+      if (!sameBytes(actual, reviewed)) throw new Error('conflict');
+      save(actual);
+    } finally {
+      this.cancel();
+    }
+  }
+}
+
 interface SaveResult {
   status: string;
   revision: string;

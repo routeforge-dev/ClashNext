@@ -7,7 +7,7 @@ import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
-  SourceEdit } from '../SourceEdit';
+  checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
@@ -192,6 +192,17 @@ struct Index {
   @State vaultPassword: string = '';
   private session?: ProfileSession;
   private sourceScope: string = '';
+  @State showModules: boolean = false;
+  @State moduleList: ModuleList | null = null;
+  @State modulePreview: ModuleList | null = null;
+  @State moduleTitle: string = '';
+  @State moduleMessage: string = '';
+  @State moduleSource: string = '';
+  @State moduleArgs: string = '';
+  @State moduleTarget: number = -1;
+  @State moduleForm: boolean = false;
+  @State hasCandidate: boolean = false;
+  private moduleReview: ModuleReview | null = null;
   private sourceRevision: string = '';
   private launchId: string = '';
   @State selections: Selections | null = null;
@@ -259,11 +270,13 @@ struct Index {
 
   onPageHide(): void {
     this.clearCredentials();
+    this.clearModuleInput();
     clearInterval(this.timer);
   }
 
   aboutToDisappear(): void {
     this.clearCredentials();
+    this.clearModuleInput();
     clearInterval(this.timer);
   }
 
@@ -305,6 +318,7 @@ struct Index {
 
   private copyDir(slot: string): string {
     if (!slot) return this.managedDir();
+    if (slot.startsWith('@')) return this.context.filesDir + '/modules-' + checkedScope(slot.slice(1)) + '/candidate';
     if (!/^[a-z0-9_-]{1,48}$/.test(slot)) throw new Error('invalid slot');
     return this.context.filesDir + '/sync-' + slot;
   }
@@ -324,7 +338,8 @@ struct Index {
       });
   }
 
-  private reviewCopy(open: boolean, slot: string = ''): void {
+  private reviewCopy(open: boolean, slot: string = '', candidate: boolean = false): void {
+    if (slot.startsWith('@') && (!candidate || !open || slot !== '@' + this.sourceScope)) return;
     const current = this.session;
     if (this.editing || !this.offline() || (!open && (!current || current.sample || current.managed()))) return;
     try {
@@ -336,7 +351,7 @@ struct Index {
       if (!this.offline()) throw new Error('online');
       AlertDialog.show({
         title: open ? '打开托管副本？' : '新建托管副本？',
-        message: (slot ? `同步副本 / ${slot}\n` : '') + review + '\n' +
+        message: (candidate ? '本地模块候选副本\n' : slot ? `同步副本 / ${slot}\n` : '') + review + '\n' +
           (open ? '仅替换当前会话，不会自动连接。' : PLAINTEXT + '已有副本不会被覆盖。'),
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: open ? '确认打开' : '确认保存', action: () => {
@@ -346,7 +361,9 @@ struct Index {
               const session = ProfileSession.reopen(data, revisionOf, (): ArrayBuffer => this.readCopy(slot),
                 (): boolean => this.offline());
               this.openedSlot = slot;
-              this.publish(session, counts, selectionScope('copy', slot, hashText));
+              this.publish(session, counts, candidate ? hashText('module:' + slot) : selectionScope('copy', slot, hashText));
+              this.showModules = false;
+              this.clearModuleInput();
               this.feedback = '已离线打开托管副本。';
               this.showSync = false;
               this.clearCredentials();
@@ -388,7 +405,7 @@ struct Index {
       region: this.s3 ? this.region.trim() : '', bucket: this.s3 ? this.bucket.trim() : '',
       key: this.s3 ? this.objectKey.trim() : '', path_style: this.s3 && this.pathStyle
     };
-    if (!this.slot || !req.endpoint.startsWith('https://') || /[@?#]/.test(req.endpoint) ||
+    if (!/^[a-z0-9_-]{1,48}$/.test(this.slot) || !req.endpoint.startsWith('https://') || /[@?#]/.test(req.endpoint) ||
         !req.username || !req.secret || !req.password || (this.s3 && (!req.region || !req.bucket || !req.key))) {
       this.syncMessage = '请填写副本标识、无凭据的 HTTPS 地址、完整参数和口令。';
       return;
@@ -930,6 +947,114 @@ struct Index {
     }
   }
 
+  private clearModuleInput(): void {
+    this.moduleReview?.cancel();
+    this.moduleReview = null;
+    this.modulePreview = null;
+    this.moduleSource = '';
+    this.moduleArgs = '';
+    this.moduleTarget = -1;
+    this.moduleForm = false;
+  }
+
+  private moduleCall(): (request: ArrayBuffer, expected: string) => string {
+    const session = this.session;
+    const scope = checkedScope(this.sourceScope);
+    if (!session || session.sample || !this.offline()) throw new Error('offline');
+    const dir = this.context.filesDir + '/modules-' + scope;
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir);
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error('directory');
+    return (request: ArrayBuffer, expected: string): string => {
+      if (!this.showModules || this.editing || session !== this.session || scope !== this.sourceScope ||
+          !this.offline() || !sameBytes(session.data, this.currentSource())) throw new Error('conflict');
+      return core.moduleLibrary(dir, session.data, request, expected);
+    };
+  }
+
+  private loadModules(): void {
+    this.clearModuleInput();
+    this.showModules = true;
+    this.moduleList = null;
+    this.moduleMessage = '';
+    this.hasCandidate = false;
+    this.feedback = '';
+    try {
+      this.moduleList = readModules(this.moduleCall(), encodeText);
+      this.hasCandidate = fs.accessSync(this.copyDir('@' + this.sourceScope) + PROFILE);
+    } catch (_) {
+      this.moduleMessage = '无法读取模块库。请先断开 VPN 并重新打开最新配置。';
+    }
+  }
+
+  private reviewModule(action: ModuleAction, title: string): void {
+    if (!this.moduleList || this.moduleReview) return;
+    try {
+      const review = new ModuleReview(action, this.moduleList, this.moduleCall(), encodeText);
+      this.moduleReview = review;
+      this.modulePreview = review.preview;
+      this.moduleTitle = title;
+      this.moduleMessage = '';
+    } catch (error) {
+      this.moduleMessage = (error as Error).message === 'conflict' ? '模块库或配置已变化，请重新读取。' :
+        '无法预览。请检查模块内容、声明的参数、策略名称和 VPN 状态。';
+    }
+  }
+
+  private reviewImport(): void {
+    try {
+      this.reviewModule(importModule(this.moduleSource, this.moduleArgs, this.moduleTarget, encodeText),
+        this.moduleTarget < 0 ? '导入并保持停用' : `替换模块 ${this.moduleTarget + 1} 的原文和参数`);
+    } catch (_) {
+      this.moduleMessage = '请检查原文大小、参数格式及重复参数名。';
+    }
+  }
+
+  private confirmModule(): void {
+    const review = this.moduleReview;
+    const session = this.session;
+    if (!review || !session) return;
+    try {
+      if (!review.render) {
+        this.moduleList = review.save();
+        this.clearModuleInput();
+        this.moduleMessage = '已保存并回读本机模块库。当前配置未改变。';
+        return;
+      }
+      const data = review.candidate();
+      this.inspect(data);
+      const slot = '@' + this.sourceScope;
+      const exists = fs.accessSync(this.copyDir(slot) + PROFILE);
+      const previous = exists ? ProfileSession.reopen(this.readCopy(slot), revisionOf,
+        (): ArrayBuffer => this.readCopy(slot), (): boolean => this.offline()) : null;
+      const comparison = SourceEdit.describe(core.diff(session.data, data));
+      const overwrite = previous ? '\n替换上次候选副本：' + SourceEdit.describe(core.diff(previous.data, data)) : '';
+      AlertDialog.show({
+        title: '保存离线候选副本？',
+        message: `与基础配置比较：${comparison}${overwrite}\n${PLAINTEXT}不会切换当前配置。`,
+        primaryButton: { value: '取消', action: () => this.clearModuleInput() },
+        secondaryButton: { value: '确认保存', action: () => {
+          if (review !== this.moduleReview) return;
+          try {
+            review.saveCandidate(data, (actual: ArrayBuffer): void => {
+              const copy = previous ?? new ProfileSession(actual, false);
+              this.saveCopy(copy, actual, slot);
+              if (!sameBytes(actual, this.readCopy(slot))) throw new Error('readback');
+            });
+            this.hasCandidate = true;
+            this.moduleMessage = '已保存并回读离线候选副本。当前配置未改变。';
+          } catch (_) {
+            this.moduleMessage = '候选未确认。配置、模块库或旧副本可能已变化，请重新读取后再试。';
+          } finally {
+            this.clearModuleInput();
+          }
+        } }
+      });
+    } catch (_) {
+      this.clearModuleInput();
+      this.moduleMessage = '操作未确认。请重新读取模块库，检查配置版本及 VPN 状态。';
+    }
+  }
+
   private async choose(): Promise<void> {
     if (this.editing || !this.offline()) return;
     const current = this.session;
@@ -1356,7 +1481,7 @@ struct Index {
       if (this.view && !this.boundToLive()) {
         Detail({ value: '当前配置与 VPN 使用的版本不同，不能保存本次选择。' })
       } else if (this.selections?.valid) {
-        Detail({ value: (this.managed ? this.openedSlot || '托管副本' : '导入文件') + ' / ' +
+        Detail({ value: (this.openedSlot.startsWith('@') ? '模块候选副本' : this.managed ? this.openedSlot || '托管副本' : '导入文件') + ' / ' +
           (this.selections.names.length ? '已保存 ' + this.selections.names.length + ' 个策略组' : '跟随配置') })
         if (!this.view) {
           ForEach(this.selections.names, (name: string) => {
@@ -1554,6 +1679,100 @@ struct Index {
   }
 
   @Builder
+  moduleActions(row: ModuleRow, count: number) {
+    Row({ space: 6 }) {
+      EfAction({ label: row.enabled ? '停用' : '启用', onPress: () => this.reviewModule(
+        { op: 'enable', index: row.index, enabled: !row.enabled }, `${row.enabled ? '停用' : '启用'}模块 ${row.index + 1}`)
+      }).layoutWeight(1)
+      EfAction({ label: '替换', onPress: () => {
+        this.moduleTarget = row.index;
+        this.moduleMessage = '';
+        this.moduleForm = true;
+      } }).layoutWeight(1)
+      EfAction({ label: '移除', onPress: () => this.reviewModule({ op: 'remove', index: row.index },
+        `移除模块 ${row.index + 1} / ${row.digest.slice(0, 12)}`) }).layoutWeight(1)
+    }.width('100%')
+    if (count > 1) {
+      Row({ space: 6 }) {
+        EfAction({ label: '上移', actionEnabled: row.index > 0, onPress: () => this.reviewModule(
+          { op: 'move', index: row.index, to: row.index - 1 }, `模块 ${row.index + 1} 移至第 ${row.index} 位`)
+        }).layoutWeight(1)
+        EfAction({ label: '下移', actionEnabled: row.index + 1 < count, onPress: () => this.reviewModule(
+          { op: 'move', index: row.index, to: row.index + 1 }, `模块 ${row.index + 1} 移至第 ${row.index + 2} 位`)
+        }).layoutWeight(1)
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  moduleRows(list: ModuleList, preview: boolean) {
+    Detail({ value: `${list.rows.length} 个模块 / 越靠后优先级越高` })
+    ForEach(list.rows, (row: ModuleRow) => {
+      Divider().color($r('app.color.outline'))
+      Detail({ value: row.summary })
+      if (!preview) { this.moduleActions(row, list.rows.length) }
+    }, (row: ModuleRow): string => `${list.revision}:${row.index}`)
+  }
+
+  @Builder
+  moduleInput() {
+    SectionTitle({ title: this.moduleTarget < 0 ? '导入模块' : `替换模块 ${this.moduleTarget + 1}` })
+    Detail({ value: '原文和参数以明文存放在应用私有目录。替换会保留启用状态，但不会保留旧参数。' })
+    TextArea({ text: this.moduleSource, placeholder: 'Surge 或 Egern 模块原文，最多 1 MiB' })
+      .width('100%').height(200).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
+      .accessibilityText('本地模块原文').privacySensitive(true)
+      .onChange((text: string) => { if (this.moduleForm && !this.modulePreview) this.moduleSource = text; })
+    TextArea({ text: this.moduleArgs, placeholder: '可选参数，每行一组：名称=值' })
+      .width('100%').height(96).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
+      .accessibilityText('本地模块参数').privacySensitive(true)
+      .onChange((text: string) => { if (this.moduleForm && !this.modulePreview) this.moduleArgs = text; })
+    EfAction({ label: '预览模块', primary: true, actionEnabled: !!this.moduleSource,
+      onPress: () => this.reviewImport() })
+    EfAction({ label: '放弃输入', onPress: () => this.clearModuleInput() })
+  }
+
+  @Builder
+  modulePage() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '本地模块', label: 'LOCAL MODULES' })
+      Detail({ value: '仅规则和主机映射参与离线合成。脚本、重写与 MITM 均不生效。' })
+      if (this.moduleMessage) { Detail({ value: this.moduleMessage }) }
+      if (this.feedback) { Detail({ value: this.feedback }) }
+      if (this.modulePreview) {
+        SectionTitle({ title: this.moduleTitle })
+        Detail({ value: '以下为操作后的列表，尚未保存。' })
+        this.moduleRows(this.modulePreview, true)
+        EfAction({ label: this.moduleReview?.render ? '确认生成候选' : '确认保存模块库', primary: true,
+          onPress: () => this.confirmModule() })
+        EfAction({ label: '取消预览', onPress: () => {
+          this.moduleReview?.cancel();
+          this.moduleReview = null;
+          this.modulePreview = null;
+        } })
+      } else if (this.moduleForm) {
+        this.moduleInput()
+      } else {
+        EfAction({ label: '返回配置', onPress: () => { this.clearModuleInput(); this.showModules = false; } })
+        EfAction({ label: '重新读取模块库', onPress: () => this.loadModules() })
+        if (this.moduleList) {
+          EfAction({ label: '导入本地模块', actionEnabled: this.moduleList.rows.length < 64,
+            onPress: () => { this.moduleMessage = ''; this.moduleForm = true; } })
+          Row({ space: 6 }) {
+            EfAction({ label: '回滚模块库', actionEnabled: this.moduleList.rollback,
+              onPress: () => this.reviewModule({ op: 'rollback' }, '回滚到上次模块库') }).layoutWeight(1)
+            EfAction({ label: '预览离线候选', primary: true,
+              onPress: () => this.reviewModule({ op: 'render' }, '生成离线候选') }).layoutWeight(1)
+          }.width('100%')
+          if (this.hasCandidate) {
+            EfAction({ label: '审阅并打开已保存的候选副本', onPress: () => this.reviewCopy(true, '@' + this.sourceScope, true) })
+          }
+          this.moduleRows(this.moduleList, false)
+        }
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 720 }).padding(16)
+  }
+
+  @Builder
   profilePage() {
     Column() {
       Column({ space: 12 }) {
@@ -1563,10 +1782,15 @@ struct Index {
           Detail({ value: this.summary })
           if (this.applyState()) { Detail({ value: this.applyState() }) }
           if (this.managed) {
-            Detail({ value: (this.openedSlot ? `同步副本 / ${this.openedSlot}` : '当前为托管副本') + '。连接时不替换导入文件。' })
+            Detail({ value: (this.openedSlot.startsWith('@') ? '模块候选副本' : this.openedSlot ?
+              `同步副本 / ${this.openedSlot}` : '当前为托管副本') + '。连接时不替换导入文件。' })
           } else if (!this.sampleOnly) {
             EfAction({ label: '保存为托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
               onPress: () => { this.reviewCopy(false); } })
+          }
+          if (!this.sampleOnly && !this.openedSlot.startsWith('@')) {
+            EfAction({ label: '本地模块', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+              onPress: () => this.loadModules() })
           }
           EfAction({ label: '编辑源文本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
             onPress: () => { this.beginEdit(); } })
@@ -2065,6 +2289,8 @@ struct Index {
         TabContent() {
           if (this.editing) {
             this.sourceEditor()
+          } else if (this.showModules) {
+            Scroll() { this.modulePage() }.align(Alignment.Top)
           } else if (this.showSync) {
             Scroll() { this.syncPage() }.align(Alignment.Top)
           } else if (this.showTools) {
@@ -2079,6 +2305,8 @@ struct Index {
           this.active = index;
           this.showTools = false;
           this.showSync = false;
+          this.showModules = false;
+          this.clearModuleInput();
           this.clearCredentials();
           if (index <= 2) { this.refresh(); }
           if (index === 1) this.loadPreferences();
