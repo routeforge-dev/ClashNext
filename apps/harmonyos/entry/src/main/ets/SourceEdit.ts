@@ -5,6 +5,7 @@ export interface EditField {
   path: string;
   kind: string;
   label: string;
+  rule?: string;
 }
 
 export interface FieldPage {
@@ -59,10 +60,65 @@ export function readFieldPage(json: string, offset: number): FieldPage {
   return { fields: fields, total: page.total, next: page.next };
 }
 
-interface ScalarPatch {
-  start: number;
-  end: number;
-  replacement: string;
+interface Span { start: number; end: number }
+interface ScalarPatch extends Span { replacement: string }
+interface RulePatch extends Span { parts: (Span | string)[] }
+interface RulePage { rules: Span[]; total: number; next: number | null }
+type PatchRequest = (draft: ArrayBuffer, field: ArrayBuffer, value: ArrayBuffer) => string;
+
+function checkedSpan(bytes: Uint8Array, span: Span): void {
+  if (!span || !Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 ||
+      span.end < span.start || span.end > bytes.length || (bytes[span.start] & 0xc0) === 0x80 ||
+      (bytes[span.end] & 0xc0) === 0x80) throw new Error('invalid range');
+}
+
+// Copy from the original bytes only. A move can reorder multiple lines, comments and CRLFs.
+function spliceRule(draft: ArrayBuffer, plan: RulePatch, action: string, value: string,
+  encode: (s: string) => ArrayBuffer, decode: (b: ArrayBuffer) => string): string {
+  const source = new Uint8Array(draft);
+  checkedSpan(source, plan);
+  if (!Array.isArray(plan.parts) || plan.parts.length > 3 ||
+      (action === 'move' && plan.parts.length !== 3) ||
+      (action === 'delete' && plan.parts.length !== 0 &&
+        (plan.parts.length !== 2 || plan.parts[0] !== ' []' || typeof plan.parts[1] !== 'object'))) {
+    throw new Error('invalid rule edit');
+  }
+  let size = source.length - (plan.end - plan.start);
+  const pieces: Uint8Array[] = [];
+  let inserted = false;
+  for (const part of plan.parts) {
+    let piece: Uint8Array;
+    if (typeof part === 'string') {
+      if (action === 'move' || part.length > EDIT_LIMIT) {
+        throw new Error('invalid literal');
+      }
+      if (action === 'insert' && part.includes(value)) inserted = true;
+      const literal = encode(part);
+      if (decode(literal) !== part) throw new Error('encoding');
+      piece = new Uint8Array(literal);
+    } else {
+      checkedSpan(source, part);
+      if (part.start < plan.start || part.end > plan.end) throw new Error('invalid copy');
+      piece = source.subarray(part.start, part.end);
+    }
+    size += piece.length;
+    if (size > EDIT_LIMIT) throw new Error('size');
+    pieces.push(piece);
+  }
+  if ((action === 'insert' && (!inserted || size <= source.length)) ||
+      (action === 'move' && size !== source.length) || (action === 'delete' && size >= source.length)) {
+    throw new Error('invalid rule edit');
+  }
+  const bytes = new Uint8Array(size);
+  bytes.set(source.subarray(0, plan.start));
+  let at = plan.start;
+  for (const piece of pieces) {
+    bytes.set(piece, at);
+    at += piece.length;
+  }
+  bytes.set(source.subarray(plan.end), at);
+  if (sameBytes(bytes.buffer, draft)) throw new Error('unchanged');
+  return decode(bytes.buffer);
 }
 
 function validScalar(key: string, value: string): boolean {
@@ -283,6 +339,21 @@ export function editFailure(error: Error, managed: boolean): string {
   }
 }
 
+export class DraftUndo {
+  private before: string;
+  private after: string;
+
+  constructor(before: string, after: string) {
+    this.before = before;
+    this.after = after;
+  }
+
+  restore(current: string): string {
+    if (current !== this.after) throw new Error('stale undo');
+    return this.before;
+  }
+}
+
 export class SourceEdit {
   private base: ArrayBuffer;
   private sample: boolean;
@@ -290,6 +361,9 @@ export class SourceEdit {
   private revision: number = 0;
   private pageText: string = '';
   private paths: string[] = [];
+  private ruleTotal: number = -1;
+  private ruleOffset: number = 0;
+  private ruleSpans: Span[] = [];
 
   constructor(base: ArrayBuffer, sample: boolean) {
     if (base.byteLength > EDIT_LIMIT) throw new Error('size');
@@ -306,6 +380,8 @@ export class SourceEdit {
     this.revision++;
     this.pageText = '';
     this.paths = [];
+    this.ruleTotal = -1;
+    this.ruleSpans = [];
   }
 
   page(text: string, offset: number, encode: (s: string) => ArrayBuffer, decode: (b: ArrayBuffer) => string,
@@ -323,9 +399,72 @@ export class SourceEdit {
     return page;
   }
 
+  rulePage(text: string, offset: number, encode: (s: string) => ArrayBuffer, decode: (b: ArrayBuffer) => string,
+    request: PatchRequest): FieldPage {
+    this.invalidate();
+    const revision = this.revision;
+    if (!text.length || text.length > EDIT_LIMIT || !Number.isInteger(offset) || offset < 0 ||
+        offset > EDIT_LIMIT || offset % PAGE_SIZE !== 0) throw new Error('invalid page');
+    const draft = encode(text);
+    if (draft.byteLength > EDIT_LIMIT || decode(draft) !== text) throw new Error('encoding');
+    const page = JSON.parse(request(draft, encode('rule.list'), encode(String(offset)))) as RulePage;
+    if (revision !== this.revision) throw new Error('stale page');
+    if (!Number.isInteger(page.total) || page.total > draft.byteLength || page.total < offset ||
+        (offset > 0 && offset === page.total) || !Array.isArray(page.rules) ||
+        page.rules.length !== Math.min(PAGE_SIZE, page.total - offset) ||
+        page.next !== (offset + PAGE_SIZE < page.total ? offset + PAGE_SIZE : null)) throw new Error('invalid page');
+    const source = new Uint8Array(draft);
+    const fields: EditField[] = [];
+    let last = 0;
+    for (const span of page.rules) {
+      checkedSpan(source, span);
+      if (span.start < last || span.end === span.start) throw new Error('invalid range');
+      const rule = decode(draft.slice(span.start, span.end));
+      if (/[\x00-\x1f\x7f-\x9f]/.test(rule)) throw new Error('invalid rule');
+      const item = fieldInfo(`rule.${offset + fields.length}`);
+      item.rule = rule;
+      fields.push(item);
+      last = span.end;
+    }
+    this.pageText = text;
+    this.ruleOffset = offset;
+    this.ruleTotal = page.total;
+    this.ruleSpans = page.rules;
+    this.paths = fields.map((field: EditField): string => field.path);
+    if (page.next === null) fields.push({ path: `rule.${page.total}`, kind: 'append', label: '在末尾添加规则' });
+    return { fields: fields, total: page.total, next: page.next };
+  }
+
+  changeRule(text: string, index: number, action: string, value: string, encode: (s: string) => ArrayBuffer,
+    decode: (b: ArrayBuffer) => string, request: PatchRequest): string {
+    this.candidate = null;
+    const revision = this.revision;
+    const append = action === 'insert' && index === this.ruleTotal && index === this.ruleOffset + this.ruleSpans.length;
+    if (this.ruleTotal < 0 || this.pageText !== text || !Number.isInteger(index) ||
+        (!append && !this.paths.includes(`rule.${index}`))) throw new Error('stale page');
+    if (action === 'move') {
+      const to = Number(value);
+      if (!Number.isInteger(to) || String(to) !== value || to < 0 || to >= this.ruleTotal || to === index) {
+        throw new Error('invalid destination');
+      }
+    } else if (action === 'insert') {
+      if (value.length > 1024 || !validScalar(`rule.${index}`, value)) throw new Error('invalid rule');
+    } else if (action !== 'delete' || value !== 'delete') throw new Error('invalid operation');
+    const input = encode(value);
+    if (input.byteLength > 1024 || decode(input) !== value) throw new Error('invalid rule');
+    const draft = encode(text);
+    const plan = JSON.parse(request(draft, encode(`rule.${action}.${index}`), input)) as RulePatch;
+    if (revision !== this.revision) throw new Error('stale page');
+    const selected = this.ruleSpans[index - this.ruleOffset];
+    if (!append && (plan.start > selected.start || (action === 'insert' ? plan.end > selected.start :
+        plan.end < selected.end))) throw new Error('invalid target');
+    const result = spliceRule(draft, plan, action, value, encode, decode);
+    this.clearPage();
+    return result;
+  }
+
   patch(text: string, key: string, value: string, encode: (s: string) => ArrayBuffer,
-    decode: (b: ArrayBuffer) => string,
-    request: (draft: ArrayBuffer, field: ArrayBuffer, scalar: ArrayBuffer) => string): string {
+    decode: (b: ArrayBuffer) => string, request: PatchRequest): string {
     this.candidate = null;
     const revision = this.revision;
     if ((key.includes('.') || this.pageText.length > 0) && (this.pageText !== text || !this.paths.includes(key))) {
@@ -346,6 +485,10 @@ export class SourceEdit {
     const end = result.end;
     if (result.replacement !== value || !Number.isInteger(start) || !Number.isInteger(end) ||
         start < 0 || end <= start || end > draft.byteLength) throw new Error('invalid range');
+    if (this.ruleTotal >= 0) {
+      const span = this.ruleSpans[this.paths.indexOf(key)];
+      if (start !== span.start || end !== span.end) throw new Error('invalid target');
+    }
     const old = decode(draft.slice(start, end));
     if ((!key.includes('.') && !validScalar(key, old)) || /[\r\n]/.test(old) || old === value) {
       throw new Error('invalid scalar');
