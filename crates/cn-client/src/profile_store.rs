@@ -111,6 +111,14 @@ impl ProfileStore {
         read(&self.0.join(APPLIED))?.map(Snapshot::parse).transpose()
     }
 
+    /// Read both durable revisions in one transaction with cooperating writers.
+    pub fn revisions(&self) -> Result<(Option<String>, Option<String>), Error> {
+        let _lock = self.lock()?;
+        let saved = self.saved()?.map(|snapshot| snapshot.revision);
+        let applied = self.last_applied()?.map(|snapshot| snapshot.revision);
+        Ok((saved, applied))
+    }
+
     /// Export a validated checkpoint into a new file beside the managed profile.
     /// This remains usable when the live document is missing or no longer parses.
     pub fn recover_copy(&self) -> Result<(PathBuf, String), Error> {

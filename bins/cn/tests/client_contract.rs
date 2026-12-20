@@ -51,8 +51,14 @@ fn killed_apply_preserves_pending_save_and_releases_writer_lock() {
         let dir = Path::new(&path);
         let store = ProfileStore::open(dir).unwrap();
         let saved = store.saved().unwrap().unwrap();
-        store.apply(saved.revision(), |_| {
-            // The checkpoint is staged, but the runtime has not acknowledged the switch.
+        let previous = store.last_applied().unwrap().unwrap();
+        let profile = cn_ir::clash::import_clash_yaml(std::str::from_utf8(previous.bytes()).unwrap()).unwrap();
+        let runtime = cn_dataplane::runtime::ProxyRuntime::from_profile(&profile).unwrap();
+        assert_eq!(runtime.routing_mode(), cn_ir::model::RoutingMode::Rule);
+        store.apply(saved.revision(), |candidate| {
+            runtime.reload_profile(candidate).unwrap();
+            assert_eq!(runtime.routing_mode(), cn_ir::model::RoutingMode::Global);
+            // The runtime switched, but the checkpoint is still staged.
             fs::write(dir.join("applying"), b"ready").unwrap();
             thread::sleep(Duration::from_secs(60));
             false
@@ -82,11 +88,21 @@ fn killed_apply_preserves_pending_save_and_releases_writer_lock() {
         }
         thread::sleep(Duration::from_millis(10));
     }
+    let revisions = || Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["profile", "revisions", "--state-dir"]).arg(root.path()).output().unwrap();
+    let during = revisions();
     let competing = store.rollback(&pending, &first);
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
     assert_eq!(competing, Err(Error::Busy));
+    assert!(!during.status.success());
+    assert!(String::from_utf8_lossy(&during.stderr).contains("Busy"));
+    assert!(during.stdout.is_empty());
 
+    let after = revisions();
+    assert!(after.status.success(), "{after:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&after.stdout).unwrap(),
+        json!({"saved":pending, "last_applied":first}));
     let reopened = ProfileStore::open(root.path()).unwrap();
     assert_eq!(reopened.saved().unwrap().unwrap().bytes(), b"mode: global");
     assert_eq!(reopened.last_applied().unwrap().unwrap().bytes(), original);
