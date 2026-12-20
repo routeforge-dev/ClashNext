@@ -1088,12 +1088,8 @@ fn run() -> Result<Option<Value>, String> {
         Command::Profile(ProfileAction::Revisions { state_dir }) => {
             let store = cn_client::profile_store::ProfileStore::open(&state_dir)
                 .map_err(|e| format!("profile store: {e:?}"))?;
-            let saved = store.saved().map_err(|e| format!("saved profile: {e:?}"))?;
-            let applied = store.last_applied().map_err(|e| format!("profile checkpoint: {e:?}"))?;
-            Ok(Some(json!({
-                "saved": saved.as_ref().map(|s| s.revision()),
-                "last_applied": applied.as_ref().map(|s| s.revision()),
-            })))
+            let (saved, applied) = store.revisions().map_err(|e| format!("profile revisions: {e:?}"))?;
+            Ok(Some(json!({"saved": saved, "last_applied": applied})))
         }
         Command::Profile(ProfileAction::Save { profile, state_dir, expected }) => {
             let store = cn_client::profile_store::ProfileStore::open(&state_dir)
