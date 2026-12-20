@@ -445,10 +445,10 @@ struct QuickTakeoverMenu: View {
             ForEach(TakeoverMethod.allCases) { method in
                 if method == store.takeoverMethod {
                     Label(method.title, systemImage: "checkmark")
-                } else if store.isLocalRuntimeRunning || store.isSystemTunnelConnected || store.onDemandEnabled {
+                } else if store.takeoverNeedsConfirmation {
                     Menu(method.title) {
-                        Button(store.onDemandEnabled ? "关闭按需连接并切换" : "断开并重连") {
-                            Task { await store.saveTakeoverMethod(method) }
+                        Button(store.hasOnDemandRules ? "关闭按需连接并切换" : "断开并重连") {
+                            Task { await store.saveTakeoverMethod(method, confirmed: true) }
                         }
                     }
                 } else {
@@ -575,6 +575,7 @@ struct TakeoverControlPlaneView: View {
                 }
                 Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
                     .buttonStyle(InstrumentButtonStyle())
+                    .disabled(!store.isLocalRuntimeRunning)
             }
             InstrumentRule()
             VStack(alignment: .leading, spacing: 8) {
@@ -589,12 +590,13 @@ struct TakeoverControlPlaneView: View {
             #if os(macOS)
             InstrumentRule()
             Text("系统代理命令").font(.subheadline.bold())
-            Text(store.macOSSystemProxyCommand)
+            Text(store.isLocalRuntimeRunning ? store.macOSSystemProxyCommand : "请先启动本地代理。")
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             Button("复制 networksetup 命令") { InstrumentFormat.copyToClipboard(store.macOSSystemProxyCommand) }
                 .buttonStyle(InstrumentButtonStyle())
+                .disabled(!store.isLocalRuntimeRunning)
             #endif
         }
     }
@@ -1589,6 +1591,7 @@ struct ClientSettingsView: View {
                 Toggle("菜单栏显示下载速率", isOn: $menuRate).toggleStyle(InstrumentToggleStyle())
                 #endif
             }
+            RuntimeOverridePlane(store: store)
             ProfileSyncPlane(store: store)
             TakeoverSettingsPlane(store: store)
             #if CN_NATIVE_SCRIPTS
@@ -1606,6 +1609,222 @@ struct ClientSettingsView: View {
                 LabeledContent("网络范围", value: store.snapshot?.takeover.network_scope ?? "未观测")
             }
         }
+    }
+}
+
+@MainActor
+private struct RuntimeOverridePlane: View {
+    let store: ClashNextStore
+    @State private var editing = false
+
+    var body: some View {
+        InstrumentPlane {
+            InstrumentHeading(eyebrow: "LOCAL OVERRIDES", title: "端口、日志、嗅探与隧道")
+            LabeledContent("实际监听", value: store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "未监听")
+            LabeledContent("运行中的嗅探", value: store.snapshot.map { $0.takeover.sniff_enabled ? "开启" : "关闭" } ?? "未观测")
+            Button { editing = true } label: {
+                Label("编辑本机覆写", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(InstrumentButtonStyle())
+            .disabled(!store.canEditMode)
+            .accessibilityIdentifier("runtime-overrides")
+        }
+        .sheet(isPresented: $editing) { RuntimeOverrideEditor(store: store) }
+    }
+}
+
+@MainActor
+private struct RuntimeOverrideEditor: View {
+    let store: ClashNextStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: RuntimeOverrideDraft?
+    @State private var review: RuntimeOverrideReview?
+    @State private var message = ""
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                InstrumentHeading(eyebrow: review == nil ? "LOCAL OVERRIDES" : "PREVIEW",
+                                  title: review == nil ? "本机覆写" : "合成预览")
+                Spacer()
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityLabel("关闭")
+                    .accessibilityIdentifier("overrides-close")
+                    .help("关闭")
+            }
+            InstrumentRule()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let review { preview(review.settings) }
+                    else if let binding = Binding($draft) { fields(binding) }
+                    else if busy { ProgressView() }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .id(review != nil)
+            InstrumentRule()
+            if !message.isEmpty {
+                Text(message).font(.subheadline).accessibilityIdentifier("overrides-message")
+            }
+            InstrumentActionRow {
+                if let review {
+                    Button("保存到本机") { Task { await save(review) } }
+                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .accessibilityIdentifier("overrides-save")
+                    Button("返回编辑") { self.review = nil; message = "" }
+                        .buttonStyle(InstrumentButtonStyle())
+                } else if let draft {
+                    Button("预览并校验") { Task { await validate(draft) } }
+                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .accessibilityIdentifier("overrides-preview")
+                    Button("全部跟随订阅") { self.draft?.reset(); message = "" }
+                        .buttonStyle(InstrumentButtonStyle())
+                        .accessibilityIdentifier("overrides-inherit")
+                }
+                Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityLabel("放弃编辑并重新载入")
+                    .accessibilityIdentifier("overrides-reload")
+                    .help("放弃编辑并重新载入")
+            }.disabled(!store.canEditMode)
+        }
+        .padding(18)
+        #if os(macOS)
+        .frame(width: 540, height: 570)
+        #endif
+        .disabled(busy)
+        .interactiveDismissDisabled(busy)
+        .task { await reload() }
+    }
+
+    @ViewBuilder private func fields(_ draft: Binding<RuntimeOverrideDraft>) -> some View {
+        number("混合端口", "mixed-port", "1–65535", draft.port)
+        note("仅监听 127.0.0.1。留空时本地代理仍由系统分配端口。")
+        choices("日志级别", "log-level", draft.logLevel,
+                RuntimeOverrideDraft.levels.map { ($0, $0) })
+        note("日志级别仅写入合成配置，不改变 Apple 系统日志。")
+        InstrumentRule()
+        flag("域名嗅探", "sniffer.enable", draft.sniffEnabled)
+        choices("嗅探协议", "sniffer.protocols", draft.protocols,
+                [("TLS", ["tls"]), ("HTTP", ["http"]), ("TLS + HTTP", ["tls", "http"])],
+                matches: { left, right in left.map { Set($0) } == right.map { Set($0) } })
+        Toggle("覆写跳过域名列表", isOn: Binding(
+            get: { draft.skipDomains.wrappedValue != nil },
+            set: { draft.skipDomains.wrappedValue = $0 ? "" : nil }
+        ))
+        .toggleStyle(InstrumentToggleStyle())
+        .accessibilityIdentifier("override-sniffer.skip-domain")
+        if let domains = Binding(draft.skipDomains) {
+            TextField("每行一个域名", text: domains, axis: .vertical)
+                .lineLimit(2...6).privacySensitive().autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .instrumentField()
+                .accessibilityIdentifier("override-domains")
+            note("最多 128 行，每行最多 255 字节。留空会清空列表，关闭覆写则跟随订阅。")
+        }
+        InstrumentRule()
+        number("隧道 MTU", "tun.mtu", "1280–9000", draft.mtu)
+        note("系统 VPN 未覆写时使用 MTU 1500，默认开启嗅探。")
+        flag("自动路由", "tun.auto-route", draft.autoRoute)
+        flag("自动检测接口", "tun.auto-detect-interface", draft.autoDetectInterface)
+        flag("严格路由", "tun.strict-route", draft.strictRoute)
+        note("这三项仅写入合成配置。Apple 系统隧道不采用这些路由选项。")
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func number(_ title: String, _ id: String, _ range: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).font(.subheadline.bold())
+            HStack {
+                TextField(range, text: text)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .instrumentField().accessibilityLabel(title).accessibilityIdentifier("override-\(id)")
+                Button("跟随订阅") { text.wrappedValue = "" }
+                    .buttonStyle(InstrumentButtonStyle(selected: text.wrappedValue.isEmpty))
+                    .accessibilityLabel("\(title)跟随订阅")
+            }
+        }
+    }
+
+    private func flag(_ title: String, _ id: String, _ binding: Binding<Bool?>) -> some View {
+        choices(title, id, binding, [("开启", true), ("关闭", false)])
+    }
+
+    private func choices<T: Equatable>(_ title: String, _ id: String, _ binding: Binding<T?>,
+                                        _ options: [(String, T)], matches: @escaping (T?, T?) -> Bool = { $0 == $1 }) -> some View {
+        let all: [(String, T?)] = [("跟随订阅", nil)] + options.map { ($0.0, Optional($0.1)) }
+        return VStack(alignment: .leading) {
+            Text(title).font(.subheadline.bold())
+            InstrumentActionRow {
+                ForEach(all.indices, id: \.self) { index in
+                    let (label, value) = all[index]
+                    let selected = matches(binding.wrappedValue, value)
+                    Button(label) { binding.wrappedValue = value }
+                        .buttonStyle(InstrumentButtonStyle(selected: selected))
+                        .accessibilityLabel("\(title)，\(label)")
+                        .accessibilityIdentifier("override-\(id)-\(label)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func preview(_ values: RuntimePreferences.Candidate.Settings) -> some View {
+        note(store.currentProfile == nil ? "未打开配置。仅校验本机覆写，继承值将在打开配置后确定。" : "以下为当前配置的合成结果，不代表运行状态。")
+        row("混合端口", values.mixedPort) { String($0) }
+        row("日志级别", values.logLevel) { RuntimeOverrideDraft.levels.contains($0) ? $0 : "其他" }
+        row("域名嗅探", values.sniffEnabled) { $0 ? "开启" : "关闭" }
+        row("嗅探协议", values.sniffProtocols) { $0.map { $0.uppercased() }.joined(separator: " + ") }
+        row("跳过域名", values.skipDomains) { "\($0.count) 项" }
+        row("隧道 MTU", values.mtu) { String($0) }
+        row("自动路由", values.autoRoute) { $0 ? "开启" : "关闭" }
+        row("自动检测接口", values.autoDetectInterface) { $0 ? "开启" : "关闭" }
+        row("严格路由", values.strictRoute) { $0 ? "开启" : "关闭" }
+        note("保存不改变当前连接或授权。下次启动时，本地端口未覆写则随机分配；系统 VPN 未覆写则使用 MTU 1500 并开启嗅探。日志级别与三项路由开关不改变系统设置。")
+    }
+
+    private func row<T: Decodable & Sendable>(_ title: String, _ entry: RuntimePreferences.Candidate.Entry<T>,
+                        format: (T) -> String) -> some View {
+        let local = entry.source == "local"
+        let value = !local && store.currentProfile == nil ? "跟随订阅" : (local ? "本机 / " : "继承 / ") + format(entry.value)
+        return LabeledContent(title, value: value).font(.subheadline.monospacedDigit())
+    }
+
+    private func reload() async {
+        busy = true
+        await store.reloadSettings()
+        draft = store.overrideDraft
+        review = nil
+        message = draft == nil ? store.settingsFeedback : ""
+        busy = false
+    }
+
+    private func validate(_ draft: RuntimeOverrideDraft) async {
+        busy = true
+        review = await store.previewOverrides(draft)
+        message = review == nil ? store.settingsFeedback : ""
+        busy = false
+    }
+
+    private func save(_ review: RuntimeOverrideReview) async {
+        busy = true
+        if await store.saveOverrides(review) {
+            draft = store.overrideDraft
+            self.review = nil
+            message = store.settingsAdoption.savedLabel
+        } else {
+            message = store.settingsFeedback
+        }
+        busy = false
     }
 }
 
@@ -1641,8 +1860,8 @@ private struct RuntimePreferencesPlane: View {
             switch store.settingsAdoption {
             case .offline: EmptyView()
             case .unobserved: Text("未确认当前连接采用的设置。").font(.caption).foregroundStyle(.secondary)
-            case .pending: Text("部分设置待重连生效。").font(.caption).foregroundStyle(.secondary)
-            case .applied: Text("当前连接已采用已保存的设置。").font(.caption).foregroundStyle(.secondary)
+            case .pending: Text("部分设置待重连加载。").font(.caption).foregroundStyle(.secondary)
+            case .applied: Text("当前连接已加载已保存的配置。").font(.caption).foregroundStyle(.secondary)
             }
             Text("路由模式 / 运行中：\(store.activeMode?.upperLabel ?? "—")")
             InstrumentActionRow {
@@ -1696,7 +1915,7 @@ struct TakeoverSettingsPlane: View {
                     draft = method == current ? nil : method
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(method.title + (method == current ? "（正在使用）" : ""))
+                        Text(method.title + (method == current ? "（已选择）" : ""))
                         Text(method.scope).font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1731,13 +1950,13 @@ struct TakeoverSettingsPlane: View {
             }
             if let draft {
                 InstrumentRule()
-                Text(store.connectionPhase == .on
-                     ? "保存后会断开并用新方式重新连接，约 2 秒中断。"
-                     : "保存后下次连接生效。")
+                Text(store.takeoverNeedsConfirmation
+                     ? "切换会清除原有按需规则；如已连接，将断开并用新方式重新连接。"
+                     : "仅保存选择。下次连接时再授权。")
                     .font(.caption)
                 InstrumentActionRow {
                     Button("保存") {
-                        if store.connectionPhase == .on {
+                        if store.takeoverNeedsConfirmation {
                             confirmReconnect = true
                         } else {
                             Task { await store.saveTakeoverMethod(draft); self.draft = nil }
@@ -1751,13 +1970,13 @@ struct TakeoverSettingsPlane: View {
                 }
             }
         }
-        .confirmationDialog("断开并重新连接？", isPresented: $confirmReconnect, titleVisibility: .visible) {
-            Button("断开并重连") {
-                if let draft { Task { await store.saveTakeoverMethod(draft); self.draft = nil } }
+        .confirmationDialog("确认切换接管方式？", isPresented: $confirmReconnect, titleVisibility: .visible) {
+            Button(store.hasOnDemandRules ? "关闭按需连接并切换" : "断开并重连") {
+                if let draft { Task { await store.saveTakeoverMethod(draft, confirmed: true); self.draft = nil } }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("切换接管方式会中断当前连接约 2 秒。")
+            Text("切换会清除原有按需规则；如已连接，将断开并用新方式重新连接。")
         }
     }
 }
