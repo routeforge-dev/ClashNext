@@ -139,6 +139,138 @@ pub fn inspect(path: &Path, target: &str) -> Result<String, &'static str> {
     serde_json::to_string_pretty(&report).map_err(|_| "Cannot display profile report")
 }
 
+pub(crate) mod modules {
+    use super::{Arc, StoreError};
+    use crate::pins::Scope;
+    use cn_client::module_library::{request, REQUEST_LIMIT};
+    use serde_json::{json, Value};
+
+    const INVALID: &str = "请检查模块原文、参数、序号和大小，或确认内容是否有变化。";
+    const CONFLICT: &str = "模块库或配置已改变，请重新读取并审阅。";
+    const LIST: &[u8] = br#"{"op":"list"}"#;
+
+    fn error(err: StoreError) -> &'static str {
+        match err {
+            StoreError::Conflict => CONFLICT,
+            StoreError::Busy => "模块库正忙，请稍后重试。",
+            StoreError::MissingCheckpoint => "没有可以回滚的模块记录。",
+            StoreError::Io => "模块库读写失败，请检查权限。",
+            StoreError::Rejected => "模块合成失败，请检查策略目标和 Hosts。",
+            _ => INVALID,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub enum Change {
+        Add, Update(usize), Enable(usize, bool), Move(usize, usize), Remove(usize), Rollback, Render,
+    }
+
+    impl Change {
+        pub fn label(self) -> String {
+            match self {
+                Self::Add => "导入模块（默认关闭）".into(),
+                Self::Update(i) => format!("替换第 {} 项原文和参数", i + 1),
+                Self::Enable(i, on) => format!("{}第 {} 项", if on { "启用" } else { "停用" }, i + 1),
+                Self::Move(i, to) => format!("从第 {} 项移到第 {} 项", i + 1, to + 1),
+                Self::Remove(i) => format!("移除第 {} 项", i + 1),
+                Self::Rollback => "回滚模块库".into(),
+                Self::Render => "生成离线候选".into(),
+            }
+        }
+
+        pub fn raw(self, source: &str, arguments: &str) -> Result<Vec<u8>, &'static str> {
+            let body = match self {
+                Self::Add | Self::Update(_) => {
+                    if source.len() > 1024 * 1024 || arguments.len() > REQUEST_LIMIT { return Err(INVALID); }
+                    let pairs: Vec<(String, String)> = if arguments.trim().is_empty() { vec![] } else {
+                        serde_json::from_str(arguments).map_err(|_| "参数应为名称和值组成的 JSON 数组。")?
+                    };
+                    if let Self::Update(index) = self {
+                        json!({"op":"update", "index":index, "source":source, "arguments":pairs})
+                    } else { json!({"op":"add", "source":source, "arguments":pairs}) }
+                }
+                Self::Enable(index, enabled) => json!({"op":"enable", "index":index, "enabled":enabled}),
+                Self::Move(index, to) => json!({"op":"move", "index":index, "to":to}),
+                Self::Remove(index) => json!({"op":"remove", "index":index}),
+                Self::Rollback => json!({"op":"rollback"}),
+                Self::Render => json!({"op":"render"}),
+            };
+            serde_json::to_vec(&body).map_err(|_| INVALID)
+        }
+    }
+
+    pub struct Library {
+        pub scope: Arc<Scope>,
+        pub base: Arc<Vec<u8>>,
+        pub report: Value,
+    }
+
+    pub struct Review {
+        pub library: Arc<Library>,
+        pub change: Change,
+        pub report: Value,
+        raw: Vec<u8>,
+    }
+
+    impl std::fmt::Debug for Library {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModuleLibrary") }
+    }
+
+    impl std::fmt::Debug for Review {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModuleReview") }
+    }
+
+    #[derive(Clone)]
+    pub enum Reply {
+        Listed(Arc<Library>),
+        Reviewed(Arc<Review>),
+        Rendered(Arc<Review>, Arc<Vec<u8>>),
+    }
+
+    impl std::fmt::Debug for Reply {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModuleReply") }
+    }
+
+    impl Library {
+        pub fn load(scope: Arc<Scope>, base: Arc<Vec<u8>>) -> Result<Reply, &'static str> {
+            let dir = scope.module_dir(&base)?;
+            let report = request(&dir, &base, LIST, None).map_err(error)?.report;
+            Ok(Reply::Listed(Arc::new(Self { scope, base, report })))
+        }
+
+        pub fn preview(self: Arc<Self>, change: Change, raw: Vec<u8>) -> Result<Reply, &'static str> {
+            let dir = self.scope.module_dir(&self.base)?;
+            let current = request(&dir, &self.base, LIST, None).map_err(error)?;
+            if current.report["revision"] != self.report["revision"] { return Err(CONFLICT); }
+            let report = request(&dir, &self.base, &raw, None).map_err(error)?.report;
+            Ok(Reply::Reviewed(Arc::new(Review { library: self, change, report, raw })))
+        }
+    }
+
+    impl Review {
+        pub fn confirm(self: Arc<Self>) -> Result<Reply, &'static str> {
+            let library = &self.library;
+            let dir = library.scope.module_dir(&library.base)?;
+            let token = self.report["revision"].as_str().ok_or(INVALID)?;
+            let result = request(&dir, &library.base, &self.raw, Some(token)).map_err(error)?;
+            match result.profile {
+                Some(text) => Ok(Reply::Rendered(self, Arc::new(text.into_bytes()))),
+                None => Library::load(library.scope.clone(), library.base.clone()),
+            }
+        }
+
+        pub fn check(&self, candidate: &[u8]) -> Result<(), &'static str> {
+            if !matches!(self.change, Change::Render) { return Err(CONFLICT); }
+            let library = &self.library;
+            let dir = library.scope.module_dir(&library.base)?;
+            let token = self.report["revision"].as_str().ok_or(INVALID)?;
+            let result = request(&dir, &library.base, &self.raw, Some(token)).map_err(error)?;
+            if result.profile.as_deref().map(str::as_bytes) != Some(candidate) { return Err(CONFLICT); }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,8 @@ The default appearance follows the desktop portal via `gdbus` and falls back to 
 
 While disconnected, choose 配置 → 编辑规则列表 for a Clash block list or an explicit empty list. Select a numbered row to move or delete it. Enter a rule to insert before the selection, append, or replace it. The editor keeps up to 16 undo steps. Changes stay in the draft until you compare and confirm; use source editing for flow-style or ambiguous YAML.
 
+配置 → 本地模块 opens a private collection for the selected Clash profile while disconnected. Paste a local module and optional argument pairs such as `[["policy","DIRECT"]]`. Import starts disabled. To replace an entry, enter its complete new text and arguments before choosing 替换. Review the resulting order, conflicts and deferred counts, then confirm. Later entries have higher priority. 回滚模块库 restores the preceding collection. Only rules and Hosts contribute to the candidate; scripts, rewrites and MITM do not run. 生成离线候选 requires its own confirmation, then compare and explicitly apply the result. File and subscription sources stay untouched; only managed profiles offer saving. Keep the collection private because it contains the module text and arguments.
+
 ## Local overrides
 
 Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed port (1–65535), log level, sniffer, TLS/HTTP protocols, excluded domains (JSON array, `[]` clears the list), TUN MTU (1280–9000) or routing switches. Choose 校验并预览, then 保存覆写. 跟随订阅 previews removing just that key. 重新读取 reloads the saved overrides; discard a conflicting draft first. Reconnect to use the new listener and sniffer. The log level and the three TUN routing switches are candidate values only: they do not change Linux logging or the worker’s per-user routing policy.
