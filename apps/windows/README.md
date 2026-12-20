@@ -20,6 +20,8 @@ The policy and settings pages reread saved preferences when opened while disconn
 
 A saved managed version reads **已保存，待重连生效** until a connection starts with it. **已生效** appears only when the running session and `cn profile revisions` both report that version. A failed start shows **应用失败，未生效** and names the version that last took effect. The store keeps that version for `cn profile recover` and `cn profile rollback`.
 
+While disconnected, **撤销本次保存，恢复上次生效的版本** appears under that status when the saved version has not taken effect and a different one last did. It discards the pending save and puts the last applied version back in the managed copy; it does not connect or switch a session. If either version changed since the status was read, nothing is replaced: reopen the managed copy and review it first.
+
 **保存并切换节点** remembers the member for the current source. **临时切换节点** and tray switches last only for this connection. Refreshing the same HTTPS subscription keeps its choices. An edited copy or a different managed version has separate choices; enabling signed rules does not change them.
 
 If a saved member disappears, startup stops instead of silently switching to another route. While disconnected, **清除手选节点** removes all saved choices for this source after confirmation. The next connection uses the profile defaults, which may include direct access. If the profile or choices changed during confirmation, review them again before clearing.

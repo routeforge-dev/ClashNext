@@ -18,19 +18,30 @@ public sealed partial class MainWindow
     private string ManagedPath => Path.Combine(ManagedDirectory, "profile.yaml");
     private bool IsManaged(string path) => string.Equals(Path.GetFullPath(path), ManagedPath, StringComparison.OrdinalIgnoreCase);
     private string? managedBase;
+    // Keep the pair behind the status line, never a newer, unreviewed rollback target.
+    private (string? Saved, string? Applied) managedVersions;
+    private bool CanUndoManaged => !quitting && managedBase is string reviewed &&
+        ManagedUndoable(reviewed, managedVersions.Saved, managedVersions.Applied, hadRuntime || runtime.Running);
 
-    // The store reads its saved and applied revisions together under the writer lock.
+    private async Task<(string? Saved, string? Applied)> ManagedRevisions()
+    {
+        var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
+        return ((string?)report["saved"], (string?)report["last_applied"]);
+    }
+
     private async Task PaintManaged(bool failed = false)
     {
-        if (profilePath == null || !IsManaged(profilePath) || managedBase is not string reviewed) return;
+        managedVersions = default;
         try
         {
-            var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
-            ManagedStatus.Text = ManagedVersion(reviewed, (string?)report["saved"], (string?)report["last_applied"],
+            if (profilePath == null || !IsManaged(profilePath) || managedBase is not string reviewed) return;
+            managedVersions = await ManagedRevisions();
+            ManagedStatus.Text = ManagedVersion(reviewed, managedVersions.Saved, managedVersions.Applied,
                 runtime.Running ? runtime.AppliedRevision : null, failed);
         }
         catch (Exception error) when (error is InvalidDataException or IOException or OperationCanceledException)
         { ManagedStatus.Text = "无法读取托管版本记录，生效状态未确认。"; }
+        finally { UndoManaged.Visibility = CanUndoManaged ? Visibility.Visible : Visibility.Collapsed; }
     }
 
     private async void OpenManagedClick(object sender, RoutedEventArgs e) => await Action(async () => { await Preview(ManagedPath); });
@@ -87,6 +98,62 @@ public sealed partial class MainWindow
         await PickProfile(ManagedPath, hash);
         stable.Dispose();
         ClearSubscription();
+        return true;
+    }
+
+    private async void UndoManagedClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        try
+        {
+            await UndoManagedSave(async message =>
+            {
+                var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+                    Title = "撤销本次保存", Content = message, PrimaryButtonText = "确认撤销",
+                    CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+                return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            });
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            managedVersions = default;
+            ManagedStatus.Text = "撤销未确认，请重新打开托管副本核对版本后再试。";
+        }
+    });
+
+    // The store replaces the saved document only while both revisions are still the ones the status line showed.
+    private async Task<bool> UndoManagedSave(Func<string, Task<bool>> confirm)
+    {
+        if (!CanUndoManaged || managedVersions is not (string saved, string applied)) throw new InvalidOperationException();
+        RequireDnsReviewed();
+        if (!await confirm($"撤销托管版本 {saved[..12]} → {applied[..12]}\n将放弃上次生效后保存的所有修改，无法找回。恢复后不会自动连接。"))
+            return false;
+        if (!CanUndoManaged || managedVersions != (saved, applied)) throw new InvalidOperationException();
+        RequireDnsReviewed();
+        JsonObject result;
+        try
+        {
+            result = await Tool("profile", "rollback", "--state-dir", ManagedDirectory,
+                "--expected", saved, "--expected-applied", applied);
+        }
+        catch (InvalidDataException)
+        {
+            if (await ManagedRevisions() == (saved, applied))
+            {
+                Notice.Text = "未能撤销，托管副本未改变。请检查文件权限或占用情况后重试。";
+                return false;
+            }
+            managedVersions = default;
+            UndoManaged.Visibility = Visibility.Collapsed;
+            ManagedStatus.Text = "托管版本已变化，未撤销。请重新打开托管副本核对版本。";
+            return false;
+        }
+        if ((string?)result["status"] != "rolled_back" || (string?)result["revision"] != applied || (bool?)result["applied"] != false)
+            throw new InvalidDataException();
+        // Preview holds a read share through inspection, hashing and the paired store readback.
+        await Preview(ManagedPath, restoredRevision: applied);
+        if (managedVersions != (applied, applied)) throw new InvalidDataException();
+        connectionFailure = null;
+        ManagedStatus.Text = $"已撤销本次保存，托管副本已恢复到上次生效的版本 {applied[..12]}。待重连生效。";
         return true;
     }
 
@@ -148,7 +215,7 @@ public sealed partial class MainWindow
     }
 
     private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null,
-        bool editing = false, Uri? subscription = null)
+        bool editing = false, Uri? subscription = null, string? restoredRevision = null)
     {
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         RequireDnsReviewed();
@@ -162,7 +229,7 @@ public sealed partial class MainWindow
         if ((string?)check["status"] != "ok") throw new InvalidDataException();
         var counts = check["counts"];
         string summary = $"{Format(path)} · {Number(counts?["nodes"])} 个节点 · {Number(counts?["groups"])} 个组 · {Number(counts?["rules"])} 条规则";
-        if (profilePath != null)
+        if (profilePath != null && restoredRevision == null)
         {
             var diff = await Tool("profile", "diff", "--old", profilePath, "--new", path, "--old-format", Format(profilePath), "--new-format", Format(path), "--json");
             if ((string?)diff["status"] != "ok") throw new InvalidDataException();
@@ -177,9 +244,9 @@ public sealed partial class MainWindow
         }
         var composed = dns.Empty ? null : await ComposeDns(path, dns.Encode());
         if (composed != null) summary += "\n" + composed.Summary;
-        if (!await (confirm ?? ConfirmProfile)(summary)) return false;
+        if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary)) return false;
         var inherited = editing ? managedBase : null;
-        await PickProfile(path, subscription: subscription, editing: editing);
+        await PickProfile(path, requiredHash: restoredRevision, subscription: subscription, editing: editing);
         dnsSummary = composed?.Summary ?? "跟随订阅";
         if (inherited != null && !IsManaged(path))
         {
