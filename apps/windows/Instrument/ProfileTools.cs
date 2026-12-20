@@ -103,6 +103,7 @@ public sealed partial class MainWindow
     private static bool Lossy(Exception error) => error is InvalidDataException && error.Message == LossyNotice;
 
     // Stderr may name local paths. Only whether it carries the fixed refusal text leaves this method.
+    // The refusal ends in "safely" when the export fails and in "without loss" when the round trip differs.
     private static async Task<bool> RefusedAsLossy(Stream errors, CancellationToken token)
     {
         var kept = new byte[4096]; var buffer = new byte[4096]; int used = 0, count;
@@ -112,7 +113,7 @@ public sealed partial class MainWindow
             Buffer.BlockCopy(buffer, 0, kept, used, take); used += take;
         }
         return System.Text.Encoding.ASCII.GetString(kept, 0, used)
-            .Contains("profile cannot be converted without loss", StringComparison.Ordinal);
+            .Contains("profile cannot be converted ", StringComparison.Ordinal);
     }
 
     private static async Task<JsonObject> ToolInput(byte[]? input, params string[] arguments)
