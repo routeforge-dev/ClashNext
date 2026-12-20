@@ -823,8 +823,12 @@ final class ClashNextStore {
     }
 
     func patchSourceDraft(key: String, value: String, revision: UUID) async {
-        guard revision == draftRevision, !isCheckingProfile, offlineForEditing, pendingReplacementProfile == nil,
+        guard !isCheckingProfile, offlineForEditing, pendingReplacementProfile == nil,
               let base = currentProfile, base.format == .clash, let snapshot = sourceDraft else { return }
+        guard revision == draftRevision else {
+            sourceFeedback = "草稿已变化，请重新选择后再试。"
+            return
+        }
         isCheckingProfile = true
         let result = await Task.detached(priority: .userInitiated) {
             ProfileInspector.patchClashDraft(snapshot, key: key, value: value)
