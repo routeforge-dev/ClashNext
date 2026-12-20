@@ -1720,11 +1720,11 @@ struct Index {
     Detail({ value: '原文和参数以明文存放在应用私有目录。替换会保留启用状态，但不会保留旧参数。' })
     TextArea({ text: this.moduleSource, placeholder: 'Surge 或 Egern 模块原文，最多 1 MiB' })
       .width('100%').height(200).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-      .accessibilityText('本地模块原文').privacySensitive(true)
+      .accessibilityText('本地模块原文').enableAutoFill(false).copyOption(CopyOptions.InApp)
       .onChange((text: string) => { if (this.moduleForm && !this.modulePreview) this.moduleSource = text; })
     TextArea({ text: this.moduleArgs, placeholder: '可选参数，每行一组：名称=值' })
       .width('100%').height(96).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-      .accessibilityText('本地模块参数').privacySensitive(true)
+      .accessibilityText('本地模块参数').enableAutoFill(false).copyOption(CopyOptions.InApp)
       .onChange((text: string) => { if (this.moduleForm && !this.modulePreview) this.moduleArgs = text; })
     EfAction({ label: '预览模块', primary: true, actionEnabled: !!this.moduleSource,
       onPress: () => this.reviewImport() })
@@ -1820,7 +1820,7 @@ struct Index {
       Text(field.rule).width('100%').fontSize(14).fontColor($r('app.color.ink')).privacySensitive(true)
     }
     TextInput({ text: this.fieldInput, placeholder: '完整的单行规则' }).fieldStyle()
-      .accessibilityText('新规则').privacySensitive(true).enabled(!this.destination)
+      .accessibilityText('新规则').enableAutoFill(false).copyOption(CopyOptions.InApp).enabled(!this.destination)
       .onChange((value: string) => {
         if (version === this.pageVersion && this.selectedPath === field.path) this.fieldInput = value;
       })
