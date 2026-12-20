@@ -38,6 +38,7 @@ type Source = (&'static str, Arc<Vec<u8>>);
 struct Review {
     source: Source,
     pins: Pins,
+    pending_save: bool,
 }
 
 impl std::fmt::Debug for Review {
@@ -130,15 +131,29 @@ fn compare_source(
     let report = serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?;
     Ok(((fmt, Arc::new(bytes)), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
 }
-/// Save a reviewed managed draft, then report what the kernel and the checkpoint show.
-/// An `Err` verdict means the session still runs the previous profile.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SaveFailure { Pending, Unconfirmed }
+
+impl SaveFailure {
+    fn notice(self) -> &'static str {
+        match self {
+            Self::Pending => "配置已保存，未生效。当前会话仍使用原配置。恢复将撤销这次保存。",
+            Self::Unconfirmed => "配置已保存，但内核回读未确认生效。请重新连接后核对。",
+        }
+    }
+}
+
+type ManagedSave = (String, Result<&'static str, SaveFailure>);
+
+/// Only a rejected apply leaves a known previous session to restore from.
 fn commit_managed(
     document: &profile::Managed,
     runtime: &ProxyRuntime,
     source: &Source,
     ir: &cn_ir::model::IrProfile,
     choices: pins::Choices,
-) -> Result<(String, Result<&'static str, &'static str>), String> {
+) -> Result<ManagedSave, String> {
     use cn_client::profile_store::Error;
     let raw = profile::parse(source.0, &source.1)?;
     let before = runtime.policy_generation();
@@ -153,8 +168,8 @@ fn commit_managed(
             Ok("已保存，内核回读确认已生效。"),
         Ok(()) | Err(Error::AppliedWithoutCheckpoint) if live => Ok("配置已生效，但无法保存恢复副本。"),
         Ok(()) | Err(Error::AppliedWithoutCheckpoint | Error::AppliedWithExternalChange) =>
-            Err("配置已保存，但内核回读未确认生效。请重新连接后核对。"),
-        Err(_) => Err("配置已保存，未生效。当前会话仍使用原配置。"),
+            Err(SaveFailure::Unconfirmed),
+        Err(_) => Err(SaveFailure::Pending),
     };
     Ok((revision, verdict))
 }
@@ -315,7 +330,9 @@ enum Message {
     Review,
     Apply,
     Preview(Result<(Review, String), String>),
-    Applied(Result<(Review, dns::Config, Option<(String, Result<&'static str, &'static str>)>), String>),
+    Applied(Result<(Review, dns::Config, Option<ManagedSave>), String>),
+    RollbackManaged,
+    ManagedRestored(Result<profile::Managed, &'static str>),
     ProbeUrl(String),
     ExitUrl(String),
     Probe(Option<String>),
@@ -1290,6 +1307,27 @@ impl Dashboard {
                     content.perform(action);
                 }
             }
+            Message::RollbackManaged if self.can_rollback() => {
+                let document = self.managed.clone().unwrap();
+                let active = self.source.1.clone();
+                self.reading = true;
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || document.rollback(active)).await
+                        .unwrap_or(Err("无法确认恢复结果，请重新打开托管配置。"))
+                }, Message::ManagedRestored);
+            }
+            Message::ManagedRestored(result) => {
+                self.reading = false;
+                match result {
+                    Ok(document) => {
+                        self.managed = Some(document);
+                        self.preview = None;
+                        self.draft = None;
+                        self.profile_report = "托管文件已恢复到上次生效版。当前会话未变。".into();
+                    }
+                    Err(error) => self.profile_report = error.into(),
+                }
+            }
             Message::DiscardEdit if !self.reading && (self.draft.is_some() || self.preview.is_some()) => {
                 self.pin_confirm = None;
                 self.pin_note = "";
@@ -1392,7 +1430,7 @@ impl Dashboard {
                             let (config, ir) = settings.compose(fmt, &bytes)?;
                             let pins = Pins::review(scope, &ir)?;
                             let (source, report) = compare_source(&old, fmt, bytes, target)?;
-                            Ok((Review { source, pins }, format!("{}\n{report}", config.summary)))
+                            Ok((Review { source, pins, pending_save: false }, format!("{}\n{report}", config.summary)))
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -1446,7 +1484,7 @@ impl Dashboard {
             Message::Applied(result) => {
                 self.reading = false;
                 self.profile_report = match result {
-                    Ok((Review { source, pins }, config, saved)) => {
+                    Ok((Review { source, pins, .. }, config, saved)) => {
                         let notice = match saved {
                             Some((revision, verdict)) => {
                                 if let Some(document) = self.managed.as_mut() {
@@ -1454,8 +1492,11 @@ impl Dashboard {
                                 }
                                 match verdict {
                                     Ok(notice) => notice,
-                                    Err(notice) => {
-                                        self.profile_report = notice.into();
+                                    Err(failure) => {
+                                        if let Some(review) = self.preview.as_mut() {
+                                            review.pending_save = failure == SaveFailure::Pending;
+                                        }
+                                        self.profile_report = failure.notice().into();
                                         return Task::none();
                                     }
                                 }
@@ -2116,8 +2157,26 @@ impl Dashboard {
         ].spacing(6).into()
     }
 
+    fn can_rollback(&self) -> bool {
+        !self.reading && self.offline() && self.pin_confirm.is_none() && self.managed.is_some()
+            && self.draft.is_some() && self.preview.as_ref().is_some_and(|review| review.pending_save)
+    }
+
+    fn draft_actions(&self, compare: Option<bool>) -> iced::widget::Row<'_, Message> {
+        let pending = self.preview.as_ref().is_some_and(|review| review.pending_save);
+        let ready = !self.reading && self.offline() && self.pin_confirm.is_none();
+        let confirm = if pending { "重试应用" } else if self.managed.is_some() { "保存并应用" } else { "确认应用" };
+        let close = if pending { "保留文件并关闭" } else { "放弃编辑" };
+        let mut actions = row![action(close, Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))].spacing(8);
+        if pending {
+            actions = actions.push(action("恢复上次生效版", Tone::Panel, self.can_rollback().then_some(Message::RollbackManaged)));
+        } else if let Some(valid) = compare {
+            actions = actions.push(action("校验并比较", Tone::Panel, (ready && valid).then_some(Message::Review)));
+        }
+        actions.push(action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)))
+    }
+
     fn profile(&self) -> Column<'_, Message> {
-        let confirm = if self.managed.is_some() { "保存并应用" } else { "确认应用" };
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Fields { offset, page, index, value }) = &self.draft {
             let ready = !self.reading && self.offline();
@@ -2161,34 +2220,23 @@ impl Dashboard {
                     action("下一页", Tone::Panel, page.next.filter(|_| ready).map(Message::LoadFields))].spacing(8),
                 scrollable(list).height(160),
                 caption(field_label(&field.path)), control,
-                row![action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action("校验并比较", Tone::Panel, (ready && !value.is_empty()).then_some(Message::Review)),
-                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply))].spacing(8),
+                self.draft_actions(Some(!value.is_empty())),
                 mono(&self.profile_report),
             ].spacing(10);
         }
         if let Some(Draft::Setting(_, _)) = &self.draft {
-            let ready = !self.reading && self.offline() && self.preview.is_some();
             return column![
                 heading("PROFILE SETTINGS", "配置副本 · 通用设置", 20),
                 self.draft_settings(),
-                row![
-                    action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action(confirm, Tone::Primary, ready.then_some(Message::Apply)),
-                ].spacing(8),
+                self.draft_actions(None),
                 caption(if self.reading { "处理中…" } else { scope }),
                 mono(&self.profile_report),
             ].spacing(12);
         }
         if let Some(Draft::Source { content, .. }) = &self.draft {
-            let ready = !self.reading && self.offline();
             return column![
                 heading("SOURCE", "编辑本次配置副本", 20),
-                row![
-                    action("放弃编辑", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action("校验并比较", Tone::Panel, ready.then_some(Message::Review)),
-                    action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)),
-                ].spacing(8),
+                self.draft_actions(Some(true)),
                 caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 · 256 KiB · {scope}") }),
                 text_editor(content).height(300).font(CJK).on_action(Message::Edit),
                 mono(&self.profile_report),
@@ -2644,7 +2692,7 @@ mod source_tests {
         let refused: Source = ("clash", Arc::new(setting_candidate(&active, "allow-lan", "true").unwrap()));
         let ir = profile::parse("clash", &refused.1).unwrap();
         let (pending, verdict) = commit_managed(&document, &runtime, &refused, &ir, Default::default()).unwrap();
-        assert_eq!(verdict, Err("配置已保存，未生效。当前会话仍使用原配置。"));
+        assert_eq!(verdict, Err(SaveFailure::Pending));
         assert_eq!(store.revisions().unwrap(), (Some(pending.clone()), Some(first)));
         assert_eq!(runtime.snapshot_v2_typed(false).mode, "rule");
         document.advance(pending, refused.1.clone());
@@ -2654,6 +2702,31 @@ mod source_tests {
         assert_eq!(verdict, Ok("已保存，内核回读确认已生效。"));
         assert_eq!(store.revisions().unwrap(), (Some(applied.clone()), Some(applied)));
         assert_eq!(runtime.snapshot_v2_typed(false).mode, "global");
+    }
+
+    #[tokio::test]
+    async fn managed_retry_then_rollback_restores_edit_base_without_reloading_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, first, mut document, active, runtime) = managed_default(dir.path());
+        runtime.select_group("Local policy", "DIRECT").unwrap();
+        let generation = runtime.policy_generation();
+        let refused: Source = ("clash", Arc::new(setting_candidate(&active, "allow-lan", "true").unwrap()));
+        let ir = profile::parse("clash", &refused.1).unwrap();
+        for _ in 0..2 {
+            let (pending, verdict) = commit_managed(&document, &runtime, &refused, &ir, Default::default()).unwrap();
+            assert_eq!(verdict, Err(SaveFailure::Pending));
+            assert_eq!(store.revisions().unwrap(), (Some(pending.clone()), Some(first.clone())));
+            document.advance(pending, refused.1.clone());
+        }
+        let restored = document.rollback(active.1.clone()).unwrap();
+        assert_eq!(store.revisions().unwrap(), (Some(first.clone()), Some(first)));
+        assert_eq!(store.saved().unwrap().unwrap().bytes(), profile::DEFAULT);
+        assert_eq!(restored.saved_bytes(), active.1);
+        assert_eq!(runtime.policy_generation(), generation);
+        assert_eq!(runtime.snapshot_v2_typed(false).groups["Local policy"].now, "DIRECT");
+        let next = setting_candidate(&("clash", restored.saved_bytes()), "mode", "global").unwrap();
+        let (_, applied) = restored.commit(&next, |ir| !ir.allow_lan && ir.mode == RoutingMode::Global).unwrap();
+        applied.unwrap();
     }
 
     #[tokio::test]
