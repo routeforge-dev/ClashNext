@@ -185,6 +185,12 @@ pub(crate) struct RequestsArgs {
     /// Show only failed or unanswered requests (HTTP status >= 400 or no status observed).
     #[arg(long)]
     pub failed: bool,
+    /// Only observed HTTP errors (status >= 400).
+    #[arg(long, conflicts_with = "unanswered")]
+    pub http_error: bool,
+    /// Only requests without an observed status, including pending requests.
+    #[arg(long, conflicts_with = "status")]
+    pub unanswered: bool,
     /// Show at most this many of the most recent matching requests.
     #[arg(long, default_value_t = 50)]
     pub limit: usize,
@@ -1925,12 +1931,12 @@ fn request_matches(entry: &Value, args: &RequestsArgs, needle: Option<&str>) -> 
             return false;
         }
     }
-    if let Some(code) = args.status {
-        if entry["status"].as_u64() != Some(u64::from(code)) {
-            return false;
-        }
-    }
-    if args.failed && entry["status"].as_u64().is_some_and(|c| c < 400) {
+    let status = entry["status"].as_u64();
+    if args.status.is_some_and(|code| status != Some(u64::from(code)))
+        || (args.failed && status.is_some_and(|c| c < 400))
+        || (args.http_error && !status.is_some_and(|c| c >= 400))
+        || (args.unanswered && status.is_some())
+    {
         return false;
     }
     if let Some(needle) = needle {
