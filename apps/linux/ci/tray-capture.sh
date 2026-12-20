@@ -196,3 +196,117 @@ for attempt in {1..24}; do
 done
 test ! -e "$pins"
 expect_hosts '{}'
+
+# Managed profile: both editor entries must show a file replaced outside the
+# window, and a draft opened before a second replacement must not be saved.
+kill "$app"
+wait "$app" || [[ $? == 143 ]]
+managed="$work/managed"
+mkdir -p "$managed"
+cp default.yaml "$managed/profile.yaml"
+replace_managed() {
+  printf '%s\n' "$@" > "$managed/replacement.yaml"
+  mv -f "$managed/replacement.yaml" "$managed/profile.yaml"
+}
+ocr_window() {
+  import -window "$window" "$work/page.png"
+  convert "$work/page.png" -resize 200% png:- | \
+    tesseract stdin stdout -l chi_sim+eng --psm 11 "$@" 2>/dev/null
+}
+expect_text() {
+  local want missing
+  for attempt in {1..20}; do
+    text=$(ocr_window | tr -d '[:space:]')
+    missing=''
+    for want in "$@"; do [[ $text == *"$want"* ]] || missing=$want; done
+    if [[ -z $missing ]]; then
+      echo "Found $*: $text"
+      return
+    fi
+    sleep .4
+  done
+  echo "Missing $missing: $text" >&2
+  exit 1
+}
+# Click the visible label, including when OCR joins it with its neighbours.
+click_label() {
+  local x y
+  for attempt in {1..10}; do
+    ocr_window tsv > "$work/page.tsv"
+    if read -r x y < <(awk -F '\t' -v want="$1" '
+      $1 == 5 {
+        key = $2 ":" $3 ":" $4 ":" $5
+        if (key != last) { label = ""; n = 0; last = key }
+        at[++n] = length(label); left[n] = $7
+        label = label $12
+        i = index(label, want)
+        if (i) {
+          while (at[n] >= i) n--
+          print int((left[n] + $7 + $9) / 4), int(($8 + $10 / 2) / 2); exit
+        }
+      }' "$work/page.tsv"); then
+      echo "Clicking $1 at $x,$y"
+      xdotool mousemove --window "$window" "$x" "$y" click 1
+      sleep .4
+      return
+    fi
+    sleep .4
+  done
+  echo "Label $1 not found: $(cut -f12 "$work/page.tsv" | tr -d '[:space:]')" >&2
+  exit 1
+}
+XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
+  --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1)
+xdotool windowactivate --sync "$window"
+# Startup checkpoints the reviewed bytes. Editing requires a closed listener.
+cmp "$managed/last-applied.yaml" default.yaml
+xdotool key alt+1
+sleep .4
+xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
+sleep 1
+xdotool key alt+4
+sleep .4
+replace_managed '# REPLACED' "$(<default.yaml)"
+click_label 编辑托管配置
+expect_text SOURCE REPLACED
+cp "$work/page.png" "$out/managed-source.png"
+# Type inside the comment, then replace the file again under the open draft.
+click_label REPLACED
+xdotool type --delay 30 draft
+replace_managed 'mixed-port: 7911' "$(tail -n +3 default.yaml)"
+cp "$managed/profile.yaml" "$work/second.yaml"
+click_label 校验并比较
+expect_text CNRB
+click_label 保存并应用
+expect_text 重新打开
+cp "$work/page.png" "$out/managed-conflict.png"
+cmp "$managed/profile.yaml" "$work/second.yaml"
+cmp "$managed/last-applied.yaml" default.yaml
+click_label 放弃编辑
+# Only the second replacement has a port field, and it has no mode field before it.
+click_label 选择配置字段
+expect_text FIELDS 混合端口
+cp "$work/page.png" "$out/managed-fields.png"
+# A save over the current file is checkpointed only after the kernel accepts it.
+click_label 65535
+xdotool type --delay 30 7912
+click_label 校验并比较
+expect_text CNRB
+click_label 保存并应用
+for attempt in {1..24}; do
+  cmp -s "$managed/profile.yaml" "$managed/last-applied.yaml" && break
+  sleep .25
+done
+cmp "$managed/profile.yaml" "$managed/last-applied.yaml"
+grep -qx 'mixed-port: 7912' "$managed/profile.yaml"
+# The report is below the fold on the profile page.
+for attempt in {1..12}; do
+  text=$(ocr_window | tr -d '[:space:]')
+  [[ $text == *回读确认* ]] && break
+  xdotool mousemove --window "$window" 470 350 click 5
+  sleep .3
+done
+echo "$text"
+[[ $text == *回读确认* ]]

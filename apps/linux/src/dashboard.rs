@@ -130,6 +130,34 @@ fn compare_source(
     let report = serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?;
     Ok(((fmt, Arc::new(bytes)), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
 }
+/// Save a reviewed managed draft, then report what the kernel and the checkpoint show.
+/// An `Err` verdict means the session still runs the previous profile.
+fn commit_managed(
+    document: &profile::Managed,
+    runtime: &ProxyRuntime,
+    source: &Source,
+    ir: &cn_ir::model::IrProfile,
+    choices: pins::Choices,
+) -> Result<(String, Result<&'static str, &'static str>), String> {
+    use cn_client::profile_store::Error;
+    let raw = profile::parse(source.0, &source.1)?;
+    let before = runtime.policy_generation();
+    let (revision, outcome) = document.commit(&source.1, |verified| {
+        verified == &raw && dns::reload(runtime, ir, choices).is_ok()
+    })?;
+    let live = runtime.policy_generation() != before && runtime.routing_mode() == ir.mode;
+    let verdict = match outcome {
+        Err(Error::AppliedWithExternalChange) if live =>
+            Ok("已应用审阅版本，但磁盘文件有变化。请重新读取后再编辑。"),
+        Ok(()) if live && document.applied_revision().as_deref() == Some(revision.as_str()) =>
+            Ok("已保存，内核回读确认已生效。"),
+        Ok(()) | Err(Error::AppliedWithoutCheckpoint) if live => Ok("配置已生效，但无法保存恢复副本。"),
+        Ok(()) | Err(Error::AppliedWithoutCheckpoint | Error::AppliedWithExternalChange) =>
+            Err("配置已保存，但内核回读未确认生效。请重新连接后核对。"),
+        Err(_) => Err("配置已保存，未生效。当前会话仍使用原配置。"),
+    };
+    Ok((revision, verdict))
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Appearance {
     System,
@@ -287,7 +315,7 @@ enum Message {
     Review,
     Apply,
     Preview(Result<(Review, String), String>),
-    Applied(Result<(Review, dns::Config, Option<(String, Result<(), cn_client::profile_store::Error>)>), String>),
+    Applied(Result<(Review, dns::Config, Option<(String, Result<&'static str, &'static str>)>), String>),
     ProbeUrl(String),
     ExitUrl(String),
     Probe(Option<String>),
@@ -1402,11 +1430,8 @@ impl Dashboard {
                                 let (config, ir) = settings.compose(source.0, &source.1)?;
                                 let choices = review.pins.for_review(&active, &runtime, &ir)?;
                                 if let Some(document) = managed {
-                                    let raw = profile::parse(source.0, &source.1)?;
-                                    let outcome = document.commit(&source.1, |verified| {
-                                        verified == &raw && dns::reload(&runtime, &ir, choices).is_ok()
-                                    })?;
-                                    return Ok((review, config, Some(outcome)));
+                                    let saved = commit_managed(&document, &runtime, source, &ir, choices)?;
+                                    return Ok((review, config, Some(saved)));
                                 }
                                 dns::reload(&runtime, &ir, choices)?;
                                 Ok((review, config, None))
@@ -1423,18 +1448,14 @@ impl Dashboard {
                 self.profile_report = match result {
                     Ok((Review { source, pins }, config, saved)) => {
                         let notice = match saved {
-                            Some((revision, outcome)) => {
+                            Some((revision, verdict)) => {
                                 if let Some(document) = self.managed.as_mut() {
                                     document.advance(revision, source.1.clone());
                                 }
-                                match outcome {
-                                    Ok(()) => "已保存并应用托管配置。",
-                                    Err(cn_client::profile_store::Error::AppliedWithExternalChange) =>
-                                        "已应用审阅版本，但磁盘文件有变化。请重新读取后再编辑。",
-                                    Err(cn_client::profile_store::Error::AppliedWithoutCheckpoint) =>
-                                        "配置已生效，但无法保存恢复副本。",
-                                    Err(_) => {
-                                        self.profile_report = "配置已保存，未生效。当前会话仍使用原配置。".into();
+                                match verdict {
+                                    Ok(notice) => notice,
+                                    Err(notice) => {
+                                        self.profile_report = notice.into();
                                         return Task::none();
                                     }
                                 }
@@ -2602,6 +2623,56 @@ mod source_tests {
         assert_eq!(ir.mode, RoutingMode::Global);
         assert!(ir.allow_lan);
         assert_eq!(active.1.as_slice(), profile::DEFAULT);
+    }
+
+    fn managed_default(dir: &std::path::Path) -> (cn_client::profile_store::ProfileStore, String,
+        profile::Managed, Source, Arc<ProxyRuntime>) {
+        let store = cn_client::profile_store::ProfileStore::open(dir).unwrap();
+        let first = store.save(None, profile::DEFAULT).unwrap();
+        let (document, bytes) = profile::Managed::open(dir, first.clone()).unwrap();
+        let ir = profile::parse("clash", &bytes).unwrap();
+        document.checkpoint(&ir).unwrap();
+        let runtime = dns::local_runtime(&ir).unwrap();
+        (store, first, document, ("clash", Arc::new(bytes)), runtime)
+    }
+
+    #[tokio::test]
+    async fn managed_save_is_live_only_after_kernel_and_checkpoint_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, first, mut document, active, runtime) = managed_default(dir.path());
+        // The kernel refuses a LAN listener, so this save must stay pending.
+        let refused: Source = ("clash", Arc::new(setting_candidate(&active, "allow-lan", "true").unwrap()));
+        let ir = profile::parse("clash", &refused.1).unwrap();
+        let (pending, verdict) = commit_managed(&document, &runtime, &refused, &ir, Default::default()).unwrap();
+        assert_eq!(verdict, Err("配置已保存，未生效。当前会话仍使用原配置。"));
+        assert_eq!(store.revisions().unwrap(), (Some(pending.clone()), Some(first)));
+        assert_eq!(runtime.snapshot_v2_typed(false).mode, "rule");
+        document.advance(pending, refused.1.clone());
+        let global: Source = ("clash", Arc::new(setting_candidate(&active, "mode", "global").unwrap()));
+        let ir = profile::parse("clash", &global.1).unwrap();
+        let (applied, verdict) = commit_managed(&document, &runtime, &global, &ir, Default::default()).unwrap();
+        assert_eq!(verdict, Ok("已保存，内核回读确认已生效。"));
+        assert_eq!(store.revisions().unwrap(), (Some(applied.clone()), Some(applied)));
+        assert_eq!(runtime.snapshot_v2_typed(false).mode, "global");
+    }
+
+    #[tokio::test]
+    async fn stale_managed_draft_is_refused_with_reopen_guidance_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, first, document, active, runtime) = managed_default(dir.path());
+        let path = dir.path().join("profile.yaml");
+        std::fs::write(&path, b"mode: direct").unwrap();
+        let external = store.saved().unwrap().unwrap().revision().to_owned();
+        let draft: Source = ("clash", Arc::new(setting_candidate(&active, "mode", "global").unwrap()));
+        let ir = profile::parse("clash", &draft.1).unwrap();
+        let generation = runtime.policy_generation();
+        let error = commit_managed(&document, &runtime, &draft, &ir, Default::default()).unwrap_err();
+        assert_eq!(error, "托管文件已在外部变化，草稿未保存，也未覆盖外部内容。请放弃编辑后重新打开。");
+        assert_eq!(std::fs::read(&path).unwrap(), b"mode: direct");
+        assert_eq!(store.revisions().unwrap(), (Some(external), Some(first)));
+        assert_eq!(runtime.policy_generation(), generation);
+        assert_eq!(runtime.snapshot_v2_typed(false).mode, "rule");
+        assert_eq!(document.refreshed().unwrap().saved_bytes().as_slice(), b"mode: direct");
     }
 
     #[test]

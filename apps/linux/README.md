@@ -1,6 +1,6 @@
 # ClashNext for Linux
 
-Opening the managed source or field editor rereads the saved profile without changing the active session. A missing or invalid document blocks editing. If the file changes while a draft is open, saving refuses to overwrite it. Discard the draft and reopen the editor to review the replacement.
+Opening the managed source or field editor rereads the saved profile without changing the active session. A missing or invalid document blocks editing. If the file changes while a draft is open, saving refuses to overwrite it. Discard the draft and reopen the editor to review the replacement. A managed save reports 已生效 only after the kernel's policy generation and mode and the checkpoint revision are read back. Otherwise the previous profile stays active and the report says so.
 
 The iced window runs its own loopback HTTP/SOCKS listener. 首页 shows the bound address, real traffic history, the compiled CNRB image size and the most recent observed node exit. Stop closes this listener and its sessions. Start uses the current merged mixed-port unless an explicit loopback --listen overrides it. Port 0 requests a fresh automatic allocation on each start. A busy fixed port fails without fallback. Changing ports during a session requires a reconnect. The bundled policy rejects traffic until you select a different member or apply a profile. Use `--listen 127.0.0.1:PORT` or `--profile PATH` to change the startup listener or profile.
 
