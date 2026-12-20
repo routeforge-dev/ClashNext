@@ -7,7 +7,6 @@
 #include <stdatomic.h>
 #include <unistd.h>
 
-enum { MTU = 1500 };
 static pthread_mutex_t lifecycle = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t worker;
 static atomic_bool running;
@@ -20,7 +19,7 @@ static bool transient(void) {
 
 static void *forward(void *unused) {
     (void)unused;
-    uint8_t inbound[MTU], outbound[MTU];
+    uint8_t inbound[MAX_MTU], outbound[MAX_MTU];
     size_t incoming = 0, outgoing = 0;
     while (atomic_load(&running)) {
         if (!outgoing) {
@@ -52,11 +51,11 @@ static void *forward(void *unused) {
     return NULL;
 }
 
-bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selections, size_t selections_len) {
+bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selections, size_t selections_len, uint16_t mtu) {
     pthread_mutex_lock(&lifecycle);
     // VpnConfig excludes this bundle, so no per-socket protection callback is needed.
     bool prepared = !session && (session = cn_tun_open_with_protect_and_selections(
-        profile, length, NULL, 0, MTU, 0, NULL, NULL, selections, selections_len)) != 0;
+        profile, length, NULL, 0, mtu, 0, NULL, NULL, selections, selections_len)) != 0;
     pthread_mutex_unlock(&lifecycle);
     return prepared;
 }

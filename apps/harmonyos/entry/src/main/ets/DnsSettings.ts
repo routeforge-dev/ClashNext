@@ -4,6 +4,7 @@ export interface RuntimeConfig {
   bytes: ArrayBuffer;
   routing: string;
   ipv6: boolean | undefined;
+  mtu: number;
 }
 
 export interface SettingsPreview {
@@ -12,12 +13,15 @@ export interface SettingsPreview {
   runtime: string;
   routing: string;
   ipv6: boolean;
+  mtu: number;
+  candidates: Record<string, string>;
 }
 
 // Reported by the running VPN session about itself: the digest of the runtime bytes it
 // verified and prepared, and the mode in its latest snapshot.
 export interface LiveReadback {
   runtimeRevision?: string;
+  mtu?: number;
   mode: string;
 }
 
@@ -27,7 +31,7 @@ export const SAVED_PENDING = '已保存，待重连生效。';
 export function applyStatus(saved: SettingsPreview | null, live: LiveReadback | null, failed: boolean): string {
   if (!saved) return '';
   if (!live) return failed ? '已保存，尚未生效。连接失败，原因见「首页」。' : SAVED_PENDING;
-  return live.runtimeRevision === saved.runtime && live.mode === saved.routing ?
+  return live.runtimeRevision === saved.runtime && live.mode === saved.routing && live.mtu === saved.mtu ?
     '已生效。运行中的连接回读与已保存的版本一致。' : SAVED_PENDING + '运行中的连接仍在使用此前的版本。';
 }
 
@@ -52,7 +56,7 @@ export function settingsFailure(error: Error, reviewed: boolean): string {
 
 interface SettingEntry {
   source: string;
-  value: string | boolean;
+  value: SettingValue;
 }
 
 interface SettingsResult {
@@ -63,7 +67,7 @@ interface SettingsResult {
   settings: Record<string, SettingEntry>;
 }
 
-export function checkedRouting(value: string | boolean, expected: string): string {
+export function checkedRouting(value: SettingValue, expected: string): string {
   if (typeof value !== 'string' || !['rule', 'global', 'direct'].includes(value) ||
       (expected !== 'follow' && value !== expected)) throw new Error('invalid routing mode');
   return value;
@@ -73,7 +77,7 @@ interface RuntimeResult {
   status: string;
   format: number;
   profile: string;
-  effective: Record<string, string | boolean>;
+  effective: Record<string, SettingValue>;
 }
 
 type SettingValue = boolean | string | number | string[] | Record<string, string>;
@@ -82,6 +86,97 @@ const LISTS = ['dns.direct-nameserver', 'dns.default-nameserver', 'dns.fake-ip-f
 const MAPS = ['hosts', 'dns.nameserver-policy'];
 const SCALARS = ['dns.listen', 'dns.fake-ip-range', 'dns.fake-ip-range6', 'dns.enhanced-mode'];
 const ADVANCED = FLAGS.concat(LISTS, MAPS, SCALARS);
+
+export interface OverrideField {
+  key: string;
+  value: string;
+  hint: string;
+  scope: string;
+}
+
+const ROUTE_SCOPE = '仅配置候选。鸿蒙 VPN 固定使用双栈默认路由，不按此项改变系统路由或网卡。';
+export const OVERRIDES: OverrideField[] = [
+  { key: 'mixed-port', value: '混合端口', hint: '1–65535', scope: '仅配置候选。鸿蒙 VPN 不监听混合端口。' },
+  { key: 'log-level', value: '日志级别', hint: '', scope: '仅配置候选，不改变鸿蒙系统日志级别。' },
+  { key: 'sniffer.enable', value: '域名嗅探', hint: '', scope: '连接后按策略从 TLS 或 HTTP 请求识别域名。' },
+  { key: 'sniffer.protocols', value: '嗅探协议', hint: '', scope: '仅在域名嗅探开启时使用。' },
+  { key: 'sniffer.skip-domain', value: '跳过嗅探的域名', hint: '每行一个域名，最多 128 行，每行最多 255 字节',
+    scope: '仅在域名嗅探开启时使用。保存会替换整个列表，留空表示不跳过任何域名。' },
+  { key: 'tun.mtu', value: '隧道 MTU', hint: '1280–9000', scope: '下次连接时同时提交给系统 VPN 和内核。未覆写时沿用鸿蒙默认值 1500。' },
+  { key: 'tun.auto-route', value: '自动路由', hint: '', scope: ROUTE_SCOPE },
+  { key: 'tun.auto-detect-interface', value: '自动检测网卡', hint: '', scope: ROUTE_SCOPE },
+  { key: 'tun.strict-route', value: '严格路由', hint: '', scope: ROUTE_SCOPE }
+];
+const OVERRIDE_KEYS = OVERRIDES.map((field: OverrideField) => field.key);
+export const LOG_LEVELS = ['silent', 'error', 'warning', 'info', 'debug'];
+
+export function vpnObservation(action: string, failed: boolean, live: LiveReadback | null, locked: boolean): string {
+  if (failed) return (live ? '仍有连接采样' : '未确认连接') + '，VPN 请求失败或超时。授权状态未确认。';
+  if (action) return `${action}，等待系统确认。`;
+  if (!live) return (locked ? '连接状态未确认' : '未连接') + '。授权状态未知，连接时由系统确认。';
+  return '已连接，已收到本次 VPN 采样。' + (live.mtu ? `本次提交的 MTU：${live.mtu}。` : '');
+}
+
+export function checkedMtu(value: number): number {
+  if (!Number.isInteger(value) || value < 1280 || value > 9000) throw new Error('invalid MTU');
+  return value;
+}
+
+function validSkipDomain(text: string): boolean {
+  if (typeof text !== 'string' || !text.trim() || /[\x00-\x1f\x7f-\x9f]/.test(text)) return false;
+  // The shared limit is UTF-8 bytes, not UTF-16 code units.
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.codePointAt(i)!;
+    if (code >= 0xd800 && code <= 0xdfff) return false;
+    if (code > 0xffff) i++;
+    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    if (bytes > 255) return false;
+  }
+  return true;
+}
+
+function checkOverride(key: string, value: SettingValue): void {
+  if (key === 'mixed-port') {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535) return;
+  } else if (key === 'tun.mtu') {
+    if (typeof value === 'number') { checkedMtu(value); return; }
+  } else if (key === 'log-level') {
+    if (typeof value === 'string' && LOG_LEVELS.includes(value)) return;
+  } else if (key === 'sniffer.protocols') {
+    if (Array.isArray(value) && value.length > 0 && value.length <= 2 &&
+        value.every((item: string) => item === 'tls' || item === 'http')) return;
+  } else if (key === 'sniffer.skip-domain') {
+    if (Array.isArray(value) && value.length <= 128 && value.every(validSkipDomain)) return;
+  } else if (OVERRIDE_KEYS.includes(key) && typeof value === 'boolean') return;
+  throw new Error('invalid override');
+}
+
+function overrideValue(key: string, draft: string): SettingValue {
+  if (key === 'sniffer.skip-domain') return draft === '' ? [] : draft.replace(/\r\n/g, '\n').split('\n');
+  if (key === 'sniffer.protocols') return draft.split(',');
+  if (key === 'log-level') return draft;
+  if (key === 'mixed-port' || key === 'tun.mtu') {
+    if (!/^\d+$/.test(draft)) throw new Error('invalid number');
+    return Number(draft);
+  }
+  if (draft !== 'true' && draft !== 'false') throw new Error('invalid flag');
+  return draft === 'true';
+}
+
+// Compose normalizes repeated protocols. Never echo domains or free-form inherited log strings.
+function candidateLabel(key: string, value: SettingValue, local?: SettingValue): string {
+  if (local !== undefined) {
+    const normalized = key === 'sniffer.protocols' && Array.isArray(local) && local[0] === local[1] ? [local[0]] : local;
+    if (JSON.stringify(value) !== JSON.stringify(normalized)) throw new Error('override mismatch');
+  }
+  if (key === 'sniffer.skip-domain' && Array.isArray(value)) return `${value.length} 项`;
+  if (key === 'log-level' && typeof value === 'string' && !LOG_LEVELS.includes(value)) return '其他级别';
+  if (key === 'mixed-port' && value === 0 && local === undefined) return '0';
+  checkOverride(key, value);
+  if (typeof value === 'boolean') return value ? '开' : '关';
+  return Array.isArray(value) ? value.join(' + ').toUpperCase() : String(value);
+}
 
 function validToken(text: string): boolean {
   return typeof text === 'string' && !!text && !/[\s\x00-\x1f\x7f-\x9f]/.test(text);
@@ -194,6 +289,30 @@ export class DnsSettings {
     return new DnsSettings(this.mode, this.upstreams, this.outbound, JSON.stringify(other), this.routing);
   }
 
+  overrideDraft(key: string): string | undefined {
+    if (!OVERRIDE_KEYS.includes(key)) throw new Error('unknown override');
+    const value = (JSON.parse(this.other) as Record<string, SettingValue>)[key];
+    if (value === undefined) return undefined;
+    if (Array.isArray(value)) {
+      if (key === 'sniffer.protocols') return value.join(',');
+      return value.every((item: string) => /^[a-z0-9.*+_-]+$/i.test(item)) ? value.join('\n') : '';
+    }
+    return String(value);
+  }
+
+  withOverride(key: string, draft?: string): DnsSettings {
+    if (!OVERRIDE_KEYS.includes(key)) throw new Error('unknown override');
+    const other = JSON.parse(this.other) as Record<string, SettingValue>;
+    if (draft === undefined) {
+      delete other[key];
+    } else {
+      const value = overrideValue(key, draft);
+      checkOverride(key, value);
+      other[key] = value;
+    }
+    return new DnsSettings(this.mode, this.upstreams, this.outbound, JSON.stringify(other), this.routing);
+  }
+
   withRouting(routing: string): DnsSettings {
     return new DnsSettings(this.mode, this.upstreams, this.outbound, this.other, routing);
   }
@@ -221,7 +340,8 @@ export class DnsSettings {
     const other: Record<string, SettingValue> = {};
     for (const key of Object.keys(values)) {
       if (key === 'mode' || key === 'ipv6' || key === 'dns.ipv6' || key === 'dns.nameserver') continue;
-      if (key !== 'mixed-port' && key !== 'log-level') checkAdvanced(key, values[key]);
+      if (OVERRIDE_KEYS.includes(key)) checkOverride(key, values[key]);
+      else checkAdvanced(key, values[key]);
       other[key] = values[key];
     }
     const routing = values['mode'];
@@ -263,12 +383,19 @@ export class DnsSettings {
         throw new Error('invalid DNS settings report');
       }
     }
+    const candidates: Record<string, string> = {};
+    for (const key of OVERRIDE_KEYS) {
+      const entry = report.settings[key];
+      if (entry?.source !== (local[key] === undefined ? 'inherited' : 'local')) throw new Error('invalid override origin');
+      candidates[key] = candidateLabel(key, entry.value, local[key]);
+    }
     const mode = report.settings['mode'];
     const dns = report.settings['dns.ipv6'];
     if (mode.source !== (this.routing === 'follow' ? 'inherited' : 'local') ||
         dns.source !== (this.mode === 'follow' ? 'inherited' : 'local') || typeof dns.value !== 'boolean' ||
         (this.mode !== 'follow' && dns.value !== (this.mode === 'on'))) throw new Error('invalid settings report');
-    return { revision: report.revision, runtime: report.runtime_revision,
+    return { revision: report.revision, runtime: report.runtime_revision, candidates: candidates,
+      mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       routing: checkedRouting(mode.value, this.routing), ipv6: dns.value };
   }
 
@@ -281,9 +408,14 @@ export class DnsSettings {
     const ipv6 = result.effective['dns.ipv6'];
     if ((ipv6 !== undefined && typeof ipv6 !== 'boolean') ||
         (this.mode !== 'follow' && ipv6 !== (this.mode === 'on'))) throw new Error('invalid effective IPv6');
+    const local = JSON.parse(this.other) as Record<string, SettingValue>;
+    for (const key of OVERRIDE_KEYS) {
+      if (local[key] !== undefined) candidateLabel(key, result.effective[key], local[key]);
+    }
     const bytes = encode(result.profile);
     if (!bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) throw new Error('runtime size');
     return { bytes: bytes, routing: checkedRouting(result.effective['mode'], this.routing),
+      mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       ipv6: typeof ipv6 === 'boolean' ? ipv6 : undefined };
   }
 
@@ -295,7 +427,8 @@ export class DnsSettings {
     if (!offline()) throw new Error('VPN busy');
     // The core revision binds the source bytes and proposed map. Also compare the full
     // prior map: a concurrent edit to the very key being replaced must conflict too.
-    if (reviewed && (reviewed.revision !== next.revision || reviewed.routing !== next.routing)) {
+    if (reviewed && (reviewed.revision !== next.revision || reviewed.runtime !== next.runtime ||
+        reviewed.routing !== next.routing || reviewed.mtu !== next.mtu)) {
       throw new Error('stale review');
     }
     if (read().json() !== this.json()) throw new Error('stale settings');

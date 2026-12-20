@@ -35,10 +35,10 @@ export function hashText(text: string): string {
   return revisionOf(encodeText(text));
 }
 
-export function reviewedWant(runtime: ArrayBuffer, routing: string, saved: Selections,
+export function reviewedWant(runtime: ArrayBuffer, routing: string, mtu: number, saved: Selections,
   sourceRevision: string, launchId: string): Want {
   return { bundleName: BUNDLE, abilityName: 'ClashNextVpn',
-    parameters: { runtimeRevision: revisionOf(runtime), routingMode: routing, launchId: launchId,
+    parameters: { runtimeRevision: revisionOf(runtime), routingMode: routing, mtu: mtu, launchId: launchId,
       selectionScope: saved.scope, sourceRevision: sourceRevision, selectionRevision: revisionOf(saved.launch()) } };
 }
 
