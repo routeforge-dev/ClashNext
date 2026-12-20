@@ -28,6 +28,7 @@ public sealed partial class MainWindow
             };
             await PickProfile(args[2]);
             await ExerciseSourceEdit(args[2]);
+            await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2]);
             await ExerciseManagedCopy(args[2]);
             await ExerciseManagedReadback();
@@ -635,6 +636,60 @@ public sealed partial class MainWindow
             !ManagedStatus.Text.Contains("待重连生效"))
             throw new InvalidDataException("Editor did not reread the replaced profile");
         Console.WriteLine("draft-conflict: stale source draft refused with notice, editor reread the replaced profile");
+    }
+
+    private async Task ExerciseModuleLibrary(string fixture)
+    {
+        var original = await ReadSource();
+        OpenPage(3);
+        PaintControls();
+        if (!LocalModules.IsEnabled) throw new InvalidDataException("Module library unavailable");
+        const string source = "#!arguments=policy:REJECT\n[Rule]\nDOMAIN,private.example,{{{policy}}}\n[Script]\nx=ignored";
+        static Task<bool> Approve(string summary)
+        {
+            if (summary.Contains("private.example") || summary.Contains("ignored") || summary.Contains("policy="))
+                throw new Exception("Module data in summary");
+            return Task.FromResult(true);
+        }
+        async Task Save(string op, int index = 0, string text = "", string args = "")
+        {
+            var list = await ModuleRequest(ListModules);
+            if (!await ReviewModules(ModuleRevision(list), ModuleInput(op, index, 0, text, args), false, Approve))
+                throw new Exception("Module operation cancelled");
+        }
+        var add = ModuleInput("add", 0, 0, source, "policy=DIRECT");
+        var stale = ModuleRevision(await ModuleRequest(add));
+        await Save("add", text: source, args: "policy=DIRECT");
+        var first = (await ModuleRequest(ListModules))["entries"]![0]!;
+        if ((bool?)first["enabled"] != false || (int?)first["deferred"]?["Script"] != 1 || (int?)first["arguments"] != 1)
+            throw new InvalidDataException("Module import not inert");
+        try { await ModuleRequest(add, stale); throw new Exception("Stale module token accepted"); }
+        catch (InvalidDataException) { }
+        await Save("enable");
+        await Save("update", text: source + "\n", args: "policy=REJECT");
+        await Save("add", text: "[Rule]\nDOMAIN,other.example,DIRECT");
+        await Save("move", 1);
+        var moved = (await ModuleRequest(ListModules))["entries"]!.AsArray();
+        if ((bool?)moved[1]?["enabled"] != true || (bool?)moved[0]?["enabled"] != false || (string?)moved[1]?["digest"] == (string?)first["digest"])
+            throw new InvalidDataException("Module priority or switch lost");
+        await Save("remove", 1);
+        await Save("rollback");
+        if ((await ModuleRequest(ListModules))["entries"]!.AsArray().Count != 2) throw new InvalidDataException("Rollback lost entry");
+        var render = ModuleInput("render", 0, 0, "", "");
+        var revision = ModuleRevision(await ModuleRequest(ListModules));
+        bool compared = false;
+        if (await ReviewModules(revision, render, true, Approve, summary =>
+            { compared = summary.Contains("规则") && !summary.Contains("private.example"); return Task.FromResult(false); }) ||
+            !compared || profilePath != fixture || await ReadSource() != original) throw new InvalidDataException("Module comparison switched source");
+        if (!await ReviewModules(revision, render, true, Approve, _ => Task.FromResult(true)) ||
+            subscriptionCache == null || !(await ReadSource()).Contains("private.example,REJECT") || runtime.Running)
+            throw new InvalidDataException("Confirmed offline module copy missing");
+        var copy = subscriptionCache;
+        if (!await Preview(fixture, confirm: _ => Task.FromResult(true)) || File.Exists(copy) || await ReadSource() != original)
+            throw new InvalidDataException("Rendered copy not released");
+        await Save("disable", 1);
+        if ((bool?)(await ModuleRequest(ListModules))["entries"]?[1]?["enabled"] != false) throw new InvalidDataException("Switch not persisted");
+        Console.WriteLine("module-library: disabled import, stale review, arguments, move, rollback, compare, private copy cleanup and disable passed");
     }
 
     private async Task ExerciseSourceEdit(string fixture)
