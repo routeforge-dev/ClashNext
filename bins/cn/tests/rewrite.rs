@@ -111,6 +111,73 @@ fn start_proxy(profile: &std::path::Path, extra_args: &[&str]) -> (Daemon, Socke
 }
 
 #[test]
+fn offline_review_respects_priority_and_never_echoes_private_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("private-base.sgmodule");
+    let overlay = dir.path().join("private-overlay.yaml");
+    fs::write(&base, "[URL Rewrite]\n^http://example.test/local - reject\n^http://example.test/old http://example.test/new header\n[Map Local]\n^http://example.test/local data=\"private-first\" status-code=201\n").unwrap();
+    fs::write(&overlay, r#"map_locals:
+  - {match: '^http://example.test/local', body: private-second, status_code: 202}
+header_rewrites:
+  - {match: '^http://example.test/new', phase: request, name: X-Example, action: add, value: private-header}
+  - {match: '^http://example.test/new', phase: response, name: X-Other, action: delete}
+body_rewrites:
+  - {match: '^http://example.test/new', json_set: /private-field, value: true}
+"#).unwrap();
+    let invoke = |input: Option<&str>, success: bool| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["rewrite", if input.is_some() { "test" } else { "inspect" }, "--module"])
+            .arg(&base).arg("--module").arg(&overlay)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        if let Some(line) = input { child.stdin.take().unwrap().write_all(line.as_bytes()).unwrap(); }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.success(), success, "{}", String::from_utf8_lossy(&out.stderr));
+        for bytes in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("private-") && !text.contains("example.test"));
+        }
+        if !success { assert!(out.stdout.is_empty()); return Value::Null; }
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let summary = invoke(None, true);
+    assert_eq!(summary["counts"], serde_json::json!({"map_local":2,"url":2,"header":2,"body":1}));
+    assert_eq!(summary["applied"], false);
+    assert!(summary.get("match").is_none());
+    let mapped = invoke(Some("http://example.test/local?private-query\r\n"), true);
+    assert_eq!(mapped["match"], serde_json::json!({"action":"map_local","index":0,"status":202}));
+    let retargeted = invoke(Some("http://example.test/old#private-fragment\n"), true);
+    assert_eq!(retargeted["match"], serde_json::json!({"action":"retarget","index":1,
+        "eligible":{"request_headers":[0],"response_headers":[1],"response_bodies":[0]}}));
+    for invalid in ["", "file:///private-file", "http://private-user@example.test/", "http://example.test/\nprivate-line"] {
+        invoke(Some(invalid), false);
+    }
+    let mut exact = "https://example.test/".to_owned();
+    exact.push_str(&"x".repeat(8192 - exact.len()));
+    assert_eq!(invoke(Some(&exact), true)["match"]["action"], "forward");
+    exact.push('x');
+    invoke(Some(&exact), false);
+    fs::write(&overlay, "[URL Rewrite]\n^http://example.test - private-invalid\n").unwrap();
+    invoke(None, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_review_rejects_a_link_escaping_the_map_local_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    fs::create_dir(&assets).unwrap();
+    fs::write(dir.path().join("private.txt"), "private-payload").unwrap();
+    std::os::unix::fs::symlink(dir.path(), assets.join("outside")).unwrap();
+    let module = dir.path().join("private.sgmodule");
+    fs::write(&module, "[Map Local]\n^http://example.test/ file=\"outside/private.txt\"\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_cn")).args(["rewrite", "inspect", "--module"])
+        .arg(module).arg("--map-local-dir").arg(assets).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let note = String::from_utf8(out.stderr).unwrap();
+    assert!(note.contains("escapes base directory") && !note.contains("private"));
+}
+
+#[test]
 fn rewrite_modules_and_map_local_end_to_end() {
     let origin = spawn_echo_origin();
     let dir = tempfile::tempdir().unwrap();

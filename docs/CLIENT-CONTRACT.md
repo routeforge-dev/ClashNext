@@ -23,6 +23,12 @@ explicit --clear-upstreams sends a bodyless POST /v2/dns/cache/clear-upstreams.
 It retires bootstrap answers and pooled upstream sessions, retaining existing
 Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
 
+### Offline rewrite review
+
+`cn rewrite inspect --module FILE` validates Surge or Egern modules with the proxy's compiler and reports counts by section. Repeat `--module` in priority order (last first); file-backed Map Local needs `--map-local-dir DIR`. No listener is started and no request is sent.
+
+`cn rewrite test --module FILE` also reads one absolute HTTP(S) URL from stdin (up to 8192 UTF-8 bytes, optional LF or CRLF, no credentials). The report uses `origin: offline_profile` and `applied: false`. A Map Local, redirect or synthetic response ends the preview. Otherwise `eligible` lists the matching request header, response header and body rule indices after applicable retargeting. Indices are zero-based in each merged section. These are URL matches only, not evidence that a header or body was changed. Neither operation prints module contents, addresses or file paths.
+
 ### Offline module review
 
 For a persistent local collection, use `cn module library --profile BASE.yaml --state-dir PRIVATE_DIR` and pipe one JSON request to stdin. Use an existing private absolute directory per collection, never the source subscription directory. Each `modules.json` holds the current and previous collections, not the base profile. Treat module text and arguments as private. The library accepts explicit local imports, not URLs or permissions.
