@@ -1282,6 +1282,9 @@ fn run() -> Result<Option<Value>, String> {
                 cn_ir::clash::import_clash_yaml(text).map_err(|_| "invalid managed profile")
             }).transpose()?;
             let mut runtime_revision = None;
+            // Keep the Windows host default unless a local preference explicitly overrides it.
+            #[cfg(windows)]
+            let mut wintun_mtu = 1500u16;
             let settings = cn_client::runtime_config::SettingsFiles {
                 global: args.global_settings_file, local: args.settings_file,
             };
@@ -1292,6 +1295,8 @@ fn run() -> Result<Option<Value>, String> {
                 let config = cn_client::runtime_config::compose_with_state(args.format.config_name(), &bytes, &local,
                     Some(profile_dir(&args.profile)), Some(&state))?;
                 runtime_revision = Some(config.revision());
+                #[cfg(windows)]
+                if local.get("tun.mtu").is_some() { wintun_mtu = config.ir.tun.mtu; }
                 config.ir
             } else if let Some(original) = &managed_source {
                 original.clone()
@@ -1579,8 +1584,9 @@ fn run() -> Result<Option<Value>, String> {
                         }
                         #[cfg(windows)]
                         let tun = if let Some(index) = args.windows_tun_egress {
-                            let tun = windows_tun::Session::open(&runtime, &ir, index)?;
+                            let tun = windows_tun::Session::open(&runtime, &ir, index, wintun_mtu)?;
                             ready.insert("wintun_luid".into(), json!(tun.luid()));
+                            ready.insert("wintun_mtu".into(), json!(wintun_mtu));
                             Some(tun)
                         } else {
                             None
