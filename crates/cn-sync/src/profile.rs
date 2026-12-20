@@ -289,7 +289,7 @@ pub fn sync(
                     let Some((winner, tag)) = remote.get()? else {
                         return Ok(Status::Conflict);
                     };
-                    if winner != bytes || local_replaced()? {
+                    if winner != bytes {
                         let copy = Zeroizing::new(decrypt(&winner, password)?);
                         validate(&copy)?;
                         return conflict(path, &copy, &tag);
@@ -302,6 +302,10 @@ pub fn sync(
             // Freshly encrypted bytes cannot have the previous strong revision.
             if current.as_ref().is_some_and(|(_, old)| old == &tag) {
                 return Err(SyncError::Unversioned);
+            }
+            // A successful PUT confirms the uploaded snapshot, not later local edits.
+            if local_replaced()? {
+                return conflict(path, data, &tag);
             }
             save(data, &tag)?;
             Ok(Status::Pushed)
@@ -424,6 +428,36 @@ mod tests {
                 assert_eq!(std::fs::read(copy).unwrap(), original);
             }
         }
+    }
+
+    #[test]
+    fn replacement_during_successful_put_preserves_both_versions_and_baseline() {
+        struct ReplaceDuringPut<'a>(&'a Path);
+        impl RemoteVault for ReplaceDuringPut<'_> {
+            fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> {
+                Ok(None)
+            }
+
+            fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError> {
+                assert!(expected.is_none());
+                assert_eq!(decrypt(bytes, b"pw")?.as_slice(), b"mixed-port: 1234\n");
+                write(self.0, REPLACEMENT, true)?;
+                Ok(Etag::from_bytes(b"\"v2\"").unwrap())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("device.yaml");
+        let original = b"mixed-port: 1234\n";
+        std::fs::write(&file, original).unwrap();
+        let remote = ReplaceDuringPut(&file);
+        assert_eq!(
+            sync(&remote, &file, settings(), b"pw", Action::Push).unwrap(),
+            Status::Conflict
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), REPLACEMENT);
+        assert_eq!(std::fs::read(dir.path().join("device.remote-v2.yaml")).unwrap(), original);
+        assert!(!beside(&file, ".sync.json").exists());
     }
 
     #[test]
