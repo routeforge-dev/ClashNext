@@ -376,6 +376,36 @@ final class ClashNextStore {
     private static let sourceLimit = 256 * 1024
 
     private let managedCopy: ManagedClashCopy
+    // Re-render against the unmodified input, never a previous render of the same collection.
+    private var moduleBase: Data?
+    private var pendingModule: (library: LocalModules, review: LocalModules.Review)?
+
+    var localModules: LocalModules? {
+        guard canOpenManaged, let profile = currentProfile, profile.format == .clash,
+              let currentSourceID else { return nil }
+        return LocalModules(copy: managedCopy, sourceID: currentSourceID, base: moduleBase ?? profile.bytes,
+                            session: sessionRevision, managedRevision: openedRevision)
+    }
+
+    /// Both library operations and renders require an unchanged offline session.
+    func confirmModules(_ review: LocalModules.Review) async throws {
+        guard let library = localModules, let base = currentProfile else { throw LocalModules.Failure.conflict }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        let rendered = try await Task.detached(priority: .userInitiated) { try library.confirm(review) }.value
+        guard let rendered else { return }
+        guard rendered != base.bytes else { throw ModuleComparison.unchanged }
+        let (candidate, diff) = try await compareOffline(rendered, base: base)
+        guard !Task.isCancelled, sessionRevision == library.session, offlineForEditing,
+              pendingReplacementProfile == nil, currentProfile == base else { throw LocalModules.Failure.conflict }
+        pendingModule = (library, review)
+        pendingSourceEdit = true
+        pendingReplacementProfile = candidate
+        pendingReplacementDiff = diff
+        statusBanner = "模块候选已校验，等待确认。"
+    }
+
+    enum ModuleComparison: Error { case unchanged }
     private var sampleSession = false
     private var openedRevision: String?
     private(set) var pendingManagedOpen = false
@@ -851,6 +881,20 @@ final class ClashNextStore {
         sourceFeedback = "已撤销上次字段修改。"
     }
 
+    private func compareOffline(_ data: Data, base: InspectedProfile) async throws -> (InspectedProfile, ProfileDiffV2) {
+        try await Task.detached(priority: .userInitiated) {
+            let candidate = try ProfileInspector.inspectBytes(data, sourceName: "会话编辑 · \(base.format.shortBadge)",
+                format: base.format, cnrbOutputURL: nil)
+            let diff = try ProfileInspector.diffProfiles(oldData: base.bytes, oldFormat: base.format,
+                newData: data, newFormat: base.format)
+            guard diff.origin == "offline_profile", diff.status == "ok",
+                  diff.old_profile_id == base.report.profile_id, diff.new_profile_id == candidate.report.profile_id else {
+                throw ProfileInspectionError.invalidResponse
+            }
+            return (candidate, diff)
+        }.value
+    }
+
     func previewSourceEdit() async {
         guard !isCheckingProfile, offlineForEditing, let base = currentProfile,
               let text = sourceDraft, pendingReplacementProfile == nil else { return }
@@ -863,16 +907,7 @@ final class ClashNextStore {
         isCheckingProfile = true
         defer { isCheckingProfile = false }
         do {
-            let (candidate, diff) = try await Task.detached(priority: .userInitiated) {
-                let candidate = try ProfileInspector.inspectBytes(data, sourceName: "会话编辑 · \(base.format.shortBadge)",
-                    format: base.format, cnrbOutputURL: nil)
-                let diff = try ProfileInspector.diffProfiles(oldData: base.bytes, oldFormat: base.format,
-                    newData: data, newFormat: base.format)
-                guard diff.origin == "offline_profile", diff.status == "ok" else {
-                    throw ProfileInspectionError.invalidResponse
-                }
-                return (candidate, diff)
-            }.value
+            let (candidate, diff) = try await compareOffline(data, base: base)
             guard offlineForEditing, currentProfile == base, pendingReplacementProfile == nil,
                   sourceDraft?.utf8.elementsEqual(data) == true else {
                 sourceFeedback = "连接或配置已变化，请重新检查。"
@@ -1231,6 +1266,17 @@ final class ClashNextStore {
             errorBanner = "请先断开连接再应用编辑。"
             return
         }
+        if let pending = pendingModule {
+            isCheckingProfile = true
+            let bytes = await Task.detached { try? pending.library.confirm(pending.review) }.value
+            isCheckingProfile = false
+            guard !Task.isCancelled, offlineForEditing, pending.library.session == sessionRevision,
+                  bytes == next.bytes, pendingReplacementDiff?.old_profile_id == currentProfile?.report.profile_id else {
+                discardPendingReplacement()
+                errorBanner = "无法确认模块及配置版本，已保留原配置。请重新审阅。"
+                return
+            }
+        }
         if pendingManagedOpen {
             isCheckingProfile = true
             let bytes = await Task.detached { [managedCopy] in try? managedCopy.read() }.value
@@ -1246,6 +1292,8 @@ final class ClashNextStore {
         defer { isCheckingProfile = false }
         let revision = pendingManagedOpen ? next.report.profile_id : (pendingSourceEdit ? openedRevision : nil)
         let derivedSample = pendingSourceEdit && sampleSession
+        let renderedBase = pendingModule?.library.base
+        pendingModule = nil
         if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
         let identity = pendingManagedOpen ? "managed" : (pendingImportIdentity ?? syncIdentity)
         let sourceID: String
@@ -1262,12 +1310,14 @@ final class ClashNextStore {
         pendingReplacementProfile = nil
         pendingReplacementDiff = nil
         guard await applyProfile(next, sourceID: sourceID, managedRevision: revision, derivedSample: derivedSample) else { return }
+        moduleBase = renderedBase
         syncIdentity = identity
         statusBanner = "Applied replacement profile \(next.sourceName)."
     }
 
     func discardPendingReplacement() {
         guard !isCheckingProfile else { return }
+        pendingModule = nil
         pendingImportIdentity = nil
         pendingManagedOpen = false
         if pendingSourceEdit { statusBanner = "已保留当前配置。" }
@@ -1372,6 +1422,7 @@ final class ClashNextStore {
         openedRevision = managedRevision
         sessionRevision = UUID()
         currentSourceID = sourceID
+        moduleBase = nil
         currentProfile = profile
         displaySelections(saved)
         if let previousCnrb, previousCnrb != profile.compiledCnrbPath {

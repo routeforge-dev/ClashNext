@@ -607,6 +607,117 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(ProfileInspector.DraftField(path: "group.2.member.10", kind: "member").title, "策略组 3 · 成员 11")
     }
 
+    func testPrivateModuleLibraryRequiresReviewAndIsolatesSources() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let copy = ManagedClashCopy(root: root)
+        let profile = Data("secret: private-sentinel\nrules: ['DOMAIN,one.test,DIRECT', 'MATCH,DIRECT']\n".utf8)
+        func library(_ identity: String) -> LocalModules {
+            LocalModules(copy: copy, sourceID: PolicySelections.sourceID(identity), base: profile,
+                         session: UUID(), managedRevision: nil)
+        }
+        let collection = library("one")
+        func save(_ action: LocalModules.Action) throws {
+            let preview = try collection.preview(action, listed: collection.list())
+            XCTAssertNil(try collection.confirm(preview))
+        }
+        let text = """
+        #!arguments=policy:DIRECT
+        [Rule]
+        DOMAIN,one.test,{{{policy}}}
+        [Script]
+        x = type=http-response,pattern=^https://one.test,script-path=x.js
+        [MITM]
+        hostname = %APPEND% *.example
+        """
+        let empty = try collection.list()
+        let add = try collection.preview(.add(text, "policy=REJECT"), listed: empty)
+        XCTAssertTrue(try collection.list().entries.isEmpty)
+        XCTAssertEqual(add.report.entries.first?.arguments, 1)
+        XCTAssertEqual(add.report.entries.first?.deferred["Script"], 1)
+        XCTAssertEqual(add.report.entries.first?.mitm_hostnames, 1)
+        XCTAssertFalse(try XCTUnwrap(add.report.entries.first).enabled)
+        XCTAssertNil(try collection.confirm(add))
+        XCTAssertThrowsError(try collection.confirm(add))
+        XCTAssertThrowsError(try collection.preview(.remove(0), listed: empty))
+        XCTAssertTrue(try library("two").list().entries.isEmpty)
+        XCTAssertEqual(try library("one").list().entries, add.report.entries)
+        XCTAssertThrowsError(try copy.moduleDirectory(sourceID: "../outside"))
+        let listed = try collection.list()
+        XCTAssertThrowsError(try collection.preview(.update(0, text, "policy=REJECT\npolicy=DIRECT"), listed: listed))
+        XCTAssertThrowsError(try collection.preview(.update(0, text, "missing=x"), listed: listed))
+        let stale = try collection.preview(.remove(0), listed: listed)
+        try save(.enable(0, true))
+        XCTAssertThrowsError(try collection.confirm(stale))
+        XCTAssertEqual(try collection.list().entries.first?.duplicate_rule_selectors, 1)
+        let candidate = try collection.preview(.render, listed: collection.list())
+        let rendered = try XCTUnwrap(try collection.confirm(candidate))
+        XCTAssertTrue(String(decoding: rendered, as: UTF8.self).contains("DOMAIN,one.test,REJECT"))
+        XCTAssertFalse(String(decoding: rendered, as: UTF8.self).contains("x.js"))
+        try save(.update(0, text, "policy=REJECT-DROP"))
+        XCTAssertEqual(try collection.list().entries.first?.enabled, true)
+        XCTAssertThrowsError(try collection.confirm(candidate))
+        try save(.add("[Rule]\nDOMAIN,two.test,DIRECT", ""))
+        let before = try collection.list().entries.map(\.digest)
+        try save(.move(1, 0))
+        XCTAssertEqual(try collection.list().entries.map(\.digest), Array(before.reversed()))
+        try save(.remove(1))
+        XCTAssertEqual(try collection.list().entries.map(\.digest), [before[1]])
+        try save(.rollback)
+        XCTAssertEqual(try collection.list().entries.map(\.digest), Array(before.reversed()))
+        try save(.enable(1, false))
+        let disabled = try collection.preview(.render, listed: collection.list())
+        XCTAssertTrue(try collection.confirm(disabled) == profile)
+    }
+
+    @MainActor
+    func testModuleRenderMustPassComparisonAndRecheckBeforeReplacingSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("base.yaml")
+        let original = Data("# retained\nsecret: private-sentinel\nrules:\n  - MATCH,DIRECT\n".utf8)
+        try original.write(to: source)
+        let store = ClashNextStore(managedRoot: root, preferencesFile: root.appendingPathComponent("settings.json"))
+        await store.refreshTunnelPreferences()
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        let library = try XCTUnwrap(store.localModules)
+        func preview(_ action: LocalModules.Action) throws -> LocalModules.Review {
+            try library.preview(action, listed: library.list())
+        }
+        let add = try preview(.add("[Rule]\nDOMAIN,test.example,REJECT", ""))
+        try await store.confirmModules(add)
+        try await store.confirmModules(preview(.enable(0, true)))
+        try await store.confirmModules(preview(.render))
+        XCTAssertTrue(store.pendingSourceEdit)
+        XCTAssertTrue(store.currentProfile?.bytes == original)
+        XCTAssertTrue(store.pendingReplacementProfile?.report.counts?.rules == 2)
+        XCTAssertFalse(store.canStartSystemTunnel)
+        XCTAssertFalse(store.redactedDiagnosticsString().contains("private-sentinel"))
+        let external = try preview(.enable(0, false))
+        XCTAssertNil(try library.confirm(external))
+        await store.confirmPendingReplacement()
+        XCTAssertNil(store.pendingReplacementProfile)
+        XCTAssertTrue(store.currentProfile?.bytes == original)
+        XCTAssertNotNil(store.errorBanner)
+        try await store.confirmModules(preview(.enable(0, true)))
+        let render = try preview(.render)
+        try await store.confirmModules(render)
+        let candidate = try XCTUnwrap(store.pendingReplacementProfile)
+        await store.confirmPendingReplacement()
+        XCTAssertTrue(store.currentProfile == candidate)
+        let reopened = try XCTUnwrap(store.localModules)
+        XCTAssertTrue(reopened.base == original)
+        XCTAssertThrowsError(try reopened.confirm(render))
+        let repeated = try reopened.preview(.render, listed: reopened.list())
+        XCTAssertTrue(try reopened.confirm(repeated) == candidate.bytes)
+        XCTAssertTrue(try Data(contentsOf: source) == original)
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        XCTAssertFalse(store.onDemandEnabled)
+        XCTAssertTrue(store.canSaveManaged)
+    }
+
     func testRulePagesAndCrossPageMovesRetainExactDraftBytes() throws {
         let prefix = "# 示例 e\u{301}\r\nsecret: private-sentinel\r\nrules: # 保留\r\n"
         let rows = (0..<33).map { "  - 'DOMAIN,r\($0).test,DIRECT' # 第 \($0) 行" }
