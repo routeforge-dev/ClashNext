@@ -303,7 +303,7 @@ struct EndfieldCronSettingsPlane: View {
                 TextField("完整 HTTPS 地址（含路径）", text: $endpoint)
                     .font(.body.monospaced()).autocorrectionDisabled().disabled(ownJob != nil)
             }
-            Toggle("允许本页脚本发送本地通知", isOn: Binding(
+            Toggle("允许本次脚本发送本地通知", isOn: Binding(
                 get: { wantsNotices }, set: { setNotifications($0) }
             ))
             .toggleStyle(InstrumentToggleStyle())
@@ -347,14 +347,14 @@ struct EndfieldCronSettingsPlane: View {
         .onReceive(NotificationCenter.default.publisher(for: willResignActive)) { _ in
             stopJob()
         }
-        .onDisappear {
-            stopJob()
-            setNotifications(false)
-        }
+        .onChange(of: source) { _, _ in stopJob() }
+        .onChange(of: schedule) { _, _ in stopJob() }
+        .onDisappear { stopJob() }
     }
 
     private func stopJob() {
         host.stop(owner: owner)
+        setNotifications(false)
         allowNetwork = false
         endpoint = ""
     }
