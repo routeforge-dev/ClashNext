@@ -220,6 +220,25 @@ final class DNSSettingsTests: XCTestCase {
             XCTAssertEqual($0 as? RuntimePreferences.Failure, .lossy)
         }
         XCTAssertEqual(try Data(contentsOf: file), original)
+
+        // Previously saved overrides can also conflict with a newly opened source.
+        let overrides = Data(#"{"mode":"direct"}"#.utf8)
+        try overrides.write(to: file, options: .atomic)
+        await store.startLocalRuntime()
+        let reason = "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
+        XCTAssertEqual(store.errorBanner, reason)
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        await store.loadSampleProfile()
+        await store.startLocalRuntime()
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        let running = try XCTUnwrap(store.currentProfile)
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.errorBanner, "已保留原连接。" + reason)
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        XCTAssertTrue(store.currentProfile == running)
+        XCTAssertEqual(try Data(contentsOf: file), overrides)
+        await store.stopLocalRuntime()
     }
 
     @MainActor
@@ -315,13 +334,24 @@ final class DNSSettingsTests: XCTestCase {
         try Data("mode: direct\nrules:\n  - MATCH,DIRECT\n".utf8).write(to: source)
         await store.importProfileFile(at: source)
         await store.confirmPendingReplacement()
-        XCTAssertEqual(store.errorBanner, "未能替换配置，已保留原连接。请断开后重新打开，检查本机设置和已保存的选择。")
+        XCTAssertEqual(store.errorBanner, "未能替换配置，已保留原连接。请检查本机设置和已保存的选择，然后重新打开配置。")
         XCTAssertTrue(store.isLocalRuntimeRunning)
         XCTAssertTrue(store.currentProfile == running)
         await store.refreshLiveSnapshot()
         XCTAssertEqual(store.snapshot?.rule_count, rules)
         XCTAssertEqual(store.activeMode, .rule)
         XCTAssertNotEqual(store.settingsAdoption, .applied)
+
+        try Data("{}".utf8).write(to: file, options: .atomic)
+        await store.importProfileFile(at: source)
+        XCTAssertEqual(store.activeMode, .rule)
+        await store.confirmPendingReplacement()
+        await store.refreshLiveSnapshot()
+        XCTAssertNil(store.errorBanner)
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        XCTAssertEqual(store.currentProfile?.sourceName, source.lastPathComponent)
+        XCTAssertEqual(store.activeMode, .direct)
+        XCTAssertEqual(store.settingsAdoption, .applied)
         await store.stopLocalRuntime()
     }
 }

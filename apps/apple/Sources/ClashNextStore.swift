@@ -513,14 +513,32 @@ final class ClashNextStore {
         tunnelLoaded?.settings = latest
     }
 
-    private func runtimeProfile(_ source: InspectedProfile) async -> RuntimeProfile? {
-        guard let preferences else { return nil }
-        let runtime = try? await Task.detached(priority: .userInitiated) {
-            try preferences.compose(format: source.format.rawValue, bytes: source.bytes,
-                                    cnrbPath: source.compiledCnrbPath)
-        }.value
-        savedSettings = runtime?.settings
-        return runtime
+    private static let lossyRuntimeNotice = "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
+
+    private func runtimeProfile(_ source: InspectedProfile) async throws -> RuntimeProfile {
+        guard let preferences else { throw RuntimePreferences.Failure.invalid }
+        do {
+            let runtime = try await Task.detached(priority: .userInitiated) {
+                try preferences.compose(format: source.format.rawValue, bytes: source.bytes,
+                                        cnrbPath: source.compiledCnrbPath)
+            }.value
+            savedSettings = runtime.settings
+            return runtime
+        } catch {
+            savedSettings = nil
+            throw error
+        }
+    }
+
+    private func prepareStart(_ source: InspectedProfile, tunnel: Bool) async -> RuntimeProfile? {
+        do {
+            return try await runtimeProfile(source)
+        } catch {
+            let notice = (error as? RuntimePreferences.Failure) == .lossy
+                ? Self.lossyRuntimeNotice : "无法合成本机运行配置，请检查运行设置。"
+            if tunnel { tunnelNotice = notice } else { errorBanner = notice }
+            return nil
+        }
     }
 
     var canAcceptSyncReview: Bool {
@@ -1187,12 +1205,20 @@ final class ClashNextStore {
         let previousCnrb = currentProfile?.compiledCnrbPath
         if isLocalRuntimeRunning {
             // A rejected atomic reload leaves the old profile and listener intact.
-            guard let payload = saved?.payload, let runtime = await runtimeProfile(profile),
-                  let format = ProfileFormat(rawValue: runtime.format),
-                  await localDriver.reload(format: format, profileData: runtime.bytes,
-                                           cnrbPath: runtime.cnrbPath, selections: payload) else {
+            let runtime: RuntimeProfile
+            do {
+                guard let payload = saved?.payload else { throw RuntimePreferences.Failure.invalid }
+                runtime = try await runtimeProfile(profile)
+                guard let format = ProfileFormat(rawValue: runtime.format),
+                      await localDriver.reload(format: format, profileData: runtime.bytes,
+                                               cnrbPath: runtime.cnrbPath, selections: payload) else {
+                    throw RuntimePreferences.Failure.invalid
+                }
+            } catch {
                 if let path = profile.compiledCnrbPath, path != previousCnrb { try? FileManager.default.removeItem(atPath: path) }
-                errorBanner = "未能替换配置，已保留原连接。请断开后重新打开，检查本机设置和已保存的选择。"
+                errorBanner = (error as? RuntimePreferences.Failure) == .lossy
+                    ? "已保留原连接。" + Self.lossyRuntimeNotice
+                    : "未能替换配置，已保留原连接。请检查本机设置和已保存的选择，然后重新打开配置。"
                 statusBanner = nil
                 return false
             }
@@ -1379,10 +1405,8 @@ final class ClashNextStore {
         errorBanner = nil
         defer { isLocalRuntimeBusy = false }
 
-        guard let runtime = await runtimeProfile(profile), let format = ProfileFormat(rawValue: runtime.format) else {
-            errorBanner = "无法合成本机运行配置，请检查运行设置。"
-            return
-        }
+        guard let runtime = await prepareStart(profile, tunnel: false),
+              let format = ProfileFormat(rawValue: runtime.format) else { return }
         guard let saved = await selectionsForStart(), let payload = saved.payload, let choices = saved.choices else {
             errorBanner = selectionFeedback
             return
@@ -1834,11 +1858,8 @@ final class ClashNextStore {
             return
         }
 
+        guard let runtime = await prepareStart(profile, tunnel: true) else { return }
         #if os(macOS) && CN_MACOS_DIRECT
-        guard let runtime = await runtimeProfile(profile) else {
-            tunnelNotice = "无法合成本机运行配置，请检查运行设置。"
-            return
-        }
         let tunnelFormat = runtime.format
         do {
             try await DirectSystemExtensionActivation.activate(identifier: providerBundleID) { [weak self] in
@@ -1850,10 +1871,6 @@ final class ClashNextStore {
             return
         }
         #else
-        guard await runtimeProfile(profile) != nil else {
-            tunnelNotice = "无法合成本机运行配置，请检查运行设置。"
-            return
-        }
         // Keep the original in Keychain for future on-demand starts and preference resets.
         let tunnelFormat = profile.format.rawValue
         guard let keychain else { return }
