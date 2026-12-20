@@ -18,6 +18,10 @@ Query **A** or **AAAA** for real addresses under the current DNS policy. **Fake-
 
 If the profile or settings changed outside the app, the save is refused. Disconnect, use **设置 → 重新读取偏好** and review the current profile before saving again. An unconfirmed result is not a successful save: check both readings before retrying.
 
+For a disconnected Clash profile, **编辑本次覆写 → 编辑规则列表** works on a draft of a block-style rule list or an explicit empty list. Insert, move, replace, delete or undo before returning to the source editor for comparison. Use the source editor directly for other layouts.
+
+**本机模块库** stores local module text and arguments privately for the selected source. New modules start disabled. Later entries take priority. Review changes before saving the library, then choose **生成离线候选** and review the comparison separately to use a session copy. Only rules and hosts are applied; scripts, rewrites and MITM stay inactive. The original subscription is not modified.
+
 The policy and settings pages reread saved preferences when opened while disconnected, and the profile editor opens on the file as it is on disk. A file replaced outside the app must pass the import preview before it is edited. If the file is replaced while a draft is open, the draft is not saved and never overwrites or merges with the new file: discard it and reopen the editor or the managed copy.
 
 A saved managed version reads **已保存，待重连生效** until a connection starts with it. **已生效** appears only when the running session and `cn profile revisions` both report that version. A failed start shows **应用失败，未生效** and names the version that last took effect. The store keeps that version for `cn profile recover` and `cn profile rollback`.

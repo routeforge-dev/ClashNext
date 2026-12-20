@@ -258,6 +258,170 @@ public sealed partial class MainWindow
         return true;
     }
 
+    private string ModuleDirectory => Path.Combine(Path.GetDirectoryName(DnsFile)!, "Modules",
+        IsManaged(profilePath!) ? "managed" : selections!.Id);
+
+    private static string ModuleRevision(JsonObject report)
+    {
+        if ((string?)report["revision"] is not { Length: 64 } revision ||
+            !System.Text.RegularExpressions.Regex.IsMatch(revision, "^[0-9a-f]{64}$") || (bool?)report["applied"] != false)
+            throw new InvalidDataException();
+        return revision;
+    }
+
+    private async Task<JsonObject> ModuleRequest(byte[] request, string? expected = null, string? output = null)
+    {
+        if (request.Length is < 1 or > 2097152 || profilePath == null || Format(profilePath) != "clash" ||
+            hadRuntime || runtime.Running || quitting || ruleStore != null || selections == null) throw new InvalidOperationException();
+        RequireDnsReviewed();
+        using var profile = File.OpenRead(profilePath);
+        if (profile.Length is < 1 or > 8388608 || Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(profile)) != reviewedHash)
+            throw new SourceReplaced("配置已变更，请重新导入后再审阅模块。");
+        var directory = Directory.CreateDirectory(ModuleDirectory);
+        var args = new System.Collections.Generic.List<string> { "module", "library", "--profile", Path.GetFullPath(profilePath), "--state-dir", directory.FullName };
+        if (expected != null) args.AddRange(["--expect-revision", expected]);
+        if (output != null) args.AddRange(["--output", output]);
+        var report = await ToolInput(request, args.ToArray());
+        var token = ModuleRevision(report);
+        if (expected != null && (token != expected || (string?)report["status"] != (output == null ? "saved" : "rendered")))
+            throw new InvalidDataException();
+        return report;
+    }
+
+    private static string[] ModuleLabels(JsonObject report)
+    {
+        var entries = report["entries"]!.AsArray();
+        var labels = new string[entries.Count];
+        for (int i = 0; i < entries.Count; ++i)
+        {
+            var row = entries[i]!;
+            if ((int?)row["index"] != i || (string?)row["digest"] is not { Length: 64 } digest ||
+                !System.Text.RegularExpressions.Regex.IsMatch(digest, "^[0-9a-f]{64}$")) throw new InvalidDataException();
+            int deferred = 0;
+            foreach (var pair in row["deferred"]!.AsObject()) deferred += pair.Value!.GetValue<int>();
+            labels[i] = $"{i + 1} · {digest[..12]} · {((bool)row["enabled"]! ? "已开启" : "已关闭")} · 参数 {Number(row["arguments"])}\n" +
+                $"规则 {Number(row["rules"])} / 重复 {Number(row["duplicate_rule_selectors"])} · 主机 {Number(row["hosts"])} / 覆盖 {Number(row["host_overrides"])}\n" +
+                $"未生效 {deferred} 条 · MITM 域名 {Number(row["mitm_hostnames"])} 个";
+        }
+        return labels;
+    }
+
+    private static byte[] ModuleInput(string op, int index, int destination, string source, string arguments)
+    {
+        var input = new JsonObject { ["op"] = op };
+        if (op is "update" or "enable" or "disable" or "move" or "remove")
+        {
+            if (index < 0) throw new InvalidDataException();
+            input["index"] = index;
+        }
+        if (op is "add" or "update")
+        {
+            if (StrictUtf8.GetByteCount(source) is < 1 or > 1048576) throw new InvalidDataException();
+            input["source"] = source;
+            var pairs = new JsonArray();
+            foreach (var line in arguments.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int split = line.IndexOf('=');
+                if (split < 1) throw new InvalidDataException();
+                pairs.Add(new JsonArray(line[..split], line[(split + 1)..]));
+            }
+            input["arguments"] = pairs;
+        }
+        if (op is "enable" or "disable") { input["op"] = "enable"; input["enabled"] = op == "enable"; }
+        if (op == "move") input["to"] = destination;
+        return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(input, new System.Text.Json.JsonSerializerOptions
+            { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    private static readonly byte[] ListModules = "{\"op\":\"list\"}"u8.ToArray();
+
+    private async Task<bool> ReviewModules(string listRevision, byte[] request, bool render,
+        Func<string, Task<bool>> approve, Func<string, Task<bool>>? compare = null)
+    {
+        var preview = await ModuleRequest(request);
+        if ((string?)preview["status"] != "preview" || ModuleRevision(await ModuleRequest(ListModules)) != listRevision)
+            throw new InvalidDataException();
+        var token = ModuleRevision(preview);
+        var labels = ModuleLabels(preview);
+        string summary = labels.Length == 0 ? "空模块库" : string.Join("\n\n", labels);
+        if (!await approve(summary)) return false;
+        if (!render)
+        {
+            await ModuleRequest(request, token);
+            return true;
+        }
+        string output = CachePath("yaml");
+        bool created = false;
+        try
+        {
+            await ModuleRequest(request, token, output);
+            created = true;
+            return await Preview(output, owned: true, editing: true, confirm: async diff =>
+            {
+                if (!await (compare ?? ConfirmProfile)(diff)) return false;
+                if (ModuleRevision(await ModuleRequest(request)) != token) throw new InvalidDataException();
+                return true;
+            });
+        }
+        finally { if (created && profilePath != output) ReleaseCache(output); }
+    }
+
+    private async void EditModules(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        var list = new ListView { Height = 180, SelectionMode = ListViewSelectionMode.Single };
+        string[] ops = ["add", "update", "enable", "disable", "move", "remove", "rollback", "render"];
+        string[] names = ["导入（默认关闭）", "替换原文与参数", "开启", "关闭", "移动", "移除", "回滚上次修改", "生成离线候选"];
+        var action = new ComboBox { Header = "操作", ItemsSource = names, SelectedIndex = 0 };
+        var source = new TextBox { Header = "本机模块原文", Height = 120, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
+        var args = new TextBox { Header = "参数（每行 名称=值）", Height = 70, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
+        var to = new NumberBox { Header = "目标序号（从 1 开始）", Minimum = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var scope = new TextBlock { Text = "靠后者优先。仅合成规则与主机，不启用脚本、重写或 MITM。", TextWrapping = TextWrapping.Wrap };
+        var panel = new StackPanel { Spacing = 8, Children = { scope, list, action, source, args, to, note } };
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "本机模块库",
+            Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "预览操作", SecondaryButtonText = "重新读取",
+            CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close };
+        void Options()
+        {
+            source.Visibility = args.Visibility = action.SelectedIndex is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
+            to.Visibility = action.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        action.SelectionChanged += (_, _) => Options();
+        Options();
+        while (true)
+        {
+            var current = await ModuleRequest(ListModules);
+            var labels = ModuleLabels(current);
+            list.ItemsSource = labels;
+            list.SelectedIndex = -1;
+            list.Visibility = labels.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            dialog.Title = $"本机模块库 · {labels.Length} 项";
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.None) return;
+            if (result == ContentDialogResult.Secondary) { note.Text = "已重新读取。"; continue; }
+            try
+            {
+                string op = ops[action.SelectedIndex];
+                if (op == "move" && (!double.IsFinite(to.Value) || to.Value != Math.Truncate(to.Value) || to.Value < 1 || to.Value > labels.Length))
+                    throw new InvalidDataException();
+                var input = ModuleInput(op, list.SelectedIndex, op == "move" ? (int)to.Value - 1 : 0, source.Text, args.Text);
+                bool accepted = await ReviewModules(ModuleRevision(current), input, op == "render", async summary =>
+                {
+                    var title = names[action.SelectedIndex];
+                    if (op is "update" or "enable" or "disable" or "remove" or "move") title += $" · 第 {list.SelectedIndex + 1} 项";
+                    var confirm = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = title,
+                        Content = new ScrollViewer { Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap } },
+                        PrimaryButtonText = op == "render" ? "生成并比较" : "仅保存到模块库", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+                    return await confirm.ShowAsync() == ContentDialogResult.Primary;
+                });
+                if (accepted && op == "render") return;
+                if (accepted) source.Text = args.Text = "";
+                note.Text = accepted ? "模块库已保存，当前配置未切换。" : "已取消。";
+            }
+            catch (SourceReplaced replaced) { Notice.Text = replaced.Message; return; }
+            catch (Exception) { note.Text = "未确认操作。请检查选择、参数、策略或版本冲突，重新读取后再试。"; }
+        }
+    });
     private async Task<bool> ConfirmProfile(string summary)
     {
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "配置导入预览", Content = summary,
