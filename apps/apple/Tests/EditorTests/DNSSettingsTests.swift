@@ -176,6 +176,53 @@ final class DNSSettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testLossyConversionRefusalIsNamedAndNeverReplacesPreferences() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let original = Data("{}".utf8)
+        try original.write(to: file)
+        // HTTP transport headers with several values do not survive the Clash round trip.
+        let lossy = Data(#"{"outbounds":[{"type":"vless","tag":"edge","server":"127.0.0.1","server_port":443,"uuid":"a2597bca-ffff-4aab-ae86-2a0b93d50caf","tls":{"enabled":true},"transport":{"type":"http","method":"POST","headers":{"x-one":"one","x-many":["one","two"]}}}],"route":{"final":"edge"}}"#.utf8)
+        let source = root.appendingPathComponent("lossy.json")
+        try lossy.write(to: source)
+        let store = ClashNextStore(preferencesFile: file)
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.currentProfile?.format, .singbox)
+        XCTAssertEqual(store.currentProfile?.bytes, lossy)
+
+        let refused = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。"
+        let settings = await store.saveSettings { $0.ipv6 = false }
+        XCTAssertFalse(settings)
+        XCTAssertEqual(store.settingsFeedback, refused)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        let mode = await store.saveRoutingMode(.direct)
+        XCTAssertFalse(mode)
+        XCTAssertEqual(store.modeFeedback, refused)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+
+        // Other refusals stay generic, on the same source and on one that does not parse.
+        let generic = "校验或保存失败，请检查配置和本机设置。"
+        let sideways = await store.saveSettings { $0.routingMode = "sideways" }
+        XCTAssertFalse(sideways)
+        XCTAssertEqual(store.settingsFeedback, generic)
+        XCTAssertEqual(store.modeFeedback, generic)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        let preferences = RuntimePreferences(file: file)
+        var next = try preferences.load()
+        next.fields.routingMode = "direct"
+        XCTAssertThrowsError(try preferences.save(next, format: ProfileFormat.singbox.rawValue, bytes: Data("{".utf8))) {
+            XCTAssertEqual($0 as? RuntimePreferences.Failure, .invalid)
+        }
+        XCTAssertThrowsError(try preferences.save(next, format: ProfileFormat.singbox.rawValue, bytes: lossy)) {
+            XCTAssertEqual($0 as? RuntimePreferences.Failure, .lossy)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    @MainActor
     func testSettingsEditorReopensOnSavedFileAndRejectsDraftReplacedWhileOpen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

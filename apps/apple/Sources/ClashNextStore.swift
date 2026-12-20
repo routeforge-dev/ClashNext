@@ -466,6 +466,8 @@ final class ClashNextStore {
             settingsFeedback = problem.message
         } catch RuntimePreferences.Failure.busy {
             settingsFeedback = "设置正由其他进程修改，未保存。"
+        } catch RuntimePreferences.Failure.lossy {
+            settingsFeedback = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。"
         } catch RuntimePreferences.Failure.conflict {
             savedSettings = await latestSettings(preferences)
             settingsFeedback = savedSettings == nil ? "设置不可用，未保存。" : "设置版本已变化，未保存。请核对后重试。"
