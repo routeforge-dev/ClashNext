@@ -36,7 +36,7 @@ fn run_cn(args: &[&str]) -> Output {
     out
 }
 
-/// Minimal loopback HTTP/1.1 origin answering `200 OK` with body `origin-ok`.
+/// Loopback origin with successful, error, and unanswered requests.
 fn spawn_origin() -> SocketAddr {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -52,6 +52,11 @@ fn spawn_origin() -> SocketAddr {
                         Ok(0) | Err(_) => return,
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
+                }
+                if buf.starts_with(b"GET /unanswered ") { return; }
+                if buf.starts_with(b"GET /unavailable ") {
+                    let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
                 }
                 let _ = s.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\norigin-ok",
@@ -222,6 +227,27 @@ rules:
     )
     .unwrap();
     assert_eq!(failed["matched"], 0);
+
+    let unavailable = format!("http://{origin}/unavailable");
+    let unanswered = format!("http://{origin}/unanswered");
+    assert!(proxy_get(proxy, &unavailable, "curl/8").starts_with("HTTP/1.1 503"));
+    proxy_get(proxy, &unanswered, "curl/8");
+    let select = |flag: &str| -> Value {
+        serde_json::from_slice(&run_cn(&["requests", "--control", &control, "--json", flag]).stdout).unwrap()
+    };
+    let errors = select("--http-error");
+    assert_eq!(errors["matched"], 1);
+    assert_eq!(errors["requests"][0]["url"], unavailable);
+    assert_eq!(errors["requests"][0]["status"], 503);
+    let unknown = select("--unanswered");
+    assert_eq!(unknown["matched"], 1);
+    assert_eq!(unknown["requests"][0]["url"], unanswered);
+    assert_eq!(select("--failed")["matched"], 2);
+    for incompatible in [&["--http-error"][..], &["--status", "503"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["requests", "--control", &control, "--unanswered"]).args(incompatible).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+    }
 
     let status: Value =
         serde_json::from_slice(&run_cn(&["status", "--control", &control, "--json"]).stdout)
