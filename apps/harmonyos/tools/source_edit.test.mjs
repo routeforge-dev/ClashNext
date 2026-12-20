@@ -5,8 +5,9 @@ import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
-  checkedSelection, SELECTION_LIMIT, unpackImport } from '../entry/src/main/ets/SourceEdit.ts';
-import { checkedRouting, DnsSettings, DNS_LIMIT } from '../entry/src/main/ets/DnsSettings.ts';
+  checkedSelection, SELECTION_LIMIT, unpackImport, editFailure } from '../entry/src/main/ets/SourceEdit.ts';
+import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
+  SETTINGS_CONFLICT } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
@@ -19,6 +20,14 @@ const unexpected = () => assert.fail('unexpected cache access');
 const digest = data => createHash('sha256').update(new Uint8Array(data)).digest('hex');
 const offline = () => true;
 const saved = data => JSON.stringify({ status: 'saved', revision: digest(data) });
+const rejection = action => {
+  try {
+    action();
+  } catch (error) {
+    return error;
+  }
+  return assert.fail('expected a rejection');
+};
 
 test('live DNS preserves both families, multiple answers, zero TTL and an existing mapping', async () => {
   const input = { name: 'example.test', type: 'A' };
@@ -195,7 +204,7 @@ test('cancel and create leave an external session without overwrite authority', 
     assert.throws(() => session.save(session.data, true, offline, (_, expected) => {
       assert.equal(expected, '');
       return '{"status":"conflict"}';
-    }), /save failed/);
+    }), /save conflict/);
     assert.equal(session.managed(), false);
   }
 });
@@ -213,12 +222,13 @@ test('reopen binds exact bytes; conflicts preserve the reviewed edit and success
   const confirm = write => edit.resolve(true, true, current.data, () => base, data => {
     current = current.save(data, true, offline, write);
   });
-  for (const status of ['conflict', 'busy', 'invalid', 'io', 'saved']) {
+  for (const [status, failure] of [['conflict', /save conflict/], ['busy', /save busy/], ['invalid', /save failed/],
+    ['io', /save failed/], ['saved', /save failed/]]) {
     assert.throws(() => confirm((data, expected) => {
       assert.equal(expected, digest(base));
       assert.equal(data, next);
       return JSON.stringify({ status, revision: 'bad' });
-    }), /save failed/);
+    }), failure);
     assert.equal(current, opened);
   }
   confirm(saved);
@@ -227,6 +237,81 @@ test('reopen binds exact bytes; conflicts preserve the reviewed edit and success
     assert.equal(expected, digest(next));
     return saved(data);
   });
+});
+
+const DRAFT_CONFLICT = '草稿未保存。已保存的配置在编辑期间被外部替换，新内容未被覆盖。请点「保留原配置」放弃这份草稿，再重新打开「编辑源文本」读取最新内容。';
+
+test('opening the editor rereads the saved copy; an unreadable copy blocks editing', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-reopen-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'profile.yaml');
+  const read = () => {
+    const data = readFileSync(path);
+    return data.buffer.slice(data.byteOffset, data.byteOffset + data.length);
+  };
+  writeFileSync(path, 'mode: rule');
+  const opened = ProfileSession.reopen(read(), digest, read, offline);
+  assert.equal(opened.refreshed(read, digest, offline), opened);
+  writeFileSync(path, 'mode: direct');
+  const latest = opened.refreshed(read, digest, offline);
+  assert.equal(decodePins(latest.data), 'mode: direct');
+  assert.equal(latest.managed(), true);
+  assert.equal(decodePins(opened.data), 'mode: rule');
+  // The reread session saves against the replacement's revision, not the one it replaced.
+  latest.save(next, true, offline, (data, expected) => {
+    assert.equal(expected, digest(bytes('mode: direct')));
+    return saved(data);
+  });
+  const imported = new ProfileSession(base, false);
+  const reread = imported.refreshed(read, unexpected, unexpected);
+  assert.equal(decodePins(reread.data), 'mode: direct');
+  assert.equal(reread.managed(), false);
+  const sample = new ProfileSession(base, true);
+  assert.equal(sample.refreshed(unexpected, unexpected, unexpected), sample);
+  assert.throws(() => opened.refreshed(read, digest, () => false), /stale copy/);
+  rmSync(path);
+  assert.throws(() => opened.refreshed(read, digest, offline), /ENOENT/);
+});
+
+test('a draft never overwrites a copy replaced during editing; the editor says to discard and reopen', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-draft-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'profile.yaml');
+  const read = () => {
+    const data = readFileSync(path);
+    return data.buffer.slice(data.byteOffset, data.byteOffset + data.length);
+  };
+  writeFileSync(path, 'mode: rule');
+  const opened = ProfileSession.reopen(read(), digest, read, offline);
+  const edit = new SourceEdit(opened.data, false);
+  edit.preview(next, compare);
+  const external = 'mode: direct\nmixed-port: 7891\n';
+  writeFileSync(path, external);
+  const publish = data => writeFileSync(path, new Uint8Array(data));
+  for (const managed of [true, false]) {
+    assert.equal(editFailure(rejection(() => edit.resolve(true, true, opened.data, read, publish)), managed), DRAFT_CONFLICT);
+    assert.equal(readFileSync(path, 'utf8'), external);
+  }
+  // The store detects a replacement that lands after the editor's own comparison.
+  writeFileSync(path, 'mode: rule');
+  const raced = rejection(() => edit.resolve(true, true, opened.data, read, data => {
+    opened.save(data, true, offline, () => {
+      writeFileSync(path, external);
+      return '{"status":"conflict"}';
+    });
+  }));
+  assert.equal(editFailure(raced, true), DRAFT_CONFLICT);
+  assert.equal(readFileSync(path, 'utf8'), external);
+  // Only an editor reopened on the replacement may save over it.
+  const latest = opened.refreshed(read, digest, offline);
+  const reopened = new SourceEdit(latest.data, false);
+  reopened.preview(next, compare);
+  reopened.resolve(true, true, latest.data, read, publish);
+  assert.equal(readFileSync(path, 'utf8'), 'mode: global');
+  const busy = rejection(() => opened.save(next, true, offline, () => '{"status":"busy"}'));
+  assert.equal(editFailure(busy, true), '草稿未保存。另一项保存正在进行，请稍后再确认。');
+  assert.equal(editFailure(Error('save failed'), true), '版本冲突或保存失败，已保留草稿与原会话。');
+  assert.equal(editFailure(Error('stale edit'), false), '无法应用，请检查连接状态和本地配置。');
 });
 
 test('sample sessions and their edited descendants cannot create managed copies', () => {
@@ -260,7 +345,7 @@ const advancedCases = [
 ];
 const inheritedDns = Object.fromEntries(advancedCases.map(([key]) => [key, { source: 'inherited' }]));
 const report = {
-  status: 'ok', applied: false, revision: digest(base),
+  status: 'ok', applied: false, revision: digest(base), runtime_revision: digest(bytes(runtimeReply.profile)),
   settings: { ...inheritedDns, mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
 };
 const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
@@ -406,12 +491,13 @@ test('reviewed mode rejects changed source, concurrent changes, VPN races and un
   const inherited = original.withRouting('follow');
   const reviewed = preview(inherited);
   const changed = value => value.preview(next, bytes, () => JSON.stringify({ ...report, revision: digest(next) }));
-  assert.throws(() => original.save(inherited, changed, offline, () => original, unexpected, reviewed), /stale/);
+  const moved = rejection(() => original.save(inherited, changed, offline, () => original, unexpected, reviewed));
+  assert.equal(settingsFailure(moved, true), '未保存。预览之后配置已变化，本次修改没有写入。请重新读取本机设置后再确认。');
   for (const current of [original.withRouting('global'), original.edit('on', ''), new DnsSettings()]) {
     assert.throws(() => original.save(inherited, preview, offline, () => current, unexpected, reviewed), /stale/);
   }
   let checks = 0;
-  assert.throws(() => original.save(inherited, preview, () => ++checks === 1, () => original, unexpected, reviewed), /stale/);
+  assert.throws(() => original.save(inherited, preview, () => ++checks === 1, () => original, unexpected, reviewed), /VPN busy/);
   let writes = 0;
   assert.throws(() => original.save(inherited, preview, offline, () => original, () => writes++, reviewed), /readback/);
   assert.equal(writes, 1);
@@ -429,7 +515,8 @@ test('mode preview requires provenance and revision, and launch requires exact l
       offline, () => original, () => writes++));
   }
   assert.equal(writes, 0);
-  for (const change of [{ applied: true }, { revision: 'bad' }, { status: 'invalid' }]) {
+  for (const change of [{ applied: true }, { revision: 'bad' }, { status: 'invalid' }, { runtime_revision: 'bad' },
+    { runtime_revision: undefined }]) {
     assert.throws(() => original.preview(base, bytes, () => JSON.stringify({ ...report, ...change })), /invalid/);
   }
   for (const mode of [undefined, null, false, 'auto', 'follow', 'direct']) {
@@ -483,7 +570,7 @@ test('only an offline validated edit replaces the current preferences, once', ()
   }
   let checks = 0;
   assert.throws(() => original.save(candidate, unexpected, () => false, unexpected, replace), /VPN busy/);
-  assert.throws(() => original.save(candidate, preview, () => ++checks === 1, () => original, replace), /stale/);
+  assert.throws(() => original.save(candidate, preview, () => ++checks === 1, () => original, replace), /VPN busy/);
   assert.throws(() => original.save(candidate, preview, offline, () => new DnsSettings(), replace), /stale/);
   assert.throws(() => original.save(candidate, preview, offline, () => original, () => { throw Error('io'); }), /io/);
   assert.equal(original.upstreams, servers);
@@ -491,6 +578,71 @@ test('only an offline validated edit replaces the current preferences, once', ()
   const read = () => writes.length ? DnsSettings.parse(writes.at(-1)) : original;
   assert.equal(original.save(candidate, preview, offline, read, replace).ipv6, false);
   assert.deepEqual(writes, ['{"dns.ipv6":false}']);
+});
+
+test('settings replaced elsewhere reject the save, keep the new file intact and ask for a reread', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'dns-settings.json');
+  const read = () => DnsSettings.parse(readFileSync(path, 'utf8'));
+  const replace = text => writeFileSync(path, text);
+  writeFileSync(path, '{"dns.ipv6":false,"mixed-port":7891}');
+  const opened = read();
+  const external = '{"mode":"global","dns.ipv6":false,"hosts":{"test.invalid":"127.0.0.1"}}';
+  writeFileSync(path, external);
+  assert.equal(SETTINGS_CONFLICT, '未保存。本机设置已在别处更改，本次修改没有写入，新内容未被覆盖。请放弃当前输入并重新读取本机设置。');
+  const pinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, mode: { source: 'local', value: 'rule' } } }));
+  const pin = opened.withRouting('rule');
+  for (const [candidate, validate, reviewed] of [[opened.edit('off', servers), preview, undefined],
+    [opened.edit('off', '', 'on'), preview, undefined], [pin, pinned, pinned(pin)]]) {
+    const failure = rejection(() => opened.save(candidate, validate, offline, read, replace, reviewed));
+    assert.equal(settingsFailure(failure, reviewed !== undefined), SETTINGS_CONFLICT);
+    // Neither overwritten nor merged with the fields of the stale draft.
+    assert.equal(readFileSync(path, 'utf8'), external);
+  }
+  const latest = read();
+  const local = { source: 'local' };
+  const validate = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, mode: { source: 'local', value: 'global' }, hosts: local, 'dns.listen': local } }));
+  latest.save(latest.withAdvanced('dns.listen', '127.0.0.1:1053'), validate, offline, read, replace);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { ...JSON.parse(external), 'dns.listen': '127.0.0.1:1053' });
+  const kept = readFileSync(path, 'utf8');
+  const current = read();
+  const source = rejection(() => current.save(current.edit('on', ''), () => { throw Error('stale source'); },
+    offline, read, replace));
+  assert.equal(settingsFailure(source, false), '未保存。当前配置已被外部替换，本次修改没有写入。请到「配置」重新打开副本或重新导入后再修改。');
+  const online = rejection(() => current.save(current.edit('on', ''), unexpected, () => false, read, replace));
+  assert.equal(settingsFailure(online, true), '未保存。请先断开 VPN，确认停止后再保存。');
+  assert.equal(readFileSync(path, 'utf8'), kept);
+  assert.equal(settingsFailure(Error('invalid settings report'), true), '未保存。预览或写入失败，请重新读取本机设置后再试。');
+  assert.equal(settingsFailure(Error('invalid DNS server'), false), '未保存。请检查 DNS 值；若仍失败，请重新读取本机设置。');
+});
+
+test('a save stays pending until the running session reads back the saved runtime revision and mode', () => {
+  const original = new DnsSettings('off');
+  const candidate = original.edit('off', servers);
+  let stored = original.json();
+  const reviewed = original.save(candidate, preview, offline, () => DnsSettings.parse(stored), text => { stored = text; });
+  assert.equal(applyStatus(null, null, false), '');
+  assert.equal(applyStatus(reviewed, null, false), SAVED_PENDING);
+  assert.equal(SAVED_PENDING, '已保存，待重连生效。');
+  // The previous session keeps running its own bytes: saving alone never reports adoption.
+  const previous = { runtimeRevision: digest(base), mode: 'rule' };
+  assert.equal(applyStatus(reviewed, previous, false), '已保存，待重连生效。运行中的连接仍在使用此前的版本。');
+  assert.equal(applyStatus(reviewed, { mode: 'rule' }, false), '已保存，待重连生效。运行中的连接仍在使用此前的版本。');
+  // A failed launch leaves no session to read back and reports the failure.
+  assert.equal(applyStatus(reviewed, null, true), '已保存，尚未生效。连接失败，原因见「首页」。');
+  // Reconnect: the extension verifies the staged bytes and samples the digest it prepared.
+  const runtime = DnsSettings.parse(stored).compose(base, bytes, () => JSON.stringify(runtimeReply));
+  const launched = verifiedLaunch(runtime.bytes, reviewed.runtime, digest);
+  const live = { runtimeRevision: digest(launched), mode: runtime.routing };
+  assert.equal(applyStatus(reviewed, live, false), '已生效。运行中的连接回读与已保存的版本一致。');
+  assert.equal(applyStatus(reviewed, live, true), '已生效。运行中的连接回读与已保存的版本一致。');
+  assert.match(applyStatus(reviewed, { ...live, mode: 'global' }, false), /^已保存，待重连生效。/);
+  // A later save is pending again while the same session keeps running.
+  const later = { ...reviewed, runtime: digest(next) };
+  assert.match(applyStatus(later, live, false), /^已保存，待重连生效。/);
 });
 
 const page = (fields, total = fields.length, next = null) => JSON.stringify({ fields, total, next });
@@ -657,7 +809,7 @@ test('confirmation rechecks session and cache; failed publication remains retrya
   edit.preview(next, compare);
   assert.throws(() => edit.resolve(true, false, base, unexpected, unexpected), /stale edit/);
   assert.throws(() => edit.resolve(true, true, next, unexpected, unexpected), /stale edit/);
-  assert.throws(() => edit.resolve(true, true, base, () => next, unexpected), /stale edit/);
+  assert.throws(() => edit.resolve(true, true, base, () => next, unexpected), /stale source/);
   assert.throws(() => edit.resolve(true, true, base, () => base, () => { throw Error('disk'); }), /disk/);
   const writes = [];
   edit.resolve(true, true, base, () => base.slice(0), (data, save) => writes.push([data, save]));
