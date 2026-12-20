@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -31,8 +33,34 @@ internal object CronBridge {
     val worker = Mutex()
 }
 
+internal class CronGrants {
+    var network by mutableStateOf(false)
+        private set
+    var endpoint by mutableStateOf("")
+        private set
+    var notices by mutableStateOf(false)
+        private set
+
+    fun allowNetwork(enabled: Boolean) {
+        network = enabled
+        if (!enabled) endpoint = ""
+    }
+
+    fun editEndpoint(text: String) {
+        if (network && text.encodeToByteArray().size <= 8192) endpoint = text
+    }
+
+    fun allowNotices(enabled: Boolean, systemAllowed: Boolean) { notices = enabled && systemAllowed }
+
+    fun clear() {
+        allowNetwork(false)
+        notices = false
+    }
+}
+
 internal class CronSession(val source: String, private val schedule: String, private val allowedGet: String? = null) {
     fun execute(request: ByteArray): JSONObject {
+        check(!stopped)
         val raw = checkNotNull(CronBridge.tick(source.encodeToByteArray(), request, allowedGet?.encodeToByteArray()))
         return JSONObject(raw.decodeToString(throwOnInvalidSequence = true))
     }
@@ -40,7 +68,7 @@ internal class CronSession(val source: String, private val schedule: String, pri
     private var checked: Long? = null
     private var attempted: Long? = null
     private var store = JSONObject()
-    private var stopped = false
+    @Volatile private var stopped = false
     var status by mutableStateOf("等待执行")
         private set
 
@@ -110,23 +138,20 @@ internal fun LocalCronPanel() {
     var schedule by remember { mutableStateOf("") }
     var current by remember { mutableStateOf<CronSession?>(null) }
     var feedback by remember { mutableStateOf("未启动") }
-    var notices by remember { mutableStateOf(false) }
-    var allowNetwork by remember { mutableStateOf(false) }
-    var endpoint by remember { mutableStateOf("") }
+    val grants = remember { CronGrants() }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        notices = it && activity.canNotify()
-        if (!notices) feedback = "未获通知权限"
+        // A system result may arrive after pause, rotation or an edit. It cannot authorize a script.
+        feedback = if (it && activity.canNotify()) "系统已允许通知，请为本次脚本重新开启。" else "未获通知权限"
     }
     fun stop() {
-        allowNetwork = false
-        endpoint = ""
+        grants.clear()
         current?.stop()
         current = null
         feedback = "已停止"
     }
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE && current != null) stop()
+            if (event == Lifecycle.Event.ON_PAUSE) stop()
         }
         activity.lifecycle.addObserver(observer)
         onDispose { activity.lifecycle.removeObserver(observer); stop() }
@@ -148,7 +173,7 @@ internal fun LocalCronPanel() {
                         feedback = "地址无效，请填写完整的公网 IPv4 HTTPS 地址。"
                         break
                     }
-                    session.commit(reply, notices && activity.canNotify()).forEachIndexed { i, note ->
+                    session.commit(reply, grants.notices && activity.canNotify()).forEachIndexed { i, note ->
                         activity.deliverCron(i, note)
                     }
                 }
@@ -166,39 +191,43 @@ internal fun LocalCronPanel() {
         Reading("默认离线 / 仅前台 / 离页停止")
         OutlinedTextField(schedule, { if (it.length <= 1024) schedule = it }, Modifier.fillMaxWidth(),
             label = { Text("五字段 cron") }, singleLine = true, enabled = current == null)
-        OutlinedTextField(source, { if (it.encodeToByteArray().size <= 262144) source = it },
+        OutlinedTextField(source, {
+            if (it != source && it.encodeToByteArray().size <= 262144) {
+                grants.clear()
+                source = it
+                feedback = "未启动"
+            }
+        },
             Modifier.fillMaxWidth().heightIn(min = 112.dp, max = 220.dp), label = { Text("本地脚本") },
             enabled = current == null)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("允许本次脚本访问指定地址", Modifier.weight(1f))
-            Switch(allowNetwork, { enabled ->
-                allowNetwork = enabled
-                if (!enabled) endpoint = ""
-            }, enabled = current == null)
+            Switch(grants.network, grants::allowNetwork, enabled = current == null,
+                modifier = Modifier.semantics { contentDescription = "本次网络授权" })
         }
-        if (allowNetwork) {
+        if (grants.network) {
             Reading("仅允许 GET 到下方公网 IPv4 地址（HTTPS / 443），不跟随重定向。请勿填写凭据。")
-            OutlinedTextField(endpoint, { if (it.encodeToByteArray().size <= 8192) endpoint = it },
+            OutlinedTextField(grants.endpoint, grants::editEndpoint,
                 Modifier.fillMaxWidth(), label = { Text("完整 HTTPS 地址（含路径）") },
                 singleLine = true, enabled = current == null)
         }
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("允许本地通知", Modifier.weight(1f))
-            Switch(notices, { enabled ->
+            Switch(grants.notices, { enabled ->
                 if (enabled && Build.VERSION.SDK_INT >= 33 && !activity.canNotify()) {
                     permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 } else {
-                    notices = enabled && activity.canNotify()
-                    if (enabled && !notices) feedback = "系统通知已关闭"
+                    grants.allowNotices(enabled, activity.canNotify())
+                    feedback = if (enabled && !grants.notices) "系统通知已关闭" else "未启动"
                 }
-            }, enabled = current == null)
+            }, enabled = current == null, modifier = Modifier.semantics { contentDescription = "本次通知授权" })
         }
         Reading(current?.status ?: feedback)
         if (current == null) {
             Action("启动脚本", enabled = source.isNotBlank() && schedule.isNotBlank() &&
-                (!allowNetwork || endpoint.isNotBlank()), primary = true) {
+                (!grants.network || grants.endpoint.isNotBlank()), primary = true) {
                 if (activity.lifecycle.currentState == Lifecycle.State.RESUMED) {
-                    current = CronSession(source, schedule, endpoint.takeIf { allowNetwork })
+                    current = CronSession(source, schedule, grants.endpoint.takeIf { grants.network })
                 }
             }
         } else Action("停止脚本") { stop() }
