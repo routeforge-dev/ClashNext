@@ -147,6 +147,15 @@ snapshot = await runtime.Snapshot(); Require((ulong)snapshot["traffic"]!["bytes_
 runtime.Dispose(); Require(child.WaitForExit(4000), "supervised stop");
 try { await runtime.QueryDns("cached.example", "A"); throw new Exception("offline DNS query accepted"); }
 catch (InvalidOperationException) { }
+var ruleBytes = Encoding.UTF8.GetBytes("界AB");
+Require(RuleSplice.Apply(ruleBytes, System.Text.Json.Nodes.JsonNode.Parse("""{"start":3,"end":5,"parts":[{"start":4,"end":5},"-",{"start":3,"end":4}]}""")!.AsObject()) == "界B-A", "original UTF-8 offsets");
+foreach (var invalid in new[] { """{"start":1,"end":3,"parts":[]}""", """{"start":3,"end":6,"parts":[]}""",
+    """{"start":3,"end":4,"parts":[{"start":0,"end":2}]}""", """{"start":4,"end":3,"parts":[]}""" })
+{
+    try { RuleSplice.Apply(ruleBytes, System.Text.Json.Nodes.JsonNode.Parse(invalid)!.AsObject()); throw new Exception("bad rule offsets accepted"); }
+    catch (InvalidDataException) { }
+}
+Console.WriteLine("rule-splice: UTF-8 offsets checked before replay");
 await VerifyDns(profile);
 Require(!Presentation.Alias("https://token@host/path", "Group").Contains("token"), "redaction");
 VerifyManagedVersion();
