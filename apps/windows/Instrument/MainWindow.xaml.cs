@@ -316,6 +316,8 @@ public sealed partial class MainWindow : Window
         OpenManaged.IsEnabled = !busy && !hadRuntime && File.Exists(ManagedPath);
         SaveManaged.IsEnabled = !busy && !hadRuntime && ruleStore == null && profilePath != null
             && !IsManaged(profilePath) && Format(profilePath) == "clash";
+        UndoManaged.Visibility = CanUndoManaged ? Visibility.Visible : Visibility.Collapsed;
+        UndoManaged.IsEnabled = !busy && UndoManaged.Visibility == Visibility.Visible;
         ApplyMember.IsEnabled = TraceButton.IsEnabled = Groups.IsEnabled = Members.IsEnabled = !busy && sample != null;
         SaveMemberButton.IsEnabled = ApplyMember.IsEnabled && runtime.CanSaveSelection;
         ClearMembersButton.IsEnabled = !busy && !hadRuntime && !runtime.Running && selections != null;
@@ -329,7 +331,7 @@ public sealed partial class MainWindow : Window
             {
                 Run.IsEnabled = !busy && hadRuntime;
                 Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = EditCopy.IsEnabled = false;
-                OpenManaged.IsEnabled = SaveManaged.IsEnabled = Install.IsEnabled = false;
+                OpenManaged.IsEnabled = SaveManaged.IsEnabled = UndoManaged.IsEnabled = Install.IsEnabled = false;
                 if (!hadRuntime) Status.Text = "请先在设置中处理 DNS 覆写。";
             }
         }

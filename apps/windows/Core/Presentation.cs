@@ -28,6 +28,9 @@ public static class Presentation
         return $"{version} 已保存，待重连生效。" +
             (applied == null ? "" : applied == reviewed ? "上次连接使用的也是此版本。" : $"上次生效的版本为 {applied[..12]}。");
     }
+    // A pending save can be discarded only while disconnected, towards a different version that took effect.
+    public static bool ManagedUndoable(string reviewed, string? saved, string? applied, bool connected) =>
+        !connected && saved == reviewed && applied != null && applied != reviewed;
     public static string DnsResult(Runtime.DnsReport report)
     {
         if (report.status == "ok" && report.source == "fake_ip_pool")

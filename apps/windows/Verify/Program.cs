@@ -148,6 +148,7 @@ catch (InvalidOperationException) { }
 await VerifyDns(profile);
 Require(!Presentation.Alias("https://token@host/path", "Group").Contains("token"), "redaction");
 VerifyManagedVersion();
+VerifyManagedUndo();
 string directory = Directory.CreateTempSubdirectory().FullName;
 try
 {
@@ -249,6 +250,18 @@ static void VerifyManagedVersion()
         Require(replaced.Contains("应用外") && !replaced.Contains("生效"), "externally replaced copy described as saved");
     }
     Console.WriteLine("managed version status: pending, applied readback, failed start and external replacement verified");
+}
+
+static void VerifyManagedUndo()
+{
+    string first = new('a', 64), second = new('b', 64);
+    Require(Presentation.ManagedUndoable(second, second, first, false), "pending save with an earlier applied version");
+    Require(!Presentation.ManagedUndoable(first, first, null, false), "undo offered without a checkpoint");
+    Require(!Presentation.ManagedUndoable(second, second, second, false), "undo offered for the applied version");
+    Require(!Presentation.ManagedUndoable(second, first, first, false) && !Presentation.ManagedUndoable(second, null, first, false),
+        "undo offered over an externally replaced copy");
+    Require(!Presentation.ManagedUndoable(second, second, first, true), "undo offered while connected");
+    Console.WriteLine("managed-undo: offered only while disconnected for a pending save with a different applied version");
 }
 
 static async Task VerifyDnsEdits(string path)

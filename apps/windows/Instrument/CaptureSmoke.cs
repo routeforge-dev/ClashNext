@@ -31,6 +31,7 @@ public sealed partial class MainWindow
             await ExerciseSubscriptionSelections(args[2]);
             await ExerciseManagedCopy(args[2]);
             await ExerciseManagedReadback();
+            await ExerciseManagedUndo();
             await ExerciseExternalReplacement();
             await ExerciseManagedSelections();
             var original = await ReadSource();
@@ -388,16 +389,31 @@ public sealed partial class MainWindow
         Console.WriteLine("draft-conflict: stale managed save refused with notice, external copy kept");
     }
 
+    private async Task<bool> Stored(string saved, string? applied)
+    {
+        var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
+        return (string?)report["saved"] == saved && (string?)report["last_applied"] == applied;
+    }
+
+    // The listener cannot bind, so no session adopts the pending version.
+    private async Task StartOnOccupiedPort()
+    {
+        using var occupied = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        occupied.ExclusiveAddressUse = true;
+        occupied.Start();
+        OverridePort.IsChecked = true;
+        Port.Value = ((System.Net.IPEndPoint)occupied.LocalEndpoint).Port;
+        try { await StartVerified(true); throw new InvalidDataException("Occupied port accepted"); }
+        catch (EndOfStreamException) { }
+        finally { OverridePort.IsChecked = false; Port.Value = 0; }
+    }
+
     // A saved version is pending until a session and the store both report it.
     private async Task ExerciseManagedReadback()
     {
-        async Task<bool> Stored(string saved, string? applied)
-        {
-            var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
-            return (string?)report["saved"] == saved && (string?)report["last_applied"] == applied;
-        }
         var first = managedBase!;
-        if (ManagedStatus.Text != $"托管版本 {first[..12]} 已保存，待重连生效。" || !await Stored(first, null))
+        if (ManagedStatus.Text != $"托管版本 {first[..12]} 已保存，待重连生效。" || !await Stored(first, null) ||
+            UndoManaged.Visibility == Visibility.Visible)
             throw new InvalidDataException("Saved version shown as applied");
         await StartVerified(true);
         if (ManagedStatus.Text != $"托管版本 {first[..12]} 已生效。" || runtime.AppliedRevision != first || !await Stored(first, first))
@@ -414,17 +430,7 @@ public sealed partial class MainWindow
             !ManagedStatus.Text.Contains(first[..12]) || ManagedStatus.Text.Contains("已生效") || !await Stored(second, first))
             throw new InvalidDataException("Pending version shown as applied");
 
-        // The listener cannot bind, so no session adopts the pending version.
-        using (var occupied = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
-        {
-            occupied.ExclusiveAddressUse = true;
-            occupied.Start();
-            OverridePort.IsChecked = true;
-            Port.Value = ((System.Net.IPEndPoint)occupied.LocalEndpoint).Port;
-            try { await StartVerified(true); throw new InvalidDataException("Occupied port accepted"); }
-            catch (EndOfStreamException) { }
-            finally { OverridePort.IsChecked = false; Port.Value = 0; }
-        }
+        await StartOnOccupiedPort();
         if (runtime.Running || hadRuntime || !ManagedStatus.Text.Contains($"{second[..12]} 应用失败，未生效") ||
             !ManagedStatus.Text.Contains($"{first[..12]} 仍保留") || ManagedStatus.Text.Contains("已生效") || !await Stored(second, first))
             throw new InvalidDataException("Failed start hid the failure or replaced the applied version");
@@ -434,6 +440,97 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Pending version did not become applied after reconnecting");
         await StopConnection();
         Console.WriteLine("applied-readback: pending, applied, failed start keeps previous version, applied after reconnect");
+    }
+
+    // A save that did not take effect can be discarded for the version that last did, never across a changed revision.
+    private async Task ExerciseManagedUndo()
+    {
+        static Task<bool> Yes(string _) => Task.FromResult(true);
+        bool Offered() => UndoManaged.Visibility == Visibility.Visible;
+        var applied = managedBase!;
+        var kept = await File.ReadAllBytesAsync(ManagedPath);
+        var source = await ReadSource();
+        if (Offered() || !await Stored(applied, applied)) throw new InvalidDataException("Undo offered for the applied version");
+        if (!await PreviewEdit(source, source + "\n# undo\n", Yes) || !await SaveManagedCopy(Yes))
+            throw new InvalidDataException("Pending managed version not saved");
+        var pending = managedBase!;
+        var draft = await File.ReadAllBytesAsync(ManagedPath);
+        PaintControls();
+        if (pending == applied || !Offered() || !UndoManaged.IsEnabled || !await Stored(pending, applied))
+            throw new InvalidDataException("Undo not offered for a pending save");
+        await StartOnOccupiedPort();
+        if (!ManagedStatus.Text.Contains($"{pending[..12]} 应用失败，未生效") || !ManagedStatus.Text.Contains($"{applied[..12]} 仍保留") ||
+            !Offered() || !await Stored(pending, applied))
+            throw new InvalidDataException("Undo not offered after a failed start");
+        bool explained = false;
+        if (await UndoManagedSave(message =>
+            {
+                explained = message.Contains(pending[..12]) && message.Contains(applied[..12]) && message.Contains("放弃") &&
+                    message.Contains("上次生效");
+                return Task.FromResult(false);
+            }) || !explained || !Offered() || !draft.SequenceEqual(await File.ReadAllBytesAsync(ManagedPath)))
+            throw new InvalidDataException("Cancelled undo changed the managed copy or was not explained");
+
+        // Deny rename without blocking reads. A failed write must leave the same action available for retry.
+        var previousStatus = ManagedStatus.Text;
+        using (File.OpenRead(ManagedPath))
+        {
+            if (await UndoManagedSave(Yes) || !Offered() || !Notice.Text.Contains("未能撤销") ||
+                ManagedStatus.Text != previousStatus || !await Stored(pending, applied) || managedBase != pending ||
+                !draft.SequenceEqual(await File.ReadAllBytesAsync(ManagedPath)))
+                throw new InvalidDataException("Failed rollback lost the pending version, checkpoint or retry");
+        }
+
+        // Replace the copy between the review and the undo. The store compares both reviewed revisions.
+        var external = source + "\n# replaced before undo\n";
+        if (await UndoManagedSave(async _ => { await File.WriteAllTextAsync(ManagedPath, external, StrictUtf8); return true; }) ||
+            !ManagedStatus.Text.Contains("托管版本已变化，未撤销") || Offered() ||
+            await File.ReadAllTextAsync(ManagedPath) != external ||
+            (string?)(await Tool("profile", "revisions", "--state-dir", ManagedDirectory))["last_applied"] != applied)
+            throw new InvalidDataException("Undo crossed a changed revision or the refusal was not explained");
+        try { await UndoManagedSave(Yes); throw new InvalidDataException("Undo ran without reviewed revisions"); }
+        catch (InvalidOperationException) { }
+        await File.WriteAllBytesAsync(ManagedPath, draft);
+        if (!await Preview(ManagedPath, confirm: Yes) || managedBase != pending || !Offered())
+            throw new InvalidDataException("Undo not offered again for the reopened pending save");
+
+        if (!await UndoManagedSave(Yes) || !kept.SequenceEqual(await File.ReadAllBytesAsync(ManagedPath)) ||
+            !ManagedStatus.Text.Contains($"已恢复到上次生效的版本 {applied[..12]}") || !ManagedStatus.Text.Contains("待重连生效") ||
+            ManagedStatus.Text.Contains("已生效") || ConfigSummary.Text.Contains("→") ||
+            managedBase != applied || Offered() || runtime.Running || hadRuntime || !await Stored(applied, applied) ||
+            await OpenSource(_ => throw new InvalidOperationException("Restored profile reviewed again")) != source)
+            throw new InvalidDataException("Undo did not restore the last applied version");
+        await StartVerified(true);
+        if (ManagedStatus.Text != $"托管版本 {applied[..12]} 已生效。" || runtime.AppliedRevision != applied || Offered())
+            throw new InvalidDataException("Restored version did not take effect on reconnect");
+        await StopConnection();
+
+        if (!await PreviewEdit(source, source + "\n# after undo\n", Yes) || !await SaveManagedCopy(Yes))
+            throw new InvalidDataException("Could not save again after an undo");
+        var next = managedBase!;
+        if (next == applied || next == pending || !Offered() || !await Stored(next, applied))
+            throw new InvalidDataException("Save after an undo not pending");
+
+        // Another client applies a third revision, then saves the exact same pending document again.
+        var nextBytes = await File.ReadAllBytesAsync(ManagedPath);
+        if (await UndoManagedSave(async _ =>
+            {
+                await File.WriteAllBytesAsync(ManagedPath, draft);
+                using (var writer = new ClashNext.Windows.Runtime())
+                    await writer.Start(ManagedPath, sandbox: true, port: 0, managedRevision: pending);
+                await File.WriteAllBytesAsync(ManagedPath, nextBytes);
+                return true;
+            }) || !ManagedStatus.Text.Contains("托管版本已变化，未撤销") || Offered() || !await Stored(next, pending) ||
+            !nextBytes.SequenceEqual(await File.ReadAllBytesAsync(ManagedPath)))
+            throw new InvalidDataException("Undo crossed a changed checkpoint with an unchanged saved revision");
+        if (!await Preview(ManagedPath, confirm: Yes) || !Offered() || !ManagedStatus.Text.Contains(pending[..12]))
+            throw new InvalidDataException("Reopening did not review the changed checkpoint");
+        await StartVerified(true);
+        if (ManagedStatus.Text != $"托管版本 {next[..12]} 已生效。" || runtime.AppliedRevision != next || Offered() ||
+            !await Stored(next, next))
+            throw new InvalidDataException("Save after an undo did not take effect");
+        await StopConnection();
+        Console.WriteLine("managed-undo: cancel and write failure preserved both revisions; changed save and checkpoint refused separately; restored bytes applied only on reconnect");
     }
 
     // The source editor opens on the file on disk and never publishes a draft over a replaced file.
