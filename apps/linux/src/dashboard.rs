@@ -267,6 +267,8 @@ enum Message {
     Target(String),
     Trace(Option<u64>),
     Path(String),
+    OpenEditor(bool),
+    EditorRefreshed(bool, Result<profile::Managed, &'static str>),
     BeginEdit,
     DraftSetting(&'static str, String),
     DraftPort(String),
@@ -1161,6 +1163,27 @@ impl Dashboard {
                     id,
                 );
                 self.trace = serde_json::to_string_pretty(&report).unwrap_or_default();
+            }
+            Message::OpenEditor(fields) if self.can_choose_file() && self.offline() => {
+                if let Some(document) = self.managed.clone() {
+                    self.reading = true;
+                    return Task::perform(async move {
+                        tokio::task::spawn_blocking(move || document.refreshed()).await
+                            .unwrap_or(Err("读取托管配置失败。"))
+                    }, move |result| Message::EditorRefreshed(fields, result));
+                }
+                return self.update(if fields { Message::LoadFields(0) } else { Message::BeginEdit });
+            }
+            Message::EditorRefreshed(fields, result) => {
+                self.reading = false;
+                if !self.can_choose_file() || !self.offline() { return Task::none(); }
+                match result {
+                    Ok(document) => {
+                        self.managed = Some(document);
+                        return self.update(if fields { Message::LoadFields(0) } else { Message::BeginEdit });
+                    }
+                    Err(error) => self.profile_report = error.into(),
+                }
             }
             Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() => {
                 self.preview = None;
@@ -2159,10 +2182,10 @@ impl Dashboard {
                 action(
                     if !self.offline() { "断开后可编辑" } else if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" },
                     Tone::Panel,
-                    (choose && self.offline()).then_some(Message::BeginEdit),
+                    (choose && self.offline()).then_some(Message::OpenEditor(false)),
                 ),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
-                    column![action("选择配置字段", Tone::Panel, (choose && self.offline()).then_some(Message::LoadFields(0))),
+                    column![action("选择配置字段", Tone::Panel, (choose && self.offline()).then_some(Message::OpenEditor(true))),
                         caption("配置副本 · 通用设置"), self.draft_settings()].spacing(4)
                 })),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
