@@ -285,9 +285,10 @@ cp "$work/page.png" "$out/managed-conflict.png"
 cmp "$managed/profile.yaml" "$work/second.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
 click_label 放弃编辑
-# Only the second replacement has a port field, and it has no mode field before it.
+# Only the second replacement starts with a port field, which shows the port prompt.
+# The original document starts with the mode choices and lists five fields.
 click_label 选择配置字段
-expect_text FIELDS 混合端口
+expect_text FIELDS 1-4/4 65535
 cp "$work/page.png" "$out/managed-fields.png"
 # A save over the current file is checkpointed only after the kernel accepts it.
 click_label 65535
