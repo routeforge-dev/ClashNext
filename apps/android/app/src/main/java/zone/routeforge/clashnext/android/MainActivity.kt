@@ -813,6 +813,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
             val failed = vpn.phase == Phase.Offline && vpn.note.isNotEmpty()
             if (failed) Text("连接失败：${vpn.note}", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Action(when {
+                    local && failed -> "重试 启动本地端口"
                     local && vpn.phase == Phase.Offline -> "启动本地端口"
                     local -> "停止本地端口"
                     failed -> "重试 连接 VPN"

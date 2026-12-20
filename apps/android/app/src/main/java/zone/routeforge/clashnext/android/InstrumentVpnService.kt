@@ -108,6 +108,12 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         }
     }
 
+    fun failureNote(error: Exception): String = when (error) {
+        is LossyConversion -> "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
+        is SelectionFailure -> SELECTION_WARNING
+        else -> if (local) "本地端口启动或运行失败。" else "VPN session ended. Check permission and profile settings."
+    }
+
     fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
         check(routingMode(snapshot.opt("mode")) == runtime.mode)
         if (runtime.selections.members?.all { (group, member) -> snapshot.currentMember(group) == member } != true)
@@ -212,13 +218,13 @@ class InstrumentVpnService : VpnService() {
                 Tunnel.publish(s, first, null, "")
                 pump(s, handle, tun.fileDescriptor, underlay)
             }
-        } catch (_: SelectionFailure) {
-            note = SELECTION_WARNING
         } catch (failure: Exception) {
-            // Record only the failure type and code location, never the profile or packet data.
-            val frame = failure.stackTrace.firstOrNull { it.className == javaClass.name }
-            android.util.Log.w("ClashNextVPN", "${failure.javaClass.simpleName} at ${frame?.methodName}:${frame?.lineNumber}")
-            note = "VPN session ended. Check permission and profile settings."
+            note = s.failureNote(failure)
+            if (failure !is SelectionFailure && failure !is LossyConversion) {
+                // Record only the failure type and code location, never profile or packet data.
+                val frame = failure.stackTrace.firstOrNull { it.className == javaClass.name }
+                android.util.Log.w("ClashNextVPN", "${failure.javaClass.simpleName} at ${frame?.methodName}:${frame?.lineNumber}")
+            }
         }
         catch (_: LinkageError) { note = "Native library unavailable." }
         finally {
