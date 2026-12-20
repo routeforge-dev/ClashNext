@@ -292,10 +292,97 @@ enum ProfileInspector {
         }
     }
 
+    struct ByteSpan: Decodable, Sendable {
+        let start, end: Int
+
+        func range(in source: [UInt8]) -> Range<Int>? {
+            // A UTF-8 slice boundary cannot fall on a continuation byte.
+            guard start >= 0, start <= end, end <= source.count,
+                  start == source.count || source[start] & 0xc0 != 0x80,
+                  end == source.count || source[end] & 0xc0 != 0x80 else { return nil }
+            return start..<end
+        }
+    }
+
+    struct RulePage: Sendable {
+        let rules: [String]
+        let total: Int
+        let next: Int?
+    }
+
+    static func clashRules(_ text: String, offset: Int) -> RulePage? {
+        struct Page: Decodable {
+            let rules: [ByteSpan]
+            let total: Int
+            let next: Int?
+        }
+        guard (1...262144).contains(text.utf8.count), (0...262144).contains(offset) else { return nil }
+        let source = Array(text.utf8)
+        guard let reply = patchReply(source, key: "rule.list", value: String(offset)),
+              let page = try? JSONDecoder().decode(Page.self, from: reply),
+              page.total >= offset, page.total <= source.count,
+              page.rules.count == min(FieldPage.size, page.total - offset),
+              page.next == (page.total > offset + FieldPage.size ? offset + FieldPage.size : nil) else { return nil }
+        var rules: [String] = []
+        var previousEnd = 0
+        for span in page.rules {
+            guard let range = span.range(in: source), !range.isEmpty, range.lowerBound >= previousEnd,
+                  let rule = String(bytes: source[range], encoding: .utf8),
+                  rule.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            rules.append(rule)
+            previousEnd = range.upperBound
+        }
+        return RulePage(rules: rules, total: page.total, next: page.next)
+    }
+
+    struct RuleSplice: Decodable {
+        enum Part: Decodable {
+            case copy(ByteSpan), literal(String)
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                if let text = try? container.decode(String.self) { self = .literal(text) }
+                else { self = .copy(try container.decode(ByteSpan.self)) }
+            }
+        }
+        let start, end: Int
+        let parts: [Part]
+
+        func applying(to source: [UInt8]) -> String? {
+            guard let cut = ByteSpan(start: start, end: end).range(in: source), parts.count <= 3 else { return nil }
+            var result: [UInt8] = []
+            result.reserveCapacity(source.count)
+            result.append(contentsOf: source[..<start])
+            let limit = 262144 - (source.count - end)
+            for part in parts {
+                switch part {
+                case .literal(let text):
+                    guard text.utf8.count <= limit - result.count else { return nil }
+                    result.append(contentsOf: text.utf8)
+                case .copy(let span):
+                    guard let range = span.range(in: source), range.lowerBound >= cut.lowerBound,
+                          range.upperBound <= cut.upperBound, range.count <= limit - result.count else { return nil }
+                    result.append(contentsOf: source[range])
+                }
+            }
+            result.append(contentsOf: source[end...])
+            guard result != source else { return nil }
+            return String(bytes: result, encoding: .utf8)
+        }
+    }
+
     static func patchClashDraft(_ text: String, key: String, value: String) -> String? {
         guard (1...262144).contains(text.utf8.count), (1...32).contains(key.utf8.count),
               (1...1024).contains(value.utf8.count) else { return nil }
         let source = Array(text.utf8)
+        guard let reply = patchReply(source, key: key, value: value) else { return nil }
+        if key.hasPrefix("rule.insert.") || key.hasPrefix("rule.delete.") || key.hasPrefix("rule.move.") {
+            return (try? JSONDecoder().decode(RuleSplice.self, from: reply))?.applying(to: source)
+        }
+        return (try? JSONDecoder().decode(ScalarPatch.self, from: reply))?.applying(to: source, requested: value)
+    }
+
+    private static func patchReply(_ source: [UInt8], key: String, value: String) -> Data? {
         let pointer = source.withUnsafeBufferPointer { bytes in
             Array(key.utf8).withUnsafeBufferPointer { field in
                 Array(value.utf8).withUnsafeBufferPointer { target in
@@ -307,9 +394,8 @@ enum ProfileInspector {
         guard let pointer else { return nil }
         defer { cn_json_free(pointer) }
         let length = strnlen(pointer, 8192)
-        guard length < 8192, let patch = try? JSONDecoder().decode(ScalarPatch.self,
-            from: Data(bytes: pointer, count: length)) else { return nil }
-        return patch.applying(to: source, requested: value)
+        guard length < 8192 else { return nil }
+        return Data(bytes: pointer, count: length)
     }
 
     static func evaluateReport(
