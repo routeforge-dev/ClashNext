@@ -101,6 +101,11 @@ char *cn_profile_fields_json(const uint8_t *profile, size_t len, size_t offset);
  * dns.enhanced-mode, node.N.port, node.N.server, group.N.member.M and rule.N.
  * Indices are zero-based in source order, excluding implicit built-ins. Returns
  * {start,end,replacement}, a half-open UTF-8 byte range in this exact snapshot.
+ * For explicit block rules, rule.list takes an offset and returns {rules,total,next}
+ * with up to 32 {start,end} ranges, not values. rule.insert.N takes a rule,
+ * rule.delete.N takes "delete", rule.move.N takes a final index. These return
+ * {start,end,parts}: replace [start,end) with the concatenation of literal strings
+ * and {start,end} ranges copied from the original draft, not a partially edited one.
  * NULL means invalid, unsupported, or unchanged. Free with cn_json_free.
  * Never publish without checking the original snapshot and confirming a diff. */
 char *cn_profile_patch_json(const uint8_t *profile, size_t len,

@@ -232,7 +232,7 @@ enum ProfileAction {
     Patch {
         #[arg(long)]
         profile: PathBuf,
-        /// Setting name or a zero-based field path, e.g. node.0.port or rule.0.
+        /// Setting name, node.0.port, rule.N, rule.list, rule.insert.N, rule.delete.N or rule.move.N.
         #[arg(long)]
         field: String,
         #[arg(long, required_unless_present = "value_stdin")]
@@ -1114,9 +1114,8 @@ fn run() -> Result<Option<Value>, String> {
             } else {
                 value.ok_or("missing replacement")?
             };
-            let patch = cn_ir::edit::clash_patch(&source, &field, &value)
-                .map_err(|err| format!("cannot edit setting: {err:?}"))?;
-            serde_json::to_value(patch).map(Some).map_err(|e| e.to_string())
+            cn_ir::edit::clash_patch_json(&source, &field, &value)
+                .map(Some).map_err(|err| format!("cannot edit setting: {err:?}"))
         }
         Command::Latency(args) => live_cli::run_latency(args),
         Command::Trace(args) => live_cli::run_trace(args),
