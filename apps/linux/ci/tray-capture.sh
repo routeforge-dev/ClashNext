@@ -395,3 +395,36 @@ done
 grep -qx '  - MATCH,REJECT' "$managed/profile.yaml"
 cmp "$managed/profile.yaml" "$managed/last-applied.yaml"
 echo 'LXQt rule list: delete to empty, append, undo, replace and reviewed checkpoint passed.'
+
+# Module operations confirm only the private library. Rendering and comparing
+# are distinct explicit steps; abandoning the candidate must leave both files.
+cp "$managed/profile.yaml" "$work/before-modules.yaml"
+scope=$(printf 'managed\0%s' "$(realpath "$managed/profile.yaml")" | sha256sum | cut -d' ' -f1)
+library="$work/managed-config/clashnext/selection-$scope.modules/modules.json"
+click_label 本地模块
+expect_text MODULES 模块原文
+click_label 模块原文
+xdotool mousemove_relative -- 0 40 click 1
+xdotool type --delay 35 '[Rule]'
+xdotool key Return
+xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
+click_label 导入模块
+expect_text 确认保存模块
+test ! -e "$library"
+click_label 确认保存模块
+expect_text 启用
+jq -e '.entries[0].enabled == false' "$library" >/dev/null
+click_label 启用
+expect_text 确认保存模块
+jq -e '.entries[0].enabled == false' "$library" >/dev/null
+click_label 确认保存模块
+expect_text 停用
+jq -e '.entries[0].enabled == true' "$library" >/dev/null
+click_label 生成离线候选
+click_label 确认生成候选
+click_label 校验并比较
+expect_text CNRB
+click_label 放弃编辑
+cmp "$managed/profile.yaml" "$work/before-modules.yaml"
+cmp "$managed/last-applied.yaml" "$work/before-modules.yaml"
+echo 'LXQt module library: disabled import, reviewed enable, render and discard left both files unchanged.'
