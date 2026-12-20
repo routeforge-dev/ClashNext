@@ -607,6 +607,71 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(ProfileInspector.DraftField(path: "group.2.member.10", kind: "member").title, "策略组 3 · 成员 11")
     }
 
+    func testRulePagesAndCrossPageMovesRetainExactDraftBytes() throws {
+        let prefix = "# 示例 e\u{301}\r\nsecret: private-sentinel\r\nrules: # 保留\r\n"
+        let rows = (0..<33).map { "  - 'DOMAIN,r\($0).test,DIRECT' # 第 \($0) 行" }
+        let source = prefix + rows.joined(separator: "\r\n")
+        let first = try XCTUnwrap(ProfileInspector.clashRules(source, offset: 0))
+        XCTAssertEqual(first.total, 33)
+        XCTAssertEqual(first.rules.first, "DOMAIN,r0.test,DIRECT")
+        XCTAssertEqual(first.rules.last, "DOMAIN,r31.test,DIRECT")
+        let last = try XCTUnwrap(ProfileInspector.clashRules(source, offset: try XCTUnwrap(first.next)))
+        XCTAssertEqual(last.rules, ["DOMAIN,r32.test,DIRECT"])
+        XCTAssertNil(last.next)
+        let moved = try XCTUnwrap(ProfileInspector.patchClashDraft(source, key: "rule.move.32", value: "0"))
+        let expected = prefix + ([rows[32]] + rows.dropLast()).joined(separator: "\r\n")
+        XCTAssertTrue(moved.utf8.elementsEqual(expected.utf8))
+        let restored = try XCTUnwrap(ProfileInspector.patchClashDraft(moved, key: "rule.move.0", value: "32"))
+        XCTAssertTrue(restored.utf8.elementsEqual(source.utf8))
+        XCTAssertNil(ProfileInspector.clashRules(source, offset: 34))
+        XCTAssertNil(ProfileInspector.clashRules("rules: ['MATCH,DIRECT']", offset: 0))
+        XCTAssertNil(ProfileInspector.patchClashDraft(source, key: "rule.move.32", value: "33"))
+        XCTAssertNil(ProfileInspector.patchClashDraft(source, key: "rule.insert.1", value: "MATCH,missing"))
+        XCTAssertNil(ProfileInspector.patchClashDraft(source, key: "rule.insert.0", value: "MATCH,DIRECT\nsecret: test"))
+    }
+
+    func testRuleSplicesRefuseMidScalarCopiesAndEscapingTheCut() throws {
+        let bytes = Array("界rule".utf8)
+        for json in [#"{"start":0,"end":3,"parts":[{"start":0,"end":1},{"start":1,"end":3},"x"]}"#,
+                     #"{"start":3,"end":7,"parts":[{"start":0,"end":3}]}"#,
+                     #"{"start":3,"end":9,"parts":[]}"#,
+                     #"{"start":7,"end":3,"parts":[]}"#] {
+            let patch = try JSONDecoder().decode(ProfileInspector.RuleSplice.self, from: Data(json.utf8))
+            XCTAssertNil(patch.applying(to: bytes))
+        }
+    }
+
+    @MainActor
+    func testEmptyRuleListInsertDeleteUndoAndReviewRequireExactRevision() async throws {
+        let store = ClashNextStore()
+        await store.refreshTunnelPreferences()
+        await store.loadSampleProfile()
+        let original = try XCTUnwrap(store.currentProfile)
+        await store.beginSourceEdit()
+        let empty = "# 配置\r\nrules: [] # keep\r\nmode: rule\r\n"
+        store.updateSourceDraft(empty)
+        XCTAssertEqual(ProfileInspector.clashRules(empty, offset: 0)?.total, 0)
+        await store.patchSourceDraft(key: "rule.insert.0", value: "MATCH,DIRECT", revision: store.draftRevision)
+        let inserted = "# 配置\r\nrules: # keep\r\n  - 'MATCH,DIRECT'\r\nmode: rule\r\n"
+        XCTAssertEqual(store.sourceDraft, inserted)
+        let stale = store.draftRevision
+        await store.patchSourceDraft(key: "rule.delete.0", value: "delete", revision: stale)
+        XCTAssertEqual(store.sourceDraft, empty)
+        store.undoLastField()
+        XCTAssertEqual(store.sourceDraft, inserted)
+        await store.patchSourceDraft(key: "rule.delete.0", value: "delete", revision: stale)
+        XCTAssertEqual(store.sourceDraft, inserted)
+        await store.patchSourceDraft(key: "rule.0", value: "MATCH,REJECT", revision: store.draftRevision)
+        await store.patchSourceDraft(key: "rule.insert.0", value: "DOMAIN,a.test,DIRECT", revision: store.draftRevision)
+        let final = try XCTUnwrap(store.sourceDraft)
+        XCTAssertEqual(ProfileInspector.clashRules(final, offset: 0)?.rules, ["DOMAIN,a.test,DIRECT", "MATCH,REJECT"])
+        await store.previewSourceEdit()
+        XCTAssertEqual(store.pendingReplacementProfile?.bytes, Data(final.utf8))
+        XCTAssertTrue(store.currentProfile == original)
+        store.discardPendingReplacement()
+        XCTAssertTrue(store.currentProfile == original)
+    }
+
     func testNestedPatchesRoundTripExactBytes() throws {
         let source = "# 手工 e\u{301}\r\n" + SampleProfiles.primaryClashYAML
         for (path, before, after) in [

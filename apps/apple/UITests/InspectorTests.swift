@@ -229,6 +229,35 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineRuleListInsertionUndoAndComparison() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample"]
+        app.launch()
+        try selectTab("配置", in: app)
+        tapMakingVisible(app.buttons["edit-profile-source"].firstMatch, in: app)
+        let toggle = app.buttons["source-toggle-rules"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        toggle.tap()
+        let input = app.textFields["rule-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("DOMAIN,new.test,REJECT")
+        app.buttons["rule-insert"].firstMatch.tap()
+        let added = app.buttons["rule-row-7"].firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 10))
+        XCTAssertTrue(added.label.contains("DOMAIN,new.test,REJECT"))
+        app.buttons["source-undo-field"].firstMatch.tap()
+        XCTAssertTrue(added.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["rule-row-0"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["source-preview"].firstMatch.tap()
+        let unchanged = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+            "source-feedback", "配置未修改。")).firstMatch
+        XCTAssertTrue(unchanged.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+    }
+
+    @MainActor
     func testLocalOverridePreviewRestartAndInheritance() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

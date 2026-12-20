@@ -668,32 +668,51 @@ struct PendingDiffBannerView: View {
 private struct ProfileSourceEditor: View {
     let store: ClashNextStore
     @Environment(\.scenePhase) private var phase
+    @State private var showRules = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            InstrumentHeading(eyebrow: "SOURCE", title: "编辑源文本")
+            HStack {
+                InstrumentHeading(eyebrow: showRules ? "RULES" : "SOURCE", title: showRules ? "规则列表" : "编辑源文本")
+                Spacer()
+                if store.currentProfile?.format == .clash {
+                    Button { showRules.toggle() } label: {
+                        Label(showRules ? "源文本" : "规则列表", systemImage: showRules ? "doc.text" : "list.number")
+                    }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .disabled(store.isCheckingProfile)
+                    .accessibilityIdentifier("source-toggle-rules")
+                }
+            }
             Text(store.offlineForEditing ? store.sourceFeedback : "请先断开连接。")
                 .font(.callout)
                 .accessibilityIdentifier("source-feedback")
-            if store.currentProfile?.format == .clash {
-                ClashDraftFields(store: store, revision: store.draftRevision)
-                    .id(store.draftRevision)
+            if showRules {
+                ClashDraftRules(store: store)
+                    .privacySensitive()
+                    .opacity(phase == .active ? 1 : 0)
                     .disabled(store.isCheckingProfile || !store.offlineForEditing)
+            } else {
+                if store.currentProfile?.format == .clash {
+                    ClashDraftFields(store: store, revision: store.draftRevision)
+                        .id(store.draftRevision)
+                        .disabled(store.isCheckingProfile || !store.offlineForEditing)
+                        .privacySensitive()
+                        .opacity(phase == .background ? 0 : 1)
+                    InstrumentRule()
+                }
+                TextEditor(text: Binding(get: { store.sourceDraft ?? "" }, set: { store.updateSourceDraft($0) }))
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
                     .privacySensitive()
                     .opacity(phase == .background ? 0 : 1)
-                InstrumentRule()
+                    .disabled(store.isCheckingProfile || !store.offlineForEditing)
+                    .accessibilityLabel("配置源文本")
+                    .accessibilityIdentifier("source-text")
             }
-            TextEditor(text: Binding(get: { store.sourceDraft ?? "" }, set: { store.updateSourceDraft($0) }))
-                .font(.body.monospaced())
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .privacySensitive()
-                .opacity(phase == .background ? 0 : 1)
-                .disabled(store.isCheckingProfile || !store.offlineForEditing)
-                .accessibilityLabel("配置源文本")
-                .accessibilityIdentifier("source-text")
             InstrumentActionRow {
                 if store.canUndoField {
                     Button { store.undoLastField() } label: {
@@ -722,6 +741,142 @@ private struct ProfileSourceEditor: View {
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 720, minHeight: 420, idealHeight: 560)
         #endif
+    }
+}
+
+@MainActor
+private struct ClashDraftRules: View {
+    private struct PageID: Hashable {
+        let revision: UUID
+        let offset: Int
+    }
+    let store: ClashNextStore
+    @State private var offset = 0
+    @State private var loaded: PageID?
+    @State private var page: ProfileInspector.RulePage?
+    @State private var selected: Int?
+    @State private var value = ""
+    @State private var destination = ""
+    @State private var confirmDeletion = false
+
+    private var id: PageID { PageID(revision: store.draftRevision, offset: offset) }
+    private var size: Int { ProfileInspector.FieldPage.size }
+
+    var body: some View {
+        let request = id
+        VStack(alignment: .leading, spacing: 8) {
+            if loaded != request { ProgressView("读取规则") }
+            else if let page {
+                HStack {
+                    Button("上一页", systemImage: "chevron.left") { offset -= size }
+                        .disabled(offset == 0)
+                    Spacer()
+                    Text(page.total == 0 ? "暂无规则" : "\(offset + 1)–\(offset + page.rules.count) / \(page.total)")
+                        .font(.subheadline.monospacedDigit()).accessibilityIdentifier("rules-range")
+                    Spacer()
+                    Button("下一页", systemImage: "chevron.right") { if let next = page.next { offset = next } }
+                        .disabled(page.next == nil)
+                }
+                .labelStyle(.iconOnly).buttonStyle(InstrumentButtonStyle())
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button("在末尾新增", systemImage: "plus") {
+                            selected = nil
+                            value = ""
+                        }
+                        .buttonStyle(InstrumentButtonStyle(selected: selected == nil))
+                        .accessibilityIdentifier("rule-append")
+                        if selected == nil { input(page.total, replacing: false, request: request) }
+                        ForEach(page.rules.indices, id: \.self) { local in
+                            let index = request.offset + local
+                            InstrumentRule()
+                            Button {
+                                selected = index
+                                value = page.rules[local]
+                                destination = ""
+                            } label: {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("\(index + 1)").monospacedDigit()
+                                    Text(verbatim: page.rules[local]).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(InstrumentButtonStyle(selected: selected == index))
+                            .accessibilityIdentifier("rule-row-\(index)")
+                            .accessibilityAddTraits(selected == index ? .isSelected : [])
+                            if selected == index {
+                                input(index, replacing: true, request: request)
+                                movement(index, total: page.total, request: request)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            } else {
+                Text("无法定位规则。请在源文本中检查 rules: 列表。仅支持单行分项或空列表 []。")
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .task(id: request) {
+            guard let snapshot = store.sourceDraft, id == request else { return }
+            selected = nil
+            value = ""
+            confirmDeletion = false
+            let result = await Task.detached(priority: .userInitiated) {
+                ProfileInspector.clashRules(snapshot, offset: request.offset)
+            }.value
+            guard !Task.isCancelled, request == id, store.sourceDraft?.utf8.elementsEqual(snapshot.utf8) == true else { return }
+            if request.offset > 0, result?.rules.isEmpty != false { offset = 0; return }
+            page = result
+            loaded = request
+        }
+    }
+
+    @ViewBuilder private func input(_ index: Int, replacing: Bool, request: PageID) -> some View {
+        TextField("完整单行规则", text: $value)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .instrumentField().accessibilityIdentifier("rule-input")
+        InstrumentActionRow {
+            if replacing {
+                Button("替换") { apply("rule.\(index)", value, request) }
+                    .accessibilityIdentifier("rule-replace")
+            }
+            Button(replacing ? "在前面插入" : "追加规则") { apply("rule.insert.\(index)", value, request) }
+                .accessibilityIdentifier("rule-insert")
+        }
+        .buttonStyle(InstrumentButtonStyle())
+        .disabled(!(1...1024).contains(value.utf8.count))
+    }
+
+    private func movement(_ index: Int, total: Int, request: PageID) -> some View {
+        HStack {
+            TextField("序号 1–\(total)", text: $destination)
+                #if os(iOS)
+                .keyboardType(.numberPad)
+                #endif
+                .instrumentField().accessibilityIdentifier("rule-position")
+            let target = Int(destination) ?? 0
+            Button("移至") { apply("rule.move.\(index)", String(target - 1), request) }
+                .disabled(target < 1 || target > total || target == index + 1)
+                .accessibilityIdentifier("rule-move")
+            Button(role: .destructive) { confirmDeletion = true } label: { Label("删除", systemImage: "trash") }
+                .labelStyle(.iconOnly).help("删除规则")
+                .accessibilityIdentifier("rule-delete")
+                .confirmationDialog("从草稿删除第 \(index + 1) 条规则？", isPresented: $confirmDeletion, titleVisibility: .visible) {
+                    Button("删除规则", role: .destructive) { apply("rule.delete.\(index)", "delete", request) }
+                    Button("取消", role: .cancel) {}
+                }
+        }.buttonStyle(InstrumentButtonStyle())
+    }
+
+    private func apply(_ key: String, _ input: String, _ request: PageID) {
+        Task {
+            guard request == id, request == loaded else { return }
+            await store.patchSourceDraft(key: key, value: input, revision: request.revision)
+        }
     }
 }
 
