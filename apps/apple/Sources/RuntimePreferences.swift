@@ -53,7 +53,7 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
 
 /// The host is the sole writer. App extensions read the same atomic snapshot at each start.
 struct RuntimePreferences: Sendable {
-    enum Failure: Error { case invalid, conflict, busy, unconfirmed }
+    enum Failure: Error { case invalid, lossy, conflict, busy, unconfirmed }
     let file: URL
 
     struct Snapshot: Sendable {
@@ -83,6 +83,9 @@ struct RuntimePreferences: Sendable {
         let profile: String
     }
 
+    /// A refusal carries no report; only the lossy conversion is named.
+    private struct Refusal: Decodable { let reason: String? }
+
     func compose(format: UInt32, bytes: Data, cnrbPath: String? = nil) throws -> RuntimeProfile {
         let data = try read()
         let snapshot = try snapshot(from: data)
@@ -111,7 +114,13 @@ struct RuntimePreferences: Sendable {
         }
         guard let result else { throw Failure.invalid }
         defer { cn_json_free(result) }
-        return try JSONDecoder().decode(T.self, from: Data(bytes: result, count: strlen(result)))
+        let reply = Data(bytes: result, count: strlen(result))
+        do {
+            return try JSONDecoder().decode(T.self, from: reply)
+        } catch {
+            let refusal = try? JSONDecoder().decode(Refusal.self, from: reply)
+            throw refusal?.reason == "lossy_conversion" ? Failure.lossy : Failure.invalid
+        }
     }
 
     static func appFile(requireGroup: Bool = false) throws -> URL {
