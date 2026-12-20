@@ -79,6 +79,10 @@ mismatched sidecar stops sync. To switch destinations, archive it first.
 
 ## Resolve a conflict
 
+If the local file changes during a successful upload, the remote already has
+another version. Sync reports a conflict, keeps the new local edits and prior
+baseline, and saves the uploaded snapshot as a local plaintext conflict copy.
+
 A stale push, two different files without a baseline, divergent edits or a
 racing PUT leave the local file and sidecar untouched. Push and pull exit
 nonzero. When the remote is available, versioned, authenticated and valid,
