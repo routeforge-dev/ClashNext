@@ -15,6 +15,7 @@ use std::{
 
 const INVALID: &str = "应用设置无效，请检查覆写和当前配置。";
 const CONFLICT: &str = "设置版本冲突，未保存。请重新读取设置。";
+const LOSSY: &str = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。";
 const LIMIT: u64 = SETTINGS_LIMIT as u64;
 
 // Share the profile resolver with the window's runtime. Do not bind a DNS listener.
@@ -257,7 +258,8 @@ impl Settings {
     }
 
     pub fn compose(&self, format: &str, source: &[u8]) -> Result<(Config, IrProfile), &'static str> {
-        let result = cn_client::runtime_config::compose(format, source, &self.json()).map_err(|_| INVALID)?;
+        let result = cn_client::runtime_config::compose(format, source, &self.json())
+            .map_err(|error| if error == cn_client::runtime_config::LOSSY { LOSSY } else { INVALID })?;
         let ir = result.ir;
         let dns = &ir.dns;
         let flag = |value| if value { "开启" } else { "关闭" };
@@ -447,6 +449,24 @@ mod tests {
         std::fs::write(&path, corrupt).unwrap();
         assert!(previous.save_checked(&path, &refreshed.settings, "clash", source).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+    }
+
+    #[tokio::test]
+    async fn lossy_source_refuses_overrides_with_its_own_notice_and_keeps_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.json");
+        std::fs::write(&path, b"{}").unwrap();
+        // HTTP transport headers with several values do not survive the Clash round trip.
+        let lossy = br#"{"outbounds":[{"type":"vless","tag":"edge","server":"127.0.0.1","server_port":443,
+            "uuid":"a2597bca-ffff-4aab-ae86-2a0b93d50caf","tls":{"enabled":true},
+            "transport":{"type":"http","method":"POST","headers":{"x-one":"one","x-many":["one","two"]}}}],
+            "route":{"final":"edge"}}"#;
+        let old = Settings::read(&path).unwrap();
+        assert!(old.compose("singbox", lossy).is_ok());
+        let next = old.edited("dns.ipv6", Some("true")).unwrap();
+        assert_eq!(next.save_checked(&path, &old, "singbox", lossy).err(), Some(LOSSY));
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        assert_eq!(next.save_checked(&path, &old, "singbox", b"{").err(), Some(INVALID));
     }
 
     #[tokio::test]

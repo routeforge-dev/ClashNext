@@ -12,6 +12,9 @@ use std::{fs, io::Read, path::Path};
 pub const SETTINGS_LIMIT: usize = 64 * 1024;
 const INVALID: &str = "invalid application settings";
 const SOURCE: &str = "invalid subscription profile";
+/// Overrides are rendered as Clash YAML. A Surge or sing-box source that does
+/// not survive that round trip is refused instead of dropping fields.
+pub const LOSSY: &str = "profile cannot be converted without loss";
 
 pub const SETTING_KEYS: &[&str] = &[
     "mode", "mixed-port", "log-level", "ipv6", "hosts", "dns.enable", "dns.ipv6",
@@ -308,9 +311,9 @@ pub fn compose_with_state(format: &str, source: &[u8], settings: &Value, base: O
     } else {
         let converted;
         let yaml = if kind == "clash" { text } else {
-            converted = export_clash_yaml(&original).map_err(|_| "profile cannot be converted safely")?;
+            converted = export_clash_yaml(&original).map_err(|_| LOSSY)?;
             let check = import_clash_yaml(&converted).map_err(|_| SOURCE)?;
-            if check != original { return Err("profile cannot be converted without loss".into()); }
+            if check != original { return Err(LOSSY.into()); }
             &converted
         };
         let rendered = render_clash(yaml, &edits).map_err(|_| INVALID)?;

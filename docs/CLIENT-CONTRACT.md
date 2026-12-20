@@ -169,6 +169,14 @@ sparse JSON bytes for the same unfiltered report. It never returns profile bytes
 Use `revision` for source/preferences conflicts and `runtime_revision` for the
 rendered candidate, not as proof of live application.
 
+Overrides are rendered as Clash YAML. When a Surge or sing-box source would lose
+fields in that conversion, nothing is saved or applied. `cn profile set` and
+`cn profile runtime` exit non-zero with `profile cannot be converted without loss`
+on stderr; `cn_profile_settings_json` and `cn_profile_runtime_json` return
+`{"status":"invalid","reason":"lossy_conversion"}`. Other refusals carry no
+`reason`. Tell the user the profile cannot take local overrides in this format.
+Editing the source itself remains possible.
+
 | Key | Scope | Consumer | Save | Apply | Runtime readback | Platform | Tests |
 |---|---|---|---|---|---|---|---|
 | mode | file | ProxyRuntime routing | set, desktop shortcut | start/reload, Linux local live switch | snapshot mode | CLI, Linux | runtime_settings, Linux settings |
