@@ -36,6 +36,7 @@ public sealed partial class MainWindow
             await ExerciseManagedSelections();
             var original = await ReadSource();
             await ExerciseDnsSettings();
+            await ExerciseLocalSettings();
             await ExerciseLossyConversion();
             var check = await ComposeDns(ManagedPath, dns.Encode());
             if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
@@ -212,6 +213,69 @@ public sealed partial class MainWindow
         await ExpectMember("DIRECT");
         await StopConnection();
     }
+    private async Task ExerciseLocalSettings()
+    {
+        OpenPage(5);
+        TakeoverChoice.SelectedIndex = 1;
+        if (!TakeoverSave.IsEnabled || SystemProxyTakeover) throw new InvalidDataException("Takeover draft applied");
+        SaveTakeover(TakeoverSave, null!);
+        takeover = 0;
+        LoadTakeover();
+        if (!SystemProxyTakeover || TakeoverChoice.SelectedIndex != 1 || runtime.Running || guard.Active)
+            throw new InvalidDataException("Saved takeover did not survive reload independently of authorization");
+        TakeoverChoice.SelectedIndex = 0;
+        SaveTakeover(TakeoverSave, null!);
+        takeover = 1;
+        LoadTakeover();
+        if (SystemProxyTakeover || TakeoverChoice.SelectedIndex != 0 || File.ReadAllText(TakeoverFile) != "0")
+            throw new InvalidDataException("Local-only preference not restored");
+        await File.WriteAllTextAsync(TakeoverFile, "2");
+        LoadTakeover();
+        if (SystemProxyTakeover) throw new InvalidDataException("Corrupt preference selected system proxy");
+
+        var before = dns;
+        void Select(string key) => DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
+        var edits = new[] { ("mixed-port", "12345"), ("log-level", "warning"), ("sniffer.enable", "true"),
+            ("sniffer.protocols", "tls, http"), ("sniffer.skip-domain", "[]"), ("tun.mtu", "1420"),
+            ("tun.auto-route", "false"), ("tun.auto-detect-interface", "true"), ("tun.strict-route", "false") };
+        foreach (var (key, value) in edits)
+        {
+            Select(key);
+            if (LocalChoice.Visibility == Visibility.Visible) LocalChoice.SelectedItem = value;
+            else DnsUpstream.Text = value;
+            if (!LocalPreview.IsEnabled || !DnsSave.IsEnabled || Run.IsEnabled) throw new InvalidDataException($"Draft controls: {key}");
+            await PreviewLocalDraft();
+            if (!DnsNote.Text.Contains("合成候选") || !dns.Matches(DnsFile) || !DnsDirty || runtime.Running || guard.Active)
+                throw new InvalidDataException($"Preview failed or applied: {key}");
+            await CommitDns(DnsKey, DnsUpstream.Text);
+            LoadDns();
+            PaintControls();
+            if (DnsDirty || !DnsClear.IsEnabled || DnsUpstream.Text != value || dns.Ipv6 != false ||
+                (LocalChoice.Visibility == Visibility.Visible && (string?)LocalChoice.SelectedItem != value))
+                throw new InvalidDataException($"Local setting not restored: {key}");
+        }
+        Select("tun.mtu");
+        DnsUpstream.Text = "9001";
+        await PreviewLocalDraft();
+        if (DnsNote.Text.Contains("合成候选") || !DnsDirty || !dns.Matches(DnsFile)) throw new InvalidDataException("Invalid preview passed");
+        DnsUpstream.Text = "1400";
+        var replaced = dns.Edit("mixed-port", "12346");
+        await File.WriteAllBytesAsync(DnsFile, replaced.Encode());
+        await CommitDns(DnsKey, DnsUpstream.Text);
+        if (!DnsNote.Text.Contains("冲突") || !DnsDirty || !replaced.Matches(DnsFile)) throw new InvalidDataException("Lost external port");
+        LoadDns();
+        PaintControls();
+        foreach (var (key, _) in edits)
+        {
+            Select(key);
+            await CommitDns(DnsKey, null);
+            if (DnsClear.IsEnabled || DnsUpstream.Text != "" || !DnsOrigin.Text.Contains("跟随订阅"))
+                throw new InvalidDataException($"Inheritance not restored: {key}");
+        }
+        if (!before.Matches(DnsFile) || guard.Active || runtime.Running) throw new InvalidDataException("Local edits changed unrelated settings");
+        Console.WriteLine("local-overrides: nine previews, saves, reloads and resets; conflict refused; takeover restored without authorization");
+    }
+
     private async Task ExerciseDnsSettings()
     {
         OpenPage(5);

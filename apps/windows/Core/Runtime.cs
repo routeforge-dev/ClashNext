@@ -134,6 +134,8 @@ public sealed class Runtime : IDisposable
             using var trusted = tun ? WintunTrust.Open() : null;
             using var pinnedProfile = tun || PersistMode ? File.OpenRead(Path.GetFullPath(profile)) : null;
             using var pinnedSettings = (tun || PersistMode) && settingsFile != null ? File.OpenRead(Path.GetFullPath(settingsFile)) : null;
+            int? expectedPort = port ?? (settingsFile == null ? null :
+                int.TryParse(DnsOverrides.Load(settingsFile).Read("mixed-port"), out int savedPort) ? savedPort : null);
             if (tun)
             {
                 machineOwner = new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\ClashNext-Wintun", out bool first);
@@ -167,6 +169,8 @@ public sealed class Runtime : IDisposable
             var ready = JsonNode.Parse(line) ?? throw new InvalidDataException();
             if (!tun) _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             Listener = Endpoint(ready["listening"]);
+            if (expectedPort is > 0 && IPEndPoint.Parse(Listener).Port != expectedPort)
+                throw new InvalidDataException();
             if (enableDns && !tun)
             {
                 if (!IPEndPoint.TryParse((string?)ready["dns_listening"], out var dns) ||
@@ -187,6 +191,7 @@ public sealed class Runtime : IDisposable
             if (routes != null)
                 await routes.Install((ulong)ready["wintun_luid"]!, (uint)ready["wintun_mtu"]!, deadline.Token);
             var initial = await Snapshot();
+            if ((string?)initial["takeover"]?["listen_addr"] != Listener) throw new InvalidDataException();
             if (selections != null) selectionRevision = await ReadSelectionRevision();
             if (PersistMode)
             {
