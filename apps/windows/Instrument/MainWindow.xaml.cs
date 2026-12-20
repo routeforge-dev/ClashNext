@@ -99,6 +99,7 @@ public sealed partial class MainWindow : Window
             managed ? ManagedDirectory : Path.GetDirectoryName(DnsFile)!);
         reviewedHash = hash;
         managedBase = managed ? hash.ToLowerInvariant() : null;
+        connectionFailure = null;
         ManagedStatus.Text = "";
         identity = label;
         ruleStore = null; RuleReceipt.Text = "尚未为此配置启用签名规则。";
@@ -173,11 +174,13 @@ public sealed partial class MainWindow : Window
         await Refresh();
         await PaintManaged();
     }
+    private const string LossyStartNotice = "此配置格式无法无损套用已保存的本机设置。请改用 Clash YAML 配置后重试。";
     private async Task StartConnection()
     {
         if (profilePath == null) return;
         connectionFailure = null;
-        try { await StartVerified(false); }
+        try { await StartVerified(smoke); }
+        catch (Exception error) when (Lossy(error)) { connectionFailure = LossyStartNotice; return; }
         catch
         {
             connectionFailure = DnsListen.IsChecked == true ? "启动失败，请检查 DNS 是否已启用、监听地址是否为回环地址且端口空闲。" : "本地内核未能启动。";
@@ -214,15 +217,20 @@ public sealed partial class MainWindow : Window
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary || quitting) return;
             }
             if (hadRuntime) await StopConnection();
-            connectionFailure = null;
-            try { await StartVerified(false, enable); }
-            catch
-            {
-                runtime.Dispose(); hadRuntime = false; sample = null;
-                connectionFailure = enable ? "Wintun 未启动，请检查驱动、权限及路由。" : "本地内核未启动。";
-                await ProbeTun(); Paint();
-            }
+            await RestartForTun(enable);
         });
+    }
+    private async Task RestartForTun(bool enable)
+    {
+        connectionFailure = null;
+        try { await StartVerified(smoke, enable); }
+        catch (Exception error) when (Lossy(error)) { connectionFailure = LossyStartNotice; }
+        catch
+        {
+            runtime.Dispose(); hadRuntime = false; sample = null;
+            connectionFailure = enable ? "Wintun 未启动，请检查驱动、权限及路由。" : "本地内核未启动。";
+            await ProbeTun(); Paint();
+        }
     }
     // Home and tray use the same lease, keeping the current listener alive.
     internal async void ToggleSystem(object sender, RoutedEventArgs e) => await Action(async () =>

@@ -44,7 +44,7 @@
                 <StackPanel Spacing="4">
                   <TextBlock Text="// RUNTIME" Style="{StaticResource Eyebrow}"/>
                   <TextBlock x:Name="CoreState" Style="{StaticResource Section}" FontSize="28"/>
-                  <TextBlock x:Name="Status" Style="{StaticResource Caption}"/>
+                  <TextBlock x:Name="Status" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
                 </StackPanel>
                 <Button Grid.Column="1" x:Name="Run" Style="{StaticResource PrimaryButton}" Click="ToggleRuntime" VerticalAlignment="Center"/>
               </Grid>

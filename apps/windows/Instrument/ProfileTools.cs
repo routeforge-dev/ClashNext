@@ -152,7 +152,6 @@ public sealed partial class MainWindow
         // Preview holds a read share through inspection, hashing and the paired store readback.
         await Preview(ManagedPath, restoredRevision: applied);
         if (managedVersions != (applied, applied)) throw new InvalidDataException();
-        connectionFailure = null;
         ManagedStatus.Text = $"已撤销本次保存，托管副本已恢复到上次生效的版本 {applied[..12]}。待重连生效。";
         return true;
     }
