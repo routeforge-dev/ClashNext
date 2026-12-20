@@ -73,6 +73,19 @@ struct ManagedClashCopy: Sendable {
         return url
     }
 
+    func moduleDirectory(sourceID: String) throws -> URL {
+        guard sourceID.utf8.count == 64,
+              sourceID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.invalid }
+        let root = try directory().appendingPathComponent("modules-" + sourceID, isDirectory: true)
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        let attrs = try manager.attributesOfItem(atPath: root.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory,
+              attrs[.posixPermissions] as? Int == 0o700 else { throw Failure.invalid }
+        return root
+    }
+
     func read() throws -> Data {
         let file = try directory().appendingPathComponent("profile.yaml")
         let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
@@ -116,6 +129,160 @@ struct ManagedClashCopy: Sendable {
         case "busy": throw Failure.busy
         default: throw Failure.invalid
         }
+    }
+}
+
+struct LocalModules: Sendable {
+    enum Failure: Error {
+        case invalid, conflict, busy, noHistory, storage
+
+        var message: String {
+            switch self {
+            case .invalid: "无法校验模块。请检查原文、参数、策略名称和大小限制。"
+            case .conflict: "配置或模块版本已变化，请重新读取并审阅。"
+            case .busy: "模块库正由其他进程修改，请稍后重试。"
+            case .noHistory: "没有可恢复的上一版模块。"
+            case .storage: "无法确认私有模块库状态，请重新读取。"
+            }
+        }
+    }
+
+    struct Entry: Decodable, Sendable, Identifiable, Equatable {
+        let index: Int
+        let digest: String
+        let enabled: Bool
+        let arguments, rules, hosts, host_overrides, duplicate_rule_selectors, mitm_hostnames: Int
+        let deferred: [String: Int]
+        var id: Int { index }
+        var summary: String { "\(index + 1) / \(digest.prefix(12))" }
+    }
+
+    struct Report: Decodable, Sendable {
+        let entries: [Entry]
+        let can_rollback: Bool
+        let revision: String
+        let applied: Bool
+    }
+
+    enum Action: Sendable, Equatable {
+        case add(String, String), update(Int, String, String)
+        case enable(Int, Bool), move(Int, Int), remove(Int), rollback, render
+
+        var title: String {
+            switch self {
+            case .add: "导入并保持关闭"
+            case .update(let index, _, _): "替换第 \(index + 1) 项及参数"
+            case .enable(let index, let enabled): (enabled ? "开启" : "关闭") + "第 \(index + 1) 项"
+            case .move(let index, let to): "第 \(index + 1) 项移至第 \(to + 1) 位"
+            case .remove(let index): "移除第 \(index + 1) 项"
+            case .rollback: "恢复上一版模块库"
+            case .render: "生成离线候选配置"
+            }
+        }
+
+        func encoded() throws -> Data {
+            func imported(_ source: String, _ arguments: String, index: Int?) throws -> [String: Any] {
+                guard (1...1048576).contains(source.utf8.count), arguments.utf8.count <= 2097152 else { throw Failure.invalid }
+                let pairs: [[String]] = try arguments.split(whereSeparator: \.isNewline).map { line in
+                    guard let equal = line.firstIndex(of: "=") else { throw Failure.invalid }
+                    let key = line[..<equal].trimmingCharacters(in: .whitespaces)
+                    return [key, String(line[line.index(after: equal)...])]
+                }
+                var fields: [String: Any] = ["op": index == nil ? "add" : "update", "source": source, "arguments": pairs]
+                if let index { fields["index"] = index }
+                return fields
+            }
+            let fields: [String: Any]
+            switch self {
+            case .add(let source, let args): fields = try imported(source, args, index: nil)
+            case .update(let index, let source, let args): fields = try imported(source, args, index: index)
+            case .enable(let index, let enabled): fields = ["op": "enable", "index": index, "enabled": enabled]
+            case .move(let index, let to): fields = ["op": "move", "index": index, "to": to]
+            case .remove(let index): fields = ["op": "remove", "index": index]
+            case .rollback: fields = ["op": "rollback"]
+            case .render: fields = ["op": "render"]
+            }
+            return try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
+        }
+    }
+
+    struct Review: Sendable {
+        let title: String
+        let render: Bool
+        let report: Report
+        fileprivate let operation: Data
+        fileprivate let session: UUID
+    }
+
+    let copy: ManagedClashCopy
+    let sourceID: String
+    let base: Data
+    let session: UUID
+    let managedRevision: String?
+
+    private struct Response: Decodable {
+        let status: String
+        let profile: String?
+    }
+
+    private func request(_ operation: Data, expected: String? = nil, status: String) throws -> (Report, Data?) {
+        guard (1...2097152).contains(operation.count) else { throw Failure.invalid }
+        if let managedRevision, try copy.read().sha256Hex != managedRevision { throw Failure.conflict }
+        let directory = try copy.moduleDirectory(sourceID: sourceID)
+        let path = Array(directory.path.utf8)
+        let result = path.withUnsafeBufferPointer { dir in
+            base.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                operation.withUnsafeBytes { (request: UnsafeRawBufferPointer) -> UnsafeMutablePointer<CChar>? in
+                    let profile = raw.bindMemory(to: UInt8.self), op = request.bindMemory(to: UInt8.self)
+                    guard let expected else {
+                        return cn_module_library_json(dir.baseAddress, dir.count, profile.baseAddress, profile.count,
+                                                      op.baseAddress, op.count, nil, 0)
+                    }
+                    return Array(expected.utf8).withUnsafeBufferPointer { token in
+                        cn_module_library_json(dir.baseAddress, dir.count, profile.baseAddress, profile.count,
+                                               op.baseAddress, op.count, token.baseAddress, token.count)
+                    }
+                }
+            }
+        }
+        guard let result else { throw Failure.invalid }
+        defer { cn_json_free(result) }
+        let data = Data(bytesNoCopy: result, count: strlen(result), deallocator: .none)
+        let decoder = JSONDecoder()
+        let response = try decoder.decode(Response.self, from: data)
+        switch response.status {
+        case "busy": throw Failure.busy
+        case "conflict": throw Failure.conflict
+        case "no_history": throw Failure.noHistory
+        case "io": throw Failure.storage
+        default: break
+        }
+        guard response.status == status, (response.profile != nil) == (status == "rendered") else { throw Failure.invalid }
+        let report = try decoder.decode(Report.self, from: data)
+        guard !report.applied, report.revision.utf8.count == 64, report.entries.count <= 64,
+              report.entries.enumerated().allSatisfy({ $0.offset == $0.element.index && $0.element.digest.utf8.count == 64 })
+        else { throw Failure.invalid }
+        return (report, response.profile.map { Data($0.utf8) })
+    }
+
+    func list() throws -> Report {
+        try request(Data(#"{"op":"list"}"#.utf8), status: "ok").0
+    }
+
+    func preview(_ action: Action, listed: Report) throws -> Review {
+        let operation = try action.encoded()
+        guard try list().revision == listed.revision else { throw Failure.conflict }
+        let report = try request(operation, status: "preview").0
+        guard try list().revision == listed.revision else { throw Failure.conflict }
+        return Review(title: action.title, render: action == .render, report: report, operation: operation, session: session)
+    }
+
+    func confirm(_ review: Review) throws -> Data? {
+        guard review.session == session else { throw Failure.conflict }
+        let (confirmed, bytes) = try request(review.operation, expected: review.report.revision,
+                                             status: review.render ? "rendered" : "saved")
+        guard confirmed.revision == review.report.revision, confirmed.entries == review.report.entries else { throw Failure.conflict }
+        return bytes
     }
 }
 

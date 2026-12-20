@@ -1033,6 +1033,7 @@ struct ProfileControlPlaneView: View {
     let onOpenProfile: () -> Void
     @State private var saveSession: UUID?
     @State private var confirmSave = false
+    @State private var modulesOpen = false
 
     var body: some View {
         InstrumentPlane {
@@ -1083,6 +1084,14 @@ struct ProfileControlPlaneView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(!store.canOpenManaged)
                 .accessibilityIdentifier("edit-profile-source")
+                if store.currentProfile?.format == .clash {
+                    Button { modulesOpen = true } label: {
+                        Label("本机模块", systemImage: "square.stack.3d.up")
+                    }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .disabled(store.localModules == nil)
+                    .accessibilityIdentifier("profile-modules")
+                }
             }
             InstrumentActionRow {
                 Button {
@@ -1112,6 +1121,200 @@ struct ProfileControlPlaneView: View {
                 }
             }
         }
+        .sheet(isPresented: $modulesOpen) { LocalModuleEditor(store: store) }
+    }
+}
+
+@MainActor
+private struct LocalModuleEditor: View {
+    let store: ClashNextStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var current: LocalModules.Report?
+    @State private var review: LocalModules.Review?
+    @State private var editing = false
+    @State private var replacing: Int?
+    @State private var source = ""
+    @State private var arguments = ""
+    @State private var busy = false
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                InstrumentHeading(eyebrow: "LOCAL MODULES", title: review == nil ? "本机模块" : "审阅变更")
+                Spacer()
+                Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("放弃草稿并重新读取").help("放弃草稿并重新读取")
+                    .accessibilityIdentifier("modules-reload")
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("关闭").help("关闭")
+            }.buttonStyle(InstrumentButtonStyle())
+            InstrumentRule()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let review {
+                        Text(review.title).font(.headline)
+                        Text(review.render ? "仅生成离线候选，比较后仍需确认替换。" : "原文与参数将以明文保存在应用私有目录，不切换当前配置。")
+                        entries(review.report, editable: false)
+                    } else if editing {
+                        editor
+                    } else if let current {
+                        Text("序号越大，优先级越高。只有规则和主机映射参与生成；脚本、重写和 MITM 不生效。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        entries(current, editable: true)
+                    } else if busy { ProgressView() }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .id(review != nil ? 2 : editing ? 1 : 0)
+            .scrollDismissesKeyboard(.interactively)
+            InstrumentRule()
+            if !message.isEmpty { Text(message).font(.subheadline).accessibilityIdentifier("modules-message") }
+            InstrumentActionRow {
+                if let review {
+                    Button(review.render ? "确认生成并比较" : "确认保存") { Task { await confirm(review) } }
+                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                        .accessibilityIdentifier("modules-confirm")
+                    Button("返回") { self.review = nil; message = "" }
+                } else if editing {
+                    Button("预览并校验") {
+                        let action = replacing.map { LocalModules.Action.update($0, source, arguments) } ?? .add(source, arguments)
+                        preview(action)
+                    }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .disabled(source.isEmpty)
+                    .accessibilityIdentifier("modules-preview")
+                    Button("取消") { clearEditor() }
+                } else if let current {
+                    Button("导入模块", systemImage: "plus") { edit(nil) }
+                        .disabled(current.entries.count >= 64).accessibilityIdentifier("modules-add")
+                    Button("生成候选") { preview(.render) }.accessibilityIdentifier("modules-render")
+                    Button("回滚", systemImage: "arrow.uturn.backward") { preview(.rollback) }
+                        .disabled(!current.can_rollback).accessibilityIdentifier("modules-rollback")
+                }
+            }.buttonStyle(InstrumentButtonStyle())
+        }
+        .padding(18)
+        #if os(macOS)
+        .frame(width: 580, height: 560)
+        #endif
+        .disabled(busy)
+        .interactiveDismissDisabled(busy || editing || review != nil)
+        .privacySensitive()
+        .opacity(phase == .active ? 1 : 0)
+        .task { await load() }
+    }
+
+    @ViewBuilder private func entries(_ report: LocalModules.Report, editable: Bool) -> some View {
+        if report.entries.isEmpty { Text("此配置暂无本机模块。") }
+        ForEach(report.entries) { entry in
+            InstrumentRule()
+            HStack {
+                Text(verbatim: entry.summary).font(.subheadline.monospacedDigit().bold())
+                Spacer()
+                Text(entry.enabled ? "已开启" : "已关闭").font(.subheadline.bold())
+                    .accessibilityIdentifier("module-state-\(entry.index)")
+            }
+            Text("规则 \(entry.rules) / 主机 \(entry.hosts) / 参数 \(entry.arguments)")
+            Text("重复规则 \(entry.duplicate_rule_selectors) / 覆盖主机 \(entry.host_overrides)")
+            Text("未生效：\(entry.deferred.count) 段，共 \(entry.deferred.values.reduce(0, +)) 项 / MITM 主机 \(entry.mitm_hostnames)")
+                .font(.caption).foregroundStyle(.secondary)
+            if editable { actions(entry, count: report.entries.count) }
+        }
+    }
+
+    private func actions(_ entry: LocalModules.Entry, count: Int) -> some View {
+        let index = entry.index
+        return InstrumentActionRow {
+            Button(entry.enabled ? "关闭" : "开启") { preview(.enable(index, !entry.enabled)) }
+                .accessibilityIdentifier("module-toggle-\(index)")
+            Button("替换") { edit(index) }.accessibilityIdentifier("module-update-\(index)")
+            Button("上移", systemImage: "arrow.up") { preview(.move(index, index - 1)) }
+                .labelStyle(.iconOnly).disabled(index == 0).help("上移")
+            Button("下移", systemImage: "arrow.down") { preview(.move(index, index + 1)) }
+                .labelStyle(.iconOnly).disabled(index + 1 == count).help("下移")
+            Button(role: .destructive) { preview(.remove(index)) } label: { Label("移除", systemImage: "trash") }
+                .labelStyle(.iconOnly).help("移除").accessibilityIdentifier("module-remove-\(index)")
+        }.buttonStyle(InstrumentButtonStyle())
+    }
+
+    @ViewBuilder private var editor: some View {
+        Text(replacing.map { "完整替换第 \($0 + 1) 项及参数，保留启用状态。" } ?? "新模块默认关闭。")
+        Text("模块原文 / 最多 1 MiB").font(.subheadline.bold())
+        TextEditor(text: $source)
+            .font(.body.monospaced()).frame(minHeight: 160)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .instrumentField().accessibilityLabel("模块原文").accessibilityIdentifier("module-source")
+        Text("参数 / 可选").font(.subheadline.bold())
+        TextField("每行一个名称=值", text: $arguments, axis: .vertical)
+            .lineLimit(2...8).autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .instrumentField().accessibilityIdentifier("module-arguments")
+    }
+
+    private func clearEditor() {
+        source = ""
+        arguments = ""
+        replacing = nil
+        editing = false
+        review = nil
+        message = ""
+    }
+
+    private func edit(_ index: Int?) {
+        clearEditor()
+        replacing = index
+        editing = true
+    }
+
+    private func failure(_ error: Error) {
+        message = (error as? LocalModules.Failure ?? .storage).message
+    }
+
+    private func load() async {
+        clearEditor()
+        current = nil
+        guard let library = store.localModules else { failure(LocalModules.Failure.conflict); return }
+        busy = true
+        defer { busy = false }
+        do {
+            let latest = try await Task.detached { try library.list() }.value
+            guard store.localModules?.session == library.session else { throw LocalModules.Failure.conflict }
+            current = latest
+        } catch { failure(error) }
+    }
+
+    private func preview(_ action: LocalModules.Action) {
+        guard !busy, let current, let library = store.localModules else { failure(LocalModules.Failure.conflict); return }
+        busy = true
+        message = ""
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await Task.detached { try library.preview(action, listed: current) }.value
+                guard store.localModules?.session == library.session else { throw LocalModules.Failure.conflict }
+                review = result
+            } catch { failure(error) }
+        }
+    }
+
+    private func confirm(_ review: LocalModules.Review) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await store.confirmModules(review)
+            if review.render { dismiss(); return }
+            await load()
+            if current != nil { message = "模块库已保存，当前配置未修改。" }
+        } catch ClashNextStore.ModuleComparison.unchanged {
+            message = "生成结果与当前配置相同。"
+        } catch { failure(error) }
     }
 }
 
