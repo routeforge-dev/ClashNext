@@ -4,6 +4,48 @@ using System.Text.Json.Nodes;
 
 namespace ClashNext.Windows;
 
+public static class RuleSplice
+{
+    private static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
+    private static (int Start, int End) Bounds(byte[] bytes, System.Text.Json.Nodes.JsonNode? range)
+    {
+        if (range is not System.Text.Json.Nodes.JsonObject obj || (int?)obj["start"] is not int start ||
+            (int?)obj["end"] is not int end || start < 0 || end < start || end > bytes.Length ||
+            (start < bytes.Length && (bytes[start] & 192) == 128) || (end < bytes.Length && (bytes[end] & 192) == 128))
+            throw new InvalidDataException();
+        return (start, end);
+    }
+
+    public static string Slice(byte[] bytes, System.Text.Json.Nodes.JsonNode? range)
+    {
+        var (start, end) = Bounds(bytes, range);
+        if (start == end) throw new InvalidDataException();
+        return Utf8.GetString(bytes, start, end - start);
+    }
+
+    public static string Apply(byte[] bytes, System.Text.Json.Nodes.JsonObject plan)
+    {
+        var (start, end) = Bounds(bytes, plan);
+        if (plan["parts"] is not System.Text.Json.Nodes.JsonArray parts) throw new InvalidDataException();
+        using var output = new MemoryStream(bytes.Length);
+        output.Write(bytes, 0, start);
+        foreach (var part in parts)
+        {
+            if (part is System.Text.Json.Nodes.JsonValue literal) output.Write(Utf8.GetBytes(literal.GetValue<string>()));
+            else
+            {
+                var (from, to) = Bounds(bytes, part);
+                output.Write(bytes, from, to - from);
+            }
+            if (output.Length > 256 * 1024) throw new InvalidDataException();
+        }
+        output.Write(bytes, end, bytes.Length - end);
+        if (output.Length is < 1 or > 262144 || output.GetBuffer().AsSpan(0, (int)output.Length).SequenceEqual(bytes))
+            throw new InvalidDataException();
+        return Utf8.GetString(output.GetBuffer(), 0, (int)output.Length);
+    }
+}
+
 public static class Presentation
 {
     // Names are profile-controlled and can themselves be URLs or credentials.

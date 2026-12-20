@@ -649,6 +649,22 @@ public sealed partial class MainWindow
         var rule = await PatchDraft(ruleDraft, "rule.0", "MATCH,REJECT");
         if (rule != ruleDraft.Replace("MATCH,DIRECT", "MATCH,REJECT") || await ReadSource() != original)
             throw new InvalidDataException("Unexpected rule edit");
+        var many = "# 示例\r\nrules:\r\n" + string.Concat(Enumerable.Range(0, 32).Select(i => $"  - DOMAIN,n{i}.test,DIRECT # {i}\r\n")) + "  - MATCH,REJECT";
+        var first = await ReadRules(many, 0);
+        var last = await ReadRules(many, 32);
+        if (first.Rows.Count != 32 || last.Rows is not ["MATCH,REJECT"] || first.Total != 33) throw new InvalidDataException("Rule pagination");
+        var moved = await ChangeRule(first, many, "move", 0, "32");
+        if (!moved.EndsWith("  - DOMAIN,n0.test,DIRECT # 0") || await ChangeRule(await ReadRules(moved, 32), moved, "move", 32, "0") != many)
+            throw new InvalidDataException("Cross-page move changed comments");
+        try { await ChangeRule(first, moved, "delete", 0, "delete"); throw new Exception("Stale rule accepted"); }
+        catch (InvalidDataException) { }
+        const string empty = "# 示例\r\nrules: [] # keep\r\nmode: rule\r\n";
+        var added = await ChangeRule(await ReadRules(empty, 0), empty, "insert", 0, "MATCH,DIRECT");
+        var replaced = await ChangeRule(await ReadRules(added, 0), added, "replace", 0, "MATCH,REJECT");
+        if (replaced != "# 示例\r\nrules: # keep\r\n  - 'MATCH,REJECT'\r\nmode: rule\r\n" ||
+            await ChangeRule(await ReadRules(replaced, 0), replaced, "delete", 0, "delete") != empty || await ReadSource() != original)
+            throw new InvalidDataException("Rule list round trip");
+        Console.WriteLine("rule-list: pagination, move, stale rejection, first insert, replace and last deletion passed");
         var structured = await PatchDraft(annotated, "mode", "global");
         if (structured != annotated.Replace("mode: rule", "mode: global"))
             throw new InvalidDataException("Unexpected structured edit");
