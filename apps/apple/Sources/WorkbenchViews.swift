@@ -918,7 +918,9 @@ struct ProfileControlPlaneView: View {
                 .accessibilityIdentifier("load-sample-profile")
             }
             if store.currentProfile != nil && store.offlineForEditing && store.pendingReplacementProfile == nil {
-                Button(action: store.beginSourceEdit) {
+                Button {
+                    Task { await store.beginSourceEdit() }
+                } label: {
                     Label("编辑源文本", systemImage: "square.and.pencil")
                 }
                 .buttonStyle(InstrumentButtonStyle())
@@ -1610,6 +1612,7 @@ struct ClientSettingsView: View {
 @MainActor
 private struct RuntimePreferencesPlane: View {
     let store: ClashNextStore
+    @Environment(\.scenePhase) private var phase
 
     private func choices<Value: Equatable>(_ title: String, key: WritableKeyPath<RuntimeSettings, Value?>,
                                            options: [(String, Value?)]) -> some View {
@@ -1635,8 +1638,11 @@ private struct RuntimePreferencesPlane: View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "LOCAL SETTINGS", title: "本机运行设置")
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
-            if store.settingsPending {
-                Text("部分设置待重连生效。").font(.caption).foregroundStyle(.secondary)
+            switch store.settingsAdoption {
+            case .offline: EmptyView()
+            case .unobserved: Text("未确认当前连接采用的设置。").font(.caption).foregroundStyle(.secondary)
+            case .pending: Text("部分设置待重连生效。").font(.caption).foregroundStyle(.secondary)
+            case .applied: Text("当前连接已采用已保存的设置。").font(.caption).foregroundStyle(.secondary)
             }
             Text("路由模式 / 运行中：\(store.activeMode?.upperLabel ?? "—")")
             InstrumentActionRow {
@@ -1666,6 +1672,10 @@ private struct RuntimePreferencesPlane: View {
             }
         }
         .disabled(!store.canEditMode)
+        // Another process may have replaced the file while this window was away.
+        .task(id: phase) {
+            if phase == .active { await store.reloadSettings() }
+        }
     }
 }
 
@@ -1761,6 +1771,9 @@ struct RuntimeSummaryCard: View {
             InstrumentHeading(eyebrow: "RUNTIME SNAPSHOT", title: "运行时快照")
             let exit = store.snapshot?.nodes.values.compactMap(\.exit_observation).max { $0.observed_unix_ms < $1.observed_unix_ms }
             LabeledContent("运行引擎", value: store.snapshot?.engine ?? "等待快照")
+            InstrumentRule()
+            LabeledContent("已保存的设置", value: store.settingsAdoption.sessionLabel)
+                .accessibilityIdentifier("settings-adoption")
             InstrumentRule()
             LabeledContent("最近观测出口", value: exit?.exit_ip ?? "未观测")
             InstrumentRule()

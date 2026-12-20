@@ -3,6 +3,10 @@ import CryptoKit
 import Darwin
 import Foundation
 
+extension Data {
+    var sha256Hex: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
+}
+
 struct RuntimeProfile: Sendable {
     let format: UInt32
     let bytes: Data
@@ -54,6 +58,8 @@ struct RuntimePreferences: Sendable {
 
     struct Snapshot: Sendable {
         fileprivate let data: Data
+        /// Names the saved bytes, so a running session can report which version it loaded.
+        let revision: String
         var fields: RuntimeSettings
     }
 
@@ -165,7 +171,7 @@ struct RuntimePreferences: Sendable {
     }
 
     private func snapshot(from data: Data) throws -> Snapshot {
-        Snapshot(data: data, fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
+        Snapshot(data: data, revision: data.sha256Hex, fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
     }
 
     func load() throws -> Snapshot {
@@ -253,7 +259,7 @@ struct PolicySelections: Sendable {
     }
 
     static func sourceID(_ identity: String) -> String {
-        SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        Data(identity.utf8).sha256Hex
     }
 
     private let storage: RuntimePreferences

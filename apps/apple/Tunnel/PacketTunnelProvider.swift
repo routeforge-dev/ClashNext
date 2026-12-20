@@ -44,6 +44,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let dnsQueue = DispatchQueue(label: "zone.routeforge.clashnext.dns-query")
     private var dnsBusy = false
     private var tunHandle: CNTunHandle = 0
+    private var settingsRevision: String?
     private var compiledCnrbURL: URL?
     private var timer: DispatchSourceTimer?
     private var memoryPressure: DispatchSourceMemoryPressure?
@@ -228,6 +229,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let format = formatRaw
         let configuredCnrb: String? = nil
         let savedMode = options?["expectedMode"] as? String
+        let loadedSettings = options?["settingsRevision"] as? String
         guard options?["selectionSourceID"] as? String == sourceID,
               let payload = options?["CNSelections"] as? Data, (1...65536).contains(payload.count),
               let choices = try? JSONDecoder().decode([String: String].self, from: payload),
@@ -252,6 +254,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let format = runtime.format
         let configuredCnrb = runtime.cnrbPath
         let savedMode = runtime.settings.fields.routingMode
+        let loadedSettings: String? = runtime.settings.revision
         #endif
         let activeCnrbPath = resolveCnrbPath(
             for: data,
@@ -320,6 +323,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                   snapshot.groups[key]?.kind == "select" && snapshot.groups[key]?.now.utf8.elementsEqual(member.utf8) == true
               }),
               snapshot.takeover.tun_active, snapshot.takeover.dns_enabled else { throw Failure.session }
+        settingsRevision = loadedSettings
         buffer = Array(repeating: 0, count: Int(mtu))
 
         // TEST-NET-1 and the IPv6 benchmarking block are outside the default Fake-IP pools
@@ -389,6 +393,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         switch op {
         case "snapshot":
             return snapshot(handle)
+
+        case "settings":
+            guard let settingsRevision else {
+                return Self.jsonBytes(["status": "error", "error": ["category": "settings_unobserved"]])
+            }
+            return Self.jsonBytes(["status": "ok", "revision": settingsRevision])
 
         case "set_mode":
             let parsedMode: UInt32?
@@ -577,6 +587,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func closeSession() {
         generation = UUID()
+        settingsRevision = nil
         pathMonitor?.cancel()
         pathMonitor = nil
         publishNetworkContext(nil)

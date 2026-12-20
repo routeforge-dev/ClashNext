@@ -174,4 +174,107 @@ final class DNSSettingsTests: XCTestCase {
         XCTAssertNil(restored.runtimeSettings.defaultServers)
         XCTAssertEqual(try Data(contentsOf: source), original)
     }
+
+    @MainActor
+    func testSettingsEditorReopensOnSavedFileAndRejectsDraftReplacedWhileOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        try Data(#"{"dns.listen":"127.0.0.1:1053"}"#.utf8).write(to: file)
+        let store = ClashNextStore(preferencesFile: file)
+        let opened = Data(#"{"dns.listen":"127.0.0.1:2053","log-level":"info"}"#.utf8)
+        try opened.write(to: file, options: .atomic)
+        XCTAssertEqual(store.runtimeSettings.listen, "127.0.0.1:1053")
+        await store.reloadSettings()
+        var draft = DNSDraft(.listen, settings: store.runtimeSettings)
+        XCTAssertEqual(draft.text, "127.0.0.1:2053")
+
+        draft.text = "127.0.0.1:3053"
+        let replaced = Data(#"{"dns.listen":"127.0.0.1:4053","dns.ipv6":false}"#.utf8)
+        try replaced.write(to: file, options: .atomic)
+        let accepted = await store.saveSettings { try draft.apply(to: &$0) }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(store.settingsFeedback, "设置版本已变化，未保存。请核对后重试。")
+        XCTAssertEqual(try Data(contentsOf: file), replaced)
+        XCTAssertTrue(draft.isStale(in: store.runtimeSettings))
+        let retried = await store.saveSettings { try draft.apply(to: &$0) }
+        XCTAssertFalse(retried)
+        XCTAssertEqual(store.settingsFeedback, "此项已在别处修改，未保存。请重新载入后编辑。")
+        XCTAssertEqual(try Data(contentsOf: file), replaced)
+
+        var fresh = DNSDraft(.listen, settings: store.runtimeSettings)
+        XCTAssertEqual(fresh.text, "127.0.0.1:4053")
+        fresh.text = "127.0.0.1:5053"
+        let saved = await store.saveSettings { try fresh.apply(to: &$0) }
+        XCTAssertTrue(saved, store.settingsFeedback)
+        let merged = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? NSDictionary)
+        XCTAssertEqual(merged, ["dns.listen": "127.0.0.1:5053", "dns.ipv6": false] as NSDictionary)
+    }
+
+    @MainActor
+    func testSavedSettingsStayPendingUntilRunningSessionLoadsThem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        let offline = await store.saveSettings { $0.ipv6 = true }
+        XCTAssertTrue(offline, store.settingsFeedback)
+        XCTAssertEqual(store.settingsAdoption, .offline)
+        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存到本机。")
+
+        await store.startLocalRuntime()
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        XCTAssertEqual(store.settingsAdoption, .applied)
+        let saved = await store.saveSettings { $0.ipv6 = false }
+        XCTAssertTrue(saved, store.settingsFeedback)
+        XCTAssertEqual(store.settingsAdoption, .pending)
+        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存，待重连生效。")
+        XCTAssertEqual(store.settingsAdoption.sessionLabel, "待重连生效")
+
+        // Another process edits the file: the session still runs what it loaded.
+        try Data(#"{"dns.ipv6":true}"#.utf8).write(to: file, options: .atomic)
+        await store.reloadSettings()
+        XCTAssertEqual(store.runtimeSettings.ipv6, true)
+        XCTAssertEqual(store.settingsAdoption, .applied)
+        try Data(#"{"dns.ipv6":false}"#.utf8).write(to: file, options: .atomic)
+        await store.reloadSettings()
+        XCTAssertEqual(store.settingsAdoption, .pending)
+
+        await store.stopLocalRuntime()
+        XCTAssertEqual(store.settingsAdoption, .offline)
+        await store.startLocalRuntime()
+        XCTAssertEqual(store.settingsAdoption, .applied)
+        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存，已生效。")
+        XCTAssertEqual(store.settingsAdoption.sessionLabel, "已生效")
+        await store.stopLocalRuntime()
+    }
+
+    @MainActor
+    func testRejectedProfileReloadKeepsRunningSessionAndReportsFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        await store.startLocalRuntime()
+        let running = try XCTUnwrap(store.currentProfile)
+        let rules = try XCTUnwrap(store.snapshot?.rule_count)
+        XCTAssertEqual(store.settingsAdoption, .applied)
+
+        try Data("{bad".utf8).write(to: file, options: .atomic)
+        let source = root.appendingPathComponent("refreshed.yaml")
+        try Data("mode: direct\nrules:\n  - MATCH,DIRECT\n".utf8).write(to: source)
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.errorBanner, "未能替换配置，已保留原连接。请断开后重新打开，检查本机设置和已保存的选择。")
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        XCTAssertTrue(store.currentProfile == running)
+        await store.refreshLiveSnapshot()
+        XCTAssertEqual(store.snapshot?.rule_count, rules)
+        XCTAssertEqual(store.activeMode, .rule)
+        XCTAssertNotEqual(store.settingsAdoption, .applied)
+        await store.stopLocalRuntime()
+    }
 }
