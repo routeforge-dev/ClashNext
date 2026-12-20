@@ -135,6 +135,10 @@ def check_project():
             < launch.index('replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes)')
             < launch.index('startVpnExtensionAbility(want)'))
     assert 'runtimeRevision: revisionOf(runtime)' in shared and "['runtimeRevision']" in service
+    # The running revision the UI reads back is the digest of bytes the extension verified and prepared.
+    assert (service.index('core.prepare(profile, selections)') < service.index('this.runtimeRevision = expected')
+            < service.index('view.runtimeRevision = this.runtimeRevision'))
+    assert 'applyStatus(this.savedPreview, this.view, !!this.vpnError)' in ui
     assert (service.index('this.context.cacheDir + RUNTIME') < service.index('verifiedLaunch(readProfile(path), expected, revisionOf)')
             < service.index('fs.unlinkSync(path)') < service.index('core.prepare(profile, selections)'))
     assert 'selectionRevision: revisionOf(saved.launch())' in shared and "['selectionRevision']" in service

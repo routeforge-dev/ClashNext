@@ -6,10 +6,12 @@ import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, M
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections, SourceEdit } from '../SourceEdit';
+import { editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
+  SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
-import { DNS_LIMIT, DnsSettings, RuntimeConfig, SettingsPreview } from '../DnsSettings';
+import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
+  SettingsPreview } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
@@ -155,6 +157,7 @@ struct Index {
   @State advancedText: string = '';
   @State advancedSaved: string | undefined = undefined;
   @State dnsMessage: string = '';
+  @State savedPreview: SettingsPreview | null = null;
   @State dnsName: string = '';
   @State dnsType: string = 'A';
   @State dnsPending: boolean = false;
@@ -417,7 +420,7 @@ struct Index {
   private currentSource(): ArrayBuffer {
     if (this.managed) return this.readCopy();
     const imported = readImport(this.context.cacheDir + PROFILE);
-    if (imported.scope !== this.sourceScope) throw new Error('changed source');
+    if (imported.scope !== this.sourceScope) throw new Error('stale source');
     return imported.data;
   }
 
@@ -511,8 +514,14 @@ struct Index {
 
   private showPreview(preview: SettingsPreview): void {
     const usable = this.imported && !this.sampleOnly;
+    this.savedPreview = usable ? preview : null;
     this.nextRouting = usable ? preview.routing : '';
     this.dnsMessage = usable ? `下次连接 / IPv6 解析：${preview.ipv6 ? '开' : '关'}` : '导入配置后可查看实际解析设置。';
+  }
+
+  // Saved bytes compared with what the running extension reports about itself.
+  private applyState(): string {
+    return applyStatus(this.savedPreview, this.view, !!this.vpnError);
   }
 
   private openTools(): void {
@@ -527,6 +536,7 @@ struct Index {
     this.advancedText = '';
     this.advancedSaved = undefined;
     this.dnsReady = false;
+    this.savedPreview = null;
     this.nextRouting = '';
     this.routingMessage = '';
     this.routingSaved = false;
@@ -560,21 +570,22 @@ struct Index {
       this.showPreview(next);
       this.routingMessage = '';
       this.routingSaved = reviewed !== undefined;
-      if (!reviewed) this.dnsMessage = '已保存，需重新连接才会生效。' + this.dnsMessage;
+      if (!reviewed) this.dnsMessage = SAVED_PENDING + this.dnsMessage;
       this.decision = '';
       return true;
-    } catch (_) {
+    } catch (error) {
       if (replaced) {
         this.routingSaved = false;
         this.dnsReady = false;
+        this.savedPreview = null;
         this.nextRouting = '';
         this.decision = '';
         this.routingMessage = '已写入，但回读失败。请重新读取本机设置。';
         this.dnsMessage = this.routingMessage;
       } else if (reviewed) {
-        this.routingMessage = '未保存。配置或偏好版本冲突、VPN 忙或写入失败，请重新读取后再试。';
+        this.routingMessage = settingsFailure(error as Error, true);
       } else {
-        this.dnsMessage = '未保存。请检查 DNS 值及 VPN 状态；若配置已变化，请重新读取。';
+        this.dnsMessage = settingsFailure(error as Error, false);
       }
       return false;
     }
@@ -640,23 +651,38 @@ struct Index {
           this.savePreferences(original, candidate, preview);
         } }
       });
-    } catch (_) {
-      this.routingMessage = '预览失败，未保存。请检查当前配置和本机设置。';
+    } catch (error) {
+      this.routingMessage = settingsFailure(error as Error, true);
     }
   }
 
   private beginEdit(): void {
-    if (!this.profile || this.editing || !this.offline()) {
+    const session = this.session;
+    if (!session || this.editing || !this.offline()) {
       this.feedback = '请先确认 VPN 已断开。';
       return;
     }
+    let source = session.data;
+    let reread = '';
     try {
-      const edit = new SourceEdit(this.profile, this.sampleOnly);
-      const text = decodeText(this.profile);
+      const saved = session.refreshed((): ArrayBuffer => this.currentSource(), revisionOf,
+        (): boolean => this.offline());
+      if (saved !== session) {
+        this.publish(saved, this.inspect(saved.data));
+        source = saved.data;
+        reread = '已保存的配置在别处更新，已读取最新内容。';
+      }
+    } catch (_) {
+      this.feedback = '已保存的配置无法读取或未通过检查，未开始编辑。请重新打开托管副本或重新导入。';
+      return;
+    }
+    try {
+      const edit = new SourceEdit(source, this.sampleOnly);
+      const text = decodeText(source);
       this.edit = edit;
       this.draft = text;
       this.editing = true;
-      this.feedback = this.sampleOnly ? '示例仅在内存中修改。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。';
+      this.feedback = reread + (this.sampleOnly ? '示例仅在内存中修改。' : this.managed ? PLAINTEXT : '确认后更新应用缓存，不修改原文件。');
     } catch (_) {
       this.feedback = '仅支持 256 KiB 以内的 UTF-8 配置。';
     }
@@ -807,8 +833,8 @@ struct Index {
       this.comparison = '';
       this.draft = '';
       this.feedback = apply ? (this.sampleOnly ? '已更新内存示例。' : '已更新应用内配置。') : '已保留原配置。';
-    } catch (_) {
-      this.feedback = this.managed ? '版本冲突或保存失败，已保留草稿与原会话。' : '无法应用，请检查连接状态和本地配置。';
+    } catch (error) {
+      this.feedback = editFailure(error as Error, this.managed);
     }
   }
 
@@ -1239,8 +1265,10 @@ struct Index {
       if (this.routingMessage) {
         Detail({ value: this.routingMessage })
         EfAction({ label: '重新读取本机设置', actionEnabled: !this.busy, onPress: () => this.loadPreferences(true) })
+      } else if (this.applyState()) {
+        Detail({ value: this.applyState() })
       } else if (this.routingSaved && !this.view) {
-        Detail({ value: '已保存，待下次连接。' })
+        Detail({ value: '已保存到本机，导入配置后连接时使用。' })
       }
     }.alignItems(HorizontalAlign.Start).panel()
   }
@@ -1457,6 +1485,7 @@ struct Index {
         EfAction({ label: '工具与设置', onPress: () => this.openTools() })
         if (this.imported) {
           Detail({ value: this.summary })
+          if (this.applyState()) { Detail({ value: this.applyState() }) }
           if (this.managed) {
             Detail({ value: (this.openedSlot ? `同步副本 / ${this.openedSlot}` : '当前为托管副本') + '。连接时不替换导入文件。' })
           } else if (!this.sampleOnly) {
@@ -1765,6 +1794,9 @@ struct Index {
         this.advancedDns()
       }
       if (this.dnsMessage) { Detail({ value: this.dnsMessage }) }
+      if (this.dnsMessage === SETTINGS_CONFLICT) {
+        EfAction({ label: '放弃输入并重新读取', actionEnabled: !this.busy, onPress: () => this.loadPreferences() })
+      }
     }.alignItems(HorizontalAlign.Start).panel()
   }
 
