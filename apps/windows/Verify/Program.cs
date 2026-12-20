@@ -176,6 +176,14 @@ try
             "explicit automatic port must override busy preference");
         Require((string?)(await automatic.Snapshot())["takeover"]?["listen_addr"] == automatic.Listener,
             "snapshot must match the bound listener");
+        occupied.Stop();
+        using var fixedRuntime = new Runtime();
+        await fixedRuntime.Start(profile, sandbox: true, settingsFile: settingsPath);
+        Require(fixedRuntime.Listener == $"127.0.0.1:{fixedPort}", "saved listener not bound");
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, fixedPort).WaitAsync(TimeSpan.FromSeconds(3));
+        Require(client.Connected, "saved loopback listener unreachable");
+        Console.WriteLine("local-port: busy port refused, temporary automatic port and saved loopback port connected");
     }
     File.Delete(settingsPath);
     var inherited = new DnsOverrides();
@@ -274,6 +282,30 @@ static async Task VerifyDnsEdits(string path)
     var before = DnsOverrides.Load(path);
     Require(before.Read("dns.nameserver") == null && before.Read("dns.nameserver-policy") == null &&
         before.Contains("dns.nameserver") && before.Contains("dns.nameserver-policy"), "private upstream prefilled or treated as inherited");
+    foreach (var (key, value) in new[] { ("mixed-port", "0"), ("mixed-port", "65536"), ("mixed-port", "1.5"),
+        ("tun.mtu", "1279"), ("tun.mtu", "9001"), ("log-level", "warn"), ("sniffer.enable", "1"),
+        ("tun.auto-route", "yes"), ("tun.strict-route", "0"), ("tun.auto-detect-interface", "null"),
+        ("sniffer.protocols", "[]"), ("sniffer.protocols", "udp"), ("sniffer.protocols", "http,tls,http"),
+        ("sniffer.skip-domain", "[null]"), ("sniffer.skip-domain", new string('界', 86)),
+        ("sniffer.skip-domain", string.Join(",", Enumerable.Repeat("example.org", 129))) })
+    {
+        try { before.Edit(key, value); throw new Exception($"Invalid {key} accepted"); }
+        catch (InvalidDataException) { }
+    }
+    foreach (var (port, mtu) in new[] { ("1", "1280"), ("65535", "9000") })
+    {
+        var local = before.Edit("mixed-port", port).Edit("tun.mtu", mtu).Edit("sniffer.protocols", "http,tls")
+            .Edit("sniffer.skip-domain", "[]").Edit("tun.strict-route", "false");
+        await local.Save(path, bytes => Task.FromResult(bytes.Length), before);
+        var disk = DnsOverrides.Load(path);
+        Require(disk.Read("mixed-port") == port && disk.Read("tun.mtu") == mtu && disk.Read("sniffer.protocols") == "http, tls" &&
+            disk.Read("sniffer.skip-domain") == "[]" && disk.Read("tun.strict-route") == "false", "typed settings lost on reload");
+        var restored = disk.Edit("mixed-port", "8080").Edit("tun.mtu", null).Edit("sniffer.protocols", null)
+            .Edit("sniffer.skip-domain", null).Edit("tun.strict-route", null);
+        await restored.Save(path, bytes => Task.FromResult(bytes.Length), disk);
+        Require(before.Matches(path), "hidden endpoints or unrelated preferences damaged");
+    }
+    Console.WriteLine("local-settings: typed boundaries, inheritance and hidden resolver preservation passed");
     var changed = before.Edit(exclude, "false").Edit("hosts", "{}").Edit("dns.fake-ip-filter", "[]");
     await changed.Save(path, bytes => Task.FromResult(bytes.Length), before);
     var saved = DnsOverrides.Load(path);

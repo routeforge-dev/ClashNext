@@ -17,10 +17,10 @@ public sealed partial class MainWindow
     private DnsOverrides dns = new();
     private bool dnsReady, dnsUnreadable;
     private string dnsSummary = "跟随订阅";
-    private sealed record DnsCheck(string Revision, string Summary);
+    private sealed record DnsCheck(string Revision, string Summary, string Preview);
 
-    // Keep the profile in memory only. The UI receives a digest and known boolean fields.
-    private static async Task<DnsCheck> ComposeDns(string path, byte[] settings)
+    // Never render profile text or inherited domains in the preview.
+    private static async Task<DnsCheck> ComposeDns(string path, byte[] settings, string? key = null)
     {
         var response = await ToolInput(settings, "profile", "runtime", "--profile", path,
             "--format", Format(path), "--settings-stdin");
@@ -29,7 +29,16 @@ public sealed partial class MainWindow
             StrictUtf8.GetByteCount(text) is < 1 or > 8388608) throw new InvalidDataException();
         string Label(string key) => (bool?)effective[key] switch { true => "开启", false => "关闭", null => "跟随订阅" };
         var hash = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(text))).ToLowerInvariant();
-        return new(hash, $"合成配置 · DNS {Label("dns.enable")} / IPv6 {Label("dns.ipv6")}");
+        string summary = $"合成配置 · DNS {Label("dns.enable")} / IPv6 {Label("dns.ipv6")}";
+        string preview = key switch
+        {
+            "mixed-port" or "tun.mtu" => effective[key]?.GetValue<int>().ToString() ?? "未指定",
+            "log-level" when (string?)effective[key] is "silent" or "error" or "warning" or "info" or "debug" => (string)effective[key]!,
+            "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => Label(key),
+            "sniffer.protocols" or "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
+            _ => summary
+        };
+        return new(hash, summary, preview);
     }
 
     private string dnsBaseline = "";
@@ -87,6 +96,14 @@ public sealed partial class MainWindow
             "dns.fake-ip-range6" => ("IPv6 网段（CIDR）", "fd00::/64"),
             "dns.fake-ip-filter" => ("每行一条规则，[] 表示空列表。", "*.example.org"),
             "dns.listen" => ("仅限回环地址和非零端口。保存不会开启监听。", "127.0.0.1:1053"),
+            "mixed-port" => ("1 至 65535，仅回环监听。临时指定端口优先，以连接后的监听地址为准。", "7890"),
+            "log-level" => ("合成配置中的日志级别，不改变 Windows 事件日志。", ""),
+            "sniffer.enable" => ("合成配置中的嗅探开关，不开启系统接管。", ""),
+            "sniffer.protocols" => ("tls、http 至少选一项，用英文逗号分隔。", "tls, http"),
+            "sniffer.skip-domain" => ("每行一个域名，最多 128 项，每项最多 255 字节。[] 表示空列表。", "example.org"),
+            "tun.mtu" => ("1280 至 9000，仅合成候选。Windows 双栈 Wintun 仍固定为 1500。", "1500"),
+            "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" =>
+                ("仅合成候选，不改变 Windows 路由或接口。启用 Wintun 仍需单独确认。", ""),
             "dns.default-nameserver" => ("引导解析使用 IP 地址，每行一个或用英文逗号分隔。", "127.0.0.1:5353"),
             _ => ("每行一个地址或用英文逗号分隔。含逗号的地址请用 JSON 数组。", "127.0.0.1:5353")
         };
@@ -94,8 +111,24 @@ public sealed partial class MainWindow
         DnsUpstream.PlaceholderText = example;
         AutomationProperties.SetName(DnsUpstream, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
         AutomationProperties.SetHelpText(DnsUpstream, hint);
+        string[]? choices = key switch
+        {
+            "log-level" => ["silent", "error", "warning", "info", "debug"],
+            "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => ["true", "false"],
+            _ => null
+        };
+        LocalChoice.Visibility = choices == null ? Visibility.Collapsed : Visibility.Visible;
+        DnsUpstream.Visibility = choices == null ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(LocalChoice, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
+        LocalChoice.ItemsSource = choices;
+        LocalChoice.SelectedItem = current;
         dnsBaseline = current ?? "";
         DnsUpstream.Text = dnsBaseline;
+    }
+
+    private void LocalChoiceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (dnsReady && !busy && LocalChoice.SelectedItem is string value) DnsUpstream.Text = value;
     }
 
     private void RequireDnsReviewed()
@@ -110,6 +143,8 @@ public sealed partial class MainWindow
         bool editable = offline && !dnsUnreadable && profilePath != null;
         bool dirty = DnsDirty;
         DnsUpstream.IsEnabled = editable;
+        LocalChoice.IsEnabled = editable;
+        LocalPreview.IsEnabled = editable && (!dirty || !string.IsNullOrWhiteSpace(DnsUpstream.Text));
         DnsField.IsEnabled = !busy && !quitting && !dirty && !dnsUnreadable;
         DnsEnable.IsEnabled = DnsIpv6.IsEnabled = NodeIpv6.IsEnabled = DnsEnhanced.IsEnabled =
             DnsExcludeSimple.IsEnabled = editable && !dirty;
@@ -160,11 +195,14 @@ public sealed partial class MainWindow
     private async void SaveDns(object sender, RoutedEventArgs e) => await CommitDns(DnsKey, DnsUpstream.Text);
     private async void ClearDns(object sender, RoutedEventArgs e) => await CommitDns(DnsKey, null);
 
-    private Task CommitDns(string key, string? value) => Action(async () =>
+    private async void PreviewLocal(object sender, RoutedEventArgs e) => await PreviewLocalDraft();
+    private Task PreviewLocalDraft() => CommitDns(DnsKey, DnsDirty ? DnsUpstream.Text : null, preview: true);
+
+    private Task CommitDns(string key, string? value, bool preview = false) => Action(async () =>
     {
         if (dnsUnreadable || profilePath is not string path || hadRuntime || runtime.Running ||
             (DnsDirty && key != DnsKey)) return;
-        DnsNote.Text = "正在校验 DNS 覆写…";
+        DnsNote.Text = "正在校验本机覆写…";
         try
         {
             using var source = File.OpenRead(path);
@@ -178,7 +216,14 @@ public sealed partial class MainWindow
                 DnsNote.Text = $"版本冲突：应用偏好已在应用外更改，草稿未保存。请先点“{(DnsDirty ? "放弃修改" : "重新读取偏好")}”，再重新编辑。";
                 return;
             }
-            var next = dns.Edit(key, value);
+            var next = preview && !DnsDirty ? dns : dns.Edit(key, value);
+            if (preview)
+            {
+                var candidate = await ComposeDns(path, next.Encode(), key);
+                DnsNote.Text = dns.Matches(DnsFile) ? $"合成候选 · {key}：{candidate.Preview}。未写入或启动。" :
+                    "版本冲突：应用偏好已更改，请重新读取。";
+                return;
+            }
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
             dnsSummary = dns.Empty ? "跟随订阅" : check.Summary;
