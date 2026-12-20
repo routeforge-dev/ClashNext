@@ -229,6 +229,41 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineModuleImportReviewAndRemoval() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample"]
+        app.launch()
+        try selectTab("配置", in: app)
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed)
+            button.tap()
+        }
+        tap("profile-modules")
+        tap("modules-add")
+        let source = app.textViews["module-source"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        source.tap()
+        source.typeText("[Rule]\nDOMAIN,office.test,REJECT")
+        tap("modules-preview")
+        let state = app.staticTexts["module-state-0"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 10))
+        XCTAssertEqual(state.label, "已关闭")
+        tap("modules-confirm")
+        tap("module-toggle-0")
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已开启"), object: state)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+        tap("modules-confirm")
+        tap("module-remove-0")
+        tap("modules-confirm")
+        XCTAssertTrue(app.buttons["modules-add"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(state.exists)
+        XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
+    }
+
+    @MainActor
     func testOfflineRuleListInsertionUndoAndComparison() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
