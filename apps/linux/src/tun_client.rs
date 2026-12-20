@@ -74,7 +74,7 @@ fn query(socket: &mut UnixStream, name: &str, kind: &str) -> io::Result<serde_js
 }
 
 impl Session {
-    pub fn connect(format: &str, bytes: Arc<Vec<u8>>, mode: RoutingMode,
+    pub fn connect(config: &crate::dns::Config, mode: RoutingMode,
                    groups: Vec<(String, String)>) -> io::Result<Self> {
         if !installed() { return Err(io::ErrorKind::PermissionDenied.into()); }
         let socket = UnixStream::connect(SOCKET)?;
@@ -82,7 +82,9 @@ impl Session {
         socket.set_read_timeout(Some(Duration::from_secs(8)))?;
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
         let mut io = socket.try_clone()?;
-        let tag = match format { "clash" => 0, "surge" => 1, "singbox" => 2, _ => return Err(io::Error::other("format")) };
+        let tag = match config.format { "clash" => 0, "surge" => 1, "singbox" => 2, _ => return Err(io::Error::other("format")) };
+        let bytes = config.bytes.clone();
+        let mtu = config.mtu;
         let (tx, rx) = mpsc::sync_channel(16);
         let latest = Arc::new(Mutex::new(None));
         let updates = latest.clone();
@@ -98,7 +100,7 @@ impl Session {
                 }
                 io.write_all(&[tag])?;
                 write_frame(&mut io, &bytes, cn_client::MAX_PROFILE_BYTES)?;
-                write_frame(&mut io, &serde_json::to_vec(&(mode, &groups))?, SETTINGS_LIMIT)?;
+                write_frame(&mut io, &serde_json::to_vec(&(mode, &groups, mtu))?, SETTINGS_LIMIT)?;
                 let mut first = true;
                 let mut requested = None;
                 let mut selection = None;

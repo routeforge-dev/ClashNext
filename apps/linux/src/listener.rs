@@ -18,10 +18,11 @@ impl Listener {
         executor: &tokio::runtime::Runtime,
         first: Option<MixedServer>,
         explicit: Option<SocketAddr>,
+        bind_error: Option<String>,
     ) -> std::io::Result<Self> {
         let addr = first.as_ref().map(|server| server.local_addr()).transpose()?;
         let (commands, mut rx) = mpsc::channel(1);
-        let (tx, state) = watch::channel(Ok(addr));
+        let (tx, state) = watch::channel(bind_error.map_or(Ok(addr), Err));
         executor.spawn(async move {
             let mut next = first;
             loop {

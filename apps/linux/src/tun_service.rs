@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MTU: usize = 1500;
+pub const DEFAULT_MTU: u16 = 1500;
 const PREF: &str = "10901";
 const TABLE: &str = "40901";
 const DEVICE: &str = "cnxt0";
@@ -21,7 +21,7 @@ const FAMILIES: [(&str, &str, &str); 2] = [
     ("-4", "192.0.2.2/32", "198.51.100.1"),
     ("-6", "2001:2:0:1::2/128", "2001:db8::1"),
 ];
-pub const VERSION: &[u8; 4] = b"CNT2";
+pub const VERSION: &[u8; 4] = b"CNT3";
 pub const QUERY_LIMIT: usize = 2048;
 pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
@@ -266,13 +266,14 @@ impl Drop for StubDns {
 struct Routes {
     stub: Option<StubDns>,
     device: File,
+    mtu: u16,
     peer: String,
     uid: String,
     families: Vec<&'static str>,
 }
 
 impl Routes {
-    fn new(uid: u32) -> io::Result<Self> {
+    fn new(uid: u32, mtu: u16) -> io::Result<Self> {
         if uid == 0 || uid == unsafe { libc::geteuid() } {
             return Err(io::Error::other("worker must have a different user"));
         }
@@ -289,8 +290,8 @@ impl Routes {
         if unsafe { libc::ioctl(device.as_raw_fd(), libc::TUNSETIFF as _, &mut req) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut guard = Self { stub: None, device, peer: uid.to_string(), uid: format!("{uid}-{uid}"), families: Vec::new() };
-        ip(&["link", "set", "dev", DEVICE, "mtu", "1500", "up"])?;
+        let mut guard = Self { stub: None, device, mtu, peer: uid.to_string(), uid: format!("{uid}-{uid}"), families: Vec::new() };
+        ip(&["link", "set", "dev", DEVICE, "mtu", &mtu.to_string(), "up"])?;
         ip(&["-4", "addr", "add", FAMILIES[0].1, "dev", DEVICE, "noprefixroute"])?;
         ip(&["-6", "addr", "add", FAMILIES[1].1, "dev", DEVICE, "nodad", "noprefixroute"])?;
         for (family, _, _) in FAMILIES {
@@ -312,6 +313,10 @@ impl Routes {
 
     fn verify(&self) -> io::Result<()> {
         if let Some(stub) = &self.stub { stub.verify()?; }
+        let links = rows(&["-j", "link", "show", "dev", DEVICE])?;
+        if !links.first().is_some_and(|row| row["mtu"] == self.mtu) {
+            return Err(io::Error::other("TUN MTU mismatch"));
+        }
         for (family, _, probe) in FAMILIES {
             let result = rows(&["-N", "-j", family, "route", "get", probe, "uid", &self.peer])?;
             if !result.first().is_some_and(|row| row["dev"] == DEVICE) {
@@ -354,8 +359,9 @@ fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>)
 
 fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream,
         runtime: Arc<ProxyRuntime>) -> io::Result<()> {
-    let mut input = [0u8; MTU + 1];
-    let mut output = [0u8; MTU];
+    let mtu = usize::from(routes.mtu);
+    let mut input = vec![0u8; mtu + 1];
+    let mut output = vec![0u8; mtu];
     let (mut pending, mut ready) = (0, 0);
     let mut last_poll = Instant::now();
     let mut checked = last_poll;
@@ -530,9 +536,13 @@ pub fn serve() -> io::Result<()> {
         };
         let source = read_frame(&mut socket, cn_client::MAX_PROFILE_BYTES)?;
         let settings = read_frame(&mut socket, SETTINGS_LIMIT)?;
-        let (mode, selections): (RoutingMode, Vec<(String, String)>) = serde_json::from_slice(&settings)?;
+        let (mode, selections, local_mtu): (RoutingMode, Vec<(String, String)>, Option<u16>) = serde_json::from_slice(&settings)?;
         stage = "!profile";
         let ir = profile::parse(kind, &source).map_err(io::Error::other)?;
+        if local_mtu.is_some_and(|value| value != ir.tun.mtu || !(1280..=9000).contains(&value)) {
+            return Err(io::Error::other("invalid TUN MTU"));
+        }
+        let mtu = local_mtu.unwrap_or(DEFAULT_MTU);
         let dns = SharedDns::from_config(&ir.dns)?;
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let _entered = executor.enter();
@@ -545,8 +555,8 @@ pub fn serve() -> io::Result<()> {
             runtime.select_group(group, member).map_err(|_| io::Error::other("invalid selection"))?;
         }
         stage = "!network";
-        let engine = UserspaceTunEngine::start(runtime.clone(), MTU as u16, executor.handle())?;
-        let mut routes = Routes::new(uid)?;
+        let engine = UserspaceTunEngine::start(runtime.clone(), mtu, executor.handle())?;
+        let mut routes = Routes::new(uid, mtu)?;
         routes.stub = Some(StubDns::start(uid, dns, &executor)?);
         routes.verify()?;
         stage = "!session";

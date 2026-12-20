@@ -255,6 +255,29 @@ struct DnsDraft {
     text: String,
     masked: bool,
     oversized: bool,
+    inherit: bool,
+    preview: Option<String>,
+}
+
+const RUNTIME_FIELDS: &[(&str, &str, &str)] = &[
+    ("mixed-port", "混合端口", "1–65535，HTTP 和 SOCKS 共用回环端口。"),
+    ("log-level", "日志级别", "仅合成，不改变 Linux 日志输出。"),
+    ("sniffer.enable", "流量嗅探", "识别 TLS 或 HTTP 主机名。"),
+    ("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
+    ("sniffer.skip-domain", "排除域名", r#"JSON 数组，例如 ["*.test"]。最多 128 条，[] 表示不排除。"#),
+    ("tun.mtu", "TUN MTU", "1280–9000，未覆写时 Linux 网卡固定使用 1500。"),
+    ("tun.auto-route", "自动路由", "仅合成，Linux 增强模式固定按用户设置路由。"),
+    ("tun.auto-detect-interface", "自动识别接口", "仅合成，Linux 不按此开关选择出口。"),
+    ("tun.strict-route", "严格路由", "仅合成，Linux 不按此开关限制路由。"),
+];
+
+fn presets(key: &str) -> &'static [(&'static str, &'static str)] {
+    match key {
+        "log-level" => &[("静默", "silent"), ("错误", "error"), ("警告", "warning"), ("信息", "info"), ("调试", "debug")],
+        "sniffer.protocols" => &[("TLS", r#"["tls"]"#), ("HTTP", r#"["http"]"#), ("TLS + HTTP", r#"["tls","http"]"#)],
+        "sniffer.enable" | "tun.auto-route" | "tun.auto-detect-interface" | "tun.strict-route" => &[("开启", "true"), ("关闭", "false")],
+        _ => &[],
+    }
 }
 
 const DNS_FIELDS: &[(&str, &str, &str)] = &[
@@ -270,11 +293,15 @@ const DNS_FIELDS: &[(&str, &str, &str)] = &[
 ];
 
 fn dns_private(key: &str) -> bool {
-    matches!(key, "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" | "dns.nameserver-policy")
+    matches!(key, "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" | "dns.nameserver-policy" | "sniffer.skip-domain")
 }
 
 #[derive(Debug, Clone)]
 enum Message {
+    SwitchOverrides,
+    PreviewOverride,
+    OverridePreviewed(Result<String, &'static str>),
+    Remember(desktop::Preference),
     DnsOpen(&'static str),
     DnsInput(DnsInput),
     DnsMask,
@@ -389,6 +416,9 @@ struct Dashboard {
     source: Source,
     config: dns::Config,
     settings: dns::Settings,
+    runtime_fields: bool,
+    preference: Result<desktop::Preference, &'static str>,
+    preference_note: &'static str,
     dns_draft: Option<DnsDraft>,
     dns_key: Option<&'static str>,
     dns_note: &'static str,
@@ -464,6 +494,9 @@ pub fn run(
                 listener,
                 source,
                 config,
+                runtime_fields: false,
+                preference: desktop::Preference::load(),
+                preference_note: "",
                 dns_draft: None,
                 dns_key: None,
                 settings,
@@ -543,7 +576,7 @@ impl Dashboard {
 
     fn listener_port(&self) -> Option<u16> {
         match &*self.listener.state.borrow() {
-            Ok(Some(addr)) => Some(addr.port()),
+            Ok(Some(addr)) if addr.ip() == std::net::Ipv4Addr::LOCALHOST => Some(addr.port()),
             _ => None,
         }
     }
@@ -669,7 +702,8 @@ impl Dashboard {
             "dark": self.dark(), "running": self.listener_running(), "can_start": self.can_start(),
             "state": self.connection_state(), "listener": if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
             "scope": if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "仅本地端口" },
-            "system": self.proxy_backend.is_supported(), "mode": self.sample.mode,
+            "system": self.proxy_backend.is_supported() && self.listener_port().is_some(), "mode": self.sample.mode,
+            "preference": self.preference.map(desktop::Preference::label).unwrap_or("读取失败"),
             "saved_mode": self.saved_mode(), "mode_note": self.mode_note,
             "can_save_mode": self.can_save_mode(), "can_undo_mode": self.mode_undo.is_some(),
             "tun_session": self.tun.is_some(),
@@ -741,7 +775,7 @@ impl Dashboard {
 
     fn offline(&self) -> bool {
         self.tun.is_none() && !self.tun_confirm && !self.starting && !self.service_starting && !self.proxy_on && !self.proxy_confirm
-            && matches!(&*self.listener.state.borrow(), Ok(None))
+            && !self.listener_running()
     }
 
     fn can_start(&self) -> bool {
@@ -758,7 +792,8 @@ impl Dashboard {
         self.dns_key = Some(key);
         let value = match &self.dns_draft {
             Some(draft) if draft.oversized => return Task::none(),
-            Some(draft) => Some(draft.text.as_str()),
+            Some(draft) if self.runtime_fields && draft.preview.is_none() => return Task::none(),
+            Some(draft) => (!draft.inherit).then_some(draft.text.as_str()),
             None => input,
         };
         match self.settings.edited(key, value) {
@@ -772,7 +807,7 @@ impl Dashboard {
 
     fn replace_dns(&mut self, candidate: Option<dns::Settings>) -> Task<Message> {
         self.reading = true;
-        self.dns_note = "正在校验 DNS 覆写…";
+        self.dns_note = "正在校验本机覆写…";
         let expected = self.settings.clone();
         let source = self.source.clone();
         let pins = self.runtime.manual_selections();
@@ -900,7 +935,7 @@ impl Dashboard {
             self.dns_note = "";
             self.dns_key = None;
         }
-        if matches!(&message, Message::DnsInput(_) | Message::DnsMask | Message::DnsSave | Message::DnsDiscard)
+        if matches!(&message, Message::DnsInput(_) | Message::DnsMask | Message::DnsSave | Message::DnsDiscard | Message::PreviewOverride)
             && (!self.can_edit_dns() || self.dns_draft.is_none()) { return Task::none(); }
         match message {
             Message::Tick => return self.tick(),
@@ -927,16 +962,71 @@ impl Dashboard {
             }
             Message::QueryDns if self.can_query() => return self.query_dns(),
             Message::DnsResult(revision, result) => self.query.finish(revision, result),
+            Message::Remember(choice) => {
+                self.preference_note = match self.preference.and_then(|old| choice.save(old)) {
+                    Ok(()) => {
+                        self.preference = Ok(choice);
+                        "已保存偏好，未改变当前接管方式。"
+                    }
+                    Err(note) => note,
+                };
+            }
+            Message::SwitchOverrides if self.dns_draft.is_none() && !self.reading => {
+                self.runtime_fields = !self.runtime_fields;
+                self.dns_key = None;
+                self.dns_note = "";
+            }
             Message::DnsOpen(key) => {
                 self.dns_draft = Some(DnsDraft {
                     key, text: self.settings.editor_text(key), masked: dns_private(key), oversized: false,
+                    inherit: false, preview: None,
                 });
-                return iced::widget::text_input::focus(iced::widget::text_input::Id::new("dns-editor"));
+                if presets(key).is_empty() {
+                    return iced::widget::text_input::focus(iced::widget::text_input::Id::new("dns-editor"));
+                }
+            }
+            Message::PreviewOverride if self.runtime_fields => {
+                let draft = self.dns_draft.as_ref().unwrap();
+                if draft.oversized { return Task::none(); }
+                let key = draft.key;
+                self.dns_key = Some(key);
+                let candidate = match self.settings.edited(key, (!draft.inherit).then_some(draft.text.as_str())) {
+                    Ok(next) => next,
+                    Err(error) => { self.dns_note = error; return Task::none(); }
+                };
+                self.reading = true;
+                self.dns_note = "正在校验…";
+                let source = self.source.clone();
+                let pins = self.runtime.manual_selections();
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let (config, _) = candidate.preview(source.0, &source.1, &pins)?;
+                        let origin = if candidate.local(key).is_some() { "本机覆写" } else { "跟随订阅" };
+                        let mut note = format!("预览 / {origin} / {}", config.readback[key]);
+                        if key == "tun.mtu" {
+                            note.push_str(&format!(" / 下次启用 MTU {}", config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU)));
+                        }
+                        Ok(note)
+                    }).await.unwrap_or(Err("校验失败，请重试。"))
+                }, Message::OverridePreviewed);
+            }
+            Message::OverridePreviewed(result) => {
+                self.reading = false;
+                if let Some(draft) = &mut self.dns_draft {
+                    self.dns_note = match result {
+                        Ok(note) => { draft.preview = Some(note); "" }
+                        Err(error) => { draft.preview = None; error }
+                    };
+                    if !draft.inherit && presets(draft.key).is_empty() {
+                        return iced::widget::text_input::focus(iced::widget::text_input::Id::new("dns-editor"));
+                    }
+                }
             }
             Message::DnsInput(DnsInput(text)) => {
                 let draft = self.dns_draft.as_mut().unwrap();
                 self.dns_note = "";
                 self.dns_key = Some(draft.key);
+                draft.preview = None;
                 draft.oversized = text.len() > cn_client::runtime_config::SETTINGS_LIMIT;
                 if draft.oversized {
                     self.dns_note = "内容超过 64 KiB，未接收。请缩短后重新输入。";
@@ -948,8 +1038,18 @@ impl Dashboard {
                 let draft = self.dns_draft.as_mut().unwrap();
                 draft.masked = !draft.masked;
             }
+            Message::DnsChoice(key, None) if self.runtime_fields => {
+                self.dns_draft = Some(DnsDraft {
+                    key, text: String::new(), masked: false, oversized: false, inherit: true, preview: None,
+                });
+                return self.update(Message::PreviewOverride);
+            }
             Message::DnsChoice(key, value) => return self.save_dns(key, value),
-            Message::DnsReload => return self.replace_dns(None),
+            Message::DnsReload => {
+                self.preference = desktop::Preference::load();
+                self.preference_note = "";
+                return self.replace_dns(None);
+            }
             Message::DnsDiscard => {
                 self.dns_draft = None;
                 self.dns_note = "";
@@ -1013,7 +1113,7 @@ impl Dashboard {
                     if self.proxy_on { return Task::none(); }
                 }
                 let selected = self.runtime.manual_selections().into_iter().collect();
-                match tun_client::Session::connect(self.config.format, self.config.bytes.clone(), self.runtime.routing_mode(), selected) {
+                match tun_client::Session::connect(&self.config, self.runtime.routing_mode(), selected) {
                     Ok(session) => {
                         self.query.invalidate();
                         self.tun = Some(session);
@@ -1585,7 +1685,7 @@ impl Dashboard {
                 if !self.proxy_backend.is_supported() {
                     self.proxy_note = "当前桌面不支持系统代理。".into();
                 } else if self.listener_port().is_none() {
-                    self.proxy_note = "本地端口未连接。".into();
+                    self.proxy_note = "系统代理要求监听 127.0.0.1。".into();
                 } else {
                     self.tun_confirm = false;
                     self.proxy_confirm = true;
@@ -2423,7 +2523,8 @@ impl Dashboard {
             heading("TAKEOVER", "接管方式", 20),
             row![local, system].spacing(8),
             caption(scope),
-            caption(format!("TUN {} / DNS {}", enabled(self.sample.takeover.tun_active), enabled(self.sample.takeover.dns_enabled))),
+            caption(format!("TUN {} / DNS {} / 偏好：{}（不自动启用）", enabled(self.sample.takeover.tun_active),
+                enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
         if tun_client::installed() {
             body = body.push(action("增强模式", Tone::PanelChoice(self.sample.takeover.tun_active),
@@ -2431,7 +2532,7 @@ impl Dashboard {
                     .then_some(Message::RequestTun)));
         }
         if self.tun_confirm {
-            body = body.push(caption("将当前配置交给本机服务，接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。"))
+            body = body.push(caption(format!("将当前配置交给本机服务，MTU {}。接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。", self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
                 .push(row![action("确认启用", Tone::Panel, Some(Message::ConfirmTun)),
                     action("取消", Tone::Panel, Some(Message::SystemProxyCancel))].spacing(8));
         }
@@ -2483,13 +2584,24 @@ impl Dashboard {
         } else {
             "窗口查询使用合成配置。代理待重连，独立用户服务需重启。"
         };
+        let runtime = self.runtime_fields;
+        let switch = (self.dns_draft.is_none() && !self.reading).then_some(Message::SwitchOverrides);
         let mut body = column![
-            row![heading("DNS OVERRIDES", "应用级 DNS 覆写", 20).width(Length::Fill),
+            row![action("DNS 覆写", Tone::PanelChoice(!runtime), runtime.then_some(switch.clone()).flatten()),
+                action("运行覆写", Tone::PanelChoice(runtime), (!runtime).then_some(switch).flatten()),
                 action("重新读取", Tone::Panel, idle.then_some(Message::DnsReload))].spacing(8),
-            caption(self.config.summary.as_str()), caption(status),
+            caption(status),
         ];
+        if runtime {
+            let explicit = self.listener.explicit.map(|addr| format!(" / --listen 优先 {addr}")).unwrap_or_default();
+            body = body.push(caption(format!("实际监听：{}{explicit} / 下次增强模式 MTU {}",
+                self.listener_label(), self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
+                .push(caption("候选配置 / 日志级别和三项路由开关仅合成，不改变 Linux 日志、接口或路由策略。"));
+        } else {
+            body = body.push(caption(self.config.summary.as_str()));
+        }
         if self.dns_key.is_none() && !self.dns_note.is_empty() { body = body.push(caption(self.dns_note)); }
-        for &(key, name, hint) in DNS_FIELDS {
+        for &(key, name, hint) in if runtime { RUNTIME_FIELDS } else { DNS_FIELDS } {
             let local = self.settings.local(key).is_some();
             let origin = if local { "本地覆写" } else { "跟随订阅" };
             let mut field = column![row![
@@ -2498,25 +2610,41 @@ impl Dashboard {
                 caption(format!("{origin} / {}", self.config.readback[key])).width(Length::Fill),
             ].spacing(8).align_y(iced::Alignment::Center)].spacing(8);
             if let Some(draft) = self.dns_draft.as_ref().filter(|draft| draft.key == key) {
-                let entry = input(hint, &draft.text).secure(draft.masked)
-                    .id(iced::widget::text_input::Id::new("dns-editor"));
-                let save = (ready && !draft.oversized).then_some(Message::DnsSave);
-                let entry = if ready {
-                    ui::with_submit(entry.on_input(|text| Message::DnsInput(DnsInput(text))), save.clone())
-                } else { entry };
+                let preview = runtime && draft.preview.is_none();
+                let submit = (ready && !draft.oversized).then_some(if preview { Message::PreviewOverride } else { Message::DnsSave });
+                field = field.push(caption(hint));
+                if !draft.inherit {
+                    if presets(key).is_empty() {
+                        let entry = input(hint, &draft.text).secure(draft.masked)
+                            .id(iced::widget::text_input::Id::new("dns-editor"));
+                        field = field.push(if ready {
+                            ui::with_submit(entry.on_input(|text| Message::DnsInput(DnsInput(text))), submit.clone())
+                        } else { entry });
+                    } else {
+                        let mut choices = row![].spacing(6);
+                        for &(label, value) in presets(key) {
+                            choices = choices.push(action(label, Tone::PanelChoice(draft.text == value),
+                                ready.then(|| Message::DnsInput(DnsInput(value.to_owned())))));
+                        }
+                        field = field.push(choices);
+                    }
+                }
+                if let Some(note) = &draft.preview { field = field.push(caption(note.as_str())); }
+                let label = if preview { "校验并预览" } else if draft.inherit { "确认跟随订阅" } else { "保存覆写" };
                 let mut actions = row![
-                    action("保存覆写", Tone::Primary, save),
+                    action(label, Tone::Primary, submit),
                     action("放弃修改", Tone::Panel, ready.then_some(Message::DnsDiscard)),
                 ].spacing(8);
-                if dns_private(key) {
+                if !draft.inherit && dns_private(key) {
                     actions = actions.push(action(if draft.masked { "显示内容" } else { "隐藏内容" },
                         Tone::Panel, ready.then_some(Message::DnsMask)));
                 }
-                field = field.push(caption(hint)).push(entry).push(actions);
+                field = field.push(actions);
             }
             if self.dns_key == Some(key) && !self.dns_note.is_empty() { field = field.push(caption(self.dns_note)); }
             body = body.push(record(field));
         }
+        if runtime { return panel(body); }
         for (key, name) in [("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS AAAA"), ("ipv6", "节点 IPv6"),
             ("dns.x-clashnext-exclude-simple-hostnames", "排除单标签主机名"), ("dns.enhanced-mode", "DNS 模式")] {
             let selected = self.settings.local(key).map(|value| match value {
@@ -2537,6 +2665,19 @@ impl Dashboard {
             body = body.push(record(field));
         }
         panel(body)
+    }
+
+    fn preference_panel(&self) -> Element<'_, Message> {
+        use desktop::Preference;
+        let mut choices = row![].spacing(6);
+        for choice in [Preference::Local, Preference::System, Preference::Tun] {
+            let current = self.preference == Ok(choice);
+            choices = choices.push(action(choice.label(), Tone::PanelChoice(current),
+                (self.preference.is_ok() && !current && !self.reading).then_some(Message::Remember(choice))));
+        }
+        panel(column![heading("PREFERENCE", "接管偏好", 20), choices,
+            caption("仅记住选择。系统代理和增强模式每次启用都需要在本机确认。"),
+            caption(self.preference.err().unwrap_or(self.preference_note))])
     }
 
     fn service(&self) -> Column<'_, Message> {
@@ -2561,6 +2702,7 @@ impl Dashboard {
             ]),
             self.takeover_panel(),
             self.dns_panel(),
+            self.preference_panel(),
             panel(column![
                 heading("SAVED SELECTIONS", "策略组手选", 20),
                 self.pin_actions(&self.pins, false),

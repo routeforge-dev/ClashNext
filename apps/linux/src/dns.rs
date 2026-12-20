@@ -128,7 +128,7 @@ impl Settings {
                 return Err("内容不能为空或超过 64 KiB。要移除覆写，请选择跟随订阅。");
             }
             match key {
-                "dns.listen" | "dns.fake-ip-range" | "dns.fake-ip-range6" | "dns.enhanced-mode" => {
+                "log-level" | "dns.listen" | "dns.fake-ip-range" | "dns.fake-ip-range6" | "dns.enhanced-mode" => {
                     Ok(Value::String(text.trim().to_owned()))
                 }
                 "dns.nameserver" | "dns.direct-nameserver" | "dns.default-nameserver" | "dns.fake-ip-filter"
@@ -160,7 +160,7 @@ impl Settings {
         let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(_) => return Err("无法读取 DNS 覆写。"),
+            Err(_) => return Err("无法读取本机覆写。"),
         };
         if !file.metadata().map_err(|_| INVALID)?.is_file() { return Err(INVALID); }
         let mut bytes = Vec::new();
@@ -192,8 +192,8 @@ impl Settings {
 
     fn read_dns(&self, path: &Path, format: &str, source: &[u8]) -> Result<Replacement, &'static str> {
         let saved = Self::read(path)?;
-        if self.mode != saved.mode || ["mixed-port", "log-level"].iter().any(|key| self.local(key) != saved.local(key)) {
-            return Err("路由模式、端口或日志设置也已变化，请重启应用后重试。");
+        if self.mode != saved.mode {
+            return Err("路由模式也已变化，请重启应用后重试。");
         }
         let (config, ir) = saved.compose(format, source)?;
         let runtime = local_runtime(&ir)?;
@@ -236,10 +236,7 @@ impl Settings {
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| INVALID)?;
         let _lock = cn_client::runtime_config::lock_settings(path, None).map_err(|_| "设置文件正忙。")?;
         if &Self::read(path)? != expected { return Err(CONFLICT); }
-        let (config, ir) = self.compose(format, source)?;
-        let runtime = local_runtime(&ir)?;
-        if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
-        Self::restore_pins(&runtime, pins)?;
+        let (config, runtime) = self.preview(format, source, pins)?;
         let bytes = serde_json::to_vec(&self.json()).map_err(|_| INVALID)?;
         if bytes.len() as u64 > LIMIT { return Err(INVALID); }
         let write = || -> io::Result<()> {
@@ -257,6 +254,15 @@ impl Settings {
         Ok(Replacement { runtime, config, settings })
     }
 
+    pub fn preview(&self, format: &str, source: &[u8], pins: &BTreeMap<String, String>)
+        -> Result<(Config, Arc<ProxyRuntime>), &'static str> {
+        let (config, ir) = self.compose(format, source)?;
+        let runtime = local_runtime(&ir)?;
+        if self.mode.is_some_and(|mode| runtime.routing_mode() != mode) { return Err(INVALID); }
+        Self::restore_pins(&runtime, pins)?;
+        Ok((config, runtime))
+    }
+
     pub fn compose(&self, format: &str, source: &[u8]) -> Result<(Config, IrProfile), &'static str> {
         let result = cn_client::runtime_config::compose(format, source, &self.json())
             .map_err(|error| if error == cn_client::runtime_config::LOSSY { LOSSY } else { INVALID })?;
@@ -269,6 +275,18 @@ impl Settings {
         // The dashboard only gets counts for private maps and server lists.
         let count = |n: usize| format!("{n} 条");
         let readback = Arc::new(std::collections::HashMap::from([
+            ("mixed-port", ir.mixed_port.to_string()),
+            ("log-level", match ir.log_level.as_str() {
+                "silent" | "error" | "warning" | "info" | "debug" => ir.log_level.clone(),
+                _ => "其他".into(),
+            }),
+            ("sniffer.enable", flag(ir.sniffer.enable).into()),
+            ("sniffer.protocols", ir.sniffer.protocols.join(" + ")),
+            ("sniffer.skip-domain", count(ir.sniffer.skip_domain.len())),
+            ("tun.mtu", ir.tun.mtu.to_string()),
+            ("tun.auto-route", flag(ir.tun.auto_route).into()),
+            ("tun.auto-detect-interface", flag(ir.tun.auto_detect_interface).into()),
+            ("tun.strict-route", flag(ir.tun.strict_route).into()),
             ("hosts", count(dns.hosts.len())),
             ("dns.nameserver", count(dns.proxy_nameservers.len())),
             ("dns.direct-nameserver", count(dns.direct_nameservers.len())),
@@ -279,13 +297,16 @@ impl Settings {
             ("dns.fake-ip-range6", dns.fake_ip_range_v6.clone()),
             ("dns.listen", dns.listen.clone()),
         ]));
-        Ok((Config { format: result.format, port: ir.mixed_port, bytes: Arc::new(result.bytes), summary, readback }, ir))
+        // The Linux adapter has its own default, distinct from the IR default.
+        let mtu = self.local("tun.mtu").map(|_| ir.tun.mtu);
+        Ok((Config { format: result.format, port: ir.mixed_port, mtu, bytes: Arc::new(result.bytes), summary, readback }, ir))
     }
 }
 
 #[derive(Clone)]
 pub struct Config {
     pub port: u16,
+    pub mtu: Option<u16>,
     pub format: &'static str,
     pub bytes: Arc<Vec<u8>>,
     pub summary: String,
@@ -568,13 +589,80 @@ mod tests {
         let refreshed = old.read_dns(&path, "clash", profile::DEFAULT).unwrap();
         assert_eq!(refreshed.settings.editor_text("dns.fake-ip-filter"), r#"["*.private.test"]"#);
         assert_eq!(std::fs::read(&path).unwrap(), external);
-        std::fs::write(&path, br#"{"mixed-port":8181}"#).unwrap();
+        std::fs::write(&path, br#"{"mixed-port":8181,"log-level":"error"}"#).unwrap();
+        let refreshed = old.read_dns(&path, "clash", profile::DEFAULT).unwrap();
+        assert_eq!(refreshed.config.port, 8181);
+        assert_eq!(refreshed.config.readback["log-level"], "error");
+        std::fs::write(&path, br#"{"mode":"direct","mixed-port":8181}"#).unwrap();
         assert!(old.read_dns(&path, "clash", profile::DEFAULT).is_err());
         let duplicate = br#"{"hosts":{"test":"192.0.2.4","test":"192.0.2.5"}}"#;
         std::fs::write(&path, duplicate).unwrap();
         assert!(old.read_dns(&path, "clash", profile::DEFAULT).is_err());
         assert!(candidate.save_checked(&path, &old, "clash", profile::DEFAULT).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), duplicate);
+    }
+
+    #[tokio::test]
+    async fn runtime_overrides_preview_save_restart_and_inherit_without_replacing_dns_or_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let old = json!({"mode":"direct", "ipv6":false, "dns.ipv6":false});
+        std::fs::write(&path, old.to_string()).unwrap();
+        let source = b"mixed-port: 8123\nlog-level: warning\ntun: {mtu: 1600}\nsniffer: {enable: false, skip-domain: [private.test]}\nrules: ['MATCH,REJECT']\n";
+        let mut saved = Settings::read(&path).unwrap();
+        let edits = [("mixed-port", "65535"), ("log-level", "silent"), ("sniffer.enable", "true"),
+            ("sniffer.protocols", r#"["http"]"#), ("sniffer.skip-domain", "[]"), ("tun.mtu", "9000"),
+            ("tun.auto-route", "false"), ("tun.auto-detect-interface", "false"), ("tun.strict-route", "false")];
+        for (key, input) in edits {
+            let next = saved.edited(key, Some(input)).unwrap();
+            let (preview, _) = next.preview("clash", source, &BTreeMap::new()).unwrap();
+            assert!(Settings::read(&path).unwrap() == saved);
+            let result = next.save_checked(&path, &saved, "clash", source).unwrap();
+            assert_eq!(result.config.readback[key], preview.readback[key]);
+            saved = Settings::read(&path).unwrap();
+            assert_eq!(saved.editor_text(key), input);
+        }
+        let (config, runtime) = saved.preview("clash", source, &BTreeMap::new()).unwrap();
+        assert_eq!((config.port, config.mtu), (65535, Some(9000)));
+        let sniffer = runtime.sniffer_config();
+        assert!(sniffer.enable && sniffer.skip_domain.is_empty());
+        assert_eq!(sniffer.protocols, ["http"]);
+        let ir = profile::parse(config.format, &config.bytes).unwrap();
+        assert!(!ir.tun.auto_route && !ir.tun.auto_detect_interface && !ir.tun.strict_route);
+        assert_eq!(ir.log_level, "silent");
+        let lower = saved.edited("mixed-port", Some("1")).unwrap().edited("tun.mtu", Some("1280")).unwrap();
+        let first = lower.save_checked(&path, &saved, "clash", source).unwrap();
+        assert_eq!((first.config.port, first.config.mtu), (1, Some(1280)));
+        assert_eq!(saved.save_checked(&path, &saved, "clash", source).unwrap_err(), CONFLICT);
+        saved = first.settings;
+        for (key, _) in edits {
+            saved = saved.edited(key, None).unwrap().save_checked(&path, &saved, "clash", source).unwrap().settings;
+        }
+        assert_eq!(Settings::read(&path).unwrap().json(), old);
+        let (config, runtime) = saved.preview("clash", source, &BTreeMap::new()).unwrap();
+        assert_eq!((config.port, config.mtu), (8123, None));
+        assert_eq!(config.readback["tun.mtu"], "1600");
+        assert_eq!(runtime.sniffer_config().skip_domain, ["private.test"]);
+        assert!(!format!("{:?}", config.readback).contains("private.test"));
+    }
+
+    #[tokio::test]
+    async fn invalid_runtime_edits_never_replace_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let old = br#"{"dns.ipv6":false}"#;
+        std::fs::write(&path, old).unwrap();
+        let saved = Settings::read(&path).unwrap();
+        for (key, value) in [("mixed-port", "0"), ("mixed-port", "65536"), ("mixed-port", "1.5"),
+            ("log-level", "trace"), ("tun.mtu", "1279"), ("tun.mtu", "9001"), ("tun.mtu", r#""1500""#),
+            ("sniffer.enable", "1"), ("sniffer.protocols", "[]"), ("sniffer.protocols", r#"["quic"]"#),
+            ("sniffer.skip-domain", r#"[""]"#), ("sniffer.skip-domain", r#"["private\ninvalid"]"#),
+            ("tun.auto-route", "null"), ("tun.auto-detect-interface", "0"), ("tun.strict-route", r#""true""#)] {
+            let next = saved.edited(key, Some(value)).unwrap();
+            assert!(next.preview("clash", profile::DEFAULT, &BTreeMap::new()).is_err());
+            assert!(next.save_checked(&path, &saved, "clash", profile::DEFAULT).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), old);
     }
 
     #[tokio::test]
