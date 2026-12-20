@@ -782,7 +782,7 @@ struct Index {
       return;
     }
     try {
-      const data = new util.TextEncoder().encodeInto(this.draft).buffer;
+      const data = encodeText(this.draft);
       if (!this.draft.trim() || data.byteLength > EDIT_LIMIT) {
         this.feedback = '配置不能为空或超过 256 KiB。';
         return;
@@ -1130,7 +1130,7 @@ struct Index {
   @Builder
   distribution(values: number[], total: number) {
     Row() {
-      Text('便携\n终端').fontSize(38).lineHeight(42).fontWeight(FontWeight.Black)
+      Text('便携\n终端').fontSize(38).lineHeight(42).fontWeight(FontWeight.Bolder)
         .fontColor($r('app.color.ink')).layoutWeight(1)
       if (total > 0) {
         DataPanel({ values: values, max: total, type: DataPanelType.Circle })
@@ -1410,7 +1410,7 @@ struct Index {
   syncInput(label: string, value: string, masked: boolean, update: (text: string) => void) {
     TextInput({ placeholder: label, text: value }).fieldStyle().accessibilityText(label)
       .type(masked ? InputType.Password : InputType.Normal).enableAutoFill(false)
-      .privacySensitive(true).enabled(!this.busy).onChange((text: string) => {
+      .enabled(!this.busy).onChange((text: string) => {
         this.syncMessage = '';
         update(text);
       })
@@ -1540,7 +1540,7 @@ struct Index {
         TextInput({ text: this.fieldInput, placeholder: field.kind === 'port' ? '1–65535' :
           field.kind === 'server' ? '域名或 IP 地址' : field.kind === 'member' ? '节点或策略组名称' : '完整的单行规则' })
           .fieldStyle().type(field.kind === 'port' ? InputType.Number : InputType.Normal)
-          .privacySensitive(true).accessibilityText(field.label + '新值')
+          .accessibilityText(field.label + '新值')
           .onChange((s: string) => {
             if (version === this.pageVersion && field.path === this.selectedPath) this.fieldInput = s;
           })
@@ -1640,7 +1640,7 @@ struct Index {
           ForEach([this.pageVersion], (version: number) => {
             TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily('monospace')
               .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
-              .privacySensitive(true).accessibilityText('配置源文本')
+              .accessibilityText('配置源文本')
               .onChange((text: string) => {
                 if (version === this.pageVersion && !this.fieldView && !this.comparison) this.changeDraft(text);
               })
