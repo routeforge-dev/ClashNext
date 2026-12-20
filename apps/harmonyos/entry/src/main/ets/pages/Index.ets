@@ -11,7 +11,7 @@ import { editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameByte
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
-  SettingsPreview } from '../DnsSettings';
+  LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
@@ -124,6 +124,9 @@ interface DnsField extends SelectOption {
   hint: string;
 }
 
+const OVERRIDE_OPTIONS = OVERRIDES.map((field: OverrideField): SelectOption => { return { value: field.value }; });
+const LEVEL_OPTIONS = LOG_LEVELS.map((level: string): SelectOption => { return { value: level }; });
+
 const DNS_FIELDS: DnsField[] = [
   { value: '主机映射', key: 'hosts', hint: '每行一组：example.org = 127.0.0.1' },
   { value: '直连上游', key: 'dns.direct-nameserver', hint: '每行一个上游地址' },
@@ -156,6 +159,10 @@ struct Index {
   @State dnsIndex: number = 0;
   @State advancedText: string = '';
   @State advancedSaved: string | undefined = undefined;
+  @State overrideIndex: number = 0;
+  @State overrideSaved: string | undefined = undefined;
+  @State overrideText: string = '';
+  @State overrideMessage: string = '';
   @State dnsMessage: string = '';
   @State savedPreview: SettingsPreview | null = null;
   @State dnsName: string = '';
@@ -535,6 +542,9 @@ struct Index {
     const draft = preserveDraft && this.dnsDraft !== this.dns.upstreamDraft() ? this.dnsDraft : undefined;
     this.advancedText = '';
     this.advancedSaved = undefined;
+    this.overrideSaved = undefined;
+    this.overrideText = '';
+    this.overrideMessage = '';
     this.dnsReady = false;
     this.savedPreview = null;
     this.nextRouting = '';
@@ -545,11 +555,13 @@ struct Index {
       this.dns = this.readDns();
       this.dnsDraft = draft ?? this.dns.upstreamDraft();
       this.readAdvanced(this.dnsIndex);
+      this.readOverride(this.overrideIndex);
       this.dnsReady = true;
       this.showPreview(this.previewDns(this.dns));
     } catch (_) {
       this.dnsMessage = this.dnsReady ? '无法与当前配置合成，请检查本机设置。' : '无法读取本机设置，原文件已保留。';
       this.routingMessage = this.dnsMessage;
+      this.overrideMessage = this.dnsMessage;
     }
   }
 
@@ -560,16 +572,24 @@ struct Index {
   private savePreferences(original: DnsSettings, candidate: DnsSettings, reviewed?: SettingsPreview): boolean {
     let replaced = false;
     try {
-      const next = original.save(candidate, (value: DnsSettings): SettingsPreview => this.previewDns(value, true),
-        (): boolean => !this.editing && this.offline(), (): DnsSettings => this.readDns(),
-        (text: string): void => {
-          replaceFile(this.context.filesDir + DNS_SETTINGS, text);
-          replaced = true;
-        }, reviewed);
+      // Serialize the entire comparison and readback on a stable inode, not the replaced JSON file.
+      const lock = fs.openSync(this.context.filesDir + DNS_SETTINGS + '.lock', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+      let next: SettingsPreview;
+      try {
+        lock.tryLock(true);
+        next = original.save(candidate, (value: DnsSettings): SettingsPreview => this.previewDns(value, true),
+          (): boolean => !this.editing && this.offline(), (): DnsSettings => this.readDns(),
+          (text: string): void => {
+            replaceFile(this.context.filesDir + DNS_SETTINGS, text);
+            replaced = true;
+          }, reviewed);
+      } finally {
+        fs.closeSync(lock);
+      }
       this.dns = candidate;
       this.showPreview(next);
       this.routingMessage = '';
-      this.routingSaved = reviewed !== undefined;
+      this.routingSaved = original.routing !== candidate.routing;
       if (!reviewed) this.dnsMessage = SAVED_PENDING + this.dnsMessage;
       this.decision = '';
       return true;
@@ -582,6 +602,7 @@ struct Index {
         this.decision = '';
         this.routingMessage = '已写入，但回读失败。请重新读取本机设置。';
         this.dnsMessage = this.routingMessage;
+        this.overrideMessage = this.routingMessage;
       } else if (reviewed) {
         this.routingMessage = settingsFailure(error as Error, true);
       } else {
@@ -610,6 +631,47 @@ struct Index {
       if (this.savePreferences(this.dns, candidate)) this.readAdvanced(this.dnsIndex);
     } catch (_) {
       this.dnsMessage = '未保存。请检查格式、空行及重复域名。';
+    }
+  }
+
+  private readOverride(index: number): void {
+    this.overrideIndex = index;
+    this.overrideSaved = this.dns.overrideDraft(OVERRIDES[index].key);
+    this.overrideText = this.overrideSaved ?? '';
+    this.overrideMessage = '';
+  }
+
+  private reviewOverride(draft?: string): void {
+    if (!this.dnsEditable() || !this.offline()) return;
+    const session = this.session;
+    const original = this.dns;
+    const field = OVERRIDES[this.overrideIndex];
+    try {
+      const candidate = original.withOverride(field.key, draft);
+      const preview = this.previewDns(candidate, true);
+      const inherited = draft === undefined;
+      const value = inherited && (!this.imported || this.sampleOnly) ? '导入后确定' : preview.candidates[field.key];
+      const plan = field.key === 'tun.mtu' ? `\n下次连接提交 MTU：${preview.mtu}` : '';
+      AlertDialog.show({
+        title: `保存${field.value}？`,
+        message: `${inherited ? '跟随配置' : '本机覆写'} / 候选：${value}${plan}\n${field.scope}\n适用于所有配置，不会自动连接或授权。`,
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: '确认保存', action: () => {
+          if (session !== this.session || !this.dnsEditable()) {
+            this.overrideMessage = '当前配置或 VPN 状态已变化，未保存。';
+            return;
+          }
+          if (this.savePreferences(original, candidate, preview)) {
+            this.readOverride(this.overrideIndex);
+            this.overrideMessage = '本机设置已保存并回读，未更改当前连接。';
+          } else {
+            this.overrideMessage = this.routingMessage;
+          }
+        } }
+      });
+    } catch (error) {
+      this.overrideMessage = (error as Error).message === 'stale source' ? settingsFailure(error as Error, true) :
+        '未保存。请检查输入和当前配置。' + field.hint;
     }
   }
 
@@ -938,8 +1000,7 @@ struct Index {
         this.vpnError = '';
       } else if (this.vpnAction === '正在连接' && this.launchFailed()) {
         this.vpnAction = '';
-        this.vpnError = this.selections?.names.length ? '无法启动，已保存的策略组或成员可能已失效。请在「策略」检查或清除此配置的选择。' :
-          '运行配置未通过 VPN 启动检查。';
+        this.vpnError = 'VPN 启动失败。请检查本机 MTU、配置和已保存的策略选择。';
       } else if (!this.vpnError && Date.now() > this.vpnDeadline) {
         this.vpnError = this.view ? '系统 VPN 断开超时。' : '未收到系统 VPN 的实时采样。';
       }
@@ -1017,7 +1078,7 @@ struct Index {
         const saved = readSelections(this.context.filesDir, this.sourceScope);
         if (!this.selections?.matches(saved)) throw new Error('stale selections');
         this.launchId = util.generateRandomUUID();
-        const want = reviewedWant(runtime.bytes, runtime.routing, saved, this.sourceRevision, this.launchId);
+        const want = reviewedWant(runtime.bytes, runtime.routing, runtime.mtu, saved, this.sourceRevision, this.launchId);
         checkingSelections = false;
         replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes);
         staged = true;
@@ -1801,14 +1862,89 @@ struct Index {
   }
 
   @Builder
+  overrideChoice(label: string, value: string) {
+    EfAction({ label: label, selected: this.overrideSaved === value, actionEnabled: this.dnsEditable(),
+      onPress: () => this.reviewOverride(value) }).layoutWeight(1)
+  }
+
+  @Builder
+  overrideEditor(field: OverrideField) {
+    Detail({ value: field.key + (this.overrideSaved === undefined ? ' / 跟随配置' : ' / 本机覆写') })
+    if (this.savedPreview) {
+      Detail({ value: '配置候选 / ' + this.savedPreview.candidates[field.key] })
+    }
+    Detail({ value: field.scope })
+    if (field.hint) {
+      if (field.key === 'sniffer.skip-domain') {
+        if (this.overrideSaved === '') {
+          Detail({ value: '本机列表为空或内容已隐藏。' })
+        }
+        TextArea({ text: this.overrideText, placeholder: field.hint })
+          .width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
+          .fontColor($r('app.color.ink')).placeholderColor($r('app.color.secondary'))
+          .border({ width: 1, color: $r('app.color.outline') }).accessibilityText(field.value + '，' + field.hint)
+          .enabled(this.dnsEditable()).onChange((text: string) => { this.overrideText = text; this.overrideMessage = ''; })
+      } else {
+        TextInput({ text: this.overrideText, placeholder: field.hint }).fieldStyle()
+          .accessibilityText(field.value + '，' + field.hint).enabled(this.dnsEditable())
+          .onChange((text: string) => { this.overrideText = text; this.overrideMessage = ''; })
+      }
+      Row({ space: 6 }) {
+        EfAction({ label: field.key === 'sniffer.skip-domain' && !this.overrideText ? '预览空列表' : '预览此项',
+          primary: true, actionEnabled: this.dnsEditable() && (!!this.overrideText || field.key === 'sniffer.skip-domain'),
+          onPress: () => this.reviewOverride(this.overrideText) }).layoutWeight(1)
+        EfAction({ label: '放弃输入', actionEnabled: this.overrideText !== (this.overrideSaved ?? ''),
+          onPress: () => this.readOverride(this.overrideIndex) }).layoutWeight(1)
+      }.width('100%')
+    } else if (field.key === 'log-level') {
+      Select(LEVEL_OPTIONS).value(this.overrideSaved ?? '选择日志级别')
+        .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+        .accessibilityText('日志级别').enabled(this.dnsEditable())
+        .onSelect((index: number) => this.reviewOverride(LOG_LEVELS[index]))
+    } else {
+      Row({ space: 6 }) {
+        if (field.key === 'sniffer.protocols') {
+          this.overrideChoice('TLS', 'tls')
+          this.overrideChoice('HTTP', 'http')
+          this.overrideChoice('两者', this.overrideSaved === 'http,tls' ? 'http,tls' : 'tls,http')
+        } else {
+          this.overrideChoice('开', 'true')
+          this.overrideChoice('关', 'false')
+        }
+      }.width('100%')
+    }
+    EfAction({ label: '此项跟随配置', selected: this.overrideSaved === undefined,
+      actionEnabled: this.dnsEditable() && this.overrideSaved !== undefined, onPress: () => this.reviewOverride() })
+  }
+
+  @Builder
+  overridePanel() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '本机覆写', label: 'LOCAL OVERRIDES' })
+      if (this.dnsReady) {
+        Select(OVERRIDE_OPTIONS).selected(this.overrideIndex).value(OVERRIDES[this.overrideIndex].value)
+          .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
+          .accessibilityText('本机覆写设置项，' + OVERRIDES[this.overrideIndex].value)
+          .enabled(this.overrideText === (this.overrideSaved ?? '')).onSelect((index: number) => this.readOverride(index))
+        if (!this.dnsEditable()) { Detail({ value: '断开 VPN 并结束配置编辑后才能保存。' }) }
+        this.overrideEditor(OVERRIDES[this.overrideIndex])
+      }
+      if (this.overrideMessage) { Detail({ value: this.overrideMessage }) }
+      EfAction({ label: '放弃输入并重新读取本机设置', actionEnabled: !this.busy, onPress: () => this.loadPreferences() })
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   tools() {
     Column({ space: 16 }) {
       EfAction({ label: '返回配置', onPress: () => { this.showTools = false; } })
       Column({ space: 12 }) {
         SectionTitle({ title: '接管方式', label: 'TAKEOVER' })
         Text('系统 VPN').fontColor($r('app.color.ink'))
-        Detail({ value: '范围：整台设备' })
+        Detail({ value: '范围：整台设备（本应用除外）' })
+        Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
       }.alignItems(HorizontalAlign.Start).panel()
+      this.overridePanel()
       this.routingPanel()
       this.dnsLookup()
       this.dnsPanel()

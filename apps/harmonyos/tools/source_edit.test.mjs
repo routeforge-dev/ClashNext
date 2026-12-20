@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
   checkedSelection, SELECTION_LIMIT, unpackImport, editFailure } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
-  SETTINGS_CONFLICT } from '../entry/src/main/ets/DnsSettings.ts';
+  SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
@@ -329,7 +329,7 @@ const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }
 
 const servers = 'https://1.1.1.1/dns-query\n9.9.9.9';
 const runtimeReply = { status: 'ok', format: 0, profile: '# 运行配置\ndns: { ipv6: false }',
-  effective: { mode: 'rule', 'dns.ipv6': false } };
+  effective: { mode: 'rule', 'dns.ipv6': false, 'mixed-port': 7891 } };
 const advancedCases = [
   ['hosts', 'test.invalid = 127.0.0.1\nother.invalid = ::1', { 'test.invalid': '127.0.0.1', 'other.invalid': '::1' }],
   ['dns.direct-nameserver', servers, servers.split('\n')],
@@ -344,9 +344,14 @@ const advancedCases = [
   ['dns.enhanced-mode', 'redir-host', 'redir-host']
 ];
 const inheritedDns = Object.fromEntries(advancedCases.map(([key]) => [key, { source: 'inherited' }]));
+const defaults = { 'mixed-port': 7890, 'log-level': 'info', 'sniffer.enable': false,
+  'sniffer.protocols': ['tls', 'http'], 'sniffer.skip-domain': [], 'tun.mtu': 1420,
+  'tun.auto-route': true, 'tun.auto-detect-interface': true, 'tun.strict-route': true };
+const origins = local => Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
+  Object.hasOwn(local, key) ? { source: 'local', value: local[key] } : { source: 'inherited', value }]));
 const report = {
   status: 'ok', applied: false, revision: digest(base), runtime_revision: digest(bytes(runtimeReply.profile)),
-  settings: { ...inheritedDns, mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
+  settings: { ...inheritedDns, ...origins({}), mode: { source: 'inherited', value: 'rule' }, 'dns.ipv6': { source: 'local', value: false } }
 };
 const preview = settings => settings.preview(base, bytes, () => JSON.stringify(report));
 
@@ -374,22 +379,145 @@ test('advanced edits persist only the selected key; inheritance restores the pri
     const candidate = original.withAdvanced(key, draft);
     const local = { source: 'local' };
     if (typeof value === 'boolean' || key === 'dns.enhanced-mode') local.value = value;
+    const previous = { ...report.settings, ...origins(prior) };
+    const inherited = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report, settings: previous }));
     const validate = settings => settings.preview(base, bytes, (profile, options) => {
       assert.equal(profile, base);
       assert.deepEqual(JSON.parse(decode(options)), { ...prior, [key]: value });
-      return JSON.stringify({ ...report, settings: { ...report.settings, [key]: local } });
+      return JSON.stringify({ ...report, settings: { ...previous, [key]: local } });
     });
-    assert.throws(() => original.save(candidate, preview, offline, read, unexpected), /invalid DNS/);
+    assert.throws(() => original.save(candidate, inherited, offline, read, unexpected), /invalid DNS/);
     original.save(candidate, validate, offline, read, replace);
     const saved = read();
     assert.equal(saved.advancedDraft(key), draft);
     assert.deepEqual(JSON.parse(stored), { ...prior, [key]: value });
     const clear = saved.withAdvanced(key);
-    assert.throws(() => saved.save(clear, preview, offline, () => original, unexpected), /stale/);
-    saved.save(clear, preview, offline, read, replace);
+    assert.throws(() => saved.save(clear, inherited, offline, () => original, unexpected), /stale/);
+    saved.save(clear, inherited, offline, read, replace);
     assert.equal(read().advancedDraft(key), undefined);
     assert.deepEqual(JSON.parse(stored), prior);
   }
+});
+
+const edits = {
+  'mixed-port': ['65535', 65535], 'log-level': ['warning', 'warning'], 'sniffer.enable': ['true', true],
+  'sniffer.protocols': ['http,tls', ['http', 'tls']], 'sniffer.skip-domain': ['+.test\n*.lan', ['+.test', '*.lan']],
+  'tun.mtu': ['9000', 9000], 'tun.auto-route': ['false', false], 'tun.auto-detect-interface': ['false', false],
+  'tun.strict-route': ['false', false]
+};
+
+test('each entry of the local override picker survives restart, composes and clears without losing other keys', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-overrides-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'dns-settings.json');
+  const prior = { mode: 'rule', ipv6: false, 'dns.ipv6': false, 'dns.nameserver': ['https://resolver.test/private?token=hidden'] };
+  writeFileSync(path, JSON.stringify(prior));
+  const read = () => DnsSettings.parse(readFileSync(path, 'utf8'));
+  const replace = text => { writeFileSync(path + '.tmp', text); renameSync(path + '.tmp', path); };
+  const review = expected => settings => settings.preview(base, bytes, (source, options) => {
+    assert.equal(source, base);
+    assert.deepEqual(JSON.parse(decode(options)), expected);
+    return JSON.stringify({ ...report, revision: digest(options), settings: { ...report.settings, ...origins(expected),
+      mode: { source: 'local', value: 'rule' } } });
+  });
+  assert.deepEqual(OVERRIDES.map(field => field.key).sort(), Object.keys(edits).sort());
+  const expected = { ...prior };
+  for (const { key } of OVERRIDES) {
+    const original = read();
+    const [draft, value] = edits[key];
+    const candidate = original.withOverride(key, draft);
+    expected[key] = value;
+    const reviewed = review(expected)(candidate);
+    assert.equal(JSON.stringify(reviewed).includes('token'), false);
+    assert.equal(read().overrideDraft(key), undefined);
+    original.save(candidate, review(expected), offline, read, replace, reviewed);
+    assert.equal(read().overrideDraft(key), draft);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), expected);
+  }
+  const reopened = read();
+  const runtime = reopened.compose(next, bytes, (source, options) => {
+    assert.equal(source, next);
+    assert.deepEqual(JSON.parse(decode(options)), expected);
+    return JSON.stringify({ ...runtimeReply, effective: expected });
+  });
+  assert.equal(runtime.mtu, 9000);
+  assert.equal(reopened.withRouting('direct').edit('on', '').overrideDraft('tun.mtu'), '9000');
+  for (const { key } of OVERRIDES) {
+    const original = read();
+    const clear = original.withOverride(key);
+    delete expected[key];
+    const reviewed = review(expected)(clear);
+    original.save(clear, review(expected), offline, read, replace, reviewed);
+    assert.equal(read().overrideDraft(key), undefined);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), expected);
+  }
+  assert.deepEqual(JSON.parse(read().json()), prior);
+  assert.equal(read().compose(base, bytes, () => JSON.stringify({ ...runtimeReply,
+    effective: { ...runtimeReply.effective, 'tun.mtu': 1420 } })).mtu, 1500);
+});
+
+test('typed overrides reject unsupported values on draft or reopen and distinguish an empty list from inheritance', () => {
+  const settings = new DnsSettings();
+  assert.deepEqual(LOG_LEVELS, ['silent', 'error', 'warning', 'info', 'debug']);
+  for (const [key, valid] of [['log-level', LOG_LEVELS], ['mixed-port', ['1', '65535']], ['tun.mtu', ['1280', '9000']],
+    ['sniffer.protocols', ['tls', 'http', 'tls,http']], ['sniffer.skip-domain', ['界'.repeat(85), Array(128).fill('a').join('\n')]]]) {
+    for (const draft of valid) assert.equal(DnsSettings.parse(settings.withOverride(key, draft).json()).overrideDraft(key),
+      draft.startsWith('界') ? '' : draft);
+  }
+  for (const [key, invalid] of [['mixed-port', ['0', '65536', '1e2', '1.0', '-1']], ['log-level', ['warn', 'INFO', '']],
+    ['tun.mtu', ['1279', '9001', '1280.1']], ['sniffer.protocols', ['', 'tls,', 'TLS', 'http,quic', 'tls,tls,http']],
+    ['sniffer.enable', ['1', 'on']], ['tun.auto-route', ['yes']], ['allow-lan', ['true']],
+    ['sniffer.skip-domain', ['a\n\nb', ' ', 'a\tb', '界'.repeat(86), Array(129).fill('a').join('\n')]]]) {
+    for (const draft of invalid) assert.throws(() => settings.withOverride(key, draft));
+  }
+  for (const bad of [{ 'mixed-port': '1' }, { 'mixed-port': 1.5 }, { 'log-level': 'warn' }, { 'tun.mtu': 1279 },
+    { 'sniffer.protocols': [] }, { 'sniffer.protocols': [false] }, { 'sniffer.skip-domain': null },
+    { 'sniffer.skip-domain': ['a\nb'] }, { 'tun.strict-route': 0 }, { 'tun.auto-detect-interface': 'false' }]) {
+    assert.throws(() => DnsSettings.parse(JSON.stringify(bad)));
+  }
+  const key = 'sniffer.skip-domain';
+  const empty = settings.withOverride(key, '');
+  assert.deepEqual(JSON.parse(empty.json()), { [key]: [] });
+  assert.equal(empty.withOverride(key).json(), '{}');
+  const secret = 'https://user:pass@test.invalid/private?token=hidden';
+  const hidden = new DnsSettings('off').withOverride(key, secret);
+  assert.equal(hidden.overrideDraft(key), '');
+  const result = hidden.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, [key]: { source: 'local', value: [secret] } } }));
+  assert.equal(result.candidates[key], '1 项');
+  assert.doesNotMatch(JSON.stringify(result), /hidden|user:pass/);
+});
+
+test('a conflicting override, mismatched native candidate or failed readback cannot confirm a save', () => {
+  const opened = new DnsSettings('off');
+  const candidate = opened.withOverride('tun.mtu', '1280');
+  const review = entry => settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
+    settings: { ...report.settings, 'tun.mtu': entry } }));
+  const validate = review({ source: 'local', value: 1280 });
+  const reviewed = validate(candidate);
+  for (const entry of [undefined, { source: 'inherited', value: 1280 }, { source: 'local', value: '1280' },
+    { source: 'local', value: 1420 }]) {
+    assert.throws(() => opened.save(candidate, review(entry), offline, () => opened, unexpected, reviewed), /override/);
+  }
+  for (const newer of [opened.withOverride('tun.mtu', '1500'), opened.withOverride('sniffer.enable', 'false')]) {
+    assert.throws(() => opened.save(candidate, validate, offline, () => newer, unexpected, reviewed), /stale settings/);
+  }
+  assert.throws(() => opened.save(candidate, validate, offline, () => opened, unexpected,
+    { ...reviewed, runtime: digest(next) }), /stale review/);
+  assert.throws(() => opened.save(candidate, validate, offline, () => opened, () => {}, reviewed), /readback/);
+  assert.throws(() => candidate.compose(base, bytes, () => JSON.stringify(runtimeReply)), /override mismatch/);
+  const live = { mode: 'rule', runtimeRevision: reviewed.runtime, mtu: 1500 };
+  assert.match(applyStatus(reviewed, live, false), /待重连/);
+  assert.match(applyStatus(reviewed, { ...live, mtu: 1280 }, false), /已生效/);
+});
+
+test('VPN status needs current session evidence, not a settings file or a pending request', () => {
+  for (const value of [0, 1279, 9001, NaN, 1500.5, '1500']) assert.throws(() => checkedMtu(value));
+  assert.match(vpnObservation('', false, null, false), /未连接。授权状态未知/);
+  assert.match(vpnObservation('', false, null, true), /连接状态未确认/);
+  assert.match(vpnObservation('正在连接', false, null, false), /等待系统确认/);
+  assert.match(vpnObservation('', true, null, false), /授权状态未确认/);
+  assert.match(vpnObservation('', false, { mode: 'rule', mtu: checkedMtu(9000) }, true), /已连接.*9000/);
 });
 
 test('advanced DNS rejects malformed drafts, duplicate domains and non-loopback listeners', () => {
@@ -459,7 +587,7 @@ test('routing pin survives restart and source switch; inheritance removes only m
   };
   const original = read();
   const pin = original.withRouting('rule');
-  const entries = { ...report.settings, hosts: { source: 'local' }, 'dns.fake-ip-filter': { source: 'local' } };
+  const entries = { ...report.settings, ...origins(prior), hosts: { source: 'local' }, 'dns.fake-ip-filter': { source: 'local' } };
   const unpinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report, settings: entries }));
   const pinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
     revision: digest(bytes('pinned')), settings: { ...entries, mode: { source: 'local', value: 'rule' } } }));
@@ -591,11 +719,13 @@ test('settings replaced elsewhere reject the save, keep the new file intact and 
   const external = '{"mode":"global","dns.ipv6":false,"hosts":{"test.invalid":"127.0.0.1"}}';
   writeFileSync(path, external);
   assert.equal(SETTINGS_CONFLICT, '未保存。本机设置已在别处更改，本次修改没有写入，新内容未被覆盖。请放弃当前输入并重新读取本机设置。');
+  const entries = { ...report.settings, ...origins({ 'mixed-port': 7891 }) };
+  const unpinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report, settings: entries }));
   const pinned = settings => settings.preview(base, bytes, () => JSON.stringify({ ...report,
-    settings: { ...report.settings, mode: { source: 'local', value: 'rule' } } }));
+    settings: { ...entries, mode: { source: 'local', value: 'rule' } } }));
   const pin = opened.withRouting('rule');
-  for (const [candidate, validate, reviewed] of [[opened.edit('off', servers), preview, undefined],
-    [opened.edit('off', '', 'on'), preview, undefined], [pin, pinned, pinned(pin)]]) {
+  for (const [candidate, validate, reviewed] of [[opened.edit('off', servers), unpinned, undefined],
+    [opened.edit('off', '', 'on'), unpinned, undefined], [pin, pinned, pinned(pin)]]) {
     const failure = rejection(() => opened.save(candidate, validate, offline, read, replace, reviewed));
     assert.equal(settingsFailure(failure, reviewed !== undefined), SETTINGS_CONFLICT);
     // Neither overwritten nor merged with the fields of the stale draft.
@@ -636,7 +766,7 @@ test('a save stays pending until the running session reads back the saved runtim
   // Reconnect: the extension verifies the staged bytes and samples the digest it prepared.
   const runtime = DnsSettings.parse(stored).compose(base, bytes, () => JSON.stringify(runtimeReply));
   const launched = verifiedLaunch(runtime.bytes, reviewed.runtime, digest);
-  const live = { runtimeRevision: digest(launched), mode: runtime.routing };
+  const live = { runtimeRevision: digest(launched), mode: runtime.routing, mtu: runtime.mtu };
   assert.equal(applyStatus(reviewed, live, false), '已生效。运行中的连接回读与已保存的版本一致。');
   assert.equal(applyStatus(reviewed, live, true), '已生效。运行中的连接回读与已保存的版本一致。');
   assert.match(applyStatus(reviewed, { ...live, mode: 'global' }, false), /^已保存，待重连生效。/);
