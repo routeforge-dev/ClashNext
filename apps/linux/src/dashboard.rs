@@ -3,7 +3,7 @@ use crate::pins::{self, Kind, Pins, Scope};
 use crate::{desktop, listener::Listener, profile, service, system_proxy, tun_client};
 use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
-use cn_ir::edit::{clash_patch, EditError, EDIT_LIMIT};
+use cn_ir::edit::{clash_patch, clash_rules, EditError, RulePlan, EDIT_LIMIT};
 use cn_ir::model::RoutingMode;
 use iced::widget::{column, container, row, scrollable, text, text_editor, Column};
 use iced::{Element, Font, Length, Size, Task};
@@ -61,7 +61,117 @@ fn start_allowed(reading: bool, draft: Option<&Draft>, preview: bool, starting: 
     !reading && draft.is_none() && !preview && !starting
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Editor { Source, Fields, Rules }
+
+#[derive(Clone, Copy, Debug)]
+enum RuleAction {
+    Select(usize), Page(usize), Insert, Append, Replace, Delete, Move(usize), Undo,
+}
+
+struct RulePage {
+    bytes: Arc<Vec<u8>>,
+    spans: Vec<std::ops::Range<usize>>,
+    offset: usize,
+    total: usize,
+    next: Option<usize>,
+}
+
+impl std::fmt::Debug for RulePage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RulePage") }
+}
+
+fn rule_error(error: EditError) -> &'static str {
+    match error {
+        EditError::Invalid => "规则、目标或序号无效，请检查输入。",
+        EditError::Unsupported => "无法无损编辑此规则列表，请改用源文本编辑。",
+        EditError::Unchanged => "规则未改变。",
+        EditError::TooLarge => "编辑上限为 256 KiB。",
+    }
+}
+
+const RULE_STALE: &str = "规则页已变化，请重新选择。";
+type RuleResult = Result<(Arc<RulePage>, usize), &'static str>;
+
+impl RulePage {
+    fn load(bytes: Arc<Vec<u8>>, selected: usize) -> RuleResult {
+        let source = std::str::from_utf8(&bytes).map_err(|_| "只能编辑 UTF-8 配置。")?;
+        let offset = selected / 32 * 32;
+        let RulePlan::Page { rules, total, next } = clash_rules(source, "rule.list", &offset.to_string())
+            .map_err(rule_error)? else { return Err(RULE_STALE); };
+        if selected >= total.max(1) || rules.iter().any(|span| source.get(span.clone()).is_none()) {
+            return Err(RULE_STALE);
+        }
+        Ok((Arc::new(Self { bytes, spans: rules, offset, total, next }), selected))
+    }
+
+    fn value(&self, index: usize) -> Option<&str> {
+        let span = self.spans.get(index.checked_sub(self.offset)?)?;
+        std::str::from_utf8(self.bytes.get(span.clone())?).ok()
+    }
+
+    fn change(&self, index: usize, action: RuleAction, input: &str) -> RuleResult {
+        if let RuleAction::Page(offset) = action { return Self::load(self.bytes.clone(), offset); }
+        if self.total > 0 && self.value(index).is_none() { return Err(RULE_STALE); }
+        let source = std::str::from_utf8(&self.bytes).map_err(|_| RULE_STALE)?;
+        let (key, value, selected) = match action {
+            RuleAction::Replace => {
+                let patch = clash_patch(source, &format!("rule.{index}"), input).map_err(rule_error)?;
+                if source.get(patch.start..patch.end).is_none() { return Err(RULE_STALE); }
+                let mut updated = source.to_owned();
+                updated.replace_range(patch.start..patch.end, patch.replacement);
+                return Self::load(Arc::new(updated.into_bytes()), index);
+            }
+            RuleAction::Insert => (format!("rule.insert.{index}"), input.to_owned(), index),
+            RuleAction::Append => (format!("rule.insert.{}", self.total), input.to_owned(), self.total),
+            RuleAction::Delete => (format!("rule.delete.{index}"), "delete".into(), index.min(self.total.saturating_sub(2))),
+            RuleAction::Move(to) => (format!("rule.move.{index}"), to.to_string(), to),
+            _ => return Err(RULE_STALE),
+        };
+        let plan = clash_rules(source, &key, &value).map_err(rule_error)?;
+        let updated = plan.apply(source).map_err(rule_error)?;
+        Self::load(Arc::new(updated.into_bytes()), selected)
+    }
+}
+
+struct RuleDraft {
+    page: Arc<RulePage>,
+    selected: usize,
+    version: Arc<()>,
+    input: String,
+    history: std::collections::VecDeque<(Arc<RulePage>, usize)>,
+}
+
+impl RuleDraft {
+    fn new(page: Arc<RulePage>, selected: usize) -> Self {
+        Self { page, selected, version: Arc::new(()), input: String::new(), history: Default::default() }
+    }
+
+    fn install(&mut self, version: &Arc<()>, result: RuleResult) -> Result<(), &'static str> {
+        if !Arc::ptr_eq(version, &self.version) { return Err(RULE_STALE); }
+        let (page, selected) = result?;
+        if !Arc::ptr_eq(&page.bytes, &self.page.bytes) {
+            if self.history.len() == 16 { self.history.pop_front(); }
+            self.history.push_back((self.page.clone(), self.selected));
+        }
+        self.reset(page, selected);
+        Ok(())
+    }
+
+    fn reset(&mut self, page: Arc<RulePage>, selected: usize) {
+        self.page = page;
+        self.selected = selected;
+        self.version = Arc::new(());
+        self.input.clear();
+    }
+
+    fn undo(&mut self) {
+        if let Some((page, selected)) = self.history.pop_back() { self.reset(page, selected); }
+    }
+}
+
 enum Draft {
+    Rules(RuleDraft),
     Source { content: text_editor::Content, initial: String },
     Setting(&'static str, String),
     Fields { offset: usize, page: Arc<cn_ir::edit::FieldPage>, index: usize, value: String },
@@ -114,9 +224,10 @@ fn edit_candidate(initial: &str, draft: String) -> Result<Vec<u8>, String> {
 fn compare_source(
     old: &Source,
     fmt: &'static str,
-    bytes: Vec<u8>,
+    bytes: impl Into<Arc<Vec<u8>>>,
     target: String,
 ) -> Result<(Source, String), String> {
+    let bytes = bytes.into();
     let ir = profile::parse(fmt, &bytes)?;
     let estimate = cn_rules::RuleCatalog::from_profile(&ir, None, None, None)
         .ok()
@@ -129,7 +240,7 @@ fn compare_source(
         return Err("差异分析失败".into());
     }
     let report = serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?;
-    Ok(((fmt, Arc::new(bytes)), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
+    Ok(((fmt, bytes), format!("{fmt} · CNRB 映像预估 {estimate}\n{report}")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -337,8 +448,11 @@ enum Message {
     Target(String),
     Trace(Option<u64>),
     Path(String),
-    OpenEditor(bool),
-    EditorRefreshed(bool, Result<profile::Managed, &'static str>),
+    OpenEditor(Editor),
+    EditorRefreshed(Editor, Result<profile::Managed, &'static str>),
+    RuleLoaded(Option<Arc<()>>, RuleResult),
+    RuleInput(Arc<()>, sync::Field),
+    Rule(Arc<()>, RuleAction),
     BeginEdit,
     DraftSetting(&'static str, String),
     DraftPort(String),
@@ -918,6 +1032,28 @@ impl Dashboard {
         }, std::convert::identity)
     }
 
+    fn begin_editor(&mut self, editor: Editor) -> Task<Message> {
+        match editor {
+            Editor::Source => self.update(Message::BeginEdit),
+            Editor::Fields => self.update(Message::LoadFields(0)),
+            Editor::Rules => {
+                let (format, bytes) = self.edit_base();
+                if format != "clash" { return Task::none(); }
+                self.profile_report.clear();
+                self.reading = true;
+                Task::perform(async move {
+                    tokio::task::spawn_blocking(move || RulePage::load(bytes, 0)).await
+                        .unwrap_or(Err("无法读取规则列表。"))
+                }, |result| Message::RuleLoaded(None, result))
+            }
+        }
+    }
+
+    fn rules_ready(&self) -> bool {
+        self.offline() && !self.reading && self.pin_confirm.is_none()
+            && !self.preview.as_ref().is_some_and(|review| review.pending_save)
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         if self.starting && matches!(self.listener.state.has_changed(), Ok(true)) {
             self.starting = false;
@@ -1309,25 +1445,71 @@ impl Dashboard {
                 );
                 self.trace = serde_json::to_string_pretty(&report).unwrap_or_default();
             }
-            Message::OpenEditor(fields) if self.can_choose_file() && self.offline() => {
+            Message::OpenEditor(editor) if self.can_choose_file() && self.offline() => {
                 if let Some(document) = self.managed.clone() {
                     self.reading = true;
                     return Task::perform(async move {
                         tokio::task::spawn_blocking(move || document.refreshed()).await
                             .unwrap_or(Err("读取托管配置失败。"))
-                    }, move |result| Message::EditorRefreshed(fields, result));
+                    }, move |result| Message::EditorRefreshed(editor, result));
                 }
-                return self.update(if fields { Message::LoadFields(0) } else { Message::BeginEdit });
+                return self.begin_editor(editor);
             }
-            Message::EditorRefreshed(fields, result) => {
+            Message::EditorRefreshed(editor, result) => {
                 self.reading = false;
                 if !self.can_choose_file() || !self.offline() { return Task::none(); }
                 match result {
                     Ok(document) => {
                         self.managed = Some(document);
-                        return self.update(if fields { Message::LoadFields(0) } else { Message::BeginEdit });
+                        return self.begin_editor(editor);
                     }
                     Err(error) => self.profile_report = error.into(),
+                }
+            }
+            Message::RuleLoaded(version, result) => {
+                self.reading = false;
+                if !self.rules_ready() { return Task::none(); }
+                let outcome = match (version, self.draft.as_mut()) {
+                    (Some(version), Some(Draft::Rules(draft))) => draft.install(&version, result),
+                    (None, None) => result.map(|(page, index)| {
+                        self.draft = Some(Draft::Rules(RuleDraft::new(page, index)));
+                    }),
+                    _ => Err(RULE_STALE),
+                };
+                if let Err(error) = outcome { self.profile_report = error.into(); }
+            }
+            Message::RuleInput(version, sync::Field(text)) if self.rules_ready() => {
+                let Some(Draft::Rules(draft)) = &mut self.draft else { return Task::none(); };
+                if !Arc::ptr_eq(&draft.version, &version) { return Task::none(); }
+                self.preview = None;
+                self.profile_report.clear();
+                if text.len() > 1024 {
+                    draft.input.clear();
+                    self.profile_report = "规则不能超过 1024 字节。".into();
+                } else { draft.input = text; }
+            }
+            Message::Rule(version, change) if self.rules_ready() => {
+                let Some(Draft::Rules(draft)) = &mut self.draft else { return Task::none(); };
+                if !Arc::ptr_eq(&draft.version, &version) { return Task::none(); }
+                self.preview = None;
+                self.profile_report.clear();
+                match change {
+                    RuleAction::Select(index) => {
+                        if draft.page.value(index).is_some() {
+                            draft.reset(draft.page.clone(), index);
+                        }
+                    }
+                    RuleAction::Undo => draft.undo(),
+                    _ => {
+                        let page = draft.page.clone();
+                        let index = draft.selected;
+                        let input = draft.input.clone();
+                        self.reading = true;
+                        return Task::perform(async move {
+                            tokio::task::spawn_blocking(move || page.change(index, change, &input)).await
+                                .unwrap_or(Err("规则处理失败，草稿未修改。"))
+                        }, move |result| Message::RuleLoaded(Some(version.clone()), result));
+                    }
                 }
             }
             Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() => {
@@ -1386,13 +1568,13 @@ impl Dashboard {
                 }
             }
             Message::DraftPort(port) if !self.reading && self.offline()
-                && self.source.0 == "clash" && !matches!(&self.draft, Some(Draft::Source { .. })) => {
+                && self.source.0 == "clash" && matches!(&self.draft, None | Some(Draft::Setting(..))) => {
                 self.preview = None;
                 self.profile_report.clear();
                 self.draft = Some(Draft::Setting("mixed-port", port));
             }
             Message::DraftSetting(key, value) if !self.reading && self.offline()
-                && self.source.0 == "clash" && !matches!(&self.draft, Some(Draft::Source { .. })) => {
+                && self.source.0 == "clash" && matches!(&self.draft, None | Some(Draft::Setting(..))) => {
                 self.draft = Some(Draft::Setting(key, value));
                 self.preview = None;
                 self.profile_report.clear();
@@ -1490,19 +1672,26 @@ impl Dashboard {
                 }
                 enum Input {
                     File(PathBuf),
-                    Text(Vec<u8>),
+                    Text(Arc<Vec<u8>>),
                     Setting(String, String),
                 }
                 self.preview = None;
                 let input = match &self.draft {
                     Some(Draft::Source { initial, content }) => {
                         match edit_candidate(initial, content.text()) {
-                            Ok(bytes) => Input::Text(bytes),
+                            Ok(bytes) => Input::Text(Arc::new(bytes)),
                             Err(error) => {
                                 self.profile_report = error;
                                 return Task::none();
                             }
                         }
+                    }
+                    Some(Draft::Rules(draft)) => {
+                        if !draft.input.is_empty() || draft.page.bytes == self.edit_base().1 {
+                            self.profile_report = "请先完成规则修改。".into();
+                            return Task::none();
+                        }
+                        Input::Text(draft.page.bytes.clone())
                     }
                     Some(Draft::Setting(key, value)) => Input::Setting((*key).into(), value.clone()),
                     Some(Draft::Fields { page, index, value, .. }) => {
@@ -1521,10 +1710,10 @@ impl Dashboard {
                         tokio::task::spawn_blocking(move || {
                             let (fmt, bytes, scope) = match input {
                                 Input::Text(bytes) => (old.0, bytes, draft_scope),
-                                Input::Setting(key, value) => (base.0, setting_candidate(&base, &key, &value)?, draft_scope),
+                                Input::Setting(key, value) => (base.0, Arc::new(setting_candidate(&base, &key, &value)?), draft_scope),
                                 Input::File(path) => {
                                     let scope = Scope::open(kind, Some(&path))?;
-                                    (profile::format(&path), scope.read_source()?, Arc::new(scope))
+                                    (profile::format(&path), Arc::new(scope.read_source()?), Arc::new(scope))
                                 }
                             };
                             let (config, ir) = settings.compose(fmt, &bytes)?;
@@ -2276,8 +2465,49 @@ impl Dashboard {
         actions.push(action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)))
     }
 
+    fn rule_editor<'a>(&'a self, draft: &'a RuleDraft, scope: &str) -> Column<'a, Message> {
+        let ready = self.rules_ready();
+        let page = &draft.page;
+        let index = draft.selected;
+        let selected = page.value(index);
+        let empty = draft.input.is_empty();
+        let send = |enabled, change| (ready && enabled).then(|| Message::Rule(draft.version.clone(), change));
+        let mut list = column![].spacing(4);
+        for row_index in page.offset..page.offset + page.spans.len() {
+            let value = page.value(row_index).expect("validated rule range");
+            list = list.push(row![action(format!("第 {} 条", row_index + 1), Tone::PanelChoice(row_index == index),
+                send(empty, RuleAction::Select(row_index))), caption(value).width(Length::Fill)]
+                .spacing(8).align_y(iced::Alignment::Center));
+        }
+        if page.total == 0 { list = list.push(caption("暂无规则")); }
+        let version = draft.version.clone();
+        let mut entry = input("新规则，例如 DOMAIN,example.test,REJECT", &draft.input);
+        if ready { entry = entry.on_input(move |value| Message::RuleInput(version.clone(), sync::Field(value))); }
+        let position = if page.total == 0 { "0 / 0".into() } else { format!("{} / {}", index + 1, page.total) };
+        let changed = !draft.history.is_empty() && page.bytes != self.edit_base().1;
+        column![
+            heading("RULES", "规则列表", 20),
+            row![action("上一页", Tone::Panel, send(empty && page.offset > 0, RuleAction::Page(page.offset.saturating_sub(32)))),
+                action("下一页", Tone::Panel, page.next.and_then(|n| send(empty, RuleAction::Page(n)))),
+                caption(format!("{position} · {scope}"))].spacing(8).align_y(iced::Alignment::Center),
+            scrollable(list).height(114),
+            caption(selected.unwrap_or("空列表")),
+            row![action("上移", Tone::Panel, send(empty && index > 0, RuleAction::Move(index.saturating_sub(1)))),
+                action("下移", Tone::Panel, send(empty && index + 1 < page.total, RuleAction::Move(index + 1))),
+                action("删除规则", Tone::Panel, send(empty && selected.is_some(), RuleAction::Delete)),
+                action("撤销修改", Tone::Panel, send(empty && !draft.history.is_empty(), RuleAction::Undo))].spacing(6),
+            entry,
+            row![action("前插规则", Tone::Panel, send(!empty && selected.is_some(), RuleAction::Insert)),
+                action("末尾追加", Tone::Panel, send(!empty, RuleAction::Append)),
+                action("替换规则", Tone::Panel, send(!empty && selected.is_some(), RuleAction::Replace))].spacing(6),
+            self.draft_actions(Some(empty && changed)),
+            mono(&self.profile_report),
+        ].spacing(8)
+    }
+
     fn profile(&self) -> Column<'_, Message> {
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
+        if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
         if let Some(Draft::Fields { offset, page, index, value }) = &self.draft {
             let ready = !self.reading && self.offline();
             let field = &page.fields[*index];
@@ -2351,10 +2581,12 @@ impl Dashboard {
                 action(
                     if !self.offline() { "断开后可编辑" } else if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" },
                     Tone::Panel,
-                    (choose && self.offline()).then_some(Message::OpenEditor(false)),
+                    (choose && self.offline()).then_some(Message::OpenEditor(Editor::Source)),
                 ),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
-                    column![action("选择配置字段", Tone::Panel, (choose && self.offline()).then_some(Message::OpenEditor(true))),
+                    let ready = choose && self.offline();
+                    column![row![action("选择配置字段", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Fields))),
+                        action("编辑规则列表", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Rules)))].spacing(8),
                         caption("配置副本 · 通用设置"), self.draft_settings()].spacing(4)
                 })),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
@@ -2899,6 +3131,46 @@ mod source_tests {
         assert!(!start_allowed(true, Some(&draft), false, false));
         assert!(!start_allowed(false, None, false, true));
         assert!(!start_allowed(false, None, true, false));
+    }
+
+    #[test]
+    fn rule_drafts_edit_exact_utf8_rows_and_reject_stale_replies_even_after_undo() {
+        let source = "# 中文\r\nsecret: private\r\nrules: # keep\r\n  - 'DOMAIN,one.test,DIRECT' # first\r\n  - MATCH,REJECT";
+        let (page, index) = RulePage::load(Arc::new(source.as_bytes().to_vec()), 0).unwrap();
+        let mut draft = RuleDraft::new(page, index);
+        let version = draft.version.clone();
+        let moved = draft.page.change(0, RuleAction::Move(1), "");
+        draft.install(&version, moved).unwrap();
+        assert_eq!(draft.page.value(1), Some("DOMAIN,one.test,DIRECT"));
+        assert!(draft.page.bytes.ends_with(b"MATCH,REJECT\r\n  - 'DOMAIN,one.test,DIRECT' # first"));
+        let stale = draft.page.change(1, RuleAction::Delete, "");
+        draft.undo();
+        assert_eq!(draft.install(&version, stale), Err(RULE_STALE));
+        assert_eq!(draft.page.bytes.as_slice(), source.as_bytes());
+        let (inserted, _) = draft.page.change(0, RuleAction::Insert, "DOMAIN,two.test,DIRECT").unwrap();
+        let (replaced, _) = inserted.change(0, RuleAction::Replace, "DOMAIN,three.test,REJECT").unwrap();
+        assert_eq!(replaced.value(0), Some("DOMAIN,three.test,REJECT"));
+        let (deleted, _) = replaced.change(0, RuleAction::Delete, "").unwrap();
+        assert_eq!(deleted.bytes.as_slice(), source.as_bytes());
+        assert!(draft.page.change(0, RuleAction::Insert, "MATCH,missing").is_err());
+        assert!(!format!("{:?}", Message::RuleLoaded(None, Ok((deleted, 0)))).contains("private"));
+        assert!(!format!("{:?}", Message::RuleInput(version, sync::Field("private".into()))).contains("private"));
+    }
+
+    #[test]
+    fn rule_drafts_handle_empty_lists_paging_and_cross_page_moves() {
+        let source = format!("rules:\n{}  - MATCH,REJECT\n", "  - DOMAIN,one.test,DIRECT\n".repeat(32));
+        let (page, _) = RulePage::load(Arc::new(source.into_bytes()), 0).unwrap();
+        let (last, index) = page.change(0, RuleAction::Page(page.next.unwrap()), "").unwrap();
+        assert_eq!((index, last.value(index)), (32, Some("MATCH,REJECT")));
+        let (first, selected) = last.change(index, RuleAction::Move(31), "").unwrap();
+        assert_eq!((first.offset, selected, first.value(selected)), (0, 31, Some("MATCH,REJECT")));
+        let (single, _) = RulePage::load(Arc::new(b"rules: # keep\n  - MATCH,REJECT\n".to_vec()), 0).unwrap();
+        let (empty, _) = single.change(0, RuleAction::Delete, "").unwrap();
+        assert_eq!(empty.bytes.as_slice(), b"rules: [] # keep\n");
+        let (again, _) = empty.change(0, RuleAction::Append, "MATCH,DIRECT").unwrap();
+        assert_eq!(again.bytes.as_slice(), b"rules: # keep\n  - 'MATCH,DIRECT'\n");
+        assert!(RulePage::load(Arc::new(b"rules: ['MATCH,DIRECT']".to_vec()), 0).is_err());
     }
 
     #[test]
