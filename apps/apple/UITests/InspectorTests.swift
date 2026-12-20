@@ -229,6 +229,48 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalOverridePreviewRestartAndInheritance() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample"]
+        func tap(_ id: String) throws {
+            let button = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
+            guard XCTWaiter.wait(for: [ready], timeout: 12) == .completed else {
+                XCTFail("Missing or disabled control: \(id)")
+                throw NSError(domain: "Overrides", code: 1)
+            }
+            button.tap()
+        }
+        func open() throws {
+            app.launch()
+            try selectTab("配置", in: app)
+            try tap("更多")
+            try tap("runtime-overrides")
+            XCTAssertTrue(app.textFields["override-mixed-port"].firstMatch.waitForExistence(timeout: 10))
+        }
+        func save() throws {
+            try tap("overrides-preview")
+            try tap("overrides-save")
+            let message = app.staticTexts["overrides-message"].firstMatch
+            XCTAssertTrue(message.waitForExistence(timeout: 10))
+            XCTAssertEqual(message.label, "已保存到本机。")
+        }
+        try open()
+        try tap("override-log-level-warning")
+        try save()
+        app.terminate()
+        try open()
+        XCTAssertTrue(app.buttons["override-log-level-warning"].firstMatch.isSelected)
+        try tap("overrides-inherit")
+        try save()
+        try tap("overrides-reload")
+        let inherited = app.buttons["override-log-level-跟随订阅"].firstMatch
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: inherited)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+    }
+
+    @MainActor
     private func exercisePicker(in app: XCUIApplication, captureName: String) -> Bool {
         let openProfile = app.buttons["open-profile-button"].firstMatch
         let cancelButton = app.buttons["Cancel"].firstMatch
