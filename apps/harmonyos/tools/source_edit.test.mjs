@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
-  checkedSelection, SELECTION_LIMIT, unpackImport, editFailure } from '../entry/src/main/ets/SourceEdit.ts';
+  checkedSelection, SELECTION_LIMIT, unpackImport, editFailure, importModule, ModuleReview,
+  readModules } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
@@ -773,6 +774,123 @@ test('a save stays pending until the running session reads back the saved runtim
   // A later save is pending again while the same session keeps running.
   const later = { ...reviewed, runtime: digest(next) };
   assert.match(applyStatus(later, live, false), /^已保存，待重连生效。/);
+});
+
+const moduleEntry = { index: 0, enabled: false, digest: digest(bytes('module')), format: 'surge', arguments: 1,
+  rules: 2, hosts: 1, host_overrides: 1, duplicate_rule_selectors: 1, mitm_hostnames: 3,
+  deferred: { 'private-section': 2, Script: 1 } };
+const moduleReply = (status, entries, extra = {}) => JSON.stringify({ status, entries, can_rollback: true,
+  revision: status === 'ok' ? digest(base) : digest(next), applied: false, ...extra });
+const library = entries => readModules(() => moduleReply('ok', entries), bytes);
+
+test('module list shows only ordered safe counts and refuses malformed or applied reports', () => {
+  const list = library([{ ...moduleEntry, source: 'private-source', secret: 'private-args' }]);
+  assert.doesNotMatch(JSON.stringify(list), /private|Script/);
+  assert.match(list.rows[0].summary, /重复规则 1 .*主机覆盖 1/);
+  assert.match(list.rows[0].summary, /不生效 2 段 3 项 .*MITM 域名 3/);
+  for (const entry of [{ index: 3 }, { enabled: 'false' }, { digest: 'bad' }, { rules: -1 },
+    { deferred: { Script: 'secret' } }, { format: 'private' }]) {
+    assert.throws(() => library([{ ...moduleEntry, ...entry }]));
+  }
+  for (const bad of [{ applied: true }, { revision: 'bad' }, { profile: 'private' }]) {
+    assert.throws(() => readModules(() => moduleReply('ok', [], bad), bytes));
+  }
+});
+
+test('module import and replacement preserve literal values, reject duplicate parameters and honor UTF-8 bounds', () => {
+  const source = '#!arguments=token:default\r\n[Rule]\r\nMATCH,DIRECT';
+  const action = importModule(source, 'token=a=b', -1, bytes);
+  assert.deepEqual(action, { op: 'add', source, arguments: [['token', 'a=b']] });
+  assert.deepEqual(importModule(source, '', 0, bytes), { op: 'update', index: 0, source, arguments: [] });
+  for (const bad of ['name', 'n=1\nn=2', '=x', 'k=1\rsecret', '界'.repeat(43) + '=x', 'k=' + '界'.repeat(1366)]) {
+    assert.throws(() => importModule(source, bad, -1, bytes), /invalid/);
+  }
+  assert.throws(() => importModule('界'.repeat(350000), '', -1, bytes), /invalid/);
+});
+
+test('each module mutation binds the exact private request to review and reads the saved list back', () => {
+  const a = moduleEntry;
+  const b = { ...a, index: 1, digest: digest(bytes('second')) };
+  for (const [action, before, after] of [
+    [importModule('[Rule]\nMATCH,DIRECT', '', -1, bytes), [], [a]],
+    [importModule('#!arguments=key:value', 'key=private', 0, bytes), [a], [{ ...b, index: 0 }]],
+    [{ op: 'enable', index: 0, enabled: true }, [a], [{ ...a, enabled: true }]],
+    [{ op: 'move', index: 1, to: 0 }, [a, b], [{ ...b, index: 0 }, { ...a, index: 1 }]],
+    [{ op: 'remove', index: 0 }, [a], []], [{ op: 'rollback' }, [], [a]]
+  ]) {
+    const original = JSON.stringify(action);
+    let saved = false;
+    let held;
+    const review = new ModuleReview(action, library(before), (request, expected) => {
+      if (decode(request) === '{"op":"list"}') return moduleReply('ok', saved ? after : before);
+      assert.equal(decode(request), original);
+      if (!expected) {
+        held = request;
+        return moduleReply('preview', after);
+      }
+      assert.equal(expected, digest(next));
+      assert.equal(saved, false);
+      saved = true;
+      return moduleReply('saved', after);
+    }, bytes);
+    action.op = 'different';
+    assert.equal(saved, false);
+    assert.doesNotMatch(JSON.stringify(review.preview), /private/);
+    assert.deepEqual(review.save(), library(after));
+    assert.equal(saved, true);
+    assert.equal(new Uint8Array(held).every(byte => byte === 0), true);
+    assert.throws(() => review.save(), /conflict/);
+  }
+});
+
+test('stale list, cancellation, changed native revision or mismatched readback prevent a confirmed module result', () => {
+  const current = library([moduleEntry]);
+  const action = { op: 'remove', index: 0 };
+  const make = (token, confirm) => new ModuleReview(action, current, (request, expected) => {
+    if (expected) return confirm();
+    return JSON.parse(decode(request)).op === 'list' ? moduleReply('ok', [moduleEntry], { revision: token }) :
+      moduleReply('preview', []);
+  }, bytes);
+  assert.throws(() => make(digest(next), unexpected), /conflict/);
+  const canceled = make(current.revision, unexpected);
+  canceled.cancel();
+  assert.throws(() => canceled.save(), /conflict/);
+  for (const reply of ['{"status":"conflict"}', '{"status":"busy"}', moduleReply('saved', [], { revision: digest(base) }),
+    moduleReply('saved', [])]) assert.throws(() => make(current.revision, () => reply).save(), /conflict|busy/);
+});
+
+test('offline render rechecks the reviewed bytes before creating a separate copy and never publishes to the base', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-modules-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = join(dir, 'source.yaml');
+  const copy = join(dir, 'candidate.yaml');
+  writeFileSync(original, new Uint8Array(base));
+  const source = 'secret: private\nrules: [MATCH]';
+  let rendered = source;
+  const render = () => new ModuleReview({ op: 'render' }, library([]), (request, expected) => {
+    if (JSON.parse(decode(request)).op === 'list') return moduleReply('ok', []);
+    assert.equal(decode(request), '{"op":"render"}');
+    if (!expected) return moduleReply('preview', []);
+    assert.equal(expected, digest(next));
+    return moduleReply('rendered', [], { profile: rendered });
+  }, bytes);
+  const stale = render();
+  assert.doesNotMatch(JSON.stringify(stale.preview), /secret|private/);
+  const reviewed = stale.candidate();
+  rendered += '\n# changed';
+  assert.throws(() => stale.saveCandidate(reviewed, unexpected), /conflict/);
+  rendered = source;
+  const review = render();
+  review.saveCandidate(review.candidate(), data => {
+    new ProfileSession(data, false).save(data, true, offline, (content, expected) => {
+      assert.equal(expected, '');
+      writeFileSync(copy, new Uint8Array(content), { flag: 'wx' });
+      return saved(content);
+    });
+  });
+  assert.equal(readFileSync(copy, 'utf8'), source);
+  assert.deepEqual(readFileSync(original), Buffer.from(base));
+  assert.throws(() => review.candidate(), /conflict/);
 });
 
 const page = (fields, total = fields.length, next = null) => JSON.stringify({ fields, total, next });

@@ -14,6 +14,8 @@ The `libclashnext.so` N-API module links the repository's `cn-ffi` static archiv
 
 **编辑源文本 → 规则** lists up to 32 rules per page. Select a rule to replace it, insert before it, move it to a final position numbered from 1, or delete it. The last page also offers **在末尾添加规则**, including for `rules: []`. **撤销** restores the previous draft. Changes stay in the draft until **校验并比较** and confirmation. For aliases, multiline rules or nonempty inline lists, edit the source text instead.
 
+**配置 → 本地模块** keeps a separate private collection for each imported file or managed copy. Paste local Surge or Egern source and optional `name=value` lines. New modules are disabled; replacement preserves the switch and replaces all arguments. Review the ordered list, host overrides and duplicate rule counts before confirming. Later entries take priority. Rollback restores the previous collection. Only rules and host mappings contribute to the offline candidate; no downloads, scripts, rewrites or MITM are enabled. Module data and its previous version are stored in plaintext in the app sandbox. **预览离线候选** requires confirmation to generate and another comparison before saving a separate private copy. Opening that copy is a separate action and does not start the VPN.
+
 ## Open-toolchain checks
 
 From the repository root, `python3 -I apps/harmonyos/tools/check_project.py` checks the project configuration, Stage entry points, ArkUI navigation, native declarations and N-API registration. The SDK-aware check also reads the VPN declarations packaged with the release.
