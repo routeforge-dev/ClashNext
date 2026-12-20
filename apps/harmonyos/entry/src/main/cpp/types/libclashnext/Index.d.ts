@@ -7,6 +7,8 @@ export const settingsProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => s
 export const syncProfile: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */
 export const saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string;
+/** Empty expected previews only. A confirmed render contains private profile text. */
+export const moduleLibrary: (directory: string, profile: ArrayBuffer, operation: ArrayBuffer, expected: string) => string;
 export const diff: (before: ArrayBuffer, after: ArrayBuffer) => string;
 export const fields: (draft: ArrayBuffer, offset: number) => string;
 export const patch: (draft: ArrayBuffer, key: ArrayBuffer, value: ArrayBuffer) => string;

@@ -32,7 +32,7 @@ grep -Eq 'Machine: +AArch64$' "$out/elf.txt"
 grep -Eq 'Class: +ELF64$' "$out/elf.txt"
 grep -Eq 'Type: +DYN ' "$out/elf.txt"
 nm -D --defined-only --format=just-symbols "$so" > "$out/exports.txt"
-for symbol in RegisterClashNext cn_profile_inspect_json cn_profile_runtime_json cn_profile_settings_json cn_profile_trace_json cn_profile_sample cn_json_free \
+for symbol in RegisterClashNext cn_module_library_json cn_profile_inspect_json cn_profile_runtime_json cn_profile_settings_json cn_profile_trace_json cn_profile_sample cn_json_free \
     cn_tun_open_with_protect_and_selections cn_tun_send_packet cn_tun_recv_packet cn_tun_snapshot_json cn_tun_select_group cn_tun_trace_json cn_tun_dns_query_json cn_tun_close; do
   grep -Fx "$symbol" "$out/exports.txt"
 done
