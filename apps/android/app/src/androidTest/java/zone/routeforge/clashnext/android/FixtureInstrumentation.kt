@@ -158,6 +158,109 @@ class FixtureInstrumentation : Instrumentation() {
         }
     }
 
+    private fun exerciseOverrides() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val file = java.io.File(dir, "runtime-settings.json")
+        val yaml = "mixed-port: 7890\nlog-level: info\ntun: {mtu: 1400}\nrules: ['MATCH,DIRECT']\n"
+        val source = Profile(0, yaml.encodeToByteArray(), org.json.JSONObject())
+        val preferences = RuntimePreferences(dir)
+        fun preview(field: RuntimeField, value: String?) = preferences.preview(source, preferences.snapshot(), field) {
+            it.edit(field, value)
+        }
+        try {
+            file.writeText("""{"mode":"direct","dns.ipv6":false,"hosts":{"local.test":"192.0.2.7"}}""")
+            val baseline = preferences.snapshot().value
+            check(!preferences.localOnly())
+            preferences.saveTakeover(true)
+            check(RuntimePreferences(dir).localOnly() && preferences.snapshot().value == baseline)
+            preferences.saveTakeover(false)
+            check(!RuntimePreferences(dir).localOnly())
+            val inherited = preferences.compose(source)
+            check(inherited.localPort == 0 && inherited.vpnMtu == 1500)
+            for ((field, text) in listOf(RuntimeField.Port to "1", RuntimeField.Port to "65535",
+                RuntimeField.Mtu to "1280", RuntimeField.Mtu to "9000", RuntimeField.Skip to "",
+                RuntimeField.Protocols to "http", RuntimeField.Protocols to "tls")) {
+                val edit = preview(field, text)
+                check(edit.after.value.overrides[field] == text && preferences.snapshot().value == baseline)
+                if (field == RuntimeField.Skip) check(edit.candidateSummary == "0 项")
+            }
+            for (level in listOf("silent", "error", "warning", "info", "debug")) {
+                check(preview(RuntimeField.Log, level).candidateSummary == level)
+            }
+            val original = file.readBytes()
+            for ((field, invalid) in listOf(RuntimeField.Port to "0", RuntimeField.Port to "65536",
+                RuntimeField.Port to "1.5", RuntimeField.Mtu to "1279", RuntimeField.Mtu to "9001",
+                RuntimeField.Log to "trace", RuntimeField.Sniff to "1", RuntimeField.Protocols to "",
+                RuntimeField.Protocols to "quic", RuntimeField.Protocols to "tls\nhttp\ntls",
+                RuntimeField.Skip to "\tsecret", RuntimeField.Skip to "x".repeat(256),
+                RuntimeField.Skip to List(129) { "example.test" }.joinToString("\n"))) {
+                check(runCatching { preview(field, invalid) }.isFailure && file.readBytes().contentEquals(original))
+            }
+            val stale = preview(RuntimeField.Sniff, "false")
+            val changed = Profile(0, "# newer\n$yaml".encodeToByteArray(), org.json.JSONObject())
+            check(runCatching { preferences.commit(changed, stale) }.exceptionOrNull() is SettingsConflict)
+            val loopback = java.net.InetAddress.getByName("127.0.0.1")
+            val port = java.net.ServerSocket(0, 1, loopback).use { occupied ->
+                val requested = occupied.localPort
+                preferences.commit(source, preview(RuntimeField.Port, requested.toString()))
+                val runtime = preferences.compose(source)
+                check(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, runtime.localPort, null) == 0L)
+                requested
+            }
+            check(runCatching { preferences.commit(source, stale) }.exceptionOrNull() is SettingsConflict)
+            val values = mapOf(RuntimeField.Port to port.toString(), RuntimeField.Log to "warning",
+                RuntimeField.Sniff to "true", RuntimeField.Protocols to "tls\nhttp", RuntimeField.Skip to "private.example",
+                RuntimeField.Mtu to "1350", RuntimeField.AutoRoute to "false", RuntimeField.Detect to "true",
+                RuntimeField.Strict to "false")
+            for ((field, text) in values) {
+                val edit = preview(field, text)
+                check("private.example" !in checkNotNull(edit.candidateSummary))
+                preferences.commit(source, edit)
+            }
+            val reopened = RuntimePreferences(dir)
+            check(reopened.snapshot().value == baseline.copy(overrides = values))
+            val runtime = reopened.compose(source)
+            check(runtime.localPort == port && runtime.vpnMtu == 1350 && runtime.mode == "direct")
+            check(source.bytes.decodeToString() == yaml && "private.example" !in runtime.networkSettings.toString())
+            val report = org.json.JSONObject(checkNotNull(NativeProfile.runtimeProfile(runtime.format, runtime.bytes,
+                "{}".encodeToByteArray(), false)).decodeToString()).getJSONObject("settings")
+            for ((field, expected) in values) check(field.read(report.getJSONObject(field.key).get("value")) == expected)
+            val session = Session(source, local = true)
+            val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled,
+                runtime.localPort, null), runtime)
+            try {
+                val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                val takeover = snapshot.getJSONObject("takeover")
+                check(takeover.getString("listen_addr") == "127.0.0.1:$port" && takeover.getBoolean("sniff_enabled"))
+                session.verifyStartup(runtime, snapshot)
+                java.net.Socket(loopback, port).use { socket ->
+                    socket.soTimeout = 3000
+                    socket.getOutputStream().write(byteArrayOf(5, 1, 0))
+                    val input = socket.getInputStream()
+                    check(input.read() == 5 && input.read() == 0)
+                }
+                takeover.put("listen_addr", "127.0.0.1:1")
+                check(runCatching { Session(source, true).verifyStartup(runtime, snapshot) }.isFailure)
+            } finally { session.closeHandle() }
+            for (field in values.keys) {
+                val inherit = preview(field, null)
+                if (field == RuntimeField.Mtu) check(inherit.candidateSummary == "1400")
+                if (field == RuntimeField.Port) check(inherit.candidateSummary == "7890")
+                preferences.commit(source, inherit)
+                check(!org.json.JSONObject(file.readText()).has(field.key))
+            }
+            check(reopened.snapshot().value == baseline && reopened.compose(source).localPort == 0)
+            for (bad in listOf("""{"mixed-port":"9999"}""", """{"tun.mtu":1400.5}""",
+                """{"tun.auto-route":"true"}""", """{"sniffer.protocols":"tls"}""", """{"sniffer.skip-domain":[3]}""")) {
+                file.writeText(bad)
+                check(runCatching { preferences.snapshot() }.isFailure && runCatching { preferences.compose(source) }.isFailure)
+                check(file.readText() == bad)
+            }
+            android.util.Log.i("ClashNextVPN", "runtime overrides: nine fields, inheritance, conflicts, occupied port and loopback SOCKS5 verified")
+        } finally { dir.deleteRecursively() }
+    }
+
     private fun exerciseSelections() {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
@@ -178,8 +281,8 @@ class FixtureInstrumentation : Instrumentation() {
         val backup = Command.Select("备用", "DIRECT")
         val vpn = InstrumentVpnService()
         fun open(runtime: RuntimeProfile, local: Boolean, data: ByteArray? = runtime.selections.data) =
-            if (local) NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, data)
-            else NativeProfile.open(vpn, runtime.bytes, 1500, data)
+            if (local) NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, runtime.localPort, data)
+            else NativeProfile.open(vpn, runtime.bytes, runtime.vpnMtu, data)
         fun inspect(profile: Profile, local: Boolean, block: (Long, org.json.JSONObject) -> Unit) {
             val runtime = RuntimePreferences(dir).compose(profile)
             val session = Session(profile, local)
@@ -267,8 +370,8 @@ class FixtureInstrumentation : Instrumentation() {
                 val session = checkNotNull(Tunnel.begin(source, local))
                 try {
                     val handle = session.adoptHandle(
-                        if (local) NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, null)
-                        else NativeProfile.open(vpn, runtime.bytes, 1500, null), runtime)
+                        if (local) NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled, runtime.localPort, null)
+                        else NativeProfile.open(vpn, runtime.bytes, runtime.vpnMtu, null), runtime)
                     fun switch(index: Int) =
                         modeNote(if (local) NativeProfile.localMode(handle, index) else NativeProfile.mode(handle, index))
                     fun publish(note: String) {
@@ -364,7 +467,7 @@ class FixtureInstrumentation : Instrumentation() {
             val runtime = preferences.compose(source)
             val session = Session(source, local = true)
             val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
-                runtime.dnsEnabled, runtime.selections.data), runtime)
+                runtime.dnsEnabled, runtime.localPort, runtime.selections.data), runtime)
             try { block(session, handle) } finally { session.closeHandle() }
             check(session.queryDns("v4.example", DnsKind.A) == null)
         }
@@ -836,6 +939,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(Tunnel.state.value.phase == Phase.Offline && Tunnel.session == null)
             exerciseUnderlay()
             exerciseRuntimePreferences()
+            exerciseOverrides()
             exerciseModeRejection()
             exerciseLossyConversion()
             exerciseCron()
