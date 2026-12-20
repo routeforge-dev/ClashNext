@@ -14,7 +14,7 @@ export const patch: (draft: ArrayBuffer, key: ArrayBuffer, value: ArrayBuffer) =
 export const sample: () => string;
 export const trace: (profile: ArrayBuffer, host: string) => string;
 /** UTF-8 group/member JSON, including {} for an unpinned launch. */
-export const prepare: (profile: ArrayBuffer, selections: ArrayBuffer) => void;
+export const prepare: (profile: ArrayBuffer, selections: ArrayBuffer, mtu: number) => void;
 export const start: (tunFd: number) => void;
 export const snapshot: () => string;
 export const stop: () => void;

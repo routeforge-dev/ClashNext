@@ -3,7 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selections, size_t selections_len);
+enum { MIN_MTU = 1280, MAX_MTU = 9000 };
+bool pump_prepare(const uint8_t *profile, size_t length, const uint8_t *selections, size_t selections_len, uint16_t mtu);
 bool pump_start(int fd);
 char *pump_snapshot(void);
 uint64_t pump_running_handle(void);

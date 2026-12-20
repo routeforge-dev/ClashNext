@@ -4,7 +4,7 @@ import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { BUNDLE, LAUNCH_FAILED, OBSERVATION, RUNTIME, readProfile, readSelections, replaceFile, revisionOf, VPN_WANT } from './Profile';
 import { checkedSelection, checkedScope, verifiedLaunch } from './SourceEdit';
-import { checkedRouting } from './DnsSettings';
+import { checkedMtu, checkedRouting } from './DnsSettings';
 import { queryDns } from './DnsQuery';
 
 import fs from '@ohos.file.fs';
@@ -25,6 +25,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private selectionScope: string = '';
   private sourceRevision: string = '';
   private runtimeRevision: string = '';
+  private mtu: number = 0;
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
@@ -32,6 +33,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在连接');
     const expected = want.parameters?.['runtimeRevision'];
     const routing = want.parameters?.['routingMode'];
+    const mtu = want.parameters?.['mtu'];
+    this.mtu = typeof mtu === 'number' ? mtu : 0;
     this.expectedRouting = typeof routing === 'string' ? routing : '';
     const scope = want.parameters?.['selectionScope'];
     const source = want.parameters?.['sourceRevision'];
@@ -56,7 +59,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       checkedScope(this.sourceRevision);
       const saved = readSelections(this.context.filesDir, this.selectionScope);
       const selections = verifiedLaunch(saved.launch(), expectedSelections, revisionOf);
-      core.prepare(profile, selections);
+      checkedMtu(this.mtu);
+      core.prepare(profile, selections, this.mtu);
       this.prepared = true;
       // The digest verified above identifies the bytes this session now runs.
       this.runtimeRevision = expected;
@@ -74,7 +78,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
             gateway: { address: '::', family: 2 }, hasGateway: false, isDefaultRoute: true }
         ],
         dnsAddresses: ['192.0.2.53', '2001:2:0:1::53'],
-        mtu: 1500, isBlocking: false, isIPv4Accepted: true, isIPv6Accepted: true,
+        mtu: this.mtu, isBlocking: false, isIPv4Accepted: true, isIPv6Accepted: true,
         blockedApplications: [BUNDLE]
       };
       const fd = await this.connection.create(config);
@@ -92,10 +96,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       }, 3000);
     } catch (_) {
       if (!this.closing) {
-        this.fail();
-        if (!this.connection && launchId) {
-          try { replaceFile(this.context.cacheDir + LAUNCH_FAILED, launchId); } catch { /* UI heartbeat expires. */ }
-        }
+        this.fail(launchId);
       }
     }
   }
@@ -154,6 +155,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     view.selectionScope = this.selectionScope;
     view.sourceRevision = this.sourceRevision;
     view.runtimeRevision = this.runtimeRevision;
+    view.mtu = this.mtu;
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     try {
       this.cards.sample(this.context.filesDir, this.context.cacheDir, view);
@@ -163,17 +165,21 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     this.record(`TUN sampled | ${result.rule_count} rules | ${result.traffic.bytes_uploaded} B up | ${result.traffic.bytes_downloaded} B down`);
   }
 
-  private fail(): void {
+  private fail(launchId: string = ''): void {
     this.closing = true;
-    this.release('Setup or packet processing failed.').finally(() => {
+    this.release('Setup or packet processing failed.').then((released: boolean) => {
+      if (released && launchId) {
+        try { replaceFile(this.context.cacheDir + LAUNCH_FAILED, launchId); } catch { /* UI heartbeat expires. */ }
+      }
+    }).finally(() => {
       vpnExtension.stopVpnExtensionAbility(VPN_WANT).catch(() => {});
     });
   }
 
-  private async release(message: string): Promise<void> {
+  private async release(message: string): Promise<boolean> {
     clearInterval(this.timer);
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在断开');
-    let phase: string = '未采样';
+    let phase: string = this.connection ? '未采样' : '未连接';
     try {
       const path = this.context.cacheDir + LIVE;
       if (fs.accessSync(path)) fs.unlinkSync(path);
@@ -199,6 +205,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     } catch (_) {
       // The sandbox cache can disappear during shutdown.
     }
+    return phase === '未连接';
   }
 
   onDestroy(): void {
