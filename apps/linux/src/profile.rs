@@ -58,6 +58,28 @@ impl Managed {
         self.store.revisions().ok().and_then(|(_, applied)| applied)
     }
 
+    /// Restore only the checkpoint behind this session, not a newer writer's checkpoint.
+    pub fn rollback(mut self, active: Arc<Vec<u8>>) -> Result<Self, &'static str> {
+        let changed = "托管文件或恢复副本已变化，无法恢复。请关闭编辑后重新打开。";
+        let failure = |error| match error {
+            StoreError::Conflict => changed,
+            StoreError::MissingCheckpoint => "没有上次生效的恢复副本，无法恢复。",
+            StoreError::Busy => "托管文件正在写入，请稍后重试。",
+            _ => "无法恢复托管配置，请检查文件和权限。",
+        };
+        let checkpoint = self.store.last_applied().map_err(failure)?
+            .ok_or_else(|| failure(StoreError::MissingCheckpoint))?;
+        if checkpoint.bytes() != active.as_slice() { return Err(changed); }
+        let restored = self.store.rollback(&self.revision, checkpoint.revision()).map_err(failure)?;
+        let unconfirmed = "无法回读确认恢复结果，请关闭编辑后重新打开。当前会话未变。";
+        let (saved, applied) = self.store.revisions().map_err(|_| unconfirmed)?;
+        if saved.as_ref() != Some(&restored) || applied.as_ref() != Some(&restored) {
+            return Err(unconfirmed);
+        }
+        self.advance(restored, active);
+        Ok(self)
+    }
+
     pub fn saved_bytes(&self) -> Arc<Vec<u8>> { self.saved.clone() }
 
     pub fn advance(&mut self, revision: String, bytes: Arc<Vec<u8>>) {
@@ -142,6 +164,34 @@ mod tests {
         let (third, result) = doc.commit(b"mode: direct", |ir| ir.mode == RoutingMode::Direct).unwrap();
         result.unwrap();
         assert_eq!(store.last_applied().unwrap().unwrap().revision(), third);
+    }
+
+    #[test]
+    fn managed_rollback_refuses_replaced_save_checkpoint_and_missing_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(dir.path()).unwrap();
+        let first = store.save(None, DEFAULT).unwrap();
+        let (mut doc, bytes) = Managed::open(dir.path(), first.clone()).unwrap();
+        let active = Arc::new(bytes);
+        doc.checkpoint(&parse("clash", &active).unwrap()).unwrap();
+        let rejected = Arc::new(b"mode: global".to_vec());
+        let (pending, result) = doc.commit(&rejected, |_| false).unwrap();
+        assert_eq!(result, Err(StoreError::Rejected));
+        doc.advance(pending.clone(), rejected.clone());
+
+        let external = store.save(Some(&pending), b"mode: direct").unwrap();
+        assert!(doc.clone().rollback(active.clone()).is_err());
+        assert_eq!(store.revisions().unwrap(), (Some(external.clone()), Some(first)));
+
+        store.apply(&external, |_| true).unwrap();
+        store.save(Some(&external), &rejected).unwrap();
+        assert!(doc.clone().rollback(active.clone()).is_err());
+        assert_eq!(store.revisions().unwrap(), (Some(pending.clone()), Some(external)));
+
+        std::fs::remove_file(dir.path().join("last-applied.yaml")).unwrap();
+        assert_eq!(doc.clone().rollback(active).unwrap_err(), "没有上次生效的恢复副本，无法恢复。");
+        assert_eq!(store.revisions().unwrap(), (Some(pending), None));
+        assert_eq!(doc.saved_bytes(), rejected);
     }
 
     #[test]

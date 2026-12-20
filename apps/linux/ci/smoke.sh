@@ -80,6 +80,24 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
     blocked = subprocess.run(args + file, env=env, capture_output=True, timeout=5)
     assert blocked.returncode != 0 and not blocked.stdout and '手选'.encode() in blocked.stderr
     assert b'Local policy' not in blocked.stderr and pins.read_bytes() == b'{"Local policy":"REJECT"}'
+
+    # A pending override cannot be composed losslessly on this sing-box source.
+    # Both launch modes must surface the specific reason before announcing readiness.
+    lossy = root / 'private-source.json'
+    original = b'''{"outbounds":[{"type":"vless","tag":"edge","server":"127.0.0.1","server_port":443,
+        "uuid":"a2597bca-ffff-4aab-ae86-2a0b93d50caf","tls":{"enabled":true},
+        "transport":{"type":"http","method":"POST","headers":{"x-one":"one","x-many":["one","two"]}}}],
+        "route":{"final":"edge"}}'''
+    lossy.write_bytes(original)
+    settings = config / 'dns-overrides.json'
+    settings.write_bytes(b'{"dns.ipv6":true}')
+    for launch in [args, [sys.argv[1]]]:
+        blocked = subprocess.run(launch + ['--profile', str(lossy)], env=env, capture_output=True, timeout=5)
+        assert blocked.returncode != 0 and not blocked.stdout
+        assert '无法无损套用本机设置'.encode() in blocked.stderr and b'Clash YAML' in blocked.stderr
+        assert os.fsencode(lossy) not in blocked.stderr and b'a2597bca' not in blocked.stderr
+        assert lossy.read_bytes() == original and settings.read_bytes() == b'{"dns.ipv6":true}'
+    print('Lossy pending overrides: GUI and headless startup preserved the reason, source and settings.')
 PY
 
 # Capture just the application's mapped X11 window, checking rendered content

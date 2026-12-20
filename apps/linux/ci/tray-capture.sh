@@ -273,6 +273,24 @@ xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
 sleep 1
 xdotool key alt+4
 sleep .4
+# The first 开启 in the general settings enables LAN access. The kernel refuses
+# it, so retry must leave the original checkpoint intact and offer disk undo.
+click_label 开启
+expect_text CNRB
+click_label 保存并应用
+expect_text 重试应用 恢复上次生效版
+grep -qx 'allow-lan: true' "$managed/profile.yaml"
+cmp "$managed/last-applied.yaml" default.yaml
+click_label 重试应用
+expect_text 恢复上次生效版
+grep -qx 'allow-lan: true' "$managed/profile.yaml"
+cmp "$managed/last-applied.yaml" default.yaml
+cp "$work/page.png" "$out/managed-pending.png"
+click_label 恢复上次生效版
+expect_text 编辑托管配置
+cmp "$managed/profile.yaml" default.yaml
+cmp "$managed/last-applied.yaml" default.yaml
+echo 'Managed retry kept the checkpoint; restore returned both files to the original bytes.'
 replace_managed '# REPLACED' "$(<default.yaml)"
 click_label 编辑托管配置
 expect_text SOURCE REPLACED
