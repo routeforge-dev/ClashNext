@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let addr = listener::target(explicit, config.port);
     if !addr.ip().is_loopback() { return Err(USAGE.into()); }
     let executor = tokio::runtime::Runtime::new()?;
-    let (runtime, server) = executor.block_on(async {
+    let (runtime, server, bind_error) = executor.block_on(async {
         let runtime = if headless {
             ProxyRuntime::from_profile(&ir).map_err(|_| io::Error::other("Unsupported runtime profile"))?
         } else {
@@ -74,16 +74,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         if pins.blocked() {
             if headless { return Err(io::Error::other(pins::INVALID)); }
-            return Ok((runtime, None));
+            return Ok((runtime, None, None));
         }
         if let Err(error) = pins.restore(&runtime) {
             if headless { return Err(io::Error::other(error)); }
             // Show recovery controls without exposing a partially restored listener.
-            return Ok((dns::local_runtime(&ir).map_err(io::Error::other)?, None));
+            return Ok((dns::local_runtime(&ir).map_err(io::Error::other)?, None, None));
         }
         pins.check_current().map_err(io::Error::other)?;
-        let server = MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await?;
-        Ok::<_, io::Error>((runtime, Some(server)))
+        match MixedServer::bind_runtime(addr, Arc::clone(&runtime), Limits::default()).await {
+            Ok(server) => Ok((runtime, Some(server), None)),
+            Err(error) if headless => Err(error),
+            Err(error) => Ok((runtime, None, Some(error.to_string()))),
+        }
     })?;
     if let Some(document) = managed.as_ref().filter(|_| server.is_some()) {
         // The managed revision and checkpoint always attest to the reviewed source.
@@ -112,7 +115,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .await
         })?;
     } else {
-        let listener = listener::Listener::new(&executor, server, explicit)?;
+        let listener = listener::Listener::new(&executor, server, explicit, bind_error)?;
         dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config, pins)?;
     }
     Ok(())

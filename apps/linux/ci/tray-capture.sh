@@ -128,10 +128,10 @@ sleep 1
 xdotool key alt+6
 sleep .4
 xdotool mousemove --window "$window" 470 350 click --repeat 3 5
-# In Settings, the navigation and theme choices precede reload and Edit Hosts.
+# Navigation and theme choices precede the overrides tab, reload and Edit Hosts.
 # The editor takes focus when opened; closing it removes the focused input.
 open_hosts() {
-  xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
+  xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
   sleep .4
 }
 expect_hosts() {
@@ -156,7 +156,7 @@ xdotool type --delay 30 ',"two.test":"192.0.2.2"}'
 xdotool key Return
 expect_hosts '{"hosts":{"one.test":"192.0.2.1","two.test":"192.0.2.2"}}'
 # The next keyboard action after Edit Hosts removes just this override.
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
+xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
 expect_hosts '{}'
 
 # Routing: navigation (6), mode and preference actions (6), reload choices,
@@ -167,7 +167,7 @@ pins="$(dirname "$settings")/selection-$(printf 'builtin\0' | sha256sum | cut -d
 focus_action() {
   local -a keys=()
   for ((i=0; i<$1; i++)); do keys+=(Tab); done
-  echo "Routing keyboard action: $1 tabs"
+  echo "Keyboard action: $1 tabs"
   xdotool key --delay 100 "${keys[@]}" space
   sleep .4
 }
@@ -196,6 +196,31 @@ for attempt in {1..24}; do
 done
 test ! -e "$pins"
 expect_hosts '{}'
+
+# Runtime overrides: preview is non-writing; Return again commits. Switch tabs
+# through the visible native control, then use keyboard navigation as for Hosts.
+xdotool key alt+6
+sleep .5
+focus_action 10
+focus_action 12
+xdotool type --delay 50 '18173'
+xdotool key Return
+sleep 1
+expect_hosts '{}'
+xdotool key Return
+expect_hosts '{"mixed-port":18173}'
+# Follow the subscription. While reviewing only navigation, appearance and the
+# decision buttons are enabled before the rest of the page.
+focus_action 13
+expect_hosts '{"mixed-port":18173}'
+focus_action 10
+expect_hosts '{}'
+# The 9 runtime editors follow reload. Save a choice, not a system lease.
+focus_action 21
+preference="$(dirname "$settings")/takeover-preference"
+[[ $(<"$preference") == system-proxy && $(stat -c %a "$preference") == 600 ]]
+expect_hosts '{}'
+echo 'LXQt runtime preview, port save, inheritance and independent system-proxy preference passed.'
 
 # Managed profile: both editor entries must show a file replaced outside the
 # window, and a draft opened before a second replacement must not be saved.
