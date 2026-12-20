@@ -202,20 +202,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         options: [String: NSObject]?,
         token: UUID
     ) throws -> NEPacketTunnelNetworkSettings {
-        let mtuNumber = (options?["mtu"] as? NSNumber) ?? (config?["mtu"] as? NSNumber)
-        let mtuInt = mtuNumber?.intValue ?? 1500
-        guard (1280...9000).contains(mtuInt) else {
-            throw Failure.configuration("invalid MTU")
-        }
-        let mtu = UInt16(mtuInt)
-
-        let sniffNumber = (options?["sniff"] as? NSNumber) ?? (config?["sniff"] as? NSNumber)
-        let sniffInt = sniffNumber?.intValue ?? 1
-        guard sniffInt == 0 || sniffInt == 1 else {
-            throw Failure.configuration("invalid sniff flag")
-        }
-        let sniff = UInt8(sniffInt)
-
         guard let sourceID = config?["selectionSourceID"] as? String else {
             throw Failure.configuration("请在 ClashNext 中重新连接以确认订阅来源。")
         }
@@ -230,6 +216,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let configuredCnrb: String? = nil
         let savedMode = options?["expectedMode"] as? String
         let loadedSettings = options?["settingsRevision"] as? String
+        let parameters = try TunnelParameters(mtu: options?["mtu"] as? NSNumber, sniff: options?["sniff"] as? NSNumber)
         guard options?["selectionSourceID"] as? String == sourceID,
               let payload = options?["CNSelections"] as? Data, (1...65536).contains(payload.count),
               let choices = try? JSONDecoder().decode([String: String].self, from: payload),
@@ -255,7 +242,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let configuredCnrb = runtime.cnrbPath
         let savedMode = runtime.settings.fields.routingMode
         let loadedSettings: String? = runtime.settings.revision
+        let parameters = TunnelParameters(fields: runtime.settings.fields)
         #endif
+        let mtu = parameters.mtu, sniff = parameters.sniff
         let activeCnrbPath = resolveCnrbPath(
             for: data,
             format: format,
@@ -303,6 +292,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             struct Takeover: Decodable {
                 let tun_active: Bool
                 let dns_enabled: Bool
+                let sniff_enabled: Bool
             }
             let schema_version: Int
             let status: String
@@ -322,6 +312,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               expected.allSatisfy({ key, member in
                   snapshot.groups[key]?.kind == "select" && snapshot.groups[key]?.now.utf8.elementsEqual(member.utf8) == true
               }),
+              snapshot.takeover.sniff_enabled == (sniff == 1),
               snapshot.takeover.tun_active, snapshot.takeover.dns_enabled else { throw Failure.session }
         settingsRevision = loadedSettings
         buffer = Array(repeating: 0, count: Int(mtu))

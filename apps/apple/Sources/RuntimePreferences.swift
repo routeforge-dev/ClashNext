@@ -18,6 +18,15 @@ struct RuntimeProfile: Sendable {
 struct RuntimeSettings: Codable, Equatable, Sendable {
     var networkIPv6: Bool?
     var routingMode: String?
+    var mixedPort: UInt16?
+    var logLevel: String?
+    var sniffEnabled: Bool?
+    var sniffProtocols: [String]?
+    var skipDomains: [String]?
+    var mtu: UInt16?
+    var autoRoute: Bool?
+    var autoDetectInterface: Bool?
+    var strictRoute: Bool?
     var enabled: Bool?
     var ipv6: Bool?
     var mode: String?
@@ -35,6 +44,15 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case networkIPv6 = "ipv6"
         case routingMode = "mode"
+        case mixedPort = "mixed-port"
+        case logLevel = "log-level"
+        case sniffEnabled = "sniffer.enable"
+        case sniffProtocols = "sniffer.protocols"
+        case skipDomains = "sniffer.skip-domain"
+        case mtu = "tun.mtu"
+        case autoRoute = "tun.auto-route"
+        case autoDetectInterface = "tun.auto-detect-interface"
+        case strictRoute = "tun.strict-route"
         case enabled = "dns.enable"
         case ipv6 = "dns.ipv6"
         case mode = "dns.enhanced-mode"
@@ -48,6 +66,26 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
         case fakeIPFilter = "dns.fake-ip-filter"
         case listen = "dns.listen"
         case excludeSimpleHostnames = "dns.x-clashnext-exclude-simple-hostnames"
+    }
+}
+
+/// Only explicit local overrides change the Apple launch defaults. In particular,
+/// the engine's legacy sniff flag is ORed with the profile's sniffer setting.
+struct TunnelParameters: Sendable {
+    let mtu: UInt16
+    let sniff: UInt8
+
+    init(fields: RuntimeSettings) {
+        mtu = fields.mtu ?? 1500
+        sniff = fields.sniffEnabled == false ? 0 : 1
+    }
+
+    init(mtu: NSNumber?, sniff: NSNumber?) throws {
+        let size = mtu ?? 1500, flag = sniff ?? 1
+        guard let value = UInt16(exactly: size), (1280...9000).contains(value),
+              let enabled = UInt8(exactly: flag), enabled <= 1 else { throw RuntimePreferences.Failure.invalid }
+        self.mtu = value
+        self.sniff = enabled
     }
 }
 
@@ -68,10 +106,35 @@ struct RuntimePreferences: Sendable {
         let effectiveMode: String
     }
 
-    private struct Candidate: Decodable {
-        struct Settings: Decodable {
-            struct Mode: Decodable { let value: String }
-            let mode: Mode
+    struct Preview: Sendable {
+        fileprivate let original: Data
+        fileprivate let data: Data
+        let settings: Candidate.Settings
+    }
+
+    struct Candidate: Decodable, Sendable {
+        struct Entry<Value: Decodable & Sendable>: Decodable, Sendable {
+            let value: Value
+            let source: String
+        }
+        struct Settings: Decodable, Sendable {
+            let mode, logLevel: Entry<String>
+            let mixedPort, mtu: Entry<UInt16>
+            let sniffEnabled, autoRoute, autoDetectInterface, strictRoute: Entry<Bool>
+            let sniffProtocols, skipDomains: Entry<[String]>
+
+            enum CodingKeys: String, CodingKey {
+                case mode
+                case mixedPort = "mixed-port"
+                case logLevel = "log-level"
+                case sniffEnabled = "sniffer.enable"
+                case sniffProtocols = "sniffer.protocols"
+                case skipDomains = "sniffer.skip-domain"
+                case mtu = "tun.mtu"
+                case autoRoute = "tun.auto-route"
+                case autoDetectInterface = "tun.auto-detect-interface"
+                case strictRoute = "tun.strict-route"
+            }
         }
         let status: String
         let settings: Settings
@@ -197,9 +260,8 @@ struct RuntimePreferences: Sendable {
         return try snapshot(from: data)
     }
 
-    @discardableResult
-    func save(_ next: Snapshot, format: UInt32 = CN_FORMAT_CLASH,
-              bytes: Data = Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8)) throws -> Saved {
+    func preview(_ next: Snapshot, format: UInt32 = CN_FORMAT_CLASH,
+                 bytes: Data = Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8)) throws -> Preview {
         guard isLocal else { throw Failure.invalid }
         guard var json = try JSONSerialization.jsonObject(with: next.data) as? [String: Any],
               let edits = try JSONSerialization.jsonObject(with: JSONEncoder().encode(next.fields)) as? [String: Any]
@@ -210,8 +272,18 @@ struct RuntimePreferences: Sendable {
         let data = try JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
         let candidate: Candidate = try report(format: format, bytes: bytes, settings: data, includeProfile: false)
         guard candidate.status == "ok" else { throw Failure.invalid }
-        let confirmed = try replace(data, expected: .bytes(next.data)) { .bytes(try read()) }
-        return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: candidate.settings.mode.value)
+        return Preview(original: next.data, data: data, settings: candidate.settings)
+    }
+
+    @discardableResult
+    func save(_ next: Snapshot, format: UInt32 = CN_FORMAT_CLASH,
+              bytes: Data = Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8)) throws -> Saved {
+        try commit(preview(next, format: format, bytes: bytes))
+    }
+
+    func commit(_ preview: Preview) throws -> Saved {
+        let confirmed = try replace(preview.data, expected: .bytes(preview.original)) { .bytes(try read()) }
+        return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: preview.settings.mode.value)
     }
 
     fileprivate func replace(_ data: Data, expected: Contents, readBack: () throws -> Contents) throws -> Data {

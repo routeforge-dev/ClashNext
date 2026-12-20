@@ -5,7 +5,6 @@ import Observation
 
 actor LocalRuntimeDriver {
     private var handleAddr: UInt = 0
-    private var boundPort: UInt16 = 0
 
     deinit {
         if handleAddr != 0 {
@@ -19,7 +18,7 @@ actor LocalRuntimeDriver {
         profileData: Data,
         cnrbPath: String?,
         selections: Data,
-        requestedPort: UInt16 = 0
+        requestedPort: UInt16
     ) -> UInt16? {
         close()
         var port: UInt16 = 0
@@ -41,11 +40,12 @@ actor LocalRuntimeDriver {
                 return attempt(1) ?? attempt(0)
             }
         }
-        guard let opened, port != 0 else {
+        guard let opened else { return nil }
+        handleAddr = UInt(bitPattern: opened)
+        guard port != 0, requestedPort == 0 || port == requestedPort else {
+            close()
             return nil
         }
-        handleAddr = UInt(bitPattern: opened)
-        boundPort = port
         return port
     }
 
@@ -133,7 +133,6 @@ actor LocalRuntimeDriver {
         var ptr = OpaquePointer(bitPattern: handleAddr)
         _ = cn_runtime_close(&ptr)
         handleAddr = 0
-        boundPort = 0
     }
 }
 
@@ -207,8 +206,8 @@ enum SettingsAdoption: Equatable, Sendable {
         switch self {
         case .offline: "已保存到本机。"
         case .unobserved: "已保存，未确认当前连接是否采用。"
-        case .pending: "已保存，待重连生效。"
-        case .applied: "已保存，已生效。"
+        case .pending: "已保存，待重连加载。"
+        case .applied: "已保存，当前连接已加载。"
         }
     }
 
@@ -216,10 +215,84 @@ enum SettingsAdoption: Equatable, Sendable {
         switch self {
         case .offline: "未连接"
         case .unobserved: "未观测"
-        case .pending: "待重连生效"
-        case .applied: "已生效"
+        case .pending: "待重连加载"
+        case .applied: "已加载"
         }
     }
+}
+
+struct RuntimeOverrideDraft: Sendable {
+    static let levels = ["silent", "error", "warning", "info", "debug"]
+    fileprivate let revision: String
+    fileprivate let session: UUID
+    var port: String
+    var logLevel: String?
+    var sniffEnabled: Bool?
+    var protocols: [String]?
+    var skipDomains: String?
+    var mtu: String
+    var autoRoute: Bool?
+    var autoDetectInterface: Bool?
+    var strictRoute: Bool?
+
+    fileprivate init(_ snapshot: RuntimePreferences.Snapshot, session: UUID) {
+        self.session = session
+        revision = snapshot.revision
+        let fields = snapshot.fields
+        port = fields.mixedPort.map(String.init) ?? ""
+        logLevel = fields.logLevel
+        sniffEnabled = fields.sniffEnabled
+        protocols = fields.sniffProtocols
+        skipDomains = fields.skipDomains?.joined(separator: "\n")
+        mtu = fields.mtu.map(String.init) ?? ""
+        autoRoute = fields.autoRoute
+        autoDetectInterface = fields.autoDetectInterface
+        strictRoute = fields.strictRoute
+    }
+
+    mutating func reset() {
+        port = ""
+        logLevel = nil
+        sniffEnabled = nil
+        protocols = nil
+        skipDomains = nil
+        mtu = ""
+        autoRoute = nil
+        autoDetectInterface = nil
+        strictRoute = nil
+    }
+
+    enum Problem: String, Error {
+        case port = "混合端口需要 1 到 65535 的整数。"
+        case mtu = "MTU 需要 1280 到 9000 的整数。"
+    }
+
+    fileprivate func apply(to fields: inout RuntimeSettings) throws {
+        func number(_ text: String, _ range: ClosedRange<UInt16>, _ error: Problem) throws -> UInt16? {
+            guard !text.isEmpty else { return nil }
+            guard text.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let value = UInt16(text), range.contains(value) else { throw error }
+            return value
+        }
+        fields.mixedPort = try number(port, 1...65535, .port)
+        fields.logLevel = logLevel
+        fields.sniffEnabled = sniffEnabled
+        fields.sniffProtocols = protocols
+        fields.skipDomains = skipDomains.map { input in
+            input.isEmpty ? [] : input.components(separatedBy: "\n")
+        }
+        fields.mtu = try number(mtu, 1280...9000, .mtu)
+        fields.autoRoute = autoRoute
+        fields.autoDetectInterface = autoDetectInterface
+        fields.strictRoute = strictRoute
+    }
+}
+
+struct RuntimeOverrideReview: Sendable {
+    fileprivate let session: UUID
+    fileprivate let revision: String
+    fileprivate let preview: RuntimePreferences.Preview
+    var settings: RuntimePreferences.Candidate.Settings { preview.settings }
 }
 
 /// The five states of the one connection switch.
@@ -404,7 +477,9 @@ final class ClashNextStore {
     private(set) var nextConnectionMode: RoutingModeOption?
     var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover }
 
-    init(managedRoot: URL? = nil, preferencesFile: URL? = nil) {
+    init(managedRoot: URL? = nil, preferencesFile: URL? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        takeoverMethod = TakeoverMethod(rawValue: defaults.string(forKey: "client.takeover") ?? "") ?? .localPort
         managedCopy = ManagedClashCopy(root: managedRoot)
         preferences = (preferencesFile ?? (try? RuntimePreferences.appFile())).map { RuntimePreferences(file: $0) }
         if let preferences, let saved = try? preferences.load() {
@@ -419,8 +494,60 @@ final class ClashNextStore {
         await saveSettings(modeEdit: true) { $0.routingMode = mode?.slug }
     }
 
+    var overrideDraft: RuntimeOverrideDraft? {
+        savedSettings.map { RuntimeOverrideDraft($0, session: sessionRevision) }
+    }
+
+    func previewOverrides(_ draft: RuntimeOverrideDraft) async -> RuntimeOverrideReview? {
+        guard canEditMode, let preferences else { return nil }
+        guard var next = savedSettings, draft.revision == next.revision, draft.session == sessionRevision else {
+            settingsFeedback = "配置或设置版本已变化，请重新载入。"
+            return nil
+        }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            try draft.apply(to: &next.fields)
+            let source = currentProfile
+            let preview = try await Task.detached(priority: .userInitiated) { [next] in
+                if let source {
+                    return try preferences.preview(next, format: source.format.rawValue, bytes: source.bytes)
+                }
+                return try preferences.preview(next)
+            }.value
+            settingsFeedback = ""
+            return RuntimeOverrideReview(session: draft.session, revision: draft.revision, preview: preview)
+        } catch let problem as RuntimeOverrideDraft.Problem {
+            settingsFeedback = problem.rawValue
+        } catch RuntimePreferences.Failure.lossy {
+            settingsFeedback = Self.lossyRuntimeNotice
+        } catch {
+            settingsFeedback = "无法合成设置。请检查协议、跳过域名列表和当前配置。"
+        }
+        return nil
+    }
+
+    func saveOverrides(_ review: RuntimeOverrideReview) async -> Bool {
+        guard review.session == sessionRevision, review.revision == savedSettings?.revision else {
+            settingsFeedback = "配置或设置版本已变化，请重新载入。"
+            return false
+        }
+        return await writeSettings(modeEdit: false, reviewed: review.preview, edits: .success(runtimeSettings))
+    }
+
     @discardableResult
     func saveSettings(modeEdit: Bool = false, _ change: (inout RuntimeSettings) throws -> Void) async -> Bool {
+        guard canEditMode else { return false }
+        let edits = Result {
+            var next = runtimeSettings
+            try change(&next)
+            return next
+        }
+        return await writeSettings(modeEdit: modeEdit, reviewed: nil, edits: edits)
+    }
+
+    private func writeSettings(modeEdit: Bool, reviewed: RuntimePreferences.Preview?,
+                               edits: Result<RuntimeSettings, Error>) async -> Bool {
         guard canEditMode, let preferences else { return false }
         isCheckingProfile = true
         defer { isCheckingProfile = false }
@@ -430,10 +557,11 @@ final class ClashNextStore {
         do {
             // Compare against the version shown to the user, not a new read at click time.
             guard var next = savedSettings else { throw RuntimePreferences.Failure.conflict }
-            try change(&next.fields)
+            next.fields = try edits.get()
             editingMode = modeEdit || next.fields.routingMode != runtimeSettings.routingMode
             let source = currentProfile
             let saved = try await Task.detached(priority: .userInitiated) { [next] in
+                if let reviewed { return try preferences.commit(reviewed) }
                 if let source {
                     return try preferences.save(next, format: source.format.rawValue, bytes: source.bytes)
                 }
@@ -811,10 +939,9 @@ final class ClashNextStore {
     private(set) var tunnelNotice: String?
 
     // Single connection switch
-    private(set) var takeoverMethod: TakeoverMethod = {
-        let raw = UserDefaults.standard.string(forKey: "client.takeover") ?? ""
-        return TakeoverMethod(rawValue: raw) ?? .localPort
-    }()
+    private let defaults: UserDefaults
+    private(set) var takeoverMethod: TakeoverMethod
+    var takeoverNeedsConfirmation: Bool { isLocalRuntimeRunning || isSystemTunnelConnected || hasOnDemandRules }
     private(set) var connectionFailure: String?
 
     // Feedback banners
@@ -905,12 +1032,12 @@ final class ClashNextStore {
     }
 
     var proxyEnvCommand: String {
-        let port = localProxyPort == 0 ? 7890 : localProxyPort
+        let port = localProxyPort
         return "export https_proxy=http://127.0.0.1:\(port) http_proxy=http://127.0.0.1:\(port) all_proxy=socks5h://127.0.0.1:\(port)"
     }
 
     var macOSSystemProxyCommand: String {
-        let port = localProxyPort == 0 ? 7890 : localProxyPort
+        let port = localProxyPort
         return "networksetup -setwebproxy Wi-Fi 127.0.0.1 \(port) && networksetup -setsecurewebproxy Wi-Fi 127.0.0.1 \(port) && networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 \(port)"
     }
 
@@ -1209,7 +1336,9 @@ final class ClashNextStore {
             do {
                 guard let payload = saved?.payload else { throw RuntimePreferences.Failure.invalid }
                 runtime = try await runtimeProfile(profile)
-                guard let format = ProfileFormat(rawValue: runtime.format),
+                // Reload replaces the profile, not the socket or the system proxy lease.
+                guard runtime.settings.fields.mixedPort == localSettings?.fields.mixedPort,
+                      let format = ProfileFormat(rawValue: runtime.format),
                       await localDriver.reload(format: format, profileData: runtime.bytes,
                                                cnrbPath: runtime.cnrbPath, selections: payload) else {
                     throw RuntimePreferences.Failure.invalid
@@ -1352,8 +1481,8 @@ final class ClashNextStore {
 
     /// Saves the takeover method. A running connection is stopped and restarted with the new
     /// method; otherwise it applies on the next connect.
-    func saveTakeoverMethod(_ method: TakeoverMethod) async {
-        guard method != takeoverMethod, canChangeTakeover else { return }
+    func saveTakeoverMethod(_ method: TakeoverMethod, confirmed: Bool = false) async {
+        guard method != takeoverMethod, canChangeTakeover, confirmed || !takeoverNeedsConfirmation else { return }
         changingTakeover = true
         defer { changingTakeover = false }
         let wasOn = isLocalRuntimeRunning || isSystemTunnelConnected
@@ -1380,7 +1509,7 @@ final class ClashNextStore {
         }
         guard profileReadyToStart, !Task.isCancelled, !isSystemTunnelConnected else { return }
         takeoverMethod = method
-        UserDefaults.standard.set(method.rawValue, forKey: "client.takeover")
+        defaults.set(method.rawValue, forKey: "client.takeover")
         connectionFailure = nil
         if wasOn { await toggleConnection() }
     }
@@ -1416,10 +1545,14 @@ final class ClashNextStore {
             profileData: runtime.bytes,
             cnrbPath: runtime.cnrbPath,
             selections: payload,
-            requestedPort: 0
+            requestedPort: runtime.settings.fields.mixedPort ?? 0
         ) else {
-            if !choices.isEmpty { selectionFeedback = Self.invalidSelections }
-            errorBanner = choices.isEmpty ? "Couldn’t bind local Mixed proxy listener." : selectionFeedback
+            if let requested = runtime.settings.fields.mixedPort {
+                errorBanner = "无法启动 127.0.0.1:\(requested)。请检查端口占用和已保存的策略组选择。"
+            } else {
+                if !choices.isEmpty { selectionFeedback = Self.invalidSelections }
+                errorBanner = choices.isEmpty ? "Couldn’t bind local Mixed proxy listener." : selectionFeedback
+            }
             return
         }
 
@@ -1430,9 +1563,11 @@ final class ClashNextStore {
         }
         let expectedMode = nextConnectionMode?.slug ?? runtime.settings.fields.routingMode
         guard let initial = await localDriver.snapshot(), initial.confirms(choices),
+              initial.takeover.proxy_listening, initial.takeover.listen_addr == "127.0.0.1:\(port)",
+              runtime.settings.fields.sniffEnabled.map({ $0 == initial.takeover.sniff_enabled }) ?? true,
               expectedMode == nil || initial.mode == expectedMode else {
             await localDriver.close()
-            errorBanner = "无法确认本地代理的路由模式和策略组选择。"
+            errorBanner = "无法确认本地监听地址、嗅探、路由模式或策略组选择。"
             return
         }
         nextConnectionMode = nil
@@ -1918,7 +2053,7 @@ final class ClashNextStore {
         #if !(os(macOS) && CN_MACOS_DIRECT)
         proto.passwordReference = keychainItem.reference
         #endif
-        var engineConfig: [String: Any] = ["format": tunnelFormat, "mtu": 1500, "sniff": 1]
+        var engineConfig: [String: Any] = ["format": tunnelFormat]
         engineConfig["profileID"] = profile.report.profile_id
         engineConfig["selectionSourceID"] = savedSelections.sourceID
         #if os(macOS) && CN_MACOS_DIRECT
@@ -1984,6 +2119,9 @@ final class ClashNextStore {
             #if os(macOS) && CN_MACOS_DIRECT
             if let saved = runtime.settings.fields.routingMode { options["expectedMode"] = saved as NSString }
             options["settingsRevision"] = runtime.settings.revision as NSString
+            let parameters = TunnelParameters(fields: runtime.settings.fields)
+            options["mtu"] = NSNumber(value: parameters.mtu)
+            options["sniff"] = NSNumber(value: parameters.sniff)
             // The system extension runs outside the user Keychain context.
             options["CNProfileData"] = runtime.bytes as NSData
             options["selectionSourceID"] = savedSelections.sourceID as NSString

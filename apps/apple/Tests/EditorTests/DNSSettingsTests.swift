@@ -1,6 +1,255 @@
 import XCTest
 @testable import ClashNext_iOS
 
+final class RuntimeOverrideTests: XCTestCase {
+    private func temporaryRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    @MainActor
+    func testPreviewRestartAndRestoreAllNineOverridesKeepDNSModeAndSource() async throws {
+        let root = try temporaryRoot()
+        let file = root.appendingPathComponent("settings.json")
+        let source = root.appendingPathComponent("profile.yaml")
+        let original = Data("""
+        mixed-port: 8080
+        log-level: info
+        sniffer: {enable: true, protocols: [tls], skip-domain: [private-sentinel.test]}
+        tun: {mtu: 1400, auto-route: false, auto-detect-interface: true, strict-route: false}
+        rules: ['MATCH,DIRECT']
+        """.utf8)
+        try original.write(to: source)
+        let existing = Data(#"{"dns.ipv6":false,"mode":"direct","ipv6":true}"#.utf8)
+        try existing.write(to: file)
+        let store = ClashNextStore(preferencesFile: file)
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertTrue(store.currentProfile?.bytes == original)
+        var draft = try XCTUnwrap(store.overrideDraft)
+        draft.port = "65535"
+        draft.logLevel = "silent"
+        draft.sniffEnabled = false
+        draft.protocols = ["http", "tls"]
+        draft.skipDomains = ""
+        draft.mtu = "9000"
+        draft.autoRoute = true
+        draft.autoDetectInterface = false
+        draft.strictRoute = true
+        let result = await store.previewOverrides(draft)
+        let review = try XCTUnwrap(result, store.settingsFeedback)
+        XCTAssertEqual(review.settings.mixedPort.value, 65535)
+        XCTAssertEqual(review.settings.skipDomains.value, [])
+        XCTAssertEqual(review.settings.skipDomains.source, "local")
+        XCTAssertEqual(review.settings.sniffProtocols.value, ["http", "tls"])
+        XCTAssertEqual(review.settings.strictRoute.value, true)
+        XCTAssertEqual(try Data(contentsOf: file), existing)
+        let saved = await store.saveOverrides(review)
+        XCTAssertTrue(saved, store.settingsFeedback)
+        XCTAssertEqual(store.settingsAdoption, .offline)
+        XCTAssertFalse(store.onDemandEnabled)
+        XCTAssertNil(store.vpnStatus)
+        let restarted = ClashNextStore(preferencesFile: file)
+        let preferences = RuntimePreferences(file: file)
+        let composed = try preferences.compose(format: ProfileFormat.clash.rawValue, bytes: original)
+        let fields = restarted.runtimeSettings
+        XCTAssertEqual(composed.settings.fields, fields)
+        XCTAssertEqual(fields.mixedPort, 65535)
+        XCTAssertEqual(fields.logLevel, "silent")
+        XCTAssertEqual(fields.sniffEnabled, false)
+        XCTAssertEqual(fields.sniffProtocols, ["http", "tls"])
+        XCTAssertEqual(fields.skipDomains, [])
+        XCTAssertEqual(fields.mtu, 9000)
+        XCTAssertEqual(fields.autoRoute, true)
+        XCTAssertEqual(fields.autoDetectInterface, false)
+        XCTAssertEqual(fields.strictRoute, true)
+        XCTAssertEqual(fields.ipv6, false)
+        XCTAssertEqual(fields.routingMode, "direct")
+        let parameters = TunnelParameters(fields: fields)
+        XCTAssertEqual(parameters.mtu, 9000)
+        XCTAssertEqual(parameters.sniff, 0)
+        let direct = try TunnelParameters(mtu: NSNumber(value: parameters.mtu), sniff: NSNumber(value: parameters.sniff))
+        XCTAssertEqual(direct.mtu, 9000)
+        XCTAssertEqual(direct.sniff, 0)
+        XCTAssertThrowsError(try TunnelParameters(mtu: 9001, sniff: 1))
+        XCTAssertThrowsError(try TunnelParameters(mtu: 1280, sniff: 2))
+        await restarted.importProfileFile(at: source)
+        await restarted.confirmPendingReplacement()
+        var reset = try XCTUnwrap(restarted.overrideDraft)
+        XCTAssertEqual(reset.skipDomains, "")
+        reset.reset()
+        let resetPreview = await restarted.previewOverrides(reset)
+        let inherited = try XCTUnwrap(resetPreview)
+        XCTAssertEqual(inherited.settings.mixedPort.value, 8080)
+        XCTAssertEqual(inherited.settings.logLevel.value, "info")
+        XCTAssertEqual(inherited.settings.sniffEnabled.value, true)
+        XCTAssertEqual(inherited.settings.sniffProtocols.value, ["tls"])
+        XCTAssertEqual(inherited.settings.skipDomains.value.count, 1)
+        XCTAssertEqual(inherited.settings.skipDomains.source, "inherited")
+        XCTAssertEqual(inherited.settings.mtu.value, 1400)
+        XCTAssertEqual(inherited.settings.autoRoute.value, false)
+        XCTAssertEqual(inherited.settings.autoDetectInterface.value, true)
+        XCTAssertEqual(inherited.settings.strictRoute.value, false)
+        let cleared = await restarted.saveOverrides(inherited)
+        XCTAssertTrue(cleared, restarted.settingsFeedback)
+        let final = try preferences.load().fields
+        XCTAssertEqual(final, try JSONDecoder().decode(RuntimeSettings.self, from: existing))
+        XCTAssertEqual(TunnelParameters(fields: final).mtu, 1500)
+        XCTAssertEqual(TunnelParameters(fields: final).sniff, 1)
+        XCTAssertTrue(try Data(contentsOf: source) == original)
+        XCTAssertFalse(restarted.redactedDiagnosticsString().contains("private-sentinel"))
+    }
+
+    @MainActor
+    func testBoundaryValuesAndInvalidSettingsNeverPartiallySave() async throws {
+        let file = try temporaryRoot().appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        var valid = try XCTUnwrap(store.overrideDraft)
+        valid.port = "1"
+        valid.mtu = "1280"
+        valid.protocols = ["tls"]
+        valid.skipDomains = (1...128).map { "private-sentinel-\($0).test" }.joined(separator: "\n")
+        for level in ["silent", "error", "warning", "info", "debug"] {
+            valid.logLevel = level
+            let result = await store.previewOverrides(valid)
+            XCTAssertEqual(result?.settings.logLevel.value, level)
+        }
+        let result = await store.previewOverrides(valid)
+        let saved = await store.saveOverrides(try XCTUnwrap(result))
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.runtimeSettings.skipDomains?.count, 128)
+        XCTAssertEqual(store.runtimeSettings.mixedPort, 1)
+        XCTAssertEqual(store.runtimeSettings.mtu, 1280)
+        let bytes = try Data(contentsOf: file)
+        let edits: [(inout RuntimeOverrideDraft) -> Void] = [
+            { $0.port = "0" }, { $0.port = "65536" }, { $0.port = "+42" }, { $0.port = " " },
+            { $0.mtu = "1279" }, { $0.mtu = "9001" }, { $0.mtu = "1500.5" },
+            { $0.logLevel = "warn" }, { $0.protocols = [] }, { $0.protocols = ["HTTP"] },
+            { $0.protocols = ["tls", "http", "tls"] }, { $0.skipDomains = "a\tb" },
+            { $0.skipDomains = "  " }, { $0.skipDomains = String(repeating: "é", count: 128) },
+            { $0.skipDomains = Array(repeating: "test", count: 129).joined(separator: "\n") }
+        ]
+        for edit in edits {
+            var draft = try XCTUnwrap(store.overrideDraft)
+            edit(&draft)
+            let rejected = await store.previewOverrides(draft)
+            XCTAssertNil(rejected)
+            XCTAssertFalse(store.settingsFeedback.contains("private-sentinel"))
+        }
+        XCTAssertTrue(try Data(contentsOf: file) == bytes)
+        XCTAssertFalse(store.redactedDiagnosticsString().contains("private-sentinel"))
+        for invalid in [#"{"sniffer.enable":1}"#, #"{"tun.strict-route":"true"}"#,
+                        #"{"mixed-port":"8888"}"#, #"{"tun.mtu":0}"#, #"{"sniffer.protocols":[]}"#] {
+            try Data(invalid.utf8).write(to: file, options: .atomic)
+            await store.reloadSettings()
+            XCTAssertNil(store.overrideDraft)
+            let accepted = await store.saveSettings { $0.networkIPv6 = true }
+            XCTAssertFalse(accepted)
+            XCTAssertEqual(try Data(contentsOf: file), Data(invalid.utf8))
+        }
+    }
+
+    @MainActor
+    func testReviewRejectsExternalEditsAndAChangedProfile() async throws {
+        let file = try temporaryRoot().appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        var draft = try XCTUnwrap(store.overrideDraft)
+        draft.mtu = "1350"
+        let result = await store.previewOverrides(draft)
+        let reviewed = try XCTUnwrap(result)
+        let external = Data(#"{"tun.mtu":1450,"dns.ipv6":false}"#.utf8)
+        try external.write(to: file, options: .atomic)
+        let accepted = await store.saveOverrides(reviewed)
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(store.overrideDraft?.mtu, "1450")
+        let stale = await store.previewOverrides(draft)
+        XCTAssertNil(stale)
+        let fresh = await store.previewOverrides(try XCTUnwrap(store.overrideDraft))
+        await store.loadSampleProfile()
+        let changed = await store.saveOverrides(try XCTUnwrap(fresh))
+        XCTAssertFalse(changed)
+        XCTAssertEqual(try Data(contentsOf: file), external)
+    }
+
+    @MainActor
+    func testPortConflictFailsClosedAndRestartBindsRequestedLoopbackWithSniffing() async throws {
+        let root = try temporaryRoot()
+        let owner = ClashNextStore(preferencesFile: root.appendingPathComponent("owner.json"))
+        await owner.startLocalRuntime()
+        let port = owner.localProxyPort
+        XCTAssertNotEqual(port, 0)
+        let file = root.appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file)
+        var draft = try XCTUnwrap(store.overrideDraft)
+        draft.port = String(port)
+        draft.sniffEnabled = true
+        let result = await store.previewOverrides(draft)
+        let accepted = await store.saveOverrides(try XCTUnwrap(result))
+        XCTAssertTrue(accepted)
+        await store.startLocalRuntime()
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        XCTAssertEqual(store.localProxyPort, 0)
+        XCTAssertNotNil(store.errorBanner)
+        await owner.stopLocalRuntime()
+        let restarted = ClashNextStore(preferencesFile: file)
+        await restarted.startLocalRuntime()
+        XCTAssertTrue(restarted.isLocalRuntimeRunning, restarted.errorBanner ?? "")
+        XCTAssertEqual(restarted.localProxyPort, port)
+        XCTAssertEqual(restarted.snapshot?.takeover.listen_addr, "127.0.0.1:\(port)")
+        XCTAssertEqual(restarted.snapshot?.takeover.sniff_enabled, true)
+        var reset = try XCTUnwrap(restarted.overrideDraft)
+        reset.reset()
+        reset.sniffEnabled = false
+        let preview = await restarted.previewOverrides(reset)
+        let resetSaved = await restarted.saveOverrides(try XCTUnwrap(preview))
+        XCTAssertTrue(resetSaved)
+        XCTAssertEqual(restarted.settingsAdoption, .pending)
+        let source = root.appendingPathComponent("new.yaml")
+        try Data(SampleProfiles.primaryClashYAML.replacingOccurrences(of: "mode: rule", with: "mode: direct").utf8).write(to: source)
+        await restarted.importProfileFile(at: source)
+        await restarted.confirmPendingReplacement()
+        XCTAssertEqual(restarted.activeMode, .rule)
+        XCTAssertEqual(restarted.settingsAdoption, .pending)
+        XCTAssertEqual(restarted.localProxyPort, port)
+        XCTAssertEqual(restarted.snapshot?.takeover.sniff_enabled, true)
+        await restarted.stopLocalRuntime()
+        await restarted.startLocalRuntime()
+        XCTAssertEqual(restarted.snapshot?.takeover.sniff_enabled, false)
+        XCTAssertEqual(restarted.settingsAdoption, .applied)
+        await restarted.stopLocalRuntime()
+    }
+
+    @MainActor
+    func testTakeoverChoiceSurvivesRestartWithoutAuthorizationOrImplicitReconnect() async throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let file = try temporaryRoot().appendingPathComponent("settings.json")
+        let store = ClashNextStore(preferencesFile: file, defaults: defaults)
+        await store.saveTakeoverMethod(.tun)
+        let reopened = ClashNextStore(preferencesFile: file, defaults: try XCTUnwrap(UserDefaults(suiteName: name)))
+        XCTAssertEqual(reopened.takeoverMethod, .tun)
+        XCTAssertEqual(reopened.connectionPhase, .off)
+        XCTAssertNil(reopened.vpnStatus)
+        XCTAssertFalse(reopened.onDemandEnabled)
+        XCTAssertFalse(reopened.canEnableOnDemand)
+        XCTAssertFalse(reopened.isLocalRuntimeRunning)
+        await reopened.saveTakeoverMethod(.localPort)
+        let local = ClashNextStore(preferencesFile: file, defaults: defaults)
+        XCTAssertEqual(local.takeoverMethod, .localPort)
+        await local.startLocalRuntime()
+        let port = local.localProxyPort
+        await local.saveTakeoverMethod(.tun)
+        XCTAssertTrue(local.isLocalRuntimeRunning)
+        XCTAssertEqual(local.localProxyPort, port)
+        XCTAssertEqual(local.takeoverMethod, .localPort)
+        XCTAssertNil(local.vpnStatus)
+        await local.stopLocalRuntime()
+    }
+}
+
 final class DNSSettingsTests: XCTestCase {
     @MainActor
     func testAdvancedOverridesRoundTripWithoutReplacingUneditedSettings() async throws {
@@ -296,8 +545,8 @@ final class DNSSettingsTests: XCTestCase {
         let saved = await store.saveSettings { $0.ipv6 = false }
         XCTAssertTrue(saved, store.settingsFeedback)
         XCTAssertEqual(store.settingsAdoption, .pending)
-        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存，待重连生效。")
-        XCTAssertEqual(store.settingsAdoption.sessionLabel, "待重连生效")
+        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存，待重连加载。")
+        XCTAssertEqual(store.settingsAdoption.sessionLabel, "待重连加载")
 
         // Another process edits the file: the session still runs what it loaded.
         try Data(#"{"dns.ipv6":true}"#.utf8).write(to: file, options: .atomic)
@@ -312,8 +561,8 @@ final class DNSSettingsTests: XCTestCase {
         XCTAssertEqual(store.settingsAdoption, .offline)
         await store.startLocalRuntime()
         XCTAssertEqual(store.settingsAdoption, .applied)
-        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存，已生效。")
-        XCTAssertEqual(store.settingsAdoption.sessionLabel, "已生效")
+        XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存，当前连接已加载。")
+        XCTAssertEqual(store.settingsAdoption.sessionLabel, "已加载")
         await store.stopLocalRuntime()
     }
 
