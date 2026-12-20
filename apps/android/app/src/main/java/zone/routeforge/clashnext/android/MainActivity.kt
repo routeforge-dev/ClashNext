@@ -549,6 +549,13 @@ private val Phase.label: String get() = when (this) {
         }, dismissButton = { Action("取消", onClick = inspector::dismissMode) })
 }
 
+// "已生效" needs a live read-back that equals the saved mode. A successful save alone never earns it.
+internal fun modeReadback(live: String?, expected: String?) = when {
+    live == null || expected == null -> "未确认"
+    live == expected -> "已生效"
+    else -> "待重连 / $expected"
+}
+
 @Composable private fun ModePreference(inspector: ProfileInspector, vpn: VpnState, quick: Boolean) {
     LaunchedEffect(vpn.phase) { inspector.refreshSettings() }
     if (inspector.settingsFeedback.isNotEmpty()) Text(inspector.settingsFeedback,
@@ -562,14 +569,8 @@ private val Phase.label: String get() = when (this) {
     val live = vpn.liveMode
     val expected = settings.routingMode ?: Tunnel.session?.savedMode
     Reading("本机路由模式 / ${settings.routingMode ?: "跟随订阅"}")
-    if (vpn.phase == Phase.Live) {
-        val result = when {
-            live == null || expected == null -> "未确认"
-            live == expected -> "已生效"
-            else -> "待重连 / $expected"
-        }
-        Reading("当前运行 / ${live ?: "未采样"} / $result")
-    } else Reading("下次连接使用本机设置。")
+    if (vpn.phase == Phase.Live) Reading("当前运行 / ${live ?: "未采样"} / ${modeReadback(live, expected)}")
+    else Reading("下次连接使用本机设置。")
     if (quick && vpn.phase == Phase.Live) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Action("保存当前模式", Modifier.weight(1f), enabled && live != null && live != settings.routingMode) {
@@ -628,6 +629,8 @@ private val Phase.label: String get() = when (this) {
                                   enabled: Boolean, status: String, dismiss: () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         val keyboard = LocalSoftwareKeyboardController.current
+        // Another writer may have replaced the settings since the panel last read them.
+        LaunchedEffect(field) { inspector.refreshSettings() }
         val saved = settings.dns[field]
         var input by remember(field, settings) { mutableStateOf(saved.orEmpty()) }
         var submitted by remember { mutableStateOf(false) }
