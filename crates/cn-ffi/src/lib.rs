@@ -99,7 +99,7 @@ unsafe fn profile_report(
     format: u32, profile: *const u8, len: usize, settings: *const u8, settings_len: usize,
     private: bool,
 ) -> *mut std::ffi::c_char {
-    use cn_client::runtime_config::{compose, parse_settings, SETTINGS_LIMIT};
+    use cn_client::runtime_config::{compose, parse_settings, LOSSY, SETTINGS_LIMIT};
     inspect_ffi::json_result(|| {
         if profile.is_null() || settings.is_null() || !(1..=MAX_BYTES).contains(&len)
             || !(1..=SETTINGS_LIMIT).contains(&settings_len) { return None; }
@@ -116,7 +116,11 @@ unsafe fn profile_report(
             if private { Ok(config.into_private_json()) }
             else { config.settings_report(kind, source, &values, None) }
         });
-        Some(result.unwrap_or_else(|_| serde_json::json!({"status":"invalid"})))
+        Some(result.unwrap_or_else(|error| if error == LOSSY {
+            serde_json::json!({"status":"invalid", "reason":"lossy_conversion"})
+        } else {
+            serde_json::json!({"status":"invalid"})
+        }))
     })
 }
 
@@ -142,6 +146,37 @@ fn settings_ffi_reports_sources_without_runtime_bytes() {
     assert_eq!(report["revision"], cn_client::runtime_config::settings_revision("clash", input, &values));
     assert_eq!(call(br#"{"mode":"global","mode":"direct"}"#)["status"], "invalid");
     assert!(unsafe { cn_profile_settings_json(0, input.as_ptr(), input.len(), std::ptr::null(), 0) }.is_null());
+}
+
+#[test]
+fn settings_ffi_names_only_the_lossy_conversion_refusal() {
+    // HTTP transport headers with several values do not survive the Clash round trip.
+    let lossy = br#"{"outbounds":[{"type":"vless","tag":"edge","server":"127.0.0.1","server_port":443,
+        "uuid":"a2597bca-ffff-4aab-ae86-2a0b93d50caf","tls":{"enabled":true},
+        "transport":{"type":"http","method":"POST","headers":{"x-one":"one","x-many":["one","two"]}}}],
+        "route":{"final":"edge"}}"#;
+    let call = |report: bool, format: u32, source: &[u8], local: &[u8]| unsafe {
+        let raw = if report {
+            cn_profile_settings_json(format, source.as_ptr(), source.len(), local.as_ptr(), local.len())
+        } else {
+            cn_profile_runtime_json(format, source.as_ptr(), source.len(), local.as_ptr(), local.len())
+        };
+        assert!(!raw.is_null());
+        let reply: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+        cn_json_free(raw);
+        reply
+    };
+    let refused = serde_json::json!({"status":"invalid", "reason":"lossy_conversion"});
+    for report in [true, false] {
+        assert_eq!(call(report, CN_FORMAT_SINGBOX, lossy, br#"{"mode":"direct"}"#), refused);
+        // Without an override nothing is converted, so the same source is accepted.
+        assert_eq!(call(report, CN_FORMAT_SINGBOX, lossy, b"{}")["status"], "ok");
+        // Other refusals stay unnamed.
+        assert_eq!(call(report, CN_FORMAT_SINGBOX, b"{", br#"{"mode":"direct"}"#),
+            serde_json::json!({"status":"invalid"}));
+        assert_eq!(call(report, CN_FORMAT_SINGBOX, lossy, br#"{"mode":"sideways"}"#),
+            serde_json::json!({"status":"invalid"}));
+    }
 }
 
 #[test]

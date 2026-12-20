@@ -278,8 +278,13 @@ fn non_clash_settings_require_lossless_conversion_and_reject_stale_source_revisi
     let read_lossy = run(&lossy, "singbox", &["get", "mode"], true);
     assert_eq!(read_lossy["settings"]["mode"]["value"], "rule");
     let refused = run(&lossy, "singbox", &["set", "mode", "\"direct\""], false);
-    assert!(refused["stderr"].as_str().unwrap().contains("cannot be converted"));
+    assert!(refused["stderr"].as_str().unwrap().contains("cannot be converted without loss"));
     assert!(!settings.exists());
+    // The private runtime document is refused the same way once an override exists.
+    fs::write(&settings, r#"{"mode":"direct"}"#).unwrap();
+    let runtime = run(&lossy, "singbox", &["runtime"], false);
+    assert!(runtime["stderr"].as_str().unwrap().contains("cannot be converted without loss"));
+    fs::remove_file(&settings).unwrap();
     assert_eq!(fs::read_to_string(&lossy).unwrap(), lossy_body);
 
     // 2. Lossless Surge profile: override succeeds without mutating source, and rejects stale source revision.

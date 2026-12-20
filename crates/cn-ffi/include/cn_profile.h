@@ -19,13 +19,16 @@ extern "C" {
 
 /* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
  * returned in the owned JSON can contain secrets; never log or sync it. Free
- * with cn_json_free. Always use the returned format with the resulting bytes. */
+ * with cn_json_free. Always use the returned format with the resulting bytes.
+ * A refusal is {"status":"invalid"}. It carries "reason":"lossy_conversion" when
+ * an override on a Surge or sing-box source would drop fields. */
 char *cn_profile_runtime_json(uint32_t format, const uint8_t *profile, size_t len,
                               const uint8_t *settings, size_t settings_len);
 
 /* Read-only candidate report, same input bounds as cn_profile_runtime_json.
  * Returns settings sources, safe scalar values and revisions, never profile bytes.
- * No write or live apply. Free non-NULL results with cn_json_free. */
+ * Refusals match cn_profile_runtime_json. No write or live apply. Free non-NULL
+ * results with cn_json_free. */
 char *cn_profile_settings_json(uint32_t format, const uint8_t *profile, size_t len,
                                const uint8_t *settings, size_t settings_len);
 
