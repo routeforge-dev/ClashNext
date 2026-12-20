@@ -17,6 +17,15 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+/* Private local module collection. Existing absolute directory (1..4096 bytes),
+ * Clash profile (1..8 MiB), operation JSON (1..2 MiB), NULL/0 to preview or
+ * a 64-byte reviewed revision to confirm. A confirmed render contains private
+ * profile text. Never log it. No live apply. Free results with cn_json_free. */
+char *cn_module_library_json(const uint8_t *dir, size_t dir_len,
+                             const uint8_t *profile, size_t len,
+                             const uint8_t *operation, size_t op_len,
+                             const uint8_t *expected, size_t expected_len);
+
 /* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
  * returned in the owned JSON can contain secrets; never log or sync it. Free
  * with cn_json_free. Always use the returned format with the resulting bytes.

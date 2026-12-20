@@ -1,6 +1,8 @@
 //! Shared offline profile contract for the CLI and native clients.
 #[cfg(feature = "profile-store")]
 pub mod profile_store;
+#[cfg(feature = "profile-store")]
+pub mod module_library;
 #[cfg(feature = "runtime-config")]
 pub mod runtime_config;
 #[cfg(feature = "subscription-fetch")]

@@ -141,6 +141,68 @@ pub unsafe extern "C" fn cn_profile_save_json(
     })
 }
 
+/// # Safety
+/// All non-null inputs must be readable for their documented lengths.
+#[no_mangle]
+pub unsafe extern "C" fn cn_module_library_json(
+    dir: *const u8, dir_len: usize, profile: *const u8, len: usize,
+    operation: *const u8, op_len: usize, expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    use cn_client::{module_library::{request, REQUEST_LIMIT}, profile_store::Error};
+    json_result(|| {
+        if dir.is_null() || profile.is_null() || operation.is_null() || !(1..=4096).contains(&dir_len)
+            || !(1..=MAX_BYTES).contains(&len) || !(1..=REQUEST_LIMIT).contains(&op_len)
+            || (expected.is_null() && expected_len != 0) || (!expected.is_null() && expected_len != 64) {
+            return None;
+        }
+        let dir = str::from_utf8(unsafe { slice::from_raw_parts(dir, dir_len) }).ok()?;
+        let bytes = unsafe { slice::from_raw_parts(profile, len) };
+        let op = unsafe { slice::from_raw_parts(operation, op_len) };
+        let revision = if expected.is_null() { None } else {
+            Some(str::from_utf8(unsafe { slice::from_raw_parts(expected, expected_len) }).ok()?)
+        };
+        Some(match request(Path::new(dir), bytes, op, revision) {
+            Ok(mut response) => {
+                if let Some(profile) = response.profile { response.report["profile"] = Value::String(profile); }
+                response.report
+            }
+            Err(Error::Busy) => json!({"status":"busy"}),
+            Err(Error::Conflict) => json!({"status":"conflict"}),
+            Err(Error::MissingCheckpoint) => json!({"status":"no_history"}),
+            Err(Error::Io) => json!({"status":"io"}),
+            Err(_) => json!({"status":"invalid"}),
+        })
+    })
+}
+
+#[test]
+fn module_library_abi_requires_review_for_writes_and_private_render() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap().as_bytes();
+    let profile = b"secret: private\nrules: ['MATCH,DIRECT']";
+    let call = |input: &[u8], expected: Option<&str>| {
+        let (token, size) = expected.map_or((ptr::null(), 0), |s| (s.as_ptr(), s.len()));
+        let result = unsafe { cn_module_library_json(dir.as_ptr(), dir.len(), profile.as_ptr(), profile.len(),
+            input.as_ptr(), input.len(), token, size) };
+        assert!(!result.is_null());
+        let reply = serde_json::from_slice::<Value>(unsafe { std::ffi::CStr::from_ptr(result) }.to_bytes()).unwrap();
+        unsafe { cn_json_free(result) };
+        reply
+    };
+    let add = br#"{"op":"add","source":"[Rule]\nDOMAIN,private.example,REJECT"}"#;
+    let preview = call(add, None);
+    assert!(!preview.to_string().contains("private"));
+    let token = preview["revision"].as_str();
+    assert_eq!(call(add, token)["status"], "saved");
+    assert_eq!(call(add, token)["status"], "conflict");
+    let render = br#"{"op":"render"}"#;
+    let review = call(render, None);
+    assert!(review.get("profile").is_none());
+    assert_eq!(call(render, review["revision"].as_str())["profile"], str::from_utf8(profile).unwrap());
+    assert_eq!(call(br#"{"op":"rollback"}"#, None)["entries"], json!([]));
+    assert_eq!(call(br#"{"op":"remove","index":99}"#, None)["status"], "invalid");
+}
+
 #[test]
 fn managed_save_abi_checks_lengths_and_revisions_without_echoing_source() {
     let root = tempfile::tempdir().unwrap();

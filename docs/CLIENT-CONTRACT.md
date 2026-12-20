@@ -25,6 +25,14 @@ Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
 
 ### Offline module review
 
+For a persistent local collection, use `cn module library --profile BASE.yaml --state-dir PRIVATE_DIR` and pipe one JSON request to stdin. Use an existing private absolute directory per collection, never the source subscription directory. Each `modules.json` holds the current and previous collections, not the base profile. Treat module text and arguments as private. The library accepts explicit local imports, not URLs or permissions.
+
+- `{"op":"list"}` returns ordered indices, source digests, enabled flags, argument and entry counts, conflicts and deferred sections. Up to 64 modules, 1 MiB per source or expanded module, 4 MiB per serialized collection, 2 MiB per request. Use the original Clash document as the base on each invocation.
+- `{"op":"add","source":"[Rule]\nDOMAIN,ads.example,REJECT"}` imports disabled. `update` also takes a zero-based `index`, preserves the switch, and replaces source and arguments. Both accept optional `"arguments":[["policy","DIRECT"]]`; duplicate or undeclared names are rejected.
+- `{"op":"enable","index":0,"enabled":true}`, `{"op":"move","index":0,"to":1}`, `{"op":"remove","index":0}` and `{"op":"rollback"}` preview the resulting collection. Higher indices have higher priority. Only rules and hosts are applied. Deferred scripts, rewrites and MITM hostnames authorize nothing.
+- Confirm a preview by resending the exact request bytes with `--expect-revision REV`. Configuration, request, collection or output changes invalidate the review. A successful save never activates a running session. To produce a private document preview `{"op":"render"}`, then confirm it with `--output NEW_FILE`; existing files are never replaced.
+- `cn_module_library_json` takes the same operation bytes, profile and private directory. Use NULL/0 for preview, then the reviewed revision. Only a confirmed render includes private `profile` text; never log that response. An import or edit does not contact the network, enable scripts, or modify trust settings.
+
 `cn module apply --preview` returns precedence counts and an opaque `revision`. Repeat the command with `--expect-revision REV` instead of `--preview` to confirm. Changes to the input format, profile bytes, ordered module contents, argument values or rendered YAML require another preview before any profile is printed or saved. Output files must be new. Omitting both flags retains direct application.
 ## 1. Design Principles
 
