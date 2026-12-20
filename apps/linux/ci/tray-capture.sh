@@ -382,7 +382,8 @@ click_label 撤销修改
 expect_text MATCH
 click_label 新规则
 xdotool type --delay 35 'MATCH,REJECT'
-click_label 替换规则
+# The leading glyph is unstable under Tesseract. The suffix uniquely identifies this action.
+click_label 换规则
 expect_text REJECT
 click_label 校验并比较
 expect_text CNRB
