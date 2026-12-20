@@ -96,7 +96,8 @@ def exercise_overrides():
         raise RuntimeError('Cancelled preview was saved')
     click('校验并预览')
     app('合成候选 / warning')
-    private_file(settings, '{"mode":"direct","dns.ipv6":false}')
+    # Preserve the AAAA policy required by the subsequent live DNS scenario.
+    private_file(settings, '{"mode":"direct","dns.ipv6":true}')
     click('确认保存')
     app('版本冲突，未保存')
     click('返回列表')
@@ -126,7 +127,7 @@ def exercise_overrides():
 
     number('本地混合端口', '21879')
     number('VPN MTU', '1380')
-    if json.loads(private_file(settings)) != {'mode': 'direct', 'dns.ipv6': False, 'mixed-port': 21879, 'tun.mtu': 1380}:
+    if json.loads(private_file(settings)) != {'mode': 'direct', 'dns.ipv6': True, 'mixed-port': 21879, 'tun.mtu': 1380}:
         raise RuntimeError('Unexpected override types or lost unrelated settings')
     adb('shell', 'am', 'force-stop', fixture.PACKAGE)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
