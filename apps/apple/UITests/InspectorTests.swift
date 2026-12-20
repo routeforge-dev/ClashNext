@@ -229,35 +229,41 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    private func tapEnabled(_ id: String, in app: XCUIApplication) throws {
+        // Resolve both conditions in one accessibility snapshot on busy simulators.
+        let button = app.buttons.matching(identifier: id)
+            .matching(NSPredicate(format: "enabled == true")).firstMatch
+        guard button.waitForExistence(timeout: 12) else {
+            XCTFail("Missing or disabled control: \(id)")
+            throw NSError(domain: "InspectorTests", code: 1)
+        }
+        button.tap()
+    }
+
+    @MainActor
     func testOfflineModuleImportReviewAndRemoval() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--load-sample"]
         app.launch()
         try selectTab("配置", in: app)
-        func tap(_ id: String) {
-            let button = app.buttons[id].firstMatch
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed)
-            button.tap()
-        }
-        tap("profile-modules")
-        tap("modules-add")
+        try tapEnabled("profile-modules", in: app)
+        try tapEnabled("modules-add", in: app)
         let source = app.textViews["module-source"].firstMatch
         XCTAssertTrue(source.waitForExistence(timeout: 10))
         source.tap()
         source.typeText("[Rule]\nDOMAIN,office.test,REJECT")
-        tap("modules-preview")
+        try tapEnabled("modules-preview", in: app)
         let state = app.staticTexts["module-state-0"].firstMatch
         XCTAssertTrue(state.waitForExistence(timeout: 10))
         XCTAssertEqual(state.label, "已关闭")
-        tap("modules-confirm")
-        tap("module-toggle-0")
+        try tapEnabled("modules-confirm", in: app)
+        try tapEnabled("module-toggle-0", in: app)
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已开启"), object: state)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
-        tap("modules-confirm")
-        tap("module-remove-0")
-        tap("modules-confirm")
+        try tapEnabled("modules-confirm", in: app)
+        try tapEnabled("module-remove-0", in: app)
+        try tapEnabled("modules-confirm", in: app)
         XCTAssertTrue(app.buttons["modules-add"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(state.exists)
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
@@ -297,38 +303,29 @@ final class InspectorTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--load-sample"]
-        func tap(_ id: String) throws {
-            let button = app.buttons[id].firstMatch
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
-            guard XCTWaiter.wait(for: [ready], timeout: 12) == .completed else {
-                XCTFail("Missing or disabled control: \(id)")
-                throw NSError(domain: "Overrides", code: 1)
-            }
-            button.tap()
-        }
         func open() throws {
             app.launch()
             try selectTab("配置", in: app)
-            try tap("更多")
-            try tap("runtime-overrides")
+            try tapEnabled("更多", in: app)
+            try tapEnabled("runtime-overrides", in: app)
             XCTAssertTrue(app.textFields["override-mixed-port"].firstMatch.waitForExistence(timeout: 10))
         }
         func save() throws {
-            try tap("overrides-preview")
-            try tap("overrides-save")
+            try tapEnabled("overrides-preview", in: app)
+            try tapEnabled("overrides-save", in: app)
             let message = app.staticTexts["overrides-message"].firstMatch
             XCTAssertTrue(message.waitForExistence(timeout: 10))
             XCTAssertEqual(message.label, "已保存到本机。")
         }
         try open()
-        try tap("override-log-level-warning")
+        try tapEnabled("override-log-level-warning", in: app)
         try save()
         app.terminate()
         try open()
         XCTAssertTrue(app.buttons["override-log-level-warning"].firstMatch.isSelected)
-        try tap("overrides-inherit")
+        try tapEnabled("overrides-inherit", in: app)
         try save()
-        try tap("overrides-reload")
+        try tapEnabled("overrides-reload", in: app)
         let inherited = app.buttons["override-log-level-跟随订阅"].firstMatch
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: inherited)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
