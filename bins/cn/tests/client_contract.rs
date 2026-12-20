@@ -203,6 +203,27 @@ fn structured_rule_patch_uses_the_source_index() {
 }
 
 #[test]
+fn rule_list_and_move_are_private_read_only_and_replay_in_source_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rules.yaml");
+    let source = "secret: private\nrules:\n  - DOMAIN,private.test,DIRECT # note\n  - MATCH,REJECT";
+    fs::write(&file, source).unwrap();
+    let preview = |key: &str, input: &str| {
+        let result = report(&file, &["profile", "patch", "--field", key, "--value", input], true);
+        assert!(!result.to_string().contains("private"));
+        result
+    };
+    let bytes = |part: &Value| &source[part["start"].as_u64().unwrap() as usize..part["end"].as_u64().unwrap() as usize];
+    let page = preview("rule.list", "0");
+    assert_eq!(bytes(&page["rules"][0]), "DOMAIN,private.test,DIRECT");
+    let patch = preview("rule.move.1", "0");
+    let moved: String = patch["parts"].as_array().unwrap().iter().map(bytes).collect();
+    assert_eq!(moved, "  - MATCH,REJECT\n  - DOMAIN,private.test,DIRECT # note");
+    assert_eq!(bytes(&preview("rule.delete.0", "delete")), "  - DOMAIN,private.test,DIRECT # note\n");
+    assert_eq!(preview("rule.insert.0", "MATCH,DIRECT")["parts"][0], "  - 'MATCH,DIRECT'\n");
+    assert_eq!(fs::read_to_string(file).unwrap(), source);
+}
+#[test]
 fn inspect_and_explain_replay_the_same_profile() {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../fixtures/client-contract/cases.json")).unwrap();
