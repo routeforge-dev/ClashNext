@@ -319,15 +319,29 @@ public sealed partial class MainWindow
                 !preserved.SequenceEqual(await File.ReadAllBytesAsync(DnsFile)))
                 throw new InvalidDataException($"Mode save refusal not explained: {name}");
         }
+        async Task RefusedStart(Func<Task> start, string expected)
+        {
+            await Action(start);
+            if (Status.Text != "连接失败：" + expected || Status.Text.Contains("未保存") || (string)Run.Content != "重试连接" ||
+                runtime.Running || hadRuntime || dns != kept || !preserved.SequenceEqual(await File.ReadAllBytesAsync(DnsFile)))
+                throw new InvalidDataException("Incompatible saved overrides misreported on startup or changed preferences");
+        }
         const string lossy = "{\"outbounds\":[{\"type\":\"vless\",\"tag\":\"edge\",\"server\":\"127.0.0.1\",\"server_port\":443," +
             "\"uuid\":\"a2597bca-ffff-4aab-ae86-2a0b93d50caf\",\"tls\":{\"enabled\":true},\"transport\":{\"type\":\"http\"," +
             "\"method\":\"POST\",\"headers\":{\"x-one\":\"one\",\"x-many\":[\"one\",\"two\"]}}}],\"route\":{\"final\":\"edge\"}}";
         await Refused("lossy.json", lossy, LossyNotice, LossyNotice);
         var alone = await Tool("profile", "inspect", "--profile", profilePath!, "--format", "singbox");
         if ((string?)alone["status"] != "ok" || kept.Empty) throw new InvalidDataException("Lossy fixture did not isolate the override");
+        await RefusedStart(StartConnection, LossyStartNotice);
+        // Exercise the switch back to the local listener, without opening a TUN device.
+        await RefusedStart(() => RestartForTun(false), LossyStartNotice);
         await Refused("broken.json", "{", "未确认保存。请检查格式、重复域名或配置版本，必要时重新读取偏好。",
             "保存未确认，请检查配置版本、应用偏好及写入权限。");
+        await RefusedStart(StartConnection, "本地内核未能启动。");
         await PickProfile(ManagedPath);
+        PaintControls();
+        if ((string)Run.Content != "连接") throw new InvalidDataException("Stale startup error after selecting a compatible profile");
+        Console.WriteLine("lossy-start: connect and restart to local listener distinguished incompatible saved overrides from syntax errors, preferences unchanged");
         Console.WriteLine("lossy-conversion: sing-box override refused with the lossless notice, syntax error kept the general notice, preferences unchanged");
     }
 
