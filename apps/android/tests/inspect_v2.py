@@ -271,7 +271,7 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:'):
+    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'cron grants:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
@@ -279,6 +279,14 @@ def main():
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     open_tools()
     app('本地定时脚本', scroll=True)
+    click('本次网络授权', scroll=True)
+    app('完整 HTTPS 地址', scroll=True)
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    adb('shell', 'am', 'start', '-W', '--activity-single-top', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '本次网络授权' and
+                 n.get('checked') == 'false', 'cleared foreground network grant')
+    app('已停止', scroll=True)
+    print('cron foreground: unscheduled network grant cleared on pause', flush=True)
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     app('本地配置')
     click('工具与设置')

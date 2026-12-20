@@ -553,6 +553,21 @@ class FixtureInstrumentation : Instrumentation() {
         checkNotNull(stopped.prepare(now))
         stopped.stop()
         check(stopped.commit(reply, true).isEmpty())
+        check(runCatching { stopped.execute(input) }.isFailure)
+        val grants = CronGrants()
+        grants.allowNetwork(true)
+        grants.editEndpoint("https://1.1.1.1/status")
+        grants.allowNotices(true, true)
+        check(grants.notices && grants.endpoint.isNotEmpty())
+        grants.clear()
+        grants.editEndpoint("https://1.1.1.1/stale")
+        check(!grants.notices && !grants.network && grants.endpoint.isEmpty())
+        grants.allowNetwork(true)
+        grants.allowNotices(true, false)
+        check(grants.endpoint.isEmpty() && !grants.notices)
+        grants.allowNotices(true, true)
+        check(grants.notices)
+        android.util.Log.i("ClashNextVPN", "cron grants: endpoint cleared, stopped work denied and explicit notification regrant verified")
     }
 
     private fun exerciseUnderlay() {
