@@ -14,6 +14,20 @@ public static class Presentation
         _ => role + " " + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..8]
     };
     public static string Number(JsonNode? value) => value is JsonValue n && n.TryGetValue<ulong>(out var v) ? v.ToString("N0") : "—";
+    // `session` is the revision a running session reported, null while disconnected. Only that report
+    // together with the store checkpoint means 已生效; a save or a failed start never does.
+    public static string ManagedVersion(string reviewed, string? saved, string? applied, string? session, bool failed = false)
+    {
+        string version = $"托管版本 {reviewed[..12]}";
+        if (session != null)
+            return session == reviewed && applied == reviewed ? $"{version} 已生效。"
+                : "托管版本的生效状态未确认，请断开后重新打开托管副本核对。";
+        if (saved != reviewed) return "托管副本已在应用外更改，请重新打开托管副本。";
+        if (failed) return $"{version} 应用失败，未生效。" +
+            (applied == null || applied == reviewed ? "" : $"上次生效的版本 {applied[..12]} 仍保留。");
+        return $"{version} 已保存，待重连生效。" +
+            (applied == null ? "" : applied == reviewed ? "上次连接使用的也是此版本。" : $"上次生效的版本为 {applied[..12]}。");
+    }
     public static string DnsResult(Runtime.DnsReport report)
     {
         if (report.status == "ok" && report.source == "fake_ip_pool")

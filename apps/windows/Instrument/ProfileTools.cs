@@ -19,10 +19,21 @@ public sealed partial class MainWindow
     private bool IsManaged(string path) => string.Equals(Path.GetFullPath(path), ManagedPath, StringComparison.OrdinalIgnoreCase);
     private string? managedBase;
 
-    private async void OpenManagedClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    // The store reads its saved and applied revisions together under the writer lock.
+    private async Task PaintManaged(bool failed = false)
     {
-        if (await Preview(ManagedPath)) ManagedStatus.Text = "托管副本已选中，尚未启动。";
-    });
+        if (profilePath == null || !IsManaged(profilePath) || managedBase is not string reviewed) return;
+        try
+        {
+            var report = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
+            ManagedStatus.Text = ManagedVersion(reviewed, (string?)report["saved"], (string?)report["last_applied"],
+                runtime.Running ? runtime.AppliedRevision : null, failed);
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException or OperationCanceledException)
+        { ManagedStatus.Text = "无法读取托管版本记录，生效状态未确认。"; }
+    }
+
+    private async void OpenManagedClick(object sender, RoutedEventArgs e) => await Action(async () => { await Preview(ManagedPath); });
 
     private async void SaveManagedClick(object sender, RoutedEventArgs e) => await Action(async () =>
     {
@@ -61,13 +72,21 @@ public sealed partial class MainWindow
         Directory.CreateDirectory(ManagedDirectory);
         var args = new System.Collections.Generic.List<string> { "profile", "save", "--profile", original, "--state-dir", ManagedDirectory };
         if (expected != null) { args.Add("--expected"); args.Add(expected); }
-        var result = await Tool(args.ToArray());
+        JsonObject result;
+        try { result = await Tool(args.ToArray()); }
+        catch (InvalidDataException)
+        {
+            // The store refuses for several reasons. Only a different saved revision is an external replacement.
+            var current = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
+            if ((string?)current["saved"] == expected) throw;
+            ManagedStatus.Text = "托管副本已在应用外被替换，草稿未保存。请放弃此草稿，重新打开托管副本后再编辑。";
+            return false;
+        }
         if ((string?)result["status"] != "saved" || (string?)result["revision"] != hash.ToLowerInvariant())
             throw new InvalidDataException();
         await PickProfile(ManagedPath, hash);
         stable.Dispose();
         ClearSubscription();
-        ManagedStatus.Text = $"已保存 {hash[..12]}，尚未启动。";
         return true;
     }
 
@@ -118,7 +137,7 @@ public sealed partial class MainWindow
         using var baseline = editing ? File.OpenRead(profilePath!) : null;
         if (baseline != null && (baseline.Length > EditLimit ||
             Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(baseline)) != reviewedHash))
-            throw new InvalidDataException();
+            throw new SourceReplaced("配置文件已在应用外被替换，草稿未保存。请点“放弃编辑”放弃草稿，再重新打开编辑器读取当前内容。");
         using var stable = File.OpenRead(path);
         if (stable.Length is < 1 or > 8388608) throw new InvalidDataException();
         var check = await Tool("profile", "inspect", "--profile", path, "--format", Format(path));

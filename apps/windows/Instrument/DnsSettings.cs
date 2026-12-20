@@ -51,6 +51,18 @@ public sealed partial class MainWindow
         dnsReady = true;
     }
 
+    // The policy and settings pages open on the saved file, not on values read earlier.
+    // An unsaved draft stays and is refused on save instead.
+    private void ReopenDns()
+    {
+        if (!dnsReady || busy || quitting || hadRuntime || runtime.Running || DnsDirty) return;
+        try { if (!dnsUnreadable && dns.Matches(DnsFile)) return; }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException) { }
+        LoadDns();
+        if (!dnsUnreadable) Notice.Text = DnsNote.Text = "应用偏好已在应用外更改，已重新读取。";
+        PaintControls();
+    }
+
     private void ShowDnsChoices()
     {
         foreach (var choice in new[] { DnsEnable, DnsIpv6, NodeIpv6, DnsEnhanced, DnsExcludeSimple })
@@ -156,10 +168,14 @@ public sealed partial class MainWindow
         try
         {
             using var source = File.OpenRead(path);
-            if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != reviewedHash ||
-                !dns.Matches(DnsFile))
+            if (source.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(source)) != reviewedHash)
             {
-                DnsNote.Text = "版本冲突，未保存。请重新读取偏好并检查配置。";
+                DnsNote.Text = "版本冲突：配置文件已在应用外更改，未保存。请重新打开该配置后再试。";
+                return;
+            }
+            if (!dns.Matches(DnsFile))
+            {
+                DnsNote.Text = $"版本冲突：应用偏好已在应用外更改，草稿未保存。请先点“{(DnsDirty ? "放弃修改" : "重新读取偏好")}”，再重新编辑。";
                 return;
             }
             var next = dns.Edit(key, value);

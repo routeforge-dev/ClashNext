@@ -99,13 +99,14 @@ public sealed partial class MainWindow : Window
             managed ? ManagedDirectory : Path.GetDirectoryName(DnsFile)!);
         reviewedHash = hash;
         managedBase = managed ? hash.ToLowerInvariant() : null;
-        ManagedStatus.Text = managed ? "托管副本已选中，尚未启动。" : "";
+        ManagedStatus.Text = "";
         identity = label;
         ruleStore = null; RuleReceipt.Text = "尚未为此配置启用签名规则。";
         profilePath = path; Profile.Text = identity;
         DnsListen.IsChecked = false;
         SelectionNote.Text = "";
         Modes.SelectedItem = dns.Mode;
+        await PaintManaged();
     }
     private async void Choose(object sender, RoutedEventArgs e) => await Action(async () =>
     {
@@ -120,31 +121,40 @@ public sealed partial class MainWindow : Window
     private async Task StartVerified(bool sandbox, bool tun = false)
     {
         SelectionNote.Text = "";
-        using var stable = File.OpenRead(profilePath!);
-        if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
-        int? requestedPort = null;
-        if (OverridePort.IsChecked == true)
+        try
         {
-            if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
-            requestedPort = checked((int)Port.Value);
+            using var stable = File.OpenRead(profilePath!);
+            if (Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash) throw new InvalidDataException();
+            int? requestedPort = null;
+            if (OverridePort.IsChecked == true)
+            {
+                if (!double.IsFinite(Port.Value) || Port.Value != Math.Truncate(Port.Value)) throw new InvalidDataException();
+                requestedPort = checked((int)Port.Value);
+            }
+            var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
+            if (dns.Empty) await DnsOverrides.EnsureFile(DnsFile);
+            using var settings = File.OpenRead(DnsFile);
+            RequireDnsReviewed();
+            var composed = dns.Empty ? null : await ComposeDns(profilePath!, dns.Encode());
+            await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
+                settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(),
+                enableDns: DnsListen.IsChecked == true && !tun, selections: selections);
+            DnsListen.IsChecked = false;
+            savedMode = runtime.ReviewedMode;
+            Modes.SelectedItem = savedMode!.Value;
+            dnsSummary = composed?.Summary ?? "跟随订阅";
+            DnsNote.Text = "";
+            hadRuntime = true;
+            if (revision != null) await PaintManaged();
+            else if (IsManaged(profilePath!)) ManagedStatus.Text = "已使用签名规则启动，未更新恢复副本。";
+            await Refresh();
         }
-        var revision = IsManaged(profilePath!) && ruleStore == null ? reviewedHash!.ToLowerInvariant() : null;
-        if (dns.Empty) await DnsOverrides.EnsureFile(DnsFile);
-        using var settings = File.OpenRead(DnsFile);
-        RequireDnsReviewed();
-        var composed = dns.Empty ? null : await ComposeDns(profilePath!, dns.Encode());
-        await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
-            settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(),
-            enableDns: DnsListen.IsChecked == true && !tun, selections: selections);
-        DnsListen.IsChecked = false;
-        savedMode = runtime.ReviewedMode;
-        Modes.SelectedItem = savedMode!.Value;
-        dnsSummary = composed?.Summary ?? "跟随订阅";
-        DnsNote.Text = "";
-        hadRuntime = true;
-        if (IsManaged(profilePath!)) ManagedStatus.Text = revision == null
-            ? "已使用签名规则启动，未更新恢复副本。" : $"托管版本 {revision[..12]} 已生效。";
-        await Refresh();
+        catch
+        {
+            // No session adopted the saved version. The store keeps the checkpoint of the last one that was.
+            if (!runtime.Running) await PaintManaged(failed: true);
+            throw;
+        }
     }
     // The single connect control. It starts the loopback runtime and, when Settings › 接管方式
     // is 系统代理, asks once before handing the WinINet proxy to it.
@@ -161,6 +171,7 @@ public sealed partial class MainWindow : Window
         // TUN and takeover changes also use this path before restarting the reviewed profile.
         Modes.SelectedItem = dns.Mode;
         await Refresh();
+        await PaintManaged();
     }
     private async Task StartConnection()
     {
@@ -248,6 +259,7 @@ public sealed partial class MainWindow : Window
                 Modes.SelectedItem = dns.Mode;
                 SelectionNote.Text = "";
                 Route.Text = "等待查询"; Notice.Text = "本地内核已退出。"; Paint();
+                await PaintManaged();
             }
         }
         try { sample = runtime.Running ? await runtime.Snapshot() : null; }
