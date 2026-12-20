@@ -1122,6 +1122,62 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
         dismissButton = { TextButton({ visible = false }) { Text("取消") } })
 }
 
+@Composable private fun RuleList(inspector: ProfileInspector, page: RulePage, modifier: Modifier) {
+    val enabled = !inspector.busy
+    var selected by remember(page) { mutableStateOf<Int?>(null) }
+    var action by remember(page) { mutableStateOf<RuleAction?>(null) }
+    val index = selected
+    val operation = action
+    key(page, index, operation) {
+        Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (index == null) {
+                Reading("规则总数 / ${page.total}")
+                if (page.total > FIELD_PAGE_SIZE) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Action("上一页", Modifier.weight(1f), enabled && page.offset > 0) {
+                            inspector.loadRules(page.offset - FIELD_PAGE_SIZE, page)
+                        }
+                        Action("下一页", Modifier.weight(1f), enabled && page.next != null) {
+                            page.next?.let { inspector.loadRules(it, page) }
+                        }
+                    }
+                }
+                if (page.next == null) Action(if (page.total == 0) "插入第一条规则" else "在末尾添加规则",
+                    Modifier.fillMaxWidth(), enabled) { selected = page.total; action = RuleAction.Insert }
+                for ((row, text) in page.rows.withIndex()) {
+                    val at = page.offset + row
+                    Action("${at + 1} / $text", Modifier.fillMaxWidth(), enabled) { selected = at }
+                }
+            } else {
+                val text = page.rows.getOrNull(index - page.offset)
+                if (text != null) Text("规则 ${index + 1} / $text")
+                if (operation == null) {
+                    Action("在前面插入", Modifier.fillMaxWidth(), enabled) { action = RuleAction.Insert }
+                    Action("替换规则", Modifier.fillMaxWidth(), enabled) { action = RuleAction.Replace }
+                    Action("移动规则", Modifier.fillMaxWidth(), enabled && page.total > 1) { action = RuleAction.Move }
+                    Action("删除规则", Modifier.fillMaxWidth(), enabled) { action = RuleAction.Delete }
+                } else if (operation == RuleAction.Delete) {
+                    Action("确认从草稿删除", Modifier.fillMaxWidth(), enabled) { inspector.editRule(page, operation, index) }
+                } else {
+                    var input by remember { mutableStateOf(if (operation == RuleAction.Replace) text.orEmpty() else "") }
+                    val moving = operation == RuleAction.Move
+                    val number = input.toIntOrNull()?.takeIf { it in 1..page.total && it != index + 1 }
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
+                        keyboardOptions = KeyboardOptions(keyboardType = if (moving) KeyboardType.Number else KeyboardType.Text),
+                        label = { Text(if (moving) "最终位置 / 1 至 ${page.total}" else "第 ${index + 1} 条完整规则") })
+                    Action("写入规则草稿", Modifier.fillMaxWidth(), enabled && (if (moving) number != null else input.isNotBlank()),
+                        primary = true) {
+                        keyboard?.hide()
+                        inspector.editRule(page, operation, index, if (moving) (checkNotNull(number) - 1).toString() else input)
+                    }
+                }
+                Action("返回规则列表", Modifier.fillMaxWidth(), enabled) { selected = null; action = null }
+            }
+        }
+    }
+}
+
 @Composable private fun SourceEditor(inspector: ProfileInspector, source: String) {
     Dialog(onDismissRequest = {}, properties = DialogProperties(
         dismissOnBackPress = false, dismissOnClickOutside = false,
@@ -1141,13 +1197,22 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                         onClick = inspector::previewEdit)
                 }
                 var fields by remember(source) { mutableStateOf(false) }
+                var rules by remember { mutableStateOf(false) }
+                val page = inspector.rulePage
                 if (inspector.profile?.format == 0) {
                     Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Action("源文本", Modifier.weight(1f), !inspector.busy, selected = !fields) { fields = false }
-                        Action("修改字段", Modifier.weight(1f), !inspector.busy, selected = fields) { fields = true }
+                        Action("源文本", Modifier.weight(1f), !inspector.busy, selected = !fields && !rules) { fields = false; rules = false }
+                        Action("修改字段", Modifier.weight(1f), !inspector.busy, selected = fields) { fields = true; rules = false }
+                        Action("规则列表", Modifier.weight(1f), !inspector.busy, selected = rules) {
+                            rules = true
+                            fields = false
+                            inspector.loadRules()
+                        }
                     }
                 }
-                if (fields) ClashFields(inspector, Modifier.weight(1f).fillMaxWidth())
+                if (rules && page != null) RuleList(inspector, page, Modifier.weight(1f).fillMaxWidth())
+                else if (rules) Action("重新读取规则", enabled = !inspector.busy) { inspector.loadRules() }
+                else if (fields) ClashFields(inspector, Modifier.weight(1f).fillMaxWidth())
                 else OutlinedTextField(source, { inspector.updateDraft(it) }, Modifier.weight(1f).fillMaxWidth(),
                     readOnly = inspector.busy, textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
                     label = { Text("配置源文本") })

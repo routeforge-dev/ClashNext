@@ -158,6 +158,85 @@ internal fun patchedDraft(source: String, key: String, value: String): String {
     return next.decodeToString(throwOnInvalidSequence = true).also { check(it != source) }
 }
 
+internal enum class RuleAction { Insert, Replace, Delete, Move }
+
+// Both plans and page indices belong to this exact UTF-8 snapshot, not to the current subscription.
+internal class RulePage private constructor(val source: String, private val bytes: ByteArray, val offset: Int,
+                                            val total: Int, val next: Int?, val rows: List<String>) {
+    companion object {
+        private fun plan(bytes: ByteArray, field: String, value: String): JSONObject {
+            val argument = value.encodeToByteArray(throwOnInvalidSequence = true)
+            require(argument.size in 1..1024)
+            val raw = checkNotNull(NativeProfile.patch(bytes, field.encodeToByteArray(), argument))
+            return JSONObject(raw.decodeToString(throwOnInvalidSequence = true))
+        }
+
+        fun read(source: String, offset: Int = 0): RulePage {
+            require(offset >= 0 && offset % FIELD_PAGE_SIZE == 0)
+            val bytes = source.encodeToByteArray(throwOnInvalidSequence = true)
+            require(bytes.size in 1..EDIT_LIMIT)
+            val page = plan(bytes, "rule.list", offset.toString())
+            val total = page.get("total") as Int
+            require(total in offset..bytes.size && (offset == 0 || offset < total))
+            val rows = page.getJSONArray("rules")
+            val count = minOf(total - offset, FIELD_PAGE_SIZE)
+            val next = (offset + count).takeIf { it < total }
+            require(rows.length() == count && page.get("next") == (next ?: JSONObject.NULL))
+            var previous = 0
+            val labels = List(count) { index ->
+                val span = rows.getJSONObject(index)
+                val start = span.get("start") as Int
+                val end = span.get("end") as Int
+                require(start >= previous && start < end && end <= bytes.size)
+                previous = end
+                bytes.decodeToString(start, end, throwOnInvalidSequence = true)
+            }
+            return RulePage(source, bytes, offset, total, next, labels)
+        }
+    }
+
+    fun edit(action: RuleAction, index: Int, input: String): String {
+        require(index in offset until offset + rows.size || (action == RuleAction.Insert && index == total && next == null))
+        val patch = when (action) {
+            RuleAction.Replace -> return patchedDraft(source, "rule.$index", input)
+            RuleAction.Insert -> plan(bytes, "rule.insert.$index", input)
+            RuleAction.Delete -> plan(bytes, "rule.delete.$index", "delete")
+            RuleAction.Move -> plan(bytes, "rule.move.$index", input)
+        }
+        return applyRulePlan(bytes, patch).also { require(it != source) }
+    }
+}
+
+internal fun applyRulePlan(bytes: ByteArray, patch: JSONObject): String {
+    fun boundary(index: Int) = index in 0..bytes.size && (index == bytes.size || bytes[index].toInt() and 0xc0 != 0x80)
+    val start = patch.get("start") as Int
+    val end = patch.get("end") as Int
+    require(start <= end && boundary(start) && boundary(end))
+    val parts = patch.getJSONArray("parts")
+    val result = ByteArrayOutputStream(bytes.size)
+    result.write(bytes, 0, start)
+    val limit = EDIT_LIMIT - (bytes.size - end)
+    for (i in 0 until parts.length()) {
+        when (val part = parts.get(i)) {
+            is String -> {
+                val text = part.encodeToByteArray(throwOnInvalidSequence = true)
+                require(text.size <= limit - result.size())
+                result.write(text)
+            }
+            is JSONObject -> {
+                val from = part.get("start") as Int
+                val to = part.get("end") as Int
+                require(from <= to && boundary(from) && boundary(to) && to - from <= limit - result.size())
+                result.write(bytes, from, to - from)
+            }
+            else -> error("Invalid rule edit")
+        }
+    }
+    result.write(bytes, end, bytes.size - end)
+    require(result.size() in 1..EDIT_LIMIT)
+    return result.toString("UTF-8")
+}
+
 internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObject> {
     require(source.isNotBlank() && source.length <= EDIT_LIMIT)
     val bytes = source.encodeToByteArray(throwOnInvalidSequence = true)
@@ -735,6 +814,47 @@ internal class ProfileInspector internal constructor(application: Application, p
         feedback = if (draft == null) "配置不是有效的 UTF-8 文本。" else "仅编辑当前会话，不修改原文件。"
     }
 
+    var rulePage by mutableStateOf<RulePage?>(null)
+        private set
+
+    fun loadRules(offset: Int = 0, from: RulePage? = null) = work {
+        val old = profile ?: return@work
+        val source = draft ?: return@work
+        if (old.format != 0 || comparison != null || Tunnel.session != null) return@work
+        if (from == null && offset != 0) return@work
+        if (from != null && (from !== rulePage || from.source !== source ||
+            (offset != from.next && offset != from.offset - FIELD_PAGE_SIZE))) return@work
+        val page = withContext(Dispatchers.Default) {
+            try { RulePage.read(source, offset) }
+            catch (_: Exception) { throw InputFailure("无法定位规则。请在源文本中编辑，或改用逐行规则列表。") }
+        }
+        if (profile === old && draft === source && Tunnel.session == null) rulePage = page
+    }
+
+    fun editRule(page: RulePage, action: RuleAction, index: Int, input: String = "") = work {
+        val old = profile ?: return@work
+        fun current() = old === profile && old.format == 0 && page === rulePage && draft === page.source &&
+            comparison == null && Tunnel.session == null
+        if (!current()) throw InputFailure("草稿已变化，请重新读取规则列表。")
+        val updated = withContext(Dispatchers.Default) {
+            try {
+                val next = page.edit(action, index, input)
+                val focus = when (action) {
+                    RuleAction.Move -> input.toInt()
+                    RuleAction.Delete -> minOf(index, (page.total - 2).coerceAtLeast(0))
+                    else -> index
+                }
+                RulePage.read(next, focus / FIELD_PAGE_SIZE * FIELD_PAGE_SIZE)
+            } catch (_: Exception) { throw InputFailure("规则无效、未变化或无法安全修改，草稿已保留。") }
+        }
+        if (!current()) throw InputFailure("草稿已变化，请重新读取规则列表。")
+        previousFieldDraft = page.source
+        fieldPage = null
+        draft = updated.source
+        rulePage = updated
+        feedback = "规则已写入草稿，请校验并比较。"
+    }
+
     private var previousFieldDraft by mutableStateOf<String?>(null)
     val canUndoField: Boolean get() = previousFieldDraft != null && draft != null && !busy && Tunnel.session == null
 
@@ -751,6 +871,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             return
         }
         fieldPage = null
+        rulePage = null
         previousFieldDraft = null
         draft = value
         feedback = if (value == null) "已放弃编辑。" else "仅编辑当前会话，不修改原文件。"
@@ -783,6 +904,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
         if (profile !== old || draft != source || comparison != null || Tunnel.session != null) return@work
         fieldPage = null
+        rulePage = null
         previousFieldDraft = source
         draft = next
         feedback = "已更新草稿，请校验并比较。"
@@ -808,6 +930,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         candidate = next
         comparison = diff
         fieldPage = null
+        rulePage = null
         previousFieldDraft = null
         draft = null
         feedback = "配置已校验，等待确认。仅替换当前会话配置。"
