@@ -258,7 +258,12 @@ click_label() {
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
 app=$!
-window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1)
+# The first window is still being destroyed, which can abort a tree query.
+for attempt in {1..5}; do
+  window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1) &&
+    [[ -n $window ]] && break
+  sleep .5
+done
 xdotool windowactivate --sync "$window"
 # Startup checkpoints the reviewed bytes. Editing requires a closed listener.
 cmp "$managed/last-applied.yaml" default.yaml
