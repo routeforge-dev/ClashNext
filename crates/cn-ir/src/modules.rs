@@ -215,13 +215,14 @@ fn parse_surge(input: &str, overrides: &BTreeMap<String, String>) -> Result<Modu
             profile.push_str(line);
             profile.push('\n');
         }
-        profile.push_str("FINAL,DIRECT\n");
+        // The profile importer needs a nonempty rule list, not a fallback.
+        if rule_lines.is_empty() { profile.push_str("FINAL,DIRECT\n"); }
         let ir = crate::surge::import_surge_conf(&profile).map_err(|e| ImportError {
             path: format!("module {}", e.path),
             reason: e.reason,
         })?;
         rules = ir.rules;
-        rules.pop(); // the synthetic FINAL
+        if rule_lines.is_empty() { rules.clear(); }
         hosts = ir.dns.hosts;
     }
 
@@ -605,6 +606,19 @@ mod tests {
         assert!(substitute("{{{name}}}{{{name}}}suffix", &args).is_err());
         assert!(substitute("{{{name}}}{{{name}}}{{{name}}}", &args).is_err());
         assert_eq!(substitute("{{{name}}}{{{name}}}", &args).unwrap().len(), MAX_MODULE_BYTES);
+    }
+
+    #[test]
+    fn preserve_explicit_terminal_rules_and_never_inject_a_hosts_only_fallback() {
+        for terminal in ["FINAL", "MATCH"] {
+            let module = parse(&format!("[Rule]\nDOMAIN,a.test,DIRECT\n{terminal},REJECT"), &BTreeMap::new()).unwrap();
+            assert_eq!(module.rules.iter().map(RuleSpec::to_clash_line).collect::<Vec<_>>(),
+                ["DOMAIN,a.test,DIRECT", "MATCH,REJECT"]);
+            assert!(parse(&format!("[Rule]\n{terminal},REJECT\nDOMAIN,a.test,DIRECT"), &BTreeMap::new()).is_err());
+        }
+        let hosts = parse("[Host]\nlocal.example = 192.0.2.3", &BTreeMap::new()).unwrap();
+        assert_eq!(hosts.hosts["local.example"], "192.0.2.3");
+        assert!(hosts.rules.is_empty());
     }
 
     #[test]
