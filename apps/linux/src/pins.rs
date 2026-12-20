@@ -67,6 +67,24 @@ impl Scope {
         profile::read(self.source.as_deref().ok_or(UNAVAILABLE)?)
     }
 
+    pub(crate) fn module_dir(&self, base: &[u8]) -> Result<PathBuf, &'static str> {
+        let invalid = "模块目录必须为当前用户独占的私有目录。";
+        if self.source.is_some() && self.read_source()?.as_slice() != base {
+            return Err("来源已变化，请关闭模块库并重新读取配置。");
+        }
+        let dir = match &self.path {
+            Some(path) => path.with_extension("modules"),
+            None => dns::path()?.with_file_name(format!("session-{:x}.modules", Sha256::digest(base))),
+        };
+        DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| invalid)?;
+        let meta = dir.symlink_metadata().map_err(|_| invalid)?;
+        if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() }
+            || self.source.as_deref().and_then(Path::parent) == Some(dir.canonicalize().map_err(|_| invalid)?.as_path()) {
+            return Err(invalid);
+        }
+        Ok(dir)
+    }
+
     fn lock(&self) -> Result<SettingsLock, &'static str> {
         let path = self.path.as_deref().ok_or("会话副本不能保存手选。")?;
         DirBuilder::new().recursive(true).mode(0o700).create(path.parent().ok_or(UNAVAILABLE)?)
@@ -254,6 +272,67 @@ mod tests {
         let path = dir.join(name);
         let scope = Scope::in_dir(kind, Some(&path), dir).unwrap();
         Pins::load(Arc::new(scope), ir).unwrap()
+    }
+
+    #[test]
+    fn local_module_review_binds_source_collection_and_private_render_without_live_edits() {
+        use crate::profile::modules::{Change::*, Library, Reply, Review};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("base.yaml");
+        let base = Arc::new(b"secret: private-key\nrules: ['MATCH,REJECT']\n".to_vec());
+        fs::write(&path, &*base).unwrap();
+        let scope = Arc::new(Scope::in_dir(Kind::File, Some(&path), dir.path()).unwrap());
+        let managed = Scope::in_dir(Kind::Managed, Some(&path), dir.path()).unwrap();
+        let root = scope.module_dir(&base).unwrap();
+        assert_ne!(root, managed.module_dir(&base).unwrap());
+        assert_eq!(root.metadata().unwrap().mode() & 0o777, 0o700);
+        let file = root.join("modules.json");
+        let load = || {
+            let Reply::Listed(library) = Library::load(scope.clone(), base.clone()).unwrap() else { panic!() };
+            library
+        };
+        let preview = |library: Arc<Library>, change: crate::profile::modules::Change, source: &str, args: &str| {
+            let raw = change.raw(source, args).unwrap();
+            let Reply::Reviewed(review) = library.preview(change, raw).unwrap() else { panic!() };
+            review
+        };
+        let save = |review: Arc<Review>| {
+            let Reply::Listed(library) = review.confirm().unwrap() else { panic!() };
+            library
+        };
+        let add = preview(load(), Add, "#!arguments=policy:DIRECT\n[Rule]\nDOMAIN,private.test,{{{policy}}}\n[Script]\nignored", r#"[["policy","REJECT"]]"#);
+        assert!(!file.exists());
+        assert!(!format!("{add:?} {}", add.report).contains("private"));
+        let saved = save(add);
+        assert_eq!(saved.report["entries"][0]["enabled"], false);
+        assert_eq!(saved.report["entries"][0]["arguments"], 1);
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+        let old = preview(saved.clone(), Remove(0), "", "");
+        let active = save(preview(load(), Enable(0, true), "", ""));
+        assert!(old.confirm().is_err());
+        assert!(saved.preview(Remove(0), Remove(0).raw("", "").unwrap()).is_err());
+        let render = preview(active, Render, "", "");
+        let Reply::Rendered(approval, bytes) = render.confirm().unwrap() else { panic!() };
+        assert!(std::str::from_utf8(&bytes).unwrap().contains("DOMAIN,private.test,REJECT"));
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("ignored"));
+        approval.check(&bytes).unwrap();
+        assert!(approval.check(&base).is_err());
+        let updated = save(preview(load(), Update(0), "[Rule]\nDOMAIN,new.test,DIRECT", ""));
+        assert_eq!(updated.report["entries"][0]["enabled"], true);
+        assert!(approval.check(&bytes).is_err());
+        let second = save(preview(updated, Add, "[Rule]\nMATCH,DIRECT", ""));
+        let moved = save(preview(second, Move(0, 1), "", ""));
+        assert_eq!(moved.report["entries"][1]["enabled"], true);
+        let removed = save(preview(moved, Remove(1), "", ""));
+        assert_eq!(removed.report["entries"].as_array().unwrap().len(), 1);
+        let restored = save(preview(removed, Rollback, "", ""));
+        assert_eq!(restored.report["entries"][1]["enabled"], true);
+        assert_eq!(fs::read(&path).unwrap(), *base);
+        let pending = preview(restored, Enable(1, false), "", "");
+        let before = fs::read(&file).unwrap();
+        fs::write(&path, b"rules: []").unwrap();
+        assert!(pending.confirm().is_err());
+        assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[tokio::test]

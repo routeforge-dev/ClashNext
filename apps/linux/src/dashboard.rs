@@ -1,4 +1,5 @@
 use crate::dns;
+use crate::profile::modules::{self, Change as ModuleChange, Reply as ModuleReply};
 use crate::pins::{self, Kind, Pins, Scope};
 use crate::{desktop, listener::Listener, profile, service, system_proxy, tun_client};
 use cn_client::RuntimeSnapshotV2;
@@ -62,7 +63,22 @@ fn start_allowed(reading: bool, draft: Option<&Draft>, preview: bool, starting: 
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Editor { Source, Fields, Rules }
+enum Editor { Source, Fields, Rules, Modules }
+
+#[derive(Clone)]
+struct ModuleInput(text_editor::Action);
+
+impl std::fmt::Debug for ModuleInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModuleInput") }
+}
+
+struct ModuleDraft {
+    library: Arc<modules::Library>,
+    content: text_editor::Content,
+    arguments: String,
+    review: Option<Arc<modules::Review>>,
+    candidate: Option<Arc<Vec<u8>>>,
+}
 
 #[derive(Clone, Copy, Debug)]
 enum RuleAction {
@@ -172,6 +188,7 @@ impl RuleDraft {
 
 enum Draft {
     Rules(RuleDraft),
+    Modules(ModuleDraft),
     Source { content: text_editor::Content, initial: String },
     Setting(&'static str, String),
     Fields { offset: usize, page: Arc<cn_ir::edit::FieldPage>, index: usize, value: String },
@@ -450,6 +467,13 @@ enum Message {
     Path(String),
     OpenEditor(Editor),
     EditorRefreshed(Editor, Result<profile::Managed, &'static str>),
+    ModuleInput(ModuleInput),
+    ModuleArguments(sync::Field),
+    ModulePreview(Arc<modules::Library>, ModuleChange),
+    ModuleConfirm(Arc<modules::Review>),
+    ModuleCancel,
+    ModuleReload,
+    ModuleResult(Result<ModuleReply, &'static str>),
     RuleLoaded(Option<Arc<()>>, RuleResult),
     RuleInput(Arc<()>, sync::Field),
     Rule(Arc<()>, RuleAction),
@@ -1036,6 +1060,12 @@ impl Dashboard {
         match editor {
             Editor::Source => self.update(Message::BeginEdit),
             Editor::Fields => self.update(Message::LoadFields(0)),
+            Editor::Modules => {
+                let (format, base) = self.edit_base();
+                if format != "clash" { return Task::none(); }
+                let scope = self.pins.scope.clone();
+                self.module_task(move || modules::Library::load(scope, base))
+            }
             Editor::Rules => {
                 let (format, bytes) = self.edit_base();
                 if format != "clash" { return Task::none(); }
@@ -1047,6 +1077,15 @@ impl Dashboard {
                 }, |result| Message::RuleLoaded(None, result))
             }
         }
+    }
+
+    fn module_task(&mut self, operation: impl FnOnce() -> Result<ModuleReply, &'static str> + Send + 'static) -> Task<Message> {
+        self.profile_report.clear();
+        self.reading = true;
+        self.preview = None;
+        Task::perform(async move {
+            tokio::task::spawn_blocking(operation).await.unwrap_or(Err("模块操作未确认，请重新读取。"))
+        }, Message::ModuleResult)
     }
 
     fn rules_ready(&self) -> bool {
@@ -1466,6 +1505,74 @@ impl Dashboard {
                     Err(error) => self.profile_report = error.into(),
                 }
             }
+            Message::ModuleReload if self.rules_ready() && matches!(self.draft, Some(Draft::Modules(_))) => {
+                return self.begin_editor(Editor::Modules);
+            }
+            Message::ModuleInput(ModuleInput(edit)) if self.rules_ready() => {
+                if let Some(Draft::Modules(draft)) = &mut self.draft {
+                    if draft.review.is_none() {
+                        draft.content.perform(edit);
+                        self.profile_report.clear();
+                    }
+                }
+            }
+            Message::ModuleArguments(sync::Field(arguments)) if self.rules_ready() => {
+                if let Some(Draft::Modules(draft)) = &mut self.draft {
+                    if draft.review.is_none() {
+                        draft.arguments = arguments;
+                        self.profile_report.clear();
+                    }
+                }
+            }
+            Message::ModulePreview(library, change) if self.rules_ready() => {
+                let Some(Draft::Modules(draft)) = &self.draft else { return Task::none(); };
+                if draft.review.is_some() || !Arc::ptr_eq(&library, &draft.library) { return Task::none(); }
+                let source = if matches!(change, ModuleChange::Add | ModuleChange::Update(_)) {
+                    draft.content.text()
+                } else { String::new() };
+                match change.raw(&source, &draft.arguments) {
+                    Ok(raw) => return self.module_task(move || library.preview(change, raw)),
+                    Err(note) => self.profile_report = note.into(),
+                }
+            }
+            Message::ModuleConfirm(review) if self.rules_ready() => {
+                if let Some(Draft::Modules(draft)) = &self.draft {
+                    if draft.candidate.is_none() && draft.review.as_ref().is_some_and(|r| Arc::ptr_eq(r, &review)) {
+                        return self.module_task(move || review.confirm());
+                    }
+                }
+            }
+            Message::ModuleCancel if self.rules_ready() => {
+                if let Some(Draft::Modules(draft)) = &mut self.draft {
+                    draft.candidate = None;
+                    draft.review = None;
+                    self.preview = None;
+                    self.profile_report.clear();
+                }
+            }
+            Message::ModuleResult(result) => {
+                self.reading = false;
+                match result {
+                    Ok(ModuleReply::Listed(library)) => {
+                        if self.draft.is_some() { self.profile_report = "已重新读取模块库，当前会话未改变。".into(); }
+                        self.draft = Some(Draft::Modules(ModuleDraft {
+                            library, content: text_editor::Content::new(), arguments: String::new(), review: None, candidate: None,
+                        }));
+                    }
+                    Ok(ModuleReply::Reviewed(review)) => {
+                        if let Some(Draft::Modules(draft)) = &mut self.draft { draft.review = Some(review); }
+                    }
+                    Ok(ModuleReply::Rendered(review, bytes)) => {
+                        if let Some(Draft::Modules(draft)) = &mut self.draft {
+                            if draft.review.as_ref().is_some_and(|r| Arc::ptr_eq(r, &review)) {
+                                draft.candidate = Some(bytes);
+                                self.profile_report = "离线候选已生成，尚未应用。".into();
+                            }
+                        }
+                    }
+                    Err(note) => self.profile_report = note.into(),
+                }
+            }
             Message::RuleLoaded(version, result) => {
                 self.reading = false;
                 if !self.rules_ready() { return Task::none(); }
@@ -1673,6 +1780,7 @@ impl Dashboard {
                 enum Input {
                     File(PathBuf),
                     Text(Arc<Vec<u8>>),
+                    Modules(Arc<modules::Review>, Arc<Vec<u8>>),
                     Setting(String, String),
                 }
                 self.preview = None;
@@ -1686,6 +1794,10 @@ impl Dashboard {
                             }
                         }
                     }
+                    Some(Draft::Modules(draft)) => match (&draft.review, &draft.candidate) {
+                        (Some(review), Some(bytes)) => Input::Modules(review.clone(), bytes.clone()),
+                        _ => return Task::none(),
+                    },
                     Some(Draft::Rules(draft)) => {
                         if !draft.input.is_empty() || draft.page.bytes == self.edit_base().1 {
                             self.profile_report = "请先完成规则修改。".into();
@@ -1710,6 +1822,10 @@ impl Dashboard {
                         tokio::task::spawn_blocking(move || {
                             let (fmt, bytes, scope) = match input {
                                 Input::Text(bytes) => (old.0, bytes, draft_scope),
+                                Input::Modules(review, bytes) => {
+                                    review.check(&bytes)?;
+                                    ("clash", bytes, draft_scope)
+                                }
                                 Input::Setting(key, value) => (base.0, Arc::new(setting_candidate(&base, &key, &value)?), draft_scope),
                                 Input::File(path) => {
                                     let scope = Scope::open(kind, Some(&path))?;
@@ -1749,11 +1865,19 @@ impl Dashboard {
                     self.reading = true;
                     let runtime = self.runtime.clone();
                     let managed = self.draft.as_ref().and(self.managed.clone());
+                    let module_review = match &self.draft {
+                        Some(Draft::Modules(draft)) => draft.review.clone(),
+                        _ => None,
+                    };
                     let settings = self.settings.clone();
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 let source = &review.source;
+                                // Retry of an already committed file is checked by the managed revision instead.
+                                if let Some(module) = module_review.filter(|_| !review.pending_save) {
+                                    module.check(&source.1)?;
+                                }
                                 let (config, ir) = settings.compose(source.0, &source.1)?;
                                 let choices = review.pins.for_review(&active, &runtime, &ir)?;
                                 if let Some(document) = managed {
@@ -2465,6 +2589,73 @@ impl Dashboard {
         actions.push(action(confirm, Tone::Primary, (ready && self.preview.is_some()).then_some(Message::Apply)))
     }
 
+    fn module_editor<'a>(&'a self, draft: &'a ModuleDraft, scope: &str) -> Column<'a, Message> {
+        use ModuleChange::*;
+        let ready = self.rules_ready();
+        let library = &draft.library;
+        let review = draft.review.as_ref();
+        let report = review.map(|r| &r.report).unwrap_or(&library.report);
+        let entries = report["entries"].as_array().expect("module library entries");
+        let preview = |change| ready.then(|| Message::ModulePreview(library.clone(), change));
+        let mut list = column![].spacing(6);
+        if entries.is_empty() { list = list.push(caption("模块库为空")); }
+        for (index, entry) in entries.iter().enumerate() {
+            let enabled = entry["enabled"] == true;
+            let digest = entry["digest"].as_str().unwrap_or_default();
+            let deferred: u64 = entry["deferred"].as_object().into_iter().flat_map(|map| map.values())
+                .filter_map(serde_json::Value::as_u64).sum();
+            let mut item = column![
+                caption(format!("{} · {} · SHA256 {:.16} · 参数 {} · 规则 {} · Hosts {}", index + 1,
+                    if enabled { "开启" } else { "关闭" }, digest, entry["arguments"], entry["rules"], entry["hosts"])),
+                caption(format!("重复规则 {} · Hosts 覆盖 {} · 未执行 {} · 未授权 MITM 域名 {}",
+                    entry["duplicate_rule_selectors"], entry["host_overrides"], deferred, entry["mitm_hostnames"]))
+            ].spacing(4);
+            if review.is_none() {
+                item = item.push(row![
+                    action(if enabled { "停用" } else { "启用" }, Tone::PanelChoice(enabled), preview(Enable(index, !enabled))),
+                    action("上移", Tone::Panel, index.checked_sub(1).and_then(|to| preview(Move(index, to)))),
+                    action("下移", Tone::Panel, (index + 1 < entries.len()).then(|| preview(Move(index, index + 1))).flatten()),
+                    action("替换", Tone::Panel, preview(Update(index))),
+                    action("移除", Tone::Panel, preview(Remove(index))),
+                ].spacing(6));
+            }
+            list = list.push(record(item));
+        }
+        let mut body = column![
+            heading("MODULES", "本地模块", 20),
+            caption(format!("{scope} · {} · 顺序靠后优先 · 仅规则和 Hosts", library.scope.label)),
+        ].spacing(8);
+        if let Some(pending) = review {
+            body = body.push(caption(format!("审阅 / {} / {} 项", pending.change.label(), entries.len())));
+        }
+        body = body.push(scrollable(list).height(if review.is_some() { 164 } else { 138 }));
+        if let Some(pending) = review {
+            if draft.candidate.is_some() {
+                body = body.push(self.draft_actions(Some(true)));
+                if ready { body = body.push(action("返回模块库", Tone::Panel, Some(Message::ModuleCancel))); }
+            } else {
+                let confirm = if matches!(pending.change, Render) { "确认生成候选" } else { "确认保存模块" };
+                body = body.push(row![action("取消审阅", Tone::Panel, ready.then_some(Message::ModuleCancel)),
+                    action(confirm, Tone::Primary, ready.then(|| Message::ModuleConfirm(pending.clone())))].spacing(8));
+            }
+        } else {
+            let mut args = input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &draft.arguments).secure(true);
+            let mut source = text_editor(&draft.content).height(94).font(CJK);
+            if ready {
+                args = args.on_input(|value| Message::ModuleArguments(sync::Field(value)));
+                source = source.on_action(|edit| Message::ModuleInput(ModuleInput(edit)));
+            }
+            body = body.push(caption("模块原文 · 导入或替换"))
+                .push(source).push(args)
+                .push(row![action("导入模块", Tone::Panel, preview(Add)),
+                    action("回滚模块库", Tone::Panel, (report["can_rollback"] == true).then(|| preview(Rollback)).flatten()),
+                    action("生成离线候选", Tone::Panel, preview(Render))].spacing(6))
+                .push(row![action("重新读取", Tone::Panel, ready.then_some(Message::ModuleReload)),
+                    action("关闭模块库", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))].spacing(6));
+        }
+        body.push(mono(&self.profile_report))
+    }
+
     fn rule_editor<'a>(&'a self, draft: &'a RuleDraft, scope: &str) -> Column<'a, Message> {
         let ready = self.rules_ready();
         let page = &draft.page;
@@ -2508,6 +2699,7 @@ impl Dashboard {
     fn profile(&self) -> Column<'_, Message> {
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
+        if let Some(Draft::Modules(draft)) = &self.draft { return self.module_editor(draft, scope); }
         if let Some(Draft::Fields { offset, page, index, value }) = &self.draft {
             let ready = !self.reading && self.offline();
             let field = &page.fields[*index];
@@ -2586,7 +2778,8 @@ impl Dashboard {
                 column![].push_maybe((self.source.0 == "clash").then(|| {
                     let ready = choose && self.offline();
                     column![row![action("选择配置字段", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Fields))),
-                        action("编辑规则列表", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Rules)))].spacing(8),
+                        action("编辑规则列表", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Rules))),
+                        action("本地模块", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Modules)))].spacing(8),
                         caption("配置副本 · 通用设置"), self.draft_settings()].spacing(4)
                 })),
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
