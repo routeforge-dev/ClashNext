@@ -274,7 +274,8 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'cron grants:', 'rule plans:'):
+    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:',
+                   'cron grants:', 'rule plans:', 'module library:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
@@ -336,6 +337,27 @@ def main():
     click('放弃编辑')
     app('已放弃编辑。')
     app('节点 1 · 策略组 2 · 规则 3')
+    click('本地模块', scroll=True)
+    app('模块总数 / 0')
+    click('导入模块')
+    fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                             n.get('class') == 'android.widget.EditText', 'source for local module'))
+    adb('shell', 'input', 'text', "'[Rule]'")
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+    adb('shell', 'input', 'text', 'DOMAIN,added.test,REJECT')
+    click('预览模块', scroll=True)
+    app('1 / 已停用')
+    click('确认保存模块库', scroll=True)
+    app('模块库已保存，当前配置未改变。')
+    click('启用 1', scroll=True)
+    app('1 / 已启用')
+    click('确认保存模块库', scroll=True)
+    click('生成离线候选')
+    click('确认生成候选', scroll=True)
+    click('保留当前配置', scroll=True)
+    page_feedback('Current profile retained')
+    app('节点 1 · 策略组 2 · 规则 3')
+    print('module editor UI: import disabled, explicit enable, render and decline kept the base profile', flush=True)
     exercise_managed_replacement(profile)
     fixture.choose('比较新配置', 'instrument-next.yaml')
     app('模式 rule → global')
