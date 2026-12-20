@@ -360,7 +360,9 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
-    if not re.search(r'\btun\d+:.*\bmtu 1380\b', adb('shell', 'ip', 'link', 'show')):
+    # API 35 denies netlink dumps to adb shell. Read Android's VPN LinkProperties instead.
+    links = adb('shell', 'dumpsys', 'connectivity')
+    if not re.search(r'InterfaceName:\s*tun\d+\b[^}]*?\bMTU:\s*1380\b', links, re.I):
         raise RuntimeError('Android VPN interface did not take the reviewed MTU')
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
