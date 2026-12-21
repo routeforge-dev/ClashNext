@@ -25,7 +25,7 @@ url.workspace = true
 zeroize = "1.8"
 cn-ir.workspace = true
 cn-rules.workspace = true
-cn-dataplane.workspace = true
+cn-dataplane = { workspace = true, features = ["module-library"] }
 cn-dns.workspace = true
 tokio.workspace = true
 

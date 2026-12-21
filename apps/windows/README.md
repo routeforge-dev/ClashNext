@@ -26,6 +26,8 @@ For a disconnected Clash profile, **编辑本次覆写 → 编辑规则列表** 
 
 In the same dialog, **重写检查** counts local mappings, URL, header and body rules in saved, enabled modules only. **试匹配** accepts one HTTP or HTTPS URL without credentials (up to 8192 UTF-8 bytes). It shows the predicted action and zero-based rule index, status or eligible rule counts without sending a request, opening mapped files or enabling HTTPS decryption.
 
+While disconnected, choose **配置 → 审阅重写并连接** to review the selected Clash profile and enabled module counts. Choose **授权并连接** only for traffic you own or are authorized to modify. This starts a local Mixed proxy for plaintext HTTP/1.x only, without turning on the system proxy, TUN or HTTPS decryption. A changed profile or library requires a new review. **刷新命中** reads actual hit counts. **暂停重写** and **恢复重写** keep the same snapshot. **断开并撤销授权** stops the proxy. Ordinary connections and restarts do not inherit permission.
+
 The policy and settings pages reread saved preferences when opened while disconnected, and the profile editor opens on the file as it is on disk. A file replaced outside the app must pass the import preview before it is edited. If the file is replaced while a draft is open, the draft is not saved and never overwrites or merges with the new file: discard it and reopen the editor or the managed copy.
 
 A saved managed version reads **已保存，待重连生效** until a connection starts with it. **已生效** appears only when the running session and `cn profile revisions` both report that version. A failed start shows **应用失败，未生效** and names the version that last took effect. The store keeps that version for `cn profile recover` and `cn profile rollback`.

@@ -25,7 +25,7 @@ Sources: [importers and overlays](../crates/cn-ir/src), [rule compiler](../crate
 
 The primary connection action uses the selected takeover method. **Takeover** determines which traffic reaches the engine. **Routing mode** (`rule`, `global`, `direct`) determines what the engine does with it. The [v3 snapshot](CLIENT-CONTRACT.md) separates `takeover.available`, active `takeover.mode`, actual `listen_addr` and routing `mode`. A request to connect is not proof of takeover. Older v2 snapshots do not establish capability availability.
 
-At this baseline the [runtime capabilities](../crates/cn-client/src/v2.rs) `modules`, `scripts` and `subscriptions` remain false on every host and edition. `rewrite` is true only when `cn proxy serve` is explicitly started with `--rewrite-module` ([#175](https://github.com/routeforge-dev/ClashNext/pull/175)); `mitm` is true only when `cn proxy serve` is explicitly started with `--mitm-ca-dir` and authorized `--mitm-host` patterns and MITM is enabled ([#177](https://github.com/routeforge-dev/ClashNext/pull/177)). `requests` and `path_probe` depend on the host.
+The [runtime capabilities](../crates/cn-client/src/v2.rs) `modules`, `scripts` and `subscriptions` remain false on every host and edition. `rewrite` indicates an active Mixed listener plan, not an offline review or a paused plan. `mitm` is true only when `cn proxy serve` is explicitly started with `--mitm-ca-dir` and authorized `--mitm-host` patterns and MITM is enabled ([#177](https://github.com/routeforge-dev/ClashNext/pull/177)). `requests` and `path_probe` depend on the host.
 
 | Native host | Local port and system proxy | Enhanced mode and authorization | Validation boundary |
 | --- | --- | --- | --- |
@@ -61,12 +61,12 @@ Sources: [HTTP head](../crates/cn-dataplane/src/http_head.rs), [telemetry](../cr
 
 | Target | Module import | Live behavior and entry points |
 | --- | --- | --- |
-| URL redirect (302) or reject | Parsed and compiled in ordered rewrite plans (`cn-ir::rewrite`, [#175](https://github.com/routeforge-dev/ClashNext/pull/175)). | Executed on cleartext HTTP/1.x when `cn proxy serve` is started with `--rewrite-module` (`capabilities.rewrite = true`). |
+| URL redirect (302/307) or reject | Parsed and compiled in ordered rewrite plans (`cn-ir::rewrite`, [#175](https://github.com/routeforge-dev/ClashNext/pull/175)). | Executed on cleartext HTTP/1.x with an active local Mixed plan. |
 | Request and response headers | Parsed and compiled for add/replace/delete operations with protected-header blocking. | Executed in order: Map Local → URL rewrite → request headers → policy routing → response headers. |
 | Body and JSON | Parsed and compiled for regex and JSON field rewrites. | Bounded response body/JSON rewrite (<= 1 MiB, fail-closed on invalid UTF-8/JSON or overflow) on cleartext HTTP/1.x. |
 | Map Local | Parsed and compiled for inline or file-backed local responses. | File-backed Map Local requires `--map-local-dir` and rejects path traversal or symlinks escaping that directory. |
 
-Cleartext HTTP/1.x rewrite and Map Local pipelines are verified end to end in CLI/dataplane tests ([#175](https://github.com/routeforge-dev/ClashNext/pull/175)). The opt-in HTTPS tunnel supports HTTP/1.x rewriting after upstream certificate verification, with same-origin retargets only. `cn rewrite inspect` and `cn rewrite test` validate local plans and preview URL matches without sending traffic. Native rewrite editors remain pending.
+Cleartext HTTP/1.x rewrite and Map Local pipelines are verified end to end in CLI/dataplane tests ([#175](https://github.com/routeforge-dev/ClashNext/pull/175)). The opt-in HTTPS tunnel supports HTTP/1.x rewriting after upstream certificate verification, with same-origin retargets only. `cn rewrite inspect` and `cn rewrite test` validate local plans and preview URL matches without sending traffic. All clients can review saved modules offline. Apple, Android, Windows and Linux can authorize a reviewed library for a local Mixed session and read aggregate hits. VPN/TUN traffic, including HarmonyOS VPN, is outside that grant. File maps require a separate CLI directory grant.
 
 ## F5. Scripts and permissions
 

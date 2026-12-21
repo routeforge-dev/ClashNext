@@ -1,6 +1,6 @@
 //! End-to-end tests for F4 HTTP/1.x URL/header/body rewrites and Map Local.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -12,6 +12,7 @@ use std::{
 };
 
 const WAIT: Duration = Duration::from_secs(10);
+const SECRET: &str = "private-controller-key";
 
 struct Daemon(Child);
 impl Drop for Daemon {
@@ -77,7 +78,10 @@ fn proxy_get(proxy: SocketAddr, url: &str, extra_headers: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn start_proxy(profile: &std::path::Path, extra_args: &[&str]) -> (Daemon, SocketAddr, SocketAddr) {
+fn start_proxy(
+    profile: &std::path::Path,
+    extra_args: &[&str],
+) -> (Daemon, SocketAddr, SocketAddr, Option<SocketAddr>) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
     cmd.args([
         "proxy",
@@ -93,8 +97,8 @@ fn start_proxy(profile: &std::path::Path, extra_args: &[&str]) -> (Daemon, Socke
     .args(extra_args)
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    let stdout = child.stdout.take().unwrap();
+    let mut daemon = Daemon(cmd.spawn().unwrap());
+    let stdout = daemon.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -107,7 +111,173 @@ fn start_proxy(profile: &std::path::Path, extra_args: &[&str]) -> (Daemon, Socke
     let doc: Value = serde_json::from_str(&ready).unwrap();
     let listen: SocketAddr = doc["listening"].as_str().unwrap().parse().unwrap();
     let control: SocketAddr = doc["control"].as_str().unwrap().parse().unwrap();
-    (Daemon(child), listen, control)
+    let http = doc["http_controller"].as_str().map(|s| s.parse().unwrap());
+    (daemon, listen, control, http)
+}
+
+fn assert_redacted(text: &str) {
+    assert!(!text.contains("private-") && !text.contains("http://127.0.0.1:"));
+}
+
+fn controller_cli(addr: SocketAddr, args: &[&str], secret: &str, error: Option<&str>) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(args)
+        .arg("--http-controller")
+        .arg(format!("http://{addr}"))
+        .args(["--secret", secret])
+        .output()
+        .unwrap();
+    let note = String::from_utf8_lossy(&out.stderr);
+    assert_redacted(&note);
+    assert_redacted(&String::from_utf8_lossy(&out.stdout));
+    if let Some(message) = error {
+        assert!(!out.status.success() && out.stdout.is_empty() && note.contains(message), "{note}");
+        return Value::Null;
+    }
+    assert!(out.status.success(), "{note}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn controller_http(addr: SocketAddr, method: &str, path: &str, body: &str, expected: u16) -> Value {
+    let mut stream = TcpStream::connect_timeout(&addr, WAIT).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {SECRET}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    assert_redacted(&raw);
+    let (head, payload) = raw.split_once("\r\n\r\n").unwrap();
+    assert_eq!(head.split_whitespace().nth(1).unwrap().parse::<u16>().unwrap(), expected);
+    if expected == 200 { serde_json::from_str(payload).unwrap() } else { Value::Null }
+}
+
+fn controlled_proxy(dir: &std::path::Path, origin: SocketAddr, allow: bool) -> (Daemon, SocketAddr, SocketAddr) {
+    let profile = dir.join("profile.yaml");
+    let module = dir.join("private-rules.sgmodule");
+    let assets = dir.join("private-assets");
+    fs::write(&profile, "mixed-port: 0\nrules: ['MATCH,DIRECT']\n").unwrap();
+    fs::create_dir(&assets).unwrap();
+    fs::write(assets.join("private-file.txt"), "private-mapped").unwrap();
+    fs::write(&module, format!(r#"[URL Rewrite]
+^http://{origin}/private-local - reject
+^http://{origin}/private-go http://{origin}/headers/private-final header
+[Header Rewrite]
+http-request ^http://{origin}/headers/ header-replace X-Client private-client
+http-response ^http://{origin}/headers/private-final header-replace X-Origin private-response
+http-response ^http://{origin}/headers/private-same header-replace X-Origin raw
+[Body Rewrite]
+http-response ^http://{origin}/headers/ private-input private-output
+[Map Local]
+^http://{origin}/private-local file="private-file.txt" data-type=text status-code=201
+"#)).unwrap();
+    let mut args = vec![
+        "--http-controller", "127.0.0.1:0", "--controller-secret", SECRET,
+        "--rewrite-module", module.to_str().unwrap(), "--map-local-dir", assets.to_str().unwrap(),
+    ];
+    if allow { args.push("--allow-rewrite-control"); }
+    let (daemon, proxy, _, http) = start_proxy(&profile, &args);
+    (daemon, proxy, http.unwrap())
+}
+
+#[test]
+fn loading_a_module_does_not_authorize_rewrite_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = spawn_echo_origin();
+    let (_daemon, proxy, addr) = controlled_proxy(dir.path(), origin, false);
+    controller_cli(addr, &["rewrite", "status"], SECRET, Some("403"));
+    controller_cli(addr, &["rewrite", "set", "--enabled", "false", "--generation", "1"], SECRET, Some("403"));
+    let mapped = proxy_get(proxy, &format!("http://{origin}/private-local"), "");
+    assert!(mapped.starts_with("HTTP/1.1 201") && mapped.ends_with("private-mapped"));
+}
+
+#[test]
+fn authorized_rewrite_session_tracks_real_changes_across_pause_and_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = spawn_echo_origin();
+    let (_daemon, proxy, addr) = controlled_proxy(dir.path(), origin, true);
+    let status = || controller_cli(addr, &["rewrite", "status"], SECRET, None);
+    let set = |enabled: &str, generation: &str, error: Option<&str>| {
+        controller_cli(addr, &["rewrite", "set", "--enabled", enabled, "--generation", generation], SECRET, error)
+    };
+    let snapshot = |enabled: bool| {
+        let doc = controller_cli(addr, &["status", "--json"], SECRET, None);
+        assert_eq!(doc["capabilities"]["rewrite"], enabled);
+    };
+    let report = |enabled: bool, generation: u64, mapped: u64, forwarded: u64| json!({
+        "enabled": enabled, "generation": generation,
+        "counts": {"map_local":1, "url":2, "header":3, "body":1},
+        "hits": {"map_local":mapped, "url":forwarded, "request_headers":forwarded,
+                 "response_headers":forwarded, "response_body":forwarded}
+    });
+    controller_cli(addr, &["rewrite", "status"], "private-wrong", Some("401"));
+    controller_cli(addr, &["rewrite", "set", "--enabled", "false", "--generation", "1"], "private-wrong", Some("401"));
+    controller_cli(addr, &["rewrite", "status"], "private-key\r\ninvalid", Some("--secret"));
+    controller_cli(addr, &["rewrite", "set", "--generation", "1"], SECRET, Some("--enabled"));
+    for body in [
+        r#"{"enabled":false,"generation":1,"path":"private-rules.sgmodule"}"#,
+        r#"{"enabled":false,"generation":1,"map_local_dir":"private-assets"}"#,
+        r#"{"enabled":false}"#,
+        r#"{"enabled":"false","generation":1}"#,
+        r#"{"enabled":false,"generation":-1}"#,
+        r#"[false,1]"#,
+    ] {
+        controller_http(addr, "PATCH", "/v2/rewrite", body, 400);
+    }
+    controller_http(addr, "GET", "/v2/rewrite?path=private-file", "", 400);
+    controller_http(addr, "GET", "/v2/rewrite", r#"{"path":"private-file"}"#, 400);
+    let initial = report(true, 1, 0, 0);
+    assert_eq!(controller_http(addr, "GET", "/v2/rewrite", "", 200), initial);
+    assert_eq!(status(), initial);
+    assert_eq!(set("true", "1", None), initial);
+    snapshot(true);
+
+    let get = |path: &str, headers: &str| proxy_get(proxy, &format!("http://{origin}{path}"), headers);
+    let local = "/private-local?private-query";
+    let mapped = || {
+        let response = get(local, "");
+        assert!(response.starts_with("HTTP/1.1 201") && response.ends_with("private-mapped"));
+    };
+    let headers = "X-Client: private-original\r\nX-Test: private-input\r\n";
+    let forwarded = || {
+        let response = get("/private-go", headers);
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("X-Origin: private-response"));
+        assert!(body.starts_with("GET /headers/private-final HTTP/1.1\r\n"));
+        assert!(body.contains("X-Client: private-client\r\n"));
+        assert!(body.contains("X-Test: private-output\r\n"));
+    };
+    mapped(); // Map Local wins over the matching URL reject.
+    assert_eq!(status(), report(true, 1, 1, 0));
+    forwarded();
+    let same = get("/headers/private-same", "X-Client: private-client\r\n");
+    assert!(same.contains("X-Origin: raw\r\n") && same.contains("X-Client: private-client\r\n"));
+    assert_eq!(status(), report(true, 1, 1, 1));
+
+    let paused = report(false, 2, 1, 1);
+    assert_eq!(set("false", "1", None), paused);
+    set("true", "1", Some("409"));
+    assert_eq!(set("false", "2", None), paused);
+    snapshot(false);
+    assert!(get(local, "").ends_with("hello /private-local?private-query"));
+    assert!(get("/private-go", headers).ends_with("hello /private-go"));
+    let plain = get("/headers/private-final", headers);
+    assert!(plain.contains("X-Origin: raw\r\n") && plain.contains(headers));
+    assert_eq!(status(), paused);
+
+    assert_eq!(set("true", "2", None), report(true, 3, 1, 1));
+    snapshot(true);
+    mapped();
+    forwarded();
+    let mut expected = report(true, 3, 2, 2);
+    let request_only = get("/headers/private-same", "X-Client: private-original\r\n");
+    assert!(request_only.contains("X-Client: private-client\r\n"));
+    expected["hits"]["request_headers"] = json!(3);
+    assert_eq!(status(), expected);
+    assert_eq!(controller_http(addr, "GET", "/v2/rewrite", "", 200), expected);
 }
 
 #[test]
@@ -225,7 +395,7 @@ http-response ^http://{origin}/text hello world\n\
     )
     .unwrap();
 
-    let (_daemon, proxy, control) = start_proxy(
+    let (_daemon, proxy, control, _) = start_proxy(
         &profile,
         &[
             "--rewrite-module",

@@ -970,6 +970,85 @@ class FixtureInstrumentation : Instrumentation() {
             }
             check(library.list().revision == active.revision && Tunnel.session == null)
             android.util.Log.i("ClashNextVPN", "module rewrite: offline counts, redaction, invalid input and stale revision verified")
+            if (filename == "inspector-smoke.yaml") {
+                val rendered = Profile(0, result.encodeToByteArray(), org.json.JSONObject(), sourceId = source.sourceId,
+                    moduleBase = source.bytes)
+                val saved = save(moduleImport(0, "[Map Local]\n/session$ data=first status-code=201", ""))
+                val reviewed = ModuleLibrary(root, rendered)
+                check(reviewed.list().revision == saved.revision)
+                val runtime = RuntimePreferences(root).compose(rendered)
+                check(!runtime.bytes.contentEquals(source.bytes))
+                fun <T> connected(block: (Session, Int) -> T): T {
+                    val session = Session(rendered, local = true)
+                    val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
+                        runtime.dnsEnabled, 0, runtime.selections.data), runtime)
+                    try {
+                        val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
+                        session.verifyStartup(runtime, snapshot)
+                        val address = snapshot.getJSONObject("takeover").getString("listen_addr")
+                        return block(session, address.substringAfterLast(':').toInt())
+                    } finally { session.closeHandle() }
+                }
+                fun expect(port: Int, body: String) {
+                    java.net.Socket("127.0.0.1", port).use { socket ->
+                        socket.soTimeout = 3000
+                        val request = "GET http://127.0.0.1:1/session HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(request.encodeToByteArray())
+                        val reply = socket.getInputStream().bufferedReader().readText()
+                        check(reply.startsWith("HTTP/1.1 201 ") && reply.endsWith("\r\n\r\n$body"))
+                    }
+                }
+                // The listener records a hit after finishing the response, potentially just after EOF.
+                fun awaitHit(session: Session, expected: Long): RewriteState {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 1000
+                    var state = session.rewriteStatus()
+                    while (state.mappedHits < expected && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        android.os.SystemClock.sleep(10)
+                        state = session.rewriteStatus()
+                    }
+                    check(state.mappedHits == expected)
+                    return state
+                }
+                val previous = connected { session, port ->
+                    val idle = session.rewriteStatus()
+                    check(!idle.enabled && !idle.rules.available)
+                    check(runCatching { ModuleLibrary(root, profile("other")).reviewRewrite(idle) }.isFailure)
+                    val review = reviewed.reviewRewrite(idle)
+                    check(review.rules == RewriteRules(1, 0, 0, 0) && !session.rewriteStatus().enabled)
+                    val loaded = session.activateRewrite(review)
+                    check(loaded.enabled && loaded.generation != idle.generation && loaded.mappedHits == 0L)
+                    check(runCatching { session.activateRewrite(review) }.exceptionOrNull() is SettingsConflict)
+                    expect(port, "first")
+                    val hit = awaitHit(session, 1)
+                    check("本地映射 1 / 网址 0" in hit.hits && "请求头 0 / 响应头 0 / 响应正文 0" in hit.hits)
+                    val staleReview = reviewed.reviewRewrite(hit)
+                    save(moduleImport(0, "[Map Local]\n/session$ data=second status-code=201", ""))
+                    check(runCatching { session.activateRewrite(staleReview) }.exceptionOrNull() is SettingsConflict)
+                    expect(port, "first")
+                    val retained = awaitHit(session, 2)
+                    check(retained.generation == hit.generation)
+                    val reloaded = session.activateRewrite(reviewed.reviewRewrite(retained))
+                    check(reloaded.generation != retained.generation && reloaded.mappedHits == 0L)
+                    check(runCatching { session.revokeRewrite(retained) }.exceptionOrNull() is SettingsConflict)
+                    expect(port, "second")
+                    val revoked = session.revokeRewrite(awaitHit(session, 1))
+                    check(!revoked.enabled && !revoked.rules.available && revoked.mappedHits == 0L)
+                    check(!session.rewriteStatus().enabled)
+                    val restart = reviewed.reviewRewrite(revoked)
+                    check(session.activateRewrite(restart).enabled)
+                    restart
+                }
+                check(runCatching { previous.before.session.rewriteStatus() }.isFailure)
+                connected { session, _ ->
+                    check(runCatching { session.activateRewrite(previous) }.isFailure)
+                    val idle = session.rewriteStatus()
+                    check(!idle.enabled && !idle.rules.available && idle.mappedHits == 0L)
+                    val fresh = reviewed.reviewRewrite(idle)
+                    session.stopping = true
+                    check(runCatching { session.activateRewrite(fresh) }.isFailure)
+                }
+                android.util.Log.i("ClashNextVPN", "session rewrite: loopback hits, stale review, reload, revoke and restart verified")
+            }
         } finally { root.deleteRecursively() }
     }
 

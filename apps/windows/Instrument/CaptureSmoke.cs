@@ -752,6 +752,115 @@ public sealed partial class MainWindow
         if (!rewrite.Result.Text.Contains("已启用模块 0") || !rewrite.Result.Text.Contains("本地映射 0"))
             throw new InvalidDataException("Disabled module still inspected");
         Console.WriteLine("module-rewrite: themed controls, offline counts, map local, forward, rejection, redaction and stale results passed");
+
+        await Save("update", 1, "[Map Local]\n^http://127[.]0[.]0[.]1:[0-9]+/local data=private status-code=201");
+        await Save("enable", 1);
+        bool reviewed = false;
+        await ReviewRewriteStart(summary =>
+        {
+            reviewed = summary.Contains("本地映射 1") && summary.Contains("HTTP/1.x") &&
+                !summary.Contains("private") && !summary.Contains("127[") && !summary.Contains(ModuleDirectory);
+            return Task.FromResult(false);
+        });
+        if (!reviewed || runtime.Running || runtime.CanControlRewrites) throw new InvalidDataException("Cancelled rewrite start");
+        var reviewedSource = selections;
+        try
+        {
+            await ReviewRewriteStart(async _ => { await PickProfile(fixture); return true; });
+            throw new Exception("Rewrite approval survived source reselection");
+        }
+        catch (InvalidOperationException) when (!ReferenceEquals(reviewedSource, selections)) { }
+        if (runtime.Running) throw new InvalidDataException("Replaced source launched");
+        // Change only a non-rewrite module: matching rule counts alone cannot authorize a different library.
+        try
+        {
+            await ReviewRewriteStart(async _ => { await Save("enable", 0); return true; });
+            throw new Exception("Stale library launched");
+        }
+        catch (EndOfStreamException) { }
+        if (runtime.Running || runtime.CanControlRewrites) throw new InvalidDataException("Stale grant retained");
+        await ExerciseRewriteSession();
+    }
+
+    private async Task ExerciseRewriteSession()
+    {
+        using var origin = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        origin.Start();
+        async Task Request(bool mapped)
+        {
+            using var deadline = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var token = deadline.Token;
+            var proxy = System.Net.IPEndPoint.Parse(runtime.Listener!);
+            using var client = new System.Net.Sockets.TcpClient();
+            await client.ConnectAsync(proxy.Address, proxy.Port, token);
+            using var stream = client.GetStream();
+            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                $"GET http://{origin.LocalEndpoint}/local HTTP/1.1\r\nHost: {origin.LocalEndpoint}\r\nConnection: close\r\n\r\n"), token);
+            if (!mapped)
+            {
+                using var incoming = await origin.AcceptTcpClientAsync(token);
+                using var upstream = incoming.GetStream();
+                using var reader = new StreamReader(upstream, leaveOpen: true);
+                while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+                await upstream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin"u8.ToArray(), token);
+            }
+            using var response = new StreamReader(stream);
+            var text = await response.ReadToEndAsync(token);
+            if (!text.StartsWith(mapped ? "HTTP/1.1 201 " : "HTTP/1.1 200 ") ||
+                !text.EndsWith(mapped ? "\r\n\r\nprivate" : "\r\n\r\norigin") || origin.Pending())
+                throw new InvalidDataException("Unexpected rewrite response or origin contact");
+        }
+
+        await ReviewRewriteStart(_ => Task.FromResult(true));
+        Surface.UpdateLayout();
+        if (runtime.Rewrites is not { Enabled: true, MapLocal: 0 } initial || LocalModules.IsEnabled ||
+            !RewriteState.Text.Contains("实际命中 / 本地映射 0") || !StopRewrite.IsEnabled)
+            throw new InvalidDataException("Unconfirmed rewrite startup");
+        await Request(true);
+        await ClickRewriteButton(RefreshRewrite);
+        if (!RewriteState.Text.Contains("实际命中 / 本地映射 1") || RewriteState.Text.Contains("private"))
+            throw new InvalidDataException("Incorrect live hit count");
+        await ClickRewriteButton(ToggleRewrite);
+        if (runtime.Rewrites is not { Enabled: false } || !RewriteState.Text.Contains("已暂停"))
+            throw new InvalidDataException("Pause not confirmed");
+        try { await runtime.SetRewrites(true, initial.Generation); throw new Exception("Stale resume accepted"); }
+        catch (System.Net.Http.HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.Conflict) { }
+        PaintControls();
+        if (ToggleRewrite.IsEnabled) throw new InvalidDataException("Conflicting rewrite change silently rebased");
+        await Request(false);
+        await ClickRewriteButton(RefreshRewrite);
+        if (runtime.Rewrites is not { Enabled: false, MapLocal: 1 }) throw new InvalidDataException("Paused hit counted");
+        await ClickRewriteButton(ToggleRewrite);
+        await Request(true);
+        await ClickRewriteButton(RefreshRewrite);
+        if (runtime.Rewrites is not { Enabled: true, MapLocal: 2 }) throw new InvalidDataException("Resume lost snapshot");
+        await StopConnection();
+        if (runtime.CanControlRewrites || runtime.Rewrites != null || RewriteState.Text.Contains("实际命中"))
+            throw new InvalidDataException("Rewrite grant survived stop");
+        await StartVerified(true);
+        if (runtime.CanControlRewrites || RewriteActions.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Ordinary start inherited rewrite grant");
+        await Request(false);
+        await StopConnection();
+        Console.WriteLine("rewrite-session: review, cancellation, source change, stale library, loopback map, pause, stale generation, resume, hits and ordinary restart passed");
+    }
+
+    private async Task ClickRewriteButton(Button button)
+    {
+        if (button.ActualTheme != Surface.RequestedTheme || button.ActualWidth <= 0 || !button.IsEnabled)
+            throw new InvalidDataException("Rewrite control unavailable");
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = button.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) =>
+        {
+            if (button.IsEnabled) done.TrySetResult();
+        });
+        try
+        {
+            var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button);
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer).Invoke();
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(35));
+        }
+        finally { button.UnregisterPropertyChangedCallback(Control.IsEnabledProperty, token); }
     }
 
     private async Task<RewritePanel> ExerciseRewritePanel(string revision)
@@ -762,38 +871,21 @@ public sealed partial class MainWindow
         var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         dialog.Opened += (_, _) => opened.TrySetResult();
         var showing = dialog.ShowAsync();
-        async Task Click(Button button)
-        {
-            if (button.ActualTheme != Surface.RequestedTheme || button.ActualWidth <= 0 || !button.IsEnabled)
-                throw new InvalidDataException("Rewrite control unavailable");
-            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var token = button.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) =>
-            {
-                if (button.IsEnabled) done.TrySetResult();
-            });
-            try
-            {
-                var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button);
-                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer).Invoke();
-                await done.Task.WaitAsync(TimeSpan.FromSeconds(35));
-            }
-            finally { button.UnregisterPropertyChangedCallback(Control.IsEnabledProperty, token); }
-        }
         try
         {
             await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await Click(rewrite.Inspect);
+            await ClickRewriteButton(rewrite.Inspect);
             if (!rewrite.Result.Text.Contains("离线检查 · 未生效 · 已启用模块 1") ||
                 !rewrite.Result.Text.Contains("本地映射 1 · 网址 0 · 头部 0 · 正文 0"))
                 throw new InvalidDataException("Incorrect offline rule counts");
             rewrite.Input.Text = "https://a.test/local?secret=redacted";
-            await Click(rewrite.Test);
+            await ClickRewriteButton(rewrite.Test);
             var hit = rewrite.Result.Text;
             if (!hit.Contains("本地映射 · 索引 0 · 状态码 201") || hit.Contains("private") || hit.Contains("a.test") || hit.Contains("secret"))
                 throw new InvalidDataException("Incorrect or unredacted local match");
             rewrite.Input.Text = "https://a.test/other";
             if (rewrite.Result.Text != "") throw new InvalidDataException("Old match retained after editing");
-            await Click(rewrite.Test);
+            await ClickRewriteButton(rewrite.Test);
             if (!rewrite.Result.Text.Contains("原样转发") || !rewrite.Result.Text.Contains("请求头 0 · 响应头 0 · 响应正文 0"))
                 throw new InvalidDataException("Incorrect forward result");
             var pending = rewrite.Run(true);
@@ -803,7 +895,7 @@ public sealed partial class MainWindow
             foreach (var invalid in new[] { "https://private@a.test/local", "https://a.test/" + new string('界', 2800) })
             {
                 rewrite.Input.Text = invalid;
-                await Click(rewrite.Test);
+                await ClickRewriteButton(rewrite.Test);
                 if (!rewrite.Result.Text.StartsWith("试匹配失败") || rewrite.Result.Text.Contains("private") || rewrite.Result.Text.Contains("a.test"))
                     throw new InvalidDataException("Invalid URL accepted or disclosed");
             }

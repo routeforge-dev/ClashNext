@@ -342,6 +342,85 @@ http-response ^https://a.test/end json-del /private
         assert!(fs::read(&file).unwrap() == before);
     }
 
+    #[tokio::test]
+    async fn mixed_session_rewrites_require_current_review_and_expire_on_revoke_reload_or_stop() {
+        use crate::profile::modules::{Change, Library, Reply, SessionReview, SessionStatus};
+        use cn_dataplane::{Limits, MixedServer};
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, sync::oneshot};
+
+        async fn request(addr: std::net::SocketAddr) -> String {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(b"GET http://127.0.0.1/private HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            response
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.yaml");
+        let base = Arc::new(b"rules: ['MATCH,REJECT']\n".to_vec());
+        fs::write(&path, base.as_slice()).unwrap();
+        let scope = Arc::new(Scope::in_dir(Kind::File, Some(&path), dir.path()).unwrap());
+        let save = |library: Arc<Library>, change: Change, source: &str| {
+            let raw = change.raw(source, "").unwrap();
+            let Reply::Reviewed(review) = library.preview(change, raw).unwrap() else { panic!() };
+            let Reply::Listed(next) = review.confirm().unwrap() else { panic!() };
+            next
+        };
+        let Reply::Listed(empty) = Library::load(scope.clone(), base.clone()).unwrap() else { panic!() };
+        let disabled = save(empty, Change::Add, "[Map Local]\n/private$ data=original\n");
+        let (_, ir) = dns::Settings::default().compose("clash", &base).unwrap();
+        let runtime = dns::local_runtime(&ir).unwrap();
+        let bind = || MixedServer::bind_runtime(crate::listener::target(None, 0), runtime.clone(), Limits::default());
+        let status = || SessionStatus::current(&runtime).unwrap();
+        let review = || SessionReview::prepare(scope.clone(), base.clone(), status().generation);
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let server = bind().await.unwrap();
+            let addr = server.local_addr().unwrap();
+            let (stop, shutdown) = oneshot::channel();
+            let task = tokio::spawn(server.serve(async move { let _ = shutdown.await; }));
+            assert!(!status().enabled && review().is_err());
+            let enabled = save(disabled, Change::Enable(0, true), "");
+            let first = review().unwrap();
+            assert!(first.summary.contains("Map Local 1"));
+            assert!(!format!("{first:?}").contains("original"));
+            assert!(request(addr).await.starts_with("HTTP/1.1 403"));
+            fs::write(&path, b"rules: []\n").unwrap();
+            assert!(first.activate(&runtime, &scope, &base).is_err());
+            fs::write(&path, base.as_slice()).unwrap();
+            assert!(!status().enabled);
+            let active = review().unwrap().activate(&runtime, &scope, &base).unwrap();
+            assert!(active.enabled && active.hits.contains("Map Local 0"));
+            assert!(request(addr).await.ends_with("\r\n\r\noriginal"));
+            assert!(status().hits.contains("Map Local 1"));
+            let stale = review().unwrap();
+            save(enabled, Change::Update(0), "[Map Local]\n/private$ data=replacement\n");
+            assert!(stale.activate(&runtime, &scope, &base).is_err());
+            assert!(request(addr).await.ends_with("\r\n\r\noriginal"));
+            assert!(status().hits.contains("Map Local 2"));
+            let replacement = review().unwrap().activate(&runtime, &scope, &base).unwrap();
+            assert!(active.revoke(&runtime).is_err());
+            assert!(request(addr).await.ends_with("\r\n\r\nreplacement"));
+            let off = replacement.revoke(&runtime).unwrap();
+            assert!(!off.enabled && off.hits.contains("Map Local 0"));
+            assert!(request(addr).await.starts_with("HTTP/1.1 403"));
+
+            review().unwrap().activate(&runtime, &scope, &base).unwrap();
+            let old_source = review().unwrap();
+            dns::reload(&runtime, &profile::parse("clash", profile::DEFAULT).unwrap(), BTreeMap::new()).unwrap();
+            assert!(!status().enabled && old_source.activate(&runtime, &scope, &base).is_err());
+            dns::reload(&runtime, &ir, BTreeMap::new()).unwrap();
+            review().unwrap().activate(&runtime, &scope, &base).unwrap();
+            let old_listener = review().unwrap();
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+            let next = bind().await.unwrap();
+            assert!(!status().enabled && old_listener.activate(&runtime, &scope, &base).is_err());
+            next.serve(async {}).await.unwrap();
+        }).await.unwrap();
+    }
+
     #[test]
     fn local_module_review_binds_source_collection_and_private_render_without_live_edits() {
         use crate::profile::modules::{Change::*, Library, Reply, Review};

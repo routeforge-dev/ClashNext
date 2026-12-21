@@ -82,6 +82,28 @@ struct ModuleDraft {
 }
 
 #[derive(Default)]
+struct SessionRewrite {
+    status: Option<modules::SessionStatus>,
+    review: Option<Arc<modules::SessionReview>>,
+    note: &'static str,
+}
+
+impl SessionRewrite {
+    fn display(&mut self, result: Result<modules::SessionStatus, &'static str>) {
+        match result {
+            Ok(status) => {
+                if self.review.as_ref().is_some_and(|review| review.generation != status.generation) {
+                    self.review = None;
+                }
+                self.status = Some(status);
+                self.note = "";
+            }
+            Err(note) => *self = Self { note, ..Self::default() },
+        }
+    }
+}
+
+#[derive(Default)]
 struct RewriteCheck {
     input: String,
     pending: Option<Arc<()>>,
@@ -518,6 +540,13 @@ enum Message {
     RewriteInput(sync::Field),
     RewriteTest,
     RewriteResult(Arc<()>, Result<String, &'static str>),
+    SessionRefresh,
+    SessionReview,
+    SessionReviewed(Result<Arc<modules::SessionReview>, &'static str>),
+    SessionCancel,
+    SessionConfirm(Arc<modules::SessionReview>),
+    SessionActivated(Result<modules::SessionStatus, &'static str>),
+    SessionRevoke(u64),
     RuleLoaded(Option<Arc<()>>, RuleResult),
     RuleInput(Arc<()>, sync::Field),
     Rule(Arc<()>, RuleAction),
@@ -698,6 +727,7 @@ struct Dashboard {
     sync: sync::Form,
     managed: Option<profile::Managed>,
     draft: Option<Draft>,
+    rewrite: SessionRewrite,
     starting: bool,
     search: String,
     sort: bool,
@@ -777,6 +807,7 @@ pub fn run(
                 preview: None,
                 sync: sync::Form::default(),
                 draft: None,
+                rewrite: SessionRewrite::default(),
                 starting: false,
                 search: String::new(),
                 sort: false,
@@ -1217,6 +1248,18 @@ impl Dashboard {
         }, Message::ModuleResult)
     }
 
+    fn local_session(&self) -> bool {
+        self.source.0 == "clash" && matches!(&*self.listener.state.borrow(), Ok(Some(addr)) if addr.ip().is_loopback())
+    }
+
+    fn refresh_session(&mut self) {
+        if self.local_session() {
+            self.rewrite.display(modules::SessionStatus::current(&self.runtime));
+        } else {
+            self.rewrite = SessionRewrite::default();
+        }
+    }
+
     fn rules_ready(&self) -> bool {
         self.offline() && !self.reading && self.pin_confirm.is_none()
             && !self.preview.as_ref().is_some_and(|review| review.pending_save)
@@ -1247,6 +1290,8 @@ impl Dashboard {
             Message::Focus(false) => return iced::widget::focus_next(),
             Message::Page(page) => {
                 if self.page != page {
+                    self.rewrite.review = None;
+                    if page == Page::Profile && !self.reading { self.refresh_session(); }
                     self.trace.clear();
                     self.pin_confirm = None;
                     if let Some(draft) = &mut self.dns_draft { draft.masked = dns_private(draft.key); }
@@ -1446,9 +1491,11 @@ impl Dashboard {
                         self.page = Page::Routing;
                         return Task::none();
                     }
+                    self.rewrite = SessionRewrite::default();
                     self.listener.state.mark_unchanged();
                     self.starting = self.listener.commands.try_send(Some((self.runtime.clone(), self.config.port))).is_ok();
                 } else if !enable {
+                    self.rewrite = SessionRewrite::default();
                     let _ = self.listener.commands.try_send(None);
                 }
             }
@@ -1639,6 +1686,66 @@ impl Dashboard {
                     }
                     Err(error) => self.profile_report = error.into(),
                 }
+            }
+            Message::SessionRefresh if self.local_session() && !self.reading => self.refresh_session(),
+            Message::SessionReview if self.local_session() && self.can_choose_file() && self.page == Page::Profile => {
+                self.refresh_session();
+                let Some(status) = &self.rewrite.status else { return Task::none(); };
+                let generation = status.generation;
+                let scope = self.pins.scope.clone();
+                let source = self.source.1.clone();
+                self.reading = true;
+                self.rewrite.review = None;
+                self.rewrite.note = "正在检查当前来源的已启用模块…";
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || modules::SessionReview::prepare(scope, source, generation))
+                        .await.unwrap_or(Err("无法审阅本地重写。"))
+                }, Message::SessionReviewed);
+            }
+            Message::SessionReviewed(result) => {
+                self.reading = false;
+                self.refresh_session();
+                if self.page == Page::Profile && self.local_session() && self.can_choose_file() {
+                    match result {
+                        Ok(review) if self.rewrite.status.as_ref().is_some_and(|s| s.generation == review.generation) => {
+                            self.rewrite.review = Some(review);
+                        }
+                        Ok(_) => self.rewrite.note = "本地会话已变化，请重新审阅。",
+                        Err(note) => self.rewrite.note = note,
+                    }
+                }
+            }
+            Message::SessionCancel => self.rewrite.review = None,
+            Message::SessionConfirm(review) if self.local_session() && self.can_choose_file() && self.page == Page::Profile
+                && self.rewrite.review.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &review)) => {
+                self.rewrite.review = None;
+                self.rewrite.note = "正在加载本次重写…";
+                self.reading = true;
+                let runtime = self.runtime.clone();
+                let scope = self.pins.scope.clone();
+                let source = self.source.1.clone();
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || review.activate(&runtime, &scope, &source))
+                        .await.unwrap_or(Err("无法确认加载结果，请刷新。"))
+                }, Message::SessionActivated);
+            }
+            Message::SessionActivated(result) => {
+                self.reading = false;
+                if !self.local_session() { self.rewrite = SessionRewrite::default(); }
+                else if let Err(note) = result {
+                    self.refresh_session();
+                    self.rewrite.note = note;
+                } else { self.rewrite.display(result); }
+            }
+            Message::SessionRevoke(generation) if self.local_session() && !self.reading => {
+                let Some(status) = self.rewrite.status.as_ref().filter(|s| s.enabled && s.generation == generation)
+                    else { return Task::none(); };
+                let result = status.revoke(&self.runtime);
+                self.rewrite.review = None;
+                if let Err(note) = result {
+                    self.refresh_session();
+                    self.rewrite.note = note;
+                } else { self.rewrite.display(result); }
             }
             Message::RewriteInspect | Message::RewriteTest if self.rules_ready() => {
                 let Some(Draft::Modules(draft)) = &mut self.draft else { return Task::none(); };
@@ -1936,6 +2043,7 @@ impl Dashboard {
                 }
             }
             Message::Review if !self.reading => {
+                self.rewrite.review = None;
                 let kind = self.path_kind;
                 if self.draft.is_some() && !self.offline() {
                     return Task::none();
@@ -2086,6 +2194,7 @@ impl Dashboard {
                         self.query.invalidate();
                         self.source = source;
                         self.pins = pins;
+                        self.refresh_session();
                         self.pin_note = "";
                         self.expanded_group = None;
                         self.routing_note.clear();
@@ -2879,6 +2988,46 @@ impl Dashboard {
         ].spacing(8)
     }
 
+    fn session_panel(&self) -> Element<'_, Message> {
+        let live = &self.rewrite;
+        let active = live.status.as_ref().is_some_and(|s| s.enabled);
+        let state = match &live.status {
+            Some(_) if active => "本次重写已启用",
+            Some(_) => "本次重写未启用",
+            None => "本次重写状态待刷新",
+        };
+        let revoke = live.status.as_ref().filter(|s| s.enabled && !self.reading)
+            .map(|s| Message::SessionRevoke(s.generation));
+        let mut body = column![
+            heading("SESSION REWRITE", state, 20),
+            caption(format!("{} │ 仅本机 Mixed 端口的明文 HTTP/1.x", self.pins.scope.label)),
+            caption("仅限自有或获授权的流量。不解密 HTTPS，不处理增强模式流量，不读取映射文件。"),
+        ];
+        if let Some(status) = &live.status {
+            body = body.push(text(format!("运行规则 │ {}", status.counts)).size(15))
+                .push(text(format!("实际命中 │ {}", status.hits)).size(15));
+        }
+        body = body.push(row![
+            action("刷新命中数", Tone::Panel, (!self.reading).then_some(Message::SessionRefresh)),
+            action("撤销本次重写", Tone::Panel, revoke),
+        ].spacing(8));
+        if !live.note.is_empty() { body = body.push(caption(live.note)); }
+        if let Some(review) = &live.review {
+            let confirm = self.can_choose_file().then(|| Message::SessionConfirm(review.clone()));
+            body = body.push(record(column![
+                title("待确认的快照，尚未加载", 16),
+                text(review.summary.as_str()).size(15),
+                caption("仅加载已保存并启用的模块，顺序靠后优先。重新加载会替换当前快照，失败则保留原计划。"),
+                row![action("取消审阅", Tone::Panel, Some(Message::SessionCancel)),
+                    action(if active { "确认重新加载" } else { "确认本次启用" }, Tone::Primary, confirm)].spacing(8),
+            ].spacing(8)));
+        } else {
+            body = body.push(action(if active { "审阅重新加载" } else { "审阅本次重写" }, Tone::Panel,
+                self.can_choose_file().then_some(Message::SessionReview)));
+        }
+        panel(body.push(caption("模块库变更不会自动加载。停止监听、切换配置或重启后需重新授权。")))
+    }
+
     fn profile(&self) -> Column<'_, Message> {
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
@@ -3023,6 +3172,7 @@ impl Dashboard {
             ]),
             self.sync.view(choose && self.offline(), self.source.0 == "clash"),
         ]
+        .push_maybe(self.local_session().then(|| self.session_panel()))
         .spacing(12)
     }
 

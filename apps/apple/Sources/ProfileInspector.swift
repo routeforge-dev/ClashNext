@@ -225,12 +225,15 @@ struct LocalModules: Sendable {
         let profile: String?
     }
 
+    func checkedDirectory() throws -> URL {
+        if let managedRevision, try copy.read().sha256Hex != managedRevision { throw Failure.conflict }
+        return try copy.moduleDirectory(sourceID: sourceID)
+    }
+
     private func withResponse<T>(_ operation: Data, expected: String? = nil, status: String,
                                  decode: (JSONDecoder, Data, Response) throws -> T) throws -> T {
         guard (1...2097152).contains(operation.count) else { throw Failure.invalid }
-        if let managedRevision, try copy.read().sha256Hex != managedRevision { throw Failure.conflict }
-        let directory = try copy.moduleDirectory(sourceID: sourceID)
-        let path = Array(directory.path.utf8)
+        let path = Array(try checkedDirectory().path.utf8)
         let result = path.withUnsafeBufferPointer { dir in
             base.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                 operation.withUnsafeBytes { (request: UnsafeRawBufferPointer) -> UnsafeMutablePointer<CChar>? in
@@ -275,6 +278,8 @@ struct LocalModules: Sendable {
     struct RewriteReport: Decodable, Sendable {
         struct Counts: Decodable, Sendable {
             let map_local, url, header, body: UInt
+            var isEmpty: Bool { map_local == 0 && url == 0 && header == 0 && body == 0 }
+            var summary: String { "本地映射 \(map_local) / URL \(url) / 头部 \(header) / 正文 \(body)" }
         }
 
         struct Match: Decodable, Sendable {
@@ -319,7 +324,7 @@ struct LocalModules: Sendable {
         var match: Match?
 
         var summary: String {
-            "已开启模块 \(modules)\n本地映射 \(counts.map_local) / URL \(counts.url) / 头部 \(counts.header) / 正文 \(counts.body)"
+            "已开启模块 \(modules)\n\(counts.summary)"
         }
     }
 
@@ -331,14 +336,14 @@ struct LocalModules: Sendable {
             operation = try JSONSerialization.data(withJSONObject: ["op": "rewrite_test", "url": url],
                                                    options: [.withoutEscapingSlashes])
         } else {
-            operation = Data(#"{"op":"rewrite_inspect"}"#.utf8)
+            operation = try JSONSerialization.data(withJSONObject: ["op": "rewrite_inspect", "revision": listed.revision])
         }
-        // Read-only replies have no revision. Bind both checks to the persisted list on screen.
-        guard try list().revision == listed.revision else { throw Failure.conflict }
+        // Inspection checks the revision under the library lock. Trial matches have no revision field.
+        if url != nil, try list().revision != listed.revision { throw Failure.conflict }
         let report = try withResponse(operation, status: "ok") { decoder, data, _ in
             try decoder.decode(RewriteReport.self, from: data)
         }
-        guard try list().revision == listed.revision else { throw Failure.conflict }
+        if url != nil, try list().revision != listed.revision { throw Failure.conflict }
         guard report.origin == "offline_profile", !report.applied,
               report.modules == listed.entries.lazy.filter(\.enabled).count,
               (report.match != nil) == (url != nil) else { throw Failure.invalid }

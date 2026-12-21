@@ -12,6 +12,8 @@
 
 For other overrides, use **恢复继承** to remove one override. An empty sniffer skip list explicitly clears the list. Reconnect to load changes. Android VPN uses MTU 1500 unless pinned. The three TUN routing options are configuration candidates only: they do not alter Android's VPN routes or underlying network. The log preference does not set Android system logging. The takeover choice survives restart but never starts a connection or grants permission.
 
+**配置 → 本地模块** edits a Clash YAML profile’s modules while disconnected. Saving, inspecting and testing a URL do not enable traffic changes. Start **仅本地端口**, then open **配置 → 本次会话重写** to review the enabled modules and confirm a snapshot for this session. Use only for your own or authorized plaintext HTTP/1.x traffic through the loopback proxy. HTTPS, VPN traffic, MITM and file-backed Map Local are excluded. **刷新实际命中** reads counters for the loaded plan. Reloading requires another confirmation and resets counts on success; a failed load leaves the previous plan running. **撤销本次授权** drops the plan without closing the listener. Stopping the listener ends authorization.
+
 **配置 → 工具与设置 → DNS 与 Fake-IP → DNS 查询与反查** uses the current local-port or VPN session. A and AAAA show real addresses separately from an existing Fake-IP, with the source, elapsed time and upstream TTL when available. **反查** reads the current mapping only. It does not send a PTR query or create a mapping. Changing the input, record type or session clears the displayed answer. Query names and answers are not included in shared diagnostics.
 
 ## CI artifacts and acceptance

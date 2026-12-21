@@ -58,7 +58,7 @@ enum Action {
     Remove { index: usize },
     Rollback,
     Render,
-    RewriteInspect {},
+    RewriteInspect { revision: Option<String> },
     RewriteTest { url: String },
 }
 
@@ -168,7 +168,7 @@ fn review(entries: &[Entry], source: &str) -> Result<(Vec<Value>, Option<String>
     Ok((rows, Some(rendered)))
 }
 
-fn inspect_rewrites(entries: &[Entry], url: Option<&str>) -> Result<Response, Error> {
+fn compile_rewrites(entries: &[Entry]) -> Result<(CompiledRewritePlan, usize), Error> {
     // Native hosts have no grant to read files from the private store as Map Local assets.
     let mut merged = RewritePlan::default();
     let mut enabled = 0;
@@ -184,6 +184,11 @@ fn inspect_rewrites(entries: &[Entry], url: Option<&str>) -> Result<Response, Er
         enabled += 1;
     }
     let compiled = CompiledRewritePlan::compile(&merged, None).map_err(|_| Error::Invalid)?;
+    Ok((compiled, enabled))
+}
+
+fn inspect_rewrites(entries: &[Entry], url: Option<&str>) -> Result<Response, Error> {
+    let (compiled, enabled) = compile_rewrites(entries)?;
     let report = compiled.offline_report(enabled, url).ok_or(Error::Invalid)?;
     Ok(Response { report, profile: None })
 }
@@ -194,29 +199,69 @@ pub struct Response {
     pub profile: Option<String>,
 }
 
+fn open_library(dir: &Path) -> Result<(crate::runtime_config::SettingsLock, Option<Vec<u8>>, Library), Error> {
+    if !dir.is_absolute() || !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Err(Error::Invalid);
+    }
+    let path = dir.join("modules.json");
+    let lock = lock_settings(&path, None).map_err(|e| if e == "settings busy" { Error::Busy } else { Error::Io })?;
+    let before = read(&path)?;
+    let library = match &before {
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?,
+        None => Library::default(),
+    };
+    Ok((lock, before, library))
+}
+
+fn review_revision(before: Option<&[u8]>, profile: &[u8], raw: &[u8], rendered: Option<&str>) -> String {
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"cn-module-library-v1");
+    for bytes in [before.unwrap_or_default(), profile, raw, rendered.map_or(profile, str::as_bytes)] {
+        hash.update(digest(&SHA256, bytes).as_ref());
+    }
+    hex::encode(hash.finish().as_ref())
+}
+
+fn check_list_revision(library: &Library, before: Option<&[u8]>, source: &str, revision: &str) -> Result<(), Error> {
+    let (_, rendered) = review(&library.entries, source)?;
+    if review_revision(before, source.as_bytes(), br#"{"op":"list"}"#, rendered.as_deref()) != revision {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+/// Compile the exact saved list the user reviewed. Never use the private store as an asset root.
+pub fn reviewed_rewrites(dir: &Path, profile: &[u8], revision: &str) -> Result<CompiledRewritePlan, Error> {
+    if !(1..=MAX_PROFILE_BYTES).contains(&profile.len()) || revision.len() != 64 { return Err(Error::Invalid); }
+    let source = std::str::from_utf8(profile).map_err(|_| Error::Invalid)?;
+    let (_lock, before, library) = open_library(dir)?;
+    library.validate_size()?;
+    check_list_revision(&library, before.as_deref(), source, revision)?;
+    let (compiled, _) = compile_rewrites(&library.entries)?;
+    if compiled.is_empty() { return Err(Error::Invalid); }
+    Ok(compiled)
+}
+
 pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -> Result<Response, Error> {
-    if !dir.is_absolute() || !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
-        || !(1..=MAX_PROFILE_BYTES).contains(&profile.len()) || !(1..=REQUEST_LIMIT).contains(&raw.len()) {
+    if !(1..=MAX_PROFILE_BYTES).contains(&profile.len()) || !(1..=REQUEST_LIMIT).contains(&raw.len()) {
         return Err(Error::Invalid);
     }
     let source = std::str::from_utf8(profile).map_err(|_| Error::Invalid)?;
     let action: Action = serde_json::from_slice(raw).map_err(|_| Error::Invalid)?;
-    let path = dir.join("modules.json");
-    let _lock = lock_settings(&path, None).map_err(|e| if e == "settings busy" { Error::Busy } else { Error::Io })?;
-    let before = read(&path)?;
-    let mut library: Library = match &before {
-        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?,
-        None => Library::default(),
-    };
+    let (_lock, before, mut library) = open_library(dir)?;
     let list = matches!(action, Action::List);
     let render = matches!(action, Action::Render);
     match action {
-        Action::RewriteInspect {} | Action::RewriteTest { .. } => {
+        Action::RewriteInspect { .. } | Action::RewriteTest { .. } => {
             if expected.is_some() { return Err(Error::Invalid); }
             let url = match &action { Action::RewriteTest { url } => Some(url.as_str()), _ => None };
             if url.is_some_and(|s| s.len() > 8192) { return Err(Error::Invalid); }
             library.validate_size()?;
-            import_clash_yaml(source).map_err(|_| Error::Invalid)?;
+            if let Action::RewriteInspect { revision: Some(revision) } = &action {
+                check_list_revision(&library, before.as_deref(), source, revision)?;
+            } else {
+                import_clash_yaml(source).map_err(|_| Error::Invalid)?;
+            }
             return inspect_rewrites(&library.entries, url);
         }
         Action::List if expected.is_some() => return Err(Error::Invalid),
@@ -225,12 +270,7 @@ pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -
     }
     library.validate_size()?;
     let (rows, rendered) = review(&library.entries, source)?;
-    let mut hash = Context::new(&SHA256);
-    hash.update(b"cn-module-library-v1");
-    for bytes in [before.as_deref().unwrap_or_default(), profile, raw, rendered.as_deref().unwrap_or(source).as_bytes()] {
-        hash.update(digest(&SHA256, bytes).as_ref());
-    }
-    let revision = hex::encode(hash.finish().as_ref());
+    let revision = review_revision(before.as_deref(), profile, raw, rendered.as_deref());
     let mut output = None;
     let status = if let Some(expected) = expected {
         if revision != expected { return Err(Error::Conflict); }
@@ -244,7 +284,7 @@ pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -
             };
             if previous == library.entries { return Err(Error::Invalid); }
             library.previous = Some(previous);
-            store(&path, before.as_deref(), &library)?;
+            store(&dir.join("modules.json"), before.as_deref(), &library)?;
             "saved"
         }
     } else if list { "ok" } else { "preview" };

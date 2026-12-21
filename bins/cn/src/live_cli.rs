@@ -281,7 +281,7 @@ fn parse_http_controller_endpoint(raw: &str) -> Result<SocketAddr, String> {
     if trimmed.is_empty() {
         return Err("empty --http-controller address".into());
     }
-    let without_scheme = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+    let without_scheme = if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
         &trimmed[7..]
     } else if trimmed.contains("://") {
         return Err("--http-controller only supports loopback http:// or IP:PORT".into());
@@ -1233,10 +1233,30 @@ fn valid_mode_revision(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn valid_controller_secret(secret: &str) -> bool {
+    !secret.trim().is_empty() && !secret.chars().any(char::is_control)
+}
+
+pub(crate) fn authenticated_http_request(
+    endpoint: &str,
+    secret: &str,
+    method: &'static str,
+    path: &'static str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), String> {
+    let addr = parse_http_controller_endpoint(endpoint)?;
+    if !valid_controller_secret(secret) {
+        return Err("expected a non-empty --secret without control characters".into());
+    }
+    block_on_cli(LiveClient::http_call(
+        addr, Some(secret), method, path, body, DEFAULT_CTRL_TIMEOUT,
+    ))?
+}
+
 fn settings_controller(client: &LiveClient) -> Result<(SocketAddr, &str), String> {
     match client {
         LiveClient::HttpController { addr, secret: Some(secret) }
-            if !secret.trim().is_empty() && !secret.chars().any(char::is_control) =>
+            if valid_controller_secret(secret) =>
         {
             Ok((*addr, secret))
         }

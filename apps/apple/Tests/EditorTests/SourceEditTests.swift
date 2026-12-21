@@ -757,6 +757,141 @@ final class SourceEditTests: XCTestCase {
         }
     }
 
+    private static func mappedResponse(port: UInt16) throws -> Bool {
+        let client = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard client >= 0 else { throw POSIXError(.EIO) }
+        defer { Darwin.close(client) }
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        guard setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            throw POSIXError(.EIO)
+        }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(client, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else { throw POSIXError(.ECONNREFUSED) }
+        let request = "GET http://probe.test/local HTTP/1.1\r\nHost: probe.test\r\nConnection: close\r\n\r\n"
+        let sent = request.withCString { Darwin.send(client, $0, request.utf8.count, 0) }
+        guard sent == request.utf8.count else { throw POSIXError(.EIO) }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        var used = 0
+        while used < buffer.count {
+            let received = buffer.withUnsafeMutableBytes { bytes in
+                Darwin.recv(client, bytes.baseAddress!.advanced(by: used), bytes.count - used, 0)
+            }
+            guard received >= 0 else { throw POSIXError(.EIO) }
+            if received == 0 { break }
+            used += received
+        }
+        let reply = String(decoding: buffer.prefix(used), as: UTF8.self)
+        return reply.hasPrefix("HTTP/1.1 201 ") && reply.hasSuffix("private-result")
+    }
+
+    @MainActor
+    func testLocalRewriteRequiresReviewedListenerAndCountsActualMapHits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.yaml"), second = root.appendingPathComponent("second.yaml")
+        let input = Data("# raw subscription\nrules: ['MATCH,REJECT']\n".utf8)
+        try input.write(to: first)
+        try input.write(to: second)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = ClashNextStore(managedRoot: root, preferencesFile: root.appendingPathComponent("settings.json"),
+                                   defaults: defaults)
+        await store.refreshTunnelPreferences()
+        await store.importProfileFile(at: first)
+        let library = try XCTUnwrap(store.localModules)
+        func preview(_ action: LocalModules.Action) throws -> LocalModules.Review {
+            try library.preview(action, listed: library.list())
+        }
+        let source = "[Map Local]\n^http://probe.test/local data=private-result status-code=201"
+        try await store.confirmModules(preview(.add(source, "")))
+        try await store.confirmModules(preview(.enable(0, true)))
+        try await store.confirmModules(preview(.add("[Map Local]\n^http://probe.test/local data=disabled", "")))
+        let listed = try library.list()
+        XCTAssertEqual(try library.rewrite(listed: listed, url: "http://probe.test/local").match?.status, 201)
+        XCTAssertNil(store.localRewriteSession)
+        await store.startLocalRuntime()
+        let session = try XCTUnwrap(store.localRewriteSession)
+        XCTAssertNil(store.localModules)
+        @MainActor func inspect(_ id: UUID) async throws -> LocalRewrite.Review {
+            let review = try await store.localRewrite(.review, session: id)
+            return try XCTUnwrap(review)
+        }
+        @MainActor func reject(_ action: LocalRewrite.Action, _ id: UUID) async throws {
+            do {
+                try await store.localRewrite(action, session: id)
+                XCTFail("Stale authorization was accepted")
+            } catch LocalModules.Failure.conflict {}
+        }
+        let initial = try await inspect(session)
+        XCTAssertEqual(initial.report.counts.map_local, 1)
+        XCTAssertEqual(store.localRewriteStatus?.enabled, false)
+        XCTAssertEqual(store.localRewriteStatus?.hits.map_local, 0)
+        try await store.localRewrite(.activate(initial), session: session)
+        let active = try XCTUnwrap(store.localRewriteStatus)
+        XCTAssertTrue(active.enabled)
+        XCTAssertEqual(active.counts.map_local, 1)
+        XCTAssertEqual(active.hits.map_local, 0)
+        try await reject(.activate(initial), session)
+        let reload = try await inspect(session)
+        // A separate writer changes the persisted module after review. The listener retains its snapshot.
+        XCTAssertNil(try library.confirm(preview(.update(0, "[Map Local]\n^http://probe.test/local file=private-file", ""))))
+        try await reject(.activate(reload), session)
+        do {
+            try await store.localRewrite(.review, session: session)
+            XCTFail("File-backed mapping should not be eligible")
+        } catch LocalModules.Failure.invalid {}
+        let port = store.localProxyPort
+        let mapped = try await Task.detached { try Self.mappedResponse(port: port) }.value
+        XCTAssertTrue(mapped)
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            try await store.localRewrite(.status, session: session)
+            if store.localRewriteStatus?.hits.map_local == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        let observed = try XCTUnwrap(store.localRewriteStatus)
+        XCTAssertEqual(observed.generation, active.generation)
+        XCTAssertEqual(observed.hits.map_local, 1)
+        let visible = observed.hits.summary + observed.counts.summary + initial.report.summary + store.redactedDiagnosticsString()
+        XCTAssertFalse(visible.contains("private-result"))
+        XCTAssertFalse(visible.contains("probe.test"))
+        try await store.localRewrite(.revoke(observed.generation), session: session)
+        XCTAssertEqual(store.localRewriteStatus?.enabled, false)
+        XCTAssertEqual(store.localRewriteStatus?.hits.map_local, 0)
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        XCTAssertNil(try library.confirm(preview(.update(0, source, ""))))
+        let fresh = try await inspect(session)
+        try await store.localRewrite(.activate(fresh), session: session)
+        try await reject(.revoke(observed.generation), session)
+        await store.stopLocalRuntime()
+        XCTAssertNil(store.localRewriteStatus)
+        XCTAssertNil(store.localRewriteSession)
+        await store.startLocalRuntime()
+        let restarted = try XCTUnwrap(store.localRewriteSession)
+        try await reject(.activate(initial), restarted)
+        let next = try await inspect(restarted)
+        XCTAssertEqual(store.localRewriteStatus?.enabled, false)
+        try await store.localRewrite(.activate(next), session: restarted)
+        await store.importProfileFile(at: second)
+        await store.confirmPendingReplacement()
+        let changed = try XCTUnwrap(store.localRewriteSession)
+        XCTAssertNotEqual(changed, restarted)
+        let empty = try await inspect(changed)
+        XCTAssertTrue(empty.report.counts.isEmpty)
+        XCTAssertEqual(store.localRewriteStatus?.enabled, false)
+        try await reject(.activate(next), changed)
+        await store.stopLocalRuntime()
+    }
+
     @MainActor
     func testModuleRenderMustPassComparisonAndRecheckBeforeReplacingSession() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

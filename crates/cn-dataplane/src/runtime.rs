@@ -308,7 +308,7 @@ pub struct ProxyRuntime {
     path_probe_enabled: AtomicBool,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
-    rewrite_enabled: AtomicBool,
+    rewrites: RwLock<crate::rewrite_session::RewriteSession>,
     mitm_authority: RwLock<Option<Arc<crate::mitm::MitmAuthority>>>,
     asn_table: RwLock<Arc<AsnTable>>,
     node_paths: RwLock<BTreeMap<String, (PathSummary, u64)>>,
@@ -351,7 +351,7 @@ impl ProxyRuntime {
             path_probe_enabled: AtomicBool::new(false),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
-            rewrite_enabled: AtomicBool::new(false),
+            rewrites: RwLock::default(),
             mitm_authority: RwLock::new(None),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
             node_paths: RwLock::new(BTreeMap::new()),
@@ -663,13 +663,20 @@ impl ProxyRuntime {
 
     pub(crate) fn bind_listener(&self, listener: SocketAddr) -> io::Result<()> {
         self.check_listener(listener)?;
-        *self.listener_addr.write() = Some(listener);
+        let mut current = self.listener_addr.write();
+        if current.is_some() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "runtime already has a Mixed listener"));
+        }
+        *current = Some(listener);
         Ok(())
     }
 
     pub(crate) fn clear_listener(&self, listener: SocketAddr) {
         let mut current = self.listener_addr.write();
-        if *current == Some(listener) { *current = None; }
+        if *current == Some(listener) {
+            *current = None;
+            self.rewrites.write().revoke();
+        }
     }
 
     /// Atomically compiles and swaps in a new `IrProfile` without interrupting
@@ -836,6 +843,9 @@ impl ProxyRuntime {
             self.set_sniffer_config(profile.sniffer.clone());
             let rule_count = rules.header().rule_count;
             let node_count = outbounds.proxy_node_names().count();
+            // A reviewed library must not follow a subscription switch. A failed
+            // reload exits above, leaving both the active policy and grant intact.
+            self.rewrites.write().profile_changed();
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
             self.policy_generation.fetch_add(1, Ordering::Release);
@@ -966,12 +976,66 @@ impl ProxyRuntime {
         self.close_all_connections()
     }
 
-    pub fn set_rewrite_enabled(&self, enabled: bool) {
-        self.rewrite_enabled.store(enabled, Ordering::Release);
+    pub(crate) fn install_rewrite_plan(&self, plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>) {
+        self.rewrites.write().install(plan);
+    }
+
+    pub(crate) fn active_rewrite_plan(&self) -> Option<Arc<crate::rewrite_session::SessionPlan>> {
+        self.rewrites.read().active()
+    }
+
+    /// A library is reviewed against a specific profile, unlike standalone startup files.
+    pub fn scope_rewrites_to_profile(&self) {
+        self.rewrites.write().scope_to_profile();
     }
 
     pub fn rewrite_enabled(&self) -> bool {
-        self.rewrite_enabled.load(Ordering::Acquire)
+        self.rewrites.read().enabled()
+    }
+
+    pub fn rewrite_status(&self) -> Option<serde_json::Value> {
+        self.rewrites.read().report()
+    }
+
+    /// Toggle only the already compiled plan, never a path or a replacement from the controller.
+    pub fn toggle_rewrites(&self, generation: u64, enabled: bool) -> Option<serde_json::Value> {
+        self.rewrites.write().set_enabled(generation, enabled)
+    }
+
+    /// Local host only. The controller never receives a directory or raw subscription.
+    #[cfg(feature = "module-library")]
+    pub fn local_rewrite(&self, dir: Option<&Path>, profile: &[u8], operation: &[u8]) -> serde_json::Value {
+        use cn_client::{module_library::reviewed_rewrites, profile_store::Error};
+        use serde_json::json;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
+        enum Operation { Status {}, Activate { generation: u64, revision: String }, Revoke { generation: u64 } }
+        if operation.len() > 1024 { return json!({"status":"invalid"}); }
+        let Ok(op) = serde_json::from_slice::<Operation>(operation) else { return json!({"status":"invalid"}); };
+        if self.listener_addr.read().is_none() { return json!({"status":"unavailable"}); }
+        let generation = match &op {
+            Operation::Status {} => return self.rewrites.read().local_report(),
+            Operation::Activate { generation, .. } | Operation::Revoke { generation } => *generation,
+        };
+        let plan = if let Operation::Activate { revision, .. } = op {
+            let Some(dir) = dir else { return json!({"status":"invalid"}); };
+            match reviewed_rewrites(dir, profile, &revision) {
+                Ok(plan) => Some(Arc::new(plan)),
+                Err(Error::Conflict | Error::Busy) => return json!({"status":"conflict"}),
+                Err(_) => return json!({"status":"invalid"}),
+            }
+        } else { None };
+        let listener = self.listener_addr.read();
+        if listener.is_none() { return json!({"status":"unavailable"}); }
+        let mut session = self.rewrites.write();
+        if generation != session.generation() { return json!({"status":"conflict"}); }
+        if let Some(plan) = plan {
+            session.install(Some(plan));
+            session.scope_to_profile();
+        } else {
+            session.revoke();
+        }
+        session.local_report()
     }
 
     pub fn set_mitm_authority(&self, authority: Option<Arc<crate::mitm::MitmAuthority>>) {

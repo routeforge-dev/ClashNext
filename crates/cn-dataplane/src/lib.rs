@@ -13,6 +13,7 @@
 mod anytls;
 mod request_script;
 mod rewrite_http;
+mod rewrite_session;
 pub mod bootstrap;
 #[cfg(feature = "direct_edition")]
 pub mod bridge;
@@ -60,6 +61,7 @@ pub use bootstrap::{BootstrapDns, NetworkScope, SocketProtector};
 use cn_rules::RuleTable;
 use outbound::OutboundTable;
 use protocols::{BoxStream, PrefixedStream};
+use rewrite_session::SessionPlan;
 pub use runtime::EngineBackend;
 use runtime::ProxyRuntime;
 use std::{
@@ -67,7 +69,7 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroUsize,
-    sync::Arc,
+    sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
 };
 use telemetry::SessionGuard;
@@ -117,7 +119,6 @@ pub struct MixedServer {
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
     rule_hook: Option<HttpRuleHook>,
-    rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
     listener: TcpListener,
     runtime: Arc<ProxyRuntime>,
     limits: Limits,
@@ -174,7 +175,6 @@ impl MixedServer {
             request_hook: None,
             response_hook: None,
             rule_hook: None,
-            rewrite_plan: None,
             listener,
             runtime,
             limits,
@@ -200,13 +200,8 @@ impl MixedServer {
         self
     }
 
-    pub fn with_rewrite_plan(
-        mut self,
-        plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
-    ) -> Self {
-        let active = plan.as_ref().is_some_and(|p| !p.is_empty());
-        self.runtime.set_rewrite_enabled(active);
-        self.rewrite_plan = plan.filter(|p| !p.is_empty());
+    pub fn with_rewrite_plan(self, plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>) -> Self {
+        self.runtime.install_rewrite_plan(plan);
         self
     }
 
@@ -222,7 +217,6 @@ impl MixedServer {
             request_hook,
             response_hook,
             rule_hook,
-            rewrite_plan,
             listener,
             runtime,
             limits,
@@ -250,7 +244,6 @@ impl MixedServer {
                                 request_hook.clone(),
                                 response_hook.clone(),
                                 rule_hook.clone(),
-                                rewrite_plan.clone(),
                             ));
                         }
                         Ok(_) => {},
@@ -311,7 +304,7 @@ enum SessionMode {
         initial_client_bytes: Vec<u8>,
         upstream: BoxStream,
         response_script: Option<ResponseScript>,
-        response_rewrite: Option<(Arc<cn_ir::rewrite::CompiledRewritePlan>, String)>,
+        response_rewrite: Option<(Arc<SessionPlan>, String)>,
         mitm_host: Option<(String, u16)>,
     },
     UdpAssociate {
@@ -327,7 +320,6 @@ async fn serve_client(
     request_hook: Option<HttpRequestHook>,
     response_hook: Option<HttpResponseHook>,
     rule_hook: Option<HttpRuleHook>,
-    rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) {
     let mut guard = runtime.telemetry().enter_session();
     guard.src_ip = Some(peer.ip());
@@ -335,7 +327,7 @@ async fn serve_client(
     let opening = handshake_mixed(
         &mut client, peer.port(), &runtime, &mut guard,
         request_hook.as_ref(), response_hook.as_ref(),
-        rule_hook.as_ref(), rewrite_plan.as_ref(),
+        rule_hook.as_ref(),
     );
     match timeout(limits.handshake_timeout, opening).await {
         Ok(Ok(Some(SessionMode::Stream {
@@ -349,9 +341,10 @@ async fn serve_client(
             if let (Some((host, port)), Some(authority)) = (mitm_host, runtime.mitm_authority()) {
                 if authority.should_intercept(&host) {
                     let roots = runtime.tls_roots_clone();
+                    let rewrite_plan = runtime.active_rewrite_plan().map(|s| Arc::clone(&s.plan));
                     let mut cancel_rx = guard.cancel_receiver();
                     tokio::select! {
-                        _ = mitm::relay_mitm_tunnel(prefixed, upstream, &host, port, &authority, roots, rewrite_plan.clone()) => {}
+                        _ = mitm::relay_mitm_tunnel(prefixed, upstream, &host, port, &authority, roots, rewrite_plan) => {}
                         _ = cancel_rx.changed() => {}
                     }
                     return;
@@ -371,7 +364,9 @@ async fn serve_client(
             tokio::select! {
                 _ = async {
                     if let Some((plan, url)) = response_rewrite {
-                        rewrite_http::relay_rewrite_response(&mut counted_client, &mut upstream, plan, url).await
+                        rewrite_http::relay_response(
+                            &mut counted_client, &mut upstream, &plan, &url, Some(&plan.hits),
+                        ).await
                     } else if let Some(script) = response_script {
                         request_script::relay_response(&mut counted_client, &mut upstream, script).await
                     } else {
@@ -507,7 +502,6 @@ async fn handshake_mixed(
     request_hook: Option<&HttpRequestHook>,
     response_hook: Option<&HttpResponseHook>,
     rule_hook: Option<&HttpRuleHook>,
-    rewrite_plan: Option<&Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) -> io::Result<Option<SessionMode>> {
     let mut first = [0u8; 1];
     if client.read(&mut first).await? == 0 {
@@ -518,7 +512,7 @@ async fn handshake_mixed(
         b if b.is_ascii_alphabetic() => {
             handshake_http(
                 client, b, src_port, runtime, guard,
-                request_hook, response_hook, rule_hook, rewrite_plan,
+                request_hook, response_hook, rule_hook,
             )
             .await
         }
@@ -653,7 +647,6 @@ async fn handshake_http(
     request_hook: Option<&HttpRequestHook>,
     response_hook: Option<&HttpResponseHook>,
     rule_hook: Option<&HttpRuleHook>,
-    rewrite_plan: Option<&Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) -> io::Result<Option<SessionMode>> {
     let mut buf = Vec::with_capacity(512);
     buf.push(first_byte);
@@ -781,8 +774,11 @@ async fn handshake_http(
             mut request,
             mut rewritten_payload,
         } => {
-            let mut response_rewrite = None;
-            if let Some(plan) = rewrite_plan {
+            // Snapshot only after the complete request head, and keep it through the response.
+            let rewrite_plan = runtime.active_rewrite_plan();
+            let mut changes = rewrite_http::RequestChanges::default();
+            let mut response_url = None;
+            if let Some(plan) = &rewrite_plan {
                 let mut target_url = forward_ctx
                     .as_ref()
                     .and_then(|ctx| ctx.url(""))
@@ -795,46 +791,47 @@ async fn handshake_http(
                         &mapped.body,
                     )
                     .await?;
+                    plan.hits.map_local.fetch_add(1, Relaxed);
                     return Ok(None);
                 }
-                let mut retarget: Option<(String, String)> = None;
+                let mut retarget = None;
                 if let Some(action) = plan.match_url_rewrite(&target_url) {
                     match action {
                         cn_ir::rewrite::UrlAction::Redirect { status, location } => {
                             rewrite_http::send_redirect(client, status, &location).await?;
+                            plan.hits.url.fetch_add(1, Relaxed);
                             return Ok(None);
                         }
                         cn_ir::rewrite::UrlAction::Synthetic { status, content_type, body } => {
                             rewrite_http::send_synthetic(client, status, content_type, body).await?;
+                            plan.hits.url.fetch_add(1, Relaxed);
                             return Ok(None);
                         }
                         cn_ir::rewrite::UrlAction::RewriteUrl(new_url) => {
-                            if let Some(rest) = new_url.strip_prefix("http://") {
-                                let without_frag = rest.split('#').next().unwrap_or(rest);
-                                let (authority, origin_path) = if let Some(idx) = without_frag.find('/') {
-                                    (&without_frag[..idx], without_frag[idx..].to_owned())
-                                } else if let Some(idx) = without_frag.find('?') {
-                                    (&without_frag[..idx], format!("/{}", &without_frag[idx..]))
-                                } else {
-                                    (without_frag, "/".to_owned())
-                                };
-                                if let Some((host, port)) = parse_authority(authority, Some(80)) {
-                                    request = Request { host, port };
-                                    retarget = Some((authority.to_owned(), origin_path));
-                                    target_url = new_url;
-                                }
-                            }
+                            retarget = Some(new_url);
                         }
                     }
                 }
-                rewrite_http::rewrite_request_payload(
-                    plan,
-                    &target_url,
-                    retarget.as_ref().map(|(a, p)| (a.as_str(), p.as_str())),
-                    &mut rewritten_payload,
-                );
+                let next = retarget.as_deref().and_then(|url| {
+                    let (dest, authority, path) = parse_forward_target(url.strip_prefix("http://")?)?;
+                    Some((dest, authority, path, url))
+                });
+                let (url, origin) = match &next {
+                    Some((_, authority, path, url)) => (*url, Some((*authority, path.as_ref()))),
+                    None => (target_url.as_str(), None),
+                };
+                if let Some(applied) = rewrite_http::apply_request(
+                    plan, url, origin, &mut rewritten_payload,
+                ) {
+                    changes = applied;
+                    // An oversized head must not send the original request to a new origin.
+                    if let Some((destination, _, _, _)) = next {
+                        request = destination;
+                        target_url = retarget.unwrap();
+                    }
+                }
                 if plan.has_response_rewrites(&target_url) {
-                    response_rewrite = Some((Arc::clone(plan), target_url));
+                    response_url = Some(target_url);
                 }
             }
             let endpoint = match &request.host {
@@ -873,6 +870,15 @@ async fn handshake_http(
                     let response_script = response_hook.zip(endpoint).and_then(|(hook, (ip, port))| {
                         Some((Arc::clone(hook), forward_ctx.as_ref()?.method.clone()?, ip, port))
                     });
+                    if let Some(plan) = &rewrite_plan {
+                        if changes.url {
+                            plan.hits.url.fetch_add(1, Relaxed);
+                        }
+                        if changes.headers {
+                            plan.hits.request_headers.fetch_add(1, Relaxed);
+                        }
+                    }
+                    let response_rewrite = rewrite_plan.zip(response_url);
                     Ok(Some(SessionMode::Stream {
                         initial_client_bytes: payload,
                         upstream,
@@ -938,24 +944,7 @@ fn parse_http_proxy_buffer(header_bytes: &[u8], leftover: &[u8]) -> Option<Parse
     if raw_target.len() <= 7 || !raw_target[..7].eq_ignore_ascii_case("http://") {
         return None;
     }
-    let without_scheme = raw_target[7..]
-        .split('#')
-        .next()
-        .unwrap_or(&raw_target[7..]);
-    let (authority, origin_path) = if let Some(slash_idx) = without_scheme.find('/') {
-        (
-            &without_scheme[..slash_idx],
-            without_scheme[slash_idx..].to_owned(),
-        )
-    } else if let Some(query_idx) = without_scheme.find('?') {
-        (
-            &without_scheme[..query_idx],
-            format!("/{}", &without_scheme[query_idx..]),
-        )
-    } else {
-        (without_scheme, "/".to_owned())
-    };
-    let (host, port) = parse_authority(authority, Some(80))?;
+    let (request, authority, origin_path) = parse_forward_target(&raw_target[7..])?;
 
     let mut rewritten = Vec::with_capacity(header_bytes.len() + leftover.len() + 32);
     rewritten.extend_from_slice(format!("{upper_method} {origin_path} {version}\r\n").as_bytes());
@@ -988,9 +977,23 @@ fn parse_http_proxy_buffer(header_bytes: &[u8], leftover: &[u8]) -> Option<Parse
     rewritten.extend_from_slice(leftover);
 
     Some(ParsedHttpProxy::Forward {
-        request: Request { host, port },
+        request,
         rewritten_payload: rewritten,
     })
+}
+
+fn parse_forward_target(rest: &str) -> Option<(Request, &str, std::borrow::Cow<'_, str>)> {
+    use std::borrow::Cow;
+    let target = rest.split('#').next()?;
+    let (authority, path) = if let Some(idx) = target.find('/') {
+        (&target[..idx], Cow::Borrowed(&target[idx..]))
+    } else if let Some(idx) = target.find('?') {
+        (&target[..idx], Cow::Owned(format!("/{}", &target[idx..])))
+    } else {
+        (target, Cow::Borrowed("/"))
+    };
+    let (host, port) = parse_authority(authority, Some(80))?;
+    Some((Request { host, port }, authority, path))
 }
 
 fn parse_authority(raw: &str, default_port: Option<u16>) -> Option<(Host, u16)> {
@@ -1906,6 +1909,135 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    async fn rewrite_proxy(
+        module: &str,
+    ) -> (SocketAddr, Arc<ProxyRuntime>, oneshot::Sender<()>, JoinHandle<io::Result<()>>) {
+        let rules = [rule(RuleType::IpCidr, "127.0.0.1/32", "DIRECT")];
+        let server = MixedServer::bind(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            Arc::new(RuleTable::compile(&rules).unwrap()),
+            Limits::default(),
+        )
+        .await
+        .unwrap()
+        .with_rewrite_plan(Some(Arc::new(rewrite_http::test_plan(module))));
+        let addr = server.local_addr().unwrap();
+        let runtime = Arc::clone(server.runtime());
+        let (stop, shutdown) = oneshot::channel();
+        let task = tokio::spawn(server.serve(async move {
+            let _ = shutdown.await;
+        }));
+        (addr, runtime, stop, task)
+    }
+
+    #[tokio::test]
+    async fn mixed_listener_grant_cannot_be_shared_or_inherited_after_shutdown() {
+        let (_, runtime, stop, task) = rewrite_proxy("[Map Local]\n/local$ data=local\n").await;
+        let bind = || MixedServer::bind_runtime(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            Arc::clone(&runtime), Limits::default());
+        assert_eq!(bind().await.err().unwrap().kind(), io::ErrorKind::AlreadyExists);
+        assert!(runtime.rewrite_enabled());
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+        let _replacement = bind().await.unwrap();
+        assert!(!runtime.rewrite_enabled());
+        assert!(runtime.rewrite_status().is_none());
+        assert!(runtime.toggle_rewrites(1, true).is_none());
+    }
+
+    #[tokio::test]
+    async fn mixed_rewrite_checks_pause_after_accept_and_counts_only_terminal_winner() {
+        timeout(TEST_TIMEOUT, async {
+            let (proxy, runtime, stop, task) = rewrite_proxy(
+                "[Map Local]\n/local$ data=local\n[URL Rewrite]\n/local$ - reject\n\
+                 /reject$ - reject-dict\n/redirect$ /end 302\n",
+            ).await;
+            let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = origin.local_addr().unwrap();
+            let mut pending = TcpStream::connect(proxy).await.unwrap();
+            let partial = format!("GET http://{addr}/local HTTP/1.1\r\nHost: {addr}\r\n");
+            pending.write_all(partial.as_bytes()).await.unwrap();
+            while runtime.telemetry().active_connections_list().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            runtime.toggle_rewrites(1, false).unwrap();
+            pending.write_all(b"\r\n").await.unwrap();
+            pending.shutdown().await.unwrap();
+            let (mut upstream, _) = origin.accept().await.unwrap();
+            let mut request = String::new();
+            upstream.read_to_string(&mut request).await.unwrap();
+            assert!(request.starts_with("GET /local HTTP/1.1\r\n"));
+            upstream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nraw").await.unwrap();
+            upstream.shutdown().await.unwrap();
+            let mut raw = String::new();
+            pending.read_to_string(&mut raw).await.unwrap();
+            assert!(raw.ends_with("\r\n\r\nraw"));
+            runtime.toggle_rewrites(2, true).unwrap();
+            for (path, expected) in [
+                ("local", "\r\n\r\nlocal".to_string()),
+                ("reject", "\r\n\r\n{}".to_string()),
+                ("redirect", format!("\r\nLocation: http://{addr}/end\r\n")),
+            ] {
+                let mut client = TcpStream::connect(proxy).await.unwrap();
+                let req = format!("GET http://{addr}/{path} HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+                client.write_all(req.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                client.read_to_string(&mut response).await.unwrap();
+                assert!(response.contains(&expected), "{response}");
+            }
+            let hits = &runtime.rewrite_status().unwrap()["hits"];
+            assert_eq!(hits["map_local"], 1);
+            assert_eq!(hits["url"], 2);
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mixed_rewrite_keeps_in_flight_response_and_hits_on_original_plan() {
+        timeout(TEST_TIMEOUT, async {
+            let (proxy, runtime, stop, task) = rewrite_proxy(
+                "[URL Rewrite]\n/start$ /end header\n\
+                 [Header Rewrite]\nhttp-request /end$ header-add X-Test first\n\
+                 http-request /end$ header-replace X-Test second\n\
+                 http-response /end$ header-add X-Result first\n\
+                 http-response /end$ header-replace X-Result second\n\
+                 [Body Rewrite]\nhttp-response /end$ one two\nhttp-response /end$ two three\n",
+            ).await;
+            let original = runtime.active_rewrite_plan().unwrap();
+            let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = origin.local_addr().unwrap();
+            let mut client = TcpStream::connect(proxy).await.unwrap();
+            let req = format!("GET http://{addr}/start HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+            client.write_all(req.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            let (mut upstream, _) = origin.accept().await.unwrap();
+            let mut request = String::new();
+            upstream.read_to_string(&mut request).await.unwrap();
+            assert!(request.starts_with("GET /end HTTP/1.1\r\n"));
+            assert!(request.contains("\r\nX-Test: second\r\n"));
+            runtime.install_rewrite_plan(Some(Arc::new(rewrite_http::test_plan(
+                "[Body Rewrite]\nhttp-response /end$ one replacement\n",
+            ))));
+            upstream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none").await.unwrap();
+            upstream.shutdown().await.unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            assert!(response.contains("\r\nX-Result: second\r\n"));
+            assert!(response.ends_with("Content-Length: 5\r\n\r\nthree"));
+            let hits = &original.hits;
+            assert_eq!(hits.url.load(Relaxed), 1);
+            assert_eq!(hits.request_headers.load(Relaxed), 1);
+            assert_eq!(hits.response_headers.load(Relaxed), 1);
+            assert_eq!(hits.response_body.load(Relaxed), 1);
+            let current = runtime.active_rewrite_plan().unwrap();
+            assert_eq!(current.hits.response_headers.load(Relaxed), 0);
+            assert_eq!(current.hits.response_body.load(Relaxed), 0);
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }).await.unwrap();
     }
 
     #[tokio::test]

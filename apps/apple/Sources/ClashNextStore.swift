@@ -3,8 +3,36 @@ import Foundation
 import NetworkExtension
 import Observation
 
+enum LocalRewrite {
+    struct Status: Decodable, Sendable {
+        struct Hits: Decodable, Sendable {
+            let map_local, url, request_headers, response_headers, response_body: UInt64
+            var summary: String {
+                "本地映射 \(map_local) / URL \(url)\n请求头 \(request_headers) / 响应头 \(response_headers) / 响应正文 \(response_body)"
+            }
+        }
+        let enabled: Bool
+        let generation: UInt64
+        let counts: LocalModules.RewriteReport.Counts
+        let hits: Hits
+    }
+
+    struct Review: Sendable {
+        let report: LocalModules.RewriteReport
+        fileprivate let session: UUID
+        fileprivate let generation: UInt64
+        fileprivate let revision: String
+    }
+
+    enum Action: Sendable {
+        case status, review, activate(Review), revoke(UInt64)
+    }
+}
+
 actor LocalRuntimeDriver {
     private var handleAddr: UInt = 0
+    // Captured with this listener's source, never the synthesized runtime YAML or the UI's next selection.
+    private var rewriteLibrary: LocalModules?
 
     deinit {
         if handleAddr != 0 {
@@ -18,7 +46,8 @@ actor LocalRuntimeDriver {
         profileData: Data,
         cnrbPath: String?,
         selections: Data,
-        requestedPort: UInt16
+        requestedPort: UInt16,
+        modules: LocalModules?
     ) -> UInt16? {
         close()
         var port: UInt16 = 0
@@ -46,10 +75,11 @@ actor LocalRuntimeDriver {
             close()
             return nil
         }
+        rewriteLibrary = modules
         return port
     }
 
-    func reload(format: ProfileFormat, profileData: Data, cnrbPath: String?, selections: Data) -> Bool {
+    func reload(format: ProfileFormat, profileData: Data, cnrbPath: String?, selections: Data, modules: LocalModules?) -> Bool {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
         let rc = profileData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let profilePtr = raw.bindMemory(to: UInt8.self).baseAddress
@@ -65,7 +95,54 @@ actor LocalRuntimeDriver {
                     nil, 0, choices, pins.count)
             }
         }
-        return rc == 0
+        guard rc == 0 else { return false }
+        rewriteLibrary = modules
+        return true
+    }
+
+    func rewrite(_ action: LocalRewrite.Action, session: UUID) throws -> (LocalRewrite.Status, LocalRewrite.Review?) {
+        guard let handle = OpaquePointer(bitPattern: handleAddr), let library = rewriteLibrary,
+              library.session == session else { throw LocalModules.Failure.conflict }
+        let fields: [String: Any]
+        var directory = Data(), base = Data()
+        switch action {
+        case .status, .review:
+            fields = ["op": "status"]
+        case .activate(let review):
+            guard review.session == session, !review.report.counts.isEmpty else { throw LocalModules.Failure.conflict }
+            directory = Data(try library.checkedDirectory().path.utf8)
+            base = library.base
+            fields = ["op": "activate", "generation": review.generation, "revision": review.revision]
+        case .revoke(let generation):
+            fields = ["op": "revoke", "generation": generation]
+        }
+        let operation = try JSONSerialization.data(withJSONObject: fields)
+        let response = directory.withUnsafeBytes { (dir: UnsafeRawBufferPointer) in
+            base.withUnsafeBytes { (profile: UnsafeRawBufferPointer) in
+                operation.withUnsafeBytes { (op: UnsafeRawBufferPointer) in
+                    cn_runtime_rewrite_json(handle, dir.bindMemory(to: UInt8.self).baseAddress, dir.count,
+                                            profile.bindMemory(to: UInt8.self).baseAddress, profile.count,
+                                            op.bindMemory(to: UInt8.self).baseAddress, op.count)
+                }
+            }
+        }
+        guard let response else { throw LocalModules.Failure.storage }
+        defer { cn_json_free(response) }
+        let data = Data(bytesNoCopy: response, count: strlen(response), deallocator: .none)
+        let decoder = JSONDecoder()
+        struct Reply: Decodable { let status: String }
+        switch try decoder.decode(Reply.self, from: data).status {
+        case "ok": break
+        case "conflict": throw LocalModules.Failure.conflict
+        case "invalid": throw LocalModules.Failure.invalid
+        default: throw LocalModules.Failure.storage
+        }
+        let status = try decoder.decode(LocalRewrite.Status.self, from: data)
+        guard case .review = action else { return (status, nil) }
+        let listed = try library.list()
+        let report = try library.rewrite(listed: listed)
+        return (status, LocalRewrite.Review(report: report, session: session, generation: status.generation,
+                                            revision: listed.revision))
     }
 
     func setMode(_ mode: RoutingModeOption) -> Bool {
@@ -133,6 +210,7 @@ actor LocalRuntimeDriver {
         var ptr = OpaquePointer(bitPattern: handleAddr)
         _ = cn_runtime_close(&ptr)
         handleAddr = 0
+        rewriteLibrary = nil
     }
 }
 
@@ -385,11 +463,17 @@ final class ClashNextStore {
     private var moduleBase: Data?
     private var pendingModule: (library: LocalModules, review: LocalModules.Review)?
 
+    private func modules(for profile: InspectedProfile, sourceID: String?, base: Data?,
+                         session: UUID, managedRevision: String?) -> LocalModules? {
+        guard profile.format == .clash, let sourceID else { return nil }
+        return LocalModules(copy: managedCopy, sourceID: sourceID, base: base ?? profile.bytes,
+                            session: session, managedRevision: managedRevision)
+    }
+
     var localModules: LocalModules? {
-        guard canOpenManaged, let profile = currentProfile, profile.format == .clash,
-              let currentSourceID else { return nil }
-        return LocalModules(copy: managedCopy, sourceID: currentSourceID, base: moduleBase ?? profile.bytes,
-                            session: sessionRevision, managedRevision: openedRevision)
+        guard canOpenManaged, let profile = currentProfile else { return nil }
+        return modules(for: profile, sourceID: currentSourceID, base: moduleBase,
+                       session: sessionRevision, managedRevision: openedRevision)
     }
 
     /// Both library operations and renders require an unchanged offline session.
@@ -938,6 +1022,32 @@ final class ClashNextStore {
     private(set) var isLocalRuntimeRunning = false
     private(set) var isLocalRuntimeBusy = false
     private(set) var localProxyPort: UInt16 = 0
+    private(set) var localRewriteSession: UUID?
+    private(set) var localRewriteStatus: LocalRewrite.Status?
+    private(set) var isRewriteBusy = false
+
+    var canReviewRewrite: Bool {
+        localRewriteSession != nil && takeoverMethod == .localPort && isLocalRuntimeRunning
+            && !isSystemTunnelConnected && !isTunnelBusy && !isLocalRuntimeBusy && !changingTakeover
+            && profileReadyToStart && !savingOnDemand
+    }
+
+    @discardableResult
+    func localRewrite(_ action: LocalRewrite.Action, session: UUID) async throws -> LocalRewrite.Review? {
+        guard session == localRewriteSession, !isRewriteBusy, !isLocalRuntimeBusy,
+              !Task.isCancelled else { throw LocalModules.Failure.conflict }
+        switch action {
+        case .review, .activate:
+            guard canReviewRewrite else { throw LocalModules.Failure.conflict }
+        case .status, .revoke: break
+        }
+        isRewriteBusy = true
+        defer { isRewriteBusy = false }
+        let (status, review) = try await localDriver.rewrite(action, session: session)
+        guard session == localRewriteSession else { throw LocalModules.Failure.conflict }
+        localRewriteStatus = status
+        return review
+    }
     private(set) var snapshot: RuntimeSnapshotV2?
     private(set) var lastMemoryTrimSummary: String?
 
@@ -1395,6 +1505,8 @@ final class ClashNextStore {
         let previousCnrb = currentProfile?.compiledCnrbPath
         if isLocalRuntimeRunning {
             // A rejected atomic reload leaves the old profile and listener intact.
+            let library = takeoverMethod == .localPort ? modules(for: profile, sourceID: sourceID, base: nil,
+                session: UUID(), managedRevision: managedRevision) : nil
             let runtime: RuntimeProfile
             do {
                 guard let payload = saved?.payload else { throw RuntimePreferences.Failure.invalid }
@@ -1403,7 +1515,7 @@ final class ClashNextStore {
                 guard runtime.settings.fields.mixedPort == localSettings?.fields.mixedPort,
                       let format = ProfileFormat(rawValue: runtime.format),
                       await localDriver.reload(format: format, profileData: runtime.bytes,
-                                               cnrbPath: runtime.cnrbPath, selections: payload) else {
+                                               cnrbPath: runtime.cnrbPath, selections: payload, modules: library) else {
                     throw RuntimePreferences.Failure.invalid
                 }
             } catch {
@@ -1414,6 +1526,8 @@ final class ClashNextStore {
                 statusBanner = nil
                 return false
             }
+            localRewriteSession = library?.session
+            localRewriteStatus = nil
             resetModeSession()
             let live = await localDriver.snapshot()
             if let live, let choices = saved?.choices, live.confirms(choices) {
@@ -1604,12 +1718,15 @@ final class ClashNextStore {
             errorBanner = selectionFeedback
             return
         }
+        let library = takeoverMethod == .localPort ? modules(for: profile, sourceID: currentSourceID, base: moduleBase,
+            session: UUID(), managedRevision: openedRevision) : nil
         guard let port = await localDriver.open(
             format: format,
             profileData: runtime.bytes,
             cnrbPath: runtime.cnrbPath,
             selections: payload,
-            requestedPort: runtime.settings.fields.mixedPort ?? 0
+            requestedPort: runtime.settings.fields.mixedPort ?? 0,
+            modules: library
         ) else {
             let requestsLAN = await Task.detached(priority: .userInitiated) { [preferences] in
                 preferences?.requestsLAN(runtime) == true
@@ -1649,6 +1766,7 @@ final class ClashNextStore {
         _ = await localDriver.setSystemProxy(offered: true, active: false)
         #endif
         localProxyPort = port
+        localRewriteSession = library?.session
         isLocalRuntimeRunning = true
         ensurePollingState()
         await runTrace()
@@ -1685,6 +1803,8 @@ final class ClashNextStore {
         defer { isLocalRuntimeBusy = false }
 
         let note = statusBanner
+        localRewriteSession = nil
+        localRewriteStatus = nil
         await localDriver.close()
         isLocalRuntimeRunning = false
         localSettings = nil

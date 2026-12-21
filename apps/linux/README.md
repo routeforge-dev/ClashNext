@@ -18,6 +18,8 @@ While disconnected, choose 配置 → 编辑规则列表 for a Clash block list 
 
 In 本地模块 → 重写检查, review the Map Local, URL, header and body rule counts for saved, enabled modules only. 试匹配 accepts one HTTP(S) URL without credentials (up to 8192 UTF-8 bytes). The offline result shows the action, zero-based rule index when applicable, and status code or eligible header and body counts. It sends no traffic, reads no mapped file, grants no HTTPS interception and does not activate any changes. Returning to the library discards the test input and result.
 
+While the local Mixed listener is running with a Clash profile, open 配置 and scroll to 本次重写. Choose 审阅本次重写 to check the saved, enabled modules for the **running** source, then 确认本次启用 only for traffic you own or are authorized to modify. This affects cleartext HTTP/1.x through this loopback listener only. It does not decrypt HTTPS, change TUN traffic or read mapped files. 刷新命中数 reads actual hits; 撤销本次重写 stops rewriting without changing the library. A changed library needs a new review and confirmation. Failed reloads leave the previous snapshot running. Stopping the listener, applying a different profile or restarting ends authorization.
+
 ## Local overrides
 
 Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed port (1–65535), log level, sniffer, TLS/HTTP protocols, excluded domains (JSON array, `[]` clears the list), TUN MTU (1280–9000) or routing switches. Choose 校验并预览, then 保存覆写. 跟随订阅 previews removing just that key. 重新读取 reloads the saved overrides; discard a conflicting draft first. Reconnect to use the new listener and sniffer. The log level and the three TUN routing switches are candidate values only: they do not change Linux logging or the worker’s per-user routing policy.

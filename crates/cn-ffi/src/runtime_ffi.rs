@@ -349,6 +349,93 @@ pub unsafe extern "C" fn cn_runtime_snapshot_json(handle: *const CNRuntimeHandle
 }
 
 /// # Safety
+/// Keep the handle live and all non-empty byte slices readable until this call returns.
+/// Release the owned JSON using `cn_json_free`.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_rewrite_json(
+    handle: *const CNRuntimeHandle, dir: *const u8, dir_len: usize,
+    profile: *const u8, profile_len: usize, operation: *const u8, operation_len: usize,
+) -> *mut c_char {
+    if handle.is_null() || dir_len > 4096 || profile_len > MAX_BYTES
+        || (profile_len > 0 && profile.is_null()) || operation.is_null() || !(1..=1024).contains(&operation_len) {
+        return ptr::null_mut();
+    }
+    json_result(AssertUnwindSafe(|| {
+        let dir = if dir_len == 0 { None } else { unsafe { opt_utf8_path(dir, dir_len) }.ok()? };
+        let profile = if profile_len == 0 { &[] } else { unsafe { slice::from_raw_parts(profile, profile_len) } };
+        let op = unsafe { slice::from_raw_parts(operation, operation_len) };
+        let runtime = unsafe { &(*handle).proxy_runtime };
+        Some(runtime.local_rewrite(dir, profile, op))
+    }))
+}
+
+#[test]
+fn reviewed_rewrites_reject_stale_grants_and_expire_with_the_subscription() {
+    use cn_client::module_library::request;
+    use serde_json::{json, Value};
+    use std::io::{Read, Write};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap().as_bytes();
+    let profile = b"rules: ['MATCH,REJECT']\n";
+    let save = |op: Value| {
+        let text = op.to_string();
+        let preview = request(root.path(), profile, text.as_bytes(), None).unwrap();
+        request(root.path(), profile, text.as_bytes(), preview.report["revision"].as_str()).unwrap();
+    };
+    let list = || request(root.path(), profile, br#"{"op":"list"}"#, None).unwrap().report;
+    save(json!({"op":"add","source":"[Map Local]\n^http://probe.test/local data=private-result status-code=201"}));
+    save(json!({"op":"enable","index":0,"enabled":true}));
+    let reviewed = list();
+    let mut port = 0;
+    let mut handle = unsafe { cn_runtime_open(0, profile.as_ptr(), profile.len(), ptr::null(), 0, 0, 0, &mut port) };
+    assert!(!handle.is_null());
+    let call = |op: Value| {
+        let bytes = op.to_string();
+        let raw = unsafe { cn_runtime_rewrite_json(handle, dir.as_ptr(), dir.len(), profile.as_ptr(),
+            profile.len(), bytes.as_ptr(), bytes.len()) };
+        assert!(!raw.is_null());
+        let report: Value = unsafe { serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap() };
+        unsafe { crate::cn_json_free(raw) };
+        assert!(!report.to_string().contains("private"));
+        report
+    };
+    let status = || call(json!({"op":"status"}));
+    let activate = |generation: &Value, list: &Value| call(json!({"op":"activate",
+        "generation":generation, "revision":list["revision"]}));
+    let initial = status();
+    assert_eq!(initial["enabled"], false);
+    let active = activate(&initial["generation"], &reviewed);
+    assert_eq!(active["enabled"], true);
+    assert_eq!(active["counts"]["map_local"], 1);
+    assert_eq!(activate(&initial["generation"], &reviewed)["status"], "conflict");
+    save(json!({"op":"update","index":0,"source":"[Map Local]\n^http://probe.test/ file=modules.json"}));
+    assert_eq!(activate(&active["generation"], &reviewed)["status"], "conflict");
+    assert_eq!(activate(&active["generation"], &list())["status"], "invalid");
+    assert_eq!(status(), active);
+    let mut client = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    client.write_all(b"GET http://probe.test/local HTTP/1.1\r\nHost: probe.test\r\n\r\n").unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 201 ") && reply.ends_with("private-result"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while status()["hits"]["map_local"] != 1 {
+        assert!(std::time::Instant::now() < deadline, "missing actual map hit");
+        std::thread::yield_now();
+    }
+    let invalid = b"allow-lan: true\nrules: ['MATCH,REJECT']";
+    let reload = |data: &[u8]| unsafe { cn_runtime_reload(handle, 0, data.as_ptr(), data.len(), ptr::null(), 0) };
+    assert_ne!(reload(invalid), 0);
+    assert_eq!(status()["enabled"], true);
+    assert_eq!(reload(profile), 0);
+    let cleared = status();
+    assert_eq!(cleared["enabled"], false);
+    assert_eq!(cleared["hits"]["map_local"], 0);
+    assert_ne!(cleared["generation"], active["generation"]);
+    assert_eq!(unsafe { cn_runtime_close(&mut handle) }, 0);
+}
+
+/// # Safety
 /// `handle` must be null or a valid live `CNRuntimeHandle`, and `target_ptr` must be
 /// readable for `target_len` bytes when non-null. Release non-null results with `cn_json_free`.
 #[no_mangle]

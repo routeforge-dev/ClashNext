@@ -182,6 +182,20 @@
                 <TextBlock x:Name="ConfigSummary" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
                 <Button x:Name="EditCopy" Content="编辑本次覆写…" Style="{StaticResource CutButton}" Click="EditProfile"/>
                 <Button x:Name="LocalModules" Content="本机模块库…" Style="{StaticResource CutButton}" Click="EditModules"/>
+                <Border Style="{StaticResource Record}">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="本次连接的 HTTP 重写" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="RewriteState" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+                    <Button x:Name="ReviewRewrite" Content="审阅重写并连接…" Style="{StaticResource CutButton}" Click="ReviewRewriteClick"/>
+                    <StackPanel x:Name="RewriteActions" Spacing="8" Visibility="Collapsed">
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="RefreshRewrite" Content="刷新命中" Style="{StaticResource CutButton}" Click="RefreshRewriteClick"/>
+                        <Button x:Name="ToggleRewrite" Style="{StaticResource CutButton}" Click="ToggleRewriteClick"/>
+                      </StackPanel>
+                      <Button x:Name="StopRewrite" Content="断开并撤销授权" Style="{StaticResource CutButton}" Click="StopRewriteClick"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="SaveManaged" Content="保存托管副本" Style="{StaticResource CutButton}" Click="SaveManagedClick"/>
                   <Button x:Name="OpenManaged" Content="打开托管副本" Style="{StaticResource CutButton}" Click="OpenManagedClick"/>

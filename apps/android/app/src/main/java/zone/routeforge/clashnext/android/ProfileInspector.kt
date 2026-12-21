@@ -35,6 +35,7 @@ internal object NativeProfile {
     external fun setNetworkContext(json: String?): Int
     external fun localOpen(format: Int, profile: ByteArray, dnsEnabled: Boolean, listenPort: Int, selections: ByteArray?): Long
     external fun localDnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
+    external fun localRewrite(handle: Long, directory: ByteArray?, profile: ByteArray?, operation: ByteArray): ByteArray?
     external fun localSnapshot(handle: Long): ByteArray?
     external fun localMode(handle: Long, value: Int): Int
     external fun localSelect(handle: Long, group: ByteArray, member: ByteArray): Int
@@ -285,12 +286,40 @@ internal fun moduleImport(index: Int?, source: String, parameters: String): JSON
 
 private fun JSONObject.number(key: String) = (get(key) as Int).also { require(it >= 0) }
 
+internal data class RewriteRules(val mapped: Int, val url: Int, val header: Int, val body: Int) {
+    constructor(counts: JSONObject) : this(counts.number("map_local"), counts.number("url"),
+        counts.number("header"), counts.number("body"))
+    val available get() = mapped > 0 || url > 0 || header > 0 || body > 0
+    val summary get() = "本地映射 $mapped / 网址 $url\n头部 $header / 正文 $body"
+}
+
+internal class RewriteApproval(val before: RewriteState, val location: ByteArray, val revision: String,
+                               val modules: Int, val rules: RewriteRules)
+
+private fun JSONObject.counter(key: String): Long = when (val value = get(key)) {
+    is Int -> value.toLong()
+    is Long -> value
+    else -> error("Invalid counter")
+}.also { require(it >= 0) }
+
+internal class RewriteState(val session: Session, report: JSONObject) {
+    val generation = report.counter("generation")
+    val enabled = report.get("enabled") as Boolean
+    val rules = RewriteRules(report.getJSONObject("counts"))
+    val mappedHits: Long
+    val hits: String
+    init {
+        val counters = report.getJSONObject("hits")
+        mappedHits = counters.counter("map_local")
+        hits = "本地映射 $mappedHits / 网址 ${counters.counter("url")}\n" +
+            "请求头 ${counters.counter("request_headers")} / 响应头 ${counters.counter("response_headers")} / 响应正文 ${counters.counter("response_body")}"
+    }
+}
+
 private fun rewriteSummary(report: JSONObject, test: Boolean): String = buildString {
     require(report.get("origin") == "offline_profile" && report.has("match") == test)
-    val counts = report.getJSONObject("counts")
     append("已启用模块 ${report.number("modules")}\n")
-    append("本地映射 ${counts.number("map_local")} / 网址 ${counts.number("url")}\n")
-    append("头部 ${counts.number("header")} / 正文 ${counts.number("body")}")
+    append(RewriteRules(report.getJSONObject("counts")).summary)
     if (!test) return@buildString
     val match = report.getJSONObject("match")
     val action = match.get("action")
@@ -345,6 +374,16 @@ internal class ModuleLibrary(root: File, val profile: Profile) {
     }
 
     fun list() = ModuleList(call(listing, null, "ok"))
+
+    fun reviewRewrite(before: RewriteState): RewriteApproval {
+        require(before.session.profile === profile)
+        val saved = list()
+        val operation = JSONObject().put("op", "rewrite_inspect").put("revision", saved.revision)
+        val report = call(operation.toString().encodeToByteArray(), null, "ok")
+        require(report.get("origin") == "offline_profile" && !report.has("match"))
+        return RewriteApproval(before, location, saved.revision, report.number("modules"),
+            RewriteRules(report.getJSONObject("counts")))
+    }
 
     fun rewrite(before: ModuleList, url: String?): String {
         val operation = JSONObject().put("op", if (url == null) "rewrite_inspect" else "rewrite_test")
@@ -951,6 +990,23 @@ internal class ProfileInspector internal constructor(application: Application, p
             if (url == null) "无法检查重写规则，请返回模块库重新读取。"
             else "试匹配失败。请核对网址或重新读取模块库。"
         }
+    }
+
+    private fun checkRewriteSource(session: Session) {
+        if (session !== Tunnel.session || !session.local || session.stopping || Tunnel.state.value.phase != Phase.Live ||
+            profile !== session.profile) throw SettingsConflict()
+        checkManagedVersion(session.profile)
+    }
+
+    fun reviewRewrite(before: RewriteState): RewriteApproval {
+        checkRewriteSource(before.session)
+        return ModuleLibrary(getApplication<Application>().noBackupFilesDir, before.session.profile).reviewRewrite(before)
+    }
+
+    fun confirmRewrite(review: RewriteApproval): RewriteState {
+        val session = review.before.session
+        checkRewriteSource(session)
+        return session.activateRewrite(review)
     }
 
     fun previewModule(before: ModuleList, title: String, operation: () -> JSONObject) {

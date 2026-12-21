@@ -119,7 +119,7 @@ public sealed partial class MainWindow : Window
     private void ChangePortOverride(object sender, RoutedEventArgs e) =>
         Port.IsEnabled = !busy && !hadRuntime && OverridePort.IsChecked == true;
 
-    private async Task StartVerified(bool sandbox, bool tun = false)
+    private async Task StartVerified(bool sandbox, bool tun = false, Runtime.RewriteScope? rewrite = null)
     {
         SelectionNote.Text = "";
         try
@@ -144,7 +144,7 @@ public sealed partial class MainWindow : Window
             }
             await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
                 settings.Name, composed.Revision,
-                enableDns: DnsListen.IsChecked == true && !tun, selections: selections);
+                enableDns: DnsListen.IsChecked == true && !tun, selections: selections, rewrite: rewrite);
             DnsListen.IsChecked = false;
             savedMode = runtime.ReviewedMode;
             Modes.SelectedItem = savedMode!.Value;
@@ -349,6 +349,7 @@ public sealed partial class MainWindow : Window
             }
         }
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
+        PaintRewriteControls();
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
