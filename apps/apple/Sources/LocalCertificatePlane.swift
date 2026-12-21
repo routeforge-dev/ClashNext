@@ -1,0 +1,141 @@
+import SwiftUI
+
+@MainActor @Observable
+final class LocalCertificateModel {
+    struct Review: Equatable {
+        let id = UUID()
+        let change: LocalCertificateChange
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+    }
+
+    let vault: LocalCertificateVault
+    private(set) var state: LocalCertificateState?
+    private(set) var review: Review?
+    private(set) var task: Task<Void, Never>?
+
+    init(vault: LocalCertificateVault = .shared) { self.vault = vault }
+
+    func refresh() { start(nil) }
+
+    func beginReview() {
+        guard review == nil, let change = state?.change else { return }
+        review = Review(change: change)
+    }
+
+    func cancelReview() { review = nil }
+
+    func confirm(_ displayed: Review) {
+        guard review == displayed else { return }
+        guard ContinuousClock.now < displayed.deadline else {
+            review = nil
+            state = .conflict
+            return
+        }
+        start(displayed.change)
+    }
+
+    func reset() {
+        task?.cancel()
+        task = nil
+        state = nil
+        review = nil
+    }
+
+    private func start(_ change: LocalCertificateChange?) {
+        guard task == nil else { return }
+        review = nil
+        state = nil
+        task = Task {
+            let result = await vault.perform(change)
+            guard !Task.isCancelled else { return }
+            state = result
+            task = nil
+        }
+    }
+}
+
+@MainActor
+struct LocalCertificatePlane: View {
+    @State private var model = LocalCertificateModel()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        InstrumentPlane {
+            InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", title: "本机证书")
+            Text("证书仅保存在本机，不会安装到系统或启用流量解密。撤销不会移除系统中已有的信任。")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.task != nil {
+                Text("正在处理。停止等待不会回滚已提交的操作，请刷新核对。")
+                Button("停止等待") { model.reset() }.buttonStyle(InstrumentButtonStyle())
+            } else {
+                if let state = model.state { details(state) }
+                if let review = model.review {
+                    confirmation(review)
+                } else {
+                    InstrumentActionRow {
+                        Button("刷新状态") { model.refresh() }
+                            .accessibilityIdentifier(model.vault.temporaryRoot == nil ? "local-ca-refresh" : "local-ca-test-refresh")
+                        if let change = model.state?.change {
+                            switch change {
+                            case .create:
+                                Button("创建本机证书") { model.beginReview() }.accessibilityIdentifier("local-ca-create")
+                            case .revoke:
+                                Button("撤销本机证书", role: .destructive) { model.beginReview() }.accessibilityIdentifier("local-ca-revoke")
+                            }
+                        }
+                    }.buttonStyle(InstrumentButtonStyle())
+                }
+            }
+        }
+        .onDisappear { model.reset() }
+        .onChange(of: phase) { _, phase in if phase != .active { model.reset() } }
+    }
+
+    @ViewBuilder private func details(_ state: LocalCertificateState) -> some View {
+        switch state {
+        case .uninitialized: Text("尚未创建本机证书。")
+        case .ready(let hash, let protected, let valid):
+            LabeledContent("私钥保护", value: protected ? "已保护" : "未保护")
+                .accessibilityIdentifier("local-ca-protection")
+            LabeledContent("证书身份", value: valid ? "校验通过" : "校验失败")
+            if !protected || !valid {
+                Label("请勿信任此证书。建议核对指纹后撤销。", systemImage: "exclamationmark.triangle").bold()
+            }
+            fingerprint(hash, title: model.review == nil ? "SHA-256 指纹" : "即将撤销的 SHA-256 指纹")
+        case .revoked(let hash):
+            Text("本机证书已撤销。").accessibilityIdentifier("local-ca-revoked")
+            if let hash { fingerprint(hash, title: "上次撤销的 SHA-256 指纹") }
+            else { Text("缺少上次撤销的指纹，无法重新创建。") }
+        case .conflict: Text("证书状态已变化或确认已过期。请刷新并重新核对。")
+        case .busy: Text("证书正在使用中，请稍后刷新。")
+        case .unavailable: Text("无法确认本机证书状态，请稍后刷新。")
+        }
+    }
+
+    private func fingerprint(_ hash: String, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: hash).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("local-ca-fingerprint")
+        }
+    }
+
+    @ViewBuilder private func confirmation(_ review: LocalCertificateModel.Review) -> some View {
+        InstrumentRule()
+        switch review.change {
+        case .create:
+            Text("确认在本机生成新证书和私钥？不会安装证书，也不会启用流量解密。")
+        case .revoke:
+            Text("请核对上方完整指纹。确认撤销该证书？此操作无法撤回，也不会移除系统信任。")
+        }
+        InstrumentActionRow {
+            Button("取消", role: .cancel) { model.cancelReview() }.accessibilityIdentifier("local-ca-cancel")
+            switch review.change {
+            case .create:
+                Button("确认创建") { model.confirm(review) }.accessibilityIdentifier("local-ca-confirm-create")
+            case .revoke:
+                Button("确认撤销", role: .destructive) { model.confirm(review) }.accessibilityIdentifier("local-ca-confirm-revoke")
+            }
+        }.buttonStyle(InstrumentButtonStyle())
+    }
+}
