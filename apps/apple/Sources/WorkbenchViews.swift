@@ -1287,6 +1287,7 @@ private struct LocalModuleEditor: View {
     @State private var rewriting = false
     @State private var editing = false
     @State private var replacing: Int?
+    @State private var remote = false
     @State private var source = ""
     @State private var arguments = ""
     @State private var busy = false
@@ -1327,8 +1328,13 @@ private struct LocalModuleEditor: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let review {
                         Text(review.title).font(.headline)
+                        if review.remoteIndex != nil {
+                            Text("确认时将再次下载并核对内容。若来源、内容、参数、模块库或配置变化，请重新预览。")
+                            Text("不授权脚本或 MITM。冲突仅统计已开启的模块。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Text(review.render ? "仅生成离线候选，比较后仍需确认替换。" : "原文与参数将以明文保存在应用私有目录，不切换当前配置。")
-                        entries(review.report, editable: false)
+                        entries(review.report, editable: false, highlight: review.remoteIndex)
                     } else if editing {
                         editor
                     } else if let current {
@@ -1344,25 +1350,33 @@ private struct LocalModuleEditor: View {
             .id(review != nil ? 2 : editing ? 1 : 0)
             .scrollDismissesKeyboard(.interactively)
             InstrumentRule()
+            if busy && remote { ProgressView(review == nil ? "正在下载并校验…" : "正在重新下载并核对…") }
             if !message.isEmpty { Text(message).font(.subheadline).accessibilityIdentifier("modules-message") }
             InstrumentActionRow {
                 if let review {
-                    Button(review.render ? "确认生成并比较" : "确认保存") { Task { await confirm(review) } }
-                        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                        .accessibilityIdentifier("modules-confirm")
+                    Button(review.remoteIndex != nil ? "再次下载并保存" : review.render ? "确认生成并比较" : "确认保存") {
+                        Task { await confirm(review) }
+                    }
+                    .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                    .accessibilityIdentifier("modules-confirm")
                     Button("返回") { self.review = nil; message = "" }
                 } else if editing {
-                    Button("预览并校验") {
-                        let action = replacing.map { LocalModules.Action.update($0, source, arguments) } ?? .add(source, arguments)
-                        preview(action)
+                    Button(remote ? "下载并预览" : "预览并校验") {
+                        if remote {
+                            preview(.remote(replacing: replacing, url: source, arguments: arguments))
+                        } else {
+                            preview(replacing.map { .update($0, source, arguments) } ?? .add(source, arguments))
+                        }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
                     .disabled(source.isEmpty)
                     .accessibilityIdentifier("modules-preview")
-                    Button("取消") { clearEditor() }
+                    Button("取消") { clearEditor() }.accessibilityIdentifier("modules-cancel")
                 } else if let current {
                     Button("导入模块", systemImage: "plus") { edit(nil) }
                         .disabled(current.entries.count >= 64).accessibilityIdentifier("modules-add")
+                    Button("远程添加", systemImage: "arrow.down.circle") { edit(nil, remote: true) }
+                        .disabled(current.entries.count >= 64).accessibilityIdentifier("modules-remote-add")
                     Button("生成候选") { preview(.render) }.accessibilityIdentifier("modules-render")
                     Button("回滚", systemImage: "arrow.uturn.backward") { preview(.rollback) }
                         .disabled(!current.can_rollback).accessibilityIdentifier("modules-rollback")
@@ -1371,22 +1385,37 @@ private struct LocalModuleEditor: View {
         }
     }
 
-    @ViewBuilder private func entries(_ report: LocalModules.Report, editable: Bool) -> some View {
+    @ViewBuilder private func entries(_ report: LocalModules.Report, editable: Bool, highlight: Int? = nil) -> some View {
         if report.entries.isEmpty { Text("此配置暂无本机模块。") }
-        ForEach(report.entries) { entry in
-            InstrumentRule()
-            HStack {
-                Text(verbatim: entry.summary).font(.subheadline.monospacedDigit().bold())
-                Spacer()
-                Text(entry.enabled ? "已开启" : "已关闭").font(.subheadline.bold())
-                    .accessibilityIdentifier("module-state-\(entry.index)")
-            }
-            Text("规则 \(entry.rules) / 主机 \(entry.hosts) / 参数 \(entry.arguments)")
-            Text("重复规则 \(entry.duplicate_rule_selectors) / 覆盖主机 \(entry.host_overrides)")
-            Text("未生效：\(entry.deferred.count) 段，共 \(entry.deferred.values.reduce(0, +)) 项 / MITM 主机 \(entry.mitm_hostnames)")
-                .font(.caption).foregroundStyle(.secondary)
-            if editable { actions(entry, count: report.entries.count) }
+        if let highlight {
+            details(report.entries[highlight])
+            if report.entries.count > 1 { Text("其他模块").font(.headline) }
         }
+        ForEach(report.entries) { entry in
+            if entry.index != highlight {
+                details(entry)
+                if editable { actions(entry, count: report.entries.count) }
+            }
+        }
+    }
+
+    @ViewBuilder private func details(_ entry: LocalModules.Entry) -> some View {
+        InstrumentRule()
+        HStack {
+            Text(verbatim: entry.summary).font(.subheadline.monospacedDigit().bold())
+            Spacer()
+            Text(entry.enabled ? "已开启" : "已关闭").font(.subheadline.bold())
+                .accessibilityIdentifier("module-state-\(entry.index)")
+        }
+        if let summary = entry.remoteSummary {
+            Text(verbatim: summary).font(.subheadline.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("module-remote-\(entry.index)")
+        }
+        Text("规则 \(entry.rules) / 主机 \(entry.hosts) / 参数 \(entry.arguments)")
+        Text("重复规则 \(entry.duplicate_rule_selectors) / 覆盖主机 \(entry.host_overrides)")
+        Text("未生效：\(entry.deferred.count) 段，共 \(entry.deferred.values.reduce(0, +)) 项 / MITM 主机 \(entry.mitm_hostnames)")
+            .font(.caption).foregroundStyle(.secondary)
     }
 
     private func actions(_ entry: LocalModules.Entry, count: Int) -> some View {
@@ -1395,6 +1424,7 @@ private struct LocalModuleEditor: View {
             Button(entry.enabled ? "关闭" : "开启") { preview(.enable(index, !entry.enabled)) }
                 .accessibilityIdentifier("module-toggle-\(index)")
             Button("替换") { edit(index) }.accessibilityIdentifier("module-update-\(index)")
+            Button("远程更新") { edit(index, remote: true) }.accessibilityIdentifier("module-remote-update-\(index)")
             Button("上移", systemImage: "arrow.up") { preview(.move(index, index - 1)) }
                 .labelStyle(.iconOnly).disabled(index == 0).help("上移")
             Button("下移", systemImage: "arrow.down") { preview(.move(index, index + 1)) }
@@ -1406,14 +1436,27 @@ private struct LocalModuleEditor: View {
 
     @ViewBuilder private var editor: some View {
         Text(replacing.map { "完整替换第 \($0 + 1) 项及参数，保留启用状态。" } ?? "新模块默认关闭。")
-        Text("模块原文 / 最多 1 MiB").font(.subheadline.bold())
-        TextEditor(text: $source)
-            .font(.body.monospaced()).frame(minHeight: 160)
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            #endif
-            .instrumentField().accessibilityLabel("模块原文").accessibilityIdentifier("module-source")
+        if remote {
+            Text("HTTPS 模块地址").font(.subheadline.bold())
+            SecureField("https://", text: $source)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+                .instrumentField().accessibilityLabel("HTTPS 模块地址").accessibilityIdentifier("module-url")
+            Text("仅限公网域名、443 端口，不含凭据、查询或片段，最多 8192 字节。地址不保存，更新需重新输入。")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("模块原文 / 最多 1 MiB").font(.subheadline.bold())
+            TextEditor(text: $source)
+                .font(.body.monospaced()).frame(minHeight: 160)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .instrumentField().accessibilityLabel("模块原文").accessibilityIdentifier("module-source")
+        }
         Text("参数 / 可选").font(.subheadline.bold())
         TextField("每行一个名称=值", text: $arguments, axis: .vertical)
             .lineLimit(2...8).autocorrectionDisabled()
@@ -1426,20 +1469,27 @@ private struct LocalModuleEditor: View {
     private func clearEditor() {
         source = ""
         arguments = ""
+        remote = false
         replacing = nil
         editing = false
         review = nil
         message = ""
     }
 
-    private func edit(_ index: Int?) {
+    private func edit(_ index: Int?, remote: Bool = false) {
         clearEditor()
+        self.remote = remote
         replacing = index
         editing = true
     }
 
     private func failure(_ error: Error) {
-        message = (error as? LocalModules.Failure ?? .storage).message
+        let failure = error as? LocalModules.Failure ?? .storage
+        if remote && failure == .invalid {
+            message = "远程模块校验失败，请检查 HTTPS 地址、网络和模块参数。"
+        } else {
+            message = failure.message
+        }
     }
 
     private func load() async {
@@ -1470,7 +1520,7 @@ private struct LocalModuleEditor: View {
     }
 
     private func confirm(_ review: LocalModules.Review) async {
-        guard !busy else { return }
+        guard !busy, self.review?.report.revision == review.report.revision else { return }
         busy = true
         defer { busy = false }
         do {
@@ -1480,7 +1530,10 @@ private struct LocalModuleEditor: View {
             if current != nil { message = "模块库已保存，当前配置未修改。" }
         } catch ClashNextStore.ModuleComparison.unchanged {
             message = "生成结果与当前配置相同。"
-        } catch { failure(error) }
+        } catch {
+            if review.remoteIndex != nil { self.review = nil }
+            failure(error)
+        }
     }
 }
 
