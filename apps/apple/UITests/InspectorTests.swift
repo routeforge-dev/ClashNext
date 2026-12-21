@@ -378,15 +378,27 @@ final class InspectorTests: XCTestCase {
         let original = fingerprint.label
         XCTAssertNotNil(original.range(of: "^[0-9a-f]{64}$", options: .regularExpression))
         let reviewed = app.staticTexts["local-ca-review-fingerprint"].firstMatch
-        try tapEnabled("local-ca-revoke", in: app)
-        XCTAssertTrue(reviewed.waitForExistence(timeout: 10))
-        XCTAssertEqual(reviewed.label, original)
+        @MainActor func openReview() throws {
+            let revoke = app.buttons["local-ca-revoke"].firstMatch
+            guard revoke.waitForExistence(timeout: 10) else { throw NSError(domain: "MissingRevoke", code: 1) }
+            if !revoke.isHittable { app.swipeUp() }
+            guard revoke.isHittable && revoke.isEnabled else {
+                XCTFail("Revoke button not tappable at \(revoke.frame) in \(app.frame)")
+                throw NSError(domain: "HiddenRevoke", code: 1)
+            }
+            revoke.tap()
+            guard reviewed.waitForExistence(timeout: 10) else {
+                let controls = app.buttons.allElementsBoundByIndex.map(\.identifier).filter { $0.hasPrefix("local-ca-") }
+                XCTFail("Missing reviewed fingerprint; controls: \(controls)")
+                throw NSError(domain: "MissingCertificateReview", code: 1)
+            }
+            XCTAssertEqual(reviewed.label, original)
+        }
+        try openReview()
         try tapEnabled("local-ca-cancel", in: app)
         XCTAssertTrue(reviewed.waitForNonExistence(timeout: 5))
         try tapEnabled("local-ca-test-refresh", in: app)
-        try tapEnabled("local-ca-revoke", in: app)
-        XCTAssertTrue(reviewed.waitForExistence(timeout: 10))
-        XCTAssertEqual(reviewed.label, original)
+        try openReview()
         try tapEnabled("local-ca-confirm-revoke", in: app)
         XCTAssertTrue(app.staticTexts["local-ca-revoked"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(fingerprint.label, original)

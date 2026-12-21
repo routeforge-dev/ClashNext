@@ -68,7 +68,7 @@ struct LocalCertificatePlane: View {
                 Text("正在处理。停止等待不会回滚已提交的操作，请刷新核对。")
                 Button("停止等待") { model.reset() }.buttonStyle(InstrumentButtonStyle())
             } else {
-                if let state = model.state { details(state) }
+                // Keep actions anchored as fingerprint and protection details appear below them.
                 InstrumentActionRow {
                     Button("刷新状态") { model.refresh() }
                         .accessibilityIdentifier(model.vault.temporaryRoot == nil ? "local-ca-refresh" : "local-ca-test-refresh")
@@ -81,6 +81,7 @@ struct LocalCertificatePlane: View {
                         }
                     }
                 }.buttonStyle(InstrumentButtonStyle())
+                if let state = model.state { details(state) }
             }
         }
         .sheet(item: Binding(get: { model.review }, set: { if $0 == nil { model.cancelReview() } })) { review in
