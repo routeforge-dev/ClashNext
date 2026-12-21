@@ -1229,11 +1229,18 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
     }
 }
 
+private class ModuleEditor(val index: Int?, val remote: Boolean)
+
 @Composable private fun ModuleDialog(inspector: ProfileInspector, current: Profile, before: ModuleList) {
     val enabled = !inspector.busy
     val review = inspector.moduleReview
-    var editing by remember(before) { mutableStateOf<Int?>(null) }
+    var editing by remember(before) { mutableStateOf<ModuleEditor?>(null) }
     var checking by remember(current, before) { mutableStateOf(false) }
+    DisposableEffect(current, before) {
+        onDispose {
+            if (editing?.remote == true && inspector.modules === before) inspector.closeModules()
+        }
+    }
     var source by remember(before, editing) { mutableStateOf("") }
     var arguments by remember(before, editing) { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1255,30 +1262,51 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                     RewritePanel(inspector, current, before, ::close)
                     return@Column
                 }
-                Panel(review?.title ?: "本地模块", "LOCAL MODULES") {
+                val remote = target?.remote == true || review?.remoteIndex != null
+                Panel(review?.title ?: if (remote) "远程模块" else "本地模块", if (remote) "REMOTE MODULE" else "LOCAL MODULES") {
                     Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     Reading("离线候选只合成规则与主机映射。保存不启用脚本、重写或 MITM。")
                     if (review == null && target != null) {
-                        val index = target.takeIf { it < before.entries.size }
-                        val title = if (index == null) "导入模块（默认停用）" else "替换模块 ${index + 1} 的原文与参数"
+                        val index = target.index
+                        val title = when {
+                            remote && index == null -> "HTTPS 添加模块（默认停用）"
+                            remote -> "HTTPS 更新模块 ${checkNotNull(index) + 1}（保留启用状态）"
+                            index == null -> "导入模块（默认停用）"
+                            else -> "替换模块 ${index + 1} 的原文与参数"
+                        }
                         Text(title, fontWeight = FontWeight.Bold)
                         Reading("原文与参数将以明文保存在应用私有目录。")
-                        OutlinedTextField(source, { source = it }, Modifier.fillMaxWidth(), enabled = enabled,
-                            minLines = 3, maxLines = 8, label = { Text("本地模块原文") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                        if (remote) {
+                            Reading("仅支持公网域名的 HTTPS 地址（443 端口，最多 8192 字节），不能含凭据、查询或片段。地址不保存。")
+                            if (index != null) Reading("更新将替换全部参数，留空即清除。")
+                            OutlinedTextField(source, { source = it }, Modifier.fillMaxWidth(), enabled = enabled,
+                                singleLine = true, label = { Text("HTTPS 模块地址") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                visualTransformation = PasswordVisualTransformation())
+                        } else {
+                            OutlinedTextField(source, { source = it }, Modifier.fillMaxWidth(), enabled = enabled,
+                                minLines = 3, maxLines = 8, label = { Text("本地模块原文") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                        }
                         OutlinedTextField(arguments, { arguments = it }, Modifier.fillMaxWidth(), enabled = enabled,
                             maxLines = 4, label = { Text("可选参数 / 每行 名称=值") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = PasswordVisualTransformation())
-                        Action("预览模块", Modifier.fillMaxWidth(), enabled && source.isNotBlank(), primary = true) {
+                        Action(if (remote) "下载并预览" else "预览模块", Modifier.fillMaxWidth(), enabled && source.isNotBlank(), primary = true) {
                             keyboard?.hide()
-                            inspector.previewModule(before, title) { moduleImport(index, source, arguments) }
+                            val input = source
+                            val parameters = arguments
+                            inspector.previewModule(before, title, remote) { moduleImport(index, input, parameters, remote) }
                         }
                         Action("取消编辑", Modifier.fillMaxWidth(), enabled, onClick = ::close)
                         return@Panel
                     }
                     if (review == null) {
-                        Action("导入模块", Modifier.fillMaxWidth(), enabled && list.entries.size < 64) { editing = list.entries.size }
+                        val canAdd = enabled && list.entries.size < 64
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Action("导入模块", Modifier.weight(1f), canAdd) { editing = ModuleEditor(null, false) }
+                            Action("HTTPS 添加", Modifier.weight(1f), canAdd) { editing = ModuleEditor(null, true) }
+                        }
                         if (list.rollback) Action("回滚上次更改", Modifier.fillMaxWidth(), enabled) {
                             inspector.previewModule(before, "回滚上次更改") { JSONObject().put("op", "rollback") }
                         }
@@ -1300,7 +1328,9 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                         val n = row.index + 1
                         val toggle = if (row.enabled) "停用" else "启用"
                         val state = if (row.enabled) "已启用" else "已停用"
-                        Record("$n / $state / ${row.digest.take(12)}") {
+                        val detail = if (row.remoteHost == null) row.digest.take(12)
+                            else if (review?.remoteIndex == row.index) "本次下载" else "远程来源"
+                        Record("$n / $state / $detail") {
                             Reading(row.summary)
                             if (review != null) return@Record
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1309,11 +1339,12 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                                         JSONObject().put("op", "enable").put("index", row.index).put("enabled", !row.enabled)
                                     }
                                 }
-                                Action("替换 $n", Modifier.weight(1f), enabled) { editing = row.index }
+                                Action("替换 $n", Modifier.weight(1f), enabled) { editing = ModuleEditor(row.index, false) }
                                 Action("移除 $n", Modifier.weight(1f), enabled) {
                                     inspector.previewModule(before, "移除模块 $n") { JSONObject().put("op", "remove").put("index", row.index) }
                                 }
                             }
+                            Action("HTTPS 更新 $n", Modifier.fillMaxWidth(), enabled) { editing = ModuleEditor(row.index, true) }
                             if (list.entries.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (delta in listOf(-1, 1)) {
                                     val to = row.index + delta
@@ -1327,8 +1358,17 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                             }
                         }
                     }
-                    if (review != null) Action(if (review.render) "确认生成候选" else "确认保存模块库",
-                        Modifier.fillMaxWidth(), enabled, primary = true) { inspector.confirmModule(review) }
+                    if (review != null) {
+                        val label = when {
+                            review.remoteIndex != null -> {
+                                Reading("确认时会再次下载。来源、内容、参数、模块库或配置有变化时，须重新预览。")
+                                "再次下载并确认保存"
+                            }
+                            review.render -> "确认生成候选"
+                            else -> "确认保存模块库"
+                        }
+                        Action(label, Modifier.fillMaxWidth(), enabled, primary = true) { inspector.confirmModule(review) }
+                    }
                 }
             }
         }

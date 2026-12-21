@@ -52,19 +52,32 @@ JNIEXPORT jint JNICALL METHOD(setNetworkContext)(JNIEnv *env, jobject self, jstr
     return status;
 }
 
-JNIEXPORT jbyteArray JNICALL METHOD(moduleLibrary)(JNIEnv *env, jobject self, jbyteArray directory,
-                                                   jbyteArray profile, jbyteArray request, jbyteArray expected) {
+static jbyteArray moduleRequest(JNIEnv *env, jbyteArray directory, jbyteArray profile,
+                                jbyteArray request, jbyteArray expected, jboolean remote) {
     Bytes dir = borrow(env, directory, 4096);
     Bytes base = dir.ptr ? borrow(env, profile, CN_MAX_PROFILE_BYTES) : (Bytes){0};
     Bytes op = base.ptr ? borrow(env, request, 2 * 1024 * 1024) : (Bytes){0};
     Bytes rev = op.ptr ? borrow(env, expected, 64) : (Bytes){0};
-    char *json = op.ptr && (!expected || (rev.ptr && rev.len == 64))
-        ? cn_module_library_json(dir.ptr, dir.len, base.ptr, base.len, op.ptr, op.len, rev.ptr, rev.len) : NULL;
+    char *json = NULL;
+    if (op.ptr && (!expected || (rev.ptr && rev.len == 64))) {
+        json = (remote ? cn_module_remote_json : cn_module_library_json)(
+            dir.ptr, dir.len, base.ptr, base.len, op.ptr, op.len, rev.ptr, rev.len);
+    }
     release(env, rev);
     release(env, op);
     release(env, base);
     release(env, dir);
     return result(env, json);
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(moduleLibrary)(JNIEnv *env, jobject self, jbyteArray directory,
+                                                   jbyteArray profile, jbyteArray request, jbyteArray expected) {
+    return moduleRequest(env, directory, profile, request, expected, JNI_FALSE);
+}
+
+JNIEXPORT jbyteArray JNICALL METHOD(moduleRemote)(JNIEnv *env, jobject self, jbyteArray directory,
+                                                  jbyteArray profile, jbyteArray request, jbyteArray expected) {
+    return moduleRequest(env, directory, profile, request, expected, JNI_TRUE);
 }
 
 JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyteArray directory, jbyteArray request) {

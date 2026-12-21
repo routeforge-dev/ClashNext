@@ -320,7 +320,7 @@ def main():
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
-                   'cron grants:', 'rule plans:', 'module library:', 'module rewrite:', 'session rewrite:'):
+                   'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
@@ -384,6 +384,10 @@ def main():
     app('节点 1 · 策略组 2 · 规则 3')
     click('本地模块', scroll=True)
     app('模块总数 / 0')
+    click('HTTPS 添加')
+    app('HTTPS 添加模块（默认停用）')
+    app('下载并预览', scroll=True)
+    click('取消编辑', scroll=True)
     click('导入模块')
     fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
                              n.get('class') == 'android.widget.EditText', 'source for local module'))
@@ -398,6 +402,12 @@ def main():
     app('1 / 已启用')
     click('确认保存模块库', scroll=True)
     app('模块库已保存，当前配置未改变。')
+    click('HTTPS 更新 1', scroll=True)
+    app('HTTPS 更新模块 1（保留启用状态）')
+    app('更新将替换全部参数', scroll=True)
+    click('取消编辑', scroll=True)
+    app('1 / 已启用', scroll=True)
+    print('module remote UI: cancelled HTTPS add and update preserved the enabled module', flush=True)
     click('重写检查', scroll=True)
     app('离线未生效')
     app('已启用模块 1')

@@ -900,6 +900,40 @@ class FixtureInstrumentation : Instrumentation() {
         check(!java.io.File(dir, "last-applied.yaml").exists())
     }
 
+    private fun exerciseRemoteModules(root: java.io.File, library: ModuleLibrary, before: ModuleList) {
+        val profile = library.profile
+        val dir = java.io.File(root.canonicalFile, "modules-${profile.sourceId}")
+        val file = java.io.File(dir, "modules.json")
+        val original = file.readBytes()
+        val address = "http://modules.invalid/private-path"
+        for (index in listOf(null, 0)) {
+            val op = moduleImport(index, address, "policy=private-value", remote = true)
+            check(op.getString("op") == if (index == null) "remote_add" else "remote_update")
+            check(op.has("index") == (index != null) && !op.has("source"))
+            check(op.getJSONArray("arguments").getJSONArray(0).getString(1) == "private-value")
+            val request = op.toString().encodeToByteArray()
+            for (revision in listOf(null, before.revision)) {
+                val reply = checkNotNull(NativeProfile.moduleRemote(dir.path.encodeToByteArray(), profile.bytes,
+                    request, revision?.encodeToByteArray())).decodeToString()
+                check(org.json.JSONObject(reply).getString("status") == "invalid")
+                check("private" !in reply && "modules.invalid" !in reply && "secret" !in reply)
+            }
+            check(runCatching { library.preview(before, op, "review", remote = true) }.isFailure)
+            check(file.readBytes().contentEquals(original) && library.list().revision == before.revision)
+        }
+        check(runCatching { moduleImport(null, "https://modules.invalid/" + "界".repeat(2800), "", true) }.isFailure)
+        val row = org.json.JSONObject().put("index", 0).put("enabled", true).put("digest", before.entries.single().digest)
+            .put("remote_host", "modules.example.com").put("deferred", org.json.JSONObject()).put("mitm_hostnames", 0)
+            .put("rules", 1).put("hosts", 2).put("arguments", 1).put("duplicate_rule_selectors", 1).put("host_overrides", 2)
+            .put("url", address).put("source", "private-body")
+        val summary = ModuleRow(row, 0).summary
+        check("modules.example.com" in summary && "SHA-256 / ${before.entries.single().digest}" in summary)
+        check("重复规则 1" in summary && "主机覆盖 2" in summary && "private" !in summary)
+        row.put("remote_host", address)
+        check(runCatching { ModuleRow(row, 0) }.isFailure)
+        android.util.Log.i("ClashNextVPN", "module remote: HTTP refused, library preserved and host, digest and conflicts reviewed")
+    }
+
     private fun exerciseModules() {
         val root = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(root.mkdir())
@@ -928,7 +962,9 @@ class FixtureInstrumentation : Instrumentation() {
             check(ModuleLibrary(root, profile("other")).list().entries.isEmpty())
             val stale = preview(action("remove").put("index", 0))
             val enable = action("enable").put("index", 0).put("enabled", true)
-            check(save(enable).entries.single().enabled)
+            val enabled = save(enable)
+            check(enabled.entries.single().enabled)
+            exerciseRemoteModules(root, library, enabled)
             check(runCatching { library.confirm(stale) }.exceptionOrNull() is SettingsConflict)
             check(runCatching { library.preview(reopened, enable, "stale") }.exceptionOrNull() is SettingsConflict)
             val render = preview(action("render"))
