@@ -302,7 +302,8 @@ impl Settings {
         ]));
         // The Linux adapter has its own default, distinct from the IR default.
         let mtu = self.local("tun.mtu").map(|_| ir.tun.mtu);
-        Ok((Config { format: result.format, port: ir.mixed_port, mtu, bytes: Arc::new(result.bytes), summary, readback }, ir))
+        let tun_blocker = ir.tun.missing_route_requirement().map(crate::tun_client::route_note);
+        Ok((Config { format: result.format, port: ir.mixed_port, mtu, tun_blocker, bytes: Arc::new(result.bytes), summary, readback }, ir))
     }
 }
 
@@ -310,6 +311,7 @@ impl Settings {
 pub struct Config {
     pub port: u16,
     pub mtu: Option<u16>,
+    pub tun_blocker: Option<&'static str>,
     pub format: &'static str,
     pub bytes: Arc<Vec<u8>>,
     pub summary: String,
@@ -647,6 +649,33 @@ mod tests {
         assert_eq!(config.readback["tun.mtu"], "1600");
         assert_eq!(runtime.sniffer_config().skip_domain, ["private.test"]);
         assert!(!format!("{:?}", config.readback).contains("private.test"));
+    }
+
+    #[tokio::test]
+    async fn tun_requirements_follow_effective_overrides_without_blocking_mixed() {
+        let defaults = Settings::default();
+        let preview = |settings: &Settings, source: &[u8]| {
+            let (config, runtime) = settings.preview("clash", source, &BTreeMap::new()).unwrap();
+            assert!(!runtime.snapshot_v2_typed(false).takeover.tun_active);
+            config
+        };
+        assert!(preview(&defaults, profile::DEFAULT).tun_blocker.is_none());
+        for key in ["tun.auto-route", "tun.auto-detect-interface", "tun.strict-route"] {
+            let source = format!("tun: {{{}: false}}\nrules: ['MATCH,REJECT']\n# private-marker\n", &key[4..]);
+            let source = source.as_bytes();
+            let blocked = preview(&defaults, source);
+            let note = blocked.tun_blocker.unwrap();
+            assert!(note.contains(key) && note.contains("开启") && !note.contains("private-marker"));
+            let disabled = defaults.edited(key, Some("false")).unwrap();
+            assert_eq!(preview(&disabled, profile::DEFAULT).tun_blocker, Some(note));
+            let enabled = defaults.edited(key, Some("true")).unwrap();
+            let restored = preview(&enabled, source);
+            assert!(restored.tun_blocker.is_none());
+            assert_eq!(profile::parse(restored.format, &restored.bytes).unwrap().tun.missing_route_requirement(), None);
+            assert_eq!(preview(&enabled.edited(key, None).unwrap(), source).tun_blocker, Some(note));
+            let error = crate::tun_client::Session::connect(&blocked, RoutingMode::Rule, vec![]).err().unwrap();
+            assert_eq!(error.to_string(), note);
+        }
     }
 
     #[tokio::test]
