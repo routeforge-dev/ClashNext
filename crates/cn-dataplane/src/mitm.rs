@@ -4,7 +4,7 @@
 //! Security invariants:
 //! - Default OFF: requires an explicit CA directory and an explicit non-empty
 //!   per-host allowlist (exact hostname or `*.suffix`, never bare `*`).
-//! - Private key is written `0o600` (Unix), never logged or returned over APIs,
+//! - Private key uses `0o600` (Unix) or a protected user-only DACL (Windows), never logged or returned over APIs,
 //!   and zeroized on drop or revocation.
 //! - Upstream TLS is ALWAYS verified against the runtime's `RootCertStore`;
 //!   untrusted upstream certificates fail closed and never fall back to cleartext.
@@ -50,43 +50,63 @@ pub struct MitmCaInfo {
     pub key_protected: bool,
 }
 
-fn write_private_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+#[cfg(windows)]
+mod windows_key;
+
+fn safe_key(file: &fs::File) -> io::Result<bool> {
+    let meta = file.metadata()?;
+    if !meta.is_file() { return Ok(false); }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(contents)?;
-        file.sync_all()
+        use std::os::unix::fs::MetadataExt;
+        Ok(meta.nlink() == 1 && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    { windows_key::safe(file) }
+    #[cfg(not(any(unix, windows)))]
+    { Ok(false) }
+}
+
+fn unsafe_key() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "MITM CA private key requires exclusive owner access")
+}
+
+fn write_private_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?
+    };
+    #[cfg(windows)]
+    let mut file = windows_key::create(path)?;
+    #[cfg(not(any(unix, windows)))]
+    return Err(unsafe_key());
+    #[cfg(any(unix, windows))]
     {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
+        if !safe_key(&file)? { return Err(unsafe_key()); }
         file.write_all(contents)?;
         file.sync_all()
     }
 }
 
-fn key_permissions_safe(path: &Path) -> io::Result<bool> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_file() {
-        return Ok(false);
-    }
+// Use the checked handle for I/O; never reopen a path after inspecting its permissions.
+fn open_key(path: &Path, write: bool) -> io::Result<Option<fs::File>> {
+    if !fs::symlink_metadata(path)?.is_file() { return Ok(None); }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(write);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        Ok((meta.permissions().mode() & 0o077) == 0)
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        Ok(true)
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
     }
+    let file = opts.open(path)?;
+    Ok(safe_key(&file)?.then_some(file))
 }
 
 fn der_to_pem(der: &[u8]) -> String {
@@ -183,14 +203,14 @@ pub fn init_ca(state_dir: &Path) -> io::Result<MitmCaInfo> {
     let fingerprint = sha256_hex(&ca_der);
 
     write_private_new(&key_path, ca_pkcs8.as_ref())?;
-    fs::write(&der_path, &ca_der)?;
-    fs::write(&pem_path, ca_pem.as_bytes())?;
+    fs::File::create_new(&der_path)?.write_all(&ca_der)?;
+    fs::File::create_new(&pem_path)?.write_all(ca_pem.as_bytes())?;
 
     Ok(MitmCaInfo {
         fingerprint_sha256: fingerprint,
         cert_der_path: der_path,
         cert_pem_path: pem_path,
-        key_protected: key_permissions_safe(&key_path)?,
+        key_protected: open_key(&key_path, false)?.is_some(),
     })
 }
 
@@ -213,7 +233,7 @@ pub fn ca_status(state_dir: &Path) -> io::Result<Value> {
     }
     let mut der = Vec::new();
     fs::File::open(&der_path)?.take(64 * 1024).read_to_end(&mut der)?;
-    let safe = key_permissions_safe(&key_path)?;
+    let safe = open_key(&key_path, false)?.is_some();
     Ok(json!({
         "status": "ready",
         "fingerprint_sha256": sha256_hex(&der),
@@ -233,17 +253,14 @@ pub fn revoke_ca(state_dir: &Path) -> io::Result<Value> {
     } else {
         None
     };
-    if key_path.exists() {
-        if let Ok(meta) = fs::symlink_metadata(&key_path) {
-            if meta.is_file() {
-                let zeros = vec![0u8; meta.len().min(64 * 1024) as usize];
-                if let Ok(mut file) = fs::OpenOptions::new().write(true).open(&key_path) {
-                    let _ = file.write_all(&zeros);
-                    let _ = file.sync_all();
-                }
-                let _ = fs::remove_file(&key_path);
-            }
+    if key_path.try_exists()? {
+        // Never overwrite an untrusted link target or a file shared with another user.
+        if let Ok(Some(mut file)) = open_key(&key_path, true) {
+            let zeros = vec![0u8; file.metadata()?.len().min(64 * 1024) as usize];
+            let _ = file.write_all(&zeros);
+            let _ = file.sync_all();
         }
+        fs::remove_file(&key_path)?;
     }
     let _ = fs::remove_file(&der_path);
     let _ = fs::remove_file(&pem_path);
@@ -285,14 +302,9 @@ impl MitmAuthority {
         }
         let key_path = state_dir.join(CA_KEY_FILE);
         let der_path = state_dir.join(CA_DER_FILE);
-        if !key_permissions_safe(&key_path)? {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "MITM CA private key permissions are unsafe (require 0600)",
-            ));
-        }
+        let key = open_key(&key_path, false)?.ok_or_else(unsafe_key)?;
         let mut key_bytes = Zeroizing::new(Vec::new());
-        fs::File::open(&key_path)?.take(16 * 1024).read_to_end(&mut key_bytes)?;
+        key.take(16 * 1024).read_to_end(&mut key_bytes)?;
         Ed25519KeyPair::from_pkcs8(&key_bytes)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid MITM CA key"))?;
 
