@@ -111,13 +111,16 @@ actor TunnelControl {
         case multipleConfigurations
         case directRequiresApp
         case reviewRequired
+        case routes(TunnelRoutes.Failure)
+        case routesUnavailable
         case preferences(String)
         case start(String)
 
         /// The fix is in the app (VPN authorization / configuration), so callers must open it.
         var requiresApp: Bool {
             switch self {
-            case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp, .reviewRequired:
+            case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp,
+                 .reviewRequired, .routes, .routesUnavailable:
                 true
             case .preferences, .start:
                 false
@@ -136,6 +139,10 @@ actor TunnelControl {
                 "存在多个 ClashNext VPN 配置。请打开 ClashNext 检查 VPN 设置。"
             case .reviewRequired:
                 "请打开 ClashNext 确认当前配置后再连接。"
+            case .routes(let failure):
+                "\(failure.message)"
+            case .routesUnavailable:
+                "无法核对已安装的 VPN 路由设置，请打开 ClashNext 检查本机覆写并重新连接。"
             case .directRequiresApp:
                 "Direct 版需要在 ClashNext 中启动系统扩展。请打开 ClashNext 连接。"
             case .preferences(let message):
@@ -181,6 +188,18 @@ actor TunnelControl {
         }
     }
 
+    private func checkRoutes(_ manager: NETunnelProviderManager) throws {
+        let proto = manager.protocolConfiguration as? NETunnelProviderProtocol
+        do {
+            let preferences = RuntimePreferences(file: try RuntimePreferences.appFile(requireGroup: true))
+            try preferences.checkInstalledRoutes(proto?.providerConfiguration)
+        } catch let failure as TunnelRoutes.Failure {
+            throw Failure.routes(failure)
+        } catch {
+            throw Failure.routesUnavailable
+        }
+    }
+
     func connect() async throws -> TunnelPhase {
         let manager = try await requireManager()
         let current = TunnelPhase(status: manager.connection.status)
@@ -193,6 +212,7 @@ actor TunnelControl {
         #else
         guard current == .disconnected, manager.protocolConfiguration?.passwordReference != nil,
               let lease = ProfileLaunchLease(reviewing: false) else { throw Failure.reviewRequired }
+        try checkRoutes(manager)
         do {
             try withExtendedLifetime(lease) { try manager.connection.startVPNTunnel() }
         } catch {
@@ -226,6 +246,7 @@ actor TunnelControl {
             guard manager.isEnabled, manager.protocolConfiguration?.passwordReference != nil else {
                 throw Failure.invalidConfiguration
             }
+            try checkRoutes(manager)
             #endif
         } else if TunnelOnDemand.isClear(manager) { return }
         _ = try await saveOnDemand(enabled, manager: manager)

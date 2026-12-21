@@ -1,4 +1,6 @@
+#if !CN_WIDGET_EXTENSION
 import CNProfile
+#endif
 import CryptoKit
 import Darwin
 import Foundation
@@ -7,12 +9,75 @@ extension Data {
     var sha256Hex: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
 }
 
+struct TunnelRoutes: Codable, Sendable, Equatable {
+    let autoRoute, autoDetectInterface, strictRoute: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case autoRoute = "tun.auto-route"
+        case autoDetectInterface = "tun.auto-detect-interface"
+        case strictRoute = "tun.strict-route"
+    }
+
+    enum Failure: String, LocalizedError, Sendable {
+        case autoRoute = "tun.auto-route"
+        case autoDetectInterface = "tun.auto-detect-interface"
+        case strictRoute = "tun.strict-route"
+
+        var message: String {
+            let name = switch self {
+            case .autoRoute: "自动路由"
+            case .autoDetectInterface: "自动检测接口"
+            case .strictRoute: "严格路由"
+            }
+            return "增强模式无法启动：\(name)（\(rawValue)）已关闭。请在本机覆写中开启该项，或修改订阅后再连接。"
+        }
+        var errorDescription: String? { message }
+    }
+
+    var failure: Failure? {
+        if !autoRoute { return .autoRoute }
+        if !autoDetectInterface { return .autoDetectInterface }
+        if !strictRoute { return .strictRoute }
+        return nil
+    }
+
+    func applying(_ local: RuntimeSettings) -> TunnelRoutes {
+        TunnelRoutes(autoRoute: local.autoRoute ?? autoRoute,
+                     autoDetectInterface: local.autoDetectInterface ?? autoDetectInterface,
+                     strictRoute: local.strictRoute ?? strictRoute)
+    }
+
+    func requireSupported() throws {
+        if let failure { throw failure }
+    }
+}
+
+#if !CN_WIDGET_EXTENSION
 struct RuntimeProfile: Sendable {
     let format: UInt32
     let bytes: Data
     let cnrbPath: String?
     let settings: RuntimePreferences.Snapshot
+    // The no-overrides fast path retains the original bytes without a Rust round trip.
+    let effectiveRoutes: TunnelRoutes?
+
+    func checkedTunnelRoutes() throws -> TunnelRoutes {
+        let routes = try effectiveRoutes ?? RuntimePreferences.sourceRoutes(format: format, bytes: bytes)
+        try routes.requireSupported()
+        return routes
+    }
+
+    // Preserve the installed source's own values for later launches after overrides change.
+    func installationRoutes(sourceFormat: UInt32, sourceBytes: Data) throws -> TunnelRoutes {
+        let routes = try checkedTunnelRoutes()
+        let local = settings.fields
+        if local.autoRoute != nil || local.autoDetectInterface != nil || local.strictRoute != nil {
+            return try RuntimePreferences.sourceRoutes(format: sourceFormat, bytes: sourceBytes)
+        }
+        return routes
+    }
 }
+#endif
 
 /// Editable projection only. The complete JSON snapshot is authoritative for Rust.
 struct RuntimeSettings: Codable, Equatable, Sendable {
@@ -96,6 +161,22 @@ struct RuntimePreferences: Sendable {
     enum Failure: Error { case invalid, lossy, conflict, busy, unconfirmed }
     let file: URL
 
+    // Widgets have no profile Keychain access. Only these three inherited booleans
+    // accompany the installed VPN profile; re-read the atomic overrides at launch.
+    static let sourceRoutesKey = "sourceTunnelRoutes"
+
+    static func installedRoutes(_ configuration: [String: Any]?) throws -> TunnelRoutes {
+        guard let data = configuration?[sourceRoutesKey] as? Data else { throw Failure.invalid }
+        return try JSONDecoder().decode(TunnelRoutes.self, from: data)
+    }
+
+    func checkInstalledRoutes(_ configuration: [String: Any]?) throws {
+        let source = try Self.installedRoutes(configuration)
+        let local = try JSONDecoder().decode(RuntimeSettings.self, from: read())
+        try source.applying(local).requireSupported()
+    }
+
+    #if !CN_WIDGET_EXTENSION
     struct Snapshot: Sendable {
         fileprivate let data: Data
         /// Names the saved bytes, so a running session can report which version it loaded.
@@ -125,6 +206,11 @@ struct RuntimePreferences: Sendable {
             let allowLAN, sniffEnabled, autoRoute, autoDetectInterface, strictRoute: Entry<Bool>
             let sniffProtocols, skipDomains: Entry<[String]>
 
+            var routes: TunnelRoutes {
+                TunnelRoutes(autoRoute: autoRoute.value, autoDetectInterface: autoDetectInterface.value,
+                             strictRoute: strictRoute.value)
+            }
+
             enum CodingKeys: String, CodingKey {
                 case mode
                 case mixedPort = "mixed-port"
@@ -147,6 +233,7 @@ struct RuntimePreferences: Sendable {
         let status: String
         let format: UInt32
         let profile: String
+        let effective: TunnelRoutes
     }
 
     /// A refusal carries no report; only the lossy conversion is named.
@@ -156,26 +243,35 @@ struct RuntimePreferences: Sendable {
         let data = try read()
         let snapshot = try snapshot(from: data)
         if data.lazy.filter({ ![9, 10, 13, 32].contains($0) }).elementsEqual("{}".utf8) {
-            return RuntimeProfile(format: format, bytes: bytes, cnrbPath: cnrbPath, settings: snapshot)
+            return RuntimeProfile(format: format, bytes: bytes, cnrbPath: cnrbPath, settings: snapshot, effectiveRoutes: nil)
         }
-        let reply: Reply = try report(format: format, bytes: bytes, settings: data, includeProfile: true)
+        let reply: Reply = try Self.report(format: format, bytes: bytes, settings: data, includeProfile: true)
         guard reply.status == "ok", reply.format <= CN_FORMAT_SINGBOX,
               !reply.profile.isEmpty, reply.profile.utf8.count <= Int(CN_MAX_PROFILE_BYTES) else {
             throw RuntimePreferences.Failure.invalid
         }
-        return RuntimeProfile(format: reply.format, bytes: Data(reply.profile.utf8), cnrbPath: nil, settings: snapshot)
+        return RuntimeProfile(format: reply.format, bytes: Data(reply.profile.utf8), cnrbPath: nil,
+                              settings: snapshot, effectiveRoutes: reply.effective)
+    }
+
+    private static func sourceSettings(format: UInt32, bytes: Data) throws -> Candidate.Settings {
+        let candidate: Candidate = try report(format: format, bytes: bytes, settings: Data("{}".utf8), includeProfile: false)
+        guard candidate.status == "ok" else { throw Failure.invalid }
+        return candidate.settings
+    }
+
+    static func sourceRoutes(format: UInt32, bytes: Data) throws -> TunnelRoutes {
+        try sourceSettings(format: format, bytes: bytes).routes
     }
 
     // Diagnose a failed listener against the exact profile it tried, not a newer file on disk.
     func requestsLAN(_ runtime: RuntimeProfile) -> Bool {
         guard runtime.settings.fields.allowLAN == nil else { return false }
-        let candidate: Candidate? = try? report(format: runtime.format, bytes: runtime.bytes,
-                                               settings: Data("{}".utf8), includeProfile: false)
-        return candidate?.settings.allowLAN.value == true
+        return (try? Self.sourceSettings(format: runtime.format, bytes: runtime.bytes).allowLAN.value) == true
     }
 
-    private func report<T: Decodable>(format: UInt32, bytes: Data, settings: Data,
-                                      includeProfile: Bool) throws -> T {
+    private static func report<T: Decodable>(format: UInt32, bytes: Data, settings: Data,
+                                             includeProfile: Bool) throws -> T {
         guard !settings.isEmpty, settings.count <= 65536 else { throw Failure.invalid }
         let result = bytes.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
             settings.withUnsafeBytes { (prefs: UnsafeRawBufferPointer) in
@@ -196,6 +292,8 @@ struct RuntimePreferences: Sendable {
             throw refusal?.reason == "lossy_conversion" ? Failure.lossy : Failure.invalid
         }
     }
+
+    #endif
 
     static func appFile(requireGroup: Bool = false) throws -> URL {
         let fm = FileManager.default
@@ -253,6 +351,7 @@ struct RuntimePreferences: Sendable {
         return .bytes(data)
     }
 
+    #if !CN_WIDGET_EXTENSION
     private func snapshot(from data: Data) throws -> Snapshot {
         Snapshot(data: data, revision: data.sha256Hex, fields: try JSONDecoder().decode(RuntimeSettings.self, from: data))
     }
@@ -263,7 +362,7 @@ struct RuntimePreferences: Sendable {
         if !data.elementsEqual("{}".utf8) {
             // A named upstream may inherit bootstrap DNS from the subscription. This
             // offline validation profile is never saved or passed to a runtime.
-            let candidate: Candidate = try report(format: CN_FORMAT_CLASH,
+            let candidate: Candidate = try Self.report(format: CN_FORMAT_CLASH,
                 bytes: Data("dns: {default-nameserver: ['192.0.2.53']}\nrules: ['MATCH,DIRECT']\n".utf8),
                 settings: data, includeProfile: false)
             guard candidate.status == "ok" else { throw Failure.invalid }
@@ -281,7 +380,7 @@ struct RuntimePreferences: Sendable {
             json[key.rawValue] = edits[key.rawValue]
         }
         let data = try JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
-        let candidate: Candidate = try report(format: format, bytes: bytes, settings: data, includeProfile: false)
+        let candidate: Candidate = try Self.report(format: format, bytes: bytes, settings: data, includeProfile: false)
         guard candidate.status == "ok" else { throw Failure.invalid }
         return Preview(original: next.data, data: data, settings: candidate.settings)
     }
@@ -329,8 +428,10 @@ struct RuntimePreferences: Sendable {
         guard case let .bytes(confirmed)? = try? readBack(), confirmed == data else { throw Failure.unconfirmed }
         return confirmed
     }
+    #endif
 }
 
+#if !CN_WIDGET_EXTENSION
 /// Only opaque source IDs cross the VPN preferences boundary. A revision is retained even
 /// after reset, so a stale window cannot win a save → reset → save race.
 struct PolicySelections: Sendable {
@@ -408,3 +509,4 @@ struct PolicySelections: Sendable {
         return Snapshot(sourceID: sourceID, original: .bytes(confirmed), choices: choices, payload: payload)
     }
 }
+#endif

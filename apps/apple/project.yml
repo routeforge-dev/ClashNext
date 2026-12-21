@@ -43,6 +43,7 @@ targetTemplates:
     sources:
       - Widgets/ClashNextWidgets.swift
       - Sources/Intents/TunnelControl.swift
+      - Sources/RuntimePreferences.swift
       - Sources/Intents/ConnectionIntents.swift
     dependencies:
       - sdk: WidgetKit.framework

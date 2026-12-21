@@ -2405,7 +2405,7 @@ private struct RuntimeOverrideEditor: View {
         flag("自动路由", "tun.auto-route", draft.autoRoute)
         flag("自动检测接口", "tun.auto-detect-interface", draft.autoDetectInterface)
         flag("严格路由", "tun.strict-route", draft.strictRoute)
-        note("这三项仅写入合成配置。Apple 系统隧道不采用这些路由选项。")
+        note("增强模式仅支持自动接管 IPv4 和 IPv6、自动检测出口与严格路由。三项默认开启，订阅与本机覆写合成后任一项关闭，系统 VPN 都不会启动。不影响本地代理。")
     }
 
     private func note(_ text: String) -> some View {
@@ -2468,7 +2468,12 @@ private struct RuntimeOverrideEditor: View {
         row("自动路由", values.autoRoute) { $0 ? "开启" : "关闭" }
         row("自动检测接口", values.autoDetectInterface) { $0 ? "开启" : "关闭" }
         row("严格路由", values.strictRoute) { $0 ? "开启" : "关闭" }
-        note("保存不改变当前连接或授权。下次启动时，本地端口未覆写则随机分配；系统 VPN 未覆写则使用 MTU 1500 并开启嗅探。日志级别与三项路由开关不改变系统设置。")
+        if let failure = values.routes.failure {
+            Text(failure.message).font(.subheadline.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("override-tunnel-route-warning")
+        }
+        note("保存不改变当前连接或授权。三项路由开关全部开启后，系统 VPN 仍需授权和系统检查，断开后不会阻止联网。下次启动时，本地端口未覆写则随机分配；系统 VPN 未覆写则使用 MTU 1500 并开启嗅探。")
     }
 
     private func row<T: Decodable & Sendable>(_ title: String, _ entry: RuntimePreferences.Candidate.Entry<T>,
@@ -2499,7 +2504,11 @@ private struct RuntimeOverrideEditor: View {
         if await store.saveOverrides(review) {
             draft = store.overrideDraft
             self.review = nil
-            message = store.settingsAdoption.savedLabel
+            if let failure = review.settings.routes.failure {
+                message = "已保存到本机。" + failure.message
+            } else {
+                message = store.settingsAdoption.savedLabel
+            }
         } else {
             message = store.settingsFeedback
         }
@@ -2540,6 +2549,7 @@ private struct RuntimePreferencesPlane: View {
             case .offline: EmptyView()
             case .unobserved: Text("未确认当前连接采用的设置。").font(.caption).foregroundStyle(.secondary)
             case .pending: Text("部分设置待重连加载。").font(.caption).foregroundStyle(.secondary)
+            case .blocked(let failure): Text(failure.message).font(.caption)
             case .applied: Text("当前连接已加载已保存的配置。").font(.caption).foregroundStyle(.secondary)
             }
             Text("路由模式 / 运行中：\(store.activeMode?.upperLabel ?? "—")")

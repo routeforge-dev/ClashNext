@@ -279,12 +279,14 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
 /// Whether the running session reports the saved settings as the ones it loaded.
 enum SettingsAdoption: Equatable, Sendable {
     case offline, unobserved, pending, applied
+    case blocked(TunnelRoutes.Failure)
 
     var savedLabel: String {
         switch self {
         case .offline: "已保存到本机。"
         case .unobserved: "已保存，未确认当前连接是否采用。"
         case .pending: "已保存，待重连加载。"
+        case .blocked(let failure): "已保存到本机。" + failure.message
         case .applied: "已保存，当前连接已加载。"
         }
     }
@@ -294,6 +296,7 @@ enum SettingsAdoption: Equatable, Sendable {
         case .offline: "未连接"
         case .unobserved: "未观测"
         case .pending: "待重连加载"
+        case .blocked: "无法启动增强模式"
         case .applied: "已加载"
         }
     }
@@ -589,6 +592,12 @@ final class ClashNextStore {
     }
     var settingsAdoption: SettingsAdoption {
         guard sessionActive else { return .offline }
+        if isSystemTunnelConnected {
+            guard let installedRoutes else { return .unobserved }
+            if let saved = savedSettings?.fields, let failure = installedRoutes.applying(saved).failure {
+                return .blocked(failure)
+            }
+        }
         let loaded = isSystemTunnelConnected ? tunnelLoaded?.settings : (isLocalRuntimeRunning ? localSettings : nil)
         guard var fields = loaded?.fields else { return .unobserved }
         guard let saved = savedSettings?.fields, !modePending else { return .pending }
@@ -596,7 +605,12 @@ final class ClashNextStore {
         fields.routingMode = saved.routingMode
         return fields == saved ? .applied : .pending
     }
-    var settingsPending: Bool { settingsAdoption == .pending || settingsAdoption == .unobserved }
+    var settingsPending: Bool {
+        switch settingsAdoption {
+        case .unobserved, .pending, .blocked: true
+        case .offline, .applied: false
+        }
+    }
     private(set) var nextConnectionMode: RoutingModeOption?
     var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover }
 
@@ -790,6 +804,22 @@ final class ClashNextStore {
             if tunnel { tunnelNotice = notice } else { errorBanner = notice }
             return nil
         }
+    }
+
+    private func prepareTunnelStart(_ source: InspectedProfile) async -> (RuntimeProfile, Data)? {
+        guard let runtime = await prepareStart(source, tunnel: true) else { return nil }
+        do {
+            let routes = try await Task.detached(priority: .userInitiated) {
+                let inherited = try runtime.installationRoutes(sourceFormat: source.format.rawValue, sourceBytes: source.bytes)
+                return try JSONEncoder().encode(inherited)
+            }.value
+            return (runtime, routes)
+        } catch let failure as TunnelRoutes.Failure {
+            tunnelNotice = failure.message
+        } catch {
+            tunnelNotice = "无法核对增强模式的路由设置，请检查配置和本机覆写。"
+        }
+        return nil
     }
 
     var canAcceptSyncReview: Bool {
@@ -1077,7 +1107,13 @@ final class ClashNextStore {
     private(set) var isTracing = false
 
     // System VPN (`NEPacketTunnelProvider`) state
-    private var tunnelPreferences = TunnelPreferencesState.unknown
+    private var tunnelPreferences = TunnelPreferencesState.unknown {
+        didSet {
+            let proto = installedTunnelManager?.protocolConfiguration as? NETunnelProviderProtocol
+            installedRoutes = try? RuntimePreferences.installedRoutes(proto?.providerConfiguration)
+        }
+    }
+    private var installedRoutes: TunnelRoutes?
     private(set) var vpnStatus: NEVPNStatus?
     private(set) var isTunnelBusy = false
     private(set) var savingOnDemand = false
@@ -1682,6 +1718,12 @@ final class ClashNextStore {
                 guard await setOnDemand(false) else { return }
             }
         } else if isLocalRuntimeRunning {
+            // Refusing an unsupported VPN must not tear down a working Mixed listener.
+            // Re-read at actual start: settings may change while the old listener closes.
+            if method == .tun, let profile = currentProfile, await prepareTunnelStart(profile) == nil {
+                errorBanner = tunnelNotice
+                return
+            }
             await stopLocalRuntime()
             guard !isLocalRuntimeRunning else { return }
         }
@@ -2161,7 +2203,11 @@ final class ClashNextStore {
             return true
         } catch {
             await refreshTunnelPreferences()
-            errorBanner = "无法保存按需连接，请检查系统 VPN 配置。"
+            if let failure = error as? TunnelControl.Failure, failure.requiresApp {
+                errorBanner = String(localized: failure.localizedStringResource)
+            } else {
+                errorBanner = "无法保存按需连接，请检查系统 VPN 配置。"
+            }
             return false
         }
     }
@@ -2177,12 +2223,12 @@ final class ClashNextStore {
         tunnelNotice = nil
         errorBanner = nil
         defer { isTunnelBusy = false }
+        guard let (runtime, routes) = await prepareTunnelStart(profile) else { return }
         guard let savedSelections = await selectionsForStart() else {
             tunnelNotice = selectionFeedback
             return
         }
 
-        guard let runtime = await prepareStart(profile, tunnel: true) else { return }
         #if os(macOS) && CN_MACOS_DIRECT
         let tunnelFormat = runtime.format
         do {
@@ -2245,6 +2291,7 @@ final class ClashNextStore {
         var engineConfig: [String: Any] = ["format": tunnelFormat]
         engineConfig["profileID"] = profile.report.profile_id
         engineConfig["selectionSourceID"] = savedSelections.sourceID
+        engineConfig[RuntimePreferences.sourceRoutesKey] = routes
         #if os(macOS) && CN_MACOS_DIRECT
         proto.providerConfiguration = engineConfig
         #else
