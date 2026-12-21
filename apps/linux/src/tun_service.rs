@@ -526,7 +526,7 @@ pub fn serve() -> io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.write_all(VERSION)?;
-    let mut stage: &'static str = "!protocol";
+    let mut stage: &'static str = "protocol";
     let result = (|| -> io::Result<()> {
         let mut format = [0u8];
         socket.read_exact(&mut format)?;
@@ -537,8 +537,13 @@ pub fn serve() -> io::Result<()> {
         let source = read_frame(&mut socket, cn_client::MAX_PROFILE_BYTES)?;
         let settings = read_frame(&mut socket, SETTINGS_LIMIT)?;
         let (mode, selections, local_mtu): (RoutingMode, Vec<(String, String)>, Option<u16>) = serde_json::from_slice(&settings)?;
-        stage = "!profile";
+        stage = "profile";
         let ir = profile::parse(kind, &source).map_err(io::Error::other)?;
+        // Never trust a client-side eligibility check, even on the local socket.
+        if let Some(key) = ir.tun.missing_route_requirement() {
+            stage = key;
+            return Err(io::Error::other(key));
+        }
         if local_mtu.is_some_and(|value| value != ir.tun.mtu || !(1280..=9000).contains(&value)) {
             return Err(io::Error::other("invalid TUN MTU"));
         }
@@ -554,18 +559,19 @@ pub fn serve() -> io::Result<()> {
             if !seen.insert(group) { return Err(io::Error::other("duplicate selection")); }
             runtime.select_group(group, member).map_err(|_| io::Error::other("invalid selection"))?;
         }
-        stage = "!network";
+        stage = "network";
         let engine = UserspaceTunEngine::start(runtime.clone(), mtu, executor.handle())?;
         let mut routes = Routes::new(uid, mtu)?;
         routes.stub = Some(StubDns::start(uid, dns, &executor)?);
         routes.verify()?;
-        stage = "!session";
+        stage = "session";
         send_snapshot(&mut socket, &runtime)?;
         pump(routes, engine, &mut socket, runtime)
     })();
     // Do not send parser errors, profile data or peer details to the journal.
     result.map_err(|_| {
-        let _ = write_frame(&mut socket, stage.as_bytes(), SNAPSHOT_LIMIT);
-        io::Error::other(stage)
+        let code = format!("!{stage}");
+        let _ = write_frame(&mut socket, code.as_bytes(), SNAPSHOT_LIMIT);
+        io::Error::other(code)
     })
 }

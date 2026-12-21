@@ -521,6 +521,15 @@ def exercise(log, dns_logs):
             stream.sendall(invalid)
             assert response(stream) == expected
         restored(before)
+    switches = ("auto-route", "auto-detect-interface", "strict-route")
+    for disabled in (*((key,) for key in switches), switches, switches[1:]):
+        fields = ", ".join(f"{key}: false" for key in reversed(disabled))
+        source = profile + f"\ntun: {{{fields}}}\n# private-marker\n".encode()
+        with worker() as (stream, _):
+            stream.sendall(start(source))
+            assert response(stream) == f"!tun.{disabled[0]}".encode()
+        restored(before)
+    print("TUN route requirements: each disabled switch and precedence rejected, dual-stack routes and DNS unchanged", flush=True)
     for family, args in (("-4", ("rule", "pref", "10901", "lookup", "main")),
                          ("-6", ("route", "blackhole", "2001:db8:99::/64", "table", "40901")),
                          # The local table wins the second lookup only after both rules have been added.
@@ -535,6 +544,7 @@ def exercise(log, dns_logs):
     restored(before)
     with worker() as (stream, _):
         fake_profile = profile.replace(b"redir-host", b"fake-ip")
+        fake_profile += b"\ntun: {auto-route: true, auto-detect-interface: true, strict-route: true}\n"
         stream.sendall(start(fake_profile))
         diagnostics(stream, log, dns_logs)
         stream.sendall(b"X")

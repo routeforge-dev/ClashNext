@@ -24,7 +24,9 @@ While the local Mixed listener is running with a Clash profile, open 配置 and 
 
 ## Local overrides
 
-Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed port (1–65535), log level, sniffer, TLS/HTTP protocols, excluded domains (JSON array, `[]` clears the list), TUN MTU (1280–9000) or routing switches. Choose 校验并预览, then 保存覆写. 跟随订阅 previews removing just that key. 重新读取 reloads the saved overrides; discard a conflicting draft first. Reconnect to use the new listener and sniffer. The log level and the three TUN routing switches are candidate values only: they do not change Linux logging or the worker’s per-user routing policy.
+Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed port (1–65535), log level, sniffer, TLS/HTTP protocols, excluded domains (JSON array, `[]` clears the list), TUN MTU (1280–9000) or routing switches. Choose 校验并预览, then 保存覆写. 跟随订阅 previews removing just that key. 重新读取 reloads the saved overrides; discard a conflicting draft first. Reconnect to use the new listener and sniffer. The log level does not change Linux logging.
+
+增强模式 requires `tun.auto-route`, `tun.auto-detect-interface` and `tun.strict-route` to be on after applying local overrides to the profile. All three default to on. You can save an off value and use the local Mixed listener, but enhanced mode will not start. Enable the named switch in 运行覆写 or correct the source and inherit it. These settings do not grant permission, bypass system checks or provide a kill switch.
 
 In 局域网访问, choose 仅本机 and confirm 保存覆写 to keep the proxy on loopback even when a subscription requests LAN access. The window and headless service share this preference; the subscription stays unchanged. If the profile requests LAN access at startup, the window opens 运行覆写 without starting a listener. Choose 仅本机, then 保存并重新启动. The headless service refuses to start until the profile or preference changes.
 

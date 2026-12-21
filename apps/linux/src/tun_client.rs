@@ -47,9 +47,19 @@ pub struct Session {
     socket: UnixStream,
 }
 
+pub fn route_note(key: &str) -> &'static str {
+    match key {
+        "tun.auto-route" => "tun.auto-route 已关闭，无法启用增强模式。请在运行覆写中开启自动路由。",
+        "tun.auto-detect-interface" => "tun.auto-detect-interface 已关闭，无法启用增强模式。请在运行覆写中开启自动识别接口。",
+        "tun.strict-route" => "tun.strict-route 已关闭，无法启用增强模式。请在运行覆写中开启严格路由。",
+        _ => "增强模式路由配置不受支持，请检查运行覆写和服务版本。",
+    }
+}
+
 fn decode(frame: &[u8]) -> Result<RuntimeSnapshotV2, &'static str> {
     let invalid = "增强模式协议不匹配，请检查服务版本。";
     match frame {
+        _ if frame.starts_with(b"!tun.") => return Err(route_note(std::str::from_utf8(&frame[1..]).map_err(|_| invalid)?)),
         b"!profile" => return Err("增强模式配置无效，请检查 DNS 和策略组。"),
         b"!network" => return Err("增强模式未启动，请检查 TUN 权限、双栈支持和路由冲突。"),
         b"!session" => return Err("增强模式会话异常，服务正在回收路由。"),
@@ -76,6 +86,7 @@ fn query(socket: &mut UnixStream, name: &str, kind: &str) -> io::Result<serde_js
 impl Session {
     pub fn connect(config: &crate::dns::Config, mode: RoutingMode,
                    groups: Vec<(String, String)>) -> io::Result<Self> {
+        if let Some(note) = config.tun_blocker { return Err(io::Error::other(note)); }
         if !installed() { return Err(io::ErrorKind::PermissionDenied.into()); }
         let socket = UnixStream::connect(SOCKET)?;
         if peer_uid(&socket)? != 0 { return Err(io::ErrorKind::PermissionDenied.into()); }
@@ -212,6 +223,14 @@ mod tests {
         assert_eq!(latest.take().unwrap().selection_reply, Some(true));
         publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
         assert_eq!(latest.unwrap().selection_reply, None);
+    }
+
+    #[test]
+    fn route_refusals_name_only_known_switches() {
+        for key in ["tun.auto-route", "tun.auto-detect-interface", "tun.strict-route"] {
+            assert_eq!(decode(format!("!{key}").as_bytes()).err(), Some(route_note(key)));
+        }
+        assert!(!decode(b"!tun.private-marker").err().unwrap().contains("private-marker"));
     }
 
     #[test]

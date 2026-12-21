@@ -499,9 +499,9 @@ const RUNTIME_FIELDS: &[(&str, &str, &str)] = &[
     ("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
     ("sniffer.skip-domain", "排除域名", r#"JSON 数组，例如 ["*.test"]。最多 128 条，[] 表示不排除。"#),
     ("tun.mtu", "TUN MTU", "1280–9000，未覆写时 Linux 网卡固定使用 1500。"),
-    ("tun.auto-route", "自动路由", "仅合成，Linux 增强模式固定按用户设置路由。"),
-    ("tun.auto-detect-interface", "自动识别接口", "仅合成，Linux 不按此开关选择出口。"),
-    ("tun.strict-route", "严格路由", "仅合成，Linux 不按此开关限制路由。"),
+    ("tun.auto-route", "自动路由", "增强模式需要自动接管当前用户的 IPv4 和 IPv6 路由。"),
+    ("tun.auto-detect-interface", "自动识别接口", "增强模式需要由系统自动选择出口接口。"),
+    ("tun.strict-route", "严格路由", "增强模式需要严格路由，不提供断线阻断。"),
 ];
 
 fn presets(key: &str) -> &'static [(&'static str, &'static str)] {
@@ -1408,6 +1408,10 @@ impl Dashboard {
                         if key == "tun.mtu" {
                             note.push_str(&format!(" / 下次启用 MTU {}", config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU)));
                         }
+                        if let Some(reason) = config.tun_blocker.filter(|_| key.starts_with("tun.")) {
+                            note.push_str(" / ");
+                            note.push_str(reason);
+                        }
                         Ok(note)
                     }).await.unwrap_or(Err("校验失败，请重试。"))
                 }, Message::OverridePreviewed);
@@ -1497,6 +1501,10 @@ impl Dashboard {
                 self.proxy_confirm = false;
                 self.stop_tun();
                 if self.proxy_on { self.drop_system_proxy(); }
+            }
+            Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.config.tun_blocker.is_some() => {
+                self.tun_confirm = false;
+                self.proxy_note = self.config.tun_blocker.unwrap().into();
             }
             Message::RequestTun if self.can_start() && self.tun.is_none() && self.listener_running() && !self.probing => {
                 self.proxy_confirm = false;
@@ -3491,7 +3499,8 @@ impl Dashboard {
             let explicit = self.listener.explicit.map(|addr| format!(" / --listen 优先 {addr}")).unwrap_or_default();
             body = body.push(caption(format!("实际监听：{}{explicit} / 下次增强模式 MTU {}",
                 self.listener_label(), self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
-                .push(caption("候选配置 / 日志级别和三项路由开关仅合成，不改变 Linux 日志、接口或路由策略。"));
+                .push(caption("日志级别仅合成。增强模式要求三项路由开关全部开启，缺省开启；关闭任一项不影响本地端口。"))
+                .push(caption(self.config.tun_blocker.unwrap_or("启用增强模式仍需本机确认和系统检查。")));
         } else {
             body = body.push(caption(self.config.summary.as_str()));
         }
