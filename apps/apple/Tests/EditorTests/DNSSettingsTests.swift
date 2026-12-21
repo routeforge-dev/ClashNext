@@ -9,6 +9,102 @@ final class RuntimeOverrideTests: XCTestCase {
         return root
     }
 
+    func testTunnelRouteRequirementsAtHostShortcutAndExtensionBoundaries() throws {
+        let file = try temporaryRoot().appendingPathComponent("settings.json")
+        let preferences = RuntimePreferences(file: file)
+        let format = ProfileFormat.clash.rawValue
+        let original = Data("# private-sentinel\nrules: ['MATCH,DIRECT']\n".utf8)
+        let defaults = try preferences.compose(format: format, bytes: original)
+        let enabled = TunnelRoutes(autoRoute: true, autoDetectInterface: true, strictRoute: true)
+        XCTAssertEqual(try defaults.checkedTunnelRoutes(), enabled)
+        let installed = [RuntimePreferences.sourceRoutesKey: try JSONEncoder().encode(enabled)]
+        XCTAssertThrowsError(try preferences.checkInstalledRoutes(nil))
+        XCTAssertThrowsError(try preferences.checkInstalledRoutes([RuntimePreferences.sourceRoutesKey: Data("{}".utf8)]))
+
+        for expected in [TunnelRoutes.Failure.autoRoute, .autoDetectInterface, .strictRoute] {
+            let key = expected.rawValue
+            let property = key.dropFirst("tun.".count)
+            let source = Data("tun: {\(property): false}\n".utf8) + original
+            let inherited = try preferences.compose(format: format, bytes: source)
+            XCTAssertThrowsError(try inherited.checkedTunnelRoutes()) { error in
+                XCTAssertEqual(error as? TunnelRoutes.Failure, expected)
+                XCTAssertTrue(error.localizedDescription.contains(key))
+                XCTAssertTrue(error.localizedDescription.contains("开启"))
+                XCTAssertFalse(error.localizedDescription.contains("private-sentinel"))
+            }
+
+            // The host installs the original, not its locally repaired route values.
+            try JSONEncoder().encode([key: true]).write(to: file, options: .atomic)
+            let repaired = try preferences.compose(format: format, bytes: source)
+            XCTAssertEqual(try repaired.checkedTunnelRoutes(), enabled)
+            let sourceRoutes = try repaired.installationRoutes(sourceFormat: format, sourceBytes: source)
+            XCTAssertEqual(sourceRoutes.failure, expected)
+            let repairedVPN = [RuntimePreferences.sourceRoutesKey: try JSONEncoder().encode(sourceRoutes)]
+            try preferences.checkInstalledRoutes(repairedVPN)
+            XCTAssertEqual(try RuntimePreferences.sourceRoutes(format: repaired.format, bytes: repaired.bytes), enabled)
+            try Data("{}".utf8).write(to: file, options: .atomic)
+            XCTAssertThrowsError(try preferences.checkInstalledRoutes(repairedVPN)) { error in
+                XCTAssertEqual(error as? TunnelRoutes.Failure, expected)
+            }
+
+            // Subsequent shortcuts and on-demand launches must use the latest overrides.
+            try JSONEncoder().encode([key: false]).write(to: file, options: .atomic)
+            let disabled = try preferences.compose(format: format, bytes: original)
+            XCTAssertThrowsError(try disabled.installationRoutes(sourceFormat: format, sourceBytes: original)) { error in
+                XCTAssertEqual(error as? TunnelRoutes.Failure, expected)
+            }
+            XCTAssertThrowsError(try preferences.checkInstalledRoutes(installed)) { error in
+                XCTAssertEqual(error as? TunnelRoutes.Failure, expected)
+            }
+            // Direct receives composed bytes, with no access to the user's settings file.
+            let direct = try RuntimePreferences.sourceRoutes(format: disabled.format, bytes: disabled.bytes)
+            XCTAssertEqual(direct.failure, expected)
+            try Data("{}".utf8).write(to: file, options: .atomic)
+            try preferences.checkInstalledRoutes(installed)
+            XCTAssertEqual(try preferences.compose(format: format, bytes: original).checkedTunnelRoutes(), enabled)
+        }
+        print("CN_APPLE_TUN_ROUTE_REQUIREMENTS host shortcut on-demand direct inheritance defaults")
+    }
+
+    @MainActor
+    func testTunnelRouteRejectionBeforeAuthorizationPreservesMixedAndReportsFirstFailure() async throws {
+        let root = try temporaryRoot()
+        let source = root.appendingPathComponent("profile.yaml")
+        let original = Data("tun: {auto-route: false, auto-detect-interface: false, strict-route: false}\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: source)
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = ClashNextStore(preferencesFile: root.appendingPathComponent("settings.json"), defaults: defaults)
+        await store.importProfileFile(at: source)
+        XCTAssertEqual(store.currentProfile?.bytes, original)
+        await store.saveTakeoverMethod(.tun)
+        await store.toggleConnection()
+        XCTAssertEqual(store.connectionPhase, .failed(TunnelRoutes.Failure.autoRoute.message))
+        XCTAssertNil(store.vpnStatus)
+        XCTAssertFalse(store.onDemandEnabled)
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        let saved = await store.saveSettings { $0.autoRoute = true }
+        XCTAssertTrue(saved, store.settingsFeedback)
+        await store.toggleConnection()
+        XCTAssertEqual(store.connectionPhase, .failed(TunnelRoutes.Failure.autoDetectInterface.message))
+        XCTAssertNil(store.vpnStatus)
+        await store.saveTakeoverMethod(.localPort)
+        await store.toggleConnection()
+        XCTAssertTrue(store.isLocalRuntimeRunning, store.errorBanner ?? "")
+        let port = store.localProxyPort
+        XCTAssertEqual(store.snapshot?.takeover.listen_addr, "127.0.0.1:\(port)")
+        await store.saveTakeoverMethod(.tun, confirmed: true)
+        XCTAssertEqual(store.errorBanner, TunnelRoutes.Failure.autoDetectInterface.message)
+        XCTAssertTrue(store.isLocalRuntimeRunning)
+        XCTAssertEqual(store.localProxyPort, port)
+        XCTAssertEqual(store.takeoverMethod, .localPort)
+        XCTAssertNil(store.vpnStatus)
+        await store.stopLocalRuntime()
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        print("CN_APPLE_TUN_ROUTE_REQUIREMENTS before-authorization priority mixed-preserved")
+    }
+
     @MainActor
     func testPreviewRestartAndRestoreAllNineOverridesKeepDNSModeAndSource() async throws {
         let root = try temporaryRoot()
@@ -45,6 +141,7 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertEqual(review.settings.skipDomains.source, "local")
         XCTAssertEqual(review.settings.sniffProtocols.value, ["http", "tls"])
         XCTAssertEqual(review.settings.strictRoute.value, true)
+        XCTAssertEqual(review.settings.routes.failure, .autoDetectInterface)
         XCTAssertEqual(try Data(contentsOf: file), existing)
         let saved = await store.saveOverrides(review)
         XCTAssertTrue(saved, store.settingsFeedback)
@@ -92,6 +189,7 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertEqual(inherited.settings.autoRoute.value, false)
         XCTAssertEqual(inherited.settings.autoDetectInterface.value, true)
         XCTAssertEqual(inherited.settings.strictRoute.value, false)
+        XCTAssertEqual(inherited.settings.routes.failure, .autoRoute)
         let cleared = await restarted.saveOverrides(inherited)
         XCTAssertTrue(cleared, restarted.settingsFeedback)
         let final = try preferences.load().fields

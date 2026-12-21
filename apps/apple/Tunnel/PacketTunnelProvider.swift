@@ -213,6 +213,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // Direct Edition receives an already composed profile from the user process.
         let data = source
         let format = formatRaw
+        // The Direct system extension cannot read the user's preferences. Check the
+        // exact composed bytes supplied by the host, not a separate option or flag.
+        try RuntimePreferences.sourceRoutes(format: format, bytes: data).requireSupported()
         let configuredCnrb: String? = nil
         let savedMode = options?["expectedMode"] as? String
         let loadedSettings = options?["settingsRevision"] as? String
@@ -232,10 +235,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let preferences = RuntimePreferences(file: try RuntimePreferences.appFile(requireGroup: true))
             runtime = try preferences.compose(format: formatRaw, bytes: source,
                                               cnrbPath: config?["cnrbPath"] as? String)
+            _ = try runtime.checkedTunnelRoutes()
             let saved = try PolicySelections(preferences: preferences, sourceID: sourceID).load()
             guard let payload = saved.payload, let choices = saved.choices else { throw RuntimePreferences.Failure.invalid }
             selections = payload
             expected = choices
+        } catch let failure as TunnelRoutes.Failure {
+            throw failure
         } catch { throw Failure.configuration("请在 ClashNext 中检查运行设置和已保存的策略组选择。") }
         let data = runtime.bytes
         let format = runtime.format
