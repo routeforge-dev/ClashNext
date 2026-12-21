@@ -432,7 +432,7 @@ xdotool type --delay 35 '[Rule]'
 xdotool key Return
 xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
 click_label 导入模块
-expect_text 导入模块 消审阅
+expect_text 默认关闭 SHA256 消审阅
 test ! -e "$library"
 confirm_module
 expect_text 启用
@@ -440,7 +440,7 @@ jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 启用
 # The same toggle changes to inverse text after enabling. Test the action itself.
 read -r toggle_x toggle_y < <(xdotool getmouselocation --shell | awk -F= '$1=="X" {x=$2} $1=="Y" {print x, $2}')
-expect_text 启用 消审阅
+expect_text 开启 SHA256 消审阅
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 confirm_module
 expect_text MODULES 上移 移除
