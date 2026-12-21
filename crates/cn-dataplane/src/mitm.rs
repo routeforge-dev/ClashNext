@@ -47,6 +47,9 @@ pub struct MitmCaInfo {
     pub key_protected: bool,
 }
 
+mod management;
+pub use management::{manage_ca, REQUEST_LIMIT as CA_REQUEST_LIMIT};
+
 #[cfg(windows)]
 mod windows_key;
 
@@ -80,9 +83,16 @@ fn write_private_new(path: &Path, contents: &[u8]) -> io::Result<()> {
     return Err(unsafe_key());
     #[cfg(any(unix, windows))]
     {
-        if !safe_key(&file)? { return Err(unsafe_key()); }
-        file.write_all(contents)?;
-        file.sync_all()
+        let result = (|| -> io::Result<()> {
+            if !safe_key(&file)? { return Err(unsafe_key()); }
+            file.write_all(contents)?;
+            file.sync_all()
+        })();
+        if result.is_err() {
+            drop(file);
+            let _ = fs::remove_file(path);
+        }
+        result
     }
 }
 
@@ -166,23 +176,24 @@ fn host_matches_pattern(host: &str, pattern: &str) -> bool {
     }
 }
 
-/// Generate a fresh local Ed25519 MITM Root CA in `state_dir`. Refuses to overwrite
-/// an existing CA or initialize inside a revoked directory without explicit cleanup.
+/// Generate a fresh local Ed25519 root without replacing an existing CA.
 pub fn init_ca(state_dir: &Path) -> io::Result<MitmCaInfo> {
-    fs::create_dir_all(state_dir)?;
+    let _lock = management::lock(state_dir)?;
+    init_locked(state_dir)
+}
+
+fn init_locked(state_dir: &Path) -> io::Result<MitmCaInfo> {
     let revoked_path = state_dir.join(REVOKED_FILE);
     let key_path = state_dir.join(CA_KEY_FILE);
     let der_path = state_dir.join(CA_DER_FILE);
     let pem_path = state_dir.join(CA_PEM_FILE);
-    if key_path.exists() || der_path.exists() || pem_path.exists() {
+    if management::exists(&key_path)? || management::exists(&der_path)? || management::exists(&pem_path)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "MITM CA already exists; revoke it before generating a new CA",
         ));
     }
-    if revoked_path.exists() {
-        fs::remove_file(&revoked_path)?;
-    }
+    let replacing = management::exists(&revoked_path)?;
 
     let rng = SystemRandom::new();
     let ca_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
@@ -199,9 +210,29 @@ pub fn init_ca(state_dir: &Path) -> io::Result<MitmCaInfo> {
     let ca_pem = der_to_pem(&ca_der);
     let fingerprint = sha256_hex(&ca_der);
 
-    write_private_new(&key_path, ca_pkcs8.as_ref())?;
-    fs::File::create_new(&der_path)?.write_all(&ca_der)?;
-    fs::File::create_new(&pem_path)?.write_all(ca_pem.as_bytes())?;
+    // Publish the private key last. Keep the old veto until the entire new pair is durable.
+    let mut der = fs::File::create_new(&der_path)?;
+    let mut pem_created = false;
+    let mut key_created = false;
+    let publish = (|| -> io::Result<()> {
+        der.write_all(&ca_der)?;
+        der.sync_all()?;
+        let mut pem = fs::File::create_new(&pem_path)?;
+        pem_created = true;
+        pem.write_all(ca_pem.as_bytes())?;
+        pem.sync_all()?;
+        write_private_new(&key_path, ca_pkcs8.as_ref())?;
+        key_created = true;
+        if replacing { fs::remove_file(&revoked_path)?; }
+        Ok(())
+    })();
+    drop(der);
+    if let Err(err) = publish {
+        if key_created { let _ = fs::remove_file(&key_path); }
+        if pem_created { let _ = fs::remove_file(&pem_path); }
+        let _ = fs::remove_file(&der_path);
+        return Err(err);
+    }
 
     Ok(MitmCaInfo {
         fingerprint_sha256: fingerprint,
@@ -213,61 +244,17 @@ pub fn init_ca(state_dir: &Path) -> io::Result<MitmCaInfo> {
 
 /// Inspect MITM CA state without exposing private key material.
 pub fn ca_status(state_dir: &Path) -> io::Result<Value> {
-    let revoked_path = state_dir.join(REVOKED_FILE);
-    if revoked_path.exists() {
-        let text = fs::read_to_string(&revoked_path).unwrap_or_default();
-        let doc: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-        return Ok(json!({
-            "status": "revoked",
-            "revoked_sha256": doc.get("revoked_sha256").and_then(Value::as_str),
-        }));
+    let mut doc = management::inspect(state_dir)?;
+    if doc["status"] == "ready" {
+        doc["cert_der_path"] = json!(state_dir.join(CA_DER_FILE).display().to_string());
+        doc["cert_pem_path"] = json!(state_dir.join(CA_PEM_FILE).display().to_string());
     }
-    let key_path = state_dir.join(CA_KEY_FILE);
-    let der_path = state_dir.join(CA_DER_FILE);
-    let pem_path = state_dir.join(CA_PEM_FILE);
-    if !key_path.exists() || !der_path.exists() {
-        return Ok(json!({"status": "uninitialized"}));
-    }
-    let mut der = Vec::new();
-    fs::File::open(&der_path)?.take(64 * 1024).read_to_end(&mut der)?;
-    let safe = open_key(&key_path, false)?.is_some();
-    Ok(json!({
-        "status": "ready",
-        "fingerprint_sha256": sha256_hex(&der),
-        "key_protected": safe,
-        "cert_der_path": der_path.display().to_string(),
-        "cert_pem_path": pem_path.display().to_string(),
-    }))
+    Ok(doc)
 }
 
-/// Revoke and delete the local MITM CA and zero-overwrite its private key file.
-pub fn revoke_ca(state_dir: &Path) -> io::Result<Value> {
-    let key_path = state_dir.join(CA_KEY_FILE);
-    let der_path = state_dir.join(CA_DER_FILE);
-    let pem_path = state_dir.join(CA_PEM_FILE);
-    let fingerprint = if der_path.exists() {
-        fs::read(&der_path).ok().map(|b| sha256_hex(&b))
-    } else {
-        None
-    };
-    if key_path.try_exists()? {
-        // Never overwrite an untrusted link target or a file shared with another user.
-        if let Ok(Some(mut file)) = open_key(&key_path, true) {
-            let zeros = vec![0u8; file.metadata()?.len().min(64 * 1024) as usize];
-            let _ = file.write_all(&zeros);
-            let _ = file.sync_all();
-        }
-        fs::remove_file(&key_path)?;
-    }
-    let _ = fs::remove_file(&der_path);
-    let _ = fs::remove_file(&pem_path);
-    fs::create_dir_all(state_dir)?;
-    let marker = json!({
-        "status": "revoked",
-        "revoked_sha256": fingerprint,
-    });
-    fs::write(state_dir.join(REVOKED_FILE), serde_json::to_vec_pretty(&marker).unwrap())?;
-    Ok(marker)
+/// Revoke only the reviewed public fingerprint, under the same writer lock as creation.
+pub fn revoke_ca(state_dir: &Path, expected: &str) -> io::Result<Value> {
+    management::revoke(state_dir, expected)
 }
 
 struct Grant {
@@ -298,26 +285,7 @@ impl std::fmt::Debug for MitmAuthority {
 impl MitmAuthority {
     /// Load a previously initialized, non-revoked MITM CA with safe key permissions.
     pub fn load(state_dir: &Path, raw_hosts: &[String]) -> io::Result<Arc<Self>> {
-        if state_dir.join(REVOKED_FILE).exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "MITM CA has been revoked",
-            ));
-        }
-        let key_path = state_dir.join(CA_KEY_FILE);
-        let der_path = state_dir.join(CA_DER_FILE);
-        let key = open_key(&key_path, false)?.ok_or_else(unsafe_key)?;
-        let mut key_bytes = Zeroizing::new(Vec::new());
-        key.take(16 * 1024).read_to_end(&mut key_bytes)?;
-        Ed25519KeyPair::from_pkcs8(&key_bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid MITM CA key"))?;
-
-        let mut ca_der = Vec::new();
-        fs::File::open(&der_path)?.take(64 * 1024).read_to_end(&mut ca_der)?;
-        if ca_der.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "empty MITM CA cert"));
-        }
-
+        let (key_bytes, ca_der) = management::load_pair(state_dir)?;
         let mut hosts = Vec::with_capacity(raw_hosts.len());
         for raw in raw_hosts {
             let norm = normalize_mitm_pattern(raw)
@@ -892,7 +860,7 @@ mod tests {
         assert!(!auth.should_intercept("sub.test"));
         assert!(auth.server_config_for("api.example.test").is_ok());
 
-        let revoked = revoke_ca(dir.path()).unwrap();
+        let revoked = revoke_ca(dir.path(), &info.fingerprint_sha256).unwrap();
         assert_eq!(revoked["status"], "revoked");
         assert_eq!(revoked["revoked_sha256"], info.fingerprint_sha256);
         assert!(!dir.path().join(CA_KEY_FILE).exists());
@@ -931,7 +899,7 @@ mod tests {
         let host = "api.owned.test";
         let auth = MitmAuthority::load(dir.path(), &[host.into()]).unwrap();
         let _cached = auth.server_config_for(host).unwrap();
-        revoke_ca(dir.path()).unwrap();
+        revoke_ca(dir.path(), &old.fingerprint_sha256).unwrap();
         assert_ne!(init_ca(dir.path()).unwrap().fingerprint_sha256, old.fingerprint_sha256);
         tokio::time::timeout(std::time::Duration::from_secs(5), Arc::clone(&auth).watch_revocation()).await.unwrap();
         assert!(auth.update(Some(true), Some(vec![host.into()])).is_err());
