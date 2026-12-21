@@ -11,6 +11,95 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
+import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
+
+const readyCa = fingerprint_sha256 => ({ status: 'ready', fingerprint_sha256, key_protected: true, identity_valid: true });
+
+test('HarmonyOS local CA: explicit creation, cancel, fingerprint-bound revoke and recreation with readback', async () => {
+  const ca = new LocalCertificate();
+  const first = 'a'.repeat(64);
+  const second = 'b'.repeat(64);
+  let view;
+  const display = state => { view = state; };
+  const requests = [];
+  const replies = [{ status: 'uninitialized' }, readyCa(first), readyCa(first),
+    { status: 'revoked', revoked_sha256: first }, { status: 'revoked', revoked_sha256: first },
+    readyCa(second), { ...readyCa(second), key_protected: false }];
+  const call = async text => {
+    requests.push(JSON.parse(text));
+    return JSON.stringify(replies.shift());
+  };
+  assert.equal(ca.review(), null);
+  await ca.refresh(call, display);
+  for (const action of ['创建', '撤销', '重新创建']) {
+    assert.equal(view.action, action);
+    const cancelled = ca.review();
+    ca.cancel(cancelled);
+    await ca.confirm(cancelled, call, display);
+    const review = ca.review();
+    if (action === '撤销') {
+      assert.ok(review.message.includes(first));
+      assert.match(review.message, /不会移除系统信任/);
+    }
+    await ca.confirm(review, call, display);
+    await ca.confirm(review, call, display);
+  }
+  const status = { op: 'status' };
+  assert.deepEqual(requests, [status, { op: 'init' }, status, { op: 'revoke', fingerprint_sha256: first }, status,
+    { op: 'init', revoked_sha256: first }, status]);
+  assert.equal(view.fingerprint, second);
+  assert.match(view.message, /私钥未受保护.*请勿信任/);
+});
+
+test('HarmonyOS local CA: replacement rejects old review, conflict requires new consent, late responses ignored', async () => {
+  const ca = new LocalCertificate();
+  const first = '1'.repeat(64);
+  const second = '2'.repeat(64);
+  let view;
+  const display = state => { view = state; };
+  const read = async () => JSON.stringify(readyCa(first));
+  await ca.refresh(read, display);
+  const old = ca.review();
+  const sent = [];
+  const call = async text => {
+    const req = JSON.parse(text);
+    sent.push(req);
+    return JSON.stringify(req.op === 'status' ? readyCa(second) : { status: 'conflict', error: '/private/secret' });
+  };
+  await ca.confirm(old, call, display);
+  assert.equal(view.fingerprint, second);
+  assert.match(view.message, /操作未确认/);
+  assert.doesNotMatch(JSON.stringify(view), /secret/);
+  const review = ca.review();
+  let release;
+  const slow = ca.refresh(() => new Promise(resolve => { release = resolve; }), display);
+  await ca.refresh(call, display);
+  release(await read());
+  await slow;
+  await ca.confirm(review, call, display);
+  assert.equal(view.fingerprint, second);
+  assert.deepEqual(sent, [{ op: 'revoke', fingerprint_sha256: first }, { op: 'status' }, { op: 'status' }]);
+  assert.ok(ca.review().message.includes(second));
+});
+
+test('HarmonyOS local CA: reject malformed metadata, hide native errors and block missing revocation identity', async () => {
+  const ca = new LocalCertificate();
+  let view;
+  const display = state => { view = state; };
+  for (const report of [readyCa('/secret'), readyCa('A'.repeat(64)), { status: 'revoked', revoked_sha256: null },
+    { status: 'io', error: 'secret' }, { ...readyCa('a'.repeat(64)), identity_valid: 'secret' }, null]) {
+    await ca.refresh(async () => {
+      if (!report) throw Error('/private/secret');
+      return JSON.stringify(report);
+    }, display);
+    assert.equal(ca.review(), null);
+    assert.doesNotMatch(JSON.stringify(view), /secret/);
+  }
+  await ca.refresh(async () => JSON.stringify({ ...readyCa('c'.repeat(64)), identity_valid: false, key: 'secret' }), display);
+  assert.match(view.message, /身份无效.*请勿信任/);
+  assert.equal(view.action, '撤销');
+  assert.doesNotMatch(JSON.stringify(view), /secret/);
+});
 
 const bytes = text => new TextEncoder().encode(text).buffer;
 const base = bytes('mode: rule');
