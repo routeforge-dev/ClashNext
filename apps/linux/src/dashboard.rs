@@ -72,6 +72,27 @@ impl std::fmt::Debug for ModuleInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ModuleInput") }
 }
 
+struct RemoteModule {
+    change: ModuleChange,
+    url: String,
+    arguments: String,
+}
+
+fn remote_module_identity(entry: &serde_json::Value) -> Option<(&str, &str)> {
+    let host = entry["remote_host"].as_str()?;
+    let digest = entry["digest"].as_str()?;
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    Some((host, digest))
+}
+
+fn remote_module_summary(index: usize, entry: &serde_json::Value) -> Option<String> {
+    let (host, digest) = remote_module_identity(entry)?;
+    Some(format!("第 {} 项 │ HTTPS 来源 {host}\nSHA256 {digest}\n{} │ 参数 {} │ 重复规则 {} │ Hosts 覆盖 {}",
+        index + 1, if entry["enabled"].as_bool()? { "开启" } else { "关闭" }, entry["arguments"].as_u64()?,
+        entry["duplicate_rule_selectors"].as_u64()?, entry["host_overrides"].as_u64()?))
+}
+
 struct ModuleDraft {
     library: Arc<modules::Library>,
     content: text_editor::Content,
@@ -79,6 +100,28 @@ struct ModuleDraft {
     review: Option<Arc<modules::Review>>,
     candidate: Option<Arc<Vec<u8>>>,
     rewrite: Option<RewriteCheck>,
+    remote: Option<RemoteModule>,
+}
+
+impl ModuleDraft {
+    fn editing(&self) -> bool {
+        self.review.is_none() && self.rewrite.is_none() && self.remote.is_none()
+    }
+
+    fn leave_remote(&mut self) {
+        self.remote = None;
+        if self.review.as_ref().is_some_and(|r| r.change.remote()) { self.review = None; }
+    }
+
+    fn install_review(&mut self, review: Arc<modules::Review>) {
+        if !Arc::ptr_eq(&review.library, &self.library) { return; }
+        if review.change.remote() {
+            // Switching pages during a download discards the form and its pending result.
+            if !self.remote.as_ref().is_some_and(|form| form.change == review.change) { return; }
+            self.remote = None;
+        }
+        self.review = Some(review);
+    }
 }
 
 #[derive(Default)]
@@ -531,6 +574,9 @@ enum Message {
     EditorRefreshed(Editor, Result<profile::Managed, &'static str>),
     ModuleInput(ModuleInput),
     ModuleArguments(sync::Field),
+    ModuleRemote(Arc<modules::Library>, ModuleChange),
+    ModuleUrl(sync::Field),
+    ModuleRemoteArguments(sync::Field),
     ModulePreview(Arc<modules::Library>, ModuleChange),
     ModuleConfirm(Arc<modules::Review>),
     ModuleCancel,
@@ -1023,14 +1069,14 @@ impl Dashboard {
                 "core" => Some(Message::Listener(!self.listener_running())),
                 "local-port" => Some(Message::LocalOnly),
                 "tun" => {
-                    self.page = Page::Status;
+                    jobs.push(self.update(Message::Page(Page::Status)));
                     jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
                         iced::window::minimize(id, false), iced::window::gain_focus(id),
                     ])));
                     Some(Message::RequestTun)
                 }
                 "system-proxy" => {
-                    self.page = Page::Status;
+                    jobs.push(self.update(Message::Page(Page::Status)));
                     jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
                         iced::window::minimize(id, false), iced::window::gain_focus(id),
                     ])));
@@ -1224,7 +1270,7 @@ impl Dashboard {
                 let (format, base) = self.edit_base();
                 if format != "clash" { return Task::none(); }
                 let scope = self.pins.scope.clone();
-                self.module_task(move || modules::Library::load(scope, base))
+                self.module_task(false, move || modules::Library::load(scope, base))
             }
             Editor::Rules => {
                 let (format, bytes) = self.edit_base();
@@ -1239,12 +1285,18 @@ impl Dashboard {
         }
     }
 
-    fn module_task(&mut self, operation: impl FnOnce() -> Result<ModuleReply, &'static str> + Send + 'static) -> Task<Message> {
+    fn module_task(&mut self, remote: bool, operation: impl FnOnce() -> Result<ModuleReply, &'static str> + Send + 'static) -> Task<Message> {
         self.profile_report.clear();
         self.reading = true;
         self.preview = None;
         Task::perform(async move {
-            tokio::task::spawn_blocking(operation).await.unwrap_or(Err("模块操作未确认，请重新读取。"))
+            const FAILED: &str = "模块操作未确认，请重新读取。";
+            if !remote { return tokio::task::spawn_blocking(operation).await.unwrap_or(Err(FAILED)); }
+            // The synchronous downloader owns its runtime. Even a Tokio blocking
+            // worker has an entered runtime, so use a plain thread for downloads.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new().spawn(move || { let _ = tx.send(operation()); }).map_err(|_| FAILED)?;
+            rx.await.map_err(|_| FAILED)?
         }, Message::ModuleResult)
     }
 
@@ -1291,6 +1343,7 @@ impl Dashboard {
             Message::Page(page) => {
                 if self.page != page {
                     self.rewrite.review = None;
+                    if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
                     if page == Page::Profile && !self.reading { self.refresh_session(); }
                     self.trace.clear();
                     self.pin_confirm = None;
@@ -1749,7 +1802,7 @@ impl Dashboard {
             }
             Message::RewriteInspect | Message::RewriteTest if self.rules_ready() => {
                 let Some(Draft::Modules(draft)) = &mut self.draft else { return Task::none(); };
-                if draft.review.is_some() { return Task::none(); }
+                if draft.review.is_some() || draft.remote.is_some() { return Task::none(); }
                 let test = matches!(message, Message::RewriteTest);
                 if test && draft.rewrite.is_none() { return Task::none(); }
                 let check = draft.rewrite.get_or_insert_with(RewriteCheck::default);
@@ -1779,7 +1832,7 @@ impl Dashboard {
             }
             Message::ModuleInput(ModuleInput(edit)) if self.rules_ready() => {
                 if let Some(Draft::Modules(draft)) = &mut self.draft {
-                    if draft.review.is_none() && draft.rewrite.is_none() {
+                    if draft.editing() {
                         draft.content.perform(edit);
                         self.profile_report.clear();
                     }
@@ -1787,27 +1840,62 @@ impl Dashboard {
             }
             Message::ModuleArguments(sync::Field(arguments)) if self.rules_ready() => {
                 if let Some(Draft::Modules(draft)) = &mut self.draft {
-                    if draft.review.is_none() && draft.rewrite.is_none() {
+                    if draft.editing() {
                         draft.arguments = arguments;
                         self.profile_report.clear();
                     }
                 }
             }
-            Message::ModulePreview(library, change) if self.rules_ready() => {
+            Message::ModuleRemote(library, change) if self.rules_ready() && self.page == Page::Profile => {
+                let Some(Draft::Modules(draft)) = &mut self.draft else { return Task::none(); };
+                if draft.editing() && change.remote() && Arc::ptr_eq(&library, &draft.library) {
+                    draft.remote = Some(RemoteModule { change, url: String::new(), arguments: String::new() });
+                    self.profile_report.clear();
+                }
+            }
+            Message::ModuleUrl(sync::Field(url)) if self.rules_ready() => {
+                let Some(Draft::Modules(draft)) = &mut self.draft else { return Task::none(); };
+                if let Some(form) = &mut draft.remote {
+                    if url.len() > modules::URL_LIMIT {
+                        form.url.clear();
+                        self.profile_report = modules::REMOTE_URL_ERROR.into();
+                    } else {
+                        form.url = url;
+                        self.profile_report.clear();
+                    }
+                }
+            }
+            Message::ModuleRemoteArguments(sync::Field(arguments)) if self.rules_ready() => {
+                let Some(Draft::Modules(draft)) = &mut self.draft else { return Task::none(); };
+                if let Some(form) = &mut draft.remote {
+                    form.arguments = arguments;
+                    self.profile_report.clear();
+                }
+            }
+            Message::ModulePreview(library, change) if self.rules_ready() && self.page == Page::Profile => {
                 let Some(Draft::Modules(draft)) = &self.draft else { return Task::none(); };
                 if draft.review.is_some() || draft.rewrite.is_some() || !Arc::ptr_eq(&library, &draft.library) { return Task::none(); }
-                let source = if matches!(change, ModuleChange::Add | ModuleChange::Update(_)) {
-                    draft.content.text()
-                } else { String::new() };
-                match change.raw(&source, &draft.arguments) {
-                    Ok(raw) => return self.module_task(move || library.preview(change, raw)),
+                let raw = match &draft.remote {
+                    Some(form) if form.change == change => change.raw(&form.url, &form.arguments),
+                    None if matches!(change, ModuleChange::Add | ModuleChange::Update(_)) => {
+                        change.raw(&draft.content.text(), &draft.arguments)
+                    }
+                    None if !change.remote() => change.raw("", ""),
+                    _ => return Task::none(),
+                };
+                match raw {
+                    Ok(raw) => return self.module_task(change.remote(), move || library.preview(change, raw)),
                     Err(note) => self.profile_report = note.into(),
                 }
             }
-            Message::ModuleConfirm(review) if self.rules_ready() => {
+            Message::ModuleConfirm(review) if self.rules_ready() && self.page == Page::Profile => {
+                if review.library.scope != self.pins.scope || !Arc::ptr_eq(&review.library.base, &self.edit_base().1) {
+                    self.profile_report = "配置来源已变化，请关闭模块库并重新预览。".into();
+                    return Task::none();
+                }
                 if let Some(Draft::Modules(draft)) = &self.draft {
                     if draft.candidate.is_none() && draft.review.as_ref().is_some_and(|r| Arc::ptr_eq(r, &review)) {
-                        return self.module_task(move || review.confirm());
+                        return self.module_task(review.change.remote(), move || review.confirm());
                     }
                 }
             }
@@ -1816,6 +1904,7 @@ impl Dashboard {
                     draft.candidate = None;
                     draft.review = None;
                     draft.rewrite = None;
+                    draft.remote = None;
                     self.preview = None;
                     self.profile_report.clear();
                 }
@@ -1826,11 +1915,12 @@ impl Dashboard {
                     Ok(ModuleReply::Listed(library)) => {
                         if self.draft.is_some() { self.profile_report = "已重新读取模块库，当前会话未改变。".into(); }
                         self.draft = Some(Draft::Modules(ModuleDraft {
-                            library, content: text_editor::Content::new(), arguments: String::new(), review: None, candidate: None, rewrite: None,
+                            library, content: text_editor::Content::new(), arguments: String::new(),
+                            review: None, candidate: None, rewrite: None, remote: None,
                         }));
                     }
                     Ok(ModuleReply::Reviewed(review)) => {
-                        if let Some(Draft::Modules(draft)) = &mut self.draft { draft.review = Some(review); }
+                        if let Some(Draft::Modules(draft)) = &mut self.draft { draft.install_review(review); }
                     }
                     Ok(ModuleReply::Rendered(review, bytes)) => {
                         if let Some(Draft::Modules(draft)) = &mut self.draft {
@@ -1840,7 +1930,12 @@ impl Dashboard {
                             }
                         }
                     }
-                    Err(note) => self.profile_report = note.into(),
+                    Err(note) => {
+                        if let Some(Draft::Modules(draft)) = &mut self.draft {
+                            if draft.review.is_some() { draft.leave_remote(); }
+                        }
+                        self.profile_report = note.into();
+                    }
                 }
             }
             Message::RuleLoaded(version, result) => {
@@ -2866,6 +2961,25 @@ impl Dashboard {
         use ModuleChange::*;
         let ready = self.rules_ready();
         let library = &draft.library;
+        if let Some(form) = &draft.remote {
+            let mut url = input("HTTPS 地址", &form.url).secure(true);
+            let mut args = input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &form.arguments).secure(true);
+            if ready {
+                url = url.on_input(|value| Message::ModuleUrl(sync::Field(value)));
+                args = args.on_input(|value| Message::ModuleRemoteArguments(sync::Field(value)));
+            }
+            let download = (ready && !form.url.is_empty()).then(|| Message::ModulePreview(library.clone(), form.change));
+            return column![
+                heading("REMOTE MODULE", "远程模块", 20),
+                caption(format!("{} │ {}", library.scope.label, form.change.label())),
+                caption(modules::REMOTE_URL_ERROR), url,
+                caption("完整替换参数，留空表示不设置参数。"), args,
+                caption("仅下载预览，不自动更新或应用，不授权脚本和 MITM。"),
+                row![action("返回模块库", Tone::Panel, ready.then_some(Message::ModuleCancel)),
+                    action(if self.reading { "正在下载…" } else { "下载并预览" }, Tone::Primary, download)].spacing(8),
+                mono(&self.profile_report),
+            ].spacing(10);
+        }
         if let Some(check) = &draft.rewrite {
             let idle = ready && check.pending.is_none();
             let test = (idle && !check.input.is_empty()).then_some(Message::RewriteTest);
@@ -2888,6 +3002,7 @@ impl Dashboard {
         let report = review.map(|r| &r.report).unwrap_or(&library.report);
         let entries = report["entries"].as_array().expect("module library entries");
         let preview = |change| ready.then(|| Message::ModulePreview(library.clone(), change));
+        let remote = |change| ready.then(|| Message::ModuleRemote(library.clone(), change));
         let mut list = column![].spacing(6);
         if entries.is_empty() { list = list.push(caption("模块库为空")); }
         for (index, entry) in entries.iter().enumerate() {
@@ -2901,12 +3016,16 @@ impl Dashboard {
                 caption(format!("重复规则 {} · Hosts 覆盖 {} · 未执行 {} · 未授权 MITM 域名 {}",
                     entry["duplicate_rule_selectors"], entry["host_overrides"], deferred, entry["mitm_hostnames"]))
             ].spacing(4);
+            if let Some((host, digest)) = remote_module_identity(entry) {
+                item = item.push(caption(format!("HTTPS 来源 {host} │ SHA256 {digest}")));
+            }
             if review.is_none() {
                 item = item.push(row![
                     action(if enabled { "停用" } else { "启用" }, Tone::PanelChoice(enabled), preview(Enable(index, !enabled))),
                     action("上移", Tone::Panel, index.checked_sub(1).and_then(|to| preview(Move(index, to)))),
                     action("下移", Tone::Panel, (index + 1 < entries.len()).then(|| preview(Move(index, index + 1))).flatten()),
                     action("替换", Tone::Panel, preview(Update(index))),
+                    action("远程更新", Tone::Panel, remote(RemoteUpdate(index))),
                     action("移除", Tone::Panel, preview(Remove(index))),
                 ].spacing(6));
             }
@@ -2918,6 +3037,18 @@ impl Dashboard {
         ].spacing(8);
         if let Some(pending) = review {
             body = body.push(caption(format!("审阅 / {} / {} 项", pending.change.label(), entries.len())));
+            if pending.change.remote() {
+                let target = match pending.change {
+                    RemoteUpdate(index) => index,
+                    _ => library.report["entries"].as_array().expect("module library entries").len(),
+                };
+                let Some(summary) = entries.get(target).and_then(|entry| remote_module_summary(target, entry)) else {
+                    return body.push(caption("无法核对来源和摘要，请重新预览。"))
+                        .push(action("返回模块库", Tone::Panel, ready.then_some(Message::ModuleCancel)));
+                };
+                body = body.push(record(text(summary).font(CJK).size(15)))
+                    .push(caption("确认时会再次下载。来源、内容、参数、模块库或配置变化后须重新预览。保存不会改变当前会话。"));
+            }
         }
         body = body.push(scrollable(list).height(if review.is_some() { 164 } else { 138 }));
         if let Some(pending) = review {
@@ -2925,7 +3056,12 @@ impl Dashboard {
                 body = body.push(self.draft_actions(Some(true)));
                 if ready { body = body.push(action("返回模块库", Tone::Panel, Some(Message::ModuleCancel))); }
             } else {
-                let confirm = if matches!(pending.change, Render) { "确认生成候选" } else { "确认保存模块" };
+                let confirm = match pending.change {
+                    Render => "确认生成候选",
+                    RemoteAdd | RemoteUpdate(_) if self.reading => "正在重新下载…",
+                    RemoteAdd | RemoteUpdate(_) => "再次下载并保存",
+                    _ => "确认保存模块",
+                };
                 body = body.push(row![action("取消审阅", Tone::Panel, ready.then_some(Message::ModuleCancel)),
                     action(confirm, Tone::Primary, ready.then(|| Message::ModuleConfirm(pending.clone())))].spacing(8));
             }
@@ -2939,6 +3075,7 @@ impl Dashboard {
             body = body.push(caption("模块原文 · 导入或替换"))
                 .push(source).push(args)
                 .push(row![action("导入模块", Tone::Panel, preview(Add)),
+                    action("远程添加", Tone::Panel, remote(RemoteAdd)),
                     action("回滚模块库", Tone::Panel, (report["can_rollback"] == true).then(|| preview(Rollback)).flatten()),
                     action("生成离线候选", Tone::Panel, preview(Render))].spacing(6))
                 .push(row![action("重新读取", Tone::Panel, ready.then_some(Message::ModuleReload)),
@@ -3522,6 +3659,28 @@ mod source_tests {
     fn dns_input_debug_never_prints_private_endpoints() {
         let message = Message::DnsInput(DnsInput("https://private.test/credential".into()));
         assert!(!format!("{message:?}").contains("private.test"));
+    }
+
+    #[test]
+    fn remote_module_review_shows_full_digest_conflicts_and_only_public_metadata() {
+        let digest = "0123456789abcdef".repeat(4);
+        let mut entry = serde_json::json!({
+            "remote_host":"modules.test", "digest":digest, "enabled":true, "arguments":1,
+            "duplicate_rule_selectors":2, "host_overrides":3, "source":"private", "url":"https://modules.test/private"
+        });
+        let summary = remote_module_summary(4, &entry).unwrap();
+        for field in ["第 5 项", "modules.test", &digest, "开启", "参数 1", "重复规则 2", "Hosts 覆盖 3"] {
+            assert!(summary.contains(field));
+        }
+        assert!(!summary.contains("private"));
+        entry["enabled"] = false.into();
+        assert!(remote_module_summary(4, &entry).unwrap().contains("关闭"));
+        entry["remote_host"] = "modules.test/private".into();
+        assert!(remote_module_summary(4, &entry).is_none());
+        for message in [Message::ModuleUrl(sync::Field("https://modules.test/private".into())),
+            Message::ModuleRemoteArguments(sync::Field("private".into()))] {
+            assert!(!format!("{message:?}").contains("private"));
+        }
     }
 
     #[test]

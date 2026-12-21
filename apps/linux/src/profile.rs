@@ -142,7 +142,7 @@ pub fn inspect(path: &Path, target: &str) -> Result<String, &'static str> {
 pub(crate) mod modules {
     use super::{Arc, StoreError};
     use crate::pins::Scope;
-    use cn_client::module_library::{request, REQUEST_LIMIT};
+    use cn_client::module_library::{remote_request, request, Response, REQUEST_LIMIT};
     use cn_dataplane::runtime::ProxyRuntime;
     use serde_json::{json, Value};
 
@@ -150,6 +150,8 @@ pub(crate) mod modules {
     const CONFLICT: &str = "模块库或配置已改变，请重新读取并审阅。";
     const LIST: &[u8] = br#"{"op":"list"}"#;
     pub const URL_LIMIT: usize = 8192;
+    pub const REMOTE_URL_ERROR: &str = "请输入规范的 HTTPS 公网域名地址（443 端口），不含凭据、查询或片段，最多 8192 字节。";
+    const REMOTE_FAILED: &str = "无法下载或校验模块，请检查 HTTPS 地址、内容和参数，重新预览。";
     pub const URL_ERROR: &str = "请输入单个不含用户信息的 HTTP(S) 地址，最多 8192 字节。";
     const REWRITE_ERROR: &str = "无法检查重写，请核对已启用的模块并重新读取。";
 
@@ -204,9 +206,10 @@ pub(crate) mod modules {
         }
     }
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Change {
-        Add, Update(usize), Enable(usize, bool), Move(usize, usize), Remove(usize), Rollback, Render,
+        Add, Update(usize), RemoteAdd, RemoteUpdate(usize),
+        Enable(usize, bool), Move(usize, usize), Remove(usize), Rollback, Render,
     }
 
     impl Change {
@@ -214,6 +217,8 @@ pub(crate) mod modules {
             match self {
                 Self::Add => "导入模块（默认关闭）".into(),
                 Self::Update(i) => format!("替换第 {} 项原文和参数", i + 1),
+                Self::RemoteAdd => "远程添加（默认关闭）".into(),
+                Self::RemoteUpdate(i) => format!("远程更新第 {} 项（保留启用状态）", i + 1),
                 Self::Enable(i, on) => format!("{}第 {} 项", if on { "启用" } else { "停用" }, i + 1),
                 Self::Move(i, to) => format!("从第 {} 项移到第 {} 项", i + 1, to + 1),
                 Self::Remove(i) => format!("移除第 {} 项", i + 1),
@@ -222,16 +227,31 @@ pub(crate) mod modules {
             }
         }
 
+        pub fn remote(self) -> bool {
+            matches!(self, Self::RemoteAdd | Self::RemoteUpdate(_))
+        }
+
         pub fn raw(self, source: &str, arguments: &str) -> Result<Vec<u8>, &'static str> {
+            let pairs = || -> Result<Vec<(String, String)>, &'static str> {
+                if arguments.len() > REQUEST_LIMIT { return Err(INVALID); }
+                if arguments.trim().is_empty() { return Ok(vec![]); }
+                serde_json::from_str(arguments).map_err(|_| "参数应为名称和值组成的 JSON 数组。")
+            };
             let body = match self {
                 Self::Add | Self::Update(_) => {
-                    if source.len() > 1024 * 1024 || arguments.len() > REQUEST_LIMIT { return Err(INVALID); }
-                    let pairs: Vec<(String, String)> = if arguments.trim().is_empty() { vec![] } else {
-                        serde_json::from_str(arguments).map_err(|_| "参数应为名称和值组成的 JSON 数组。")?
-                    };
+                    if source.len() > 1024 * 1024 { return Err(INVALID); }
                     if let Self::Update(index) = self {
-                        json!({"op":"update", "index":index, "source":source, "arguments":pairs})
-                    } else { json!({"op":"add", "source":source, "arguments":pairs}) }
+                        json!({"op":"update", "index":index, "source":source, "arguments":pairs()?})
+                    } else { json!({"op":"add", "source":source, "arguments":pairs()?}) }
+                }
+                Self::RemoteAdd | Self::RemoteUpdate(_) => {
+                    // The shared downloader enforces canonical URLs and public DNS results.
+                    if source.len() > URL_LIMIT || !source.starts_with("https://") || source.contains(['?', '#']) {
+                        return Err(REMOTE_URL_ERROR);
+                    }
+                    if let Self::RemoteUpdate(index) = self {
+                        json!({"op":"remote_update", "index":index, "url":source, "arguments":pairs()?})
+                    } else { json!({"op":"remote_add", "url":source, "arguments":pairs()?}) }
                 }
                 Self::Enable(index, enabled) => json!({"op":"enable", "index":index, "enabled":enabled}),
                 Self::Move(index, to) => json!({"op":"move", "index":index, "to":to}),
@@ -240,6 +260,17 @@ pub(crate) mod modules {
                 Self::Render => json!({"op":"render"}),
             };
             serde_json::to_vec(&body).map_err(|_| INVALID)
+        }
+
+        fn submit(self, dir: &std::path::Path, base: &[u8], raw: &[u8], revision: Option<&str>)
+            -> Result<Response, &'static str>
+        {
+            if !self.remote() { return request(dir, base, raw, revision).map_err(error); }
+            remote_request(dir, base, raw, revision).map_err(|err| match err {
+                StoreError::Conflict => "远程内容、模块库或配置已变化，请重新读取并预览。",
+                StoreError::Invalid => REMOTE_FAILED,
+                other => error(other),
+            })
         }
     }
 
@@ -318,7 +349,9 @@ pub(crate) mod modules {
 
         pub fn preview(self: Arc<Self>, change: Change, raw: Vec<u8>) -> Result<Reply, &'static str> {
             let dir = self.checked_dir()?;
-            let report = request(&dir, &self.base, &raw, None).map_err(error)?.report;
+            let report = change.submit(&dir, &self.base, &raw, None)?.report;
+            // A download can outlive the displayed collection or source file.
+            if change.remote() { self.checked_dir()?; }
             Ok(Reply::Reviewed(Arc::new(Review { library: self, change, report, raw })))
         }
     }
@@ -395,9 +428,9 @@ pub(crate) mod modules {
     impl Review {
         pub fn confirm(self: Arc<Self>) -> Result<Reply, &'static str> {
             let library = &self.library;
-            let dir = library.scope.module_dir(&library.base)?;
+            let dir = if self.change.remote() { library.checked_dir()? } else { library.scope.module_dir(&library.base)? };
             let token = self.report["revision"].as_str().ok_or(INVALID)?;
-            let result = request(&dir, &library.base, &self.raw, Some(token)).map_err(error)?;
+            let result = self.change.submit(&dir, &library.base, &self.raw, Some(token))?;
             match result.profile {
                 Some(text) => Ok(Reply::Rendered(self, Arc::new(text.into_bytes()))),
                 None => Library::load(library.scope.clone(), library.base.clone()),
