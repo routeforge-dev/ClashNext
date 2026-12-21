@@ -1,6 +1,7 @@
 //! User-reviewed module collections. No downloads, script grants, or live activation.
 use crate::{profile_store::Error, runtime_config::lock_settings, MAX_PROFILE_BYTES};
 use cn_ir::{clash::import_clash_yaml, modules::{apply, parse, ModuleOverlay}, overrides::render_clash};
+use cn_ir::rewrite::{parse_rewrite_module, CompiledRewritePlan, RewritePlan};
 use ring::digest::{digest, Context, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,13 +22,18 @@ struct Entry {
 }
 
 impl Entry {
-    fn parse(&self) -> Result<ModuleOverlay, Error> {
+    fn arguments(&self) -> Result<BTreeMap<String, String>, Error> {
         if self.source.trim().is_empty() || self.arguments.len() > 128 { return Err(Error::Invalid); }
         let mut args = BTreeMap::new();
         for (key, value) in &self.arguments {
             if key.trim().is_empty() || key.len() > 128 || value.len() > 4096 || value.contains(['\r', '\n'])
                 || args.insert(key.clone(), value.clone()).is_some() { return Err(Error::Invalid); }
         }
+        Ok(args)
+    }
+
+    fn parse(&self) -> Result<ModuleOverlay, Error> {
+        let args = self.arguments()?;
         let overlay = parse(&self.source, &args).map_err(|_| Error::Invalid)?;
         if args.keys().any(|key| !overlay.arguments.contains_key(key)) { return Err(Error::Invalid); }
         Ok(overlay)
@@ -52,9 +58,19 @@ enum Action {
     Remove { index: usize },
     Rollback,
     Render,
+    RewriteInspect {},
+    RewriteTest { url: String },
 }
 
 impl Library {
+    fn validate_size(&self) -> Result<(), Error> {
+        if self.entries.len() > MAX_ENTRIES
+            || serde_json::to_vec(&self.entries).map_err(|_| Error::Invalid)?.len() > COLLECTION_LIMIT {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     fn change(&mut self, action: Action) -> Result<(), Error> {
         let list = &mut self.entries;
         let len = list.len();
@@ -152,6 +168,26 @@ fn review(entries: &[Entry], source: &str) -> Result<(Vec<Value>, Option<String>
     Ok((rows, Some(rendered)))
 }
 
+fn inspect_rewrites(entries: &[Entry], url: Option<&str>) -> Result<Response, Error> {
+    // Native hosts have no grant to read files from the private store as Map Local assets.
+    let mut merged = RewritePlan::default();
+    let mut enabled = 0;
+    for entry in entries.iter().rev().filter(|entry| entry.enabled) {
+        let plan = parse_rewrite_module(&entry.source, &entry.arguments()?).map_err(|_| Error::Invalid)?;
+        merged.map_locals.extend(plan.map_locals);
+        merged.url_rewrites.extend(plan.url_rewrites);
+        merged.header_rewrites.extend(plan.header_rewrites);
+        merged.body_rewrites.extend(plan.body_rewrites);
+        // Bound the number of compiled regular expressions on memory-constrained hosts.
+        if merged.map_locals.len() + merged.url_rewrites.len() + merged.header_rewrites.len()
+            + merged.body_rewrites.len() > 256 { return Err(Error::Invalid); }
+        enabled += 1;
+    }
+    let compiled = CompiledRewritePlan::compile(&merged, None).map_err(|_| Error::Invalid)?;
+    let report = compiled.offline_report(enabled, url).ok_or(Error::Invalid)?;
+    Ok(Response { report, profile: None })
+}
+
 /// Only a confirmed Render produces private bytes. Never include them in a status report.
 pub struct Response {
     pub report: Value,
@@ -174,13 +210,20 @@ pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -
     };
     let list = matches!(action, Action::List);
     let render = matches!(action, Action::Render);
-    if list && expected.is_some() { return Err(Error::Invalid); }
-    if !list && !render {
-        library.change(action)?;
+    match action {
+        Action::RewriteInspect {} | Action::RewriteTest { .. } => {
+            if expected.is_some() { return Err(Error::Invalid); }
+            let url = match &action { Action::RewriteTest { url } => Some(url.as_str()), _ => None };
+            if url.is_some_and(|s| s.len() > 8192) { return Err(Error::Invalid); }
+            library.validate_size()?;
+            import_clash_yaml(source).map_err(|_| Error::Invalid)?;
+            return inspect_rewrites(&library.entries, url);
+        }
+        Action::List if expected.is_some() => return Err(Error::Invalid),
+        Action::List | Action::Render => {}
+        change => library.change(change)?,
     }
-    if library.entries.len() > MAX_ENTRIES || serde_json::to_vec(&library.entries).map_err(|_| Error::Invalid)?.len() > COLLECTION_LIMIT {
-        return Err(Error::Invalid);
-    }
+    library.validate_size()?;
     let (rows, rendered) = review(&library.entries, source)?;
     let mut hash = Context::new(&SHA256);
     hash.update(b"cn-module-library-v1");
@@ -212,6 +255,59 @@ pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewrite_review_uses_only_enabled_entries_and_never_reads_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = b"rules: ['MATCH,DIRECT']";
+        let review = |op: Value| request(dir.path(), base, op.to_string().as_bytes(), None);
+        let save = |op: Value| {
+            let report = review(op.clone()).unwrap().report;
+            request(dir.path(), base, op.to_string().as_bytes(), report["revision"].as_str()).unwrap();
+        };
+        let test = json!({"op":"rewrite_test","url":"https://private.test/local?private-input"});
+        let file = dir.path().join("modules.json");
+        let empty = review(test.clone()).unwrap();
+        assert_eq!(empty.report["match"]["action"], "forward");
+        assert!(!file.exists());
+        save(json!({"op":"add", "source":"#!arguments=code:200\n[Map Local]\n^https://private.test/local data=private-body status-code={{{code}}}",
+                    "arguments":[["code","201"]]}));
+        save(json!({"op":"enable","index":0,"enabled":true}));
+        save(json!({"op":"add","source":"map_locals:\n  - {match: '^https://private.test/local', body: private-second, status_code: 202}"}));
+        let hit = || review(test.clone()).unwrap().report;
+        assert_eq!(hit()["match"]["status"], 201);
+        save(json!({"op":"enable","index":1,"enabled":true}));
+        assert_eq!(hit()["match"]["status"], 202);
+        save(json!({"op":"move","index":0,"to":1}));
+        assert_eq!(hit()["match"]["status"], 201);
+        save(json!({"op":"rollback"}));
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(hit(), json!({"origin":"offline_profile","status":"ok","modules":2,"applied":false,
+            "counts":{"map_local":2,"url":0,"header":0,"body":0},"match":{"action":"map_local","index":0,"status":202}}));
+        assert!(review(json!({"op":"rewrite_inspect","url":"https://private.test/"})).is_err());
+        assert!(review(json!({"op":"rewrite_test","url":"https://private.test/","output":"private.txt"})).is_err());
+        assert!(review(json!({"op":"rewrite_test","url":format!("https://a.test/{}", "a".repeat(8192))})).is_err());
+        for bad in ["https://u:p@private.test/", "file:///private", "", "http://a.test/\nextra"] {
+            assert!(review(json!({"op":"rewrite_test","url":bad})).is_err());
+        }
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        fs::write(dir.path().join("private.txt"), "must not be mapped").unwrap();
+        save(json!({"op":"add","source":"[Map Local]\n^https://private.test/local file=private.txt"}));
+        assert_eq!(hit()["modules"], 2);
+        save(json!({"op":"enable","index":2,"enabled":true}));
+        assert!(review(json!({"op":"rewrite_inspect"})).is_err());
+        assert!(review(test).is_err());
+    }
+
+    #[test]
+    fn rewrite_review_bounds_the_compiled_collection() {
+        let mut entry = Entry { enabled: true, arguments: vec![],
+            source: format!("[URL Rewrite]\n{}", "^http://a.test/ - reject\n".repeat(256)) };
+        let result = inspect_rewrites(std::slice::from_ref(&entry), None).unwrap();
+        assert_eq!(result.report["counts"]["url"], 256);
+        entry.source.push_str("^http://b.test/ - reject");
+        assert!(inspect_rewrites(&[entry], None).is_err());
+    }
 
     #[test]
     fn failed_or_stale_module_changes_leave_the_reviewed_collection_intact() {

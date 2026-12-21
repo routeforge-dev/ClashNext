@@ -695,7 +695,8 @@ public sealed partial class MainWindow
         OpenPage(3);
         PaintControls();
         if (!LocalModules.IsEnabled) throw new InvalidDataException("Module library unavailable");
-        const string source = "#!arguments=policy:REJECT\n[Rule]\nDOMAIN,private.example,{{{policy}}}\n[Script]\nx=ignored";
+        const string source = "#!arguments=policy:REJECT\n[Rule]\nDOMAIN,private.example,{{{policy}}}\n[Script]\nx=ignored" +
+            "\n[Map Local]\n^https://a.test/local data=\"private\" status-code=201";
         static Task<bool> Approve(string summary)
         {
             if (summary.Contains("private.example") || summary.Contains("ignored") || summary.Contains("policy="))
@@ -728,6 +729,9 @@ public sealed partial class MainWindow
         if ((await ModuleRequest(ListModules))["entries"]!.AsArray().Count != 2) throw new InvalidDataException("Rollback lost entry");
         var render = ModuleInput("render", 0, 0, "", "");
         var revision = ModuleRevision(await ModuleRequest(ListModules));
+        var rewrite = await ExerciseRewritePanel(revision);
+        if (revision != ModuleRevision(await ModuleRequest(ListModules)) || await ReadSource() != original)
+            throw new InvalidDataException("Rewrite preview changed saved modules or profile");
         bool compared = false;
         if (await ReviewModules(revision, render, true, Approve, summary =>
             { compared = summary.Contains("规则") && !summary.Contains("private.example"); return Task.FromResult(false); }) ||
@@ -741,6 +745,72 @@ public sealed partial class MainWindow
         await Save("disable", 1);
         if ((bool?)(await ModuleRequest(ListModules))["entries"]?[1]?["enabled"] != false) throw new InvalidDataException("Switch not persisted");
         Console.WriteLine("module-library: disabled import, stale review, arguments, move, rollback, compare, private copy cleanup and disable passed");
+        await rewrite.Run(false);
+        if (!rewrite.Result.Text.Contains("模块库已更改")) throw new InvalidDataException("Stale module list accepted");
+        rewrite.Revision = ModuleRevision(await ModuleRequest(ListModules));
+        await rewrite.Run(false);
+        if (!rewrite.Result.Text.Contains("已启用模块 0") || !rewrite.Result.Text.Contains("本地映射 0"))
+            throw new InvalidDataException("Disabled module still inspected");
+        Console.WriteLine("module-rewrite: themed controls, offline counts, map local, forward, rejection, redaction and stale results passed");
+    }
+
+    private async Task<RewritePanel> ExerciseRewritePanel(string revision)
+    {
+        var rewrite = new RewritePanel(this) { Revision = revision };
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+            Title = "本机模块库", Content = rewrite.View, CloseButtonText = "关闭" };
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Opened += (_, _) => opened.TrySetResult();
+        var showing = dialog.ShowAsync();
+        async Task Click(Button button)
+        {
+            if (button.ActualTheme != Surface.RequestedTheme || button.ActualWidth <= 0 || !button.IsEnabled)
+                throw new InvalidDataException("Rewrite control unavailable");
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var token = button.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) =>
+            {
+                if (button.IsEnabled) done.TrySetResult();
+            });
+            try
+            {
+                var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button);
+                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer).Invoke();
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(35));
+            }
+            finally { button.UnregisterPropertyChangedCallback(Control.IsEnabledProperty, token); }
+        }
+        try
+        {
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Click(rewrite.Inspect);
+            if (!rewrite.Result.Text.Contains("离线检查 · 未生效 · 已启用模块 1") ||
+                !rewrite.Result.Text.Contains("本地映射 1 · 网址 0 · 头部 0 · 正文 0"))
+                throw new InvalidDataException("Incorrect offline rule counts");
+            rewrite.Input.Text = "https://a.test/local?secret=redacted";
+            await Click(rewrite.Test);
+            var hit = rewrite.Result.Text;
+            if (!hit.Contains("本地映射 · 索引 0 · 状态码 201") || hit.Contains("private") || hit.Contains("a.test") || hit.Contains("secret"))
+                throw new InvalidDataException("Incorrect or unredacted local match");
+            rewrite.Input.Text = "https://a.test/other";
+            if (rewrite.Result.Text != "") throw new InvalidDataException("Old match retained after editing");
+            await Click(rewrite.Test);
+            if (!rewrite.Result.Text.Contains("原样转发") || !rewrite.Result.Text.Contains("请求头 0 · 响应头 0 · 响应正文 0"))
+                throw new InvalidDataException("Incorrect forward result");
+            var pending = rewrite.Run(true);
+            rewrite.Input.Text = "https://a.test/local";
+            await pending;
+            if (rewrite.Result.Text != "") throw new InvalidDataException("Late result restored");
+            foreach (var invalid in new[] { "https://private@a.test/local", "https://a.test/" + new string('界', 2800) })
+            {
+                rewrite.Input.Text = invalid;
+                await Click(rewrite.Test);
+                if (!rewrite.Result.Text.StartsWith("试匹配失败") || rewrite.Result.Text.Contains("private") || rewrite.Result.Text.Contains("a.test"))
+                    throw new InvalidDataException("Invalid URL accepted or disclosed");
+            }
+            rewrite.Input.Text = "";
+            return rewrite;
+        }
+        finally { dialog.Hide(); await showing; }
     }
 
     private async Task ExerciseSourceEdit(string fixture)

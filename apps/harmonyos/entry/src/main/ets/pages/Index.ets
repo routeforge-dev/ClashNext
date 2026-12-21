@@ -7,14 +7,15 @@ import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
-  checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, SourceEdit } from '../SourceEdit';
+  checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, RewriteReview,
+  SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
   LAN_BLOCKED, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
-import { SyncRequest, syncWorker } from '../ProfileSync';
+import { rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
 
 interface Counts {
   rules: number;
@@ -201,6 +202,8 @@ struct Index {
   @State moduleArgs: string = '';
   @State moduleTarget: number = -1;
   @State moduleForm: boolean = false;
+  @State rewriteUrl: string = '';
+  @State rewrite: RewriteReview = new RewriteReview();
   @State hasCandidate: boolean = false;
   private moduleReview: ModuleReview | null = null;
   private sourceRevision: string = '';
@@ -297,6 +300,7 @@ struct Index {
   }
 
   private publish(session: ProfileSession, counts: Counts, scope: string = this.sourceScope): void {
+    this.clearRewrite();
     this.sourceScope = session.sample ? '' : scope;
     this.sourceRevision = session.sample ? '' : revisionOf(session.data);
     this.session = session;
@@ -949,7 +953,31 @@ struct Index {
     }
   }
 
+  private clearRewrite(): void {
+    this.rewrite.clear();
+    this.rewriteUrl = '';
+  }
+
+  private checkRewrite(test: boolean): void {
+    const session = this.session;
+    const list = this.moduleList;
+    if (!session || session.sample || !list || this.moduleForm || this.modulePreview || !this.showModules) return;
+    this.rewrite.run(async (): Promise<string> => {
+      if (!this.offline()) throw new Error('offline');
+      const scope = checkedScope(this.sourceScope);
+      const dir = this.context.filesDir + '/modules-' + scope;
+      const path = (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
+      const task = new taskpool.Task(rewriteWorker, dir, path, this.managed ? '' : scope, this.sourceRevision,
+        list.revision, test, test ? this.rewriteUrl : '');
+      const result = await taskpool.execute(task) as string;
+      if (session !== this.session || scope !== this.sourceScope || list.revision !== this.moduleList?.revision ||
+          !this.showModules || !this.offline()) throw new Error('conflict');
+      return result;
+    });
+  }
+
   private clearModuleInput(): void {
+    this.clearRewrite();
     this.moduleReview?.cancel();
     this.moduleReview = null;
     this.modulePreview = null;
@@ -990,6 +1018,7 @@ struct Index {
 
   private reviewModule(action: ModuleAction, title: string): void {
     if (!this.moduleList || this.moduleReview) return;
+    this.clearRewrite();
     try {
       const review = new ModuleReview(action, this.moduleList, this.moduleCall(), encodeText);
       this.moduleReview = review;
@@ -1692,6 +1721,7 @@ struct Index {
         { op: 'enable', index: row.index, enabled: !row.enabled }, `${row.enabled ? '停用' : '启用'}模块 ${row.index + 1}`)
       }).layoutWeight(1)
       EfAction({ label: '替换', onPress: () => {
+        this.clearRewrite();
         this.moduleTarget = row.index;
         this.moduleMessage = '';
         this.moduleForm = true;
@@ -1739,6 +1769,34 @@ struct Index {
   }
 
   @Builder
+  rewritePanel() {
+    Divider().color($r('app.color.outline'))
+    SectionTitle({ title: '离线重写', label: 'OFFLINE REWRITES' })
+    Detail({ value: '仅检查本配置已保存并启用的模块。不发送请求、不读取映射文件、不解密 HTTPS。' })
+    TextInput({ text: this.rewriteUrl, placeholder: '试匹配地址（HTTP 或 HTTPS）' })
+      .fieldStyle().type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
+      .accessibilityText('试匹配地址，不含用户信息，最多 8192 字节')
+      .onChange((text: string) => {
+        if (this.showModules && !this.moduleForm && !this.modulePreview) {
+          this.rewrite.clear();
+          this.rewriteUrl = text;
+        }
+      })
+    Row({ space: 6 }) {
+      EfAction({ label: '重写检查', actionEnabled: !this.rewrite.pending,
+        onPress: () => this.checkRewrite(false) }).layoutWeight(1)
+      EfAction({ label: '试匹配', actionEnabled: !this.rewrite.pending && !!this.rewriteUrl,
+        onPress: () => this.checkRewrite(true) }).layoutWeight(1)
+    }.width('100%')
+    if (this.rewrite.pending) {
+      Detail({ value: '正在离线检查…' })
+    } else if (this.rewrite.message) {
+      Detail({ value: this.rewrite.message })
+    }
+    Divider().color($r('app.color.outline'))
+  }
+
+  @Builder
   modulePage() {
     Column({ space: 12 }) {
       SectionTitle({ title: '本地模块', label: 'LOCAL MODULES' })
@@ -1763,7 +1821,7 @@ struct Index {
         EfAction({ label: '重新读取模块库', onPress: () => this.loadModules() })
         if (this.moduleList) {
           EfAction({ label: '导入本地模块', actionEnabled: this.moduleList.rows.length < 64,
-            onPress: () => { this.moduleMessage = ''; this.moduleForm = true; } })
+            onPress: () => { this.clearRewrite(); this.moduleMessage = ''; this.moduleForm = true; } })
           Row({ space: 6 }) {
             EfAction({ label: '回滚模块库', actionEnabled: this.moduleList.rollback,
               onPress: () => this.reviewModule({ op: 'rollback' }, '回滚到上次模块库') }).layoutWeight(1)
@@ -1773,6 +1831,7 @@ struct Index {
           if (this.hasCandidate) {
             EfAction({ label: '审阅并打开已保存的候选副本', onPress: () => this.reviewCopy(true, '@' + this.sourceScope, true) })
           }
+          this.rewritePanel()
           this.moduleRows(this.moduleList, false)
         }
       }

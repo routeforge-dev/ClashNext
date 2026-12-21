@@ -276,6 +276,73 @@ mod tests {
     }
 
     #[test]
+    fn offline_rewrite_checks_only_saved_enabled_modules_and_rejects_stale_views() {
+        use crate::profile::modules::{Change, Library, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("base.yaml");
+        let base = Arc::new(profile::DEFAULT.to_vec());
+        fs::write(&path, &*base).unwrap();
+        let scope = Arc::new(Scope::in_dir(Kind::File, Some(&path), dir.path()).unwrap());
+        let file = scope.module_dir(&base).unwrap().join("modules.json");
+        let Reply::Listed(empty) = Library::load(scope, base.clone()).unwrap() else { panic!() };
+        let save = |library: Arc<Library>, change: Change, source: &str| {
+            let raw = change.raw(source, "").unwrap();
+            let Reply::Reviewed(review) = library.preview(change, raw).unwrap() else { panic!() };
+            let Reply::Listed(next) = review.confirm().unwrap() else { panic!() };
+            next
+        };
+        let disabled = save(empty, Change::Add, r#"[Map Local]
+^https://a.test/local data="private" status-code=201
+[URL Rewrite]
+^https://a.test/block - reject-dict
+^https://a.test/go https://b.test/private 307
+^https://a.test/old https://b.test/private header
+^https://a.test/start https://a.test/end header
+[Header Rewrite]
+http-request ^https://a.test/old header-del X-Private
+http-response ^https://a.test/end header-del X-Private
+[Body Rewrite]
+http-response ^https://a.test/end json-del /private
+"#);
+        let url = "https://a.test/local?token=secret";
+        let miss = disabled.rewrite(Some(url)).unwrap();
+        assert!(miss.contains("已启用模块 0") && miss.contains("Map Local 0") && miss.contains("原址转发"));
+        assert!(miss.contains("请求头 0") && miss.contains("响应头 0") && miss.contains("响应正文 0"));
+        let active = save(disabled.clone(), Change::Enable(0, true), "");
+        let before = fs::read(&file).unwrap();
+        assert!(disabled.rewrite(None).is_err());
+        let counts = active.rewrite(None).unwrap();
+        for field in ["已启用模块 1", "Map Local 1", "URL 4", "头部 2", "正文 1"] {
+            assert!(counts.contains(field));
+        }
+        let matched = active.rewrite(Some(url)).unwrap();
+        assert!(matched.contains("命中本地映射") && matched.contains("规则索引 0") && matched.contains("状态码 201"));
+        let block = active.rewrite(Some("https://a.test/block")).unwrap();
+        let redirect = active.rewrite(Some("https://a.test/go")).unwrap();
+        let ignored = active.rewrite(Some("https://a.test/old")).unwrap();
+        let rewritten = active.rewrite(Some("https://a.test/start")).unwrap();
+        assert!(block.contains("合成响应") && block.contains("状态码 200"));
+        assert!(redirect.contains("重定向") && redirect.contains("状态码 307"));
+        assert!(ignored.contains("忽略 URL 改写") && ignored.contains("请求头 1"));
+        assert!(rewritten.contains("命中 URL 改写") && rewritten.contains("响应头 1") && rewritten.contains("响应正文 1"));
+        for summary in [&miss, &counts, &matched, &block, &redirect, &ignored, &rewritten] {
+            for private in ["a.test", "b.test", "local?", "token", "secret", "private", "X-Private", "status-code"] {
+                assert!(!summary.contains(private));
+            }
+        }
+        for bad in ["https://user:secret@a.test/", "file:///private", "https://a.test/ https://b.test/"] {
+            let note = active.rewrite(Some(bad)).unwrap_err();
+            assert!(!note.contains("secret") && !note.contains("a.test") && !note.contains("private"));
+        }
+        let oversized = format!("https://a.test/{}", "界".repeat(2800));
+        assert!(active.rewrite(Some(&oversized)).is_err());
+        assert!(fs::read(&path).unwrap() == *base);
+        fs::write(&path, b"rules: []").unwrap();
+        assert!(active.rewrite(Some(url)).is_err());
+        assert!(fs::read(&file).unwrap() == before);
+    }
+
+    #[test]
     fn local_module_review_binds_source_collection_and_private_render_without_live_edits() {
         use crate::profile::modules::{Change::*, Library, Reply, Review};
         let dir = tempfile::tempdir().unwrap();

@@ -18,6 +18,8 @@ Under **局域网访问**, **仅本机** overrides `allow-lan` with `false` with
 
 **配置 → 本地模块** keeps a separate private collection for each imported file or managed copy. Paste local Surge or Egern source and optional `name=value` lines. New modules are disabled; replacement preserves the switch and replaces all arguments. Review the ordered list, host overrides and duplicate rule counts before confirming. Later entries take priority. Rollback restores the previous collection. Only rules and host mappings contribute to the offline candidate; no downloads, scripts, rewrites or MITM are enabled. Module data and its previous version are stored in plaintext in the app sandbox. **预览离线候选** requires confirmation to generate and another comparison before saving a separate private copy. Opening that copy is a separate action and does not start the VPN.
 
+**重写检查** counts Map Local, URL, header and body rules in this profile’s saved, enabled modules. **试匹配** accepts one HTTP or HTTPS URL without user information (up to 8192 UTF-8 bytes). Results show only the action, zero-based rule index where applicable, and status or eligible header/body counts. Both actions are offline: no requests, mapped file reads, HTTPS decryption or changes to the active configuration. The URL is not saved.
+
 ## Open-toolchain checks
 
 From the repository root, `python3 -I apps/harmonyos/tools/check_project.py` checks the project configuration, Stage entry points, ArkUI navigation, native declarations and N-API registration. The SDK-aware check also reads the VPN declarations packaged with the release.

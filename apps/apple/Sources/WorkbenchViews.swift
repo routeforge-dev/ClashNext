@@ -1121,7 +1121,7 @@ struct ProfileControlPlaneView: View {
                 }
             }
         }
-        .sheet(isPresented: $modulesOpen) { LocalModuleEditor(store: store) }
+        .sheet(isPresented: $modulesOpen) { LocalModuleEditor(store: store).id(store.sessionRevision) }
     }
 }
 
@@ -1132,6 +1132,7 @@ private struct LocalModuleEditor: View {
     @Environment(\.scenePhase) private var phase
     @State private var current: LocalModules.Report?
     @State private var review: LocalModules.Review?
+    @State private var rewriting = false
     @State private var editing = false
     @State private var replacing: Int?
     @State private var source = ""
@@ -1140,6 +1141,25 @@ private struct LocalModuleEditor: View {
     @State private var message = ""
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if rewriting, let current {
+                ModuleRewriteInspector(store: store, listed: current) { rewriting = false }
+            } else {
+                modulePane
+            }
+        }
+        .padding(18)
+        #if os(macOS)
+        .frame(width: 580, height: 560)
+        #endif
+        .disabled(busy)
+        .interactiveDismissDisabled(busy || editing || review != nil)
+        .privacySensitive()
+        .opacity(phase == .active ? 1 : 0)
+        .task { await load() }
+    }
+
+    private var modulePane: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 InstrumentHeading(eyebrow: "LOCAL MODULES", title: review == nil ? "本机模块" : "审阅变更")
@@ -1162,6 +1182,9 @@ private struct LocalModuleEditor: View {
                     } else if let current {
                         Text("序号越大，优先级越高。只有规则和主机映射参与生成；脚本、重写和 MITM 不生效。")
                             .font(.caption).foregroundStyle(.secondary)
+                        Button("重写检查", systemImage: "doc.text.magnifyingglass") { rewriting = true }
+                            .buttonStyle(InstrumentButtonStyle())
+                            .accessibilityIdentifier("modules-rewrite-inspect")
                         entries(current, editable: true)
                     } else if busy { ProgressView() }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1194,15 +1217,6 @@ private struct LocalModuleEditor: View {
                 }
             }.buttonStyle(InstrumentButtonStyle())
         }
-        .padding(18)
-        #if os(macOS)
-        .frame(width: 580, height: 560)
-        #endif
-        .disabled(busy)
-        .interactiveDismissDisabled(busy || editing || review != nil)
-        .privacySensitive()
-        .opacity(phase == .active ? 1 : 0)
-        .task { await load() }
     }
 
     @ViewBuilder private func entries(_ report: LocalModules.Report, editable: Bool) -> some View {
@@ -1315,6 +1329,99 @@ private struct LocalModuleEditor: View {
         } catch ClashNextStore.ModuleComparison.unchanged {
             message = "生成结果与当前配置相同。"
         } catch { failure(error) }
+    }
+}
+
+@MainActor
+private struct ModuleRewriteInspector: View {
+    let store: ClashNextStore
+    let listed: LocalModules.Report
+    let back: () -> Void
+    @State private var input = ""
+    @State private var report: LocalModules.RewriteReport?
+    @State private var trial: UUID?
+    @State private var message = ""
+    @State private var busy = true
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            InstrumentHeading(eyebrow: "OFFLINE REWRITE", title: "重写检查")
+            InstrumentRule()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("离线检查 / 未生效").font(.headline)
+                    Text("仅检查本配置已保存并开启的模块，靠后的优先。不联网、不读取本地映射文件，也不授权 HTTPS 解密。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let report {
+                        Text(verbatim: report.summary).font(.subheadline.monospacedDigit().bold())
+                            .accessibilityIdentifier("rewrite-counts")
+                    }
+                    InstrumentRule()
+                    Text("试匹配地址").font(.subheadline.bold())
+                    SecureField("单个 HTTP 或 HTTPS 地址", text: Binding(get: { input }, set: { value in
+                        input = value
+                        report?.match = nil
+                        message = ""
+                    }))
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .focused($focused)
+                    .instrumentField()
+                    .disabled(busy)
+                    .accessibilityLabel("试匹配地址")
+                    .accessibilityIdentifier("rewrite-url")
+                    Text("不含用户名和密码，最多 8192 字节（UTF-8）。地址不会保存。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if busy { ProgressView() }
+                    if let match = report?.match {
+                        Text(verbatim: match.summary).font(.body.monospacedDigit())
+                            .accessibilityIdentifier("rewrite-match")
+                    }
+                    if !message.isEmpty {
+                        Text(message).font(.subheadline).accessibilityIdentifier("rewrite-error")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            InstrumentRule()
+            InstrumentActionRow {
+                Button("试匹配", systemImage: "magnifyingglass") {
+                    focused = false
+                    trial = UUID()
+                }
+                .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                .disabled(busy || input.isEmpty)
+                .accessibilityIdentifier("rewrite-test")
+                Button("返回模块列表", action: back)
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityIdentifier("rewrite-back")
+            }
+        }
+        .task(id: trial) { await check(url: trial == nil ? nil : input) }
+    }
+
+    private func check(url: String?) async {
+        busy = true
+        defer { busy = false }
+        report = nil
+        message = ""
+        do {
+            guard let library = store.localModules else { throw LocalModules.Failure.conflict }
+            let result = try await Task.detached(priority: .userInitiated) { [listed] in
+                try library.rewrite(listed: listed, url: url)
+            }.value
+            guard !Task.isCancelled, store.localModules?.session == library.session,
+                  url == nil || url == input else { return }
+            report = result
+        } catch LocalModules.Failure.invalid {
+            message = url == nil ? "无法检查重写规则，请检查已开启的模块。" : "请检查地址格式和已开启的重写规则。"
+        } catch {
+            message = (error as? LocalModules.Failure ?? .storage).message
+        }
     }
 }
 

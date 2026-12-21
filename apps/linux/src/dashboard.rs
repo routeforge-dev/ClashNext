@@ -78,6 +78,39 @@ struct ModuleDraft {
     arguments: String,
     review: Option<Arc<modules::Review>>,
     candidate: Option<Arc<Vec<u8>>>,
+    rewrite: Option<RewriteCheck>,
+}
+
+#[derive(Default)]
+struct RewriteCheck {
+    input: String,
+    pending: Option<Arc<()>>,
+    summary: String,
+}
+
+impl RewriteCheck {
+    fn edit(&mut self, input: String) {
+        self.pending = None;
+        self.summary.clear();
+        if input.len() > modules::URL_LIMIT {
+            self.input.clear();
+            self.summary.push_str(modules::URL_ERROR);
+        } else { self.input = input; }
+    }
+
+    fn begin(&mut self) -> Arc<()> {
+        self.summary.clear();
+        let token = Arc::new(());
+        self.pending = Some(token.clone());
+        token
+    }
+
+    fn finish(&mut self, token: &Arc<()>, result: Result<String, &'static str>) {
+        if self.pending.as_ref().is_some_and(|current| Arc::ptr_eq(current, token)) {
+            self.pending = None;
+            self.summary = result.unwrap_or_else(String::from);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -481,6 +514,10 @@ enum Message {
     ModuleCancel,
     ModuleReload,
     ModuleResult(Result<ModuleReply, &'static str>),
+    RewriteInspect,
+    RewriteInput(sync::Field),
+    RewriteTest,
+    RewriteResult(Arc<()>, Result<String, &'static str>),
     RuleLoaded(Option<Arc<()>>, RuleResult),
     RuleInput(Arc<()>, sync::Field),
     Rule(Arc<()>, RuleAction),
@@ -1603,12 +1640,39 @@ impl Dashboard {
                     Err(error) => self.profile_report = error.into(),
                 }
             }
+            Message::RewriteInspect | Message::RewriteTest if self.rules_ready() => {
+                let Some(Draft::Modules(draft)) = &mut self.draft else { return Task::none(); };
+                if draft.review.is_some() { return Task::none(); }
+                let test = matches!(message, Message::RewriteTest);
+                if test && draft.rewrite.is_none() { return Task::none(); }
+                let check = draft.rewrite.get_or_insert_with(RewriteCheck::default);
+                if check.pending.is_some() { return Task::none(); }
+                let url = test.then(|| check.input.clone());
+                let token = check.begin();
+                let library = draft.library.clone();
+                self.profile_report.clear();
+                return Task::perform(async move {
+                    let result = tokio::task::spawn_blocking(move || library.rewrite(url.as_deref())).await
+                        .unwrap_or(Err("重写检查未完成，请重试。"));
+                    Message::RewriteResult(token, result)
+                }, std::convert::identity);
+            }
+            Message::RewriteInput(sync::Field(value)) if self.rules_ready() => {
+                if let Some(Draft::Modules(draft)) = &mut self.draft {
+                    if let Some(check) = &mut draft.rewrite { check.edit(value); }
+                }
+            }
+            Message::RewriteResult(token, result) if self.rules_ready() => {
+                if let Some(Draft::Modules(draft)) = &mut self.draft {
+                    if let Some(check) = &mut draft.rewrite { check.finish(&token, result); }
+                }
+            }
             Message::ModuleReload if self.rules_ready() && matches!(self.draft, Some(Draft::Modules(_))) => {
                 return self.begin_editor(Editor::Modules);
             }
             Message::ModuleInput(ModuleInput(edit)) if self.rules_ready() => {
                 if let Some(Draft::Modules(draft)) = &mut self.draft {
-                    if draft.review.is_none() {
+                    if draft.review.is_none() && draft.rewrite.is_none() {
                         draft.content.perform(edit);
                         self.profile_report.clear();
                     }
@@ -1616,7 +1680,7 @@ impl Dashboard {
             }
             Message::ModuleArguments(sync::Field(arguments)) if self.rules_ready() => {
                 if let Some(Draft::Modules(draft)) = &mut self.draft {
-                    if draft.review.is_none() {
+                    if draft.review.is_none() && draft.rewrite.is_none() {
                         draft.arguments = arguments;
                         self.profile_report.clear();
                     }
@@ -1624,7 +1688,7 @@ impl Dashboard {
             }
             Message::ModulePreview(library, change) if self.rules_ready() => {
                 let Some(Draft::Modules(draft)) = &self.draft else { return Task::none(); };
-                if draft.review.is_some() || !Arc::ptr_eq(&library, &draft.library) { return Task::none(); }
+                if draft.review.is_some() || draft.rewrite.is_some() || !Arc::ptr_eq(&library, &draft.library) { return Task::none(); }
                 let source = if matches!(change, ModuleChange::Add | ModuleChange::Update(_)) {
                     draft.content.text()
                 } else { String::new() };
@@ -1644,6 +1708,7 @@ impl Dashboard {
                 if let Some(Draft::Modules(draft)) = &mut self.draft {
                     draft.candidate = None;
                     draft.review = None;
+                    draft.rewrite = None;
                     self.preview = None;
                     self.profile_report.clear();
                 }
@@ -1654,7 +1719,7 @@ impl Dashboard {
                     Ok(ModuleReply::Listed(library)) => {
                         if self.draft.is_some() { self.profile_report = "已重新读取模块库，当前会话未改变。".into(); }
                         self.draft = Some(Draft::Modules(ModuleDraft {
-                            library, content: text_editor::Content::new(), arguments: String::new(), review: None, candidate: None,
+                            library, content: text_editor::Content::new(), arguments: String::new(), review: None, candidate: None, rewrite: None,
                         }));
                     }
                     Ok(ModuleReply::Reviewed(review)) => {
@@ -2692,6 +2757,24 @@ impl Dashboard {
         use ModuleChange::*;
         let ready = self.rules_ready();
         let library = &draft.library;
+        if let Some(check) = &draft.rewrite {
+            let idle = ready && check.pending.is_none();
+            let test = (idle && !check.input.is_empty()).then_some(Message::RewriteTest);
+            let mut url = input("单个 HTTP(S) 地址，不含用户信息", &check.input).secure(true);
+            if ready { url = url.on_input(|value| Message::RewriteInput(sync::Field(value))); }
+            let summary = if check.pending.is_some() { "正在离线检查…" } else { check.summary.as_str() };
+            return column![
+                heading("REWRITE", "重写检查", 20),
+                caption(format!("{} │ 仅已保存并启用的模块 │ 顺序靠后优先", library.scope.label)),
+                title("离线预览，未生效", 16),
+                caption("不发送请求，不读取映射文件，不授权 HTTPS 解密。"),
+                ui::with_submit(url, test.clone()),
+                row![action("返回模块库", Tone::Panel, ready.then_some(Message::ModuleCancel)),
+                    action("重新检查", Tone::Panel, idle.then_some(Message::RewriteInspect)),
+                    action("试匹配", Tone::Primary, test)].spacing(6),
+                record(text(summary).font(CJK).size(15)),
+            ].spacing(10);
+        }
         let review = draft.review.as_ref();
         let report = review.map(|r| &r.report).unwrap_or(&library.report);
         let entries = report["entries"].as_array().expect("module library entries");
@@ -2750,7 +2833,8 @@ impl Dashboard {
                     action("回滚模块库", Tone::Panel, (report["can_rollback"] == true).then(|| preview(Rollback)).flatten()),
                     action("生成离线候选", Tone::Panel, preview(Render))].spacing(6))
                 .push(row![action("重新读取", Tone::Panel, ready.then_some(Message::ModuleReload)),
-                    action("关闭模块库", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))].spacing(6));
+                    action("关闭模块库", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
+                    action("重写检查", Tone::Panel, ready.then_some(Message::RewriteInspect))].spacing(6));
         }
         body.push(mono(&self.profile_report))
     }
@@ -3288,6 +3372,34 @@ mod source_tests {
     fn dns_input_debug_never_prints_private_endpoints() {
         let message = Message::DnsInput(DnsInput("https://private.test/credential".into()));
         assert!(!format!("{message:?}").contains("private.test"));
+    }
+
+    #[test]
+    fn rewrite_input_is_private_and_late_results_do_not_survive_edits_or_reopening() {
+        let mut check = RewriteCheck::default();
+        let input = "https://a.test/local?secret=private";
+        let message = Message::RewriteInput(sync::Field(input.into()));
+        assert!(!format!("{message:?}").contains("private"));
+        check.edit(input.into());
+        let first = check.begin();
+        check.edit("https://b.test/".into());
+        check.edit(input.into());
+        let second = check.begin();
+        check.finish(&first, Ok("旧结果".into()));
+        assert!(check.pending.is_some() && check.summary.is_empty());
+        check.finish(&second, Ok("原址转发".into()));
+        assert_eq!(check.summary, "原址转发");
+        check.edit("https://c.test/".into());
+        assert!(check.summary.is_empty());
+        let old = check.begin();
+        let mut reopened = RewriteCheck::default();
+        let current = reopened.begin();
+        reopened.finish(&old, Err("旧错误"));
+        assert!(reopened.pending.is_some() && reopened.summary.is_empty());
+        reopened.edit("界".repeat(modules::URL_LIMIT / 3 + 1));
+        reopened.finish(&current, Ok("旧结果".into()));
+        assert!(reopened.input.is_empty());
+        assert_eq!(reopened.summary, modules::URL_ERROR);
     }
 
     #[test]

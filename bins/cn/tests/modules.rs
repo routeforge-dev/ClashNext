@@ -81,6 +81,19 @@ fn library_reviews_are_private_ordered_and_reversible_across_processes() {
     fs::remove_file(&output).unwrap();
     call(&render, restored["revision"].as_str(), true, true);
     assert_eq!(cn_ir::clash::import_clash_yaml(&fs::read_to_string(&output).unwrap()).unwrap().rules[0].target, "DIRECT");
+    let rewrite = json!({"op":"add","source":"[URL Rewrite]\n^https://private.example/ - reject-dict"});
+    commit(&rewrite);
+    let inspect = json!({"op":"rewrite_inspect"});
+    assert_eq!(preview(&inspect)["counts"]["url"], 0);
+    commit(&json!({"op":"enable","index":2,"enabled":true}));
+    let before = fs::read(dir.path().join("modules.json")).unwrap();
+    let hit = preview(&json!({"op":"rewrite_test","url":"https://private.example/?token=private.example"}));
+    assert_eq!(hit["match"], json!({"action":"synthetic","index":0,"status":200}));
+    assert_eq!(hit["applied"], false);
+    assert!(hit.get("entries").is_none() && hit.get("profile").is_none());
+    call(&inspect, Some(&"0".repeat(64)), false, false);
+    call(&json!({"op":"rewrite_test","url":"https://secret@private.example/"}), None, false, false);
+    assert_eq!(fs::read(dir.path().join("modules.json")).unwrap(), before);
     assert_eq!(fs::read_to_string(source).unwrap(), PROFILE);
 }
 

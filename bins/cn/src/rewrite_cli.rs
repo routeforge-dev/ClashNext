@@ -1,6 +1,6 @@
 //! Offline review shares the same ordered compilation path as proxy startup.
 use cn_ir::rewrite::{parse_rewrite_module, CompiledRewritePlan, RewritePlan};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{collections::BTreeMap, fs::File, io::{self, Read}, path::{Path, PathBuf}};
 
 #[derive(clap::Subcommand)]
@@ -40,13 +40,11 @@ pub fn run(action: Action) -> Result<Value, String> {
     let test = matches!(action, Action::Test(_));
     let (Action::Inspect(input) | Action::Test(input)) = action;
     let plan = load(&input.modules, input.map_local_dir.as_deref())?;
-    let mut report = json!({"status":"ok", "origin":"offline_profile", "applied":false,
-        "modules":input.modules.len(), "counts":plan.rule_counts()});
-    if test {
-        let mut line = String::new();
+    let mut line = String::new();
+    let target = if test {
         io::stdin().lock().take(8195).read_to_string(&mut line).map_err(|_| "cannot read URL")?;
-        let target = line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).unwrap_or(&line);
-        report["match"] = plan.preview_url(target).ok_or("expected one HTTP(S) URL without credentials, up to 8192 bytes")?;
-    }
-    Ok(report)
+        Some(line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).unwrap_or(&line))
+    } else { None };
+    plan.offline_report(input.modules.len(), target)
+        .ok_or_else(|| "expected one HTTP(S) URL without credentials, up to 8192 bytes".into())
 }

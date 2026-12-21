@@ -441,6 +441,16 @@ impl CompiledRewritePlan {
             "header": self.header_rewrites.len(), "body": self.body_rewrites.len()})
     }
 
+    /// Redacted offline result shared by file-based CLI and private library reviews.
+    pub fn offline_report(&self, modules: usize, url: Option<&str>) -> Option<JsonValue> {
+        let mut report = serde_json::json!({"status":"ok", "origin":"offline_profile",
+            "applied":false, "modules":modules, "counts":self.rule_counts()});
+        if let Some(url) = url {
+            report["match"] = self.preview_url(url)?;
+        }
+        Some(report)
+    }
+
     fn local_match(&self, url: &str) -> Option<(usize, &CompiledMapLocal)> {
         self.map_locals.iter().enumerate().find(|(_, r)| r.url_regex.is_match(url))
     }

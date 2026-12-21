@@ -225,7 +225,8 @@ struct LocalModules: Sendable {
         let profile: String?
     }
 
-    private func request(_ operation: Data, expected: String? = nil, status: String) throws -> (Report, Data?) {
+    private func withResponse<T>(_ operation: Data, expected: String? = nil, status: String,
+                                 decode: (JSONDecoder, Data, Response) throws -> T) throws -> T {
         guard (1...2097152).contains(operation.count) else { throw Failure.invalid }
         if let managedRevision, try copy.read().sha256Hex != managedRevision { throw Failure.conflict }
         let directory = try copy.moduleDirectory(sourceID: sourceID)
@@ -258,11 +259,95 @@ struct LocalModules: Sendable {
         default: break
         }
         guard response.status == status, (response.profile != nil) == (status == "rendered") else { throw Failure.invalid }
-        let report = try decoder.decode(Report.self, from: data)
-        guard !report.applied, report.revision.utf8.count == 64, report.entries.count <= 64,
-              report.entries.enumerated().allSatisfy({ $0.offset == $0.element.index && $0.element.digest.utf8.count == 64 })
-        else { throw Failure.invalid }
-        return (report, response.profile.map { Data($0.utf8) })
+        return try decode(decoder, data, response)
+    }
+
+    private func request(_ operation: Data, expected: String? = nil, status: String) throws -> (Report, Data?) {
+        try withResponse(operation, expected: expected, status: status) { decoder, data, response in
+            let report = try decoder.decode(Report.self, from: data)
+            guard !report.applied, report.revision.utf8.count == 64, report.entries.count <= 64,
+                  report.entries.enumerated().allSatisfy({ $0.offset == $0.element.index && $0.element.digest.utf8.count == 64 })
+            else { throw Failure.invalid }
+            return (report, response.profile.map { Data($0.utf8) })
+        }
+    }
+
+    struct RewriteReport: Decodable, Sendable {
+        struct Counts: Decodable, Sendable {
+            let map_local, url, header, body: UInt
+        }
+
+        struct Match: Decodable, Sendable {
+            enum Action: String, Decodable, Sendable {
+                case mapLocal = "map_local", redirect, synthetic, retarget, ignoredRetarget = "ignored_retarget", forward
+
+                var title: String {
+                    switch self {
+                    case .mapLocal: "本地映射"
+                    case .redirect: "重定向"
+                    case .synthetic: "合成响应"
+                    case .retarget: "改写目标"
+                    case .ignoredRetarget: "忽略目标改写"
+                    case .forward: "原址转发"
+                    }
+                }
+            }
+
+            struct Eligible: Decodable, Sendable {
+                let request_headers, response_headers, response_bodies: [UInt]
+            }
+
+            let action: Action
+            let index, status: UInt?
+            let eligible: Eligible?
+
+            var summary: String {
+                var text = action.title
+                if let index { text += " / 规则索引 \(index)" }
+                if let status { text += " / 状态码 \(status)" }
+                if let eligible {
+                    text += "\n可匹配：请求头 \(eligible.request_headers.count) / 响应头 \(eligible.response_headers.count) / 响应正文 \(eligible.response_bodies.count)"
+                }
+                return text
+            }
+        }
+
+        let origin: String
+        let applied: Bool
+        let modules: Int
+        let counts: Counts
+        var match: Match?
+
+        var summary: String {
+            "已开启模块 \(modules)\n本地映射 \(counts.map_local) / URL \(counts.url) / 头部 \(counts.header) / 正文 \(counts.body)"
+        }
+    }
+
+    func rewrite(listed: Report, url: String? = nil) throws -> RewriteReport {
+        let operation: Data
+        if let url {
+            guard (1...8192).contains(url.utf8.count) else { throw Failure.invalid }
+            // The shared parser validates the unmodified URL, including its authority and scheme.
+            operation = try JSONSerialization.data(withJSONObject: ["op": "rewrite_test", "url": url],
+                                                   options: [.withoutEscapingSlashes])
+        } else {
+            operation = Data(#"{"op":"rewrite_inspect"}"#.utf8)
+        }
+        // Read-only replies have no revision. Bind both checks to the persisted list on screen.
+        guard try list().revision == listed.revision else { throw Failure.conflict }
+        let report = try withResponse(operation, status: "ok") { decoder, data, _ in
+            try decoder.decode(RewriteReport.self, from: data)
+        }
+        guard try list().revision == listed.revision else { throw Failure.conflict }
+        guard report.origin == "offline_profile", !report.applied,
+              report.modules == listed.entries.lazy.filter(\.enabled).count,
+              (report.match != nil) == (url != nil) else { throw Failure.invalid }
+        if let match = report.match {
+            let terminal = match.action == .mapLocal || match.action == .redirect || match.action == .synthetic
+            guard (match.index == nil) == (match.action == .forward),
+                  (match.status != nil) == terminal, (match.eligible == nil) == terminal else { throw Failure.invalid }
+        }
+        return report
     }
 
     func list() throws -> Report {

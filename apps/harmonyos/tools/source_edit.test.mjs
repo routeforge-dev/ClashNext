@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
   checkedSelection, SELECTION_LIMIT, unpackImport, editFailure, importModule, ModuleReview,
-  readModules } from '../entry/src/main/ets/SourceEdit.ts';
+  readModules, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
@@ -839,6 +839,105 @@ test('module list shows only ordered safe counts and refuses malformed or applie
   for (const bad of [{ applied: true }, { revision: 'bad' }, { profile: 'private' }]) {
     assert.throws(() => readModules(() => moduleReply('ok', [], bad), bytes));
   }
+});
+
+const rewriteList = [{ ...moduleEntry, enabled: true }, { ...moduleEntry, index: 1 }];
+const rewriteReport = { status: 'ok', origin: 'offline_profile', applied: false, modules: 1,
+  counts: { map_local: 1, url: 2, header: 3, body: 4 } };
+const localHit = { action: 'map_local', index: 0, status: 201 };
+const targetUrl = 'https://a.test/local?token=private';
+function rewriteResult(url, reply, list = rewriteList, revision = digest(base)) {
+  const operations = [];
+  let request;
+  const result = reviewRewrites(url, revision, (data, expected) => {
+    const operation = JSON.parse(decode(data));
+    operations.push([operation, expected]);
+    if (operation.op === 'list') return moduleReply('ok', list);
+    request = data;
+    return JSON.stringify(reply);
+  }, bytes);
+  if (request) assert.ok(new Uint8Array(request).every(byte => byte === 0));
+  return { result, operations };
+}
+
+test('offline rewrite inspection and matching use only persisted enabled entries and never display private fields', () => {
+  const inspected = rewriteResult(null, rewriteReport);
+  assert.deepEqual(inspected.operations, [[{ op: 'rewrite_inspect' }, ''], [{ op: 'list' }, '']]);
+  assert.match(inspected.result, /离线检查，未生效 .*已启用 1 个模块\n本地映射 1 .*URL 2 .*头部 3 .*正文 4/);
+  const hit = rewriteResult(targetUrl, { ...rewriteReport, match: { ...localHit, location: targetUrl,
+    body: 'private', rule: '^https://a.test/local' }, notes: 'private' });
+  assert.deepEqual(hit.operations, [[{ op: 'rewrite_test', url: targetUrl }, ''], [{ op: 'list' }, '']]);
+  assert.match(hit.result, /命中本地映射 .*索引 0 .*状态码 201/);
+  assert.doesNotMatch(hit.result, /private|https|token|a\.test|local/);
+  const empty = rewriteResult(null, { ...rewriteReport, modules: 0, counts: { map_local: 0, url: 0, header: 0, body: 0 } },
+    [moduleEntry]);
+  assert.match(empty.result, /已启用 0 个模块\n本地映射 0 .*URL 0 .*头部 0 .*正文 0/);
+});
+
+test('rewrite matches distinguish terminal actions, retarget decisions and eligible rules without displaying targets', () => {
+  const eligible = { request_headers: [0, 2], response_headers: [1], response_bodies: [3] };
+  for (const [match, label] of [
+    [{ action: 'redirect', status: 302, index: 1 }, /重定向 .*索引 1 .*状态码 302/],
+    [{ action: 'synthetic', status: 403, index: 0 }, /合成响应 .*索引 0 .*状态码 403/],
+    [{ action: 'retarget', index: 1, eligible }, /命中目标重写 .*索引 1/],
+    [{ action: 'ignored_retarget', index: 1, eligible }, /目标重写，已忽略/],
+    [{ action: 'forward', eligible }, /未命中.*原样转发/]
+  ]) {
+    const { result } = rewriteResult(targetUrl, { ...rewriteReport, match: { ...match, target: 'private' } });
+    assert.match(result, label);
+    if (match.eligible) assert.match(result, /请求头 2 .*响应头 1 .*响应正文 1/);
+    assert.doesNotMatch(result, /private/);
+  }
+});
+
+test('rewrite testing refuses credentials, multiple URLs and excessive UTF-8 input without sending the request', () => {
+  const boundary = 'https://a.test/' + '界'.repeat(2725) + 'aa';
+  assert.equal(bytes(boundary).byteLength, 8192);
+  assert.match(rewriteResult(boundary, { ...rewriteReport, match: localHit }).result, /状态码 201/);
+  for (const input of ['', 'ftp://a.test', 'https:///private', 'https://@a.test', 'https://private@a.test/',
+    'http://a.test/ https://private', 'http://a.test/\nhttps://private', 'http://a.test\\private', boundary + 'a']) {
+    const rejected = rewriteResult(input, rewriteReport);
+    assert.deepEqual(rejected.operations, []);
+    assert.match(rejected.result, /单个.*8192/);
+    assert.doesNotMatch(rejected.result, /private|a\.test/);
+  }
+});
+
+test('invalid, stale and failed rewrite reports cannot publish a hit or expose raw errors', () => {
+  const report = { ...rewriteReport, match: localHit };
+  for (const invalid of [{ applied: true }, { origin: 'private' }, { status: 'invalid', error: 'private' },
+    { counts: { ...report.counts, url: 'private' } }, { profile: 'private' }, { revision: 'private' }, { entries: [] },
+    { match: undefined }, { match: { ...localHit, status: 'private' } }, { match: { ...localHit, index: 1 } },
+    { match: { action: 'private' } }, { match: { action: 'forward', eligible: { request_headers: [0],
+      response_headers: ['private'], response_bodies: [] } } }]) {
+    const { result } = rewriteResult(targetUrl, { ...report, ...invalid });
+    assert.match(result, /试匹配失败/);
+    assert.doesNotMatch(result, /private|命中/);
+  }
+  assert.match(rewriteResult(null, report).result, /检查失败/);
+  assert.match(rewriteResult(targetUrl, report, [moduleEntry]).result, /模块库已变化/);
+  assert.match(rewriteResult(targetUrl, report, rewriteList, digest(next)).result, /模块库已变化/);
+  assert.doesNotMatch(reviewRewrites(targetUrl, digest(base), () => { throw new Error(targetUrl); }, bytes), /private/);
+});
+
+test('editing or leaving the rewrite panel clears published output and invalidates late successes and failures', async () => {
+  const review = new RewriteReview();
+  const hit = rewriteResult(targetUrl, { ...rewriteReport, match: localHit }).result;
+  await review.run(async () => hit);
+  assert.match(review.message, /状态码 201/);
+  review.clear();
+  assert.equal(review.message, '');
+  for (const finish of [async () => hit, async () => { throw new Error(targetUrl); }]) {
+    const pending = review.run(finish);
+    assert.equal(review.pending, true);
+    review.clear();
+    await pending;
+    assert.equal(review.message, '');
+    assert.equal(review.pending, false);
+  }
+  await review.run(async () => { throw new Error(targetUrl); });
+  assert.match(review.message, /无法检查/);
+  assert.doesNotMatch(review.message, /private/);
 });
 
 test('module import and replacement preserve literal values, reject duplicate parameters and honor UTF-8 bounds', () => {

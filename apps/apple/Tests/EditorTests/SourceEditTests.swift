@@ -670,6 +670,93 @@ final class SourceEditTests: XCTestCase {
         XCTAssertTrue(try collection.confirm(disabled) == profile)
     }
 
+    func testOfflineRewriteUsesPersistedEnabledModulesAndRedactsMatches() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LocalModules(copy: ManagedClashCopy(root: root), sourceID: PolicySelections.sourceID("rewrite"),
+                                   base: Data("rules: ['MATCH,DIRECT']\n".utf8), session: UUID(), managedRevision: nil)
+        func save(_ action: LocalModules.Action) throws {
+            let review = try library.preview(action, listed: library.list())
+            XCTAssertNil(try library.confirm(review))
+        }
+        let module = """
+        [Map Local]
+        ^https://a.test/local data="private-body" status-code=201
+        [URL Rewrite]
+        ^https://a.test/go https://private-target.test/ 307
+        ^https://a.test/block - reject-dict
+        ^https://a.test/old https://private-target.test/new header
+        ^http://a.test/old http://a.test/next header
+        [Header Rewrite]
+        http-request ^https://a.test/api header-del X-Private
+        http-response ^https://a.test/api header-add X-Private private-value
+        [Body Rewrite]
+        http-response ^https://a.test/api before after
+        """
+        try save(.add(module, ""))
+        let disabled = try library.list()
+        let empty = try library.rewrite(listed: disabled, url: "https://a.test/local")
+        XCTAssertEqual(empty.modules, 0)
+        XCTAssertEqual(empty.counts.map_local, 0)
+        XCTAssertEqual(empty.match?.action, .forward)
+        try save(.enable(0, true))
+        XCTAssertThrowsError(try library.rewrite(listed: disabled)) { error in
+            XCTAssertEqual(error as? LocalModules.Failure, .conflict)
+        }
+        let listed = try library.list()
+        let report = try library.rewrite(listed: listed)
+        XCTAssertFalse(report.applied)
+        XCTAssertNil(report.match)
+        XCTAssertEqual(report.modules, 1)
+        XCTAssertEqual([report.counts.map_local, report.counts.url, report.counts.header, report.counts.body], [1, 4, 2, 1])
+        func match(_ address: String) throws -> LocalModules.RewriteReport.Match {
+            let result = try library.rewrite(listed: listed, url: address + "?key=private-query")
+            let hit = try XCTUnwrap(result.match)
+            let summary = result.summary + hit.summary
+            XCTAssertFalse(summary.contains("private"))
+            XCTAssertFalse(summary.contains("a.test"))
+            XCTAssertFalse(summary.contains("X-Private"))
+            return hit
+        }
+        let local = try match("https://a.test/local")
+        XCTAssertEqual(local.action, .mapLocal)
+        XCTAssertEqual(local.index, 0)
+        XCTAssertEqual(local.status, 201)
+        XCTAssertNil(local.eligible)
+        let redirect = try match("https://a.test/go")
+        XCTAssertEqual(redirect.action, .redirect)
+        XCTAssertEqual(redirect.status, 307)
+        XCTAssertEqual(try match("https://a.test/block").action, .synthetic)
+        XCTAssertEqual(try match("https://a.test/old").action, .ignoredRetarget)
+        XCTAssertEqual(try match("http://a.test/old").action, .retarget)
+        let forward = try match("https://a.test/api")
+        XCTAssertEqual(forward.action, .forward)
+        XCTAssertNil(forward.index)
+        XCTAssertEqual(forward.eligible?.request_headers.count, 1)
+        XCTAssertEqual(forward.eligible?.response_headers.count, 1)
+        XCTAssertEqual(forward.eligible?.response_bodies.count, 1)
+        XCTAssertEqual(forward.summary, "原址转发\n可匹配：请求头 1 / 响应头 1 / 响应正文 1")
+        let prefix = "https://a.test/local?"
+        let limit = prefix + String(repeating: "x", count: 8192 - prefix.utf8.count)
+        XCTAssertEqual(try library.rewrite(listed: listed, url: limit).match?.status, 201)
+        for invalid in ["", "file:///private", "https://private-key@a.test/", "https://a.test/\nhttps://b.test/",
+                        String(limit.dropLast()) + "界"] {
+            XCTAssertThrowsError(try library.rewrite(listed: listed, url: invalid)) { error in
+                XCTAssertEqual(error as? LocalModules.Failure, .invalid)
+            }
+        }
+        XCTAssertEqual(try library.list().revision, listed.revision)
+        try save(.add("[Map Local]\n^https://a.test/local data=second status-code=202", ""))
+        try save(.enable(1, true))
+        XCTAssertEqual(try library.rewrite(listed: library.list(), url: "https://a.test/local").match?.status, 202)
+        try save(.move(1, 0))
+        XCTAssertEqual(try library.rewrite(listed: library.list(), url: "https://a.test/local").match?.status, 201)
+        try save(.update(1, "[Map Local]\n^https://a.test/local file=private-file", ""))
+        XCTAssertThrowsError(try library.rewrite(listed: library.list())) { error in
+            XCTAssertEqual(error as? LocalModules.Failure, .invalid)
+        }
+    }
+
     @MainActor
     func testModuleRenderMustPassComparisonAndRecheckBeforeReplacingSession() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
