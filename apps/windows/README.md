@@ -42,6 +42,12 @@ While disconnected, **撤销本次保存，恢复上次生效的版本** appears
 
 If a saved member disappears, startup stops instead of silently switching to another route. While disconnected, **清除手选节点** removes all saved choices for this source after confirmation. The next connection uses the profile defaults, which may include direct access. If the profile or choices changed during confirmation, review them again before clearing.
 
+## Local certificate
+
+Under **设置 → 本机证书**, select **刷新状态** to review the full SHA-256 fingerprint, key protection and identity checks. Do not trust the certificate if either check fails. Creating or replacing a revoked certificate requires confirmation and does not install it, enable interception or grant access to traffic. The local certificate is separate from profile sync.
+
+Before selecting **确认撤销**, compare the entire fingerprint. Revocation does not remove trust previously granted in Windows. If the identity changed or the result could not be verified, refresh and review the new state before trying again.
+
 ## Per-user proxy ownership
 
 **Enable user proxy** opens a confirmation displaying the bound endpoint. The guard snapshots the current user’s default WinINet LAN flags and exact server string, including protocol-specific mappings. It writes a current-user DPAPI recovery record before setting those two options. The PAC URL, bypass list and dial-up entries remain outside the write set. The scope excludes WinHTTP, TUN, services and machine proxy policy.

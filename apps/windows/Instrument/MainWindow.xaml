@@ -312,6 +312,21 @@
                 </ComboBox>
               </StackPanel>
             </Border>
+            <Border x:Name="CertificatePanel" Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// LOCAL CERTIFICATE" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="本机证书" Style="{StaticResource Section}"/>
+                <TextBlock Text="仅保存在本机。创建不会安装或启用证书；撤销不会移除 Windows 中已有的信任。" Style="{StaticResource Caption}"/>
+                <TextBlock x:Name="CertificateStatus" Style="{StaticResource Caption}" Foreground="{ThemeResource InkBrush}"
+                           FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="CertificateFingerprint" Style="{StaticResource Reading}" IsTextSelectionEnabled="True" Visibility="Collapsed"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="CertificateRefresh" Content="刷新状态" Style="{StaticResource CutButton}" Click="RefreshCertificateClick"/>
+                  <Button x:Name="CertificateChange" Style="{StaticResource CutButton}" Click="ChangeCertificateClick" Visibility="Collapsed"/>
+                </StackPanel>
+                <TextBlock x:Name="CertificateNote" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+              </StackPanel>
+            </Border>
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock Text="// TAKEOVER" Style="{StaticResource Eyebrow}"/>
