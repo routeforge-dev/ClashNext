@@ -282,7 +282,8 @@ click_label() {
         }
       }' "$work/page.tsv"); then
       y=$((y + ${2:-0}))
-      echo "Clicking $1 at $x,$y"
+      x=$((x + ${3:-0}))
+      echo "Clicking ${4:-$1} at $x,$y"
       xdotool mousemove --window "$window" "$x" "$y" click 1
       sleep .4
       return
@@ -291,6 +292,14 @@ click_label() {
   done
   echo "Label $1 not found: $(cut -f12 "$work/page.tsv" | tr -d '[:space:]')" >&2
   exit 1
+}
+# Tesseract can lose the entire light-on-dark label. Anchor the primary
+# button to its adjacent panel button; the file and UI checks verify the action.
+save_reviewed() {
+  click_label 校验并比较 0 106 保存并应用
+}
+confirm_module() {
+  click_label 消审阅 0 96 确认保存模块
 }
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
@@ -318,7 +327,7 @@ expect_text FIELDS 局域网
 click_label 开启
 click_label 校验并比较
 expect_text CNRB
-click_label 保存并应用
+save_reviewed
 expect_text 重试应用 恢复上次生效版
 grep -qx 'allow-lan: true' "$managed/profile.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
@@ -343,7 +352,7 @@ replace_managed 'mixed-port: 7911' "$(tail -n +3 default.yaml)"
 cp "$managed/profile.yaml" "$work/second.yaml"
 click_label 校验并比较
 expect_text CNRB
-click_label 保存并应用
+save_reviewed
 expect_text 重新打开
 cp "$work/page.png" "$out/managed-conflict.png"
 cmp "$managed/profile.yaml" "$work/second.yaml"
@@ -359,7 +368,7 @@ click_label 65535
 xdotool type --delay 30 7912
 click_label 校验并比较
 expect_text CNRB
-click_label 保存并应用
+save_reviewed
 for attempt in {1..24}; do
   cmp -s "$managed/profile.yaml" "$managed/last-applied.yaml" && break
   sleep .25
@@ -400,7 +409,7 @@ expect_text REJECT
 click_label 校验并比较
 expect_text CNRB
 grep -qx '  - MATCH,Local policy' "$managed/profile.yaml"
-click_label 保存并应用
+save_reviewed
 for attempt in {1..24}; do
   grep -qx '  - MATCH,REJECT' "$managed/profile.yaml" && cmp -s "$managed/profile.yaml" "$managed/last-applied.yaml" && break
   sleep .25
@@ -423,23 +432,23 @@ xdotool type --delay 35 '[Rule]'
 xdotool key Return
 xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
 click_label 导入模块
-expect_text 确认保存模块
+expect_text 导入模块 消审阅
 test ! -e "$library"
-click_label 确认保存模块
+confirm_module
 expect_text 启用
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 启用
 # The same toggle changes to inverse text after enabling. Test the action itself.
 read -r toggle_x toggle_y < <(xdotool getmouselocation --shell | awk -F= '$1=="X" {x=$2} $1=="Y" {print x, $2}')
-expect_text 确认保存模块
+expect_text 启用 消审阅
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
-click_label 确认保存模块
+confirm_module
 expect_text MODULES 上移 移除
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 cp "$library" "$work/enabled-modules.json"
 xdotool mousemove "$toggle_x" "$toggle_y" click 1
 # OCR can miss the first glyph on the inverse button; the suffix is unique.
-expect_text 确认保存模块 消审阅
+expect_text 消审阅
 click_label 消审阅
 expect_text MODULES 移除 生成离线候选
 cmp "$library" "$work/enabled-modules.json"
