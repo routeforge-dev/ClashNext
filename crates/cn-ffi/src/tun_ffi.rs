@@ -130,6 +130,9 @@ pub unsafe extern "C" fn cn_tun_open_with_protect_and_selections(
         let profile =
             str::from_utf8(unsafe { slice::from_raw_parts(profile, profile_len) }).ok()?;
         let mut profile = parse_tun_profile(profile)?;
+        if profile.tun.missing_route_requirement().is_some() {
+            return None;
+        }
         // A successful TUN handle promises a working port-53 interceptor.
         let dns = ConfiguredDns::for_tun(&profile.dns).ok()?;
         // TUN mode terminates L3 packets in userspace and binds no proxy listener.
@@ -582,6 +585,32 @@ mod tests {
             crate::cn_runtime_close(&mut runtime);
             assert_eq!(value["takeover"]["dns_enabled"], false);
             assert_eq!(value["takeover"]["tun_active"], false);
+        }
+    }
+
+    #[test]
+    fn tun_open_checks_effective_route_policy_without_blocking_mixed_mode() {
+        let _guard = SESSION_TEST.lock().unwrap();
+        for key in ["auto-route", "auto-detect-interface", "strict-route"] {
+            let text = format!("tun: {{{key}: false}}\nrules: ['MATCH,REJECT']\n");
+            let setting = format!("tun.{key}");
+            let compose = |settings: serde_json::Value| {
+                cn_client::runtime_config::compose("clash", text.as_bytes(), &settings).unwrap()
+            };
+            let inherited = compose(serde_json::json!({}));
+            assert_eq!(inherited.ir.tun.missing_route_requirement(), Some(setting.as_str()));
+            unsafe {
+                assert_eq!(cn_tun_open(text.as_ptr(), text.len(), ptr::null(), 0, 1500, 1), 0);
+                let mut mixed = crate::cn_runtime_open(CN_FORMAT_CLASH, text.as_ptr(), text.len(),
+                    ptr::null(), 0, 0, 0, ptr::null_mut());
+                assert!(!mixed.is_null());
+                crate::cn_runtime_close(&mut mixed);
+                let restored = compose(serde_json::json!({(setting):true}));
+                let bytes = &restored.bytes;
+                let mut handle = cn_tun_open(bytes.as_ptr(), bytes.len(), ptr::null(), 0, 1500, 1);
+                assert_ne!(handle, 0);
+                assert_eq!(cn_tun_close(&mut handle), OK);
+            }
         }
     }
 
