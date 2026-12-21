@@ -85,6 +85,7 @@ fn reviewed_ca_transactions_reject_stale_fingerprints_without_exposing_paths() {
     fs2::FileExt::try_lock_exclusive(&lock).unwrap();
     let revoke = json!({"op":"revoke","fingerprint_sha256":hash});
     assert_eq!(call(revoke.clone())["status"], "busy");
+    fs2::FileExt::unlock(&lock).unwrap();
     drop(lock);
     assert_eq!(call(revoke.clone()), json!({"status":"revoked","revoked_sha256":hash}));
     assert_eq!(call(json!({"op":"init"}))["status"], "conflict");
@@ -148,7 +149,7 @@ fn ca_status_and_load_reject_broadened_key_access() {
     let key = dir.join("ca.key.der");
     assert!(init_ca(dir).unwrap().key_protected);
     let names = ["owned.test".to_owned()];
-    assert!(MitmAuthority::load(dir, &names).is_ok());
+    MitmAuthority::load(dir, &names).expect("fresh owner-only CA must load");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
