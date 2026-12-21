@@ -5,6 +5,8 @@ export const runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => st
 export const settingsProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string;
 /** Blocking, taskpool only. Request contains session credentials. */
 export const syncProfile: (directory: string, request: ArrayBuffer) => string;
+/** Local certificate metadata only. Blocking, taskpool only. */
+export const manageCa: (directory: string, request: ArrayBuffer) => string;
 /** Empty expected creates only; an update requires the opened document's SHA-256. */
 export const saveProfile: (directory: string, profile: ArrayBuffer, expected: string) => string;
 /** Empty expected previews only. A confirmed render contains private profile text. */

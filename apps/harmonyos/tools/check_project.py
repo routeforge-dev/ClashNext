@@ -88,10 +88,14 @@ def check_project():
     assert '@Concurrent\nexport function syncWorker(' in worker and 'core.syncProfile(' in worker
     assert 'core.moduleRemote(' not in ui + service and 'new taskpool.Task(remoteModuleWorker,' in ui
     assert '@Concurrent\nexport function remoteModuleWorker(' in worker and 'core.moduleRemote(' in worker
+    assert 'core.manageCa(' not in ui + service and 'new taskpool.Task(certificateWorker, this.context.filesDir,' in ui
+    assert '@Concurrent\nexport function certificateWorker(' in worker
+    assert "core.manageCa(filesDir + '/local-certificate', encodeText(request))" in worker
+    assert not any(e['type'] == 'backup' for e in extensions)
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection', 'dnsQuery'}
+    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'manageCa', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection', 'dnsQuery'}
     assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
             < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
             < service.index('checkedMtu(this.mtu)') < service.index('core.prepare(profile, selections, this.mtu)')
@@ -102,7 +106,7 @@ def check_project():
     assert "dnsAddresses: ['192.0.2.53', '2001:2:0:1::53']" in service
     assert 'isIPv6Accepted: true' in service and "address: '::', family: 2 }, prefixLength: 0" in service
     binding = (CPP / 'binding.c').read_text()
-    for symbol in ('cn_module_library_json', 'cn_module_remote_json'):
+    for symbol in ('cn_module_library_json', 'cn_module_remote_json', 'cn_ca_manage_json'):
         assert f'owned_json(env, {symbol}(' in binding and symbol in (ROOT / 'tools/build-native.sh').read_text()
     for method in ('runtime', 'settings', 'fields', 'patch', 'diff', 'save', 'sync'):
         assert f'owned_json(env, cn_profile_{method}_json(' in binding

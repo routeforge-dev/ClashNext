@@ -1,0 +1,132 @@
+interface CertificateReport {
+  status: string;
+  fingerprint_sha256?: string;
+  revoked_sha256?: string | null;
+  key_protected?: boolean;
+  identity_valid?: boolean;
+}
+
+const STATUS = '{"op":"status"}';
+const FAILURE = '无法确认当前证书状态。请刷新后重新核对。';
+const TRUST = '撤销不会移除系统信任。若曾手动信任，请在系统设置中另行移除。';
+
+function validDigest(value?: string | null): boolean {
+  return typeof value === 'string' && value.length === 64 && /^[0-9a-f]+$/.test(value);
+}
+
+export class CertificateView {
+  message: string;
+  fingerprint: string;
+  action: string;
+  busy: boolean;
+
+  constructor(message: string = '刷新以查看本机证书。', fingerprint: string = '', action: string = '', busy: boolean = false) {
+    this.message = message;
+    this.fingerprint = fingerprint;
+    this.action = action;
+    this.busy = busy;
+  }
+
+  static parse(text: string): CertificateView {
+    const report = JSON.parse(text) as CertificateReport;
+    if (report.status === 'uninitialized') return new CertificateView('尚未创建。', '', '创建');
+    if (report.status === 'revoked') {
+      if (report.revoked_sha256 === null) return new CertificateView('已撤销，缺少旧指纹，不能重新创建。' + TRUST);
+      if (validDigest(report.revoked_sha256)) {
+        return new CertificateView('已撤销。' + TRUST, report.revoked_sha256 as string, '重新创建');
+      }
+    }
+    if (report.status === 'ready' && validDigest(report.fingerprint_sha256) &&
+      typeof report.key_protected === 'boolean' && typeof report.identity_valid === 'boolean') {
+      const protection = report.key_protected ? '私钥已保护' : '私钥未受保护';
+      const identity = report.identity_valid ? '身份有效' : '身份无效';
+      const warning = report.key_protected && report.identity_valid ? '' : '请勿信任此证书。';
+      return new CertificateView(protection + '，' + identity + '。' + warning, report.fingerprint_sha256, '撤销');
+    }
+    return new CertificateView(FAILURE);
+  }
+}
+
+export class CertificateReview {
+  title: string;
+  message: string;
+  request: string;
+
+  constructor(view: CertificateView) {
+    this.title = view.action + '本机证书？';
+    const digest = view.fingerprint;
+    const label = digest ? 'SHA-256\n' + digest + '\n' : '';
+    if (view.action === '撤销') {
+      this.message = label + TRUST;
+      this.request = '{"op":"revoke","fingerprint_sha256":"' + digest + '"}';
+    } else {
+      this.message = label + '仅在本机创建，不安装、不启用，也不会更改系统信任。';
+      this.request = digest ? '{"op":"init","revoked_sha256":"' + digest + '"}' : '{"op":"init"}';
+    }
+  }
+}
+
+type CertificateCall = (request: string) => Promise<string>;
+type Display = (view: CertificateView) => void;
+
+export class LocalCertificate {
+  private current: CertificateView = new CertificateView();
+  private pending: CertificateReview | null = null;
+  private revision: number = 0;
+
+  reset(display: Display): void {
+    this.revision++;
+    this.pending = null;
+    this.current = new CertificateView();
+    display(this.current);
+  }
+
+  review(): CertificateReview | null {
+    if (!this.current.action) return null;
+    this.pending = new CertificateReview(this.current);
+    return this.pending;
+  }
+
+  cancel(review: CertificateReview): void {
+    if (this.pending === review) this.pending = null;
+  }
+
+  async refresh(call: CertificateCall, display: Display): Promise<void> {
+    await this.run(STATUS, call, display);
+  }
+
+  async confirm(review: CertificateReview, call: CertificateCall, display: Display): Promise<void> {
+    if (this.pending !== review) return;
+    await this.run(review.request, call, display);
+  }
+
+  private async read(request: string, call: CertificateCall): Promise<CertificateView> {
+    try {
+      return CertificateView.parse(await call(request));
+    } catch (error) {
+      return new CertificateView(FAILURE);
+    }
+  }
+
+  private async run(request: string, call: CertificateCall, display: Display): Promise<void> {
+    const revision = ++this.revision;
+    this.pending = null;
+    const before = this.current;
+    this.current = new CertificateView('正在核对本机证书…', '', '', true);
+    display(this.current);
+    let result = await this.read(request, call);
+    if (revision !== this.revision) return;
+    if (request !== STATUS) {
+      const actual = await this.read(STATUS, call);
+      if (revision !== this.revision) return;
+      const expected = before.action === '撤销' ? result.action === '重新创建' && result.fingerprint === before.fingerprint :
+        result.action === '撤销' && result.fingerprint !== before.fingerprint;
+      if (!expected || actual.action !== result.action || actual.fingerprint !== result.fingerprint) {
+        actual.message = '操作未确认，请重新核对。' + actual.message;
+      }
+      result = actual;
+    }
+    this.current = result;
+    display(result);
+  }
+}

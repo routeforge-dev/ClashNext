@@ -15,7 +15,8 @@ import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETT
   launchFailure, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
-import { remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
+import { certificateWorker, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
+import { CertificateView, LocalCertificate } from '../LocalCertificate';
 
 interface Counts {
   rules: number;
@@ -153,6 +154,8 @@ struct Index {
   @State profileCounts: Counts | null = null;
   @State feedback: string = '';
   @State showTools: boolean = false;
+  @State certificate: CertificateView = new CertificateView();
+  private certificates: LocalCertificate = new LocalCertificate();
   @State dns: DnsSettings = new DnsSettings();
   @State dnsReady: boolean = false;
   @State dnsLocked: boolean = true;
@@ -274,12 +277,14 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.resetCertificate();
     this.clearCredentials();
     this.clearModuleInput();
     clearInterval(this.timer);
   }
 
   aboutToDisappear(): void {
+    this.resetCertificate();
     this.clearCredentials();
     this.clearModuleInput();
     clearInterval(this.timer);
@@ -2407,10 +2412,55 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).panel()
   }
 
+  private resetCertificate(): void {
+    this.certificates.reset((view: CertificateView) => { this.certificate = view; });
+  }
+
+  private async certificateRequest(request: string): Promise<string> {
+    const task = new taskpool.Task(certificateWorker, this.context.filesDir, request);
+    return await taskpool.execute(task) as string;
+  }
+
+  private reviewCertificate(): void {
+    const review = this.certificates.review();
+    if (!review) return;
+    AlertDialog.show({
+      title: review.title,
+      message: review.message,
+      cancel: () => this.certificates.cancel(review),
+      primaryButton: { value: '取消', action: () => this.certificates.cancel(review) },
+      secondaryButton: { value: '确认' + this.certificate.action, action: () => {
+        this.certificates.confirm(review, (request: string) => this.certificateRequest(request),
+          (view: CertificateView) => { this.certificate = view; });
+      } }
+    });
+  }
+
+  @Builder
+  certificatePanel() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: '本机证书', label: 'LOCAL CERTIFICATE' })
+      Detail({ value: '仅在本机管理，不安装、不启用。撤销不会移除系统信任。' })
+      Text(this.certificate.message).fontSize(14).fontColor($r('app.color.ink'))
+      if (this.certificate.fingerprint) {
+        Detail({ value: 'SHA-256' })
+        Text(this.certificate.fingerprint).fontFamily('monospace').fontSize(14).width('100%')
+          .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.ink'))
+      }
+      EfAction({ label: '刷新证书状态', actionEnabled: !this.certificate.busy, onPress: () => {
+        this.certificates.refresh((request: string) => this.certificateRequest(request),
+          (view: CertificateView) => { this.certificate = view; });
+      } })
+      if (this.certificate.action) {
+        EfAction({ label: this.certificate.action + '本机证书', onPress: () => this.reviewCertificate() })
+      }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
   @Builder
   tools() {
     Column({ space: 16 }) {
-      EfAction({ label: '返回配置', onPress: () => { this.showTools = false; } })
+      EfAction({ label: '返回配置', onPress: () => { this.resetCertificate(); this.showTools = false; } })
       Column({ space: 12 }) {
         SectionTitle({ title: '接管方式', label: 'TAKEOVER' })
         Text('系统 VPN').fontColor($r('app.color.ink'))
@@ -2418,6 +2468,7 @@ struct Index {
         Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
       }.alignItems(HorizontalAlign.Start).panel()
       this.overridePanel()
+      this.certificatePanel()
       this.routingPanel()
       this.dnsLookup()
       this.dnsPanel()
@@ -2487,6 +2538,7 @@ struct Index {
         .onChange((index: number) => {
           this.active = index;
           this.showTools = false;
+          this.resetCertificate();
           this.showSync = false;
           this.showModules = false;
           this.clearModuleInput();

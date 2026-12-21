@@ -149,7 +149,7 @@ static napi_value module_remote(napi_env env, napi_callback_info info) {
 }
 
 // Blocking entry point, called exclusively by the ArkTS taskpool worker.
-static napi_value sync_profile(napi_env env, napi_callback_info info) {
+static napi_value directory_request(napi_env env, napi_callback_info info, bool certificate) {
     napi_value args[3];
     size_t count = 3, dir_len, length;
     char dir[4097];
@@ -160,8 +160,19 @@ static napi_value sync_profile(napi_env env, napi_callback_info info) {
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &dir_len) != napi_ok ||
         dir[0] != '/' || strlen(dir) != dir_len ||
         !profile_arg(env, args[1], &request, &length) || length > 65536)
-        return error(env, "Invalid sync request");
+        return error(env, "Invalid directory request");
+    if (certificate) {
+        return owned_json(env, cn_ca_manage_json((const uint8_t *)dir, dir_len, request, length));
+    }
     return owned_json(env, cn_profile_sync_json((const uint8_t *)dir, dir_len, request, length));
+}
+
+static napi_value sync_profile(napi_env env, napi_callback_info info) {
+    return directory_request(env, info, false);
+}
+
+static napi_value manage_ca(napi_env env, napi_callback_info info) {
+    return directory_request(env, info, true);
 }
 
 static napi_value sample(napi_env env, napi_callback_info info) {
@@ -323,6 +334,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "moduleLibrary", .method = module_library },
         { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "syncProfile", .method = sync_profile },
+        { .utf8name = "manageCa", .method = manage_ca },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
         { .utf8name = "prepare", .method = prepare },

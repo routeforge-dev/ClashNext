@@ -5,6 +5,13 @@ import { encodeText, moduleProfile } from './Profile';
 import { reviewRewrites } from './SourceEdit';
 
 @Concurrent
+export function certificateWorker(filesDir: string, request: string): string {
+  // Module-private storage, not distributedFilesDir. No BackupExtensionAbility is registered.
+  if (!fs.lstatSync(filesDir).isDirectory()) throw new Error('directory');
+  return core.manageCa(filesDir + '/local-certificate', encodeText(request));
+}
+
+@Concurrent
 export function remoteModuleWorker(dir: string, path: string, importScope: string, sourceRevision: string,
   request: string, expected: string): string {
   const profile = moduleProfile(path, importScope, sourceRevision);
