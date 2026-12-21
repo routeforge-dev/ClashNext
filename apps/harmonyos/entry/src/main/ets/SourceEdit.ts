@@ -283,6 +283,7 @@ export interface ModuleAction {
 interface ModuleEntry {
   index: number;
   digest: string;
+  remote_host?: string;
   format: string;
   enabled: boolean;
   arguments: number;
@@ -306,6 +307,7 @@ interface ModuleReport {
 export interface ModuleRow {
   index: number;
   digest: string;
+  remoteHost?: string;
   enabled: boolean;
   summary: string;
 }
@@ -319,9 +321,16 @@ export interface ModuleList {
 type ModuleCall = (operation: ArrayBuffer, expected: string) => string;
 
 export function importModule(source: string, args: string, index: number, encode: (s: string) => ArrayBuffer): ModuleAction {
-  if (!source.trim() || source.length > 1048576 || encode(source).byteLength > 1048576 || args.length > 2097152) {
+  if (!source.trim() || source.length > 1048576 || encode(source).byteLength > 1048576) {
     throw new Error('invalid module');
   }
+  const pairs = moduleArguments(args, encode);
+  if (index === -1) return { op: 'add', source: source, arguments: pairs };
+  return { op: 'update', index: index, source: source, arguments: pairs };
+}
+
+function moduleArguments(args: string, encode: (s: string) => ArrayBuffer): string[][] {
+  if (args.length > 2097152) throw new Error('invalid arguments');
   const pairs: string[][] = [];
   const names = new Set<string>();
   if (args.length) {
@@ -335,8 +344,17 @@ export function importModule(source: string, args: string, index: number, encode
       pairs.push([name, value]);
     }
   }
-  if (index === -1) return { op: 'add', source: source, arguments: pairs };
-  return { op: 'update', index: index, source: source, arguments: pairs };
+  return pairs;
+}
+
+function moduleHost(host: string): string {
+  if (typeof host !== 'string' || host.length > 253 || !/\.[a-z][a-z0-9-]*$/.test(host)) {
+    throw new Error('invalid module host');
+  }
+  for (const label of host.split('.')) {
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) throw new Error('invalid module host');
+  }
+  return host;
 }
 
 function moduleCount(value: number): number {
@@ -355,11 +373,13 @@ function moduleRows(report: ModuleReport): ModuleList {
     const sections = Object.keys(entry.deferred);
     let ignored = 0;
     for (const section of sections) ignored += moduleCount(entry.deferred[section]);
-    const summary = `${index + 1}. ${entry.format} / ${digest.slice(0, 12)} / ${entry.enabled ? '已启用' : '已停用'}` +
+    const host = entry.remote_host === undefined ? undefined : moduleHost(entry.remote_host);
+    const origin = host ? `\n来源 ${host}\nSHA-256 ${digest}` : ` / ${digest.slice(0, 12)}`;
+    const summary = `${index + 1}. ${entry.format} / ${entry.enabled ? '已启用' : '已停用'}${origin}` +
       `\n参数 ${moduleCount(entry.arguments)} / 规则 ${moduleCount(entry.rules)} / 主机 ${moduleCount(entry.hosts)}` +
       `\n重复规则 ${moduleCount(entry.duplicate_rule_selectors)} / 主机覆盖 ${moduleCount(entry.host_overrides)}` +
       `\n不生效 ${sections.length} 段 ${ignored} 项 / MITM 域名 ${moduleCount(entry.mitm_hostnames)}`;
-    return { index: index, digest: digest, enabled: entry.enabled, summary: summary };
+    return { index: index, digest: digest, remoteHost: host, enabled: entry.enabled, summary: summary };
   });
   return { revision: checkedScope(report.revision), rollback: report.can_rollback, rows: rows };
 }
@@ -375,6 +395,86 @@ function moduleReport(json: string, status: string): ModuleReport {
 
 export function readModules(call: ModuleCall, encode: (s: string) => ArrayBuffer): ModuleList {
   return moduleRows(moduleReport(call(encode('{"op":"list"}'), ''), 'ok'));
+}
+
+interface RemoteOperation {
+  op: string;
+  url: string;
+  index?: number;
+  arguments: string[][];
+}
+
+// The worker gets the same immutable JSON twice. Only the native remote entry point may fetch it.
+export class RemoteModuleReview {
+  private download: ((expected: string) => Promise<string>) | null;
+  private read: () => ModuleList;
+  private current: ModuleList;
+  private host: string;
+  private index: number;
+  private reviewed: ModuleList | null = null;
+  private started: boolean = false;
+
+  constructor(url: string, args: string, index: number, current: ModuleList, encode: (s: string) => ArrayBuffer,
+    read: () => ModuleList, remote: (request: string, expected: string) => Promise<string>) {
+    if (url.length > 8192 || encode(url).byteLength > 8192) throw new Error('invalid module address');
+    const match = /^https:\/\/([a-z0-9.-]+)(?::443)?(?:\/[^\\\s?#\x00-\x1f\x7f-\x9f]*)?$/.exec(url);
+    if (!match || !Number.isSafeInteger(index) || index < -1 || index >= current.rows.length ||
+        (index === -1 && current.rows.length >= 64)) throw new Error('invalid module request');
+    this.host = moduleHost(match[1]);
+    this.index = index;
+    this.read = read;
+    this.current = current;
+    const operation: RemoteOperation = { op: index < 0 ? 'remote_add' : 'remote_update', url: url,
+      arguments: moduleArguments(args, encode) };
+    if (index >= 0) operation.index = index;
+    const request = JSON.stringify(operation);
+    this.download = (expected: string): Promise<string> => remote(request, expected);
+  }
+
+  cancel(): void {
+    this.download = null;
+    this.reviewed = null;
+  }
+
+  async preview(): Promise<ModuleList> {
+    if (this.started || !this.download) throw new Error('conflict');
+    this.started = true;
+    try {
+      const result = await this.download('');
+      if (!this.download || this.read().revision !== this.current.revision) throw new Error('conflict');
+      const list = moduleRows(moduleReport(result, 'preview'));
+      const adding = this.index < 0;
+      const row = list.rows[adding ? this.current.rows.length : this.index];
+      if (list.rows.length !== this.current.rows.length + (adding ? 1 : 0) || !row || row.remoteHost !== this.host ||
+          row.enabled !== (adding ? false : this.current.rows[this.index].enabled)) throw new Error('conflict');
+      this.reviewed = list;
+      return list;
+    } catch {
+      this.cancel();
+      throw new Error('remote preview failed');
+    }
+  }
+
+  async save(): Promise<ModuleList> {
+    const preview = this.reviewed;
+    if (!preview || !this.download) throw new Error('conflict');
+    this.reviewed = null;
+    try {
+      if (this.read().revision !== this.current.revision) throw new Error('conflict');
+      const result = await this.download(preview.revision);
+      if (!this.download) throw new Error('conflict');
+      const confirmed = moduleRows(moduleReport(result, 'saved'));
+      const rows = JSON.stringify(preview.rows);
+      if (confirmed.revision !== preview.revision || JSON.stringify(confirmed.rows) !== rows) throw new Error('conflict');
+      const saved = this.read();
+      if (JSON.stringify(saved.rows) !== rows) throw new Error('conflict');
+      return saved;
+    } catch {
+      throw new Error('remote save failed');
+    } finally {
+      this.cancel();
+    }
+  }
 }
 
 interface RewriteOperation { op: string; url?: string }
