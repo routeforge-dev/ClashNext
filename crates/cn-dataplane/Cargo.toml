@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+module-library = ["cn-client/profile-store"]
 direct_edition = ["tokio/process", "dep:tempfile", "cn-mesh/direct_edition"]
 
 [dependencies]

@@ -31,7 +31,9 @@ Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
 
 The private module library below accepts `{"op":"rewrite_inspect"}` and
 `{"op":"rewrite_test","url":"https://a.test/local"}` through the same stdin
-or C ABI operation input. Do not pass a revision or an output file. Results
+or C ABI operation input. Do not supply a write token or an output file.
+`rewrite_inspect` can include a `revision` field from the exact `{"op":"list"}`
+request to check the reviewed library and profile under the same lock. Results
 use the same offline report as `cn rewrite`, counting only enabled modules
 and using their saved arguments. Later entries take priority. The report
 contains no library rows, revision, URL, paths, rule text or response bytes.
@@ -39,6 +41,43 @@ A test URL must be a single absolute HTTP(S) URL without credentials or
 whitespace, at most 8192 UTF-8 bytes. The library rejects file-backed maps
 and more than 256 enabled rewrite rules. Neither action changes the library,
 starts a request, enables interception or grants access to files.
+
+### Session HTTP rewrites
+
+For an authorized local Mixed listener, load ordered `--rewrite-module FILE`
+arguments or pair `--rewrite-library-dir DIR` with `--rewrite-library-revision REV`
+from the original Clash profile's module list. Library activation recompiles only
+saved, enabled modules with their arguments and checks the reviewed revision.
+It does not read file maps. The standalone file workflow requires an explicit
+`--map-local-dir DIR` for file maps. Use a private directory trusted against
+concurrent changes. Only relative regular files without links are eligible.
+Inline and file payloads share an 8 MiB limit, 1 MiB per entry. Activation
+uses a snapshot; disk edits are not live instructions.
+
+`--allow-rewrite-control` requires an explicit local `--controller-secret`,
+`--http-controller` and a nonempty plan. It cannot be combined with `--mitm-ca-dir`.
+`GET /v2/rewrite` reports `enabled`, `generation`, `counts` and `hits`.
+`PATCH /v2/rewrite` accepts only `{"enabled":false,"generation":1}` with the
+current generation; use true to resume. Both need Bearer authentication.
+No grant returns 403, stale generations return 409, invalid bodies return 400.
+The controller cannot select a file, directory, library or replacement plan.
+A pause preserves the counters. A request takes one plan when its HTTP head is
+ready; its response uses that plan even after a switch.
+
+`cn_runtime_rewrite_json` is a local host call for a live Mixed listener, not a
+TUN handle. `{"op":"status"}` reads the current generation. A confirmed
+`{"op":"activate","generation":0,"revision":"..."}` takes the original
+profile and its private library directory; `{"op":"revoke","generation":1}`
+drops that grant. Use the generation just read, not the example numbers.
+A failed replacement retains the prior plan. A successful profile reload or
+listener shutdown discards the library grant. Read `status` (`ok`, `invalid`,
+`conflict`, `unavailable`) before displaying results.
+
+`hits` counts only actual cleartext HTTP actions: `map_local`, `url`,
+`request_headers`, `response_headers`, `response_body`. Each category increments
+at most once per request. These counters do not include offline previews, TUN
+packets or TLS traffic. A match without a change does not count as a header or
+body edit. No request URL, target, rule, local path or response text is returned.
 
 ### Offline module review
 
@@ -278,7 +317,7 @@ Readers support one previous version (`RUNTIME_CONTRACT_MIN_SUPPORTED = 2`). For
 | `capabilities.takeover.local_port` | bool | A mixed listener is bound, including loopback `cn proxy`, Windows and Linux listener sessions. |
 | `capabilities.traffic_history` | bool | Live snapshots include the 60-sample `traffic.history` ring, even before the first sample. No persistence implied. |
 | `capabilities.requests` | bool | The runtime keeps the request log (`ProxyRuntime::set_request_log_enabled`). True for the desktop engine (`cn proxy serve`); false on FFI/mobile hosts. `cn requests --http-error` selects observed codes >= 400. `--unanswered` selects missing status, including pending requests, not necessarily failed connections. `--failed` includes both. |
-| `capabilities.rewrite` | bool | Active when `cn proxy serve` is started with one or more `--rewrite-module` files containing HTTP/1.x URL/header/body rewrites or Map Local rules. Order: Map Local → URL rewrite → request headers → policy routing → response headers → bounded response body/JSON rewrite (<= 1 MiB, fail-closed on invalid UTF-8/JSON or overflow). File-backed Map Local requires `--map-local-dir` and rejects traversal/symlinks escaping that directory. When combined with opt-in MITM (`--mitm-ca-dir` + `--mitm-host`), executes inside the strictly verified decrypted HTTPS tunnel (same-host URL rewrites only; untrusted upstream certs still fail closed before client TLS). |
+| `capabilities.rewrite` | bool | True only while a nonempty Mixed rewrite plan is active. Order: Map Local → URL rewrite → request headers → policy routing → response headers → bounded response body/JSON rewrite (<= 1 MiB). Offline reviews and paused plans do not qualify. Only the separate, explicitly authorized CLI MITM path can rewrite HTTPS after upstream verification. |
 | `capabilities.path_probe` | bool | The host enabled path probing (`ProxyRuntime::set_path_probe_enabled`) and this build has a backend (`cn_dataplane::path_probe::supported()`: Linux non-OHOS, macOS). True for `cn proxy serve` on those systems; false on FFI/mobile hosts and Windows. A probe may still fail at runtime (sandboxed sockets); the reason is returned to the caller and nothing is cached. Node latency probes do not imply path probing. |
 | `capabilities.mitm` | bool | True only when `cn proxy serve` is explicitly started with `--mitm-ca-dir DIR` (initialized via `cn mitm init`, `0600` private key, not revoked) and one or more authorized `--mitm-host` patterns (never bare `*`), and MITM is currently enabled (`GET`/`PUT /v2/mitm`). Upstream TLS certificates are always verified against the runtime root store; untrusted upstream certs fail closed. |
 | `capabilities.modules`, `scripts`, `subscriptions` | bool each | All false on every host and edition. |

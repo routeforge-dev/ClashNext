@@ -215,6 +215,12 @@ uint32_t cn_runtime_set_capabilities(const CNRuntimeHandle *handle, uint32_t fla
 /* Returns owned NUL-terminated Contract v3 runtime snapshot JSON, or NULL on invalid handle.
  * Release with cn_json_free. */
 char *cn_runtime_snapshot_json(const CNRuntimeHandle *handle);
+/* Current local Mixed listener only, not TUN. Call off the UI thread.
+ * status/revoke may pass NULL/0 for dir and profile. activate needs the
+ * reviewed module directory and original Clash source. Operation JSON is
+ * 1..1024 bytes. Release each non-NULL report with cn_json_free. */
+char *cn_runtime_rewrite_json(const CNRuntimeHandle *handle, const uint8_t *dir, size_t dir_len,
+    const uint8_t *profile, size_t profile_len, const uint8_t *operation, size_t operation_len);
 /* Synchronous; call off the UI thread. kind: 1 = A, 28 = AAAA, 12 = local
  * Fake-IP reverse lookup. Never allocates a mapping. Release with cn_json_free. */
 char *cn_runtime_dns_query_json(const CNRuntimeHandle *handle, const uint8_t *name, size_t len, uint8_t kind);

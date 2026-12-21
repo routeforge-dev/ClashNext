@@ -20,6 +20,20 @@ public sealed class Runtime : IDisposable
     public IPEndPoint? DnsListener { get; private set; }
     public bool PersistMode { get; init; }
     public sealed record SelectionScope(string Id, string StateDirectory);
+    public readonly record struct RewriteCounts(uint MapLocal, uint Url, uint Header, uint Body)
+    {
+        public static RewriteCounts From(JsonNode? counts)
+        {
+            uint Count(string key) => counts?[key]?.GetValue<uint>() ?? throw new InvalidDataException();
+            return new(Count("map_local"), Count("url"), Count("header"), Count("body"));
+        }
+    }
+    public sealed record RewriteScope(string LibraryDirectory, string Revision, RewriteCounts Counts);
+    public sealed record RewriteReading(bool Enabled, ulong Generation, RewriteCounts Counts,
+        ulong MapLocal, ulong Url, ulong RequestHeaders, ulong ResponseHeaders, ulong ResponseBody);
+    private bool rewriteAuthorized;
+    public bool CanControlRewrites => Running && rewriteAuthorized;
+    public RewriteReading? Rewrites { get; private set; }
     private string? selectionRevision;
     public bool CanSaveSelection => Running && selectionRevision != null;
     public sealed record ModeSetting(string Value, bool Inherited, string Revision, string RuntimeRevision);
@@ -75,7 +89,7 @@ public sealed class Runtime : IDisposable
 
     public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null,
-        bool enableDns = false, SelectionScope? selections = null)
+        bool enableDns = false, SelectionScope? selections = null, RewriteScope? rewrite = null)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -92,6 +106,16 @@ public sealed class Runtime : IDisposable
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
             "--http-controller", "127.0.0.1:0", "--controller-secret", token })
             start.ArgumentList.Add(arg);
+        if (rewrite != null)
+        {
+            if (tun || ruleStore != null || format != "clash" || !Path.IsPathFullyQualified(rewrite.LibraryDirectory))
+                throw new InvalidOperationException();
+            start.ArgumentList.Add("--rewrite-library-dir");
+            start.ArgumentList.Add(rewrite.LibraryDirectory);
+            start.ArgumentList.Add("--rewrite-library-revision");
+            start.ArgumentList.Add(rewrite.Revision);
+            start.ArgumentList.Add("--allow-rewrite-control");
+        }
         if (port is int requested)
         {
             if (requested is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
@@ -192,6 +216,13 @@ public sealed class Runtime : IDisposable
                 await routes.Install((ulong)ready["wintun_luid"]!, (uint)ready["wintun_mtu"]!, deadline.Token);
             var initial = await Snapshot();
             if ((string?)initial["takeover"]?["listen_addr"] != Listener) throw new InvalidDataException();
+            if (rewrite != null)
+            {
+                rewriteAuthorized = true;
+                await RefreshRewrites();
+                if (Rewrites is not { Enabled: true } loaded || loaded.Counts != rewrite.Counts)
+                    throw new InvalidDataException();
+            }
             if (selections != null) selectionRevision = await ReadSelectionRevision();
             if (PersistMode)
             {
@@ -218,6 +249,28 @@ public sealed class Runtime : IDisposable
         if ((int?)result["schema_version"] is not (2 or 3) || (string?)result["origin"] != "live_runtime" ||
             (string?)result["status"] != "ok") throw new InvalidDataException();
         return result;
+    }
+
+    public Task RefreshRewrites() => RequestRewrites(null);
+    public Task SetRewrites(bool enabled, ulong generation) => RequestRewrites((enabled, generation));
+
+    private async Task RequestRewrites((bool Enabled, ulong Generation)? patch)
+    {
+        if (!CanControlRewrites) throw new InvalidOperationException();
+        // A failed or conflicting write requires a fresh read, not a retry with a guessed generation.
+        Rewrites = null;
+        using var response = patch is { } change
+            ? await Send(HttpMethod.Patch, "v2/rewrite", new { enabled = change.Enabled, generation = change.Generation })
+            : await controller!.GetAsync("v2/rewrite");
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
+        var report = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+        if (report?["enabled"]?.GetValue<bool>() is not bool active || (patch != null && active != patch.Value.Enabled) ||
+            report["generation"]?.GetValue<ulong>() is not ulong current || report["hits"] is not JsonObject hits)
+            throw new InvalidDataException();
+        ulong Hit(string key) => hits[key]?.GetValue<ulong>() ?? throw new InvalidDataException();
+        Rewrites = new(active, current, RewriteCounts.From(report["counts"]), Hit("map_local"), Hit("url"),
+            Hit("request_headers"), Hit("response_headers"), Hit("response_body"));
     }
 
     public record TakeoverCapabilities(bool tun, bool system_proxy, bool local_port);
@@ -363,6 +416,8 @@ public sealed class Runtime : IDisposable
     public void Dispose()
     {
         controller?.Dispose(); controller = null;
+        rewriteAuthorized = false;
+        Rewrites = null;
         ReviewedMode = null;
         AppliedRevision = null;
         selectionRevision = null;

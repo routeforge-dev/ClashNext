@@ -515,6 +515,158 @@ struct CoreStatusCard: View {
                         .foregroundStyle(palette.inkSecondary)
                 }
             }
+            if let session = store.localRewriteSession {
+                LocalRewriteControl(store: store, session: session).id(session)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct LocalRewriteControl: View {
+    let store: ClashNextStore
+    let session: UUID
+    @State private var presented = false
+
+    var body: some View {
+        Button {
+            presented = true
+        } label: {
+            Label(store.localRewriteStatus?.enabled == true ? "本次重写已启用" : "本次连接重写",
+                  systemImage: "arrow.triangle.branch")
+        }
+        .buttonStyle(InstrumentButtonStyle())
+        .accessibilityIdentifier("local-rewrite-open")
+        .sheet(isPresented: $presented) { LocalRewriteSheet(store: store, session: session) }
+    }
+}
+
+@MainActor
+private struct LocalRewriteSheet: View {
+    let store: ClashNextStore
+    let session: UUID
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var review: LocalRewrite.Review?
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                InstrumentHeading(eyebrow: "LOCAL HTTP", title: "本次连接重写")
+                Spacer()
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(InstrumentButtonStyle())
+                    .accessibilityLabel("关闭").help("关闭")
+                    .accessibilityIdentifier("local-rewrite-close")
+            }
+            InstrumentRule()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: "127.0.0.1:\(store.localProxyPort) / Mixed")
+                        .font(.subheadline.monospacedDigit().bold())
+                    Text("仅限自有或已获授权的明文 HTTP/1.x 流量。不解密 HTTPS，不处理 VPN 流量。断开或替换配置后授权失效。")
+                        .font(.subheadline)
+                    if let status = store.localRewriteStatus {
+                        current(status)
+                    }
+                    if !message.isEmpty {
+                        Text(message).font(.subheadline).accessibilityIdentifier("local-rewrite-message")
+                    }
+                    if store.isRewriteBusy { ProgressView() }
+                    InstrumentRule()
+                    if let review {
+                        candidate(review)
+                    } else {
+                        Button("审阅已开启的模块", systemImage: "doc.text.magnifyingglass") {
+                            Task { await run(.review) }
+                        }
+                        .buttonStyle(InstrumentButtonStyle())
+                        .disabled(!store.canReviewRewrite)
+                        .accessibilityIdentifier("local-rewrite-review")
+                        Text("保存模块和离线试匹配不会启用重写。编辑模块前请先断开连接。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            InstrumentRule()
+            InstrumentActionRow {
+                Button("刷新命中", systemImage: "arrow.clockwise") { Task { await run(.status) } }
+                    .accessibilityIdentifier("local-rewrite-refresh")
+                if let status = store.localRewriteStatus, !status.counts.isEmpty {
+                    Button("撤销授权", systemImage: "stop.circle") {
+                        Task { await run(.revoke(status.generation)) }
+                    }
+                    .accessibilityIdentifier("local-rewrite-revoke")
+                }
+            }.buttonStyle(InstrumentButtonStyle())
+        }
+        .padding(18)
+        #if os(macOS)
+        .frame(width: 580, height: 560)
+        #endif
+        .privacySensitive()
+        .opacity(phase == .active ? 1 : 0)
+        .disabled(store.isRewriteBusy || phase != .active)
+        .interactiveDismissDisabled(store.isRewriteBusy)
+        .onChange(of: phase) { _, phase in if phase != .active { review = nil } }
+        .task { await run(.status) }
+    }
+
+    @ViewBuilder private func current(_ status: LocalRewrite.Status) -> some View {
+        Text(status.enabled ? "当前已启用" : "当前未启用").font(.headline)
+            .accessibilityIdentifier("local-rewrite-state")
+        if !status.counts.isEmpty {
+            Text(verbatim: "已加载规则 / \(status.counts.summary)").font(.subheadline.monospacedDigit())
+                .accessibilityIdentifier("local-rewrite-counts")
+        }
+        Text(verbatim: "实际命中\n\(status.hits.summary)").font(.subheadline.monospacedDigit())
+            .accessibilityIdentifier("local-rewrite-hits")
+    }
+
+    @ViewBuilder private func candidate(_ review: LocalRewrite.Review) -> some View {
+        Text("待加载 / 尚未应用").font(.headline)
+        Text(verbatim: review.report.summary).font(.subheadline.monospacedDigit())
+            .accessibilityIdentifier("local-rewrite-candidate")
+        if review.report.counts.isEmpty {
+            Text("没有可加载的重写规则。请断开后检查本机模块。")
+        } else {
+            Text("靠后的模块优先。确认后仅加载这次审阅的版本，并重新计数。模块变化不会自动生效，重新加载需再次确认。")
+                .font(.subheadline)
+        }
+        InstrumentActionRow {
+            Button("取消审阅") { self.review = nil }
+                .buttonStyle(InstrumentButtonStyle())
+                .accessibilityIdentifier("local-rewrite-cancel")
+            if !review.report.counts.isEmpty {
+                Button(store.localRewriteStatus?.enabled == true ? "确认重新加载" : "确认本次启用") {
+                    Task { await run(.activate(review)) }
+                }
+                .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                .disabled(!store.canReviewRewrite)
+                .accessibilityIdentifier("local-rewrite-confirm")
+            }
+        }
+    }
+
+    private func run(_ action: LocalRewrite.Action) async {
+        if case .activate = action, phase != .active { return }
+        message = ""
+        review = nil
+        do {
+            let result = try await store.localRewrite(action, session: session)
+            if phase == .active { review = result }
+        } catch {
+            if case .status = action {
+                message = "无法确认本次重写状态，请重新刷新。"
+            } else {
+                try? await store.localRewrite(.status, session: session)
+                switch error as? LocalModules.Failure {
+                case .conflict: message = "连接或模块版本已变化，请重新审阅。"
+                case .invalid: message = "无法加载重写规则，请检查已开启的模块。文件型本地映射不受支持。"
+                default: message = "操作未确认，请刷新状态后重试。"
+                }
+            }
         }
     }
 }
@@ -1180,7 +1332,7 @@ private struct LocalModuleEditor: View {
                     } else if editing {
                         editor
                     } else if let current {
-                        Text("序号越大，优先级越高。只有规则和主机映射参与生成；脚本、重写和 MITM 不生效。")
+                        Text("序号越大，优先级越高。只生成规则和主机映射，不启用脚本或 MITM。重写需在首页连接“仅本地端口”后单独审阅并确认。")
                             .font(.caption).foregroundStyle(.secondary)
                         Button("重写检查", systemImage: "doc.text.magnifyingglass") { rewriting = true }
                             .buttonStyle(InstrumentButtonStyle())

@@ -73,7 +73,7 @@ enum Command {
     /// Inspect Surge `.sgmodule` / Egern modules or apply them to a profile.
     #[command(subcommand)]
     Module(module::Action),
-    /// Inspect or test local rewrite modules without opening a connection.
+    /// Inspect modules offline or control a locally authorized HTTP rewrite session.
     #[command(subcommand)]
     Rewrite(rewrite_cli::Action),
     /// Run an explicit local JavaScript file, offline by default.
@@ -511,6 +511,15 @@ struct Proxy {
     /// Apply cleartext HTTP/1.x URL/header/body rewrites and Map Local from module files (later wins).
     #[arg(long = "rewrite-module", value_name = "FILE")]
     rewrite_modules: Vec<PathBuf>,
+    /// Allow authenticated pause/resume of the locally supplied HTTP plan for this session only.
+    #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "mitm_ca_dir")]
+    allow_rewrite_control: bool,
+    /// Use this private module collection for one reviewed local HTTP session.
+    #[arg(long, requires = "rewrite_library_revision", conflicts_with_all = ["rewrite_modules", "map_local_dir", "mitm_ca_dir", "refresh_providers"])]
+    rewrite_library_dir: Option<PathBuf>,
+    /// Exact revision of the reviewed module list for the original Clash profile.
+    #[arg(long, requires = "rewrite_library_dir")]
+    rewrite_library_revision: Option<String>,
     /// Base directory for file-backed Map Local entries; required when any module uses `file=`.
     #[arg(long, value_name = "DIR")]
     map_local_dir: Option<PathBuf>,
@@ -1229,10 +1238,10 @@ fn run() -> Result<Option<Value>, String> {
             let hook = args.http_request_script.as_deref().map(script::request_hook).transpose()?;
             let response_hook = args.http_response_script.as_deref().map(script::response_hook).transpose()?;
             let rule_hook = args.http_rule_script.as_deref().map(script::rule_hook).transpose()?;
-            if !args.rewrite_modules.is_empty() && args.engine != CliEngine::RustNative {
+            if (args.rewrite_library_dir.is_some() || !args.rewrite_modules.is_empty()) && args.engine != CliEngine::RustNative {
                 return Err("HTTP rewrite modules require --engine rust-native".into());
             }
-            let rewrite_plan = if args.rewrite_modules.is_empty() {
+            let mut rewrite_plan = if args.rewrite_modules.is_empty() {
                 None
             } else {
                 Some(Arc::new(rewrite_cli::load(&args.rewrite_modules, args.map_local_dir.as_deref())?))
@@ -1276,11 +1285,14 @@ fn run() -> Result<Option<Value>, String> {
             let settings = cn_client::runtime_config::SettingsFiles {
                 global: args.global_settings_file, local: args.settings_file,
             };
-            let ir = if let Some(local) = settings.read()? {
-                let bytes = if let Some((_, snapshot)) = &managed {
-                    snapshot.bytes().to_vec()
-                } else { profile_bytes(&args.profile)? };
-                let config = cn_client::runtime_config::compose_with_state(args.format.config_name(), &bytes, &local,
+            let local = settings.read()?;
+            let source = if let Some((_, snapshot)) = &managed {
+                std::borrow::Cow::Borrowed(snapshot.bytes())
+            } else {
+                std::borrow::Cow::Owned(read_profile(&args.profile)?.into_bytes())
+            };
+            let ir = if let Some(local) = local {
+                let config = cn_client::runtime_config::compose_with_state(args.format.config_name(), &source, &local,
                     Some(profile_dir(&args.profile)), Some(&state))?;
                 runtime_revision = Some(config.revision());
                 #[cfg(windows)]
@@ -1289,8 +1301,21 @@ fn run() -> Result<Option<Value>, String> {
             } else if let Some(original) = &managed_source {
                 original.clone()
             } else {
-                load_cached(args.format, &read_profile(&args.profile)?, &args.profile, &state)?
+                let text = std::str::from_utf8(&source).map_err(|_| "invalid profile encoding")?;
+                load_cached(args.format, text, &args.profile, &state)?
             };
+            if let (Some(dir), Some(revision)) = (&args.rewrite_library_dir, &args.rewrite_library_revision) {
+                if !matches!(args.format, Format::Clash) {
+                    return Err("reviewed rewrites require a Clash profile".into());
+                }
+                let plan = cn_client::module_library::reviewed_rewrites(dir, &source, revision)
+                    .map_err(|_| "rewrite collection invalid or changed; review again")?;
+                rewrite_plan = Some(Arc::new(plan));
+            }
+            drop(source);
+            if args.allow_rewrite_control && rewrite_plan.as_ref().is_none_or(|plan| plan.is_empty()) {
+                return Err("--allow-rewrite-control requires a nonempty rewrite plan".into());
+            }
             let rule_set_dir = args.rule_set_dir.as_deref().or_else(|| {
                 matches!(args.format, Format::Surge).then(|| profile_dir(&args.profile))
             });
@@ -1495,7 +1520,10 @@ fn run() -> Result<Option<Value>, String> {
                             .with_http_request_hook(hook)
                             .with_http_response_hook(response_hook)
                             .with_http_rule_hook(rule_hook)
-                            .with_rewrite_plan(rewrite_plan.clone());
+                            .with_rewrite_plan(rewrite_plan);
+                        if args.rewrite_library_dir.is_some() {
+                            runtime.scope_rewrites_to_profile();
+                        }
                         let proxy_bound = server.local_addr()?;
                         if args.listen.is_none() {
                             runtime.pin_profile_listener_port(ir.mixed_port)?;
@@ -1532,6 +1560,7 @@ fn run() -> Result<Option<Value>, String> {
                                     Arc::clone(&runtime),
                                     ControllerConfig {
                                         secret: effective_secret,
+                                        allow_rewrite_control: args.allow_rewrite_control,
                                         selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,

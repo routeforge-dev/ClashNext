@@ -25,7 +25,7 @@ The previous separate "system tunnel" and "local proxy" buttons are removed. The
 | | Rules | compiled rule list + hit counters | Search, test a host (`cn rules explain`) | `cn rules explain` | always |
 | | DNS | resolver config, cache, fake-ip pool | Flush cache, test query | `cn dns query` | always |
 | **Enhance** | Modules | module list with enabled flags and arguments | Add by URL, enable, set arguments | new `cn module` | `modules` (F1) |
-| | Rewrite | URL / header / body / map-local rules | Inspect, test offline; enable on launch | `cn rewrite inspect`, `cn rewrite test`, `cn proxy serve --rewrite-module` | `rewrite` (F4) |
+| | Rewrite | URL / header / body / map-local rules | Inspect, test offline; authorize the current local session, pause, resume, read hits | `cn rewrite inspect`, `cn rewrite test`, `cn rewrite status`, `cn rewrite set` | `rewrite` (F4) |
 | | Scripts | scripts, triggers, last run, logs | Run, enable, view log | new `cn script` | `scripts` (F5) |
 | | MITM | CA state, host list | Generate / install CA, edit hosts | new `cn mitm` | `mitm` (F3) |
 | **Profiles** | Profiles | local profile files | Import (URL / file / clipboard), activate, edit source | `cn profile` | always |

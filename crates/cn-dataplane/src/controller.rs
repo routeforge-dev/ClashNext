@@ -33,6 +33,8 @@ pub struct ControllerConfig {
     /// Optional Bearer secret; when `Some`, every request must present
     /// `Authorization: Bearer <secret>` verified in constant time.
     pub secret: Option<String>,
+    /// Session-local host grant. A profile-provided secret is not a grant.
+    pub allow_rewrite_control: bool,
     /// Optional default profile file path reloaded on `PUT /configs` when inline `payload` is omitted.
     pub default_profile_path: Option<PathBuf>,
     /// Default profile format (`"clash"`, `"singbox"`, `"surge"`) for `default_profile_path`.
@@ -589,6 +591,31 @@ async fn dispatch_request(
             ("200 OK", Some(json!({ "evicted": evicted })))
         }
         ("GET", "/v2/snapshot") => ("200 OK", Some(runtime.snapshot_v2(false))),
+        ("GET" | "PATCH", "/v2/rewrite") => {
+            if !config.allow_rewrite_control || config.secret.is_none() {
+                return ("403 Forbidden", None);
+            }
+            if req.query.is_some() { return ("400 Bad Request", None); }
+            let report = if req.method == "GET" {
+                if !req.body.is_empty() { return ("400 Bad Request", None); }
+                runtime.rewrite_status()
+            } else {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Change { enabled: bool, generation: u64 }
+                if req.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+                    return ("400 Bad Request", None);
+                }
+                let Ok(change) = serde_json::from_slice::<Change>(&req.body) else {
+                    return ("400 Bad Request", None);
+                };
+                runtime.toggle_rewrites(change.generation, change.enabled)
+            };
+            match report {
+                Some(value) => ("200 OK", Some(value)),
+                None => ("409 Conflict", Some(json!({"message":"rewrite session unavailable or changed"}))),
+            }
+        }
         ("GET", "/v2/trace") => handle_v2_trace(req.query.as_deref(), runtime),
         ("POST", "/v2/probe") => handle_v2_probe(&req.body, runtime).await,
         ("GET", "/v2/network-context") => (
@@ -1132,6 +1159,7 @@ rules:
             Arc::clone(&runtime),
             ControllerConfig {
                 secret: Some("s3cr3t-token".to_string()),
+                allow_rewrite_control: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,
@@ -1318,6 +1346,7 @@ rules:
             Arc::clone(&runtime),
             ControllerConfig {
                 secret: Some("mode-secret".to_string()),
+                allow_rewrite_control: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,

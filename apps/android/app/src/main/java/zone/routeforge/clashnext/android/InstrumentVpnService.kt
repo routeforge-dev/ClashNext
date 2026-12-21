@@ -73,7 +73,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     @Volatile var stopping = false
 
     // Only background workers acquire this monitor. Neither the packet pump nor
-    // Tunnel.stop waits for DNS; shutdown drains the active borrow before close.
+    // Tunnel.stop waits for DNS or rewrite operations; close drains the active borrow.
     private var nativeHandle = 0L
     @Synchronized fun adoptHandle(handle: Long, runtime: RuntimeProfile): Long {
         if (handle == 0L && local && runtime.localPort != 0) throw LocalStartupFailure()
@@ -106,6 +106,34 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
             "无法读取内核的 DNS 查询结果。"
         } catch (_: LinkageError) {
             "运行库不可用。"
+        }
+    }
+
+    fun rewriteStatus() = rewrite(JSONObject().put("op", "status"))
+
+    fun activateRewrite(review: RewriteApproval): RewriteState {
+        require(review.before.session === this && review.rules.available)
+        val request = JSONObject().put("op", "activate").put("generation", review.before.generation)
+            .put("revision", review.revision)
+        return rewrite(request, review.location).also { check(it.enabled && it.rules == review.rules) }
+    }
+
+    fun revokeRewrite(before: RewriteState): RewriteState {
+        require(before.session === this && before.enabled)
+        return rewrite(JSONObject().put("op", "revoke").put("generation", before.generation))
+            .also { check(!it.enabled) }
+    }
+
+    @Synchronized private fun rewrite(request: JSONObject, location: ByteArray? = null): RewriteState {
+        check(local && startupNetwork != null && !stopping && nativeHandle != 0L)
+        val base = if (location == null) null else profile.moduleBase ?: profile.bytes
+        val bytes = checkNotNull(NativeProfile.localRewrite(nativeHandle, location, base, request.toString().encodeToByteArray()))
+        val result = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+        return when (result.get("status")) {
+            "ok" -> RewriteState(this, result)
+            "conflict" -> throw SettingsConflict()
+            "invalid" -> throw IllegalArgumentException()
+            else -> error("Local rewrite unavailable")
         }
     }
 

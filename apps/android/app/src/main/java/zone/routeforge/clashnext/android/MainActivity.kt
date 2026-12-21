@@ -64,7 +64,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
@@ -382,6 +385,10 @@ private val Phase.label: String get() = when (this) {
                             inspector.profile?.let { profile ->
                                 Text(listOf("Clash YAML", "Surge conf", "sing-box JSON")[profile.format])
                                 Reading("节点 ${profile.counts.field("nodes")} · 策略组 ${profile.counts.field("groups")} · 规则 ${profile.counts.field("rules")}")
+                                if (session != null && session.local && vpn.phase == Phase.Live && !session.stopping &&
+                                    session.profile === profile && profile.format == 0 && !profile.sampleOnly && profile.sourceId != null) {
+                                    key(session) { SessionRewrite(inspector, session) }
+                                }
                             }
                             Action(if (inspector.profile == null) "导入文件" else "比较新配置", primary = true,
                                 enabled = !inspector.busy && inspector.comparison == null && vpn.phase == Phase.Offline, onClick = open)
@@ -1090,6 +1097,103 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
     }
 }
 
+@Composable private fun SessionRewrite(inspector: ProfileInspector, session: Session) {
+    var visible by remember { mutableStateOf(false) }
+    Action("本次会话重写") { visible = true }
+    if (!visible) return
+    var state by remember { mutableStateOf<RewriteState?>(null) }
+    var approval by remember { mutableStateOf<RewriteApproval?>(null) }
+    var pending by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    fun perform(message: String, action: suspend () -> Unit) {
+        if (pending) return
+        pending = true
+        feedback = "正在处理…"
+        scope.launch {
+            try {
+                action()
+                feedback = message
+                return@launch
+            } catch (e: CancellationException) { throw e }
+            catch (_: SettingsConflict) {
+                feedback = "会话、订阅或模块已变化。请刷新后重新审阅。"
+            } catch (_: LinkageError) {
+                feedback = "运行库不可用。请停止本地端口。"
+            } catch (_: Exception) {
+                feedback = "操作失败，未确认当前状态。请刷新或停止本地端口。"
+            } finally { pending = false }
+            state = null
+            approval = null
+        }
+    }
+    fun refresh() = perform("已读取本次会话的实际命中。") {
+        state = withContext(Dispatchers.IO) { session.rewriteStatus() }
+    }
+    fun dismiss() {
+        if (pending) return
+        if (approval == null) visible = false else {
+            approval = null
+            feedback = "已取消，当前计划未改变。"
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+    Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        val current = state
+        val review = approval
+        key(review) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Panel("本次会话重写", "SESSION REWRITES") {
+                    Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (review != null) {
+                        Record("待加载 / 已启用模块 ${review.modules}") {
+                            Reading("模块库版本 / ${review.revision.take(12)}")
+                            Reading(review.rules.summary)
+                            Reading("同一订阅中，靠后的模块优先。保存与试匹配不会加载规则。")
+                        }
+                        if (review.rules.available) {
+                            Reading("仅限自有或获授权的流量。只改写本机代理的明文 HTTP/1.x，不处理 HTTPS、VPN 或文件映射，不启用 MITM。")
+                            if (review.before.enabled) Reading("重新加载将替换当前计划并清零命中。加载失败保留原计划。")
+                            Reading("停止本地端口即撤销授权。")
+                            Action("取消审阅", Modifier.fillMaxWidth(), !pending, onClick = ::dismiss)
+                            Action(if (review.before.enabled) "确认重新加载" else "确认本次启用",
+                                Modifier.fillMaxWidth(), !pending, primary = true) {
+                                perform("已加载本次会话计划。") {
+                                    state = withContext(Dispatchers.IO) { inspector.confirmRewrite(review) }
+                                    approval = null
+                                }
+                            }
+                        } else {
+                            Reading("没有可加载的重写规则。请停机后在本地模块中编辑。")
+                            Action("取消审阅", Modifier.fillMaxWidth(), !pending, onClick = ::dismiss)
+                        }
+                    } else {
+                        if (current != null) {
+                            Record(if (current.enabled) "本次重写已启用" else "本次重写未启用") {
+                                if (current.enabled) Reading("已加载规则\n${current.rules.summary}")
+                                Reading("实际命中\n${current.hits}")
+                            }
+                            Reading("仅限本机明文 HTTP/1.x。模块变更不自动加载，停止本地端口即撤销授权。")
+                            if (current.enabled) Action("撤销本次授权", Modifier.fillMaxWidth(), !pending) {
+                                perform("已撤销本次授权，本地端口仍在运行。") {
+                                    state = withContext(Dispatchers.IO) { session.revokeRewrite(current) }
+                                }
+                            }
+                            Action(if (current.enabled) "审阅并重新加载" else "审阅重写计划", Modifier.fillMaxWidth(), !pending) {
+                                perform("请核对待加载的规则。") {
+                                    approval = withContext(Dispatchers.IO) { inspector.reviewRewrite(current) }
+                                }
+                            }
+                        }
+                        Action("刷新实际命中", Modifier.fillMaxWidth(), !pending) { refresh() }
+                        Action("关闭", Modifier.fillMaxWidth(), !pending, onClick = ::dismiss)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable private fun RewritePanel(inspector: ProfileInspector, current: Profile, before: ModuleList, close: () -> Unit) {
     var url by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
@@ -1104,7 +1208,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
     }
     LaunchedEffect(Unit) { runCheck(null, 0) }
     Panel("重写检查", "REWRITE") {
-        Reading("仅检查本配置已启用的模块，后者优先。离线未生效，不联网、不读取映射文件、不授权 MITM。")
+        Reading("仅检查本配置已启用的模块，后者优先。离线未生效，不联网、不读取映射文件、不授权 MITM。启动本地端口后可在配置页审阅本次会话重写。")
         Text(if (pending) "正在检查…" else result, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Reading("单个 HTTP 或 HTTPS 网址，不含用户信息，最多 8192 字节。")
         OutlinedTextField(url, {
@@ -1153,7 +1257,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                 }
                 Panel(review?.title ?: "本地模块", "LOCAL MODULES") {
                     Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    Reading("只合成规则与主机映射。脚本、重写和 MITM 均不生效。")
+                    Reading("离线候选只合成规则与主机映射。保存不启用脚本、重写或 MITM。")
                     if (review == null && target != null) {
                         val index = target.takeIf { it < before.entries.size }
                         val title = if (index == null) "导入模块（默认停用）" else "替换模块 ${index + 1} 的原文与参数"

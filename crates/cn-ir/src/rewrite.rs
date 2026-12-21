@@ -5,8 +5,8 @@
 //! `header_rewrites`, `body_rewrites`, `map_locals`).
 //!
 //! All regexes use a strict compiled size limit to prevent unbounded memory use.
-//! File-backed Map Local entries require an explicit base directory and reject
-//! path traversal or symlinks escaping that directory.
+//! File-backed Map Local entries are snapshots from an explicit base directory.
+//! Their paths must not traverse links, even within the authorized directory.
 
 use crate::clash::ImportError;
 use regex::{Regex, RegexBuilder};
@@ -17,12 +17,13 @@ use std::{
     collections::BTreeMap,
     fs,
     io::Read,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_MODULE_BYTES: usize = 1024 * 1024;
 const MAX_REGEX_SIZE: usize = 256 * 1024;
 pub const MAX_MAP_LOCAL_BYTES: usize = 1024 * 1024;
+const MAX_MAP_LOCAL_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REWRITE_BODY_BYTES: usize = 1024 * 1024;
 
 fn error(path: impl Into<String>, reason: &'static str) -> ImportError {
@@ -243,35 +244,187 @@ fn is_protected_header(name: &str) -> bool {
     )
 }
 
-fn read_confined_file(base_dir: &Path, relative: &str) -> Result<Vec<u8>, ImportError> {
-    let rel = Path::new(relative);
-    if rel.is_absolute() || relative.is_empty() {
-        return Err(error("map-local", "map-local file path must be relative"));
+fn is_map_local_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
-    for comp in rel.components() {
-        if !matches!(comp, Component::Normal(_)) {
-            return Err(error("map-local", "map-local file path must not traverse directories"));
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
+}
+
+// Windows hard links aren't reparse points. Stable std does not yet expose the
+// link count from an open handle (MetadataExt::number_of_links is unstable).
+#[cfg(windows)]
+fn check_windows_map_local_links(file: &fs::File) -> Result<(), ImportError> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    const FILE_STANDARD_INFO: i32 = 1;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileStandardInfo {
+        _allocation_size: i64,
+        _end_of_file: i64,
+        links: u32,
+        _delete_pending: u8,
+        _directory: u8,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandleEx(
+            handle: RawHandle,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let mut info = FileStandardInfo::default();
+    // SAFETY: file owns the live handle for this synchronous call. Class 1 writes
+    // FILE_STANDARD_INFO into the matching repr(C) buffer of the supplied size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_STANDARD_INFO,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FileStandardInfo>() as u32,
+        )
+    };
+    if ok == 0 || info.links != 1 {
+        return Err(error("map-local", "cannot verify unlinked map-local file"));
+    }
+    Ok(())
+}
+
+fn check_map_local_dir(dir: &Path) -> Result<(), ImportError> {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|_| error("map-local", "map-local directory unavailable"))?;
+    if !meta.is_dir() || is_map_local_link(&meta) {
+        return Err(error("map-local", "expected a directory without links"));
+    }
+    Ok(())
+}
+
+fn map_local_root(base: &Path) -> Result<PathBuf, ImportError> {
+    if base.as_os_str().is_empty() {
+        return Err(error("map-local", "map-local base directory unavailable"));
+    }
+    // Check before canonicalization, which would otherwise hide links in the grant.
+    let mut dir = PathBuf::new();
+    for part in base.components() {
+        dir.push(part);
+        if !matches!(part, Component::Prefix(_)) {
+            check_map_local_dir(&dir)?;
         }
     }
-    let root = fs::canonicalize(base_dir)
-        .map_err(|_| error("map-local", "map-local base directory unavailable"))?;
-    let joined = root.join(rel);
-    let meta = fs::symlink_metadata(&joined)
-        .map_err(|_| error("map-local", "map-local file unavailable"))?;
-    if !meta.is_file() || meta.len() > MAX_MAP_LOCAL_BYTES as u64 {
-        return Err(error("map-local", "map-local file must be a regular file <= 1 MiB"));
+    fs::canonicalize(dir).map_err(|_| error("map-local", "map-local base directory unavailable"))
+}
+
+fn valid_map_local_component(part: &str) -> bool {
+    // Enforce the same relative paths on every host, including Windows device names,
+    // alternate streams and aliases. Check raw segments before Path normalizes `.`.
+    if part.is_empty()
+        || part.ends_with([' ', '.'])
+        || part.chars().any(char::is_control)
+        || part.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+    {
+        return false;
     }
-    let canonical = fs::canonicalize(&joined)
-        .map_err(|_| error("map-local", "map-local file unavailable"))?;
-    if !canonical.starts_with(&root) {
+    let stem = part.split_once('.').map_or(part, |(stem, _)| stem).trim_end();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+    {
+        return false;
+    }
+    if let Some((prefix, suffix)) = stem.split_at_checked(3) {
+        if prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT") {
+            return !matches!(suffix.as_bytes(), [b'0'..=b'9'])
+                && !matches!(suffix, "\u{b9}" | "\u{b2}" | "\u{b3}");
+        }
+    }
+    true
+}
+
+fn check_map_local_size(size: u64, remaining: usize) -> Result<(), ImportError> {
+    if size > MAX_MAP_LOCAL_BYTES as u64 {
+        return Err(error("map-local", "map-local payload exceeds 1 MiB"));
+    }
+    if size > remaining as u64 {
+        return Err(error("map-local", "combined map-local payloads exceed 8 MiB"));
+    }
+    Ok(())
+}
+
+fn read_confined_file(root: &Path, relative: &str, remaining: usize) -> Result<Vec<u8>, ImportError> {
+    if !relative.split('/').all(valid_map_local_component) {
+        return Err(error("map-local", "invalid relative map-local path"));
+    }
+    let mut parts = relative.split('/');
+    let name = parts.next_back().unwrap();
+    let mut joined = root.to_path_buf();
+    for parent in parts {
+        joined.push(parent);
+        check_map_local_dir(&joined)?;
+    }
+    joined.push(name);
+    let unavailable = |_| error("map-local", "map-local file unavailable");
+    let meta = fs::symlink_metadata(&joined).map_err(unavailable)?;
+    if !meta.is_file() || is_map_local_link(&meta) {
+        return Err(error("map-local", "expected a regular map-local file without links"));
+    }
+    check_map_local_size(meta.len(), remaining)?;
+    let canonical = fs::canonicalize(&joined).map_err(unavailable)?;
+    if !canonical.starts_with(root) {
         return Err(error("map-local", "map-local file escapes base directory"));
     }
-    let mut bytes = Vec::new();
-    fs::File::open(&canonical)
-        .and_then(|f| f.take(MAX_MAP_LOCAL_BYTES as u64 + 1).read_to_end(&mut bytes))
+
+    // The granted tree must be trusted against concurrent mutation: portable std
+    // cannot atomically open a whole path relative to a pinned directory handle.
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&canonical).map_err(unavailable)?;
+    let opened = file.metadata().map_err(unavailable)?;
+    if !opened.is_file() || is_map_local_link(&opened) || opened.len() != meta.len() {
+        return Err(error("map-local", "map-local file changed during load"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() != 1 || opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+            return Err(error("map-local", "map-local file linked or replaced"));
+        }
+    }
+    #[cfg(windows)]
+    check_windows_map_local_links(&file)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        let target = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .map_err(unavailable)?;
+        if !target.starts_with(root) {
+            return Err(error("map-local", "opened map-local file escapes base directory"));
+        }
+    }
+
+    // One extra byte detects growth without allowing an unbounded read.
+    let mut bytes = Vec::with_capacity(opened.len() as usize + 1);
+    file.take(opened.len() + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| error("map-local", "cannot read map-local file"))?;
-    if bytes.len() > MAX_MAP_LOCAL_BYTES {
-        return Err(error("map-local", "map-local file exceeds 1 MiB"));
+    if bytes.len() as u64 != opened.len() {
+        return Err(error("map-local", "map-local file changed during load"));
     }
     Ok(bytes)
 }
@@ -379,6 +532,8 @@ impl CompiledRewritePlan {
         }
 
         let mut map_locals = Vec::with_capacity(plan.map_locals.len());
+        let mut root: Option<PathBuf> = None;
+        let mut remaining = MAX_MAP_LOCAL_TOTAL_BYTES;
         for (i, rule) in plan.map_locals.iter().enumerate() {
             let path = format!("map_locals[{i}]");
             let url_regex = compile_regex(&rule.url_pattern, &path)?;
@@ -390,18 +545,23 @@ impl CompiledRewritePlan {
             }
             let body = match &rule.source {
                 MapLocalSource::Inline(bytes) => {
-                    if bytes.len() > MAX_MAP_LOCAL_BYTES {
-                        return Err(error(path, "inline map-local payload exceeds 1 MiB"));
-                    }
+                    check_map_local_size(bytes.len() as u64, remaining)?;
                     bytes.clone()
                 }
                 MapLocalSource::File(rel) => {
-                    let base = map_local_dir.ok_or_else(|| {
-                        error(&path, "file-backed map-local requires --map-local-dir")
-                    })?;
-                    read_confined_file(base, rel)?
+                    let dir = match &root {
+                        Some(dir) => dir,
+                        None => {
+                            let base = map_local_dir.ok_or_else(|| {
+                                error(&path, "file-backed map-local requires --map-local-dir")
+                            })?;
+                            root.insert(map_local_root(base)?)
+                        }
+                    };
+                    read_confined_file(dir, rel, remaining)?
                 }
             };
+            remaining -= body.len();
             map_locals.push(CompiledMapLocal {
                 url_regex,
                 status: rule.status,
@@ -1198,22 +1358,161 @@ http-response ^http://api\\.example/text hello world\n
         assert_eq!(apply(&payload), None);
     }
 
+    struct MapDir(PathBuf);
+
+    impl MapDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("cn-map-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(fs::canonicalize(path).unwrap())
+        }
+    }
+
+    impl Drop for MapDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn file_plan(relative: &str) -> RewritePlan {
+        RewritePlan {
+            map_locals: vec![MapLocalRule {
+                url_pattern: "^http://local/".into(),
+                status: 200,
+                content_type: "application/octet-stream".into(),
+                source: MapLocalSource::File(relative.to_owned()),
+            }],
+            ..RewritePlan::default()
+        }
+    }
+
     #[test]
-    fn map_local_rejects_traversal_and_protected_headers_are_blocked() {
-        let traversal = parse_rewrite_module(
-            "[Map Local]\n^http://a\\.example/ file=\"../secret.txt\"\n",
+    fn map_local_requires_authorization_and_retains_the_startup_snapshot() {
+        let dir = MapDir::new();
+        fs::create_dir(dir.0.join("assets")).unwrap();
+        let file = dir.0.join("assets/local data");
+        fs::write(&file, b"\0original\xff").unwrap();
+        let plan = parse_rewrite_module(
+            "[Map Local]\n^http://local/ file=\"assets/local data\" data-type=binary\n",
             &BTreeMap::new(),
         )
         .unwrap();
-        assert!(CompiledRewritePlan::compile(&traversal, Some(Path::new("."))).is_err());
+        assert!(CompiledRewritePlan::compile(&plan, None).is_err());
+        let compiled = CompiledRewritePlan::compile(&plan, Some(&dir.0)).unwrap();
+        fs::write(&file, b"changed").unwrap();
+        let reply = || compiled.match_map_local("http://local/data").unwrap().body;
+        assert_eq!(reply(), b"\0original\xff");
+        fs::remove_file(file).unwrap();
+        assert_eq!(reply(), b"\0original\xff");
+        assert!(CompiledRewritePlan::compile(&plan, Some(&dir.0)).is_err());
+    }
 
-        let no_dir = parse_rewrite_module(
-            "[Map Local]\n^http://a\\.example/ file=\"ok.txt\"\n",
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(CompiledRewritePlan::compile(&no_dir, None).is_err());
+    #[test]
+    fn map_local_rejects_invalid_paths_before_filesystem_lookup() {
+        let dir = MapDir::new();
+        for path in [
+            "", ".", "..", "./file", "assets/./file", "assets/../file", "../secret", "/file",
+            "assets//file", "file/", "C:/file", "C:file", r"..\file", r"\\host\share\file",
+            "file:stream", "file\0data", "file\n", "name.", "name ", "a*", "NUL.txt", "aux/file",
+            "COM1", "lpt\u{b2}.log",
+        ] {
+            let err = CompiledRewritePlan::compile(&file_plan(path), Some(&dir.0)).unwrap_err();
+            assert_eq!(err.reason, "invalid relative map-local path", "{path:?}");
+        }
+    }
 
+    #[test]
+    fn map_local_rejects_unavailable_roots_non_files_and_partial_plans() {
+        let dir = MapDir::new();
+        let file = dir.0.join("ok");
+        fs::write(&file, b"ok").unwrap();
+        fs::create_dir(dir.0.join("folder")).unwrap();
+        let mut plan = file_plan("ok");
+        for base in [Path::new(""), file.as_path(), &dir.0.join("missing")] {
+            assert!(CompiledRewritePlan::compile(&plan, Some(base)).is_err());
+        }
+        for path in ["folder", "ok/child", "missing"] {
+            plan.map_locals.push(file_plan(path).map_locals.remove(0));
+            assert!(CompiledRewritePlan::compile(&plan, Some(&dir.0)).is_err());
+            plan.map_locals.pop();
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn map_local_rejects_a_hard_link_to_an_external_file() {
+        let dir = MapDir::new();
+        let root = dir.0.join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(dir.0.join("data"), b"outside").unwrap();
+        fs::hard_link(dir.0.join("data"), root.join("hard")).unwrap();
+        assert!(CompiledRewritePlan::compile(&file_plan("hard"), Some(&root)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn map_local_rejects_links_in_the_grant_and_below_it_and_special_files() {
+        use std::os::unix::fs::symlink;
+        let dir = MapDir::new();
+        let root = dir.0.join("root");
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::write(root.join("real/data"), b"inside").unwrap();
+        fs::write(dir.0.join("data"), b"outside").unwrap();
+        symlink("root", dir.0.join("grant")).unwrap();
+        symlink("real", root.join("inside")).unwrap();
+        symlink("..", root.join("outside")).unwrap();
+        symlink("real/data", root.join("alias")).unwrap();
+        assert!(CompiledRewritePlan::compile(&file_plan("null"), Some(Path::new("/dev"))).is_err());
+        for path in ["inside/data", "outside/data", "alias"] {
+            assert!(CompiledRewritePlan::compile(&file_plan(path), Some(&root)).is_err(), "{path}");
+        }
+        for (base, name) in [("grant", "real/data"), ("grant/real", "data")] {
+            assert!(CompiledRewritePlan::compile(&file_plan(name), Some(&dir.0.join(base))).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn map_local_rejects_windows_junctions_even_inside_the_granted_tree() {
+        let dir = MapDir::new();
+        fs::create_dir(dir.0.join("real")).unwrap();
+        fs::write(dir.0.join("real/data"), b"inside").unwrap();
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J", "alias", "real"])
+            .current_dir(&dir.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(CompiledRewritePlan::compile(&file_plan("alias/data"), Some(&dir.0)).is_err());
+    }
+
+    #[test]
+    fn map_local_limits_each_payload_and_counts_repeated_files_and_inline_bytes() {
+        let dir = MapDir::new();
+        let file = fs::File::create(dir.0.join("data")).unwrap();
+        let mut plan = file_plan("data");
+        let compile = |plan: &RewritePlan| CompiledRewritePlan::compile(plan, Some(&dir.0));
+        file.set_len(MAX_MAP_LOCAL_BYTES as u64 + 1).unwrap();
+        assert!(compile(&plan).is_err());
+        file.set_len(MAX_MAP_LOCAL_BYTES as u64).unwrap();
+        plan.map_locals = vec![plan.map_locals.remove(0); 8];
+        plan.map_locals[0].source = MapLocalSource::Inline(vec![1; MAX_MAP_LOCAL_BYTES]);
+        let compiled = compile(&plan).unwrap();
+        assert_eq!(compiled.match_map_local("http://local/").unwrap().body.len(), MAX_MAP_LOCAL_BYTES);
+        drop(compiled);
+        let mut extra = plan.map_locals[1].clone();
+        extra.source = MapLocalSource::Inline(vec![1]);
+        plan.map_locals.push(extra);
+        assert!(compile(&plan).is_err());
+        plan.map_locals.rotate_right(1);
+        assert!(compile(&plan).is_err());
+        plan.map_locals.truncate(1);
+        plan.map_locals[0].source = MapLocalSource::Inline(vec![1; MAX_MAP_LOCAL_BYTES + 1]);
+        assert!(compile(&plan).is_err());
+    }
+
+    #[test]
+    fn protected_headers_are_blocked() {
         let bad_header = parse_rewrite_module(
             "[Header Rewrite]\nhttp-request ^http://a\\.example/ header-replace Content-Length 999\n",
             &BTreeMap::new(),

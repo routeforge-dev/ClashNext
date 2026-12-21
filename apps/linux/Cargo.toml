@@ -15,7 +15,7 @@ resolver = "2"
 cn-dns = { path = "../../crates/cn-dns" }
 libc = "0.2"
 cn-client = { path = "../../crates/cn-client", features = ["profile-store"] }
-cn-dataplane = { path = "../../crates/cn-dataplane" }
+cn-dataplane = { path = "../../crates/cn-dataplane", features = ["module-library"] }
 cn-ir = { path = "../../crates/cn-ir" }
 cn-rules = { path = "../../crates/cn-rules" }
 iced = { version = "=0.13.1", default-features = false, features = ["advanced", "tiny-skia", "tokio"] }

@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using ClashNext.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using static ClashNext.Windows.Presentation;
@@ -375,14 +376,17 @@ public sealed partial class MainWindow
         finally { if (created && profilePath != output) ReleaseCache(output); }
     }
 
-    private static string RewriteSummary(JsonObject report, bool test)
+    private static string RuleCounts(Runtime.RewriteCounts counts) =>
+        $"本地映射 {counts.MapLocal} · 网址 {counts.Url} · 头部 {counts.Header} · 正文 {counts.Body}";
+
+    private static string RewriteSummary(JsonObject report, bool test, out Runtime.RewriteCounts rules)
     {
         if ((string?)report["status"] != "ok" || (string?)report["origin"] != "offline_profile" ||
             (bool?)report["applied"] != false || report["counts"] is not JsonObject counts)
             throw new InvalidDataException();
         static uint Count(JsonObject row, string key) => row[key]?.GetValue<uint>() ?? throw new InvalidDataException();
-        string summary = $"离线检查 · 未生效 · 已启用模块 {Count(report, "modules")}\n" +
-            $"本地映射 {Count(counts, "map_local")} · 网址 {Count(counts, "url")} · 头部 {Count(counts, "header")} · 正文 {Count(counts, "body")}";
+        rules = Runtime.RewriteCounts.From(counts);
+        string summary = $"离线检查 · 未生效 · 已启用模块 {Count(report, "modules")}\n" + RuleCounts(rules);
         if (!test) return summary;
         if (report["match"] is not JsonObject match) throw new InvalidDataException();
         var action = (string?)match["action"];
@@ -400,6 +404,82 @@ public sealed partial class MainWindow
             throw new InvalidDataException();
         return summary + $"\n可匹配：请求头 {requests.Count} · 响应头 {responses.Count} · 响应正文 {bodies.Count}";
     }
+
+    private async void ReviewRewriteClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        try
+        {
+            await ReviewRewriteStart(async summary =>
+            {
+                var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+                    Title = "仅为本次本地连接启用重写？", Content = new ScrollViewer { Content = new TextBlock
+                        { Text = summary, TextWrapping = TextWrapping.Wrap } }, PrimaryButtonText = "授权并连接",
+                    CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+                return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            });
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
+            UnauthorizedAccessException or OperationCanceledException or System.Net.Http.HttpRequestException)
+        {
+            Notice.Text = runtime.Running ? "请刷新命中，核对本次连接的重写状态。" :
+                "未能启用重写。请核对配置、端口和已开启的模块后重新审阅。";
+        }
+    });
+
+    private async Task ReviewRewriteStart(Func<string, Task<bool>> confirm)
+    {
+        var source = selections;
+        var list = await ModuleRequest(ListModules);
+        var revision = ModuleRevision(list);
+        var report = await ModuleCommand(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { op = "rewrite_inspect", revision }));
+        var summary = RewriteSummary(report, false, out var counts);
+        if (counts is { MapLocal: 0, Url: 0, Header: 0, Body: 0 })
+        {
+            Notice.Text = "已开启的模块中没有可加载的重写规则。";
+            return;
+        }
+        if (!ReferenceEquals(source, selections)) throw new InvalidOperationException();
+        var scope = new Runtime.RewriteScope(ModuleDirectory, revision, counts);
+        if (!await confirm($"{identity}\n模块版本 {revision[..12]}\n{summary}\n\n" +
+            "仅用于你拥有或获准处理的流量。本机 Mixed 端口会按已开启模块的快照映射或改写明文 HTTP/1.x 请求和响应。" +
+            "不解密 HTTPS，不启用脚本、系统代理或 TUN。暂停后可恢复同一快照；断开即撤销，再次加载须重新审阅。")) return;
+        if (!ReferenceEquals(source, selections) || hadRuntime || runtime.Running || quitting || ruleStore != null)
+            throw new InvalidOperationException();
+        connectionFailure = null;
+        await StartVerified(smoke, rewrite: scope);
+        if (!hadRuntime && connectionFailure != null) Notice.Text = connectionFailure;
+    }
+
+    private Runtime.RewriteReading? displayedRewrite;
+    private void PaintRewriteControls()
+    {
+        bool granted = runtime.CanControlRewrites;
+        ReviewRewrite.Visibility = hadRuntime ? Visibility.Collapsed : Visibility.Visible;
+        ReviewRewrite.IsEnabled = LocalModules.IsEnabled;
+        RewriteActions.Visibility = granted ? Visibility.Visible : Visibility.Collapsed;
+        RefreshRewrite.IsEnabled = StopRewrite.IsEnabled = granted && !busy;
+        var reading = granted ? runtime.Rewrites : null;
+        ToggleRewrite.IsEnabled = granted && !busy && reading != null;
+        if (reading != null && ReferenceEquals(displayedRewrite, reading)) return;
+        displayedRewrite = reading;
+        if (reading == null)
+        {
+            ToggleRewrite.Content = "暂停重写";
+            RewriteState.Text = granted ? "重写状态未确认，请刷新命中或断开撤销。" :
+                hadRuntime ? "本次连接未授权重写。" : "仅限本地 Clash YAML 连接。普通连接不会启用重写。";
+            return;
+        }
+        ToggleRewrite.Content = reading.Enabled ? "暂停重写" : "恢复重写";
+        RewriteState.Text = $"{(reading.Enabled ? "已启用" : "已暂停")} / 本次快照 · {RuleCounts(reading.Counts)}\n" +
+            $"实际命中 / 本地映射 {reading.MapLocal} · 网址 {reading.Url} · 请求头 {reading.RequestHeaders} · 响应头 {reading.ResponseHeaders} · 响应正文 {reading.ResponseBody}";
+    }
+
+    private async void RefreshRewriteClick(object sender, RoutedEventArgs e) => await Action(runtime.RefreshRewrites);
+    private async void ToggleRewriteClick(object sender, RoutedEventArgs e) => await Action(async () =>
+    {
+        if (runtime.Rewrites is { } reading) await runtime.SetRewrites(!reading.Enabled, reading.Generation);
+    });
+    private async void StopRewriteClick(object sender, RoutedEventArgs e) => await Action(StopConnection);
 
     private sealed class RewritePanel
     {
@@ -451,7 +531,7 @@ public sealed partial class MainWindow
                 // Read-only replies carry no revision. Compare against the list still on screen.
                 var revision = ModuleRevision(await owner.ModuleRequest(ListModules));
                 if (IsCurrent())
-                    Result.Text = revision == Revision ? RewriteSummary(report, test) : "模块库已更改，请重新读取。";
+                    Result.Text = revision == Revision ? RewriteSummary(report, test, out _) : "模块库已更改，请重新读取。";
             }
             catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
                 ArgumentException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException or

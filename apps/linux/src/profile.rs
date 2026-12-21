@@ -143,6 +143,7 @@ pub(crate) mod modules {
     use super::{Arc, StoreError};
     use crate::pins::Scope;
     use cn_client::module_library::{request, REQUEST_LIMIT};
+    use cn_dataplane::runtime::ProxyRuntime;
     use serde_json::{json, Value};
 
     const INVALID: &str = "请检查模块原文、参数、序号和大小，或确认内容是否有变化。";
@@ -152,16 +153,19 @@ pub(crate) mod modules {
     pub const URL_ERROR: &str = "请输入单个不含用户信息的 HTTP(S) 地址，最多 8192 字节。";
     const REWRITE_ERROR: &str = "无法检查重写，请核对已启用的模块并重新读取。";
 
+    fn count_summary(counts: &Value) -> Option<String> {
+        Some(format!("Map Local {} │ URL {} │ 头部 {} │ 正文 {}",
+            counts["map_local"].as_u64()?, counts["url"].as_u64()?,
+            counts["header"].as_u64()?, counts["body"].as_u64()?))
+    }
+
     // Project only the protocol's numeric fields and known actions into UI text.
     fn rewrite_summary(report: &Value, test: bool) -> Option<String> {
         use std::fmt::Write;
         if report["status"] != "ok" || report["origin"] != "offline_profile" || report["applied"] != false {
             return None;
         }
-        let counts = &report["counts"];
-        let mut summary = format!("已启用模块 {} │ Map Local {} │ URL {} │ 头部 {} │ 正文 {}",
-            report["modules"].as_u64()?, counts["map_local"].as_u64()?, counts["url"].as_u64()?,
-            counts["header"].as_u64()?, counts["body"].as_u64()?);
+        let mut summary = format!("已启用模块 {} │ {}", report["modules"].as_u64()?, count_summary(&report["counts"])?);
         if !test { return Some(summary); }
         let hit = &report["match"];
         let action = hit["action"].as_str()?;
@@ -272,10 +276,14 @@ pub(crate) mod modules {
     }
 
     impl Library {
-        pub fn load(scope: Arc<Scope>, base: Arc<Vec<u8>>) -> Result<Reply, &'static str> {
+        fn open(scope: Arc<Scope>, base: Arc<Vec<u8>>) -> Result<Self, &'static str> {
             let dir = scope.module_dir(&base)?;
             let report = request(&dir, &base, LIST, None).map_err(error)?.report;
-            Ok(Reply::Listed(Arc::new(Self { scope, base, report })))
+            Ok(Self { scope, base, report })
+        }
+
+        pub fn load(scope: Arc<Scope>, base: Arc<Vec<u8>>) -> Result<Reply, &'static str> {
+            Ok(Reply::Listed(Arc::new(Self::open(scope, base)?)))
         }
 
         fn checked_dir(&self) -> Result<std::path::PathBuf, &'static str> {
@@ -285,28 +293,102 @@ pub(crate) mod modules {
             Ok(dir)
         }
 
-        pub fn rewrite(&self, url: Option<&str>) -> Result<String, &'static str> {
-            let test;
-            let raw: &[u8] = if let Some(url) = url {
+        fn inspect_rewrites(&self, url: Option<&str>) -> Result<Value, &'static str> {
+            let raw = if let Some(url) = url {
                 if url.is_empty() || url.len() > URL_LIMIT { return Err(URL_ERROR); }
-                test = serde_json::to_vec(&json!({"op":"rewrite_test", "url":url})).map_err(|_| URL_ERROR)?;
-                &test
-            } else { br#"{"op":"rewrite_inspect"}"# };
+                serde_json::to_vec(&json!({"op":"rewrite_test", "url":url})).map_err(|_| URL_ERROR)?
+            } else {
+                let revision = self.report["revision"].as_str().ok_or(CONFLICT)?;
+                serde_json::to_vec(&json!({"op":"rewrite_inspect", "revision":revision})).map_err(|_| REWRITE_ERROR)?
+            };
             let dir = self.scope.module_dir(&self.base)?;
-            let response = request(&dir, &self.base, raw, None).map_err(|err| match err {
+            let response = request(&dir, &self.base, &raw, None).map_err(|err| match err {
                 StoreError::Invalid if url.is_some() => "无法试匹配，请检查 HTTP(S) 地址、用户信息和已启用的重写规则。",
                 StoreError::Invalid | StoreError::Rejected => REWRITE_ERROR,
                 other => error(other),
             })?;
-            // The read-only response has no revision. Recheck both the source and the displayed list.
-            self.checked_dir()?;
-            rewrite_summary(&response.report, url.is_some()).ok_or(REWRITE_ERROR)
+            // Only inspection checks the list revision in the same transaction.
+            if url.is_some() { self.checked_dir()?; }
+            Ok(response.report)
+        }
+
+        pub fn rewrite(&self, url: Option<&str>) -> Result<String, &'static str> {
+            rewrite_summary(&self.inspect_rewrites(url)?, url.is_some()).ok_or(REWRITE_ERROR)
         }
 
         pub fn preview(self: Arc<Self>, change: Change, raw: Vec<u8>) -> Result<Reply, &'static str> {
             let dir = self.checked_dir()?;
             let report = request(&dir, &self.base, &raw, None).map_err(error)?.report;
             Ok(Reply::Reviewed(Arc::new(Review { library: self, change, report, raw })))
+        }
+    }
+
+    const UNAVAILABLE: &str = "无法确认本地重写状态，请检查监听并刷新。";
+
+    #[derive(Clone, Debug)]
+    pub struct SessionStatus {
+        pub enabled: bool,
+        pub generation: u64,
+        pub counts: String,
+        pub hits: String,
+    }
+
+    impl SessionStatus {
+        fn read(report: Value) -> Result<Self, &'static str> {
+            match report["status"].as_str() {
+                Some("ok") => (),
+                Some("conflict") => return Err("会话、来源或模块库已变化，请重新审阅。"),
+                Some("invalid") => return Err("重写未加载，请检查已启用模块和重写规则。"),
+                _ => return Err(UNAVAILABLE),
+            }
+            let hits = &report["hits"];
+            Ok(Self {
+                enabled: report["enabled"].as_bool().ok_or(UNAVAILABLE)?,
+                generation: report["generation"].as_u64().ok_or(UNAVAILABLE)?,
+                counts: count_summary(&report["counts"]).ok_or(UNAVAILABLE)?,
+                hits: format!("Map Local {} │ URL {} │ 请求头 {} │ 响应头 {} │ 响应正文 {}",
+                    hits["map_local"].as_u64().ok_or(UNAVAILABLE)?, hits["url"].as_u64().ok_or(UNAVAILABLE)?,
+                    hits["request_headers"].as_u64().ok_or(UNAVAILABLE)?, hits["response_headers"].as_u64().ok_or(UNAVAILABLE)?,
+                    hits["response_body"].as_u64().ok_or(UNAVAILABLE)?),
+            })
+        }
+
+        pub fn current(runtime: &ProxyRuntime) -> Result<Self, &'static str> {
+            Self::read(runtime.local_rewrite(None, &[], br#"{"op":"status"}"#))
+        }
+
+        pub fn revoke(&self, runtime: &ProxyRuntime) -> Result<Self, &'static str> {
+            let op = serde_json::to_vec(&json!({"op":"revoke", "generation":self.generation})).map_err(|_| UNAVAILABLE)?;
+            Self::read(runtime.local_rewrite(None, &[], &op))
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct SessionReview {
+        library: Library,
+        pub generation: u64,
+        pub summary: String,
+    }
+
+    impl SessionReview {
+        pub fn prepare(scope: Arc<Scope>, base: Arc<Vec<u8>>, generation: u64) -> Result<Arc<Self>, &'static str> {
+            let library = Library::open(scope, base)?;
+            let report = library.inspect_rewrites(None)?;
+            let summary = rewrite_summary(&report, false).ok_or(REWRITE_ERROR)?;
+            if ["map_local", "url", "header", "body"].iter().all(|key| report["counts"][*key] == 0) {
+                return Err("已保存并启用的模块中没有重写规则。断开后可编辑本地模块。");
+            }
+            Ok(Arc::new(Self { library, generation, summary }))
+        }
+
+        pub fn activate(&self, runtime: &ProxyRuntime, scope: &Scope, source: &Arc<Vec<u8>>) -> Result<SessionStatus, &'static str> {
+            if self.library.scope.as_ref() != scope || !Arc::ptr_eq(&self.library.base, source) { return Err(CONFLICT); }
+            let dir = scope.module_dir(source)?;
+            // The runtime checks the exact list revision under the module store lock.
+            let revision = self.library.report["revision"].as_str().ok_or(CONFLICT)?;
+            let op = serde_json::to_vec(&json!({"op":"activate", "generation":self.generation, "revision":revision}))
+                .map_err(|_| UNAVAILABLE)?;
+            SessionStatus::read(runtime.local_rewrite(Some(&dir), source, &op))
         }
     }
 

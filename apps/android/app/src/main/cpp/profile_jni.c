@@ -263,6 +263,20 @@ JNIEXPORT jbyteArray JNICALL METHOD(localDnsQuery)(JNIEnv *env, jobject self, jl
     release(env, query);
     return result(env, json);
 }
+JNIEXPORT jbyteArray JNICALL METHOD(localRewrite)(JNIEnv *env, jobject self, jlong h, jbyteArray directory,
+                                                  jbyteArray profile, jbyteArray operation) {
+    if (!h || (!!directory != !!profile)) return NULL;
+    Bytes op = borrow(env, operation, 4096);
+    Bytes dir = op.ptr && directory ? borrow(env, directory, 4096) : (Bytes){0};
+    Bytes base = dir.ptr ? borrow(env, profile, CN_MAX_PROFILE_BYTES) : (Bytes){0};
+    char *json = op.ptr && (!directory || base.ptr)
+        ? cn_runtime_rewrite_json((CNRuntimeHandle *)(intptr_t)h, dir.ptr, dir.len,
+                                  base.ptr, base.len, op.ptr, op.len) : NULL;
+    release(env, base);
+    release(env, dir);
+    release(env, op);
+    return result(env, json);
+}
 JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile,
                                           jboolean dnsEnabled, jint listenPort, jbyteArray selections) {
     if (listenPort < 0 || listenPort > UINT16_MAX) return 0;
