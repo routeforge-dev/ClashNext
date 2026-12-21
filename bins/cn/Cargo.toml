@@ -12,7 +12,7 @@ direct_edition = ["cn-dataplane/direct_edition", "tokio/signal"]
 tempfile.workspace = true
 chrono.workspace = true
 clap.workspace = true
-cn-client = { workspace = true, features = ["subscription-fetch", "profile-store"] }
+cn-client = { workspace = true, features = ["subscription-fetch", "remote-modules"] }
 cn-dataplane.workspace = true
 cn-dns.workspace = true
 cn-ir.workspace = true

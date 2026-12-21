@@ -79,6 +79,15 @@ at most once per request. These counters do not include offline previews, TUN
 packets or TLS traffic. A match without a change does not count as a header or
 body edit. No request URL, target, rule, local path or response text is returned.
 
+### Explicit HTTPS module review
+
+Use `cn module library --allow-remote --profile BASE.yaml --state-dir PRIVATE_DIR` with one JSON operation on stdin, or `cn_module_remote_json` on a blocking host worker. Neither the offline library nor a subscription can request a download. Do not log or persist the URL.
+
+- `{"op":"remote_add","url":"https://modules.example.com/one.sgmodule"}` adds a disabled module. `remote_update` requires a zero-based `index`, preserves the switch and replaces the source and arguments. Both accept the same optional `arguments` pairs as local imports. Supply the URL again for each update.
+- One user action authorizes one direct HTTPS GET. Use a canonical URL up to 8192 bytes, with a public DNS name on default port 443, no user information, query or fragment. All resolved addresses must be public. No redirect, proxy, cookies or credentials. The response must be HTTP 200, unencoded UTF-8, at most 1 MiB. Timeout: 20 seconds including resolution.
+- Review `entries[].remote_host`, `digest` (content SHA-256), enabled state and conflicts. Only the hostname is retained as provenance, not the URL path. Confirm with the identical request and reviewed revision. This downloads again; a changed URL, body, arguments, base or collection invalidates the review even when the module is disabled. Failures leave the previous collection intact.
+- Listing, toggling, reordering, rendering and rollback remain offline. Local replacement removes the remote origin. Saving does not change an active session, grant script access or authorize decryption.
+
 ### Offline module review
 
 For a persistent local collection, use `cn module library --profile BASE.yaml --state-dir PRIVATE_DIR` and pipe one JSON request to stdin. Use an existing private absolute directory per collection, never the source subscription directory. Each `modules.json` holds the current and previous collections, not the base profile. Treat module text and arguments as private. The library accepts explicit local imports, not URLs or permissions.

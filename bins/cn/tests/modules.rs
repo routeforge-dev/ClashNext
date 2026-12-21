@@ -22,6 +22,31 @@ const SURGE_MODULE: &str = "#!name=Block sample ads\n#!arguments=policy:REJECT\n
 const EGERN_MODULE: &str = "name: Route video\nrules:\n  - domain_suffix:\n      match: video.example\n      policy: DIRECT\n";
 
 #[test]
+fn remote_library_grant_is_explicit_single_purpose_and_redacted() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    fs::write(&profile, PROFILE).unwrap();
+    for (grant, raw) in [
+        (false, r#"{"op":"remote_add","url":"https://private.example/secret"}"#),
+        (true, r#"{"op":"remote_add","url":"http://private.example/secret"}"#),
+        (true, r#"{"op":"remote_update","index":0,"url":"https://private.example/m?secret"}"#),
+        (true, r#"{"op":"list"}"#),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["module", "library", "--profile"]).arg(&profile).arg("--state-dir").arg(dir.path());
+        if grant { cmd.arg("--allow-remote"); }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(raw.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(error.contains("module library: Invalid") && !error.contains("private.example") && !error.contains("secret"));
+        assert!(!dir.path().join("modules.json").exists());
+    }
+}
+
+#[test]
 fn library_reviews_are_private_ordered_and_reversible_across_processes() {
     use serde_json::json;
     use std::{io::Write, process::Stdio};
