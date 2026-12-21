@@ -422,6 +422,50 @@ http-response ^https://a.test/end json-del /private
     }
 
     #[test]
+    fn remote_module_rejection_keeps_the_saved_library_and_rollback_offline() {
+        use crate::profile::modules::{Change::*, Library, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("base.yaml");
+        let base = Arc::new(profile::DEFAULT.to_vec());
+        fs::write(&path, &*base).unwrap();
+        let scope = Arc::new(Scope::in_dir(Kind::File, Some(&path), dir.path()).unwrap());
+        let file = scope.module_dir(&base).unwrap().join("modules.json");
+        let Reply::Listed(empty) = Library::load(scope, base.clone()).unwrap() else { panic!() };
+        let raw = Add.raw("[Rule]\nDOMAIN,offline.test,DIRECT", "").unwrap();
+        let Reply::Reviewed(add) = empty.preview(Add, raw).unwrap() else { panic!() };
+        let Reply::Listed(saved) = add.confirm().unwrap() else { panic!() };
+        let before = fs::read(&file).unwrap();
+        // Exercise the client boundary even if a caller bypasses the form's scheme check.
+        let raw = br#"{"op":"remote_update","index":0,"url":"http://127.0.0.1/private","arguments":[["key","sensitive"]]}"#;
+        let note = saved.clone().preview(RemoteUpdate(0), raw.to_vec()).unwrap_err();
+        for private in ["127.0.0.1", "private", "sensitive"] { assert!(!note.contains(private)); }
+        assert!(fs::read(&file).unwrap() == before);
+        let Reply::Reviewed(undo) = saved.preview(Rollback, Rollback.raw("", "").unwrap()).unwrap() else { panic!() };
+        let Reply::Listed(restored) = undo.confirm().unwrap() else { panic!() };
+        assert!(restored.report["entries"].as_array().unwrap().is_empty());
+        assert!(fs::read(path).unwrap() == *base);
+    }
+
+    #[test]
+    fn remote_module_input_rejects_unsafe_urls_and_replaces_arguments() {
+        use crate::profile::modules::{Change::*, URL_LIMIT};
+        let url = "https://modules.test/a";
+        let limit = format!("{url}{}", "a".repeat(URL_LIMIT - url.len()));
+        assert!(RemoteAdd.raw(&limit, "").is_ok());
+        for bad in ["http://modules.test/private", "https://modules.test/a?private", "https://modules.test/a#private",
+            &format!("{limit}界")] {
+            assert!(!RemoteAdd.raw(bad, "").unwrap_err().contains("private"));
+        }
+        assert!(!RemoteUpdate(0).raw(url, "private").unwrap_err().contains("private"));
+        let add = RemoteAdd.raw(url, r#"[["policy","DIRECT"]]"#).unwrap();
+        let update = RemoteUpdate(3).raw(url, "").unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&add).unwrap(),
+            serde_json::json!({"op":"remote_add", "url":url, "arguments":[["policy","DIRECT"]]}));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&update).unwrap(),
+            serde_json::json!({"op":"remote_update", "index":3, "url":url, "arguments":[]}));
+    }
+
+    #[test]
     fn local_module_review_binds_source_collection_and_private_render_without_live_edits() {
         use crate::profile::modules::{Change::*, Library, Reply, Review};
         let dir = tempfile::tempdir().unwrap();
