@@ -46,6 +46,10 @@ public sealed class Runtime : IDisposable
     public record TunReading(uint Index, ulong Received, ulong Sent, ulong Dropped);
     public TunReading? Tun { get; private set; }
     public bool TunActive => Running && Tun != null;
+    public sealed class TunRouteException : InvalidOperationException
+    {
+        internal TunRouteException(string reason) : base(reason) { }
+    }
     public static string? TunUnavailable(bool sandbox = false)
     {
         try
@@ -155,11 +159,18 @@ public sealed class Runtime : IDisposable
         if (enableDns && !tun) start.ArgumentList.Add("--enable-dns");
         try
         {
-            using var trusted = tun ? WintunTrust.Open() : null;
             using var pinnedProfile = tun || PersistMode ? File.OpenRead(Path.GetFullPath(profile)) : null;
             using var pinnedSettings = (tun || PersistMode) && settingsFile != null ? File.OpenRead(Path.GetFullPath(settingsFile)) : null;
-            int? expectedPort = port ?? (settingsFile == null ? null :
-                int.TryParse(DnsOverrides.Load(settingsFile).Read("mixed-port"), out int savedPort) ? savedPort : null);
+            var settings = settingsFile != null && (tun || port == null) ? DnsOverrides.Load(settingsFile) : null;
+            if (tun)
+            {
+                // Recompose under the same read shares held through startup, even for non-UI callers.
+                var composed = await CnTool.Compose(pinnedProfile!.Name, format, settings?.Encode() ?? "{}"u8.ToArray());
+                if (composed.TunBlock is string reason) throw new TunRouteException(reason);
+                if (runtimeRevision != null && runtimeRevision != composed.Revision) throw new InvalidDataException();
+            }
+            using var trusted = tun ? WintunTrust.Open() : null;
+            int? expectedPort = port ?? (int.TryParse(settings?.Read("mixed-port"), out int savedPort) ? savedPort : null);
             if (tun)
             {
                 machineOwner = new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\ClashNext-Wintun", out bool first);

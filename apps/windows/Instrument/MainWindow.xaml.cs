@@ -97,6 +97,7 @@ public sealed partial class MainWindow : Window
             subscription != null ? "subscription:" + subscription.AbsoluteUri : "file:" + Path.GetFullPath(path);
         selections = new(Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(source))),
             managed ? ManagedDirectory : Path.GetDirectoryName(DnsFile)!);
+        if (reviewedHash != hash) reviewedDns = null;
         reviewedHash = hash;
         managedBase = managed ? hash.ToLowerInvariant() : null;
         connectionFailure = null;
@@ -137,10 +138,22 @@ public sealed partial class MainWindow : Window
             using var settings = File.OpenRead(DnsFile);
             RequireDnsReviewed();
             var composed = await ComposeDns(profilePath!, dns.Encode());
+            reviewedDns = composed;
+            if (tun && composed.TunBlock is string reason)
+            {
+                Notice.Text = reason;
+                return;
+            }
             if (composed.RequiresLan)
             {
-                connectionFailure = dnsSummary = LanBlocked;
+                Notice.Text = connectionFailure = LanBlocked;
                 return;
+            }
+            if (tun)
+            {
+                // Keep a working Mixed session and the reviewed files intact until confirmation.
+                if (!await ConfirmTun()) return;
+                if (hadRuntime) await StopConnection();
             }
             await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
                 settings.Name, composed.Revision,
@@ -148,7 +161,6 @@ public sealed partial class MainWindow : Window
             DnsListen.IsChecked = false;
             savedMode = runtime.ReviewedMode;
             Modes.SelectedItem = savedMode!.Value;
-            dnsSummary = composed.Summary;
             DnsNote.Text = "";
             hadRuntime = true;
             if (revision != null) await PaintManaged();
@@ -202,26 +214,27 @@ public sealed partial class MainWindow : Window
     private async Task ProbeTun() => tunReason = await Task.Run(() => Runtime.TunUnavailable());
     internal bool CanToggleProxy => !busy && !smoke && !runtime.TunActive;
     internal bool CanToggleTun => !busy && !smoke && !DnsDirty && !dnsUnreadable && (runtime.TunActive ||
-        (profilePath != null && tunReason == null && !guard.Active && !GuardClient.Pending));
+        (profilePath != null && reviewedDns?.TunBlock == null && tunReason == null && !guard.Active && !GuardClient.Pending));
     internal string TunTitle => runtime.TunActive ? "关闭 TUN，切回本地端口" :
         smoke ? "TUN / 隔离模式" : guard.Active || GuardClient.Pending ? "TUN / 请先恢复系统代理" :
-        tunReason != null ? "TUN / 不可用" : "启用 TUN / 双栈";
+        reviewedDns?.TunBlock != null ? "TUN / 请检查路由设置" : tunReason != null ? "TUN / 不可用" : "启用 TUN / 双栈";
+    private async Task<bool> ConfirmTun()
+    {
+        if (smoke) return false;
+        await ProbeTun();
+        if (tunReason != null || guard.Active || GuardClient.Pending || quitting) return false;
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+            Title = "本次连接启用 Wintun？", Content = "将重新连接，接管 IPv4 和 IPv6 默认流量，并为临时网卡配置 DNS。更具体的网络路由仍然优先。断开或退出时移除临时网卡。",
+            PrimaryButtonText = "启用 TUN", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary && !quitting;
+    }
     internal async void ToggleTun(object sender, RoutedEventArgs e)
     {
         if (!CanToggleTun) return;
         await Action(async () =>
         {
             bool enable = !runtime.TunActive;
-            if (enable)
-            {
-                await ProbeTun();
-                if (tunReason != null || guard.Active || GuardClient.Pending) return;
-                var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-                    Title = "本次连接启用 Wintun？", Content = "将重新连接，接管 IPv4 和 IPv6 默认流量，并为临时网卡配置 DNS。更具体的网络路由仍然优先。断开或退出时移除临时网卡。",
-                    PrimaryButtonText = "启用 TUN", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary || quitting) return;
-            }
-            if (hadRuntime) await StopConnection();
+            if (!enable) await StopConnection();
             await RestartForTun(enable);
         });
     }
@@ -229,9 +242,15 @@ public sealed partial class MainWindow : Window
     {
         connectionFailure = null;
         try { await StartVerified(smoke, enable); }
-        catch (Exception error) when (Lossy(error)) { connectionFailure = LossyStartNotice; }
+        catch (Runtime.TunRouteException error) { Notice.Text = error.Message; }
+        catch (Exception error) when (Lossy(error)) { Notice.Text = connectionFailure = LossyStartNotice; }
         catch
         {
+            if (enable && hadRuntime && !runtime.TunActive)
+            {
+                Notice.Text = "无法核对 TUN 配置，请断开后重新读取配置和本机偏好。";
+                return;
+            }
             runtime.Dispose(); hadRuntime = false; sample = null;
             connectionFailure = enable ? "Wintun 未启动，请检查驱动、权限及路由。" : "本地内核未启动。";
             await ProbeTun(); Paint();
@@ -353,6 +372,7 @@ public sealed partial class MainWindow : Window
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
+        if (!runtime.TunActive && reviewedDns?.TunBlock is string reason) Integration.Text += "\n" + reason;
         string state = live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接";
         string scope = runtime.TunActive ? "TUN / 双栈" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
         if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
@@ -437,7 +457,7 @@ public sealed partial class MainWindow : Window
             var next = dns.WithMode(mode);
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
-            dnsSummary = check.Summary;
+            reviewedDns = check;
             Modes.SelectedItem = mode;
             ModeMessage = check.RequiresLan ? "已保存。" + LanBlocked : "已保存，下次连接生效。";
         }

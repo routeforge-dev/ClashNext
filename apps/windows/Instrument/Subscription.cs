@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using ClashNext.Windows;
+using static ClashNext.Windows.CnTool;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;

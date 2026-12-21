@@ -1,12 +1,11 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Text.Json.Nodes;
-using System.Threading;
 using System.Threading.Tasks;
 using ClashNext.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using static ClashNext.Windows.CnTool;
 using static ClashNext.Windows.Presentation;
 
 namespace ClashNext.Instrument;
@@ -167,53 +166,7 @@ public sealed partial class MainWindow
 
     private const string LossyNotice = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。";
     // Every other tool failure carries the default message, so existing handlers see the same exception type.
-    private static bool Lossy(Exception error) => error is InvalidDataException && error.Message == LossyNotice;
-
-    // Stderr may name local paths. Only whether it carries the fixed refusal text leaves this method.
-    // The text is fixed by docs/CLIENT-CONTRACT.md.
-    private static async Task<bool> RefusedAsLossy(Stream errors, CancellationToken token)
-    {
-        var kept = new byte[4096]; var buffer = new byte[4096]; int used = 0, count;
-        while ((count = await errors.ReadAsync(buffer, token)) > 0)
-        {
-            int take = Math.Min(count, kept.Length - used);
-            Buffer.BlockCopy(buffer, 0, kept, used, take); used += take;
-        }
-        return System.Text.Encoding.ASCII.GetString(kept, 0, used)
-            .Contains("profile cannot be converted without loss", StringComparison.Ordinal);
-    }
-
-    private static async Task<JsonObject> ToolInput(byte[]? input, params string[] arguments)
-    {
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
-        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = input != null,
-          RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in arguments) start.ArgumentList.Add(arg);
-        using var child = Process.Start(start) ?? throw new IOException();
-        var seconds = arguments is ["module", "library", .., "--allow-remote"] ? 45 : 15;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        var errors = RefusedAsLossy(child.StandardError.BaseStream, timeout.Token);
-        try
-        {
-            if (input != null)
-            {
-                await child.StandardInput.BaseStream.WriteAsync(input, timeout.Token);
-                child.StandardInput.Close();
-            }
-            using var output = new MemoryStream(); var buffer = new byte[8192]; int count;
-            while ((count = await child.StandardOutput.BaseStream.ReadAsync(buffer, timeout.Token)) > 0)
-            {
-                // Runtime returns a JSON-escaped copy of up to 8 MiB of UTF-8 plus metadata.
-                int limit = arguments is ["profile", "runtime", ..] ? 52 : 8;
-                if (output.Length + count > limit * 1024 * 1024) throw new InvalidDataException();
-                output.Write(buffer, 0, count);
-            }
-            await child.WaitForExitAsync(timeout.Token); bool lossy = await errors;
-            if (child.ExitCode != 0) throw lossy ? new InvalidDataException(LossyNotice) : new InvalidDataException();
-            output.Position = 0; return JsonNode.Parse(output)!.AsObject();
-        }
-        finally { if (!child.HasExited) child.Kill(true); }
-    }
+    private static bool Lossy(Exception error) => error is InvalidDataException && error.Message == LossyRefusal;
 
     private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null,
         bool editing = false, Uri? subscription = null, string? restoredRevision = null)
@@ -244,10 +197,10 @@ public sealed partial class MainWindow
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
         }
         var composed = await ComposeDns(path, dns.Encode());
-        if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary + "\n" + composed.Summary)) return false;
+        if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary + "\n" + composed.Description)) return false;
         var inherited = editing ? managedBase : null;
         await PickProfile(path, requiredHash: restoredRevision, subscription: subscription, editing: editing);
-        dnsSummary = composed.Summary;
+        reviewedDns = composed;
         if (inherited != null && !IsManaged(path))
         {
             managedBase = inherited;

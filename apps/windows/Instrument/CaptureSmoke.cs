@@ -38,6 +38,7 @@ public sealed partial class MainWindow
             var original = await ReadSource();
             await ExerciseDnsSettings();
             await ExerciseLocalSettings();
+            await ExerciseTunRoutes();
             await ExerciseLanAccess();
             await ExerciseLossyConversion();
             var check = await ComposeDns(ManagedPath, dns.Encode());
@@ -45,7 +46,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException("DNS override changed the reviewed source or was ignored");
             await ExerciseDnsQueries();
             if (DnsSave.IsEnabled || DnsUpstream.IsEnabled || DnsClear.IsEnabled || DnsExcludeSimple.IsEnabled ||
-                !DnsStatus.Text.Contains("已生效") || dnsSummary != check.Summary)
+                !DnsStatus.Text.Contains("已生效") || DnsSummary != check.Summary)
                 throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
             await SwitchMode("direct");
             if (HeroMode.Text != "DIRECT" || !QuickSaveMode.IsEnabled || dns.Mode != null ||
@@ -249,12 +250,16 @@ public sealed partial class MainWindow
             await PreviewLocalDraft();
             if (!DnsNote.Text.Contains("合成候选") || !dns.Matches(DnsFile) || !DnsDirty || runtime.Running || guard.Active)
                 throw new InvalidDataException($"Preview failed or applied: {key}");
+            if (key == "tun.auto-route" && (!DnsNote.Text.Contains("无法启用 TUN") || !DnsNote.Text.Contains("true")))
+                throw new InvalidDataException("Disabled auto-route preview did not explain repair");
             await CommitDns(DnsKey, DnsUpstream.Text);
             LoadDns();
             PaintControls();
             if (DnsDirty || !DnsClear.IsEnabled || DnsUpstream.Text != value || dns.Ipv6 != false ||
                 (LocalChoice.Visibility == Visibility.Visible && (string?)LocalChoice.SelectedItem != value))
                 throw new InvalidDataException($"Local setting not restored: {key}");
+            if (key == "tun.strict-route" && (!TunAvailability.Text.Contains("tun.auto-route") || !Run.IsEnabled))
+                throw new InvalidDataException("Reload lost the first disabled route or blocked Mixed");
         }
         Select("tun.mtu");
         DnsUpstream.Text = "9001";
@@ -276,6 +281,41 @@ public sealed partial class MainWindow
         }
         if (!before.Matches(DnsFile) || guard.Active || runtime.Running) throw new InvalidDataException("Local edits changed unrelated settings");
         Console.WriteLine("local-overrides: nine previews, saves, reloads and resets; conflict refused; takeover restored without authorization");
+    }
+
+    private async Task ExerciseTunRoutes()
+    {
+        var before = dns;
+        var path = Path.Combine(smokeDirectory, "routes.yaml");
+        const string key = "tun.strict-route";
+        var source = await ReadSource() + "\ntun:\n  strict-route: false\n";
+        await File.WriteAllTextAsync(path, source, StrictUtf8);
+        if (!await Preview(path, confirm: summary => Task.FromResult(summary.Contains(key) && summary.Contains("已关闭"))))
+            throw new InvalidDataException("Profile review missed inherited strict-route");
+        await Action(StartConnection);
+        if (!runtime.Running || runtime.TunActive || !Integration.Text.Contains(key) || !TunAvailability.Text.Contains(key))
+            throw new InvalidDataException("TUN restriction blocked Mixed or disappeared from takeover status");
+        int pid = runtime.Pid;
+        await Action(() => RestartForTun(true));
+        if (!Notice.Text.Contains(key) || !Notice.Text.Contains("true") || !runtime.Running || runtime.Pid != pid ||
+            runtime.TunActive || guard.Active || !before.Matches(DnsFile))
+            throw new InvalidDataException("TUN refusal disrupted the live Mixed session");
+        await StopConnection();
+        OpenPage(5);
+        DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
+        LocalChoice.SelectedItem = "true";
+        await PreviewLocalDraft();
+        if (!DnsNote.Text.Contains("开启") || DnsNote.Text.Contains("无法启用 TUN") || !before.Matches(DnsFile))
+            throw new InvalidDataException("Local true preview did not clear the inherited restriction");
+        await SaveLocalDraft();
+        if (dns.Read(key) != "true" || !DnsNote.Text.Contains("单独确认") || TunAvailability.Text.Contains(key) ||
+            runtime.Running || guard.Active) throw new InvalidDataException("Saving route eligibility authorized takeover");
+        await CommitDns(key, null);
+        if (!DnsNote.Text.Contains("跟随订阅") || !TunAvailability.Text.Contains(key) || !before.Matches(DnsFile) ||
+            await File.ReadAllTextAsync(path) != source) throw new InvalidDataException("Reset lost inherited TUN refusal");
+        if (!await Preview(ManagedPath, confirm: _ => Task.FromResult(true)) || reviewedDns?.TunBlock != null)
+            throw new InvalidDataException("Route refusal persisted after selecting a compatible profile");
+        Console.WriteLine("tun-route-ui: inherited refusal, Mixed preserved, local preview, explicit repair and reset without takeover");
     }
 
     private async Task ExerciseLanAccess()
