@@ -25,6 +25,7 @@ internal object NativeProfile {
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun moduleLibrary(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
+    external fun moduleRemote(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
     external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?
     external fun fields(profile: ByteArray, offset: Int): ByteArray?
     external fun patch(profile: ByteArray, key: ByteArray, value: ByteArray): ByteArray?
@@ -249,15 +250,21 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision, old.sourceId, old.managedSourceId) to diff
 }
 
+private val moduleHost = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}")
+
 internal class ModuleRow(row: JSONObject, val index: Int) {
     val enabled = row.get("enabled") as Boolean
     val digest = (row.get("digest") as String).also { require(it.matches(Regex("[0-9a-f]{64}"))) }
+    val remoteHost = if (row.isNull("remote_host")) null else (row.get("remote_host") as String).also {
+        require(it.length <= 253 && it.matches(moduleHost))
+    }
     val summary: String
     init {
         require(row.get("index") == index)
         val deferred = row.getJSONObject("deferred")
         val skipped = deferred.keys().asSequence().sumOf { deferred.getInt(it) }
-        summary = "规则 ${row.getInt("rules")} / 主机 ${row.getInt("hosts")} / 参数 ${row.getInt("arguments")}\n" +
+        val origin = if (remoteHost == null) "" else "来源 / $remoteHost\nSHA-256 / $digest\n"
+        summary = origin + "规则 ${row.getInt("rules")} / 主机 ${row.getInt("hosts")} / 参数 ${row.getInt("arguments")}\n" +
             "重复规则 ${row.getInt("duplicate_rule_selectors")} / 主机覆盖 ${row.getInt("host_overrides")}\n" +
             "未生效段 ${deferred.length()}（$skipped 项） / 未授权 MITM 域名 ${row.getInt("mitm_hostnames")}"
     }
@@ -270,9 +277,12 @@ internal class ModuleList(report: JSONObject) {
 }
 
 internal class ModuleReview(val library: ModuleLibrary, val request: ByteArray, val title: String,
-                            val render: Boolean, val result: ModuleList)
+                            val render: Boolean, val result: ModuleList, val remoteIndex: Int? = null)
 
-internal fun moduleImport(index: Int?, source: String, parameters: String): JSONObject {
+internal fun moduleImport(index: Int?, source: String, parameters: String, remote: Boolean = false): JSONObject {
+    if (remote && (source.length !in 1..8192 || source.encodeToByteArray(throwOnInvalidSequence = true).size > 8192)) {
+        throw InputFailure("HTTPS 地址长度应为 1 至 8192 字节。")
+    }
     val args = JSONArray()
     for (line in parameters.lineSequence()) {
         if (line.isBlank()) continue
@@ -280,8 +290,9 @@ internal fun moduleImport(index: Int?, source: String, parameters: String): JSON
         require(split > 0)
         args.put(JSONArray().put(line.substring(0, split).trim()).put(line.substring(split + 1)))
     }
-    return JSONObject().put("op", if (index == null) "add" else "update").put("index", index)
-        .put("source", source).put("arguments", args)
+    val op = if (index == null) "add" else "update"
+    return JSONObject().put("op", if (remote) "remote_$op" else op).put("index", index)
+        .put(if (remote) "url" else "source", source).put("arguments", args)
 }
 
 private fun JSONObject.number(key: String) = (get(key) as Int).also { require(it >= 0) }
@@ -359,15 +370,18 @@ internal class ModuleLibrary(root: File, val profile: Profile) {
         location = dir.path.encodeToByteArray(throwOnInvalidSequence = true)
     }
 
-    private fun call(request: ByteArray, revision: String?, status: String): JSONObject {
-        val bytes = checkNotNull(NativeProfile.moduleLibrary(location, base, request, revision?.encodeToByteArray()))
+    private fun call(request: ByteArray, revision: String?, status: String, remote: Boolean = false): JSONObject {
+        val expected = revision?.encodeToByteArray()
+        val bytes = checkNotNull(if (remote) NativeProfile.moduleRemote(location, base, request, expected)
+            else NativeProfile.moduleLibrary(location, base, request, expected))
         val report = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
         when (report.optString("status")) {
             "conflict" -> throw SettingsConflict()
             "busy" -> throw InputFailure("模块库正在写入，请稍后重新读取。")
             "io" -> throw InputFailure("无法读写本机模块库，请检查存储空间。")
             status -> check(report.get("applied") == false && report.has("profile") == (status == "rendered"))
-            else -> throw InputFailure("模块、参数或操作无效，请核对内容并重新读取。")
+            else -> throw InputFailure(if (remote) "下载或校验失败，请核对 HTTPS 地址、网络和参数后重新预览。"
+                else "模块、参数或操作无效，请核对内容并重新读取。")
         }
         if (revision != null) check(report.get("revision") == revision)
         return report
@@ -397,18 +411,30 @@ internal class ModuleLibrary(root: File, val profile: Profile) {
         return rewriteSummary(report, url != null)
     }
 
-    fun preview(before: ModuleList, operation: JSONObject, title: String): ModuleReview {
+    fun preview(before: ModuleList, operation: JSONObject, title: String, remote: Boolean = false): ModuleReview {
+        val op = operation.getString("op")
+        val target = if (!remote) null else when (op) {
+            "remote_add" -> before.entries.size
+            "remote_update" -> operation.getInt("index").also { require(it in before.entries.indices) }
+            else -> error("Invalid remote operation")
+        }
         val request = operation.toString().encodeToByteArray(throwOnInvalidSequence = true)
         require(request.size in 1..2 * 1024 * 1024)
         if (list().revision != before.revision) throw SettingsConflict()
-        val result = ModuleList(call(request, null, "preview"))
+        val result = ModuleList(call(request, null, "preview", remote))
         if (list().revision != before.revision) throw SettingsConflict()
-        return ModuleReview(this, request, title, operation.getString("op") == "render", result)
+        if (target != null) {
+            val row = result.entries[target]
+            require(row.remoteHost != null && row.remoteHost == Uri.parse(operation.getString("url")).host)
+            require(row.enabled == (before.entries.getOrNull(target)?.enabled ?: false))
+        }
+        return ModuleReview(this, request, title, op == "render", result, target)
     }
 
     fun confirm(review: ModuleReview): ByteArray? {
         require(review.library === this)
-        val report = call(review.request, review.result.revision, if (review.render) "rendered" else "saved")
+        val report = call(review.request, review.result.revision, if (review.render) "rendered" else "saved",
+            remote = review.remoteIndex != null)
         if (!review.render) return null
         return (report.get("profile") as String).encodeToByteArray(throwOnInvalidSequence = true)
             .also { require(it.size in 1..LIMIT) }
@@ -954,7 +980,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             } catch (e: CancellationException) { throw e }
             catch (_: SettingsConflict) {
                 moduleReview = null
-                feedback = "配置或模块版本已变化，请重新读取后再确认。"
+                feedback = "配置、模块库或下载内容已变化，请重新读取并预览。"
             } catch (e: InputFailure) { feedback = e.feedback }
             catch (_: Exception) { feedback = "无法校验模块或参数，请重新读取模块库。" }
         }
@@ -1009,24 +1035,36 @@ internal class ProfileInspector internal constructor(application: Application, p
         return session.activateRewrite(review)
     }
 
-    fun previewModule(before: ModuleList, title: String, operation: () -> JSONObject) {
+    fun previewModule(before: ModuleList, title: String, remote: Boolean = false, operation: () -> JSONObject) {
         val library = moduleLibrary ?: return
         if (before !== modules || moduleReview != null) return
         moduleWork(library.profile) {
+            if (library !== moduleLibrary || before !== modules) return@moduleWork
             val request = operation()
-            moduleReview = withContext(Dispatchers.IO) { library.preview(before, request, title) }
-            feedback = "请核对操作和处理后的模块顺序。"
+            if (remote) feedback = "正在下载并校验模块…"
+            val review = withContext(Dispatchers.IO) {
+                val preview = library.preview(before, request, title, remote)
+                if (remote) checkManagedVersion(library.profile)
+                preview
+            }
+            if (library !== moduleLibrary || before !== modules || library.profile !== connectableProfileIgnoringBusy()) return@moduleWork
+            moduleReview = review
+            feedback = if (remote) "请核对来源、摘要、启用状态和冲突。" else "请核对操作和处理后的模块顺序。"
         }
     }
 
     fun confirmModule(edit: ModuleReview) {
-        if (edit !== moduleReview || edit.library !== moduleLibrary) return
+        if (busy || edit !== moduleReview || edit.library !== moduleLibrary) return
         val source = edit.library.profile
+        moduleReview = null
         moduleWork(source) {
-            moduleReview = null
+            if (edit.library !== moduleLibrary || source !== connectableProfileIgnoringBusy()) return@moduleWork
+            if (edit.remoteIndex != null) feedback = "正在再次下载并核对预览…"
             val bytes = withContext(Dispatchers.IO) { edit.library.confirm(edit) }
             if (bytes == null) {
-                modules = withContext(Dispatchers.IO) { edit.library.list() }
+                val updated = withContext(Dispatchers.IO) { edit.library.list() }
+                if (edit.library !== moduleLibrary) return@moduleWork
+                modules = updated
                 feedback = "模块库已保存，当前配置未改变。"
             } else {
                 if (source.bytes.contentEquals(bytes)) throw InputFailure("生成结果与当前配置相同。")
