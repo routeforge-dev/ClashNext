@@ -1844,21 +1844,21 @@ struct Index {
       Detail({ value: '仅限 HTTPS 公网域名，端口 443，最多 8192 字节。地址不能包含凭据、查询或片段。地址不会保存。' })
       TextInput({ text: this.moduleSource, placeholder: 'HTTPS 模块地址' })
         .fieldStyle().type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
-        .accessibilityText('远程模块 HTTPS 地址').privacySensitive(true).enabled(!this.busy)
+        .accessibilityText('远程模块 HTTPS 地址').enabled(!this.busy)
         .onChange((text: string) => {
           if (this.moduleRemote && !this.remoteReview && !this.busy) this.moduleSource = text;
         })
     } else {
       TextArea({ text: this.moduleSource, placeholder: 'Surge 或 Egern 模块原文，最多 1 MiB' })
         .width('100%').height(200).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-        .accessibilityText('本地模块原文').enableAutoFill(false).copyOption(CopyOptions.InApp).privacySensitive(true)
+        .accessibilityText('本地模块原文').enableAutoFill(false).copyOption(CopyOptions.InApp)
         .onChange((text: string) => {
           if (this.moduleForm && !this.moduleRemote && !this.modulePreview) this.moduleSource = text;
         })
     }
     TextArea({ text: this.moduleArgs, placeholder: '可选参数，每行一组：名称=值' })
       .width('100%').height(96).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-      .accessibilityText('模块参数').enableAutoFill(false).copyOption(CopyOptions.InApp).privacySensitive(true)
+      .accessibilityText('模块参数').enableAutoFill(false).copyOption(CopyOptions.InApp)
       .enabled(!this.busy).onChange((text: string) => {
         if (this.moduleForm && !this.modulePreview && !this.remoteReview && !this.busy) this.moduleArgs = text;
       })
