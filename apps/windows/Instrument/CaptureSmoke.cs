@@ -718,6 +718,7 @@ public sealed partial class MainWindow
         try { await ModuleRequest(add, stale); throw new Exception("Stale module token accepted"); }
         catch (InvalidDataException) { }
         await Save("enable");
+        await ExerciseRemoteModules(fixture);
         await Save("update", text: source + "\n", args: "policy=REJECT");
         await Save("add", text: "[Rule]\nDOMAIN,other.example,DIRECT");
         await Save("move", 1);
@@ -780,6 +781,67 @@ public sealed partial class MainWindow
         catch (EndOfStreamException) { }
         if (runtime.Running || runtime.CanControlRewrites) throw new InvalidDataException("Stale grant retained");
         await ExerciseRewriteSession();
+    }
+
+    private async Task ExerciseRemoteModules(string fixture)
+    {
+        var original = await ReadSource();
+        var report = await ModuleRequest(ListModules);
+        var revision = ModuleRevision(report);
+        var entries = report["entries"]!.AsArray();
+        var form = new RemoteModulePanel();
+        form.Arguments.Text = "policy=private-value";
+        foreach (var invalid in new[] { "http://modules.example/private", "https://private@modules.example/path",
+            "https://modules.example:8443/path", "https://modules.example/path?private", "https://modules.example/path#private",
+            "https://127.0.0.1/path", "https://modules.example/" + new string('界', 2800) })
+        {
+            form.Address.Text = invalid;
+            try { form.Read("remote_add", -1, entries); throw new Exception("Invalid remote module address accepted"); }
+            catch (InvalidDataException) { }
+        }
+        form.Address.Text = "https://modules.example/private-path";
+        try { form.Read("remote_update", -1, entries); throw new Exception("Remote update without a selection"); }
+        catch (InvalidDataException) { }
+        var update = form.Read("remote_update", 0, entries);
+        var add = form.Read("remote_add", -1, new System.Text.Json.Nodes.JsonArray());
+        // Exercise the review boundary with a local report. No HTTPS fixture is sent to the CLI.
+        var row = entries[0]!;
+        row["remote_host"] = "modules.example";
+        var summary = ModuleSummary(report, update.Target);
+        if (!summary.Contains("modules.example") || !summary.Contains((string)row["digest"]!) ||
+            !summary.Contains("已开启") || !summary.Contains("重复") || !summary.Contains("覆盖") ||
+            !summary.Contains("再次下载") || summary.Contains("private") || summary.Contains("policy") || summary.Contains("https://"))
+            throw new InvalidDataException("Incomplete or unredacted remote review");
+        try { ModuleSummary(report, add.Target); throw new Exception("Remote add accepted an enabled entry"); }
+        catch (InvalidDataException) { }
+        row["enabled"] = false;
+        if (!ModuleSummary(report, add.Target).Contains("已关闭")) throw new InvalidDataException("Remote add state missing");
+        try { ModuleSummary(report, update.Target); throw new Exception("Remote update changed the switch"); }
+        catch (InvalidDataException) { }
+        row["remote_host"] = "other.example";
+        try { ModuleSummary(report, add.Target); throw new Exception("Unreviewed host accepted"); }
+        catch (InvalidDataException) { }
+        row["remote_host"] = form.Address.Text;
+        try { ModuleLabels(report); throw new Exception("URL exposed as a domain"); }
+        catch (InvalidDataException) { }
+
+        var refused = """{"op":"remote_update","index":0,"url":"http://127.0.0.1/private","arguments":[["policy","private-value"]]}"""u8.ToArray();
+        foreach (var expected in new string?[] { null, revision })
+        {
+            try { await ModuleRequest(refused, expected, allowRemote: true); throw new Exception("HTTP module accepted"); }
+            catch (InvalidDataException error) when (!error.Message.Contains("private")) { }
+        }
+        var before = selections;
+        try
+        {
+            await ReviewModules(revision, ModuleInput("disable", 0, 0, "", ""), false,
+                async _ => { await PickProfile(fixture); return true; });
+            throw new Exception("Module confirmation survived source reselection");
+        }
+        catch (InvalidOperationException) when (!ReferenceEquals(before, selections)) { }
+        if (ModuleRevision(await ModuleRequest(ListModules)) != revision || await ReadSource() != original || runtime.Running)
+            throw new InvalidDataException("Rejected module operation changed the library or profile");
+        Console.WriteLine("module-remote: URL rejection, host and digest review, switch protection, redaction, HTTP refusal, reselection and unchanged library passed");
     }
 
     private async Task ExerciseRewriteSession()
