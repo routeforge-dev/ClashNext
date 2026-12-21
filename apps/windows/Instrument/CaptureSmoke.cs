@@ -35,6 +35,7 @@ public sealed partial class MainWindow
             await ExerciseManagedUndo();
             await ExerciseExternalReplacement();
             await ExerciseManagedSelections();
+            await ExerciseLocalCertificate(theme, commit, output);
             var original = await ReadSource();
             await ExerciseDnsSettings();
             await ExerciseLocalSettings();
@@ -216,6 +217,113 @@ public sealed partial class MainWindow
         await ExpectMember("DIRECT");
         await StopConnection();
     }
+    private async Task ExerciseLocalCertificate(string theme, string commit, string output)
+    {
+        if (!smoke) throw new InvalidOperationException();
+        var directory = await Task.Run(CertificateDirectory);
+        if (Directory.Exists(directory)) throw new InvalidDataException("Certificate fixture is not isolated");
+        OpenPage(5);
+        Surface.UpdateLayout();
+        try
+        {
+            if (CertificateChange.Visibility != Visibility.Collapsed || CertificateFingerprint.Text.Length != 0)
+                throw new InvalidDataException("Certificate action offered before review");
+            await ClickAndWait(CertificateRefresh);
+            if (certificateReview?.State != "uninitialized" || CertificateChange.Visibility != Visibility.Visible)
+                throw new InvalidDataException("Empty certificate review unavailable");
+
+            bool cancelled = false;
+            await ChangeCertificate(async dialog =>
+            {
+                dialog.Opened += (_, _) => DispatcherQueue.TryEnqueue(() => dialog.Hide());
+                cancelled = await dialog.ShowAsync() == ContentDialogResult.None && dialog.DefaultButton == ContentDialogButton.Close;
+                return !cancelled;
+            });
+            if (!cancelled || (await ManageCertificate()).State != "uninitialized")
+                throw new InvalidDataException("Closing certificate creation did not cancel");
+            await ChangeCertificate(dialog => Task.FromResult(dialog.PrimaryButtonText == "确认创建"));
+            Surface.UpdateLayout();
+            if (certificateReview is not { State: "ready", Fingerprint: string original } created ||
+                CertificateFingerprint.Text != "SHA-256\n" + original || CertificateFingerprint.ActualWidth <= 0 ||
+                CertificateFingerprint.ActualTheme != Surface.RequestedTheme || CertificateChange.ActualWidth <= 0 ||
+                !CertificateStatus.Text.Contains("私钥保护") || !CertificateStatus.Text.Contains("身份校验"))
+                throw new InvalidDataException("Created identity not displayed in the requested theme");
+            await Capture(CertificatePanel, "certificate", theme, commit, output);
+
+            string prompt = "";
+            await ChangeCertificate(dialog =>
+            {
+                prompt = ((TextBlock)dialog.Content).Text;
+                return Task.FromResult(false);
+            });
+            if (!prompt.Contains(original) || !prompt.Contains("不会移除") || prompt.Contains(smokeDirectory) ||
+                await ManageCertificate() != created) throw new InvalidDataException("Revoke review or cancellation failed");
+
+            // A second process replaces the identity while the user is reading the first fingerprint.
+            CertificateSnapshot? replacement = null;
+            await ChangeCertificate(async dialog =>
+            {
+                if (!((TextBlock)dialog.Content).Text.Contains(original)) return false;
+                var revoked = await ManageCertificate(created);
+                if (revoked.State != "revoked" || revoked.Fingerprint != original) return false;
+                replacement = await ManageCertificate(revoked);
+                return true;
+            });
+            if (replacement is not { State: "ready", Fingerprint: string next } || next == original ||
+                await ManageCertificate() != replacement || !CertificateNote.Text.Contains("已变化") ||
+                CertificateFingerprint.Text != "SHA-256\n" + next || CertificateChange.Visibility != Visibility.Collapsed)
+                throw new InvalidDataException("Stale confirmation did not protect the replacement identity");
+            await ClickAndWait(CertificateRefresh);
+            await ChangeCertificate(_ =>
+            {
+                OpenPage(0);
+                OpenPage(5);
+                return Task.FromResult(true);
+            });
+            if (certificateReview != null || CertificateFingerprint.Text.Length != 0 || await ManageCertificate() != replacement)
+                throw new InvalidDataException("Expired certificate review survived navigation");
+            await ClickAndWait(CertificateRefresh);
+            await ChangeCertificate(dialog => Task.FromResult(dialog.PrimaryButtonText == "确认撤销" &&
+                ((TextBlock)dialog.Content).Text.Contains(next)));
+            if (certificateReview is not { State: "revoked" } || certificateReview.Fingerprint != next ||
+                CertificateFingerprint.Text != "SHA-256\n" + next || !CertificateStatus.Text.Contains("已撤销"))
+                throw new InvalidDataException("Revoked fingerprint not read back");
+            await ChangeCertificate(dialog => Task.FromResult(((TextBlock)dialog.Content).Text.Contains(next)));
+            if (certificateReview is not { State: "ready", Fingerprint: string renewed } || renewed == next)
+                throw new InvalidDataException("Reviewed certificate recreation failed");
+
+            var response = new System.Text.Json.Nodes.JsonObject
+            {
+                ["status"] = "ready", ["fingerprint_sha256"] = renewed, ["key_protected"] = false,
+                ["identity_valid"] = true, ["error"] = smokeDirectory, ["key"] = "private-marker"
+            };
+            foreach (var protectedKey in new[] { false, true })
+            {
+                response["key_protected"] = protectedKey;
+                response["identity_valid"] = !protectedKey;
+                RenderCertificate(CertificateSnapshot.Parse(response));
+                if (!CertificateStatus.Text.Contains("请勿信任") || (string)CertificateChange.Content != "撤销证书" ||
+                    CertificateFingerprint.Text != "SHA-256\n" + renewed || CertificateStatus.Text.Contains(smokeDirectory) ||
+                    CertificateStatus.Text.Contains("private-marker")) throw new InvalidDataException("Unsafe identity display");
+            }
+            response["fingerprint_sha256"] = "private-marker";
+            RenderCertificate(CertificateSnapshot.Parse(response));
+            if (CertificateChange.Visibility != Visibility.Collapsed || CertificateFingerprint.Text.Length != 0 ||
+                CertificateStatus.Text.Contains("private-marker")) throw new InvalidDataException("Non-fingerprint data exposed");
+            response["status"] = "revoked";
+            response["revoked_sha256"] = null;
+            RenderCertificate(CertificateSnapshot.Parse(response));
+            if (CertificateChange.Visibility != Visibility.Collapsed || !CertificateStatus.Text.Contains("无法重新创建"))
+                throw new InvalidDataException("Could recreate without the previous fingerprint");
+            Console.WriteLine($"local-certificate/{theme}: cancel, create, replacement conflict, revoke, recreate and privacy passed");
+        }
+        finally
+        {
+            OpenPage(0);
+            await Task.Run(() => { if (Directory.Exists(directory)) Directory.Delete(directory, true); });
+        }
+    }
+
     private async Task ExerciseLocalSettings()
     {
         OpenPage(5);
@@ -919,10 +1027,10 @@ public sealed partial class MainWindow
             !RewriteState.Text.Contains("实际命中 / 本地映射 0") || !StopRewrite.IsEnabled)
             throw new InvalidDataException("Unconfirmed rewrite startup");
         await Request(true);
-        await ClickRewriteButton(RefreshRewrite);
+        await ClickAndWait(RefreshRewrite);
         if (!RewriteState.Text.Contains("实际命中 / 本地映射 1") || RewriteState.Text.Contains("private"))
             throw new InvalidDataException("Incorrect live hit count");
-        await ClickRewriteButton(ToggleRewrite);
+        await ClickAndWait(ToggleRewrite);
         if (runtime.Rewrites is not { Enabled: false } || !RewriteState.Text.Contains("已暂停"))
             throw new InvalidDataException("Pause not confirmed");
         try { await runtime.SetRewrites(true, initial.Generation); throw new Exception("Stale resume accepted"); }
@@ -930,11 +1038,11 @@ public sealed partial class MainWindow
         PaintControls();
         if (ToggleRewrite.IsEnabled) throw new InvalidDataException("Conflicting rewrite change silently rebased");
         await Request(false);
-        await ClickRewriteButton(RefreshRewrite);
+        await ClickAndWait(RefreshRewrite);
         if (runtime.Rewrites is not { Enabled: false, MapLocal: 1 }) throw new InvalidDataException("Paused hit counted");
-        await ClickRewriteButton(ToggleRewrite);
+        await ClickAndWait(ToggleRewrite);
         await Request(true);
-        await ClickRewriteButton(RefreshRewrite);
+        await ClickAndWait(RefreshRewrite);
         if (runtime.Rewrites is not { Enabled: true, MapLocal: 2 }) throw new InvalidDataException("Resume lost snapshot");
         await StopConnection();
         if (runtime.CanControlRewrites || runtime.Rewrites != null || RewriteState.Text.Contains("实际命中"))
@@ -947,10 +1055,10 @@ public sealed partial class MainWindow
         Console.WriteLine("rewrite-session: review, cancellation, source change, stale library, loopback map, pause, stale generation, resume, hits and ordinary restart passed");
     }
 
-    private async Task ClickRewriteButton(Button button)
+    private async Task ClickAndWait(Button button)
     {
         if (button.ActualTheme != Surface.RequestedTheme || button.ActualWidth <= 0 || !button.IsEnabled)
-            throw new InvalidDataException("Rewrite control unavailable");
+            throw new InvalidDataException("WinUI control unavailable");
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var token = button.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) =>
         {
@@ -976,18 +1084,18 @@ public sealed partial class MainWindow
         try
         {
             await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await ClickRewriteButton(rewrite.Inspect);
+            await ClickAndWait(rewrite.Inspect);
             if (!rewrite.Result.Text.Contains("离线检查 · 未生效 · 已启用模块 1") ||
                 !rewrite.Result.Text.Contains("本地映射 1 · 网址 0 · 头部 0 · 正文 0"))
                 throw new InvalidDataException("Incorrect offline rule counts");
             rewrite.Input.Text = "https://a.test/local?secret=redacted";
-            await ClickRewriteButton(rewrite.Test);
+            await ClickAndWait(rewrite.Test);
             var hit = rewrite.Result.Text;
             if (!hit.Contains("本地映射 · 索引 0 · 状态码 201") || hit.Contains("private") || hit.Contains("a.test") || hit.Contains("secret"))
                 throw new InvalidDataException("Incorrect or unredacted local match");
             rewrite.Input.Text = "https://a.test/other";
             if (rewrite.Result.Text != "") throw new InvalidDataException("Old match retained after editing");
-            await ClickRewriteButton(rewrite.Test);
+            await ClickAndWait(rewrite.Test);
             if (!rewrite.Result.Text.Contains("原样转发") || !rewrite.Result.Text.Contains("请求头 0 · 响应头 0 · 响应正文 0"))
                 throw new InvalidDataException("Incorrect forward result");
             var pending = rewrite.Run(true);
@@ -997,7 +1105,7 @@ public sealed partial class MainWindow
             foreach (var invalid in new[] { "https://private@a.test/local", "https://a.test/" + new string('界', 2800) })
             {
                 rewrite.Input.Text = invalid;
-                await ClickRewriteButton(rewrite.Test);
+                await ClickAndWait(rewrite.Test);
                 if (!rewrite.Result.Text.StartsWith("试匹配失败") || rewrite.Result.Text.Contains("private") || rewrite.Result.Text.Contains("a.test"))
                     throw new InvalidDataException("Invalid URL accepted or disclosed");
             }
@@ -1125,6 +1233,7 @@ public sealed partial class MainWindow
         using var file = File.Create(Path.Combine(directory, name + ".png"));
         using var read = memory.AsStreamForRead(); await read.CopyToAsync(file);
         await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new
-        { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, source = "WinUI RenderTargetBitmap", origin = "live_runtime" }));
+        { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, source = "WinUI RenderTargetBitmap",
+            origin = view == "certificate" ? "isolated_local_certificate" : "live_runtime" }));
     }
 }

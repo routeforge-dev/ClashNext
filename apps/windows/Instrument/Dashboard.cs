@@ -78,6 +78,7 @@ public sealed partial class MainWindow
         Heading.Text = (string)item.Content;
         PageLabel.Text = PageLabels[selected];
         HomeSubtitle.Visibility = Home.Visibility;
+        if (selected != 5) ResetCertificateReview();
         Scroller.ChangeView(null, 0, null, true);
         PaintNodes(); PaintSessions();
         if (selected is 1 or 5) ReopenDns();

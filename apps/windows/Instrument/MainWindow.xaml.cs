@@ -369,6 +369,7 @@ public sealed partial class MainWindow : Window
         }
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
+        CertificateRefresh.IsEnabled = CertificateChange.IsEnabled = !busy && !quitting;
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
