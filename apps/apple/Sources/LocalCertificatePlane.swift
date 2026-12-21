@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class LocalCertificateModel {
-    struct Review: Equatable {
+    struct Review: Identifiable, Equatable {
         let id = UUID()
         let change: LocalCertificateChange
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
@@ -69,23 +69,30 @@ struct LocalCertificatePlane: View {
                 Button("停止等待") { model.reset() }.buttonStyle(InstrumentButtonStyle())
             } else {
                 if let state = model.state { details(state) }
-                if let review = model.review {
-                    confirmation(review)
-                } else {
-                    InstrumentActionRow {
-                        Button("刷新状态") { model.refresh() }
-                            .accessibilityIdentifier(model.vault.temporaryRoot == nil ? "local-ca-refresh" : "local-ca-test-refresh")
-                        if let change = model.state?.change {
-                            switch change {
-                            case .create:
-                                Button("创建本机证书") { model.beginReview() }.accessibilityIdentifier("local-ca-create")
-                            case .revoke:
-                                Button("撤销本机证书", role: .destructive) { model.beginReview() }.accessibilityIdentifier("local-ca-revoke")
-                            }
+                InstrumentActionRow {
+                    Button("刷新状态") { model.refresh() }
+                        .accessibilityIdentifier(model.vault.temporaryRoot == nil ? "local-ca-refresh" : "local-ca-test-refresh")
+                    if let change = model.state?.change {
+                        switch change {
+                        case .create:
+                            Button("创建本机证书") { model.beginReview() }.accessibilityIdentifier("local-ca-create")
+                        case .revoke:
+                            Button("撤销本机证书", role: .destructive) { model.beginReview() }.accessibilityIdentifier("local-ca-revoke")
                         }
-                    }.buttonStyle(InstrumentButtonStyle())
-                }
+                    }
+                }.buttonStyle(InstrumentButtonStyle())
             }
+        }
+        .sheet(item: Binding(get: { model.review }, set: { if $0 == nil { model.cancelReview() } })) { review in
+            ScrollView {
+                InstrumentPlane {
+                    InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", title: "确认本机证书操作")
+                    confirmation(review)
+                }.padding()
+            }
+            #if os(macOS)
+            .frame(width: 460, height: 360)
+            #endif
         }
         .onDisappear { model.reset() }
         .onChange(of: phase) { _, phase in if phase != .active { model.reset() } }
@@ -101,7 +108,7 @@ struct LocalCertificatePlane: View {
             if !protected || !valid {
                 Label("请勿信任此证书。建议核对指纹后撤销。", systemImage: "exclamationmark.triangle").bold()
             }
-            fingerprint(hash, title: model.review == nil ? "SHA-256 指纹" : "即将撤销的 SHA-256 指纹")
+            fingerprint(hash, title: "SHA-256 指纹")
         case .revoked(let hash):
             Text("本机证书已撤销。").accessibilityIdentifier("local-ca-revoked")
             if let hash { fingerprint(hash, title: "上次撤销的 SHA-256 指纹") }
@@ -112,20 +119,22 @@ struct LocalCertificatePlane: View {
         }
     }
 
-    private func fingerprint(_ hash: String, title: String) -> some View {
+    private func fingerprint(_ hash: String, title: String, identifier: String = "local-ca-fingerprint") -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: hash).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("local-ca-fingerprint")
+                .accessibilityIdentifier(identifier)
         }
     }
 
     @ViewBuilder private func confirmation(_ review: LocalCertificateModel.Review) -> some View {
         InstrumentRule()
         switch review.change {
-        case .create:
+        case .create(let previous):
+            if let previous { fingerprint(previous, title: "上次撤销的 SHA-256 指纹", identifier: "local-ca-review-fingerprint") }
             Text("确认在本机生成新证书和私钥？不会安装证书，也不会启用流量解密。")
-        case .revoke:
+        case .revoke(let hash):
+            fingerprint(hash, title: "即将撤销的 SHA-256 指纹", identifier: "local-ca-review-fingerprint")
             Text("请核对上方完整指纹。确认撤销该证书？此操作无法撤回，也不会移除系统信任。")
         }
         InstrumentActionRow {

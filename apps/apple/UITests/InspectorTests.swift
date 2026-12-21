@@ -377,12 +377,16 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(fingerprint.waitForExistence(timeout: 10))
         let original = fingerprint.label
         XCTAssertNotNil(original.range(of: "^[0-9a-f]{64}$", options: .regularExpression))
+        let reviewed = app.staticTexts["local-ca-review-fingerprint"].firstMatch
         try tapEnabled("local-ca-revoke", in: app)
-        XCTAssertEqual(fingerprint.label, original)
+        XCTAssertTrue(reviewed.waitForExistence(timeout: 10))
+        XCTAssertEqual(reviewed.label, original)
         try tapEnabled("local-ca-cancel", in: app)
+        XCTAssertTrue(reviewed.waitForNonExistence(timeout: 5))
         try tapEnabled("local-ca-test-refresh", in: app)
         try tapEnabled("local-ca-revoke", in: app)
-        XCTAssertEqual(fingerprint.label, original)
+        XCTAssertTrue(reviewed.waitForExistence(timeout: 10))
+        XCTAssertEqual(reviewed.label, original)
         try tapEnabled("local-ca-confirm-revoke", in: app)
         XCTAssertTrue(app.staticTexts["local-ca-revoked"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(fingerprint.label, original)
