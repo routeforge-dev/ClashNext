@@ -241,6 +241,31 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteModuleRejectsHTTPAndClearsAddressOnCancel() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("profile-modules", in: app)
+        try tapEnabled("modules-remote-add", in: app)
+        let field = app.secureTextFields["module-url"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("http://example.invalid/private-path")
+        try tapEnabled("modules-preview", in: app)
+        let message = app.staticTexts["modules-message"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        XCTAssertEqual(message.label, "远程模块校验失败，请检查 HTTPS 地址、网络和模块参数。")
+        XCTAssertFalse(app.buttons["modules-confirm"].firstMatch.exists)
+        try tapEnabled("modules-cancel", in: app)
+        try tapEnabled("modules-remote-add", in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["modules-preview"].firstMatch.isEnabled)
+        XCTAssertFalse(message.exists)
+    }
+
+    @MainActor
     func testOfflineModuleImportReviewAndRemoval() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

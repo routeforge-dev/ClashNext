@@ -150,11 +150,15 @@ struct LocalModules: Sendable {
     struct Entry: Decodable, Sendable, Identifiable, Equatable {
         let index: Int
         let digest: String
+        let remote_host: String?
         let enabled: Bool
         let arguments, rules, hosts, host_overrides, duplicate_rule_selectors, mitm_hostnames: Int
         let deferred: [String: Int]
         var id: Int { index }
         var summary: String { "\(index + 1) / \(digest.prefix(12))" }
+        var remoteSummary: String? {
+            remote_host.map { "来源域名：\($0)\nSHA-256：\(digest)" }
+        }
     }
 
     struct Report: Decodable, Sendable {
@@ -166,12 +170,15 @@ struct LocalModules: Sendable {
 
     enum Action: Sendable, Equatable {
         case add(String, String), update(Int, String, String)
+        case remote(replacing: Int?, url: String, arguments: String)
         case enable(Int, Bool), move(Int, Int), remove(Int), rollback, render
 
         var title: String {
             switch self {
             case .add: "导入并保持关闭"
             case .update(let index, _, _): "替换第 \(index + 1) 项及参数"
+            case .remote(nil, _, _): "远程添加并保持关闭"
+            case .remote(.some(let index), _, _): "远程更新第 \(index + 1) 项及参数，保留启用状态"
             case .enable(let index, let enabled): (enabled ? "开启" : "关闭") + "第 \(index + 1) 项"
             case .move(let index, let to): "第 \(index + 1) 项移至第 \(to + 1) 位"
             case .remove(let index): "移除第 \(index + 1) 项"
@@ -181,14 +188,18 @@ struct LocalModules: Sendable {
         }
 
         func encoded() throws -> Data {
-            func imported(_ source: String, _ arguments: String, index: Int?) throws -> [String: Any] {
-                guard (1...1048576).contains(source.utf8.count), arguments.utf8.count <= 2097152 else { throw Failure.invalid }
+            func imported(_ source: String, _ arguments: String, index: Int?, remote: Bool = false) throws -> [String: Any] {
+                // Pass the exact URL to the shared HTTPS policy; never normalize an invalid address here.
+                let limit = remote ? 8192 : 1048576
+                guard (1...limit).contains(source.utf8.count), arguments.utf8.count <= 2097152 else { throw Failure.invalid }
                 let pairs: [[String]] = try arguments.split(whereSeparator: \.isNewline).map { line in
                     guard let equal = line.firstIndex(of: "=") else { throw Failure.invalid }
                     let key = line[..<equal].trimmingCharacters(in: .whitespaces)
                     return [key, String(line[line.index(after: equal)...])]
                 }
-                var fields: [String: Any] = ["op": index == nil ? "add" : "update", "source": source, "arguments": pairs]
+                let op = (remote ? "remote_" : "") + (index == nil ? "add" : "update")
+                var fields: [String: Any] = ["op": op, "arguments": pairs]
+                fields[remote ? "url" : "source"] = source
                 if let index { fields["index"] = index }
                 return fields
             }
@@ -196,6 +207,7 @@ struct LocalModules: Sendable {
             switch self {
             case .add(let source, let args): fields = try imported(source, args, index: nil)
             case .update(let index, let source, let args): fields = try imported(source, args, index: index)
+            case .remote(let index, let url, let args): fields = try imported(url, args, index: index, remote: true)
             case .enable(let index, let enabled): fields = ["op": "enable", "index": index, "enabled": enabled]
             case .move(let index, let to): fields = ["op": "move", "index": index, "to": to]
             case .remove(let index): fields = ["op": "remove", "index": index]
@@ -210,6 +222,7 @@ struct LocalModules: Sendable {
         let title: String
         let render: Bool
         let report: Report
+        let remoteIndex: Int?
         fileprivate let operation: Data
         fileprivate let session: UUID
     }
@@ -230,21 +243,22 @@ struct LocalModules: Sendable {
         return try copy.moduleDirectory(sourceID: sourceID)
     }
 
-    private func withResponse<T>(_ operation: Data, expected: String? = nil, status: String,
+    private func withResponse<T>(_ operation: Data, remote: Bool = false, expected: String? = nil, status: String,
                                  decode: (JSONDecoder, Data, Response) throws -> T) throws -> T {
         guard (1...2097152).contains(operation.count) else { throw Failure.invalid }
+        let invoke = remote ? cn_module_remote_json : cn_module_library_json
         let path = Array(try checkedDirectory().path.utf8)
         let result = path.withUnsafeBufferPointer { dir in
             base.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                 operation.withUnsafeBytes { (request: UnsafeRawBufferPointer) -> UnsafeMutablePointer<CChar>? in
                     let profile = raw.bindMemory(to: UInt8.self), op = request.bindMemory(to: UInt8.self)
                     guard let expected else {
-                        return cn_module_library_json(dir.baseAddress, dir.count, profile.baseAddress, profile.count,
-                                                      op.baseAddress, op.count, nil, 0)
+                        return invoke(dir.baseAddress, dir.count, profile.baseAddress, profile.count,
+                                      op.baseAddress, op.count, nil, 0)
                     }
                     return Array(expected.utf8).withUnsafeBufferPointer { token in
-                        cn_module_library_json(dir.baseAddress, dir.count, profile.baseAddress, profile.count,
-                                               op.baseAddress, op.count, token.baseAddress, token.count)
+                        invoke(dir.baseAddress, dir.count, profile.baseAddress, profile.count,
+                               op.baseAddress, op.count, token.baseAddress, token.count)
                     }
                 }
             }
@@ -265,8 +279,9 @@ struct LocalModules: Sendable {
         return try decode(decoder, data, response)
     }
 
-    private func request(_ operation: Data, expected: String? = nil, status: String) throws -> (Report, Data?) {
-        try withResponse(operation, expected: expected, status: status) { decoder, data, response in
+    private func request(_ operation: Data, remote: Bool = false, expected: String? = nil,
+                         status: String) throws -> (Report, Data?) {
+        try withResponse(operation, remote: remote, expected: expected, status: status) { decoder, data, response in
             let report = try decoder.decode(Report.self, from: data)
             guard !report.applied, report.revision.utf8.count == 64, report.entries.count <= 64,
                   report.entries.enumerated().allSatisfy({ $0.offset == $0.element.index && $0.element.digest.utf8.count == 64 })
@@ -361,16 +376,29 @@ struct LocalModules: Sendable {
 
     func preview(_ action: Action, listed: Report) throws -> Review {
         let operation = try action.encoded()
+        let remoteIndex: Int?
+        if case .remote(let index, _, _) = action {
+            if let index, !listed.entries.indices.contains(index) { throw Failure.conflict }
+            remoteIndex = index ?? listed.entries.count
+        } else {
+            remoteIndex = nil
+        }
         guard try list().revision == listed.revision else { throw Failure.conflict }
-        let report = try request(operation, status: "preview").0
+        let report = try request(operation, remote: remoteIndex != nil, status: "preview").0
         guard try list().revision == listed.revision else { throw Failure.conflict }
-        return Review(title: action.title, render: action == .render, report: report, operation: operation, session: session)
+        if let index = remoteIndex {
+            let enabled = index < listed.entries.count && listed.entries[index].enabled
+            guard report.entries.indices.contains(index), report.entries[index].remote_host?.isEmpty == false,
+                  report.entries[index].enabled == enabled else { throw Failure.invalid }
+        }
+        return Review(title: action.title, render: action == .render, report: report, remoteIndex: remoteIndex,
+                      operation: operation, session: session)
     }
 
     func confirm(_ review: Review) throws -> Data? {
         guard review.session == session else { throw Failure.conflict }
-        let (confirmed, bytes) = try request(review.operation, expected: review.report.revision,
-                                             status: review.render ? "rendered" : "saved")
+        let (confirmed, bytes) = try request(review.operation, remote: review.remoteIndex != nil,
+                                             expected: review.report.revision, status: review.render ? "rendered" : "saved")
         guard confirmed.revision == review.report.revision, confirmed.entries == review.report.entries else { throw Failure.conflict }
         return bytes
     }

@@ -670,6 +670,66 @@ final class SourceEditTests: XCTestCase {
         XCTAssertTrue(try collection.confirm(disabled) == profile)
     }
 
+    func testRemoteModuleRejectionPreservesEnabledLibraryAndRollback() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LocalModules(copy: ManagedClashCopy(root: root), sourceID: PolicySelections.sourceID("remote"),
+                                   base: Data("rules: ['MATCH,DIRECT']\n".utf8), session: UUID(), managedRevision: nil)
+        let add = try library.preview(.add("[Rule]\nDOMAIN,office.test,REJECT", ""), listed: library.list())
+        XCTAssertNil(try library.confirm(add))
+        let enable = try library.preview(.enable(0, true), listed: library.list())
+        XCTAssertNil(try library.confirm(enable))
+        let before = try library.list()
+        XCTAssertTrue(try XCTUnwrap(before.entries.first).enabled)
+        XCTAssertNil(before.entries.first?.remoteSummary)
+        for index: Int? in [nil, 0] {
+            let action = LocalModules.Action.remote(replacing: index, url: "http://example.invalid/private-path",
+                                                    arguments: "policy=private-value")
+            XCTAssertThrowsError(try library.preview(action, listed: before)) { error in
+                XCTAssertEqual(error as? LocalModules.Failure, .invalid)
+            }
+            let unchanged = try library.list()
+            XCTAssertEqual(unchanged.revision, before.revision)
+            XCTAssertEqual(unchanged.entries, before.entries)
+        }
+        let rollback = try library.preview(.rollback, listed: before)
+        XCTAssertNil(try library.confirm(rollback))
+        XCTAssertEqual(try library.list().entries, add.report.entries)
+    }
+
+    func testRemoteModuleRequestReplacesArgumentsAndLimitsURLBytes() throws {
+        let prefix = "https://example.invalid/"
+        let address = prefix + String(repeating: "x", count: 8192 - prefix.utf8.count)
+        let update = LocalModules.Action.remote(replacing: 0, url: address, arguments: "policy=DIRECT\nkey=a=b")
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: update.encoded()) as? [String: Any])
+        XCTAssertEqual(fields["op"] as? String, "remote_update")
+        XCTAssertEqual(fields["index"] as? Int, 0)
+        XCTAssertTrue(fields["url"] as? String == address)
+        XCTAssertNil(fields["source"])
+        XCTAssertEqual(fields["arguments"] as? [[String]], [["policy", "DIRECT"], ["key", "a=b"]])
+        XCTAssertFalse(update.title.contains("example.invalid"))
+        XCTAssertFalse(update.title.contains("DIRECT"))
+        let add = LocalModules.Action.remote(replacing: nil, url: prefix, arguments: "")
+        let imported = try XCTUnwrap(JSONSerialization.jsonObject(with: add.encoded()) as? [String: Any])
+        XCTAssertEqual(imported["op"] as? String, "remote_add")
+        XCTAssertNil(imported["index"])
+        XCTAssertThrowsError(try LocalModules.Action.remote(replacing: nil, url: address + "x", arguments: "").encoded())
+        XCTAssertThrowsError(try LocalModules.Action.remote(replacing: 0, url: prefix, arguments: "missing-value").encoded())
+    }
+
+    func testRemoteModuleReviewShowsDomainAndFullContentDigest() throws {
+        let digest = String(repeating: "0123456789abcdef", count: 4)
+        let json = """
+        {"index":0,"digest":"\(digest)","remote_host":"modules.example","enabled":true,"arguments":2,
+         "rules":4,"hosts":2,"host_overrides":1,"duplicate_rule_selectors":3,"mitm_hostnames":0,"deferred":{}}
+        """
+        let entry = try JSONDecoder().decode(LocalModules.Entry.self, from: Data(json.utf8))
+        XCTAssertEqual(entry.remoteSummary, "来源域名：modules.example\nSHA-256：\(digest)")
+        XCTAssertTrue(entry.enabled)
+        XCTAssertEqual(entry.host_overrides, 1)
+        XCTAssertEqual(entry.duplicate_rule_selectors, 3)
+    }
+
     func testOfflineRewriteUsesPersistedEnabledModulesAndRedactsMatches() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
