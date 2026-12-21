@@ -148,6 +148,46 @@ pub(crate) mod modules {
     const INVALID: &str = "请检查模块原文、参数、序号和大小，或确认内容是否有变化。";
     const CONFLICT: &str = "模块库或配置已改变，请重新读取并审阅。";
     const LIST: &[u8] = br#"{"op":"list"}"#;
+    pub const URL_LIMIT: usize = 8192;
+    pub const URL_ERROR: &str = "请输入单个不含用户信息的 HTTP(S) 地址，最多 8192 字节。";
+    const REWRITE_ERROR: &str = "无法检查重写，请核对已启用的模块并重新读取。";
+
+    // Project only the protocol's numeric fields and known actions into UI text.
+    fn rewrite_summary(report: &Value, test: bool) -> Option<String> {
+        use std::fmt::Write;
+        if report["status"] != "ok" || report["origin"] != "offline_profile" || report["applied"] != false {
+            return None;
+        }
+        let counts = &report["counts"];
+        let mut summary = format!("已启用模块 {} │ Map Local {} │ URL {} │ 头部 {} │ 正文 {}",
+            report["modules"].as_u64()?, counts["map_local"].as_u64()?, counts["url"].as_u64()?,
+            counts["header"].as_u64()?, counts["body"].as_u64()?);
+        if !test { return Some(summary); }
+        let hit = &report["match"];
+        let action = hit["action"].as_str()?;
+        let label = match action {
+            "map_local" => "命中本地映射（Map Local）",
+            "redirect" => "命中重定向",
+            "synthetic" => "命中合成响应",
+            "retarget" => "命中 URL 改写",
+            "ignored_retarget" => "命中但忽略 URL 改写",
+            "forward" => "原址转发",
+            _ => return None,
+        };
+        write!(summary, "\n{label}").ok()?;
+        if action != "forward" {
+            write!(summary, " │ 规则索引 {}", hit["index"].as_u64()?).ok()?;
+        }
+        if matches!(action, "map_local" | "redirect" | "synthetic") {
+            write!(summary, " │ 状态码 {}", hit["status"].as_u64()?).ok()?;
+        } else {
+            let eligible = &hit["eligible"];
+            write!(summary, "\n可匹配：请求头 {} │ 响应头 {} │ 响应正文 {}",
+                eligible["request_headers"].as_array()?.len(), eligible["response_headers"].as_array()?.len(),
+                eligible["response_bodies"].as_array()?.len()).ok()?;
+        }
+        Some(summary)
+    }
 
     fn error(err: StoreError) -> &'static str {
         match err {
@@ -238,10 +278,33 @@ pub(crate) mod modules {
             Ok(Reply::Listed(Arc::new(Self { scope, base, report })))
         }
 
-        pub fn preview(self: Arc<Self>, change: Change, raw: Vec<u8>) -> Result<Reply, &'static str> {
+        fn checked_dir(&self) -> Result<std::path::PathBuf, &'static str> {
             let dir = self.scope.module_dir(&self.base)?;
             let current = request(&dir, &self.base, LIST, None).map_err(error)?;
             if current.report["revision"] != self.report["revision"] { return Err(CONFLICT); }
+            Ok(dir)
+        }
+
+        pub fn rewrite(&self, url: Option<&str>) -> Result<String, &'static str> {
+            let test;
+            let raw: &[u8] = if let Some(url) = url {
+                if url.is_empty() || url.len() > URL_LIMIT { return Err(URL_ERROR); }
+                test = serde_json::to_vec(&json!({"op":"rewrite_test", "url":url})).map_err(|_| URL_ERROR)?;
+                &test
+            } else { br#"{"op":"rewrite_inspect"}"# };
+            let dir = self.scope.module_dir(&self.base)?;
+            let response = request(&dir, &self.base, raw, None).map_err(|err| match err {
+                StoreError::Invalid if url.is_some() => "无法试匹配，请检查 HTTP(S) 地址、用户信息和已启用的重写规则。",
+                StoreError::Invalid | StoreError::Rejected => REWRITE_ERROR,
+                other => error(other),
+            })?;
+            // The read-only response has no revision. Recheck both the source and the displayed list.
+            self.checked_dir()?;
+            rewrite_summary(&response.report, url.is_some()).ok_or(REWRITE_ERROR)
+        }
+
+        pub fn preview(self: Arc<Self>, change: Change, raw: Vec<u8>) -> Result<Reply, &'static str> {
+            let dir = self.checked_dir()?;
             let report = request(&dir, &self.base, &raw, None).map_err(error)?.report;
             Ok(Reply::Reviewed(Arc::new(Review { library: self, change, report, raw })))
         }

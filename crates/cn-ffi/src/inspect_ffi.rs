@@ -201,6 +201,21 @@ fn module_library_abi_requires_review_for_writes_and_private_render() {
     assert_eq!(call(render, review["revision"].as_str())["profile"], str::from_utf8(profile).unwrap());
     assert_eq!(call(br#"{"op":"rollback"}"#, None)["entries"], json!([]));
     assert_eq!(call(br#"{"op":"remove","index":99}"#, None)["status"], "invalid");
+    let update = br#"{"op":"update","index":0,"source":"[Map Local]\n^https://private.test/ data=private-body status-code=201"}"#;
+    let enable = br#"{"op":"enable","index":0,"enabled":true}"#;
+    for op in [update.as_slice(), enable.as_slice()] {
+        assert_eq!(call(op, call(op, None)["revision"].as_str())["status"], "saved");
+    }
+    let inspect = br#"{"op":"rewrite_inspect"}"#;
+    let summary = call(inspect, None);
+    assert_eq!(summary["counts"]["map_local"], 1);
+    assert!(summary.get("match").is_none());
+    assert_eq!(call(inspect, token)["status"], "invalid");
+    let matched = call(br#"{"op":"rewrite_test","url":"https://private.test/a?private-input"}"#, None);
+    assert_eq!(matched["match"], json!({"action":"map_local","index":0,"status":201}));
+    assert_eq!(matched["applied"], false);
+    assert!(!matched.to_string().contains("private"));
+    assert_eq!(call(br#"{"op":"rewrite_test","url":"https://u:p@private.test"}"#, None), json!({"status":"invalid"}));
 }
 
 #[test]

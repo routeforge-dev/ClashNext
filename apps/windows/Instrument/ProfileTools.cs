@@ -268,19 +268,29 @@ public sealed partial class MainWindow
         return revision;
     }
 
-    private async Task<JsonObject> ModuleRequest(byte[] request, string? expected = null, string? output = null)
+    private Task<JsonObject> ModuleCommand(byte[] request, string? expected = null, string? output = null)
     {
         if (request.Length is < 1 or > 2097152 || profilePath == null || Format(profilePath) != "clash" ||
             hadRuntime || runtime.Running || quitting || ruleStore != null || selections == null) throw new InvalidOperationException();
         RequireDnsReviewed();
-        using var profile = File.OpenRead(profilePath);
-        if (profile.Length is < 1 or > 8388608 || Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(profile)) != reviewedHash)
-            throw new SourceReplaced("配置已变更，请重新导入后再审阅模块。");
-        var directory = Directory.CreateDirectory(ModuleDirectory);
-        var args = new System.Collections.Generic.List<string> { "module", "library", "--profile", Path.GetFullPath(profilePath), "--state-dir", directory.FullName };
-        if (expected != null) args.AddRange(["--expect-revision", expected]);
-        if (output != null) args.AddRange(["--output", output]);
-        var report = await ToolInput(request, args.ToArray());
+        var path = Path.GetFullPath(profilePath);
+        var hash = reviewedHash;
+        var directory = ModuleDirectory;
+        return Task.Run(async () =>
+        {
+            using var profile = File.OpenRead(path);
+            if (profile.Length is < 1 or > 8388608 || Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(profile)) != hash)
+                throw new SourceReplaced("配置已变更，请重新导入后再审阅模块。");
+            var args = new System.Collections.Generic.List<string> { "module", "library", "--profile", path, "--state-dir", Directory.CreateDirectory(directory).FullName };
+            if (expected != null) args.AddRange(["--expect-revision", expected]);
+            if (output != null) args.AddRange(["--output", output]);
+            return await ToolInput(request, args.ToArray());
+        });
+    }
+
+    private async Task<JsonObject> ModuleRequest(byte[] request, string? expected = null, string? output = null)
+    {
+        var report = await ModuleCommand(request, expected, output);
         var token = ModuleRevision(report);
         if (expected != null && (token != expected || (string?)report["status"] != (output == null ? "saved" : "rendered")))
             throw new InvalidDataException();
@@ -365,6 +375,99 @@ public sealed partial class MainWindow
         finally { if (created && profilePath != output) ReleaseCache(output); }
     }
 
+    private static string RewriteSummary(JsonObject report, bool test)
+    {
+        if ((string?)report["status"] != "ok" || (string?)report["origin"] != "offline_profile" ||
+            (bool?)report["applied"] != false || report["counts"] is not JsonObject counts)
+            throw new InvalidDataException();
+        static uint Count(JsonObject row, string key) => row[key]?.GetValue<uint>() ?? throw new InvalidDataException();
+        string summary = $"离线检查 · 未生效 · 已启用模块 {Count(report, "modules")}\n" +
+            $"本地映射 {Count(counts, "map_local")} · 网址 {Count(counts, "url")} · 头部 {Count(counts, "header")} · 正文 {Count(counts, "body")}";
+        if (!test) return summary;
+        if (report["match"] is not JsonObject match) throw new InvalidDataException();
+        var action = (string?)match["action"];
+        string label = action switch
+        {
+            "map_local" => "本地映射", "redirect" => "重定向", "synthetic" => "合成响应",
+            "retarget" => "改写目标", "ignored_retarget" => "忽略目标改写", "forward" => "原样转发",
+            _ => throw new InvalidDataException()
+        };
+        summary += $"\n试匹配：{label}";
+        if (action != "forward") summary += $" · 索引 {Count(match, "index")}";
+        if (action is "map_local" or "redirect" or "synthetic") return summary + $" · 状态码 {Count(match, "status")}";
+        if (match["eligible"] is not JsonObject eligible || eligible["request_headers"] is not JsonArray requests ||
+            eligible["response_headers"] is not JsonArray responses || eligible["response_bodies"] is not JsonArray bodies)
+            throw new InvalidDataException();
+        return summary + $"\n可匹配：请求头 {requests.Count} · 响应头 {responses.Count} · 响应正文 {bodies.Count}";
+    }
+
+    private sealed class RewritePanel
+    {
+        public readonly TextBox Input = new() { Header = "试匹配网址（HTTP 或 HTTPS）", IsSpellCheckEnabled = false,
+            IsTextPredictionEnabled = false, AcceptsReturn = true, MaxHeight = 80, TextWrapping = TextWrapping.Wrap };
+        public readonly Button Inspect = new() { Content = "重写检查" };
+        public readonly Button Test = new() { Content = "试匹配" };
+        public readonly TextBlock Result = new() { TextWrapping = TextWrapping.Wrap };
+        public readonly StackPanel View;
+        private readonly MainWindow owner;
+        private int generation;
+        public string Revision = "";
+
+        public RewritePanel(MainWindow owner)
+        {
+            this.owner = owner;
+            var scope = new TextBlock { Text = "仅检查本配置已保存并开启的模块。不联网，不启用重写或 MITM。", TextWrapping = TextWrapping.Wrap };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { Inspect, Test } };
+            View = new StackPanel { Spacing = 8, Children = { scope, Input, buttons, Result } };
+            Input.TextChanging += (_, _) => Reset();
+            Inspect.Click += async (_, _) => await Run(false);
+            Test.Click += async (_, _) => await Run(true);
+        }
+
+        public void Reset()
+        {
+            generation++;
+            Result.Text = "";
+        }
+
+        public async Task Run(bool test)
+        {
+            int current = ++generation;
+            var selection = owner.selections;
+            bool IsCurrent() => generation == current && ReferenceEquals(selection, owner.selections);
+            Inspect.IsEnabled = Test.IsEnabled = false;
+            Result.Text = "正在离线检查…";
+            try
+            {
+                var input = new JsonObject { ["op"] = test ? "rewrite_test" : "rewrite_inspect" };
+                if (test)
+                {
+                    var url = Input.Text;
+                    if (StrictUtf8.GetByteCount(url) is < 1 or > 8192) throw new InvalidDataException();
+                    input["url"] = url;
+                }
+                var report = await owner.ModuleCommand(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(input));
+                if (!IsCurrent()) return;
+                // Read-only replies carry no revision. Compare against the list still on screen.
+                var revision = ModuleRevision(await owner.ModuleRequest(ListModules));
+                if (IsCurrent())
+                    Result.Text = revision == Revision ? RewriteSummary(report, test) : "模块库已更改，请重新读取。";
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
+                ArgumentException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException or
+                FormatException or UnauthorizedAccessException)
+            {
+                if (IsCurrent())
+                    Result.Text = test ? "试匹配失败。请检查模块和网址，仅限单个不含用户信息的 HTTP 或 HTTPS 网址，最多 8192 字节。" : "重写检查失败，请重新读取配置和模块库。";
+            }
+            finally
+            {
+                if (generation == current && !IsCurrent()) Reset();
+                Inspect.IsEnabled = Test.IsEnabled = true;
+            }
+        }
+    }
+
     private async void EditModules(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         var list = new ListView { Height = 180, SelectionMode = ListViewSelectionMode.Single };
@@ -376,7 +479,8 @@ public sealed partial class MainWindow
         var to = new NumberBox { Header = "目标序号（从 1 开始）", Minimum = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var scope = new TextBlock { Text = "靠后者优先。仅合成规则与主机，不启用脚本、重写或 MITM。", TextWrapping = TextWrapping.Wrap };
-        var panel = new StackPanel { Spacing = 8, Children = { scope, list, action, source, args, to, note } };
+        var rewrite = new RewritePanel(this);
+        var panel = new StackPanel { Spacing = 8, Children = { scope, list, action, source, args, to, note, rewrite.View } };
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "本机模块库",
             Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "预览操作", SecondaryButtonText = "重新读取",
             CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close };
@@ -385,12 +489,18 @@ public sealed partial class MainWindow
             source.Visibility = args.Visibility = action.SelectedIndex is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
             to.Visibility = action.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
         }
-        action.SelectionChanged += (_, _) => Options();
+        dialog.Closed += (_, _) => rewrite.Reset();
+        list.SelectionChanged += (_, _) => rewrite.Reset();
+        source.TextChanging += (_, _) => rewrite.Reset();
+        args.TextChanging += (_, _) => rewrite.Reset();
+        to.ValueChanged += (_, _) => rewrite.Reset();
+        action.SelectionChanged += (_, _) => { rewrite.Reset(); Options(); };
         Options();
         while (true)
         {
             var current = await ModuleRequest(ListModules);
             var labels = ModuleLabels(current);
+            rewrite.Revision = ModuleRevision(current);
             list.ItemsSource = labels;
             list.SelectedIndex = -1;
             list.Visibility = labels.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

@@ -377,6 +377,135 @@ export function readModules(call: ModuleCall, encode: (s: string) => ArrayBuffer
   return moduleRows(moduleReport(call(encode('{"op":"list"}'), ''), 'ok'));
 }
 
+interface RewriteOperation { op: string; url?: string }
+interface RewriteCounts { map_local: number; url: number; header: number; body: number }
+interface RewriteEligible { request_headers: number[]; response_headers: number[]; response_bodies: number[] }
+interface RewriteMatch {
+  action: string;
+  index?: number;
+  status?: number;
+  eligible?: RewriteEligible;
+}
+interface RewriteReport {
+  status: string;
+  origin: string;
+  applied: boolean;
+  modules: number;
+  counts: RewriteCounts;
+  match?: RewriteMatch;
+  profile?: string;
+  entries?: ModuleEntry[];
+  revision?: string;
+}
+
+function eligibleCount(indices: number[], total: number): number {
+  if (!Array.isArray(indices)) throw new Error('invalid eligibility');
+  let previous = -1;
+  for (const index of indices) {
+    if (!Number.isSafeInteger(index) || index <= previous || index >= total) throw new Error('invalid rule index');
+    previous = index;
+  }
+  return indices.length;
+}
+
+function describeMatch(match: RewriteMatch, counts: RewriteCounts): string {
+  let label: string;
+  switch (match.action) {
+    case 'map_local': label = '命中本地映射'; break;
+    case 'redirect': label = '命中重定向'; break;
+    case 'synthetic': label = '命中合成响应'; break;
+    case 'retarget': label = '命中目标重写'; break;
+    case 'ignored_retarget': label = '命中目标重写，已忽略'; break;
+    case 'forward': label = '未命中本地映射或 URL 规则，原样转发'; break;
+    default: throw new Error('invalid rewrite action');
+  }
+  if (match.action !== 'forward') {
+    const total = match.action === 'map_local' ? counts.map_local : counts.url;
+    if (match.index === undefined || moduleCount(match.index) >= total) throw new Error('invalid index');
+    label += ` / 索引 ${match.index}（从 0 开始）`;
+  } else if (match.index !== undefined) throw new Error('unexpected index');
+  if (match.action === 'map_local' || match.action === 'redirect' || match.action === 'synthetic') {
+    if (match.status === undefined || moduleCount(match.status) < 100 || match.status > 599 ||
+        match.eligible !== undefined) throw new Error('invalid status');
+    return `${label} / 状态码 ${match.status}`;
+  }
+  const eligible = match.eligible;
+  if (!eligible || match.status !== undefined) throw new Error('invalid eligibility');
+  const request = eligibleCount(eligible.request_headers, counts.header);
+  const response = eligibleCount(eligible.response_headers, counts.header);
+  const bodies = eligibleCount(eligible.response_bodies, counts.body);
+  return `${label}\n可匹配：请求头 ${request} / 响应头 ${response} / 响应正文 ${bodies}`;
+}
+
+// A rewrite reply is independent of the library list. Only validated counts and fixed labels leave the worker.
+export function reviewRewrites(url: string | null, revision: string, call: ModuleCall,
+  encode: (s: string) => ArrayBuffer): string {
+  try {
+    const operation: RewriteOperation = { op: 'rewrite_inspect' };
+    if (url !== null) {
+      if (url.length > 8192 || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/.test(url) ||
+          /[\\\s\x00-\x1f\x7f-\x9f]/.test(url) || encode(url).byteLength > 8192) {
+        return '请输入单个不含用户信息的 HTTP 或 HTTPS 地址，最多 8192 字节。';
+      }
+      operation.op = 'rewrite_test';
+      operation.url = url;
+    }
+    const bytes = encode(JSON.stringify(operation));
+    let report: RewriteReport;
+    try {
+      report = JSON.parse(call(bytes, '')) as RewriteReport;
+    } finally {
+      new Uint8Array(bytes).fill(0);
+    }
+    if (report.status !== 'ok' || report.origin !== 'offline_profile' || report.applied !== false ||
+        report.profile !== undefined || report.entries !== undefined || report.revision !== undefined ||
+        (url === null) !== (report.match === undefined)) throw new Error('invalid rewrite report');
+    const counts = report.counts;
+    const summary = `离线检查，未生效 / 已启用 ${moduleCount(report.modules)} 个模块` +
+      `\n本地映射 ${moduleCount(counts.map_local)} / URL ${moduleCount(counts.url)}` +
+      ` / 头部 ${moduleCount(counts.header)} / 正文 ${moduleCount(counts.body)}`;
+    const result = report.match === undefined ? summary : summary + '\n' + describeMatch(report.match, counts);
+    const list = moduleReport(call(encode('{"op":"list"}'), ''), 'ok');
+    if (!Array.isArray(list.entries) || list.entries.length > 64) throw new Error('invalid list');
+    let enabled = 0;
+    for (const entry of list.entries) {
+      if (typeof entry.enabled !== 'boolean') throw new Error('invalid entry');
+      if (entry.enabled) enabled++;
+    }
+    if (list.revision !== revision || report.modules !== enabled) return '模块库已变化，请重新读取后再检查。';
+    return result;
+  } catch {
+    return url === null ? '重写检查失败，请重新读取模块库并检查已启用的模块。' :
+      '试匹配失败，请检查地址和已启用的模块。';
+  }
+}
+
+export class RewriteReview {
+  message: string = '';
+  pending: boolean = false;
+  private generation: number = 0;
+
+  clear(): void {
+    this.generation++;
+    this.message = '';
+  }
+
+  async run(check: () => Promise<string>): Promise<void> {
+    if (this.pending) return;
+    this.pending = true;
+    this.message = '';
+    const generation = this.generation;
+    try {
+      const result = await check();
+      if (generation === this.generation) this.message = result;
+    } catch {
+      if (generation === this.generation) this.message = '无法检查，请重新打开当前配置和模块库。';
+    } finally {
+      this.pending = false;
+    }
+  }
+}
+
 // The token covers the exact operation, base, collection and rendered bytes. Do not rebuild
 // the operation from editable fields on confirmation or keep private bytes in display rows.
 export class ModuleReview {

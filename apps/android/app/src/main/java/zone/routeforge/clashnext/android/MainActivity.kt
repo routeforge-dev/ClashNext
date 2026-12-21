@@ -1090,10 +1090,46 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
     }
 }
 
+@Composable private fun RewritePanel(inspector: ProfileInspector, current: Profile, before: ModuleList, close: () -> Unit) {
+    var url by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf(true) }
+    var generation by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    suspend fun runCheck(input: String?, request: Int) {
+        val summary = inspector.inspectRewrite(current, before, input)
+        if (generation == request) result = summary
+        pending = false
+    }
+    LaunchedEffect(Unit) { runCheck(null, 0) }
+    Panel("重写检查", "REWRITE") {
+        Reading("仅检查本配置已启用的模块，后者优先。离线未生效，不联网、不读取映射文件、不授权 MITM。")
+        Text(if (pending) "正在检查…" else result, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Reading("单个 HTTP 或 HTTPS 网址，不含用户信息，最多 8192 字节。")
+        OutlinedTextField(url, {
+            url = it
+            generation++
+            result = ""
+        }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("试匹配网址") }, shape = Cut,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = PasswordVisualTransformation())
+        Action("试匹配", Modifier.fillMaxWidth(), !pending && url.isNotBlank(), primary = true) {
+            keyboard?.hide()
+            pending = true
+            val request = generation
+            val input = url
+            scope.launch { runCheck(input, request) }
+        }
+        Action("返回模块库", Modifier.fillMaxWidth(), onClick = close)
+    }
+}
+
 @Composable private fun ModuleDialog(inspector: ProfileInspector, current: Profile, before: ModuleList) {
     val enabled = !inspector.busy
     val review = inspector.moduleReview
     var editing by remember(before) { mutableStateOf<Int?>(null) }
+    var checking by remember(current, before) { mutableStateOf(false) }
     var source by remember(before, editing) { mutableStateOf("") }
     var arguments by remember(before, editing) { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1101,6 +1137,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
         if (!enabled) return
         when {
             review != null -> inspector.cancelModuleReview()
+            checking -> checking = false
             editing != null -> editing = null
             else -> inspector.closeModules()
         }
@@ -1108,8 +1145,12 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
     Dialog(onDismissRequest = ::close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         val target = editing
         val list = review?.result ?: before
-        key(list, target) {
+        key(current, list, target, checking) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (checking && review == null) {
+                    RewritePanel(inspector, current, before, ::close)
+                    return@Column
+                }
                 Panel(review?.title ?: "本地模块", "LOCAL MODULES") {
                     Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     Reading("只合成规则与主机映射。脚本、重写和 MITM 均不生效。")
@@ -1145,6 +1186,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
                             Action("重新读取", Modifier.weight(1f), enabled) { inspector.openModules(current) }
                             Action("关闭模块库", Modifier.weight(1f), enabled, onClick = ::close)
                         }
+                        Action("重写检查", Modifier.fillMaxWidth(), enabled) { checking = true }
                     } else {
                         Reading("当前连接和订阅原文不会改变。")
                         Action("取消预览", Modifier.fillMaxWidth(), enabled, onClick = ::close)

@@ -951,6 +951,25 @@ class FixtureInstrumentation : Instrumentation() {
             check(runCatching { library.confirm(other) }.exceptionOrNull() is SettingsConflict)
             check(library.list().entries.single().digest == first.digest)
             android.util.Log.i("ClashNextVPN", "module library: private import, conflicts, order, rollback and reviewed render verified")
+            val local = "[Map Local]\n^https://a.test/local data=\"private\" status-code=201"
+            val disabled = save(moduleImport(0, local, ""))
+            val url = "https://a.test/local?token=hidden"
+            check("已启用模块 0" in library.rewrite(disabled, null))
+            check("原址转发" in library.rewrite(disabled, url))
+            val active = save(enable)
+            check(runCatching { library.rewrite(disabled, url) }.exceptionOrNull() is SettingsConflict)
+            val inspection = library.rewrite(active, null)
+            check("已启用模块 1" in inspection && "本地映射 1 / 网址 0" in inspection && "头部 0 / 正文 0" in inspection)
+            val match = library.rewrite(active, url)
+            check("本地映射 / 索引 0" in match && "状态码 201" in match)
+            check(listOf("hidden", "private", "a.test", "local", "token").none { it in match || it in inspection })
+            val miss = library.rewrite(active, "https://a.test/miss")
+            check("原址转发" in miss && "请求头 0 / 响应头 0 / 响应正文 0" in miss)
+            for (invalid in listOf("https://user@a.test/", "file:///private", "$url\n$url", url + "中".repeat(2800))) {
+                check(runCatching { library.rewrite(active, invalid) }.isFailure)
+            }
+            check(library.list().revision == active.revision && Tunnel.session == null)
+            android.util.Log.i("ClashNextVPN", "module rewrite: offline counts, redaction, invalid input and stale revision verified")
         } finally { root.deleteRecursively() }
     }
 

@@ -1,6 +1,27 @@
 import fs from '@ohos.file.fs';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
+import { encodeText, readImport, readProfile, revisionOf } from './Profile';
+import { reviewRewrites } from './SourceEdit';
+
+// Reopen the saved source here: transferring the UI session's ArrayBuffer would detach it.
+@Concurrent
+export function rewriteWorker(dir: string, path: string, importScope: string, sourceRevision: string,
+  revision: string, test: boolean, input: string): string {
+  let profile: ArrayBuffer;
+  if (importScope) {
+    const imported = readImport(path);
+    if (imported.scope !== importScope) throw new Error('stale import');
+    profile = imported.data;
+  } else {
+    if (!fs.lstatSync(path).isFile()) throw new Error('invalid copy');
+    profile = readProfile(path);
+  }
+  if (revisionOf(profile) !== sourceRevision) throw new Error('stale source');
+  return reviewRewrites(test ? input : null, revision, (request: ArrayBuffer, expected: string): string => {
+    return core.moduleLibrary(dir, profile, request, expected);
+  }, encodeText);
+}
 
 export interface SyncRequest {
   action: string;

@@ -283,6 +283,39 @@ internal fun moduleImport(index: Int?, source: String, parameters: String): JSON
         .put("source", source).put("arguments", args)
 }
 
+private fun JSONObject.number(key: String) = (get(key) as Int).also { require(it >= 0) }
+
+private fun rewriteSummary(report: JSONObject, test: Boolean): String = buildString {
+    require(report.get("origin") == "offline_profile" && report.has("match") == test)
+    val counts = report.getJSONObject("counts")
+    append("已启用模块 ${report.number("modules")}\n")
+    append("本地映射 ${counts.number("map_local")} / 网址 ${counts.number("url")}\n")
+    append("头部 ${counts.number("header")} / 正文 ${counts.number("body")}")
+    if (!test) return@buildString
+    val match = report.getJSONObject("match")
+    val action = match.get("action")
+    val label = when (action) {
+        "map_local" -> "本地映射"
+        "redirect" -> "重定向"
+        "synthetic" -> "合成响应"
+        "retarget" -> "改写网址"
+        "ignored_retarget" -> "忽略网址改写"
+        "forward" -> "原址转发"
+        else -> error("未知重写动作")
+    }
+    append("\n动作：$label")
+    if (action != "forward") append(" / 索引 ${match.number("index")}")
+    when (action) {
+        "map_local", "redirect", "synthetic" -> append("\n状态码 ${match.number("status")}")
+        else -> {
+            val eligible = match.getJSONObject("eligible")
+            append("\n可匹配：请求头 ${eligible.getJSONArray("request_headers").length()}")
+            append(" / 响应头 ${eligible.getJSONArray("response_headers").length()}")
+            append(" / 响应正文 ${eligible.getJSONArray("response_bodies").length()}")
+        }
+    }
+}
+
 internal class ModuleLibrary(root: File, val profile: Profile) {
     private val location: ByteArray
     private val base = profile.moduleBase ?: profile.bytes
@@ -312,6 +345,18 @@ internal class ModuleLibrary(root: File, val profile: Profile) {
     }
 
     fun list() = ModuleList(call(listing, null, "ok"))
+
+    fun rewrite(before: ModuleList, url: String?): String {
+        val operation = JSONObject().put("op", if (url == null) "rewrite_inspect" else "rewrite_test")
+        if (url != null) {
+            require(url.length in 1..8192 && url.encodeToByteArray(throwOnInvalidSequence = true).size <= 8192)
+            operation.put("url", url)
+        }
+        val report = call(operation.toString().encodeToByteArray(), null, "ok")
+        // Read-only replies carry no revision; reject results from a changed library.
+        if (list().revision != before.revision) throw SettingsConflict()
+        return rewriteSummary(report, url != null)
+    }
 
     fun preview(before: ModuleList, operation: JSONObject, title: String): ModuleReview {
         val request = operation.toString().encodeToByteArray(throwOnInvalidSequence = true)
@@ -885,6 +930,27 @@ internal class ProfileInspector internal constructor(application: Application, p
         modules = list
         moduleReview = null
         feedback = "仅在本机保存，序号越大优先级越高。"
+    }
+
+    suspend fun inspectRewrite(source: Profile, before: ModuleList, url: String?): String {
+        val stale = "配置或模块已变化，请返回模块库重新读取。"
+        val library = moduleLibrary ?: return stale
+        fun current() = library === moduleLibrary && before === modules && moduleReview == null &&
+            source === library.profile && source === connectableProfileIgnoringBusy()
+        if (!current()) return stale
+        return try {
+            val summary = withContext(Dispatchers.IO) {
+                checkManagedVersion(source)
+                library.rewrite(before, url)
+            }
+            if (current()) summary else stale
+        } catch (e: CancellationException) { throw e }
+        catch (_: SettingsConflict) { stale }
+        catch (_: LinkageError) { "运行库不可用。" }
+        catch (_: Exception) {
+            if (url == null) "无法检查重写规则，请返回模块库重新读取。"
+            else "试匹配失败。请核对网址或重新读取模块库。"
+        }
     }
 
     fun previewModule(before: ModuleList, title: String, operation: () -> JSONObject) {

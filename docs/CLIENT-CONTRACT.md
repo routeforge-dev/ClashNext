@@ -29,6 +29,17 @@ Fake-IP mappings. Neither operation lists hostnames or changes saved settings.
 
 `cn rewrite test --module FILE` also reads one absolute HTTP(S) URL from stdin (up to 8192 UTF-8 bytes, optional LF or CRLF, no credentials). The report uses `origin: offline_profile` and `applied: false`. A Map Local, redirect or synthetic response ends the preview. Otherwise `eligible` lists the matching request header, response header and body rule indices after applicable retargeting. Indices are zero-based in each merged section. These are URL matches only, not evidence that a header or body was changed. Neither operation prints module contents, addresses or file paths.
 
+The private module library below accepts `{"op":"rewrite_inspect"}` and
+`{"op":"rewrite_test","url":"https://a.test/local"}` through the same stdin
+or C ABI operation input. Do not pass a revision or an output file. Results
+use the same offline report as `cn rewrite`, counting only enabled modules
+and using their saved arguments. Later entries take priority. The report
+contains no library rows, revision, URL, paths, rule text or response bytes.
+A test URL must be a single absolute HTTP(S) URL without credentials or
+whitespace, at most 8192 UTF-8 bytes. The library rejects file-backed maps
+and more than 256 enabled rewrite rules. Neither action changes the library,
+starts a request, enables interception or grants access to files.
+
 ### Offline module review
 
 For a persistent local collection, use `cn module library --profile BASE.yaml --state-dir PRIVATE_DIR` and pipe one JSON request to stdin. Use an existing private absolute directory per collection, never the source subscription directory. Each `modules.json` holds the current and previous collections, not the base profile. Treat module text and arguments as private. The library accepts explicit local imports, not URLs or permissions.
