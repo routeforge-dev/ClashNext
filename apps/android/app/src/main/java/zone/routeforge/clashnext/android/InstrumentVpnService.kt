@@ -142,6 +142,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         is LocalStartupFailure -> "无法启动本地代理，请检查端口占用和策略组选择，或恢复端口继承。"
         is LossyConversion -> "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
         is LanAccessRequired -> LAN_WARNING
+        is VpnRouteRequired -> error.warning
         is SelectionFailure -> SELECTION_WARNING
         else -> if (local) "本地端口启动或运行失败。" else "VPN session ended. Check permission and profile settings."
     }
@@ -179,6 +180,9 @@ internal object Tunnel {
         val feedback = if (selection != null && snapshot.currentMember(selection.group) != selection.member)
             "策略组切换后回读不一致，请核对当前成员。" else note
         state.value = VpnState(Phase.Live, snapshot, trace, feedback)
+    }
+    @Synchronized fun reject(note: String) {
+        if (session == null) state.value = VpnState(note = note)
     }
     @Synchronized fun dismissFailure(note: String) {
         if (session == null && state.value.note == note) state.value = VpnState()
@@ -233,10 +237,10 @@ class InstrumentVpnService : VpnService() {
         val underlay = UnderlayMonitor(this)
         try {
             if (s.stopping) return
-            underlay.refresh(SystemClock.elapsedRealtime())
-            // App, tile and widget all arrive here after permission and selection checks.
-            val runtime = RuntimePreferences(noBackupFilesDir).compose(s.profile)
+            // Recheck the exact composition used by JNI, even after a successful consent preflight.
+            val runtime = RuntimePreferences(noBackupFilesDir).compose(s.profile, vpn = true)
             if (s.stopping) return
+            underlay.refresh(SystemClock.elapsedRealtime())
             val mtu = runtime.vpnMtu
             val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, mtu, runtime.selections.data), runtime)
             val first = snapshot(handle)
@@ -258,7 +262,7 @@ class InstrumentVpnService : VpnService() {
             }
         } catch (failure: Exception) {
             note = s.failureNote(failure)
-            if (failure !is SelectionFailure && failure !is LossyConversion && failure !is LanAccessRequired) {
+            if (failure !is SelectionFailure && failure !is LossyConversion && failure !is LanAccessRequired && failure !is VpnRouteRequired) {
                 // Record only the failure type and code location, never profile or packet data.
                 val frame = failure.stackTrace.firstOrNull { it.className == javaClass.name }
                 android.util.Log.w("ClashNextVPN", "${failure.javaClass.simpleName} at ${frame?.methodName}:${frame?.lineNumber}")

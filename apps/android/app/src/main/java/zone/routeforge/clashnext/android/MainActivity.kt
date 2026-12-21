@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
             }
             EndfieldTheme(dark) {
                 val vpn by Tunnel.state.collectAsState()
+                val scope = rememberCoroutineScope()
                 Instrument(inspector, vpn, navigation, theme, setTheme = { choice ->
                     theme = choice
                     prefs.edit().putString("theme", choice).apply()
@@ -135,13 +137,15 @@ class MainActivity : ComponentActivity() {
                         inspector.startLocal()
                         return@connect
                     }
-                    if (!inspector.requestConsent()) return@connect
-                    try {
-                        val request = VpnService.prepare(this)
-                        if (request == null) startAuthorized(true) else consent.launch(request)
-                    } catch (_: RuntimeException) {
-                        inspector.consumeConsent(false)
-                        inspector.feedback = "VPN permission unavailable."
+                    scope.launch {
+                        if (inspector.preflightVpn() == null || !inspector.requestConsent()) return@launch
+                        try {
+                            val request = VpnService.prepare(this@MainActivity)
+                            if (request == null) startAuthorized(true) else consent.launch(request)
+                        } catch (_: RuntimeException) {
+                            inspector.consumeConsent(false)
+                            inspector.feedback = "VPN permission unavailable."
+                        }
                     }
                 }, share = { report ->
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
@@ -602,7 +606,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         val settings = inspector.runtimeSettings ?: return@Panel
         val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
         val status = when {
-            vpn.phase != Phase.Live -> "网络与 DNS / 下次连接生效"
+            vpn.phase != Phase.Live -> "网络与 DNS / 下次连接时校验"
             inspector.settingsPending -> "网络与 DNS 设置已保存，待重连。"
             else -> "网络与 DNS / 当前连接已加载"
         }
@@ -694,6 +698,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         val next = edit.after.value.overrides[field]
         Text("${field.summary(edit.before.value.overrides[field])} → ${field.summary(next)}")
         edit.candidateSummary?.let { Reading("合成候选 / $it") }
+        edit.vpnWarning?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         if (edit.lanBlocked) Text(LAN_WARNING, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Reading("只保存本机设置，不修改订阅或当前连接。")
         Action("确认保存", Modifier.fillMaxWidth(), enabled, primary = true) {

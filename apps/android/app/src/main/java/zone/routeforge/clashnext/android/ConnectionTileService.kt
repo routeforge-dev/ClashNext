@@ -68,8 +68,10 @@ class ConnectionTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val expected = Tunnel.state.value.phase
-        if (isLocked) unlockAndRun { requestConnection(this, expected, ::showApp) }
-        else requestConnection(this, expected, ::showApp)
+        fun connect() {
+            scope.launch { requestConnection(this@ConnectionTileService, expected, ::showApp) }
+        }
+        if (isLocked) unlockAndRun { connect() } else connect()
     }
 
     @Suppress("DEPRECATION")

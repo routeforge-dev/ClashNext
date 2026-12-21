@@ -629,6 +629,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (before !== edit.before) throw SettingsConflict()
         saved = withContext(Dispatchers.IO) { commitSettings(source, edit) }
         if (!edit.lanBlocked) Tunnel.dismissFailure(LAN_WARNING)
+        dismissVpnWarning()
         settingsFeedback = if (Tunnel.session == null) "已保存到本机。" else "已保存到本机，当前连接未改变。"
     }
 
@@ -736,6 +737,7 @@ internal class ProfileInspector internal constructor(application: Application, p
             selectionPreview = null
             Tunnel.dismissFailure(SELECTION_WARNING)
             Tunnel.dismissFailure(LAN_WARNING)
+            dismissVpnWarning()
         }
     var comparison by mutableStateOf<JSONObject?>(null)
         private set
@@ -1096,6 +1098,26 @@ internal class ProfileInspector internal constructor(application: Application, p
     // Keep the callback slot occupied even when editing invalidates the selection.
     private var consentPending by mutableStateOf(false)
     private var requestedProfile: Profile? = null
+
+    // Shared by the main screen, tile and widget. Never parse a large profile on the UI thread.
+    suspend fun preflightVpn(): Profile? {
+        if (localOnly) return null
+        val source = connectableProfile ?: return null
+        busy = true
+        val warning = try {
+            withContext(Dispatchers.IO) { preferences.vpnWarning(source) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: LossyConversion) { "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。" }
+        catch (_: Exception) { "无法校验 VPN 路由，请检查配置和本机运行设置。" }
+        catch (_: LinkageError) { "运行库不可用。" }
+        finally { busy = false }
+        if (localOnly || source !== connectableProfile) return null
+        if (warning != null) {
+            Tunnel.reject(warning)
+            return null
+        }
+        return source
+    }
 
     fun requestConsent(): Boolean {
         if (localOnly) return false

@@ -12,6 +12,9 @@ import android.net.InetAddresses
 import android.os.Bundle
 import android.util.Log
 import android.widget.RemoteViews
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 private const val MISSING = "未采样"
@@ -93,6 +96,12 @@ class ConnectionWidget : AppWidgetProvider() {
 /** Transparent trampoline so a widget click can check the lock state and VPN permission. */
 class ConnectionWidgetActivity : Activity() {
     private var handled = false
+    private val scope = MainScope()
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,6 +115,10 @@ class ConnectionWidgetActivity : Activity() {
         super.onPostResume()
         if (handled) return
         handled = true
+        scope.launch { handleClick() }
+    }
+
+    private suspend fun handleClick() {
         try {
             val expected = when (intent.action) {
                 CONNECT -> Phase.Offline
