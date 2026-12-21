@@ -1,4 +1,8 @@
-//! User-reviewed module collections. No downloads, script grants, or live activation.
+//! User-reviewed module collections. Only the explicit remote entry point can download.
+#[cfg(feature = "remote-modules")]
+mod remote;
+#[cfg(feature = "remote-modules")]
+pub use remote::remote_request;
 use crate::{profile_store::Error, runtime_config::lock_settings, MAX_PROFILE_BYTES};
 use cn_ir::{clash::import_clash_yaml, modules::{apply, parse, ModuleOverlay}, overrides::render_clash};
 use cn_ir::rewrite::{parse_rewrite_module, CompiledRewritePlan, RewritePlan};
@@ -19,6 +23,16 @@ struct Entry {
     source: String,
     arguments: Vec<(String, String)>,
     enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_host: Option<String>,
+}
+
+fn valid_host(host: &str) -> bool {
+    host.len() <= 253 && host.contains('.') && !host.ends_with(".localhost")
+        && !host.ends_with(".local") && host.split('.').all(|label| {
+            (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) && host.parse::<std::net::IpAddr>().is_err()
 }
 
 impl Entry {
@@ -60,6 +74,9 @@ enum Action {
     Render,
     RewriteInspect { revision: Option<String> },
     RewriteTest { url: String },
+    #[cfg(feature = "remote-modules")]
+    #[serde(skip)]
+    Downloaded { index: Option<usize>, entry: Entry },
 }
 
 impl Library {
@@ -76,10 +93,17 @@ impl Library {
         let len = list.len();
         match action {
             Action::Add { source, arguments } if len < MAX_ENTRIES => {
-                list.push(Entry { source, arguments, enabled: false });
+                list.push(Entry { source, arguments, enabled: false, remote_host: None });
             }
             Action::Update { index, source, arguments } if index < len => {
-                list[index] = Entry { source, arguments, enabled: list[index].enabled };
+                list[index] = Entry { source, arguments, enabled: list[index].enabled, remote_host: None };
+            }
+            #[cfg(feature = "remote-modules")]
+            Action::Downloaded { index: None, entry } if len < MAX_ENTRIES => list.push(entry),
+            #[cfg(feature = "remote-modules")]
+            Action::Downloaded { index: Some(index), mut entry } if index < len => {
+                entry.enabled = list[index].enabled;
+                list[index] = entry;
             }
             Action::Enable { index, enabled } if index < len => list[index].enabled = enabled,
             Action::Move { index, to } if index < len && to < len => {
@@ -148,6 +172,10 @@ fn review(entries: &[Entry], source: &str) -> Result<(Vec<Value>, Option<String>
             "arguments":entry.arguments.len(), "rules":overlay.rules.len(), "hosts":overlay.hosts.len(),
             "host_overrides":overrides, "duplicate_rule_selectors":duplicate,
             "deferred":overlay.deferred, "mitm_hostnames":overlay.mitm_hostnames.len()}));
+        if let Some(host) = &entry.remote_host {
+            if !valid_host(host) { return Err(Error::Invalid); }
+            rows[index]["remote_host"] = json!(host);
+        }
         if entry.enabled { active.push(overlay); }
     }
     if active.is_empty() { return Ok((rows, None)); }
@@ -246,8 +274,12 @@ pub fn request(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>) -
     if !(1..=MAX_PROFILE_BYTES).contains(&profile.len()) || !(1..=REQUEST_LIMIT).contains(&raw.len()) {
         return Err(Error::Invalid);
     }
-    let source = std::str::from_utf8(profile).map_err(|_| Error::Invalid)?;
     let action: Action = serde_json::from_slice(raw).map_err(|_| Error::Invalid)?;
+    process(dir, profile, raw, expected, action)
+}
+
+fn process(dir: &Path, profile: &[u8], raw: &[u8], expected: Option<&str>, action: Action) -> Result<Response, Error> {
+    let source = std::str::from_utf8(profile).map_err(|_| Error::Invalid)?;
     let (_lock, before, mut library) = open_library(dir)?;
     let list = matches!(action, Action::List);
     let render = matches!(action, Action::Render);
@@ -341,7 +373,7 @@ mod tests {
 
     #[test]
     fn rewrite_review_bounds_the_compiled_collection() {
-        let mut entry = Entry { enabled: true, arguments: vec![],
+        let mut entry = Entry { enabled: true, arguments: vec![], remote_host: None,
             source: format!("[URL Rewrite]\n{}", "^http://a.test/ - reject\n".repeat(256)) };
         let result = inspect_rewrites(std::slice::from_ref(&entry), None).unwrap();
         assert_eq!(result.report["counts"]["url"], 256);

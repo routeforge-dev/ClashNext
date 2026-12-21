@@ -148,7 +148,24 @@ pub unsafe extern "C" fn cn_module_library_json(
     dir: *const u8, dir_len: usize, profile: *const u8, len: usize,
     operation: *const u8, op_len: usize, expected: *const u8, expected_len: usize,
 ) -> *mut c_char {
-    use cn_client::{module_library::{request, REQUEST_LIMIT}, profile_store::Error};
+    unsafe { module_json(dir, dir_len, profile, len, operation, op_len, expected, expected_len, false) }
+}
+
+/// # Safety
+/// Same readable inputs as cn_module_library_json. Call on a worker for one explicit user request.
+#[no_mangle]
+pub unsafe extern "C" fn cn_module_remote_json(
+    dir: *const u8, dir_len: usize, profile: *const u8, len: usize,
+    operation: *const u8, op_len: usize, expected: *const u8, expected_len: usize,
+) -> *mut c_char {
+    unsafe { module_json(dir, dir_len, profile, len, operation, op_len, expected, expected_len, true) }
+}
+
+unsafe fn module_json(
+    dir: *const u8, dir_len: usize, profile: *const u8, len: usize,
+    operation: *const u8, op_len: usize, expected: *const u8, expected_len: usize, remote: bool,
+) -> *mut c_char {
+    use cn_client::{module_library::{request, remote_request, REQUEST_LIMIT}, profile_store::Error};
     json_result(|| {
         if dir.is_null() || profile.is_null() || operation.is_null() || !(1..=4096).contains(&dir_len)
             || !(1..=MAX_BYTES).contains(&len) || !(1..=REQUEST_LIMIT).contains(&op_len)
@@ -161,7 +178,8 @@ pub unsafe extern "C" fn cn_module_library_json(
         let revision = if expected.is_null() { None } else {
             Some(str::from_utf8(unsafe { slice::from_raw_parts(expected, expected_len) }).ok()?)
         };
-        Some(match request(Path::new(dir), bytes, op, revision) {
+        let handle = if remote { remote_request } else { request };
+        Some(match handle(Path::new(dir), bytes, op, revision) {
             Ok(mut response) => {
                 if let Some(profile) = response.profile { response.report["profile"] = Value::String(profile); }
                 response.report
@@ -173,6 +191,23 @@ pub unsafe extern "C" fn cn_module_library_json(
             Err(_) => json!({"status":"invalid"}),
         })
     })
+}
+
+#[test]
+fn remote_module_abi_rejects_local_operations_and_private_urls() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap().as_bytes();
+    let base = b"rules: ['MATCH,DIRECT']";
+    for raw in [r#"{"op":"list"}"#, r#"{"op":"remote_add","url":"https://private.example/path?secret"}"#,
+                r#"{"op":"remote_update","url":"https://127.0.0.1/file","index":0}"#] {
+        let result = unsafe { cn_module_remote_json(dir.as_ptr(), dir.len(), base.as_ptr(), base.len(),
+            raw.as_ptr(), raw.len(), ptr::null(), 0) };
+        assert!(!result.is_null());
+        let reply: Value = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(result) }.to_bytes()).unwrap();
+        unsafe { cn_json_free(result) };
+        assert_eq!(reply, json!({"status":"invalid"}));
+        assert!(!root.path().join("modules.json").exists());
+    }
 }
 
 #[test]

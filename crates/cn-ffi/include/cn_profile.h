@@ -27,6 +27,14 @@ char *cn_module_library_json(const uint8_t *dir, size_t dir_len,
                              const uint8_t *operation, size_t op_len,
                              const uint8_t *expected, size_t expected_len);
 
+/* Explicit user grant for one HTTPS remote_add or remote_update only.
+ * Same bounds and ownership as cn_module_library_json. Both preview and
+ * confirmation block on a fresh download; use a worker. Never log the input. */
+char *cn_module_remote_json(const uint8_t *dir, size_t dir_len,
+                            const uint8_t *profile, size_t len,
+                            const uint8_t *operation, size_t op_len,
+                            const uint8_t *expected, size_t expected_len);
+
 /* Pure composition. Pass a UTF-8 flat settings object (<=64 KiB). The profile
  * returned in the owned JSON can contain secrets; never log or sync it. Free
  * with cn_json_free. Always use the returned format with the resulting bytes.

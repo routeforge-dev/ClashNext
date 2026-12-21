@@ -17,7 +17,7 @@ direct_edition = ["cn-dataplane/direct_edition"]
 [dependencies]
 cn-script = { path = "../cn-script", optional = true }
 chrono = { workspace = true, optional = true }
-cn-client = { workspace = true, features = ["profile-store"] }
+cn-client = { workspace = true, features = ["remote-modules"] }
 serde_json.workspace = true
 serde.workspace = true
 cn-sync.workspace = true

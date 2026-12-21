@@ -13,6 +13,7 @@ hex.workspace = true
 fs2 = { workspace = true, optional = true }
 ring.workspace = true
 reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
@@ -20,5 +21,9 @@ serde_json.workspace = true
 [features]
 runtime-config = ["dep:cn-dns"]
 profile-store = ["dep:fs2", "dep:tempfile", "runtime-config"]
+remote-modules = ["profile-store", "dep:reqwest", "dep:tokio"]
 # Network refresh of proxy providers. Desktop CLI only; the Store Edition C ABI leaves it off.
 subscription-fetch = ["dep:fs2", "dep:reqwest", "dep:tempfile"]
+
+[dev-dependencies]
+tokio-rustls.workspace = true
