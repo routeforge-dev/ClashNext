@@ -48,6 +48,21 @@ export function readImport(path: string): ImportedProfile {
   return imported;
 }
 
+// Taskpool transfers would detach the UI session's buffer. Reopen its exact saved revision instead.
+export function moduleProfile(path: string, importScope: string, sourceRevision: string): ArrayBuffer {
+  let profile: ArrayBuffer;
+  if (importScope) {
+    const imported = readImport(path);
+    if (imported.scope !== importScope) throw new Error('stale import');
+    profile = imported.data;
+  } else {
+    if (!fs.lstatSync(path).isFile()) throw new Error('invalid copy');
+    profile = readProfile(path);
+  }
+  if (revisionOf(profile) !== sourceRevision) throw new Error('stale source');
+  return profile;
+}
+
 export function readSelections(dir: string, scope: string): Selections {
   const path = dir + '/selections-' + checkedScope(scope) + '.json';
   if (!fs.accessSync(path)) return new Selections(scope, encodeText('{}'), decodeText);

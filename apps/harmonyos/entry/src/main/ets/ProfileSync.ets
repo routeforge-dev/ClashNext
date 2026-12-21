@@ -1,23 +1,26 @@
 import fs from '@ohos.file.fs';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
-import { encodeText, readImport, readProfile, revisionOf } from './Profile';
+import { encodeText, moduleProfile } from './Profile';
 import { reviewRewrites } from './SourceEdit';
 
-// Reopen the saved source here: transferring the UI session's ArrayBuffer would detach it.
+@Concurrent
+export function remoteModuleWorker(dir: string, path: string, importScope: string, sourceRevision: string,
+  request: string, expected: string): string {
+  const profile = moduleProfile(path, importScope, sourceRevision);
+  if (!fs.lstatSync(dir).isDirectory()) throw new Error('directory');
+  const bytes = encodeText(request);
+  try {
+    return core.moduleRemote(dir, profile, bytes, expected);
+  } finally {
+    new Uint8Array(bytes).fill(0);
+  }
+}
+
 @Concurrent
 export function rewriteWorker(dir: string, path: string, importScope: string, sourceRevision: string,
   revision: string, test: boolean, input: string): string {
-  let profile: ArrayBuffer;
-  if (importScope) {
-    const imported = readImport(path);
-    if (imported.scope !== importScope) throw new Error('stale import');
-    profile = imported.data;
-  } else {
-    if (!fs.lstatSync(path).isFile()) throw new Error('invalid copy');
-    profile = readProfile(path);
-  }
-  if (revisionOf(profile) !== sourceRevision) throw new Error('stale source');
+  const profile = moduleProfile(path, importScope, sourceRevision);
   return reviewRewrites(test ? input : null, revision, (request: ArrayBuffer, expected: string): string => {
     return core.moduleLibrary(dir, profile, request, expected);
   }, encodeText);

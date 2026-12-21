@@ -115,7 +115,7 @@ static napi_value save_profile(napi_env env, napi_callback_info info) {
         expected_len ? (const uint8_t *)expected : NULL, expected_len));
 }
 
-static napi_value module_library(napi_env env, napi_callback_info info) {
+static napi_value module_request(napi_env env, napi_callback_info info, bool remote) {
     napi_value args[5];
     size_t count = 5, dir_len, length, op_len, expected_len;
     char dir[4097], expected[65];
@@ -129,9 +129,23 @@ static napi_value module_library(napi_env env, napi_callback_info info) {
         napi_get_value_string_utf8(env, args[3], NULL, 0, &expected_len) != napi_ok ||
         (expected_len && expected_len != 64) ||
         napi_get_value_string_utf8(env, args[3], expected, sizeof(expected), &expected_len) != napi_ok ||
-        strspn(expected, "0123456789abcdef") != expected_len) return error(env, "Invalid local module request");
+        strspn(expected, "0123456789abcdef") != expected_len) return error(env, "Invalid module request");
+    const uint8_t *revision = expected_len ? (const uint8_t *)expected : NULL;
+    if (remote) {
+        return owned_json(env, cn_module_remote_json((const uint8_t *)dir, dir_len, profile, length,
+            operation, op_len, revision, expected_len));
+    }
     return owned_json(env, cn_module_library_json((const uint8_t *)dir, dir_len, profile, length,
-        operation, op_len, expected_len ? (const uint8_t *)expected : NULL, expected_len));
+        operation, op_len, revision, expected_len));
+}
+
+static napi_value module_library(napi_env env, napi_callback_info info) {
+    return module_request(env, info, false);
+}
+
+// Keep blocking downloads behind a separate, explicit taskpool entry point.
+static napi_value module_remote(napi_env env, napi_callback_info info) {
+    return module_request(env, info, true);
 }
 
 // Blocking entry point, called exclusively by the ArkTS taskpool worker.
@@ -307,6 +321,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "patch", .method = patch },
         { .utf8name = "saveProfile", .method = save_profile },
         { .utf8name = "moduleLibrary", .method = module_library },
+        { .utf8name = "moduleRemote", .method = module_remote },
         { .utf8name = "syncProfile", .method = sync_profile },
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },

@@ -7,7 +7,7 @@ import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
-  checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, RewriteReview,
+  checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, RemoteModuleReview, RewriteReview,
   SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
@@ -15,7 +15,7 @@ import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETT
   LAN_BLOCKED, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
-import { rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
+import { remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
 
 interface Counts {
   rules: number;
@@ -202,6 +202,8 @@ struct Index {
   @State moduleArgs: string = '';
   @State moduleTarget: number = -1;
   @State moduleForm: boolean = false;
+  @State moduleRemote: boolean = false;
+  private remoteReview: RemoteModuleReview | null = null;
   @State rewriteUrl: string = '';
   @State rewrite: RewriteReview = new RewriteReview();
   @State hasCandidate: boolean = false;
@@ -976,15 +978,35 @@ struct Index {
     });
   }
 
-  private clearModuleInput(): void {
-    this.clearRewrite();
+  private cancelModulePreview(): void {
     this.moduleReview?.cancel();
     this.moduleReview = null;
+    this.remoteReview?.cancel();
+    this.remoteReview = null;
     this.modulePreview = null;
+  }
+
+  private clearModuleInput(): void {
+    this.clearRewrite();
+    if (this.remoteReview && this.busy && this.modulePreview) {
+      this.moduleList = null;
+      this.moduleMessage = '已提交远程确认，请稍后重新读取模块库。';
+    }
+    this.cancelModulePreview();
+    this.moduleRemote = false;
     this.moduleSource = '';
     this.moduleArgs = '';
     this.moduleTarget = -1;
     this.moduleForm = false;
+  }
+
+  private beginModuleInput(remote: boolean, index: number): void {
+    if (this.busy || !this.moduleList || this.moduleForm || this.modulePreview) return;
+    this.clearModuleInput();
+    this.moduleRemote = remote;
+    this.moduleTarget = index;
+    this.moduleMessage = '';
+    this.moduleForm = true;
   }
 
   private moduleCall(): (request: ArrayBuffer, expected: string) => string {
@@ -1031,7 +1053,69 @@ struct Index {
     }
   }
 
+  private async downloadModule(request: string, expected: string): Promise<string> {
+    if (!this.moduleRemote || !this.showModules || this.editing || !this.offline()) throw new Error('offline');
+    const scope = checkedScope(this.sourceScope);
+    const dir = this.context.filesDir + '/modules-' + scope;
+    const path = (this.managed ? this.copyDir(this.openedSlot) : this.context.cacheDir) + PROFILE;
+    this.busy = true;
+    try {
+      const task = new taskpool.Task(remoteModuleWorker, dir, path, this.managed ? '' : scope,
+        this.sourceRevision, request, expected);
+      return await taskpool.execute(task) as string;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async reviewRemote(): Promise<void> {
+    if (!this.moduleList || this.remoteReview || this.busy) return;
+    let review: RemoteModuleReview;
+    try {
+      const call = this.moduleCall();
+      review = new RemoteModuleReview(this.moduleSource, this.moduleArgs, this.moduleTarget, this.moduleList, encodeText,
+        (): ModuleList => readModules(call, encodeText),
+        (request: string, expected: string): Promise<string> => this.downloadModule(request, expected));
+    } catch (_) {
+      this.moduleMessage = '请检查 HTTPS 地址和参数格式，并先断开 VPN。';
+      return;
+    }
+    this.remoteReview = review;
+    this.moduleMessage = '';
+    try {
+      const preview = await review.preview();
+      if (review !== this.remoteReview) return;
+      this.moduleTitle = this.moduleTarget < 0 ? '远程添加并保持停用' : `远程更新模块 ${this.moduleTarget + 1}，保留启用状态`;
+      this.modulePreview = preview;
+    } catch (_) {
+      if (review !== this.remoteReview) return;
+      this.cancelModulePreview();
+      this.moduleMessage = '无法预览。请检查地址、网络、模块和参数。配置或模块库有变化时请重新读取。';
+    }
+  }
+
+  private async confirmRemote(review: RemoteModuleReview): Promise<void> {
+    if (this.busy || !this.modulePreview || review !== this.remoteReview) return;
+    try {
+      const saved = await review.save();
+      if (review !== this.remoteReview) return;
+      this.moduleList = saved;
+      this.clearModuleInput();
+      this.moduleMessage = '已保存并回读本机模块库。当前配置未改变。';
+    } catch (_) {
+      if (review !== this.remoteReview) return;
+      this.clearModuleInput();
+      this.moduleList = null;
+      this.moduleMessage = '未能确认保存结果。来源、内容、参数、模块库或配置有变化时，请重新读取并预览。';
+    }
+  }
+
   private reviewImport(): void {
+    if (!this.moduleForm || this.modulePreview || this.busy) return;
+    if (this.moduleRemote) {
+      this.reviewRemote();
+      return;
+    }
     try {
       this.reviewModule(importModule(this.moduleSource, this.moduleArgs, this.moduleTarget, encodeText),
         this.moduleTarget < 0 ? '导入并保持停用' : `替换模块 ${this.moduleTarget + 1} 的原文和参数`);
@@ -1041,6 +1125,10 @@ struct Index {
   }
 
   private confirmModule(): void {
+    if (this.remoteReview) {
+      this.confirmRemote(this.remoteReview);
+      return;
+    }
     const review = this.moduleReview;
     const session = this.session;
     if (!review || !session) return;
@@ -1720,15 +1808,11 @@ struct Index {
       EfAction({ label: row.enabled ? '停用' : '启用', onPress: () => this.reviewModule(
         { op: 'enable', index: row.index, enabled: !row.enabled }, `${row.enabled ? '停用' : '启用'}模块 ${row.index + 1}`)
       }).layoutWeight(1)
-      EfAction({ label: '替换', onPress: () => {
-        this.clearRewrite();
-        this.moduleTarget = row.index;
-        this.moduleMessage = '';
-        this.moduleForm = true;
-      } }).layoutWeight(1)
+      EfAction({ label: '替换', onPress: () => this.beginModuleInput(false, row.index) }).layoutWeight(1)
       EfAction({ label: '移除', onPress: () => this.reviewModule({ op: 'remove', index: row.index },
         `移除模块 ${row.index + 1} / ${row.digest.slice(0, 12)}`) }).layoutWeight(1)
     }.width('100%')
+    EfAction({ label: `远程更新模块 ${row.index + 1}`, onPress: () => this.beginModuleInput(true, row.index) })
     if (count > 1) {
       Row({ space: 6 }) {
         EfAction({ label: '上移', actionEnabled: row.index > 0, onPress: () => this.reviewModule(
@@ -1753,19 +1837,34 @@ struct Index {
 
   @Builder
   moduleInput() {
-    SectionTitle({ title: this.moduleTarget < 0 ? '导入模块' : `替换模块 ${this.moduleTarget + 1}` })
-    Detail({ value: '原文和参数以明文存放在应用私有目录。替换会保留启用状态，但不会保留旧参数。' })
-    TextArea({ text: this.moduleSource, placeholder: 'Surge 或 Egern 模块原文，最多 1 MiB' })
-      .width('100%').height(200).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-      .accessibilityText('本地模块原文').enableAutoFill(false).copyOption(CopyOptions.InApp)
-      .onChange((text: string) => { if (this.moduleForm && !this.modulePreview) this.moduleSource = text; })
+    SectionTitle({ title: this.moduleRemote ? (this.moduleTarget < 0 ? '远程添加' : `远程更新模块 ${this.moduleTarget + 1}`) :
+      (this.moduleTarget < 0 ? '导入模块' : `替换模块 ${this.moduleTarget + 1}`) })
+    Detail({ value: '原文和参数以明文存放在应用私有目录。新增默认停用；更新保留启用状态，替换全部参数。' })
+    if (this.moduleRemote) {
+      Detail({ value: '仅限 HTTPS 公网域名，端口 443，最多 8192 字节。地址不能包含凭据、查询或片段。地址不会保存。' })
+      TextInput({ text: this.moduleSource, placeholder: 'HTTPS 模块地址' })
+        .fieldStyle().type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
+        .accessibilityText('远程模块 HTTPS 地址').privacySensitive(true).enabled(!this.busy)
+        .onChange((text: string) => {
+          if (this.moduleRemote && !this.remoteReview && !this.busy) this.moduleSource = text;
+        })
+    } else {
+      TextArea({ text: this.moduleSource, placeholder: 'Surge 或 Egern 模块原文，最多 1 MiB' })
+        .width('100%').height(200).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
+        .accessibilityText('本地模块原文').enableAutoFill(false).copyOption(CopyOptions.InApp).privacySensitive(true)
+        .onChange((text: string) => {
+          if (this.moduleForm && !this.moduleRemote && !this.modulePreview) this.moduleSource = text;
+        })
+    }
     TextArea({ text: this.moduleArgs, placeholder: '可选参数，每行一组：名称=值' })
       .width('100%').height(96).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-      .accessibilityText('本地模块参数').enableAutoFill(false).copyOption(CopyOptions.InApp)
-      .onChange((text: string) => { if (this.moduleForm && !this.modulePreview) this.moduleArgs = text; })
-    EfAction({ label: '预览模块', primary: true, actionEnabled: !!this.moduleSource,
-      onPress: () => this.reviewImport() })
-    EfAction({ label: '放弃输入', onPress: () => this.clearModuleInput() })
+      .accessibilityText('模块参数').enableAutoFill(false).copyOption(CopyOptions.InApp).privacySensitive(true)
+      .enabled(!this.busy).onChange((text: string) => {
+        if (this.moduleForm && !this.modulePreview && !this.remoteReview && !this.busy) this.moduleArgs = text;
+      })
+    EfAction({ label: this.moduleRemote ? (this.busy ? '正在下载…' : '下载并预览') : '预览模块',
+      primary: true, actionEnabled: !!this.moduleSource && !this.busy, onPress: () => this.reviewImport() })
+    EfAction({ label: '放弃输入', actionEnabled: !this.busy, onPress: () => this.clearModuleInput() })
   }
 
   @Builder
@@ -1807,23 +1906,27 @@ struct Index {
         SectionTitle({ title: this.moduleTitle })
         Detail({ value: '以下为操作后的列表，尚未保存。' })
         this.moduleRows(this.modulePreview, true)
-        EfAction({ label: this.moduleReview?.render ? '确认生成候选' : '确认保存模块库', primary: true,
-          onPress: () => this.confirmModule() })
-        EfAction({ label: '取消预览', onPress: () => {
-          this.moduleReview?.cancel();
-          this.moduleReview = null;
-          this.modulePreview = null;
-        } })
+        if (this.moduleRemote) {
+          Detail({ value: '确认时将再次下载。来源、内容、参数、模块库或配置改变后需重新预览。保存不会切换当前配置。' })
+        }
+        EfAction({ label: this.moduleRemote ? (this.busy ? '正在核对…' : '再次下载并确认保存') :
+          (this.moduleReview?.render ? '确认生成候选' : '确认保存模块库'), primary: true,
+          actionEnabled: !this.busy, onPress: () => this.confirmModule() })
+        EfAction({ label: '取消预览', actionEnabled: !this.busy, onPress: () => this.cancelModulePreview() })
       } else if (this.moduleForm) {
         this.moduleInput()
       } else {
         EfAction({ label: '返回配置', onPress: () => { this.clearModuleInput(); this.showModules = false; } })
         EfAction({ label: '重新读取模块库', onPress: () => this.loadModules() })
         if (this.moduleList) {
-          EfAction({ label: '导入本地模块', actionEnabled: this.moduleList.rows.length < 64,
-            onPress: () => { this.clearRewrite(); this.moduleMessage = ''; this.moduleForm = true; } })
           Row({ space: 6 }) {
-            EfAction({ label: '回滚模块库', actionEnabled: this.moduleList.rollback,
+            EfAction({ label: '导入本地模块', actionEnabled: this.moduleList.rows.length < 64,
+              onPress: () => this.beginModuleInput(false, -1) }).layoutWeight(1)
+            EfAction({ label: '远程添加', actionEnabled: this.moduleList.rows.length < 64,
+              onPress: () => this.beginModuleInput(true, -1) }).layoutWeight(1)
+          }.width('100%')
+          Row({ space: 6 }) {
+            EfAction({ label: '离线回滚模块库', actionEnabled: this.moduleList.rollback,
               onPress: () => this.reviewModule({ op: 'rollback' }, '回滚到上次模块库') }).layoutWeight(1)
             EfAction({ label: '预览离线候选', primary: true,
               onPress: () => this.reviewModule({ op: 'render' }, '生成离线候选') }).layoutWeight(1)

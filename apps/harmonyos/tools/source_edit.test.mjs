@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
   checkedSelection, SELECTION_LIMIT, unpackImport, editFailure, importModule, ModuleReview,
-  readModules, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
+  readModules, RemoteModuleReview, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
@@ -838,6 +838,108 @@ test('module list shows only ordered safe counts and refuses malformed or applie
   }
   for (const bad of [{ applied: true }, { revision: 'bad' }, { profile: 'private' }]) {
     assert.throws(() => readModules(() => moduleReply('ok', [], bad), bytes));
+  }
+});
+
+const remoteEntry = { ...moduleEntry, remote_host: 'modules.example.org', digest: digest(bytes('private download')) };
+const moduleAddress = 'https://modules.example.org/private/path';
+
+test('remote modules reject HTTP, unsafe addresses and invalid arguments before accessing the existing library', () => {
+  const current = library([moduleEntry]);
+  const original = JSON.stringify(current);
+  const make = (url, args = '') => new RemoteModuleReview(url, args, 0, current, bytes, unexpected, unexpected);
+  const boundary = moduleAddress.padEnd(8189, 'a') + '界';
+  for (const input of ['http://modules.example.org/private', 'https://user@modules.example.org/a',
+    'https://modules.example.org:8443/a', 'https://127.0.0.1/a', 'https://localhost/a', 'https://[::1]/a',
+    moduleAddress + '?secret', moduleAddress + '#secret', moduleAddress + '\n', moduleAddress + '\\x', boundary + 'x']) {
+    assert.throws(() => make(input), /invalid module/);
+  }
+  assert.throws(() => make(boundary, 'key=1\nkey=2'), /invalid arguments/);
+  assert.equal(JSON.stringify(current), original);
+});
+
+test('remote module review shows the host, full content digest, conflicts and state without private data', () => {
+  const list = library([{ ...remoteEntry, url: moduleAddress, source: 'private-source', args: 'private-value' }]);
+  const summary = list.rows[0].summary;
+  assert.match(summary, /来源 modules\.example\.org/);
+  assert.ok(summary.includes('SHA-256 ' + remoteEntry.digest));
+  assert.match(summary, /已停用/);
+  assert.match(summary, /重复规则 1 .*主机覆盖 1/);
+  assert.doesNotMatch(JSON.stringify(list), /private|https:/);
+  for (const host of [moduleAddress, 'modules.example.org/private', 'user@modules.example.org', 'a.b\nprivate', 42]) {
+    assert.throws(() => library([{ ...remoteEntry, remote_host: host }]), /invalid module host/);
+  }
+});
+
+test('remote add and update download only on review and confirmation with identical private bytes', async () => {
+  for (const adding of [true, false]) {
+    const current = library(adding ? [] : [{ ...moduleEntry, enabled: true }]);
+    const after = [{ ...remoteEntry, enabled: !adding, arguments: adding ? 1 : 0 }];
+    const calls = [];
+    let saved = false;
+    const review = new RemoteModuleReview(moduleAddress, adding ? 'key=private=a' : '', adding ? -1 : 0,
+      current, bytes, () => saved ? library(after) : current, async (request, expected) => {
+        calls.push([request, expected]);
+        saved = !!expected;
+        return moduleReply(saved ? 'saved' : 'preview', after);
+      });
+    assert.equal(calls.length, 0);
+    const preview = await review.preview();
+    assert.equal(saved, false);
+    assert.equal(preview.rows[0].enabled, !adding);
+    assert.doesNotMatch(JSON.stringify(preview), /private/);
+    assert.deepEqual(await review.save(), library(after));
+    await assert.rejects(review.save(), /conflict/);
+    assert.deepEqual(JSON.parse(calls[0][0]), adding ?
+      { op: 'remote_add', url: moduleAddress, arguments: [['key', 'private=a']] } :
+      { op: 'remote_update', index: 0, url: moduleAddress, arguments: [] });
+    assert.deepEqual(calls, [[calls[0][0], ''], [calls[0][0], digest(next)]]);
+  }
+});
+
+test('remote module review discards late replies and refuses changed origins, switches or library revisions', async () => {
+  let current = library([]);
+  let downloads = 0;
+  const make = row => new RemoteModuleReview(moduleAddress, '', -1, current, bytes, () => current, async () => {
+    downloads++;
+    return moduleReply('preview', [row]);
+  });
+  const canceled = make(remoteEntry);
+  const pending = canceled.preview();
+  canceled.cancel();
+  await assert.rejects(pending, /remote preview failed/);
+  await assert.rejects(canceled.save(), /conflict/);
+  for (const row of [moduleEntry, { ...remoteEntry, remote_host: 'other.example.org' }, { ...remoteEntry, enabled: true }]) {
+    const review = make(row);
+    await assert.rejects(review.preview(), /remote preview failed/);
+    await assert.rejects(review.save(), /conflict/);
+  }
+  const stale = make(remoteEntry);
+  await stale.preview();
+  current = { ...current, revision: digest(next) };
+  const before = downloads;
+  await assert.rejects(stale.save(), /remote save failed/);
+  assert.equal(downloads, before);
+});
+
+test('remote module confirmation rejects changed content, failed downloads and mismatched readback without leaking errors', async () => {
+  const current = library([moduleEntry]);
+  for (const failure of ['conflict', 'network', 'revision', 'content', 'readback']) {
+    let confirmed = false;
+    const review = new RemoteModuleReview(moduleAddress, 'key=private', 0, current, bytes,
+      () => confirmed ? library([failure === 'readback' ? { ...remoteEntry, digest: digest(base) } : remoteEntry]) : current,
+      async (_request, expected) => {
+        if (!expected) return moduleReply('preview', [remoteEntry]);
+        confirmed = true;
+        if (failure === 'network') throw new Error(moduleAddress);
+        if (failure === 'conflict') return JSON.stringify({ status: 'conflict', detail: moduleAddress });
+        const entry = failure === 'content' ? { ...remoteEntry, digest: digest(base) } : remoteEntry;
+        return moduleReply('saved', [entry], { revision: failure === 'revision' ? digest(base) : expected });
+      });
+    await review.preview();
+    await assert.rejects(review.save(), { message: 'remote save failed' });
+    await assert.rejects(review.save(), /conflict/);
+    assert.deepEqual(current, library([moduleEntry]));
   }
 });
 
