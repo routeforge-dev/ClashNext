@@ -190,7 +190,8 @@ public sealed partial class MainWindow
           RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
         using var child = Process.Start(start) ?? throw new IOException();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var seconds = arguments is ["module", "library", .., "--allow-remote"] ? 45 : 15;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         var errors = RefusedAsLossy(child.StandardError.BaseStream, timeout.Token);
         try
         {
@@ -269,7 +270,7 @@ public sealed partial class MainWindow
         return revision;
     }
 
-    private Task<JsonObject> ModuleCommand(byte[] request, string? expected = null, string? output = null)
+    private Task<JsonObject> ModuleCommand(byte[] request, string? expected = null, string? output = null, bool allowRemote = false)
     {
         if (request.Length is < 1 or > 2097152 || profilePath == null || Format(profilePath) != "clash" ||
             hadRuntime || runtime.Running || quitting || ruleStore != null || selections == null) throw new InvalidOperationException();
@@ -285,13 +286,14 @@ public sealed partial class MainWindow
             var args = new System.Collections.Generic.List<string> { "module", "library", "--profile", path, "--state-dir", Directory.CreateDirectory(directory).FullName };
             if (expected != null) args.AddRange(["--expect-revision", expected]);
             if (output != null) args.AddRange(["--output", output]);
+            if (allowRemote) args.Add("--allow-remote");
             return await ToolInput(request, args.ToArray());
         });
     }
 
-    private async Task<JsonObject> ModuleRequest(byte[] request, string? expected = null, string? output = null)
+    private async Task<JsonObject> ModuleRequest(byte[] request, string? expected = null, string? output = null, bool allowRemote = false)
     {
-        var report = await ModuleCommand(request, expected, output);
+        var report = await ModuleCommand(request, expected, output, allowRemote);
         var token = ModuleRevision(report);
         if (expected != null && (token != expected || (string?)report["status"] != (output == null ? "saved" : "rendered")))
             throw new InvalidDataException();
@@ -307,9 +309,13 @@ public sealed partial class MainWindow
             var row = entries[i]!;
             if ((int?)row["index"] != i || (string?)row["digest"] is not { Length: 64 } digest ||
                 !System.Text.RegularExpressions.Regex.IsMatch(digest, "^[0-9a-f]{64}$")) throw new InvalidDataException();
+            var host = (string?)row["remote_host"];
+            if (host != null && (!System.Text.RegularExpressions.Regex.IsMatch(host, @"\A[a-z0-9.-]{1,253}\z") ||
+                !host.Contains('.') || Uri.CheckHostName(host) != UriHostNameType.Dns)) throw new InvalidDataException();
             int deferred = 0;
             foreach (var pair in row["deferred"]!.AsObject()) deferred += pair.Value!.GetValue<int>();
             labels[i] = $"{i + 1} · {digest[..12]} · {((bool)row["enabled"]! ? "已开启" : "已关闭")} · 参数 {Number(row["arguments"])}\n" +
+                (host == null ? "" : $"来源域名：{host}\n") +
                 $"规则 {Number(row["rules"])} / 重复 {Number(row["duplicate_rule_selectors"])} · 主机 {Number(row["hosts"])} / 覆盖 {Number(row["host_overrides"])}\n" +
                 $"未生效 {deferred} 条 · MITM 域名 {Number(row["mitm_hostnames"])} 个";
         }
@@ -328,6 +334,16 @@ public sealed partial class MainWindow
         {
             if (StrictUtf8.GetByteCount(source) is < 1 or > 1048576) throw new InvalidDataException();
             input["source"] = source;
+        }
+        if (op is "enable" or "disable") { input["op"] = "enable"; input["enabled"] = op == "enable"; }
+        if (op == "move") input["to"] = destination;
+        return EncodeModule(input, op is "add" or "update" ? arguments : null);
+    }
+
+    private static byte[] EncodeModule(JsonObject input, string? arguments)
+    {
+        if (arguments != null)
+        {
             var pairs = new JsonArray();
             foreach (var line in arguments.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -337,27 +353,81 @@ public sealed partial class MainWindow
             }
             input["arguments"] = pairs;
         }
-        if (op is "enable" or "disable") { input["op"] = "enable"; input["enabled"] = op == "enable"; }
-        if (op == "move") input["to"] = destination;
         return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(input, new System.Text.Json.JsonSerializerOptions
             { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    private readonly record struct RemoteTarget(string Host, int Index, bool Enabled);
+
+    private sealed class RemoteModulePanel
+    {
+        public readonly TextBox Address = new() { Header = "模块网址（HTTPS）", IsSpellCheckEnabled = false,
+            IsTextPredictionEnabled = false, AcceptsReturn = true, MaxHeight = 80, TextWrapping = TextWrapping.Wrap };
+        public readonly TextBox Arguments = new() { Header = "参数（每行 名称=值，更新时留空将清除旧参数）",
+            Height = 70, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
+        public readonly StackPanel View;
+
+        public RemoteModulePanel()
+        {
+            var hint = new TextBlock { TextWrapping = TextWrapping.Wrap,
+                Text = "仅限公网域名和 443 端口，不含凭据、查询或片段，最多 8192 字节。预览和确认各下载一次。" };
+            View = new StackPanel { Spacing = 8, Children = { Address, hint, Arguments } };
+        }
+
+        public (byte[] Request, RemoteTarget Target) Read(string op, int index, JsonArray entries)
+        {
+            var url = Address.Text;
+            if (StrictUtf8.GetByteCount(url) is < 1 or > 8192 || !url.StartsWith("https://", StringComparison.Ordinal) ||
+                !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !uri.IsWellFormedOriginalString() ||
+                uri.HostNameType != UriHostNameType.Dns || !uri.Host.Contains('.') || uri.Port != 443 ||
+                uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw new InvalidDataException();
+            // Forward the original bytes. The CLI checks canonical spelling, DNS and public addresses.
+            var input = new JsonObject { ["op"] = op, ["url"] = url };
+            bool enabled = false;
+            if (op == "remote_add") index = entries.Count;
+            else if (op == "remote_update" && index >= 0 && index < entries.Count)
+            {
+                input["index"] = index;
+                enabled = (bool)entries[index]!["enabled"]!;
+            }
+            else throw new InvalidDataException();
+            return (EncodeModule(input, Arguments.Text), new RemoteTarget(uri.IdnHost, index, enabled));
+        }
+    }
+
+    private static string ModuleSummary(JsonObject preview, RemoteTarget? remote)
+    {
+        var labels = ModuleLabels(preview);
+        if (remote is not { } target) return labels.Length == 0 ? "空模块库" : string.Join("\n\n", labels);
+        int index = target.Index;
+        if (index < 0 || index >= labels.Length) throw new InvalidDataException();
+        var row = preview["entries"]![index]!;
+        if ((string?)row["remote_host"] != target.Host || (bool?)row["enabled"] != target.Enabled)
+            throw new InvalidDataException();
+        var summary = $"{labels[index]}\nSHA-256：{row["digest"]}\n\n" +
+            "确认时会再次下载。来源、内容、参数、模块库或配置变化后须重新预览。仅保存到本机，不切换配置，不授权脚本、重写或 MITM。";
+        if (labels.Length == 1) return summary;
+        return summary + "\n\n其他模块（靠后者优先）" +
+            (index == 0 ? "" : "\n\n" + string.Join("\n\n", labels, 0, index)) +
+            (index == labels.Length - 1 ? "" : "\n\n" + string.Join("\n\n", labels, index + 1, labels.Length - index - 1));
     }
 
     private static readonly byte[] ListModules = "{\"op\":\"list\"}"u8.ToArray();
 
     private async Task<bool> ReviewModules(string listRevision, byte[] request, bool render,
-        Func<string, Task<bool>> approve, Func<string, Task<bool>>? compare = null)
+        Func<string, Task<bool>> approve, Func<string, Task<bool>>? compare = null, RemoteTarget? remote = null)
     {
-        var preview = await ModuleRequest(request);
-        if ((string?)preview["status"] != "preview" || ModuleRevision(await ModuleRequest(ListModules)) != listRevision)
-            throw new InvalidDataException();
+        var selection = selections;
+        var preview = await ModuleRequest(request, allowRemote: remote.HasValue);
+        if ((string?)preview["status"] != "preview" || ModuleRevision(await ModuleRequest(ListModules)) != listRevision ||
+            !ReferenceEquals(selection, selections)) throw new InvalidDataException();
         var token = ModuleRevision(preview);
-        var labels = ModuleLabels(preview);
-        string summary = labels.Length == 0 ? "空模块库" : string.Join("\n\n", labels);
-        if (!await approve(summary)) return false;
+        if (!await approve(ModuleSummary(preview, remote))) return false;
+        if (!ReferenceEquals(selection, selections)) throw new InvalidOperationException();
         if (!render)
         {
-            await ModuleRequest(request, token);
+            await ModuleRequest(request, token, allowRemote: remote.HasValue);
             return true;
         }
         string output = CachePath("yaml");
@@ -551,8 +621,10 @@ public sealed partial class MainWindow
     private async void EditModules(object sender, RoutedEventArgs e) => await Action(async () =>
     {
         var list = new ListView { Height = 180, SelectionMode = ListViewSelectionMode.Single };
-        string[] ops = ["add", "update", "enable", "disable", "move", "remove", "rollback", "render"];
-        string[] names = ["导入（默认关闭）", "替换原文与参数", "开启", "关闭", "移动", "移除", "回滚上次修改", "生成离线候选"];
+        var selection = selections;
+        string[] ops = ["add", "update", "enable", "disable", "move", "remove", "rollback", "render", "remote_add", "remote_update"];
+        string[] names = ["导入（默认关闭）", "替换原文与参数", "开启", "关闭", "移动", "移除", "离线回滚上次修改", "生成离线候选",
+            "远程添加（默认关闭）", "远程更新（保留开关）"];
         var action = new ComboBox { Header = "操作", ItemsSource = names, SelectedIndex = 0 };
         var source = new TextBox { Header = "本机模块原文", Height = 120, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
         var args = new TextBox { Header = "参数（每行 名称=值）", Height = 70, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
@@ -560,25 +632,34 @@ public sealed partial class MainWindow
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var scope = new TextBlock { Text = "靠后者优先。仅合成规则与主机，不启用脚本、重写或 MITM。", TextWrapping = TextWrapping.Wrap };
         var rewrite = new RewritePanel(this);
-        var panel = new StackPanel { Spacing = 8, Children = { scope, list, action, source, args, to, note, rewrite.View } };
+        var remote = new RemoteModulePanel();
+        var panel = new StackPanel { Spacing = 8, Children = { scope, list, action, note, source, args, remote.View, to, rewrite.View } };
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "本机模块库",
             Content = new ScrollViewer { Content = panel }, PrimaryButtonText = "预览操作", SecondaryButtonText = "重新读取",
             CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close };
         void Options()
         {
-            source.Visibility = args.Visibility = action.SelectedIndex is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
-            to.Visibility = action.SelectedIndex == 4 ? Visibility.Visible : Visibility.Collapsed;
+            var op = action.SelectedIndex < 0 ? null : ops[action.SelectedIndex];
+            bool download = op is "remote_add" or "remote_update";
+            source.Visibility = args.Visibility = op is "add" or "update" ? Visibility.Visible : Visibility.Collapsed;
+            to.Visibility = op == "move" ? Visibility.Visible : Visibility.Collapsed;
+            remote.View.Visibility = download ? Visibility.Visible : Visibility.Collapsed;
+            dialog.PrimaryButtonText = download ? "下载并预览" : "预览操作";
+            dialog.IsPrimaryButtonEnabled = op != null && (op != "remote_update" || list.SelectedIndex >= 0);
         }
         dialog.Closed += (_, _) => rewrite.Reset();
-        list.SelectionChanged += (_, _) => rewrite.Reset();
+        list.SelectionChanged += (_, _) => { rewrite.Reset(); Options(); };
+        remote.Address.TextChanging += (_, _) => rewrite.Reset();
+        remote.Arguments.TextChanging += (_, _) => rewrite.Reset();
         source.TextChanging += (_, _) => rewrite.Reset();
         args.TextChanging += (_, _) => rewrite.Reset();
         to.ValueChanged += (_, _) => rewrite.Reset();
-        action.SelectionChanged += (_, _) => { rewrite.Reset(); Options(); };
+        action.SelectionChanged += (_, _) => { note.Text = ""; rewrite.Reset(); Options(); };
         Options();
         while (true)
         {
             var current = await ModuleRequest(ListModules);
+            if (!ReferenceEquals(selection, selections)) throw new InvalidOperationException();
             var labels = ModuleLabels(current);
             rewrite.Revision = ModuleRevision(current);
             list.ItemsSource = labels;
@@ -587,28 +668,50 @@ public sealed partial class MainWindow
             dialog.Title = $"本机模块库 · {labels.Length} 项";
             var result = await dialog.ShowAsync();
             if (result == ContentDialogResult.None) return;
+            if (!ReferenceEquals(selection, selections)) throw new InvalidOperationException();
             if (result == ContentDialogResult.Secondary) { note.Text = "已重新读取。"; continue; }
+            string op = ops[action.SelectedIndex];
+            int index = list.SelectedIndex;
+            bool download = op is "remote_add" or "remote_update";
             try
             {
-                string op = ops[action.SelectedIndex];
                 if (op == "move" && (!double.IsFinite(to.Value) || to.Value != Math.Truncate(to.Value) || to.Value < 1 || to.Value > labels.Length))
                     throw new InvalidDataException();
-                var input = ModuleInput(op, list.SelectedIndex, op == "move" ? (int)to.Value - 1 : 0, source.Text, args.Text);
+                byte[] input;
+                RemoteTarget? target = null;
+                if (download)
+                {
+                    (input, target) = remote.Read(op, index, current["entries"]!.AsArray());
+                    Notice.Text = "正在下载模块以供审阅…";
+                }
+                else input = ModuleInput(op, index, op == "move" ? (int)to.Value - 1 : 0, source.Text, args.Text);
+                var title = names[action.SelectedIndex];
+                if (op is "update" or "remote_update" or "enable" or "disable" or "remove" or "move") title += $" · 第 {index + 1} 项";
                 bool accepted = await ReviewModules(ModuleRevision(current), input, op == "render", async summary =>
                 {
-                    var title = names[action.SelectedIndex];
-                    if (op is "update" or "enable" or "disable" or "remove" or "move") title += $" · 第 {list.SelectedIndex + 1} 项";
+                    if (download) Notice.Text = "";
                     var confirm = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = title,
-                        Content = new ScrollViewer { Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap } },
-                        PrimaryButtonText = op == "render" ? "生成并比较" : "仅保存到模块库", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-                    return await confirm.ShowAsync() == ContentDialogResult.Primary;
-                });
+                        Content = new ScrollViewer { Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } },
+                        PrimaryButtonText = download ? "再次下载并保存" : op == "render" ? "生成并比较" : "仅保存到模块库",
+                        CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+                    if (await confirm.ShowAsync() != ContentDialogResult.Primary) return false;
+                    if (download) Notice.Text = "正在再次下载并核对版本…";
+                    return true;
+                }, remote: target);
                 if (accepted && op == "render") return;
-                if (accepted) source.Text = args.Text = "";
+                if (accepted && download) remote.Address.Text = remote.Arguments.Text = "";
+                else if (accepted) source.Text = args.Text = "";
                 note.Text = accepted ? "模块库已保存，当前配置未切换。" : "已取消。";
             }
             catch (SourceReplaced replaced) { Notice.Text = replaced.Message; return; }
-            catch (Exception) { note.Text = "未确认操作。请检查选择、参数、策略或版本冲突，重新读取后再试。"; }
+            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
+                ArgumentException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException or
+                FormatException or UnauthorizedAccessException)
+            {
+                note.Text = download ? "未确认保存。请核对网址、参数和网络，重新读取模块库后再预览。" :
+                    "未确认操作。请检查选择、参数、策略或版本冲突，重新读取后再试。";
+            }
+            if (download) Notice.Text = "";
         }
     });
     private async Task<bool> ConfirmProfile(string summary)
