@@ -3,7 +3,7 @@ export const DNS_LIMIT = 65536;
 export interface RuntimeConfig {
   bytes: ArrayBuffer;
   routing: string;
-  allowLan: boolean;
+  vpnBlock: string;
   ipv6: boolean | undefined;
   mtu: number;
 }
@@ -13,7 +13,7 @@ export interface SettingsPreview {
   // Digest of the runtime bytes the next connection would load.
   runtime: string;
   routing: string;
-  allowLan: boolean;
+  vpnBlock: string;
   ipv6: boolean;
   mtu: number;
   candidates: Record<string, string>;
@@ -28,12 +28,45 @@ export interface LiveReadback {
 }
 
 export const SAVED_PENDING = '已保存，待重连生效。';
-export const LAN_BLOCKED = '订阅要求开放局域网访问，无法启动。请在「本机覆写」中将「局域网访问」设为「仅本机」。';
+const ROUTE_KEYS = ['tun.auto-route', 'tun.auto-detect-interface', 'tun.strict-route'];
+
+// The core fills defaults before returning either settings or runtime values.
+function vpnBlock(value: (key: string) => SettingValue): string {
+  for (const key of ROUTE_KEYS) {
+    const flag = value(key);
+    if (typeof flag !== 'boolean') throw new Error('invalid effective TUN route');
+    if (!flag) return key;
+  }
+  const allowLan = value('allow-lan');
+  if (typeof allowLan !== 'boolean') throw new Error('invalid effective allow-lan');
+  return allowLan ? 'allow-lan' : '';
+}
+
+// Only inspect the four launch constraints; unrelated editor limits are not VPN requirements.
+export function stagedVpnBlock(json: string): string {
+  const report = JSON.parse(json) as SettingsResult;
+  if (report.status !== 'ok' || report.applied !== false) throw new Error('invalid settings report');
+  return vpnBlock((key: string): SettingValue => report.settings[key].value);
+}
+
+export function vpnBlockMessage(key: string): string {
+  if (key === 'allow-lan') return '订阅要求开放局域网访问，无法启动。请在「本机覆写」中将「局域网访问」设为「仅本机」。';
+  if (!ROUTE_KEYS.includes(key)) return '';
+  const field = OVERRIDES.find((item: OverrideField) => item.key === key)!;
+  return `${key} 已关闭，无法启动 VPN。请在「本机覆写」中将「${field.value}」设为「开」，或跟随已开启该项的配置。`;
+}
+
+export function launchFailure(id: string, record: string): string {
+  if (!id) return '';
+  const prefix = id + '\n';
+  if (record.startsWith(prefix)) return vpnBlockMessage(record.slice(prefix.length));
+  return record === id ? 'VPN 启动失败。请检查本机 MTU、配置和已保存的策略选择。' : '';
+}
 
 // "已生效" is a readback from the running session, never an inference from a successful save.
 export function applyStatus(saved: SettingsPreview | null, live: LiveReadback | null, failed: boolean): string {
   if (!saved) return '';
-  if (saved.allowLan) return LAN_BLOCKED;
+  if (saved.vpnBlock) return vpnBlockMessage(saved.vpnBlock);
   if (!live) return failed ? '已保存，尚未生效。连接失败，原因见「首页」。' : SAVED_PENDING;
   return live.runtimeRevision === saved.runtime && live.mode === saved.routing && live.mtu === saved.mtu ?
     '已生效。运行中的连接回读与已保存的版本一致。' : SAVED_PENDING + '运行中的连接仍在使用此前的版本。';
@@ -98,7 +131,7 @@ export interface OverrideField {
   scope: string;
 }
 
-const ROUTE_SCOPE = '仅配置候选。鸿蒙 VPN 固定使用双栈默认路由，不按此项改变系统路由或网卡。';
+const ROUTE_SCOPE = '鸿蒙 VPN 仅支持自动双栈路由、自动检测网卡和严格路由。任一项关闭仍可保存，但无法启动 VPN。全部开启仍需系统授权，不提供断线保护。';
 export const OVERRIDES: OverrideField[] = [
   { key: 'mixed-port', value: '混合端口', hint: '1–65535', scope: '仅配置候选。鸿蒙 VPN 不监听混合端口。' },
   { key: 'allow-lan', value: '局域网访问', hint: '', scope: '鸿蒙 VPN 不对局域网提供代理。选择「仅本机」可忽略订阅的开放要求，不修改订阅原文。' },
@@ -404,7 +437,7 @@ export class DnsSettings {
         dns.source !== (this.mode === 'follow' ? 'inherited' : 'local') || typeof dns.value !== 'boolean' ||
         (this.mode !== 'follow' && dns.value !== (this.mode === 'on'))) throw new Error('invalid settings report');
     return { revision: report.revision, runtime: report.runtime_revision, candidates: candidates,
-      allowLan: report.settings['allow-lan'].value === true,
+      vpnBlock: vpnBlock((key: string): SettingValue => report.settings[key].value),
       mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       routing: checkedRouting(mode.value, this.routing), ipv6: dns.value };
   }
@@ -415,8 +448,7 @@ export class DnsSettings {
     if (result.status !== 'ok' || result.format !== 0 || typeof result.profile !== 'string' ||
         !result.profile.trim() || !result.effective || typeof result.effective !== 'object' ||
         Array.isArray(result.effective)) throw new Error('runtime rejected');
-    const allowLan = result.effective['allow-lan'];
-    if (typeof allowLan !== 'boolean') throw new Error('invalid effective allow-lan');
+    const block = vpnBlock((key: string): SettingValue => result.effective[key]);
     const ipv6 = result.effective['dns.ipv6'];
     if ((ipv6 !== undefined && typeof ipv6 !== 'boolean') ||
         (this.mode !== 'follow' && ipv6 !== (this.mode === 'on'))) throw new Error('invalid effective IPv6');
@@ -427,7 +459,7 @@ export class DnsSettings {
     const bytes = encode(result.profile);
     if (!bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) throw new Error('runtime size');
     return { bytes: bytes, routing: checkedRouting(result.effective['mode'], this.routing),
-      allowLan: allowLan,
+      vpnBlock: block,
       mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       ipv6: typeof ipv6 === 'boolean' ? ipv6 : undefined };
   }
@@ -441,7 +473,7 @@ export class DnsSettings {
     // The core revision binds the source bytes and proposed map. Also compare the full
     // prior map: a concurrent edit to the very key being replaced must conflict too.
     if (reviewed && (reviewed.revision !== next.revision || reviewed.runtime !== next.runtime ||
-        reviewed.routing !== next.routing || reviewed.mtu !== next.mtu || reviewed.allowLan !== next.allowLan)) {
+        reviewed.routing !== next.routing || reviewed.mtu !== next.mtu || reviewed.vpnBlock !== next.vpnBlock)) {
       throw new Error('stale review');
     }
     if (read().json() !== this.json()) throw new Error('stale settings');

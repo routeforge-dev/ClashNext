@@ -12,7 +12,7 @@ import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSessio
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
-  LAN_BLOCKED, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnObservation } from '../DnsSettings';
+  launchFailure, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
 import { remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
@@ -547,7 +547,9 @@ struct Index {
   private showPreview(preview: SettingsPreview): void {
     const usable = this.imported && !this.sampleOnly;
     this.savedPreview = usable ? preview : null;
-    if (usable && !preview.allowLan && this.vpnError === LAN_BLOCKED) this.vpnError = '';
+    if (usable && this.vpnError && OVERRIDES.some((field: OverrideField) => vpnBlockMessage(field.key) === this.vpnError)) {
+      this.vpnError = vpnBlockMessage(preview.vpnBlock);
+    }
     this.nextRouting = usable ? preview.routing : '';
     this.dnsMessage = usable ? `下次连接 / IPv6 解析：${preview.ipv6 ? '开' : '关'}` : '导入配置后可查看实际解析设置。';
   }
@@ -616,7 +618,7 @@ struct Index {
       this.showPreview(next);
       this.routingMessage = '';
       this.routingSaved = original.routing !== candidate.routing;
-      if (!reviewed) this.dnsMessage = next.allowLan ? LAN_BLOCKED : SAVED_PENDING + this.dnsMessage;
+      if (!reviewed) this.dnsMessage = vpnBlockMessage(next.vpnBlock) || SAVED_PENDING + this.dnsMessage;
       this.decision = '';
       return true;
     } catch (error) {
@@ -681,7 +683,7 @@ struct Index {
       const plan = field.key === 'tun.mtu' ? `\n下次连接提交 MTU：${preview.mtu}` : '';
       AlertDialog.show({
         title: `保存${field.value}？`,
-        message: `${origin} / 候选：${value}${plan}\n${field.scope}\n适用于所有配置，不会自动连接或授权。`,
+        message: `${origin} / 合成值：${value}${plan}\n${field.scope}\n适用于所有配置，不会自动连接或授权。`,
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: '确认保存', action: () => {
           if (session !== this.session || !this.dnsEditable()) {
@@ -1220,11 +1222,11 @@ struct Index {
     this.dnsReply = '';
   }
 
-  private launchFailed(): boolean {
+  private launchError(): string {
     try {
-      return !!this.launchId && fs.readTextSync(this.context.cacheDir + LAUNCH_FAILED) === this.launchId;
+      return launchFailure(this.launchId, fs.readTextSync(this.context.cacheDir + LAUNCH_FAILED));
     } catch {
-      return false;
+      return '';
     }
   }
 
@@ -1257,11 +1259,14 @@ struct Index {
       if ((this.vpnAction === '正在连接') === (this.view !== null)) {
         this.vpnAction = '';
         this.vpnError = '';
-      } else if (this.vpnAction === '正在连接' && this.launchFailed()) {
-        this.vpnAction = '';
-        this.vpnError = 'VPN 启动失败。请检查本机 MTU、配置和已保存的策略选择。';
-      } else if (!this.vpnError && Date.now() > this.vpnDeadline) {
-        this.vpnError = this.view ? '系统 VPN 断开超时。' : '未收到系统 VPN 的实时采样。';
+      } else {
+        const failure = this.vpnAction === '正在连接' ? this.launchError() : '';
+        if (failure) {
+          this.vpnAction = '';
+          this.vpnError = failure;
+        } else if (!this.vpnError && Date.now() > this.vpnDeadline) {
+          this.vpnError = this.view ? '系统 VPN 断开超时。' : '未收到系统 VPN 的实时采样。';
+        }
       }
     }
     try {
@@ -1333,9 +1338,9 @@ struct Index {
         const current = this.currentSource();
         if (!source || !sameBytes(source, current)) throw new Error('stale source');
         const runtime = this.runtime(source, this.readDns());
-        if (runtime.allowLan) {
+        if (runtime.vpnBlock) {
           this.vpnAction = '';
-          this.vpnError = LAN_BLOCKED;
+          this.vpnError = vpnBlockMessage(runtime.vpnBlock);
           return;
         }
         checkingSelections = true;
@@ -2332,7 +2337,7 @@ struct Index {
       Detail({ value: field.key + (this.overrideSaved === undefined ? ' / 跟随配置' : ' / 本机覆写') })
     }
     if (this.savedPreview) {
-      Detail({ value: '配置候选 / ' + this.savedPreview.candidates[field.key] })
+      Detail({ value: '合成值 / ' + this.savedPreview.candidates[field.key] })
     }
     Detail({ value: field.scope })
     if (field.hint) {
