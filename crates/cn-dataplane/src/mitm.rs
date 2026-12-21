@@ -27,10 +27,7 @@ use std::{
     io::{self, Read, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::Arc,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -103,7 +100,8 @@ fn open_key(path: &Path, write: bool) -> io::Result<Option<fs::File>> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
+                | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE);
     }
     let file = opts.open(path)?;
     Ok(safe_key(&file)?.then_some(file))
@@ -159,7 +157,6 @@ pub fn normalize_mitm_pattern(raw: &str) -> Result<String, &'static str> {
 }
 
 fn host_matches_pattern(host: &str, pattern: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
     if let Some(suffix) = pattern.strip_prefix("*.") {
         host.ends_with(suffix)
             && host.len() > suffix.len()
@@ -273,20 +270,27 @@ pub fn revoke_ca(state_dir: &Path) -> io::Result<Value> {
     Ok(marker)
 }
 
+struct Grant {
+    key: Option<Zeroizing<Vec<u8>>>,
+    enabled: bool,
+    hosts: Vec<String>,
+    cache: LruCache<String, Arc<ServerConfig>>,
+}
+
 pub struct MitmAuthority {
-    ca_key_pkcs8: Zeroizing<Vec<u8>>,
+    directory: PathBuf,
     ca_der: Vec<u8>,
     fingerprint_sha256: String,
-    enabled: AtomicBool,
-    hosts: Mutex<Vec<String>>,
-    leaf_cache: Mutex<LruCache<String, Arc<ServerConfig>>>,
+    authorized: Vec<String>,
+    grant: Mutex<Grant>,
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 impl std::fmt::Debug for MitmAuthority {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MitmAuthority")
             .field("fingerprint_sha256", &self.fingerprint_sha256)
-            .field("enabled", &self.enabled.load(Ordering::Acquire))
+            .field("enabled", &self.is_enabled())
             .finish()
     }
 }
@@ -330,12 +334,15 @@ impl MitmAuthority {
         }
         let fingerprint = sha256_hex(&ca_der);
         Ok(Arc::new(Self {
-            ca_key_pkcs8: key_bytes,
+            directory: state_dir.canonicalize()?,
             ca_der,
             fingerprint_sha256: fingerprint,
-            enabled: AtomicBool::new(true),
-            hosts: Mutex::new(hosts),
-            leaf_cache: Mutex::new(LruCache::new(NonZeroUsize::new(LEAF_CACHE_CAPACITY).unwrap())),
+            authorized: hosts.clone(),
+            grant: Mutex::new(Grant {
+                key: Some(key_bytes), enabled: true, hosts,
+                cache: LruCache::new(NonZeroUsize::new(LEAF_CACHE_CAPACITY).unwrap()),
+            }),
+            changed: tokio::sync::watch::channel(()).0,
         }))
     }
 
@@ -344,44 +351,99 @@ impl MitmAuthority {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Acquire) && !self.hosts.lock().is_empty()
+        let grant = self.grant.lock();
+        grant.enabled && !grant.hosts.is_empty()
     }
 
-    pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Release);
+    pub(crate) fn status(&self) -> Value {
+        let grant = self.grant.lock();
+        json!({"configured":true, "enabled":grant.enabled && !grant.hosts.is_empty(),
+            "revoked":grant.key.is_none(), "hosts":grant.hosts, "fingerprint_sha256":self.fingerprint()})
     }
 
-    pub fn hosts(&self) -> Vec<String> {
-        self.hosts.lock().clone()
-    }
-
-    pub fn set_hosts(&self, raw_hosts: &[String]) -> Result<Vec<String>, &'static str> {
-        let mut normalized = Vec::with_capacity(raw_hosts.len());
-        for raw in raw_hosts {
-            let norm = normalize_mitm_pattern(raw)?;
-            if !normalized.contains(&norm) {
-                normalized.push(norm);
+    // A controller may suspend or restore original grants, never add another grant.
+    pub(crate) fn update(&self, enabled: Option<bool>, hosts: Option<Vec<String>>) -> Result<(), &'static str> {
+        let hosts = hosts.map(|raw| {
+            let mut next = Vec::new();
+            for pattern in raw {
+                let name = normalize_mitm_pattern(&pattern)?;
+                if !self.authorized.contains(&name) { return Err("host not authorized at startup"); }
+                if !next.contains(&name) { next.push(name); }
             }
+            Ok(next)
+        }).transpose()?;
+        let mut grant = self.grant.lock();
+        if grant.key.is_none() { return Err("CA revoked"); }
+        let enabled = enabled.unwrap_or(grant.enabled);
+        if enabled != grant.enabled || hosts.as_ref().is_some_and(|v| v != &grant.hosts) {
+            grant.enabled = enabled;
+            if let Some(hosts) = hosts { grant.hosts = hosts; }
+            grant.cache.clear();
+            self.changed.send_replace(());
         }
-        *self.hosts.lock() = normalized.clone();
-        self.leaf_cache.lock().clear();
-        Ok(normalized)
+        Ok(())
+    }
+
+    // This is called on a blocking worker, never from the packet path. A new
+    // CA in the same directory does not inherit the old session's authorization.
+    fn still_current(&self) -> io::Result<bool> {
+        if self.directory.join(REVOKED_FILE).try_exists()? { return Ok(false); }
+        let key = open_key(&self.directory.join(CA_KEY_FILE), false)?.ok_or_else(unsafe_key)?;
+        let mut bytes = Zeroizing::new([0u8; 16 * 1024]);
+        let size = usize::try_from(key.metadata()?.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+        if size > bytes.len() { return Ok(false); }
+        let mut key = key;
+        key.read_exact(&mut bytes[..size])?;
+        if !self.grant.lock().key.as_ref().is_some_and(|k| k.as_slice() == &bytes[..size]) {
+            return Ok(false);
+        }
+        drop(key);
+        let mut cert = fs::File::open(self.directory.join(CA_DER_FILE))?;
+        if cert.metadata()?.len() != self.ca_der.len() as u64 { return Ok(false); }
+        for chunk in self.ca_der.chunks(bytes.len()) {
+            cert.read_exact(&mut bytes[..chunk.len()])?;
+            if chunk != &bytes[..chunk.len()] { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    fn invalidate(&self) {
+        let mut grant = self.grant.lock();
+        grant.enabled = false;
+        grant.hosts.clear();
+        grant.cache.clear();
+        grant.key = None;
+        self.changed.send_replace(());
+    }
+
+    /// One watcher per explicitly configured CLI session, including while paused.
+    pub async fn watch_revocation(self: Arc<Self>) {
+        loop {
+            let auth = Arc::clone(&self);
+            if !matches!(tokio::task::spawn_blocking(move || auth.still_current()).await, Ok(Ok(true))) {
+                self.invalidate();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
     }
 
     pub fn should_intercept(&self, host: &str) -> bool {
-        if !self.enabled.load(Ordering::Acquire) {
-            return false;
-        }
-        let hosts = self.hosts.lock();
-        hosts.iter().any(|pattern| host_matches_pattern(host, pattern))
+        let Ok(name) = normalize_mitm_pattern(host) else { return false; };
+        let grant = self.grant.lock();
+        grant.enabled && !name.contains('*') && grant.hosts.iter().any(|pattern| host_matches_pattern(&name, pattern))
     }
 
     pub fn server_config_for(&self, host: &str) -> io::Result<Arc<ServerConfig>> {
-        let norm = host.trim_end_matches('.').to_ascii_lowercase();
-        if let Some(cached) = self.leaf_cache.lock().get(&norm) {
+        let norm = normalize_mitm_pattern(host).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let mut grant = self.grant.lock();
+        if norm.contains('*') || !grant.enabled || !grant.hosts.iter().any(|pattern| host_matches_pattern(&norm, pattern)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if let Some(cached) = grant.cache.get(&norm) {
             return Ok(Arc::clone(cached));
         }
-        let ca_key = Ed25519KeyPair::from_pkcs8(&self.ca_key_pkcs8)
+        let ca_key = Ed25519KeyPair::from_pkcs8(grant.key.as_ref().ok_or_else(unsafe_key)?)
             .map_err(|_| io::Error::other("invalid MITM CA key"))?;
         let rng = SystemRandom::new();
         let leaf_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
@@ -408,7 +470,7 @@ impl MitmAuthority {
             .map_err(|_| io::Error::other("invalid MITM leaf certificate"))?;
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let arc = Arc::new(cfg);
-        self.leaf_cache.lock().put(norm, Arc::clone(&arc));
+        grant.cache.put(norm, Arc::clone(&arc));
         Ok(arc)
     }
 }
@@ -425,6 +487,25 @@ pub(super) async fn relay_mitm_tunnel<C, U>(
     authority: &MitmAuthority,
     roots: RootCertStore,
     rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
+) -> io::Result<()>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    // Subscribe before checking permission so even a rapid disable/re-enable
+    // interrupts pending handshakes and active relays started under the old grant.
+    let mut changes = authority.changed.subscribe();
+    if !authority.should_intercept(host) { return Err(io::ErrorKind::PermissionDenied.into()); }
+    tokio::select! {
+        biased;
+        _ = changes.changed() => Err(io::ErrorKind::PermissionDenied.into()),
+        result = relay_under_grant(client, upstream, host, port, authority, roots, rewrite_plan) => result,
+    }
+}
+
+async fn relay_under_grant<C, U>(
+    client: C, upstream: U, host: &str, port: u16, authority: &MitmAuthority,
+    roots: RootCertStore, rewrite_plan: Option<Arc<cn_ir::rewrite::CompiledRewritePlan>>,
 ) -> io::Result<()>
 where
     C: AsyncRead + AsyncWrite + Unpin,
@@ -816,6 +897,46 @@ mod tests {
         assert_eq!(revoked["revoked_sha256"], info.fingerprint_sha256);
         assert!(!dir.path().join(CA_KEY_FILE).exists());
         assert!(MitmAuthority::load(dir.path(), &["api.example.test".into()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn removed_grants_interrupt_pending_handshakes_and_deny_cached_leaves() {
+        let dir = TempDir::new();
+        init_ca(dir.path()).unwrap();
+        let host = "api.owned.test";
+        let auth = MitmAuthority::load(dir.path(), &[host.into(), "other.owned.test".into()]).unwrap();
+        let _cached = auth.server_config_for(host).unwrap();
+        let (_peer, input) = tokio::io::duplex(4096);
+        let (output, mut origin) = tokio::io::duplex(4096);
+        let task = Arc::clone(&auth);
+        let pending = tokio::spawn(async move {
+            relay_mitm_tunnel(input, output, host, 443, &task, RootCertStore::empty(), None).await
+        });
+        let limit = std::time::Duration::from_secs(5);
+        tokio::time::timeout(limit, origin.read_u8()).await.unwrap().unwrap();
+        auth.update(None, Some(vec!["other.owned.test".into()])).unwrap();
+        assert!(!auth.should_intercept(host));
+        assert!(auth.server_config_for(host).is_err());
+        assert!(auth.should_intercept("other.owned.test"));
+        assert_eq!(tokio::time::timeout(limit, pending).await.unwrap().unwrap().unwrap_err().kind(),
+                   io::ErrorKind::PermissionDenied);
+        auth.update(Some(false), None).unwrap();
+        assert!(auth.server_config_for("other.owned.test").is_err());
+    }
+
+    #[tokio::test]
+    async fn replacement_ca_cannot_inherit_a_running_grant() {
+        let dir = TempDir::new();
+        let old = init_ca(dir.path()).unwrap();
+        let host = "api.owned.test";
+        let auth = MitmAuthority::load(dir.path(), &[host.into()]).unwrap();
+        let _cached = auth.server_config_for(host).unwrap();
+        revoke_ca(dir.path()).unwrap();
+        assert_ne!(init_ca(dir.path()).unwrap().fingerprint_sha256, old.fingerprint_sha256);
+        tokio::time::timeout(std::time::Duration::from_secs(5), Arc::clone(&auth).watch_revocation()).await.unwrap();
+        assert!(auth.update(Some(true), Some(vec![host.into()])).is_err());
+        assert!(auth.server_config_for(host).is_err());
+        assert_eq!(auth.status()["revoked"], true);
     }
 
     #[tokio::test]

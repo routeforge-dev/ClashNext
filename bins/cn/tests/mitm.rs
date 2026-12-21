@@ -131,6 +131,18 @@ fn mitm_ca_init_per_host_toggle_and_revocation_lifecycle() {
     ]);
     assert!(!bad.status.success());
 
+    // A secret in a subscription is not local permission to control the CA.
+    let inherited = dir.path().join("inherited.yaml");
+    fs::write(&inherited, "secret: from-subscription\nrules: ['MATCH,REJECT']").unwrap();
+    // Keep the listener occupied so a regression cannot leave the test serving forever.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused = run_cn(&["proxy", "serve", "--profile", inherited.to_str().unwrap(),
+        "--http-controller", "127.0.0.1:0", "--mitm-ca-dir", ca_str, "--mitm-host", "api.mitm.test",
+        "--sandbox-loopback", "--listen", &occupied.local_addr().unwrap().to_string()]);
+    drop(occupied);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("explicit --controller-secret"));
+
     // 3. Explicit per-host MITM enables capabilities.mitm and /v2/mitm toggle.
     let secret = "mitm-secret";
     let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
@@ -183,20 +195,43 @@ fn mitm_ca_init_per_host_toggle_and_revocation_lifecycle() {
     let (code, _) = ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"hosts":["*"]}"#));
     assert_eq!(code, 400);
 
+    for body in [r#"{"enabled":false,"hosts":["elsewhere.test"]}"#,
+                 r#"{"hosts":["api.mitm.test","*.mitm.test"]}"#] {
+        assert_eq!(ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(body)).0, 400);
+        assert_eq!(ctrl_req(ctrl, "GET", "/v2/mitm", secret, None).1, mitm_doc);
+    }
+    let (code, empty) = ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"hosts":[]}"#));
+    assert_eq!(code, 200);
+    assert_eq!(empty["enabled"], false);
+    let (code, restored) = ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"hosts":["API.MITM.TEST."]}"#));
+    assert_eq!(code, 200);
+    assert_eq!(restored, mitm_doc);
+
     // Disable MITM via controller -> capabilities.mitm becomes false.
     let (code, off) = ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"enabled":false}"#));
     assert_eq!(code, 200);
     assert_eq!(off["enabled"], false);
     let (_, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
     assert_eq!(snap["capabilities"]["mitm"], false);
-    drop(daemon);
-
-    // 4. Revoke deletes private key and blocks subsequent proxy startup.
+    // 4. Revoking a paused session also prevents resuming it.
     let rev = run_cn(&["mitm", "revoke", "--state-dir", ca_str]);
     assert!(rev.status.success());
     let rev_doc: Value = serde_json::from_slice(&rev.stdout).unwrap();
     assert_eq!(rev_doc["status"], "revoked");
     assert_eq!(rev_doc["revoked_sha256"], fp);
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let (_, current) = ctrl_req(ctrl, "GET", "/v2/mitm", secret, None);
+        if current["revoked"] == true {
+            assert_eq!(current["enabled"], false);
+            assert_eq!(current["hosts"], serde_json::json!([]));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "running grant survived revocation");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(ctrl_req(ctrl, "PUT", "/v2/mitm", secret, Some(r#"{"enabled":true}"#)).0, 400);
+    drop(daemon);
 
     let blocked = run_cn(&[
         "proxy",

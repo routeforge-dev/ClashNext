@@ -42,6 +42,24 @@ whitespace, at most 8192 UTF-8 bytes. The library rejects file-backed maps
 and more than 256 enabled rewrite rules. Neither action changes the library,
 starts a request, enables interception or grants access to files.
 
+### Local CA authorization and revocation
+
+No CA is loaded by default. When combining `--mitm-ca-dir` with an HTTP controller,
+supply a separate, explicit `--controller-secret`. The subscription secret is not a grant.
+`GET /v2/mitm` returns `configured`, `enabled`, `hosts` and, when configured,
+`fingerprint_sha256` and `revoked`. A controller without a secret returns 403 for
+both operations. With authentication but without a CA the list is empty and `PUT` returns 409.
+Authenticated `PUT /v2/mitm` accepts `enabled` and/or `hosts`. A replacement list can
+only select normalized entries from the original command line. An empty selection
+suspends interception. A rejected update returns 400 and changes neither field.
+
+Changing the active grant ends existing intercepted connections and discards cached
+leaf credentials. While running, including while paused, the CLI checks the private
+key, its permissions, the public certificate and the revocation marker once per second.
+A failed check permanently retires that session's grant, clears its key and cache,
+and prevents re-enabling it, even if a new CA is created in the same directory.
+Revocation does not uninstall the public root from a device. Remove that trust separately.
+
 ### Session HTTP rewrites
 
 For an authorized local Mixed listener, load ordered `--rewrite-module FILE`
