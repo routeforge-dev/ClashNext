@@ -299,7 +299,7 @@ save_reviewed() {
   click_label 校验并比较 0 106 保存并应用
 }
 confirm_module() {
-  click_label 消审阅 0 96 确认保存模块
+  click_label 消审阅 0 96 "${1:-确认保存模块}"
 }
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
@@ -454,7 +454,8 @@ expect_text MODULES 移除 生成离线候选
 cmp "$library" "$work/enabled-modules.json"
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 click_label 生成离线候选
-click_label 确认生成候选
+expect_text 生成离线候选 消审阅
+confirm_module 确认生成候选
 click_label 校验并比较
 expect_text CNRB
 click_label 放弃编辑
@@ -484,7 +485,7 @@ import socket, sys
 with socket.socket() as probe:
     probe.bind(('127.0.0.1', int(sys.argv[1])))
 PY
-click_label 重新启动
+click_label 退出 0 -96 保存并重新启动
 window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^ClashNext$' | head -1)
 xdotool windowactivate --sync "$window"
 jq -e '. == {"allow-lan":false}' "$settings" >/dev/null
