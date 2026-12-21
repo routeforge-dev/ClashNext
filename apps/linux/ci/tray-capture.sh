@@ -491,8 +491,8 @@ import socket, sys
 with socket.socket() as probe:
     probe.bind(('127.0.0.1', int(sys.argv[1])))
 PY
-# The focused preview button becomes Save and restart after validation.
-xdotool key space
+# Validation disables the action and clears focus. Tab back to Save and restart.
+focus_action 1
 window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^ClashNext$' | head -1)
 xdotool windowactivate --sync "$window"
 jq -e '. == {"allow-lan":false}' "$settings" >/dev/null
