@@ -757,7 +757,7 @@ final class SourceEditTests: XCTestCase {
         }
     }
 
-    private static func mappedResponse(port: UInt16) throws -> Bool {
+    private nonisolated static func mappedResponse(port: UInt16) async throws -> Bool {
         let client = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard client >= 0 else { throw POSIXError(.EIO) }
         defer { Darwin.close(client) }
@@ -850,7 +850,7 @@ final class SourceEditTests: XCTestCase {
             XCTFail("File-backed mapping should not be eligible")
         } catch LocalModules.Failure.invalid {}
         let port = store.localProxyPort
-        let mapped = try await Task.detached { try Self.mappedResponse(port: port) }.value
+        let mapped = try await Self.mappedResponse(port: port)
         XCTAssertTrue(mapped)
         let deadline = ContinuousClock.now + .seconds(2)
         repeat {
