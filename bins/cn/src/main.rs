@@ -1251,6 +1251,9 @@ fn run() -> Result<Option<Value>, String> {
                     if args.engine != CliEngine::RustNative {
                         return Err("MITM requires --engine rust-native".into());
                     }
+                    if args.http_controller.is_some() && args.controller_secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                        return Err("MITM HTTP control requires an explicit --controller-secret".into());
+                    }
                     Some(cn_dataplane::mitm::MitmAuthority::load(dir, &args.mitm_hosts).map_err(|e| e.to_string())?)
                 }
                 None => None,
@@ -1489,7 +1492,10 @@ fn run() -> Result<Option<Value>, String> {
                         }
                         runtime.set_sniff_enabled(args.sniff);
                         runtime.set_kill_switch(args.kill_switch);
-                        runtime.set_mitm_authority(mitm_authority.clone());
+                        if let Some(authority) = mitm_authority {
+                            runtime.set_mitm_authority(Some(Arc::clone(&authority)));
+                            tokio::spawn(authority.watch_revocation());
+                        }
                         // The desktop engine keeps the bounded request log (`cn requests`).
                         runtime.set_request_log_enabled(true);
                         // Desktop hosts own the probe sockets; true only where a backend exists.

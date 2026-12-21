@@ -631,6 +631,8 @@ async fn dispatch_request(
             })),
         ),
         ("PUT", "/v2/kill-switch") => handle_kill_switch(&req.body, runtime),
+        ("GET" | "PUT", "/v2/mitm") if config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) =>
+            ("403 Forbidden", None),
         ("GET", "/v2/mitm") => handle_get_mitm(runtime),
         ("PUT", "/v2/mitm") => handle_put_mitm(&req.body, runtime),
         _ => ("404 Not Found", Some(json!({"message": "Not Found"}))),
@@ -931,15 +933,7 @@ fn handle_kill_switch(
 
 fn handle_get_mitm(runtime: &ProxyRuntime) -> (&'static str, Option<Value>) {
     match runtime.mitm_authority() {
-        Some(auth) => (
-            "200 OK",
-            Some(json!({
-                "configured": true,
-                "enabled": auth.is_enabled(),
-                "fingerprint_sha256": auth.fingerprint(),
-                "hosts": auth.hosts(),
-            })),
-        ),
+        Some(auth) => ("200 OK", Some(auth.status())),
         None => (
             "200 OK",
             Some(json!({
@@ -971,14 +965,7 @@ fn handle_put_mitm(raw_body: &[u8], runtime: &ProxyRuntime) -> (&'static str, Op
     if update.enabled.is_none() && update.hosts.is_none() {
         return invalid();
     }
-    if let Some(hosts) = update.hosts {
-        if auth.set_hosts(&hosts).is_err() {
-            return invalid();
-        }
-    }
-    if let Some(enabled) = update.enabled {
-        auth.set_enabled(enabled);
-    }
+    if auth.update(update.enabled, update.hosts).is_err() { return invalid(); }
     handle_get_mitm(runtime)
 }
 
@@ -1079,6 +1066,23 @@ mod tests {
     use cn_dns::{configured::SharedDns, IpFamily};
     use std::net::Ipv4Addr;
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn unconfigured_mitm_cannot_be_enabled_by_the_controller() {
+        let profile = import_clash_yaml("rules: ['MATCH,REJECT']").unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let mut config = ControllerConfig::default();
+        let mut req = HttpRequest { method: "GET".into(), path: "/v2/mitm".into(), query: None,
+            auth_header: None, body: br#"{"enabled":true}"#.to_vec() };
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.0, "403 Forbidden");
+        req.method = "PUT".into();
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.0, "403 Forbidden");
+        config.secret = Some("local-control".into());
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.0, "409 Conflict");
+        req.method = "GET".into();
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.1.unwrap(), json!({"configured":false,"enabled":false,"hosts":[]}));
+        assert_eq!(runtime.snapshot_v2(false)["capabilities"]["mitm"], false);
+    }
 
     async fn http_call(
         addr: SocketAddr,
