@@ -867,7 +867,7 @@ test('offline rewrite inspection and matching use only persisted enabled entries
   const hit = rewriteResult(targetUrl, { ...rewriteReport, match: { ...localHit, location: targetUrl,
     body: 'private', rule: '^https://a.test/local' }, notes: 'private' });
   assert.deepEqual(hit.operations, [[{ op: 'rewrite_test', url: targetUrl }, ''], [{ op: 'list' }, '']]);
-  assert.match(hit.result, /命中本地映射 .*索引 0 .*状态码 201/);
+  assert.match(hit.result, /命中本地映射 .*索引 0（从 0 开始） .*状态码 201/);
   assert.doesNotMatch(hit.result, /private|https|token|a\.test|local/);
   const empty = rewriteResult(null, { ...rewriteReport, modules: 0, counts: { map_local: 0, url: 0, header: 0, body: 0 } },
     [moduleEntry]);
@@ -877,8 +877,8 @@ test('offline rewrite inspection and matching use only persisted enabled entries
 test('rewrite matches distinguish terminal actions, retarget decisions and eligible rules without displaying targets', () => {
   const eligible = { request_headers: [0, 2], response_headers: [1], response_bodies: [3] };
   for (const [match, label] of [
-    [{ action: 'redirect', status: 302, index: 1 }, /重定向 .*索引 1 .*状态码 302/],
-    [{ action: 'synthetic', status: 403, index: 0 }, /合成响应 .*索引 0 .*状态码 403/],
+    [{ action: 'redirect', status: 302, index: 1 }, /重定向 .*索引 1（从 0 开始） .*状态码 302/],
+    [{ action: 'synthetic', status: 403, index: 0 }, /合成响应 .*索引 0（从 0 开始） .*状态码 403/],
     [{ action: 'retarget', index: 1, eligible }, /命中目标重写 .*索引 1/],
     [{ action: 'ignored_retarget', index: 1, eligible }, /目标重写，已忽略/],
     [{ action: 'forward', eligible }, /未命中.*原样转发/]
