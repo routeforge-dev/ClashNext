@@ -1,5 +1,7 @@
 # ClashNext for Linux
 
+In 设置 → 本机证书, choose 刷新状态 to inspect the local certificate. Check the complete SHA-256 fingerprint and both protection indicators. Do not trust a certificate if either check fails. Creating or revoking requires a separate confirmation; cancel to leave the certificate unchanged. Creation neither installs nor activates it. Revoking it here does not remove trust from the system or browsers. If the state changes, refresh and review the current fingerprint before trying again. Keep the private `clashnext-certificates` directory under `$XDG_STATE_HOME` (default `~/.local/state`) out of backups and sync jobs.
+
 Opening the managed source or field editor rereads the saved profile without changing the active session. A missing or invalid document blocks editing. If the file changes while a draft is open, saving refuses to overwrite it. Discard the draft and reopen the editor to review the replacement.
 
 If a managed save succeeds but the kernel rejects it, the previous session stays active. Choose 重试应用 to retry the reviewed version, 恢复上次生效版 to undo the save on disk, or 保留文件并关闭 to keep it for later. Restoring requires both the rejected file and the checkpoint for this session to be unchanged. It verifies both files after writing and does not reload the kernel.

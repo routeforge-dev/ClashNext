@@ -12,6 +12,8 @@ use iced::{Element, Font, Length, Size, Task};
 mod ui;
 #[path = "profile_sync.rs"]
 mod sync;
+#[path = "local_certificate.rs"]
+mod certificate;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{action, caption, empty, figure, heading, input, panel, record, title, Tone, CJK};
 
@@ -531,6 +533,7 @@ fn dns_private(key: &str) -> bool {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Certificate(certificate::Event),
     SwitchOverrides,
     PreviewOverride,
     OverridePreviewed(Result<String, &'static str>),
@@ -771,6 +774,7 @@ struct Dashboard {
     pending_selection: Option<(String, String)>,
     preview: Option<Review>,
     sync: sync::Form,
+    certificate: certificate::Manager,
     managed: Option<profile::Managed>,
     draft: Option<Draft>,
     rewrite: SessionRewrite,
@@ -852,6 +856,7 @@ pub fn run(
                 pending_selection: None,
                 preview: None,
                 sync: sync::Form::default(),
+                certificate: certificate::Manager::default(),
                 draft: None,
                 rewrite: SessionRewrite::default(),
                 starting: false,
@@ -1342,6 +1347,7 @@ impl Dashboard {
             Message::Focus(false) => return iced::widget::focus_next(),
             Message::Page(page) => {
                 if self.page != page {
+                    if self.page == Page::Settings { self.certificate.leave(); }
                     self.rewrite.review = None;
                     if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
                     if page == Page::Profile && !self.reading { self.refresh_session(); }
@@ -1354,6 +1360,7 @@ impl Dashboard {
                     return self.update(Message::Service(service::Action::Status));
                 }
             }
+            Message::Certificate(event) => return self.certificate.update(event, self.page == Page::Settings),
             Message::DnsName(name) if !self.query.pending => {
                 self.query.name = name;
                 self.query.invalidate();
@@ -1549,6 +1556,7 @@ impl Dashboard {
                 if enable && !self.listener_running() {
                     if let Err(error) = self.pins.check_current() {
                         self.pin_note = error;
+                        if self.page == Page::Settings { self.certificate.leave(); }
                         self.page = Page::Routing;
                         return Task::none();
                     }
@@ -3612,6 +3620,7 @@ impl Dashboard {
             self.takeover_panel(),
             self.dns_panel(),
             self.preference_panel(),
+            self.certificate.view(),
             panel(column![
                 heading("SAVED SELECTIONS", "策略组手选", 20),
                 self.pin_actions(&self.pins, false),
