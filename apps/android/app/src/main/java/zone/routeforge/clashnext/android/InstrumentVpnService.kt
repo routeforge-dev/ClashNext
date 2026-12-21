@@ -113,6 +113,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     fun failureNote(error: Exception): String = when (error) {
         is LocalStartupFailure -> "无法启动本地代理，请检查端口占用和策略组选择，或恢复端口继承。"
         is LossyConversion -> "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
+        is LanAccessRequired -> LAN_WARNING
         is SelectionFailure -> SELECTION_WARNING
         else -> if (local) "本地端口启动或运行失败。" else "VPN session ended. Check permission and profile settings."
     }
@@ -151,8 +152,8 @@ internal object Tunnel {
             "策略组切换后回读不一致，请核对当前成员。" else note
         state.value = VpnState(Phase.Live, snapshot, trace, feedback)
     }
-    @Synchronized fun dismissSelectionFailure() {
-        if (session == null && state.value.note == SELECTION_WARNING) state.value = VpnState()
+    @Synchronized fun dismissFailure(note: String) {
+        if (session == null && state.value.note == note) state.value = VpnState()
     }
     @Synchronized fun finish(s: Session, note: String) {
         if (s === session) { session = null; state.value = VpnState(note = note) }
@@ -229,7 +230,7 @@ class InstrumentVpnService : VpnService() {
             }
         } catch (failure: Exception) {
             note = s.failureNote(failure)
-            if (failure !is SelectionFailure && failure !is LossyConversion) {
+            if (failure !is SelectionFailure && failure !is LossyConversion && failure !is LanAccessRequired) {
                 // Record only the failure type and code location, never profile or packet data.
                 val frame = failure.stackTrace.firstOrNull { it.className == javaClass.name }
                 android.util.Log.w("ClashNextVPN", "${failure.javaClass.simpleName} at ${frame?.methodName}:${frame?.lineNumber}")

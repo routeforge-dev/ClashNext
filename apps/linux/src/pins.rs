@@ -166,7 +166,8 @@ impl Pins {
     pub fn review(scope: Arc<Scope>, ir: &IrProfile) -> Result<Self, &'static str> {
         let mut pins = Self::load(scope, ir)?;
         if let Some(choices) = pins.saved().filter(|choices| !choices.is_empty()) {
-            let runtime = ProxyRuntime::from_profile(ir).map_err(|_| "内核拒绝当前配置。")?;
+            let runtime = ProxyRuntime::from_profile(ir).map_err(|_| if ir.allow_lan { dns::LAN_BLOCKED }
+                else { "内核拒绝当前配置。" })?;
             if dns::Settings::restore_pins(&runtime, choices).is_err() { pins.saved = None; }
         }
         Ok(pins)

@@ -126,7 +126,7 @@ unsafe fn profile_report(
 
 #[test]
 fn settings_ffi_reports_sources_without_runtime_bytes() {
-    let input = b"mode: rule\nsecret: private-sentinel\nrules: ['MATCH,REJECT']\n";
+    let input = b"mode: rule\nallow-lan: true\nsecret: private-sentinel\nrules: ['MATCH,REJECT']\n";
     let call = |local: &[u8]| unsafe {
         let raw = cn_profile_settings_json(0, input.as_ptr(), input.len(), local.as_ptr(), local.len());
         assert!(!raw.is_null());
@@ -140,6 +140,10 @@ fn settings_ffi_reports_sources_without_runtime_bytes() {
     assert_eq!(report["settings"]["ipv6"]["value"], false);
     assert_eq!(report["settings"]["ipv6"]["source"], "local");
     assert_eq!(report["settings"]["dns.ipv6"]["source"], "inherited");
+    assert_eq!(report["settings"]["allow-lan"]["value"], true);
+    assert_eq!(call(br#"{"allow-lan":false}"#)["settings"]["allow-lan"],
+        serde_json::json!({"source":"local","value":false}));
+    assert_eq!(call(br#"{"allow-lan":true}"#)["status"], "invalid");
     assert_eq!(report["applied"], false);
     assert!(report.get("profile").is_none() && !report.to_string().contains("private-sentinel"));
     let values = cn_client::runtime_config::parse_settings(local).unwrap();

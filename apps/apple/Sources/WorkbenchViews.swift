@@ -1978,6 +1978,7 @@ private struct RuntimeOverridePlane: View {
     var body: some View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "LOCAL OVERRIDES", title: "端口、日志、嗅探与隧道")
+            LabeledContent("局域网访问", value: store.savedLANLabel)
             LabeledContent("实际监听", value: store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "未监听")
             LabeledContent("运行中的嗅探", value: store.snapshot.map { $0.takeover.sniff_enabled ? "开启" : "关闭" } ?? "未观测")
             Button { editing = true } label: {
@@ -2059,7 +2060,9 @@ private struct RuntimeOverrideEditor: View {
 
     @ViewBuilder private func fields(_ draft: Binding<RuntimeOverrideDraft>) -> some View {
         number("混合端口", "mixed-port", "1–65535", draft.port)
-        note("仅监听 127.0.0.1。留空时本地代理仍由系统分配端口。")
+        note("留空时由系统分配本地代理端口。")
+        choices("局域网访问", "allow-lan", draft.allowLAN, [("仅本机", false)])
+        note("本地代理仅监听 127.0.0.1。若订阅要求开放局域网访问，跟随订阅将无法启动本地代理。")
         choices("日志级别", "log-level", draft.logLevel,
                 RuntimeOverrideDraft.levels.map { ($0, $0) })
         note("日志级别仅写入合成配置，不改变 Apple 系统日志。")
@@ -2139,6 +2142,12 @@ private struct RuntimeOverrideEditor: View {
     @ViewBuilder private func preview(_ values: RuntimePreferences.Candidate.Settings) -> some View {
         note(store.currentProfile == nil ? "未打开配置。仅校验本机覆写，继承值将在打开配置后确定。" : "以下为当前配置的合成结果，不代表运行状态。")
         row("混合端口", values.mixedPort) { String($0) }
+        row("局域网访问", values.allowLAN) { $0 ? "要求开放" : "仅本机" }
+        if values.allowLAN.value {
+            Text(RuntimeOverrideDraft.lanWarning).font(.subheadline.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("override-allow-lan-warning")
+        }
         row("日志级别", values.logLevel) { RuntimeOverrideDraft.levels.contains($0) ? $0 : "其他" }
         row("域名嗅探", values.sniffEnabled) { $0 ? "开启" : "关闭" }
         row("嗅探协议", values.sniffProtocols) { $0.map { $0.uppercased() }.joined(separator: " + ") }

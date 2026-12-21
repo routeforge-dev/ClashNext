@@ -14,6 +14,7 @@ use std::{
 };
 
 const INVALID: &str = "应用设置无效，请检查覆写和当前配置。";
+pub(crate) const LAN_BLOCKED: &str = "订阅要求开放局域网访问，无法启动。请在运行覆写中选择“仅本机”。";
 const CONFLICT: &str = "设置版本冲突，未保存。请重新读取设置。";
 const LOSSY: &str = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。";
 const LIMIT: u64 = SETTINGS_LIMIT as u64;
@@ -24,7 +25,7 @@ fn resolver(ir: &IrProfile) -> Result<Option<SharedDns>, &'static str> {
 }
 
 pub fn local_runtime(ir: &IrProfile) -> Result<Arc<ProxyRuntime>, &'static str> {
-    let runtime = ProxyRuntime::from_profile(ir).map_err(|_| INVALID)?;
+    let runtime = ProxyRuntime::from_profile(ir).map_err(|_| if ir.allow_lan { LAN_BLOCKED } else { INVALID })?;
     runtime.attach_dns(resolver(ir)?);
     Ok(runtime)
 }
@@ -33,7 +34,8 @@ pub fn reload(runtime: &ProxyRuntime, ir: &IrProfile, pins: BTreeMap<String, Str
     // Attached resolvers reload atomically with policy, preserving mappings and
     // the kernel's restart checks. Validate a first attachment before applying.
     let attach = if runtime.dns().is_none() { resolver(ir)? } else { None };
-    runtime.reload_subscription(ir, None, pins).map_err(|_| "内核拒绝配置，请检查手选和 DNS 设置或重启后应用。")?;
+    runtime.reload_subscription(ir, None, pins).map_err(|_| if ir.allow_lan { LAN_BLOCKED }
+        else { "内核拒绝配置，请检查手选和 DNS 设置或重启后应用。" })?;
     if attach.is_some() { runtime.attach_dns(attach); }
     Ok(())
 }
@@ -276,6 +278,7 @@ impl Settings {
         let count = |n: usize| format!("{n} 条");
         let readback = Arc::new(std::collections::HashMap::from([
             ("mixed-port", ir.mixed_port.to_string()),
+            ("allow-lan", if ir.allow_lan { LAN_BLOCKED } else { "仅本机" }.into()),
             ("log-level", match ir.log_level.as_str() {
                 "silent" | "error" | "warning" | "info" | "debug" => ir.log_level.clone(),
                 _ => "其他".into(),
@@ -644,6 +647,55 @@ mod tests {
         assert_eq!(config.readback["tun.mtu"], "1600");
         assert_eq!(runtime.sniffer_config().skip_domain, ["private.test"]);
         assert!(!format!("{:?}", config.readback).contains("private.test"));
+    }
+
+    #[tokio::test]
+    async fn local_only_overrides_lan_on_restart_and_refuses_an_unstartable_inheritance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let source = b"allow-lan: true\nrules: ['MATCH,REJECT']\n";
+        let inherited = Settings::default();
+        let (blocked, ir) = inherited.compose("clash", source).unwrap();
+        assert!(ir.allow_lan);
+        assert!(blocked.readback["allow-lan"].contains("无法启动"));
+        assert_eq!(local_runtime(&ir).err(), Some(LAN_BLOCKED));
+
+        let local = inherited.edited("allow-lan", Some("false")).unwrap();
+        let (preview, _) = local.preview("clash", source, &BTreeMap::new()).unwrap();
+        assert_eq!(preview.readback["allow-lan"], "仅本机");
+        assert!(!path.exists());
+        local.save_checked(&path, &inherited, "clash", source).unwrap();
+        let reopened = Settings::read(&path).unwrap();
+        assert_eq!(reopened.json(), json!({"allow-lan": false}));
+        let changed = reopened.edited("dns.ipv6", Some("false")).unwrap();
+        changed.save_checked(&path, &reopened, "clash", source).unwrap();
+        let saved = Settings::read(&path).unwrap();
+        assert_eq!(saved.json(), json!({"allow-lan": false, "dns.ipv6": false}));
+        let (config, ir) = saved.compose("clash", source).unwrap();
+        assert!(!ir.allow_lan && !profile::parse(config.format, &config.bytes).unwrap().allow_lan);
+
+        let follow = saved.edited("allow-lan", None).unwrap();
+        assert_eq!(follow.preview("clash", source, &BTreeMap::new()).err(), Some(LAN_BLOCKED));
+        assert_eq!(follow.save_checked(&path, &saved, "clash", source).unwrap_err(), LAN_BLOCKED);
+        assert!(Settings::read(&path).unwrap() == saved);
+        follow.save_checked(&path, &saved, "clash", profile::DEFAULT).unwrap();
+        let restored = Settings::read(&path).unwrap();
+        assert_eq!(restored.json(), json!({"dns.ipv6": false}));
+        assert!(restored.compose("clash", source).unwrap().1.allow_lan);
+    }
+
+    #[tokio::test]
+    async fn invalid_lan_overrides_never_replace_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let initial = br#"{"allow-lan":false,"mode":"rule"}"#;
+        std::fs::write(&path, initial).unwrap();
+        let saved = Settings::read(&path).unwrap();
+        for input in ["true", r#""false""#, "0", "1", "null"] {
+            assert!(saved.edited("allow-lan", Some(input))
+                .and_then(|next| next.save_checked(&path, &saved, "clash", profile::DEFAULT)).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), initial);
+        }
     }
 
     #[tokio::test]

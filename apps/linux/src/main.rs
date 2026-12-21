@@ -62,13 +62,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let settings = dns::Settings::load()?;
     let (config, ir) = settings.compose(format, &bytes)?;
-    let mut pins = pins::Pins::load(Arc::new(scope), &ir)?;
     let addr = listener::target(explicit, config.port);
     if !addr.ip().is_loopback() { return Err(USAGE.into()); }
+    if !headless && ir.allow_lan {
+        // No listener, checkpoint or substitute policy before explicit confirmation.
+        return dashboard::recover_lan(settings, (format, Arc::new(bytes)), dark).map_err(Into::into);
+    }
+    let mut pins = pins::Pins::load(Arc::new(scope), &ir)?;
     let executor = tokio::runtime::Runtime::new()?;
     let (runtime, server, bind_error) = executor.block_on(async {
         let runtime = if headless {
-            ProxyRuntime::from_profile(&ir).map_err(|_| io::Error::other("Unsupported runtime profile"))?
+            ProxyRuntime::from_profile(&ir).map_err(|_| io::Error::other(
+                if ir.allow_lan { dns::LAN_BLOCKED } else { "Unsupported runtime profile" }))?
         } else {
             dns::local_runtime(&ir).map_err(io::Error::other)?
         };

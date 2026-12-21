@@ -538,7 +538,7 @@ private val Phase.label: String get() = when (this) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("$from → $to")
                 if (online) Reading("当前运行 / ${vpn.liveMode ?: "未采样"}")
-                Reading("下次连接 / ${edit.effectiveMode ?: "跟随订阅"}")
+                if (edit.lanBlocked) Text(LAN_WARNING) else Reading("下次连接 / ${edit.effectiveMode ?: "跟随订阅"}")
                 Reading("用于本机所有配置，不修改订阅原文。")
             }
         },
@@ -633,7 +633,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
 @Composable private fun RuntimeOverrides(inspector: ProfileInspector, vpn: VpnState) {
     var open by remember { mutableStateOf(false) }
     val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
-    Action("端口、日志、嗅探与 TUN", Modifier.fillMaxWidth(), enabled) { open = true }
+    Action("端口、局域网、日志、嗅探与 TUN", Modifier.fillMaxWidth(), enabled) { open = true }
     if (!open) return
     Dialog(onDismissRequest = { if (!inspector.busy) open = false },
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
@@ -687,6 +687,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         val next = edit.after.value.overrides[field]
         Text("${field.summary(edit.before.value.overrides[field])} → ${field.summary(next)}")
         edit.candidateSummary?.let { Reading("合成候选 / $it") }
+        if (edit.lanBlocked) Text(LAN_WARNING, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Reading("只保存本机设置，不修改订阅或当前连接。")
         Action("确认保存", Modifier.fillMaxWidth(), enabled, primary = true) {
             review = null
@@ -697,6 +698,17 @@ internal fun modeReadback(live: String?, expected: String?) = when {
     }
     Reading("已保存 / ${field.summary(saved)}")
     when (field) {
+        RuntimeField.Lan -> {
+            if (saved == null) {
+                var note by remember(settings, inspector.profile) { mutableStateOf<String?>(null) }
+                LaunchedEffect(settings, inspector.profile) { note = inspector.inheritedLanNote() }
+                note?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+            }
+            SettingChoice("下次连接", listOf("跟随订阅" to "", "仅本机" to "false"), input, enabled) {
+                input = it.orEmpty()
+                submitted = false
+            }
+        }
         RuntimeField.Port, RuntimeField.Mtu, RuntimeField.Skip -> {
             val list = field == RuntimeField.Skip
             OutlinedTextField(input, { input = it; submitted = false }, Modifier.fillMaxWidth(), enabled = enabled,
@@ -721,11 +733,14 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         }
     }
     if (submitted) Text(inspector.settingsFeedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-    Action("校验并预览", Modifier.fillMaxWidth(), enabled && input != saved &&
-        (input.isNotEmpty() || field == RuntimeField.Skip), primary = true) { preview(input) }
+    val proposed = if (field == RuntimeField.Lan && input.isEmpty()) null else input
+    Action("校验并预览", Modifier.fillMaxWidth(), enabled && proposed != saved &&
+        (proposed != "" || field == RuntimeField.Skip), primary = true) { preview(proposed) }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Action("返回列表", Modifier.weight(1f), !inspector.busy, onClick = back)
-        Action("恢复继承", Modifier.weight(1f), enabled && saved != null) { preview(null) }
+        if (field != RuntimeField.Lan) {
+            Action("恢复继承", Modifier.weight(1f), enabled && saved != null) { preview(null) }
+        }
     }
 }
 

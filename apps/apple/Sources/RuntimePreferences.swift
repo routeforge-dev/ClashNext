@@ -19,6 +19,7 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
     var networkIPv6: Bool?
     var routingMode: String?
     var mixedPort: UInt16?
+    var allowLAN: Bool?
     var logLevel: String?
     var sniffEnabled: Bool?
     var sniffProtocols: [String]?
@@ -45,6 +46,7 @@ struct RuntimeSettings: Codable, Equatable, Sendable {
         case networkIPv6 = "ipv6"
         case routingMode = "mode"
         case mixedPort = "mixed-port"
+        case allowLAN = "allow-lan"
         case logLevel = "log-level"
         case sniffEnabled = "sniffer.enable"
         case sniffProtocols = "sniffer.protocols"
@@ -120,12 +122,13 @@ struct RuntimePreferences: Sendable {
         struct Settings: Decodable, Sendable {
             let mode, logLevel: Entry<String>
             let mixedPort, mtu: Entry<UInt16>
-            let sniffEnabled, autoRoute, autoDetectInterface, strictRoute: Entry<Bool>
+            let allowLAN, sniffEnabled, autoRoute, autoDetectInterface, strictRoute: Entry<Bool>
             let sniffProtocols, skipDomains: Entry<[String]>
 
             enum CodingKeys: String, CodingKey {
                 case mode
                 case mixedPort = "mixed-port"
+                case allowLAN = "allow-lan"
                 case logLevel = "log-level"
                 case sniffEnabled = "sniffer.enable"
                 case sniffProtocols = "sniffer.protocols"
@@ -161,6 +164,14 @@ struct RuntimePreferences: Sendable {
             throw RuntimePreferences.Failure.invalid
         }
         return RuntimeProfile(format: reply.format, bytes: Data(reply.profile.utf8), cnrbPath: nil, settings: snapshot)
+    }
+
+    // Diagnose a failed listener against the exact profile it tried, not a newer file on disk.
+    func requestsLAN(_ runtime: RuntimeProfile) -> Bool {
+        guard runtime.settings.fields.allowLAN == nil else { return false }
+        let candidate: Candidate? = try? report(format: runtime.format, bytes: runtime.bytes,
+                                               settings: Data("{}".utf8), includeProfile: false)
+        return candidate?.settings.allowLAN.value == true
     }
 
     private func report<T: Decodable>(format: UInt32, bytes: Data, settings: Data,

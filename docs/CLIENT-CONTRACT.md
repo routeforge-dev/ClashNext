@@ -196,6 +196,7 @@ Editing the source itself remains possible.
 |---|---|---|---|---|---|---|---|
 | mode | file | ProxyRuntime routing | set, desktop shortcut | start/reload, Linux local live switch | snapshot mode | CLI, Linux | runtime_settings, Linux settings |
 | mixed-port | file | host listener where honored | set | rebind on restart | actual bound address, not candidate | host dependent | runtime_settings; host parity pending |
+| allow-lan | file | Mixed listener | `false` or inherit only | start/reload | `takeover.listen_addr` | shared core | runtime_settings, sync_controller |
 | log-level | file | IR; logger adoption host dependent | set | restart candidate | no portable live readback | CLI | composition only |
 | ipv6 | file | node address selection | set | start/reload | address candidates | shared core | sync_controller |
 | dns.enable, dns.listen | file | DNS service | set | restart for listener changes | socket/query | shared core | sync_controller |
@@ -203,7 +204,22 @@ Editing the source itself remains possible.
 | hosts, dns.nameserver, dns.direct-nameserver, dns.default-nameserver, dns.nameserver-policy | file | resolver and bootstrap | set | start/compatible reload | controlled upstream observations | shared core | DNS tests; per-host coverage pending |
 | dns.fake-ip-range, dns.fake-ip-range6, dns.fake-ip-filter | file | Fake-IP allocator and exclusions | set | restart for pool changes | mapping and query behavior | shared core | DNS tests; per-host coverage pending |
 | sniffer.enable, sniffer.protocols, sniffer.skip-domain | file | Mixed/TUN TLS SNI & HTTP Host sniffer | set | start/reload | `takeover.sniff_enabled` and filtered routing | shared core | sniff policy tests, runtime_settings |
-| tun.mtu, tun.auto-route, tun.auto-detect-interface, tun.strict-route | file | TUN interface/route parameters (1280–9000 MTU) | set | start/restart | candidate effective settings | shared core | runtime_settings; per-host TUN wiring pending |
+| tun.mtu | file | packet engine and host tunnel interface | set (1280–9000) | reconnect | check the actual interface MTU where available | native hosts | runtime_settings, host VPN and isolated TUN checks |
+| tun.auto-route, tun.auto-detect-interface, tun.strict-route | file | rendered profile only | set | no system change | candidate values, not evidence of active routes | shared core | runtime_settings |
+
+Use `cn profile set allow-lan false --profile SOURCE --settings-file LOCAL` to
+restrict an imported profile to loopback. Use `--inherit` instead of `false`
+to remove that restriction. An inherited `true` describes the source, not
+permission to share a proxy: startup is refused and a rejected reload keeps
+the old listener. Neither local nor global preferences accept `true`.
+
+A saved takeover choice is not an OS grant. Linux `cn takeover` sends a request
+through the user's private desktop socket. `requested` does not mean connected.
+The Linux worker owns an exclusive TUN and checks routes for the requesting UID;
+Windows validates the preferred IPv4 and IPv6 gateways and stops on drift.
+Apple, Android and HarmonyOS submit dual-stack routes through their VPN APIs.
+A subscription cannot select a physical adapter or authorize route changes.
+Do not infer a working kill switch or leak protection from `tun.strict-route`.
 
 Keep the reviewed subscription and its revision unchanged. Store only local overrides
 in a private JSON object (64 KiB maximum). Keys are literal, including dots. Missing

@@ -21,7 +21,10 @@ internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: S
 }
 internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings)
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
-                            val revision: String, val effectiveMode: String?, val candidateSummary: String?)
+                            val revision: String, val effectiveMode: String?, val candidateSummary: String?,
+                            val lanBlocked: Boolean)
+internal class LanAccessRequired : Exception()
+internal const val LAN_WARNING = "订阅要求开放局域网访问，无法启动。请将“局域网访问”设为“仅本机”。"
 internal class SettingsConflict : Exception()
 internal class SettingsReadbackFailure : Exception()
 internal class SelectionFailure : Exception()
@@ -147,6 +150,7 @@ internal enum class DnsField(val key: String, val title: String, val hint: Strin
 
 internal enum class RuntimeField(val key: String, val title: String, val hint: String) {
     Port("mixed-port", "本地混合端口", "1 至 65535，仅监听 127.0.0.1。未覆盖时自动分配。"),
+    Lan("allow-lan", "局域网访问", "仅本机可使用代理。跟随订阅时，若订阅要求对局域网开放，将无法启动。"),
     Log("log-level", "日志级别", "仅作为配置候选，不改变 Android 系统日志。"),
     Sniff("sniffer.enable", "流量嗅探", "连接后可在 DNS 与 Fake-IP 查看内核回读。"),
     Protocols("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
@@ -158,6 +162,10 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
 
     fun read(value: Any): String = when (this) {
         Port, Mtu -> (value as Int).toString()
+        Lan -> {
+            require(value == false)
+            "false"
+        }
         Log -> value as String
         Protocols, Skip -> (value as JSONArray).strings().joinToString("\n")
         else -> (value as Boolean).toString()
@@ -168,6 +176,10 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
             require(text.all { it in '0'..'9' })
             text.toInt()
         }
+        Lan -> {
+            require(text == "false")
+            false
+        }
         Log -> text
         Protocols, Skip -> JSONArray(if (text.isEmpty()) emptyList<String>() else text.lines())
         else -> text.toBooleanStrict()
@@ -175,6 +187,7 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
 
     fun summary(text: String?): String = when {
         text == null -> "跟随订阅"
+        this == Lan -> "仅本机"
         this == Skip -> "已覆盖 ${if (text.isEmpty()) 0 else text.count { it == '\n' } + 1} 项"
         this == Protocols -> text.replace("\n", " + ").uppercase()
         text == "true" -> "开启"
@@ -337,15 +350,17 @@ internal class RuntimePreferences(private val directory: File) {
         val data = read()
         if (data.decodeToString(throwOnInvalidSequence = true).all { it in " \t\r\n{}" }) {
             val settings = report(source, data).getJSONObject("settings")
+            if (settings.getJSONObject(RuntimeField.Lan.key).get("value") as Boolean) throw LanAccessRequired()
             return RuntimeProfile(source.format, source.bytes,
                 checkNotNull(routingMode(settings.getJSONObject("mode").get("value"))),
                 settings.getJSONObject("dns.enable").getBoolean("value"), RuntimeSettings(), choices)
         }
         val reply = report(source, data, includeProfile = true)
+        val effective = reply.getJSONObject("effective")
+        if (effective.get(RuntimeField.Lan.key) as Boolean) throw LanAccessRequired()
         val target = reply.get("format") as Int
         val runtime = (reply.get("profile") as String).encodeToByteArray(throwOnInvalidSequence = true)
         check(target in 0..2 && runtime.size in 1..(8 * 1024 * 1024))
-        val effective = reply.getJSONObject("effective")
         return RuntimeProfile(target, runtime, checkNotNull(routingMode(effective.get("mode"))),
             effective.getBoolean("dns.enable"), fields(JSONObject(data.decodeToString())).networkOnly(), choices)
     }
@@ -373,6 +388,9 @@ internal class RuntimePreferences(private val directory: File) {
         return SettingsSnapshot(data, fields(JSONObject(data.decodeToString(throwOnInvalidSequence = true))))
     }
 
+    fun requiresLan(profile: Profile, saved: SettingsSnapshot): Boolean =
+        report(profile, saved.data).getJSONObject("settings").getJSONObject(RuntimeField.Lan.key).get("value") as Boolean
+
     fun effectiveMode(profile: Profile, saved: SettingsSnapshot): String {
         val mode = report(profile, saved.data).getJSONObject("settings").getJSONObject("mode")
         return checkNotNull(routingMode(mode.get("value")))
@@ -398,23 +416,27 @@ internal class RuntimePreferences(private val directory: File) {
         }
         val data = json.toString().encodeToByteArray(throwOnInvalidSequence = true)
         val candidate = report(profile, data)
-        val mode = candidate.getJSONObject("settings").getJSONObject("mode")
+        val settings = candidate.getJSONObject("settings")
+        val lanBlocked = settings.getJSONObject(RuntimeField.Lan.key).get("value") as Boolean
+        check(!lanBlocked || !json.has(RuntimeField.Lan.key))
+        val mode = settings.getJSONObject("mode")
         val effective = checkNotNull(routingMode(mode.get("value")))
         check(mode.get("source") == (if (next.routingMode == null) "inherited" else "local"))
         check(next.routingMode == null || effective == next.routingMode)
         val summary = reviewed?.let { field ->
-            val entry = candidate.getJSONObject("settings").getJSONObject(field.key)
+            val entry = settings.getJSONObject(field.key)
             val local = json.has(field.key)
             check(entry.get("source") == if (local) "local" else "inherited")
             when {
                 !local && profile == null -> null
+                field == RuntimeField.Lan && lanBlocked -> null
                 entry.isNull("value") -> "未指定"
                 field == RuntimeField.Skip -> "${entry.getJSONArray("value").length()} 项"
                 else -> field.summary(field.read(entry.get("value")))
             }
         }
         return SettingsEdit(before, SettingsSnapshot(data, fields(json)), candidate.getString("revision"),
-            if (profile != null) effective else next.routingMode, summary)
+            if (profile != null) effective else next.routingMode, summary, lanBlocked)
     }
 
     fun commit(profile: Profile?, edit: SettingsEdit, checkSource: () -> Unit = {}): SettingsSnapshot = synchronized(lock) {

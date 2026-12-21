@@ -330,7 +330,7 @@ const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }
 
 const servers = 'https://1.1.1.1/dns-query\n9.9.9.9';
 const runtimeReply = { status: 'ok', format: 0, profile: '# 运行配置\ndns: { ipv6: false }',
-  effective: { mode: 'rule', 'dns.ipv6': false, 'mixed-port': 7891 } };
+  effective: { mode: 'rule', 'dns.ipv6': false, 'mixed-port': 7891, 'allow-lan': false } };
 const advancedCases = [
   ['hosts', 'test.invalid = 127.0.0.1\nother.invalid = ::1', { 'test.invalid': '127.0.0.1', 'other.invalid': '::1' }],
   ['dns.direct-nameserver', servers, servers.split('\n')],
@@ -345,7 +345,7 @@ const advancedCases = [
   ['dns.enhanced-mode', 'redir-host', 'redir-host']
 ];
 const inheritedDns = Object.fromEntries(advancedCases.map(([key]) => [key, { source: 'inherited' }]));
-const defaults = { 'mixed-port': 7890, 'log-level': 'info', 'sniffer.enable': false,
+const defaults = { 'mixed-port': 7890, 'allow-lan': false, 'log-level': 'info', 'sniffer.enable': false,
   'sniffer.protocols': ['tls', 'http'], 'sniffer.skip-domain': [], 'tun.mtu': 1420,
   'tun.auto-route': true, 'tun.auto-detect-interface': true, 'tun.strict-route': true };
 const origins = local => Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
@@ -401,6 +401,7 @@ test('advanced edits persist only the selected key; inheritance restores the pri
 });
 
 const edits = {
+  'allow-lan': ['false', false],
   'mixed-port': ['65535', 65535], 'log-level': ['warning', 'warning'], 'sniffer.enable': ['true', true],
   'sniffer.protocols': ['http,tls', ['http', 'tls']], 'sniffer.skip-domain': ['+.test\n*.lan', ['+.test', '*.lan']],
   'tun.mtu': ['9000', 9000], 'tun.auto-route': ['false', false], 'tun.auto-detect-interface': ['false', false],
@@ -455,6 +456,49 @@ test('each entry of the local override picker survives restart, composes and cle
   assert.deepEqual(JSON.parse(read().json()), prior);
   assert.equal(read().compose(base, bytes, () => JSON.stringify({ ...runtimeReply,
     effective: { ...runtimeReply.effective, 'tun.mtu': 1420 } })).mtu, 1500);
+});
+
+test('allow-lan: true stays blocked until a false override is saved and returns on inheritance', () => {
+  const key = 'allow-lan';
+  const raw = 'mode: rule\nallow-lan: true\n';
+  const source = bytes(raw);
+  let stored = '{"dns.ipv6":false}';
+  const read = () => DnsSettings.parse(stored);
+  const write = text => { stored = text; };
+  const review = settings => settings.preview(source, bytes, (data, options) => {
+    assert.equal(decode(data), raw);
+    const local = JSON.parse(decode(options));
+    const entry = Object.hasOwn(local, key) ? { source: 'local', value: local[key] } : { source: 'inherited', value: true };
+    return JSON.stringify({ ...report, revision: digest(options), settings: { ...report.settings, [key]: entry } });
+  });
+  const runtime = value => read().compose(source, bytes, () => JSON.stringify({ ...runtimeReply,
+    effective: { ...runtimeReply.effective, [key]: value } }));
+  const inherited = read();
+  assert.match(review(inherited).candidates[key], /无法启动/);
+  assert.equal(runtime(true).allowLan, true);
+  const local = inherited.withOverride(key, 'false');
+  const saved = inherited.save(local, review, offline, read, write, review(local));
+  assert.equal(saved.candidates[key], '仅本机');
+  assert.equal(runtime(false).allowLan, false);
+  assert.throws(() => runtime(true), /override mismatch/);
+  const reopened = read();
+  reopened.save(reopened.edit('off', '1.1.1.1'), review, offline, read, write);
+  assert.equal(JSON.parse(stored)[key], false);
+  const updated = read();
+  const follow = updated.withOverride(key);
+  const restored = updated.save(follow, review, offline, read, write, review(follow));
+  assert.deepEqual(JSON.parse(stored), { 'dns.ipv6': false, 'dns.nameserver': ['1.1.1.1'] });
+  assert.equal(read().overrideDraft(key), undefined);
+  assert.match(applyStatus(restored, { runtimeRevision: restored.runtime, mode: 'rule', mtu: 1500 }, false), /无法启动/);
+  assert.equal(decode(source), raw);
+  for (const value of [true, 'true', 'false', 0, 1, null, [], {}]) {
+    assert.throws(() => DnsSettings.parse(JSON.stringify({ [key]: value })), /invalid override/);
+  }
+  for (const value of [undefined, 'false', 0, null]) {
+    assert.throws(() => runtime(value), /invalid effective allow-lan/);
+    assert.throws(() => read().preview(source, bytes, () => JSON.stringify({ ...report,
+      settings: { ...report.settings, [key]: { source: 'inherited', value } } })), /invalid override/);
+  }
 });
 
 test('typed overrides reject unsupported values on draft or reopen and distinguish an empty list from inheritance', () => {

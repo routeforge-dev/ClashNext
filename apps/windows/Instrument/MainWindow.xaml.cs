@@ -136,14 +136,19 @@ public sealed partial class MainWindow : Window
             if (dns.Empty) await DnsOverrides.EnsureFile(DnsFile);
             using var settings = File.OpenRead(DnsFile);
             RequireDnsReviewed();
-            var composed = dns.Empty ? null : await ComposeDns(profilePath!, dns.Encode());
+            var composed = await ComposeDns(profilePath!, dns.Encode());
+            if (composed.RequiresLan)
+            {
+                connectionFailure = dnsSummary = LanBlocked;
+                return;
+            }
             await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
-                settings.Name, composed?.Revision ?? reviewedHash!.ToLowerInvariant(),
+                settings.Name, composed.Revision,
                 enableDns: DnsListen.IsChecked == true && !tun, selections: selections);
             DnsListen.IsChecked = false;
             savedMode = runtime.ReviewedMode;
             Modes.SelectedItem = savedMode!.Value;
-            dnsSummary = composed?.Summary ?? "跟随订阅";
+            dnsSummary = composed.Summary;
             DnsNote.Text = "";
             hadRuntime = true;
             if (revision != null) await PaintManaged();
@@ -340,7 +345,7 @@ public sealed partial class MainWindow : Window
                 Run.IsEnabled = !busy && hadRuntime;
                 Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = EditCopy.IsEnabled = false;
                 OpenManaged.IsEnabled = SaveManaged.IsEnabled = UndoManaged.IsEnabled = Install.IsEnabled = false;
-                if (!hadRuntime) Status.Text = "请先在设置中处理 DNS 覆写。";
+                if (!hadRuntime) Status.Text = "请先在设置中处理本机覆写。";
             }
         }
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
@@ -431,9 +436,9 @@ public sealed partial class MainWindow : Window
             var next = dns.WithMode(mode);
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
-            dnsSummary = dns.Empty ? "跟随订阅" : check.Summary;
+            dnsSummary = check.Summary;
             Modes.SelectedItem = mode;
-            ModeMessage = "已保存，下次连接生效。";
+            ModeMessage = check.RequiresLan ? "已保存。" + LanBlocked : "已保存，下次连接生效。";
         }
         catch (Exception error) when (Lossy(error)) { ModeMessage = LossyNotice; }
         catch { ModeMessage = "保存未确认，请检查配置版本、应用偏好及写入权限。"; }

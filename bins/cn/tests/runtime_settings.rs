@@ -82,7 +82,7 @@ fn preview_and_revision_guard_cover_both_source_and_preferences() {
         if success { serde_json::from_slice::<Value>(&out.stdout).unwrap() } else { Value::Null }
     };
     let first = run(&["get"], true);
-    assert_eq!(first["settings"].as_object().unwrap().len(), 24);
+    assert_eq!(first["settings"]["allow-lan"], json!({"source":"inherited","value":false}));
     assert_eq!(first["settings"]["mode"]["source"], "inherited");
     let token = first["revision"].as_str().unwrap();
     let preview = run(&["set", "mode", r#""global""#, "--preview"], true);
@@ -135,6 +135,48 @@ fn global_defaults_are_read_only_and_part_of_the_reviewed_revision() {
     fs::write(&global, r#"{"ipv6":true,"ipv6":false}"#).unwrap();
     run(&["set", "ipv6", "true"], false);
     assert_eq!(fs::read_to_string(&local).unwrap(), "{}");
+}
+
+#[test]
+fn loopback_pin_is_restrictive_versioned_and_reversible() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    let global = dir.path().join("shared.json");
+    let original = "# private-sentinel\r\nallow-lan: true\r\nrules: ['MATCH,REJECT']\r\n";
+    fs::write(&source, original).unwrap();
+    fs::write(&settings, br#"{"ipv6":false}"#).unwrap();
+    fs::write(&global, "{}").unwrap();
+    let run = |args: &[&str], ok: bool| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cn")).arg("profile").args(args)
+            .arg("--profile").arg(&source).arg("--settings-file").arg(&settings)
+            .arg("--global-settings-file").arg(&global).output().unwrap();
+        assert_eq!(output.status.success(), ok, "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private-sentinel"));
+        if ok { serde_json::from_slice(&output.stdout).unwrap() } else { Value::Null }
+    };
+    let preview = run(&["set", "allow-lan", "false", "--preview"], true);
+    assert_eq!(preview["before"]["allow-lan"], true);
+    assert_eq!(preview["effective"]["allow-lan"], false);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"ipv6":false}"#);
+    let revision = preview["revision"].as_str().unwrap();
+    let saved = run(&["set", "allow-lan", "false", "--expect-revision", revision], true);
+    assert_eq!(saved["applied"], false);
+    let get = || run(&["get", "allow-lan"], true)["settings"]["allow-lan"].clone();
+    assert_eq!(get(), json!({"source":"local","value":false}));
+    let pinned = fs::read(&settings).unwrap();
+    run(&["set", "allow-lan", "--inherit", "--expect-revision", revision], false);
+    for bad in ["true", "0", "null", r#""false""#] {
+        run(&["set", "allow-lan", bad], false);
+        assert_eq!(fs::read(&settings).unwrap(), pinned);
+    }
+    fs::write(&global, br#"{"allow-lan":false}"#).unwrap();
+    run(&["set", "allow-lan", "--inherit"], true);
+    assert_eq!(get(), json!({"source":"global","value":false}));
+    fs::write(&global, "{}").unwrap();
+    assert_eq!(get(), json!({"source":"inherited","value":true}));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"ipv6":false}"#);
+    assert_eq!(fs::read_to_string(&source).unwrap(), original);
 }
 
 #[test]

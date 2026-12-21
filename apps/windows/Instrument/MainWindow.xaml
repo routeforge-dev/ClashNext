@@ -341,10 +341,11 @@
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock Text="// LOCAL OVERRIDES" Style="{StaticResource Eyebrow}"/>
-                <TextBlock Text="端口、日志、嗅探、TUN 与高级 DNS" Style="{StaticResource Section}" TextWrapping="Wrap"/>
+                <TextBlock Text="端口、局域网访问、日志、嗅探、TUN 与高级 DNS" Style="{StaticResource Section}" TextWrapping="Wrap"/>
                 <ComboBox x:Name="DnsField" Header="本机覆写" CornerRadius="0" MinHeight="44" SelectedIndex="0"
                           AutomationProperties.Name="本机覆写" SelectionChanged="DnsFieldChanged">
                   <ComboBoxItem Content="混合端口" Tag="mixed-port"/>
+                  <ComboBoxItem Content="局域网访问" Tag="allow-lan"/>
                   <ComboBoxItem Content="日志级别" Tag="log-level"/>
                   <ComboBoxItem Content="启用嗅探" Tag="sniffer.enable"/>
                   <ComboBoxItem Content="嗅探协议" Tag="sniffer.protocols"/>

@@ -27,6 +27,7 @@ public sealed class DnsOverrides
         bool valid = key switch
         {
             "mode" => Text(value) is "rule" or "global" or "direct",
+            "allow-lan" => value?.GetValueKind() == JsonValueKind.False,
             "log-level" => Text(value) is "silent" or "error" or "warning" or "info" or "debug",
             "mixed-port" => value?.GetValue<int>() is > 0 and <= 65535,
             "tun.mtu" => value?.GetValue<int>() is >= 1280 and <= 9000,
@@ -64,6 +65,7 @@ public sealed class DnsOverrides
                     "mixed-port" or "tun.mtu" => text.All(char.IsAsciiDigit) && int.TryParse(text, out int number)
                         ? JsonValue.Create(number) : throw new InvalidDataException(),
                     "log-level" => JsonValue.Create(text),
+                    "allow-lan" when text == "false" => JsonValue.Create(false),
                     "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" or
                     "dns.enable" or "dns.ipv6" or "ipv6" or "dns.x-clashnext-exclude-simple-hostnames" =>
                         text switch { "true" => JsonValue.Create(true), "false" => JsonValue.Create(false), _ => throw new InvalidDataException() },

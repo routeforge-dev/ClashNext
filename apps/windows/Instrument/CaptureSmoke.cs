@@ -38,6 +38,7 @@ public sealed partial class MainWindow
             var original = await ReadSource();
             await ExerciseDnsSettings();
             await ExerciseLocalSettings();
+            await ExerciseLanAccess();
             await ExerciseLossyConversion();
             var check = await ComposeDns(ManagedPath, dns.Encode());
             if (dns.Ipv6 != false || DnsDirty || await ReadSource() != original || check.Revision == managedBase)
@@ -275,6 +276,56 @@ public sealed partial class MainWindow
         }
         if (!before.Matches(DnsFile) || guard.Active || runtime.Running) throw new InvalidDataException("Local edits changed unrelated settings");
         Console.WriteLine("local-overrides: nine previews, saves, reloads and resets; conflict refused; takeover restored without authorization");
+    }
+
+    private async Task ExerciseLanAccess()
+    {
+        var before = dns;
+        var path = Path.Combine(smokeDirectory, "lan.yaml");
+        const string source = "allow-lan: true\nrules: ['MATCH,DIRECT']\n";
+        await File.WriteAllTextAsync(path, source, StrictUtf8);
+        if (!await Preview(path, confirm: summary => Task.FromResult(summary.Contains("无法启动"))))
+            throw new InvalidDataException("Inherited LAN requirement missing in profile review");
+        OpenPage(5);
+        void Select(string key) => DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
+        Select("allow-lan");
+        if (LocalChoice.Visibility != Visibility.Visible || LocalChoice.Items.Count != 2 ||
+            (string?)LocalChoice.SelectedItem != "跟随订阅" || DnsClear.IsEnabled || !DnsStatus.Text.Contains("无法启动"))
+            throw new InvalidDataException("Missing inherited LAN option or warning");
+        await Action(StartConnection);
+        if (!Status.Text.Contains("无法启动") || runtime.Running || guard.Active || hadRuntime)
+            throw new InvalidDataException("Inherited LAN request did not block startup");
+        LocalChoice.SelectedItem = "仅本机";
+        if (!DnsSave.IsEnabled || !LocalPreview.IsEnabled || Run.IsEnabled) throw new InvalidDataException("LAN draft not isolated");
+        await PreviewLocalDraft();
+        if (!DnsNote.Text.Contains("局域网访问：仅本机") || DnsNote.Text.Contains("无法启动") || !before.Matches(DnsFile))
+            throw new InvalidDataException("Loopback preview wrong or already applied");
+        await SaveLocalDraft();
+        OpenPage(0);
+        LoadDns();
+        OpenPage(5);
+        if ((string?)LocalChoice.SelectedItem != "仅本机" || dns.Read("allow-lan") != "false" ||
+            !DnsClear.IsEnabled || DnsDirty || connectionFailure != null)
+            throw new InvalidDataException("LAN restriction lost on reopen");
+        Select("log-level");
+        LocalChoice.SelectedItem = "warning";
+        await SaveLocalDraft();
+        var restricted = before.Edit("allow-lan", "false").Edit("log-level", "warning");
+        if (!restricted.Matches(DnsFile)) throw new InvalidDataException("Log edit lost LAN restriction");
+        Select("allow-lan");
+        LocalChoice.SelectedItem = "跟随订阅";
+        if (!LocalPreview.IsEnabled || !DnsSave.IsEnabled || Run.IsEnabled) throw new InvalidDataException("Missing LAN reset draft");
+        await PreviewLocalDraft();
+        if (!DnsNote.Text.Contains("无法启动") || !restricted.Matches(DnsFile)) throw new InvalidDataException("Unsafe LAN reset preview");
+        await SaveLocalDraft();
+        if (!DnsStatus.Text.Contains("无法启动") || !DnsNote.Text.Contains("跟随订阅") || DnsClear.IsEnabled ||
+            !before.Edit("log-level", "warning").Matches(DnsFile)) throw new InvalidDataException("LAN inheritance not restored");
+        Select("log-level");
+        await CommitDns(DnsKey, null);
+        if (!before.Matches(DnsFile) || await File.ReadAllTextAsync(path) != source || runtime.Running || guard.Active)
+            throw new InvalidDataException("LAN preferences changed source, listener or unrelated settings");
+        await PickProfile(ManagedPath);
+        Console.WriteLine("lan-overrides: inherited true blocked, local-only preview, save, reload, log edit and inheritance restored");
     }
 
     private async Task ExerciseDnsSettings()

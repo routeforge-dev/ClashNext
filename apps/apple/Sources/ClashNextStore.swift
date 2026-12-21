@@ -223,9 +223,11 @@ enum SettingsAdoption: Equatable, Sendable {
 
 struct RuntimeOverrideDraft: Sendable {
     static let levels = ["silent", "error", "warning", "info", "debug"]
+    static let lanWarning = "订阅要求开放局域网访问，本地代理无法启动。请在本机覆写中选择“仅本机”。"
     fileprivate let revision: String
     fileprivate let session: UUID
     var port: String
+    var allowLAN: Bool?
     var logLevel: String?
     var sniffEnabled: Bool?
     var protocols: [String]?
@@ -240,6 +242,7 @@ struct RuntimeOverrideDraft: Sendable {
         revision = snapshot.revision
         let fields = snapshot.fields
         port = fields.mixedPort.map(String.init) ?? ""
+        allowLAN = fields.allowLAN
         logLevel = fields.logLevel
         sniffEnabled = fields.sniffEnabled
         protocols = fields.sniffProtocols
@@ -252,6 +255,7 @@ struct RuntimeOverrideDraft: Sendable {
 
     mutating func reset() {
         port = ""
+        allowLAN = nil
         logLevel = nil
         sniffEnabled = nil
         protocols = nil
@@ -275,6 +279,7 @@ struct RuntimeOverrideDraft: Sendable {
             return value
         }
         fields.mixedPort = try number(port, 1...65535, .port)
+        fields.allowLAN = allowLAN
         fields.logLevel = logLevel
         fields.sniffEnabled = sniffEnabled
         fields.sniffProtocols = protocols
@@ -481,6 +486,10 @@ final class ClashNextStore {
     private let preferences: RuntimePreferences?
     private var savedSettings: RuntimePreferences.Snapshot?
     var runtimeSettings: RuntimeSettings { savedSettings?.fields ?? RuntimeSettings() }
+    var savedLANLabel: String {
+        guard let savedSettings else { return "不可用" }
+        return savedSettings.fields.allowLAN == false ? "仅本机" : "跟随订阅"
+    }
     var savedModeLabel: String {
         guard let savedSettings else { return "不可用" }
         return savedSettings.fields.routingMode?.uppercased() ?? "跟随订阅"
@@ -1602,7 +1611,12 @@ final class ClashNextStore {
             selections: payload,
             requestedPort: runtime.settings.fields.mixedPort ?? 0
         ) else {
-            if let requested = runtime.settings.fields.mixedPort {
+            let requestsLAN = await Task.detached(priority: .userInitiated) { [preferences] in
+                preferences?.requestsLAN(runtime) == true
+            }.value
+            if requestsLAN {
+                errorBanner = RuntimeOverrideDraft.lanWarning
+            } else if let requested = runtime.settings.fields.mixedPort {
                 errorBanner = "无法启动 127.0.0.1:\(requested)。请检查端口占用和已保存的策略组选择。"
             } else {
                 if !choices.isEmpty { selectionFeedback = Self.invalidSelections }
