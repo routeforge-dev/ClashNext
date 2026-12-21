@@ -2,6 +2,7 @@ package zone.routeforge.clashnext.android
 
 import android.app.Activity
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -31,12 +32,13 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
     }
 
     // Main thread only; same owner and default key as `by viewModels()` in MainActivity.
-    internal fun selectedProfile(): Profile? {
+    internal suspend fun selectedProfile(): Profile? {
         val activity = current?.get() ?: return null
         if (activity.isFinishing || activity.isDestroyed || activity.isChangingConfigurations) return null
         val inspector = ViewModelProvider(activity)[ProfileInspector::class.java]
-        if (inspector.localOnly) return null
-        return inspector.connectableProfile?.takeIf { it.bytes.isNotEmpty() }
+        val profile = inspector.preflightVpn() ?: return null
+        return profile.takeIf { it.bytes.isNotEmpty() && current?.get() === activity &&
+            !activity.isFinishing && !activity.isDestroyed && !activity.isChangingConfigurations }
     }
 
     override fun onActivityResumed(activity: Activity) {
@@ -69,7 +71,7 @@ internal fun openRouting(context: Context): PendingIntent = PendingIntent.getAct
  * Connect or disconnect from a tile or widget. A stale click (phase changed since the UI was
  * drawn) does nothing. Without VPN permission or an in-memory profile, open the app instead.
  */
-internal fun requestConnection(context: Context, expected: Phase, openApp: () -> Unit) {
+internal suspend fun requestConnection(context: Context, expected: Phase, openApp: () -> Unit) {
     if (Tunnel.state.value.phase != expected) return
     val service = Intent(context, InstrumentVpnService::class.java)
     when (expected) {
@@ -82,12 +84,11 @@ internal fun requestConnection(context: Context, expected: Phase, openApp: () ->
             if (!sent) openApp()
         }
         Phase.Offline -> {
-            val profile = try {
-                if (VpnService.prepare(context) == null) {
-                    (context.applicationContext as? ConnectionApp)?.selectedProfile()
-                } else null
-            } catch (_: RuntimeException) { null }
-            if (profile == null) return openApp()
+            val profile = (context.applicationContext as? ConnectionApp)?.selectedProfile() ?: return openApp()
+            // The device may have locked during the off-main profile check.
+            if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return openApp()
+            val approved = try { VpnService.prepare(context) == null } catch (_: RuntimeException) { false }
+            if (!approved) return openApp()
             val session = Tunnel.begin(profile) ?: return
             val sent = try {
                 context.startForegroundService(service.setAction(InstrumentVpnService.START)) != null

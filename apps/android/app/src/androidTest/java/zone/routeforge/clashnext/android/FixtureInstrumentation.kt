@@ -223,6 +223,8 @@ class FixtureInstrumentation : Instrumentation() {
             check(reopened.snapshot().value == baseline.copy(overrides = values))
             val runtime = reopened.compose(source)
             check(runtime.localPort == port && runtime.vpnMtu == 1350 && runtime.mode == "direct")
+            check(reopened.vpnWarning(source)?.startsWith("tun.auto-route") == true)
+            check(runCatching { reopened.compose(source, vpn = true) }.exceptionOrNull() is VpnRouteRequired)
             check(source.bytes.decodeToString() == yaml && "private.example" !in runtime.networkSettings.toString())
             val report = org.json.JSONObject(checkNotNull(NativeProfile.runtimeProfile(runtime.format, runtime.bytes,
                 "{}".encodeToByteArray(), false)).decodeToString()).getJSONObject("settings")
@@ -259,6 +261,50 @@ class FixtureInstrumentation : Instrumentation() {
                 check(file.readText() == bad)
             }
             android.util.Log.i("ClashNextVPN", "runtime overrides: ten fields, inheritance, conflicts, occupied port and loopback SOCKS5 verified")
+        } finally { dir.deleteRecursively() }
+    }
+
+    private fun exerciseVpnRoutes() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val preferences = RuntimePreferences(dir)
+        fun source(tun: String) = Profile(0, ("# private.example\ntun: {$tun}\nrules: ['MATCH,DIRECT']\n")
+            .encodeToByteArray(), org.json.JSONObject())
+        val defaults = source("mtu: 1500")
+        fun blocked(profile: Profile, key: String) {
+            val reopened = RuntimePreferences(dir)
+            val warning = checkNotNull(reopened.vpnWarning(profile))
+            check(warning.startsWith(key) && "已关闭" in warning && "开启" in warning && "private.example" !in warning)
+            val failure = runCatching { reopened.compose(profile, vpn = true) }.exceptionOrNull()
+            check(failure is VpnRouteRequired && Session(profile, local = false).failureNote(failure) == warning)
+        }
+        try {
+            check(preferences.vpnWarning(defaults) == null)
+            check(preferences.compose(defaults, vpn = true).bytes === defaults.bytes)
+            for ((field, key) in listOf(RuntimeField.AutoRoute to "tun.auto-route",
+                RuntimeField.Detect to "tun.auto-detect-interface", RuntimeField.Strict to "tun.strict-route")) {
+                val inherited = source(key.removePrefix("tun.") + ": false")
+                blocked(inherited, key)
+                val enable = preferences.preview(inherited, preferences.snapshot(), field) { it.edit(field, "true") }
+                check(enable.vpnWarning == null && enable.candidateSummary == "开启")
+                preferences.commit(inherited, enable)
+                check(preferences.vpnWarning(inherited) == null)
+                check(preferences.compose(inherited, vpn = true).networkSettings.overrides[field] == "true")
+                val reset = preferences.preview(inherited, preferences.snapshot(), field) { it.edit(field, null) }
+                check(reset.vpnWarning?.startsWith(key) == true && reset.candidateSummary == "关闭")
+                preferences.commit(inherited, reset)
+                blocked(inherited, key)
+                val disable = preferences.preview(defaults, preferences.snapshot(), field) { it.edit(field, "false") }
+                check(disable.vpnWarning?.startsWith(key) == true && preferences.vpnWarning(defaults) == null)
+                preferences.commit(defaults, disable)
+                blocked(defaults, key)
+                check(preferences.compose(defaults).networkSettings.overrides[field] == "false")
+                preferences.update(defaults, preferences.snapshot()) { it.edit(field, null) }
+                check(preferences.vpnWarning(defaults) == null)
+            }
+            blocked(source("auto-route: false, auto-detect-interface: false, strict-route: false"), "tun.auto-route")
+            blocked(source("auto-detect-interface: false, strict-route: false"), "tun.auto-detect-interface")
+            android.util.Log.i("ClashNextVPN", "VPN route requirements: defaults, inherited and local refusals, priority, recovery and Mixed verified")
         } finally { dir.deleteRecursively() }
     }
 
@@ -874,6 +920,28 @@ class FixtureInstrumentation : Instrumentation() {
         }
         check(saved.readText() == newer)
         check(checkNotNull(targetContext.contentResolver.openInputStream(uri)).use { it.readBytes() }.contentEquals(payload))
+        // Exercise the shared home/tile/widget gate without ever requesting system permission.
+        for (enabled in listOf(false, true)) {
+            saved.writeText("# private.example\ntun: {strict-route: $enabled}\nrules: ['MATCH,DIRECT']\n")
+            runOnMainSync { model.openManaged() }
+            awaitIdle()
+            runOnMainSync { model.resolve(true) }
+            awaitIdle()
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) {
+                val selected = checkNotNull(model.connectableProfile)
+                val result = model.preflightVpn()
+                check(Tunnel.session == null && Tunnel.state.value.phase == Phase.Offline)
+                if (enabled) {
+                    check(result === selected && Tunnel.state.value.note.isEmpty())
+                    check(model.requestConsent() && model.consumeConsent(false) == null)
+                } else {
+                    val note = Tunnel.state.value.note
+                    check(result == null && note.startsWith("tun.strict-route") && "private.example" !in note)
+                    check(model.connectableProfile === selected && model.consumeConsent(true) == null)
+                }
+            }
+        }
+        android.util.Log.i("ClashNextVPN", "VPN preflight: rejected before consent and recovered on profile replacement")
     }
 
     private fun exerciseManagedStorage() {
@@ -1245,6 +1313,7 @@ class FixtureInstrumentation : Instrumentation() {
             exerciseUnderlay()
             exerciseRuntimePreferences()
             exerciseOverrides()
+            exerciseVpnRoutes()
             exerciseLanAccess()
             exerciseRules()
             exerciseModules()

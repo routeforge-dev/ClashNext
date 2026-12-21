@@ -22,7 +22,7 @@ internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: S
 internal class SettingsSnapshot(val data: ByteArray, val value: RuntimeSettings)
 internal class SettingsEdit(val before: SettingsSnapshot, val after: SettingsSnapshot,
                             val revision: String, val effectiveMode: String?, val candidateSummary: String?,
-                            val lanBlocked: Boolean)
+                            val lanBlocked: Boolean, val vpnWarning: String?)
 internal class LanAccessRequired : Exception()
 internal const val LAN_WARNING = "订阅要求开放局域网访问，无法启动。请将“局域网访问”设为“仅本机”。"
 internal class SettingsConflict : Exception()
@@ -156,9 +156,9 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
     Protocols("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
     Skip("sniffer.skip-domain", "跳过嗅探的域名", "每行一项，最多 128 项，每项不超过 255 字节。留空保存空列表。"),
     Mtu("tun.mtu", "VPN MTU", "1280 至 9000 字节。未覆盖时使用 1500。"),
-    AutoRoute("tun.auto-route", "自动路由", "仅作为配置候选，Android VPN 仍使用双栈默认路由。"),
-    Detect("tun.auto-detect-interface", "自动检测接口", "仅作为配置候选，Android 仍由系统选择底层网络。"),
-    Strict("tun.strict-route", "严格路由", "仅作为配置候选，不改变 Android VPN 的系统路由。");
+    AutoRoute("tun.auto-route", "自动路由", "增强模式需要自动接管 IPv4 和 IPv6 默认路由。关闭后无法启动 VPN。"),
+    Detect("tun.auto-detect-interface", "自动检测接口", "增强模式需要系统自动选择出口网络。关闭后无法启动 VPN。"),
+    Strict("tun.strict-route", "严格路由", "增强模式需要严格路由。关闭后无法启动 VPN；开启不代表断线后阻断流量。");
 
     fun read(value: Any): String = when (this) {
         Port, Mtu -> (value as Int).toString()
@@ -194,6 +194,22 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
         text == "false" -> "关闭"
         else -> text
     }
+}
+
+private val vpnRequirements = listOf(RuntimeField.AutoRoute, RuntimeField.Detect, RuntimeField.Strict)
+private fun RuntimeField.vpnWarning() = "$key（$title）已关闭，无法启动 VPN。请在本机运行设置中开启“$title”，或改用本地端口。"
+internal class VpnRouteRequired(val field: RuntimeField) : Exception() {
+    val warning get() = field.vpnWarning()
+}
+
+private fun JSONObject.missingVpnRoute(): RuntimeField? = vpnRequirements.firstOrNull { field ->
+    val entry = get(field.key)
+    // Preview reports wrap values with provenance; composed profiles carry flat effective values.
+    !((if (entry is JSONObject) entry.get("value") else entry) as Boolean)
+}
+
+internal fun dismissVpnWarning() {
+    for (field in vpnRequirements) Tunnel.dismissFailure(field.vpnWarning())
 }
 
 /** Editable projection only. Rust receives the complete JSON snapshot. */
@@ -343,13 +359,17 @@ internal class RuntimePreferences(private val directory: File) {
         after
     }
 
-    fun compose(source: Profile): RuntimeProfile {
+    fun vpnWarning(source: Profile): String? =
+        report(source, read()).getJSONObject("settings").missingVpnRoute()?.vpnWarning()
+
+    fun compose(source: Profile, vpn: Boolean = false): RuntimeProfile {
         val choices = if (source.sourceId == null) SelectionSnapshot(source, null, emptyMap()) else try {
             selections(source).also { checkNotNull(it.members) }
         } catch (_: Exception) { throw SelectionFailure() }
         val data = read()
         if (data.decodeToString(throwOnInvalidSequence = true).all { it in " \t\r\n{}" }) {
             val settings = report(source, data).getJSONObject("settings")
+            if (vpn) settings.missingVpnRoute()?.let { throw VpnRouteRequired(it) }
             if (settings.getJSONObject(RuntimeField.Lan.key).get("value") as Boolean) throw LanAccessRequired()
             return RuntimeProfile(source.format, source.bytes,
                 checkNotNull(routingMode(settings.getJSONObject("mode").get("value"))),
@@ -357,6 +377,7 @@ internal class RuntimePreferences(private val directory: File) {
         }
         val reply = report(source, data, includeProfile = true)
         val effective = reply.getJSONObject("effective")
+        if (vpn) effective.missingVpnRoute()?.let { throw VpnRouteRequired(it) }
         if (effective.get(RuntimeField.Lan.key) as Boolean) throw LanAccessRequired()
         val target = reply.get("format") as Int
         val runtime = (reply.get("profile") as String).encodeToByteArray(throwOnInvalidSequence = true)
@@ -436,7 +457,8 @@ internal class RuntimePreferences(private val directory: File) {
             }
         }
         return SettingsEdit(before, SettingsSnapshot(data, fields(json)), candidate.getString("revision"),
-            if (profile != null) effective else next.routingMode, summary, lanBlocked)
+            if (profile != null) effective else next.routingMode, summary, lanBlocked,
+            settings.missingVpnRoute()?.vpnWarning())
     }
 
     fun commit(profile: Profile?, edit: SettingsEdit, checkSource: () -> Unit = {}): SettingsSnapshot = synchronized(lock) {
