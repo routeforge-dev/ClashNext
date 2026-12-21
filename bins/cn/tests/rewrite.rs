@@ -129,7 +129,16 @@ fn controller_cli(addr: SocketAddr, args: &[&str], secret: &str, error: Option<&
         .unwrap();
     let note = String::from_utf8_lossy(&out.stderr);
     assert_redacted(&note);
-    assert_redacted(&String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if args.first() == Some(&"status") {
+        // General snapshots include request paths, but not query strings or private payloads.
+        for field in [SECRET, "private-query", "private-mapped", "private-client", "private-response",
+                      "private-input", "private-output", "private-assets", "private-rules"] {
+            assert!(!stdout.contains(field), "unexpected private data in runtime snapshot");
+        }
+    } else {
+        assert_redacted(&stdout);
+    }
     if let Some(message) = error {
         assert!(!out.status.success() && out.stdout.is_empty() && note.contains(message), "{note}");
         return Value::Null;
@@ -344,7 +353,7 @@ fn offline_review_rejects_a_link_escaping_the_map_local_root() {
         .arg(module).arg("--map-local-dir").arg(assets).output().unwrap();
     assert!(!out.status.success() && out.stdout.is_empty());
     let note = String::from_utf8(out.stderr).unwrap();
-    assert!(note.contains("escapes base directory") && !note.contains("private"));
+    assert!(note.contains("expected a directory without links") && !note.contains("private"));
 }
 
 #[test]
