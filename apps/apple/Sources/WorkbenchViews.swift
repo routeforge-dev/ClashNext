@@ -2262,6 +2262,7 @@ struct ClientSettingsView: View {
                 #endif
             }
             RuntimeOverridePlane(store: store)
+            LocalCertificatePlane()
             ProfileSyncPlane(store: store)
             TakeoverSettingsPlane(store: store)
             #if CN_NATIVE_SCRIPTS

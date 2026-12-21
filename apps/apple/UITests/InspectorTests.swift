@@ -353,6 +353,44 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalCertificateReviewCancelAndRevokeInTemporaryDirectory() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--temporary-certificate-test"]
+        app.launch()
+        if app.frame.width >= 900 {
+            try selectTab("设置", in: app)
+        } else {
+            try selectTab("配置", in: app)
+            try tapEnabled("更多", in: app)
+        }
+        // This identifier exists only for the simulator's unique temporary vault.
+        XCTAssertFalse(app.buttons["local-ca-create"].exists)
+        try tapEnabled("local-ca-test-refresh", in: app)
+        try tapEnabled("local-ca-create", in: app)
+        try tapEnabled("local-ca-cancel", in: app)
+        XCTAssertFalse(app.buttons["local-ca-confirm-create"].exists)
+        try tapEnabled("local-ca-test-refresh", in: app)
+        try tapEnabled("local-ca-create", in: app)
+        try tapEnabled("local-ca-confirm-create", in: app)
+        let fingerprint = app.staticTexts["local-ca-fingerprint"].firstMatch
+        XCTAssertTrue(fingerprint.waitForExistence(timeout: 10))
+        let original = fingerprint.label
+        XCTAssertNotNil(original.range(of: "^[0-9a-f]{64}$", options: .regularExpression))
+        try tapEnabled("local-ca-revoke", in: app)
+        XCTAssertEqual(fingerprint.label, original)
+        try tapEnabled("local-ca-cancel", in: app)
+        try tapEnabled("local-ca-test-refresh", in: app)
+        try tapEnabled("local-ca-revoke", in: app)
+        XCTAssertEqual(fingerprint.label, original)
+        try tapEnabled("local-ca-confirm-revoke", in: app)
+        XCTAssertTrue(app.staticTexts["local-ca-revoked"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(fingerprint.label, original)
+        XCTAssertFalse(app.buttons["local-ca-revoke"].exists)
+        XCTAssertTrue(app.buttons["local-ca-create"].exists)
+    }
+
+    @MainActor
     func testLocalOverridePreviewRestartAndInheritance() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
