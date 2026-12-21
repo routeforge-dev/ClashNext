@@ -25,6 +25,45 @@ pub(crate) fn json_result(
 }
 
 /// # Safety
+/// Both buffers must remain readable for the supplied lengths. The host must choose
+/// a dedicated private directory outside backups and subscription storage.
+#[no_mangle]
+pub unsafe extern "C" fn cn_ca_manage_json(
+    directory: *const u8, directory_len: usize, request: *const u8, request_len: usize,
+) -> *mut c_char {
+    use cn_dataplane::mitm::{manage_ca, CA_REQUEST_LIMIT};
+    json_result(|| {
+        if directory.is_null() || request.is_null() || !(1..=4096).contains(&directory_len)
+            || !(1..=CA_REQUEST_LIMIT).contains(&request_len) { return None; }
+        let dir = str::from_utf8(unsafe { slice::from_raw_parts(directory, directory_len) }).ok()?;
+        Some(manage_ca(Path::new(dir), unsafe { slice::from_raw_parts(request, request_len) }))
+    })
+}
+
+#[test]
+fn ca_management_abi_returns_only_review_metadata_and_checks_revisions() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap().as_bytes();
+    let call = |request: &[u8]| unsafe {
+        let p = cn_ca_manage_json(dir.as_ptr(), dir.len(), request.as_ptr(), request.len());
+        assert!(!p.is_null());
+        let doc: Value = serde_json::from_slice(std::ffi::CStr::from_ptr(p).to_bytes()).unwrap();
+        cn_json_free(p);
+        doc
+    };
+    let oversized = [b'x'; 513];
+    assert!(unsafe { cn_ca_manage_json(dir.as_ptr(), dir.len(), oversized.as_ptr(), oversized.len()) }.is_null());
+    assert_eq!(call(br#"{"op":"status","op":"init"}"#)["status"], "invalid");
+    let ready = call(br#"{"op":"init"}"#);
+    let hash = ready["fingerprint_sha256"].as_str().unwrap();
+    assert_eq!(ready, json!({"status":"ready","identity_valid":true,"key_protected":true,"fingerprint_sha256":hash}));
+    let revoke = |fp: &str| call(json!({"op":"revoke","fingerprint_sha256":fp}).to_string().as_bytes());
+    assert_eq!(revoke(&"0".repeat(64))["status"], "conflict");
+    assert_eq!(call(br#"{"op":"status"}"#), ready);
+    assert_eq!(revoke(hash), json!({"status":"revoked","revoked_sha256":hash}));
+}
+
+/// # Safety
 /// Non-null profile must be readable for len bytes within the documented limit.
 #[no_mangle]
 pub unsafe extern "C" fn cn_profile_fields_json(

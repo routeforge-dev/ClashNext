@@ -17,6 +17,12 @@ extern "C" {
 
 #define CN_MAX_PROFILE_BYTES 8388608u
 
+/* Worker only. Dedicated absolute private directory, 1..4096 UTF-8 bytes.
+ * One status, init or fingerprint-checked revoke request (1..512 JSON bytes).
+ * No trust installation or session control. Free with cn_json_free. */
+char *cn_ca_manage_json(const uint8_t *directory, size_t directory_len,
+                        const uint8_t *request, size_t request_len);
+
 /* Private local module collection. Existing absolute directory (1..4096 bytes),
  * Clash profile (1..8 MiB), operation JSON (1..2 MiB), NULL/0 to preview or
  * a 64-byte reviewed revision to confirm. A confirmed render contains private

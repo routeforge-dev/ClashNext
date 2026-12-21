@@ -44,6 +44,27 @@ starts a request, enables interception or grants access to files.
 
 ### Local CA authorization and revocation
 
+`cn mitm revoke --state-dir DIR --expect-fingerprint SHA256` now requires the
+lowercase SHA-256 displayed by `cn mitm status --state-dir DIR`. An old review
+cannot revoke a replacement certificate. The CLI's public DER and PEM files are
+not private keys. Do not trust a certificate when `key_protected` or `identity_valid`
+is false. The latter checks the key pair, CA signature, and matching public PEM;
+it does not check installation or trust in the OS.
+
+Native hosts call `cn_ca_manage_json` on a worker or `cn mitm manage --state-dir DIR`
+with one JSON object on stdin (up to 512 bytes). Use a dedicated, trusted, absolute
+app-private directory outside backup and sync. The response never includes file
+paths, key material or certificate bytes. Check the response status even on exit 0.
+
+- `{"op":"status"}` returns `uninitialized`, `ready` with `fingerprint_sha256`,
+  `key_protected`, `identity_valid`, or `revoked` with `revoked_sha256`.
+- After local confirmation, `{"op":"init"}` creates a new pair only in an empty
+  store. Re-creation requires `revoked_sha256` from the previous review.
+- `{"op":"revoke","fingerprint_sha256":"…"}` checks the reviewed fingerprint
+  under the same lock as creation. Refresh and review again on `conflict`.
+  Other errors are `busy`, `invalid` or `io`. These operations never authorize
+  a host, enable a listener, or modify system trust.
+
 No CA is loaded by default. When combining `--mitm-ca-dir` with an HTTP controller,
 supply a separate, explicit `--controller-secret`. The subscription secret is not a grant.
 `GET /v2/mitm` returns `configured`, `enabled`, `hosts` and, when configured,

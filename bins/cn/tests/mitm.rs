@@ -50,6 +50,95 @@ fn ctrl_req(ctrl: SocketAddr, method: &str, path: &str, secret: &str, body: Opti
     (status, json)
 }
 
+#[test]
+fn reviewed_ca_transactions_reject_stale_fingerprints_without_exposing_paths() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("private-ca-root");
+    let path = dir.to_str().unwrap();
+    let call = |request: Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["mitm", "manage", "--state-dir", path])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        for buf in [&result.stdout, &result.stderr] {
+            let s = String::from_utf8_lossy(buf);
+            assert!(!s.contains("private-ca-root") && !s.contains("KEY") && !s.contains("CERTIFICATE"));
+        }
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let status = || call(json!({"op":"status"}));
+    assert_eq!(status(), json!({"status":"uninitialized"}));
+    assert!(!dir.exists());
+    for bad in [json!({"op":"init","revoked_sha256":null}), json!({"op":"init","trust":true}),
+                json!({"op":"revoke"}), json!({"op":"revoke","fingerprint_sha256":"bad"})] {
+        assert_eq!(call(bad)["status"], "invalid");
+    }
+    let first = call(json!({"op":"init"}));
+    let hash = first["fingerprint_sha256"].as_str().unwrap();
+    assert_eq!(first, json!({"status":"ready","fingerprint_sha256":hash,"identity_valid":true,"key_protected":true}));
+    assert_eq!(first, status());
+    assert_eq!(call(json!({"op":"init"}))["status"], "conflict");
+    let lock = fs::OpenOptions::new().read(true).write(true).open(dir.join("ca.lock")).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    let revoke = json!({"op":"revoke","fingerprint_sha256":hash});
+    assert_eq!(call(revoke.clone())["status"], "busy");
+    drop(lock);
+    assert_eq!(call(revoke.clone()), json!({"status":"revoked","revoked_sha256":hash}));
+    assert_eq!(call(json!({"op":"init"}))["status"], "conflict");
+    let second = call(json!({"op":"init","revoked_sha256":hash}));
+    assert_eq!(second["identity_valid"], true);
+    assert_ne!(second["fingerprint_sha256"], hash);
+    assert_eq!(call(revoke)["status"], "conflict");
+    assert!(!run_cn(&["mitm", "revoke", "--state-dir", path]).status.success());
+    assert!(!run_cn(&["mitm", "revoke", "--state-dir", path, "--expect-fingerprint", hash]).status.success());
+    assert_eq!(status(), second);
+}
+
+#[test]
+fn ca_identity_checks_public_pem_signature_and_private_pair() {
+    use cn_dataplane::mitm::{ca_status, init_ca, MitmAuthority};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let first = init_ca(dir).unwrap();
+    let other = init_ca(&dir.join("other")).unwrap();
+    let der = fs::read(&first.cert_der_path).unwrap();
+    let pem = fs::read(&first.cert_pem_path).unwrap();
+    let names = ["owned.test".into()];
+    fs::copy(&other.cert_pem_path, &first.cert_pem_path).unwrap();
+    assert_eq!(ca_status(dir).unwrap()["identity_valid"], false);
+    fs::write(&first.cert_pem_path, &pem).unwrap();
+    assert_eq!(ca_status(dir).unwrap()["identity_valid"], true);
+    fs::copy(&other.cert_der_path, &first.cert_der_path).unwrap();
+    fs::copy(&other.cert_pem_path, &first.cert_pem_path).unwrap();
+    assert_eq!(ca_status(dir).unwrap()["identity_valid"], false);
+    assert!(MitmAuthority::load(dir, &names).is_err());
+    let mut broken = der;
+    *broken.last_mut().unwrap() ^= 1;
+    fs::write(&first.cert_der_path, broken).unwrap();
+    assert!(MitmAuthority::load(dir, &names).is_err());
+    fs::write(&first.cert_der_path, vec![0u8; 65537]).unwrap();
+    assert!(ca_status(dir).is_err());
+    assert!(MitmAuthority::load(dir, &names).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn ca_marker_link_cannot_overwrite_an_unrelated_file() {
+    use cn_dataplane::mitm::{init_ca, revoke_ca, MitmAuthority};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let info = init_ca(dir).unwrap();
+    let outside = dir.join("other.txt");
+    fs::write(&outside, "keep").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("revoked.json")).unwrap();
+    assert!(revoke_ca(dir, &info.fingerprint_sha256).is_err());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+    assert!(MitmAuthority::load(dir, &["owned.test".into()]).is_err());
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn ca_status_and_load_reject_broadened_key_access() {
@@ -79,14 +168,14 @@ fn revoking_a_linked_key_never_overwrites_another_file() {
     use cn_dataplane::mitm::{ca_status, init_ca, revoke_ca, MitmAuthority};
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    init_ca(dir).unwrap();
+    let info = init_ca(dir).unwrap();
     let key = dir.join("ca.key.der");
     let other = dir.join("other");
     fs::hard_link(&key, &other).unwrap();
     assert_eq!(ca_status(dir).unwrap()["key_protected"], false);
     assert!(MitmAuthority::load(dir, &["owned.test".to_owned()]).is_err());
     let before = fs::read(&other).unwrap();
-    revoke_ca(dir).unwrap();
+    revoke_ca(dir, &info.fingerprint_sha256).unwrap();
     assert!(!key.exists());
     assert!(fs::read(other).unwrap() == before);
 }
@@ -214,7 +303,7 @@ fn mitm_ca_init_per_host_toggle_and_revocation_lifecycle() {
     let (_, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
     assert_eq!(snap["capabilities"]["mitm"], false);
     // 4. Revoking a paused session also prevents resuming it.
-    let rev = run_cn(&["mitm", "revoke", "--state-dir", ca_str]);
+    let rev = run_cn(&["mitm", "revoke", "--state-dir", ca_str, "--expect-fingerprint", &fp]);
     assert!(rev.status.success());
     let rev_doc: Value = serde_json::from_slice(&rev.stdout).unwrap();
     assert_eq!(rev_doc["status"], "revoked");

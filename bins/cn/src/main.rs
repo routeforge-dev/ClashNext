@@ -148,7 +148,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum MitmAction {
-    /// Generate a new Ed25519 MITM Root CA with 0600 private key protection.
+    /// Generate a new Ed25519 MITM Root CA with owner-only private key access.
     Init {
         #[arg(long)]
         state_dir: PathBuf,
@@ -158,8 +158,15 @@ enum MitmAction {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Revoke and delete the MITM CA and zero-overwrite its private key.
+    /// Revoke the reviewed CA only. Use the SHA-256 from `mitm status`.
     Revoke {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        expect_fingerprint: String,
+    },
+    /// Read a local certificate management request from stdin; return a redacted status.
+    Manage {
         #[arg(long)]
         state_dir: PathBuf,
     },
@@ -1728,8 +1735,15 @@ fn run() -> Result<Option<Value>, String> {
             MitmAction::Status { state_dir } => {
                 cn_dataplane::mitm::ca_status(&state_dir).map_err(|e| e.to_string()).map(Some)
             }
-            MitmAction::Revoke { state_dir } => {
-                cn_dataplane::mitm::revoke_ca(&state_dir).map_err(|e| e.to_string()).map(Some)
+            MitmAction::Revoke { state_dir, expect_fingerprint } => {
+                cn_dataplane::mitm::revoke_ca(&state_dir, &expect_fingerprint).map_err(|e| e.to_string()).map(Some)
+            }
+            MitmAction::Manage { state_dir } => {
+                use cn_dataplane::mitm::{manage_ca, CA_REQUEST_LIMIT};
+                let mut request = Vec::new();
+                io::stdin().lock().take(CA_REQUEST_LIMIT as u64 + 1).read_to_end(&mut request)
+                    .map_err(|_| "cannot read certificate request")?;
+                Ok(Some(manage_ca(&state_dir, &request)))
             }
         },
     }
