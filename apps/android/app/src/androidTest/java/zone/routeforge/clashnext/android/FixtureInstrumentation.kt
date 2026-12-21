@@ -162,7 +162,7 @@ class FixtureInstrumentation : Instrumentation() {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
         val file = java.io.File(dir, "runtime-settings.json")
-        val yaml = "mixed-port: 7890\nlog-level: info\ntun: {mtu: 1400}\nrules: ['MATCH,DIRECT']\n"
+        val yaml = "mixed-port: 7890\nallow-lan: false\nlog-level: info\ntun: {mtu: 1400}\nrules: ['MATCH,DIRECT']\n"
         val source = Profile(0, yaml.encodeToByteArray(), org.json.JSONObject())
         val preferences = RuntimePreferences(dir)
         fun preview(field: RuntimeField, value: String?) = preferences.preview(source, preferences.snapshot(), field) {
@@ -191,6 +191,7 @@ class FixtureInstrumentation : Instrumentation() {
             val original = file.readBytes()
             for ((field, invalid) in listOf(RuntimeField.Port to "0", RuntimeField.Port to "65536",
                 RuntimeField.Port to "1.5", RuntimeField.Mtu to "1279", RuntimeField.Mtu to "9001",
+                RuntimeField.Lan to "true", RuntimeField.Lan to "0", RuntimeField.Lan to "False",
                 RuntimeField.Log to "trace", RuntimeField.Sniff to "1", RuntimeField.Protocols to "",
                 RuntimeField.Protocols to "quic", RuntimeField.Protocols to "tls\nhttp\ntls",
                 RuntimeField.Skip to "\tsecret", RuntimeField.Skip to "x".repeat(256),
@@ -209,7 +210,7 @@ class FixtureInstrumentation : Instrumentation() {
                 requested
             }
             check(runCatching { preferences.commit(source, stale) }.exceptionOrNull() is SettingsConflict)
-            val values = mapOf(RuntimeField.Port to port.toString(), RuntimeField.Log to "warning",
+            val values = mapOf(RuntimeField.Port to port.toString(), RuntimeField.Lan to "false", RuntimeField.Log to "warning",
                 RuntimeField.Sniff to "true", RuntimeField.Protocols to "tls\nhttp", RuntimeField.Skip to "private.example",
                 RuntimeField.Mtu to "1350", RuntimeField.AutoRoute to "false", RuntimeField.Detect to "true",
                 RuntimeField.Strict to "false")
@@ -257,7 +258,58 @@ class FixtureInstrumentation : Instrumentation() {
                 check(runCatching { preferences.snapshot() }.isFailure && runCatching { preferences.compose(source) }.isFailure)
                 check(file.readText() == bad)
             }
-            android.util.Log.i("ClashNextVPN", "runtime overrides: nine fields, inheritance, conflicts, occupied port and loopback SOCKS5 verified")
+            android.util.Log.i("ClashNextVPN", "runtime overrides: ten fields, inheritance, conflicts, occupied port and loopback SOCKS5 verified")
+        } finally { dir.deleteRecursively() }
+    }
+
+    private fun exerciseLanAccess() {
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        val file = java.io.File(dir, "runtime-settings.json")
+        val yaml = "# untouched\nallow-lan: true\nrules: ['MATCH,DIRECT']\n"
+        val source = Profile(0, yaml.encodeToByteArray(), org.json.JSONObject())
+        val preferences = RuntimePreferences(dir)
+        val field = RuntimeField.Lan
+        fun blocked() {
+            val failure = runCatching { preferences.compose(source) }.exceptionOrNull()
+            check(failure is LanAccessRequired)
+            for (local in listOf(true, false)) check(Session(source, local).failureNote(failure) == LAN_WARNING)
+        }
+        try {
+            blocked()
+            val original = preferences.snapshot()
+            check(preferences.requiresLan(source, original))
+            val edit = preferences.preview(source, original, field) { it.edit(field, "false") }
+            check(!file.exists() && !edit.lanBlocked && edit.candidateSummary == "仅本机")
+            preferences.commit(source, edit)
+            val reopened = RuntimePreferences(dir)
+            val pinned = reopened.snapshot()
+            check(pinned.value.overrides[field] == "false" && !reopened.requiresLan(source, pinned))
+            val unrelated = reopened.update(source, pinned) { it.copy(routingMode = "direct") }
+            check(org.json.JSONObject(file.readText()).get(field.key) == false)
+            val runtime = reopened.compose(source)
+            val diff = NativeProfile.diff(0, source.bytes, runtime.format, runtime.bytes).contract(2, "offline_profile")
+            check("allow-lan true → false" in settingChanges(diff) && runtime.mode == "direct")
+            val session = Session(source, local = true)
+            val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes, runtime.dnsEnabled,
+                runtime.localPort, null), runtime)
+            try {
+                session.verifyStartup(runtime, NativeProfile.localSnapshot(handle).contract(2, "live_runtime"))
+            } finally { session.closeHandle() }
+            val restore = reopened.preview(source, unrelated, field) { it.edit(field, null) }
+            check(restore.lanBlocked && restore.candidateSummary == null)
+            reopened.commit(source, restore)
+            val saved = org.json.JSONObject(file.readText())
+            check(!saved.has(field.key) && saved.get("mode") == "direct")
+            blocked()
+            check(source.bytes.decodeToString() == yaml)
+            for (invalid in listOf("true", "\"false\"", "0", "1", "null", "false,\"allow-lan\":false")) {
+                val bad = "{\"allow-lan\":$invalid}"
+                file.writeText(bad)
+                check(runCatching { preferences.snapshot() }.isFailure)
+                check(runCatching { preferences.compose(source) }.isFailure && file.readText() == bad)
+            }
+            android.util.Log.i("ClashNextVPN", "LAN access: inherited refusal, loopback only, restart, reset and invalid values verified")
         } finally { dir.deleteRecursively() }
     }
 
@@ -1059,6 +1111,7 @@ class FixtureInstrumentation : Instrumentation() {
             exerciseUnderlay()
             exerciseRuntimePreferences()
             exerciseOverrides()
+            exerciseLanAccess()
             exerciseRules()
             exerciseModules()
             exerciseModeRejection()

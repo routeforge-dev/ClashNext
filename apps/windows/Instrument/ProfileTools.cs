@@ -241,12 +241,11 @@ public sealed partial class MainWindow
                         summary += $"\n{label} {change[0]} → {change[1]}";
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
         }
-        var composed = dns.Empty ? null : await ComposeDns(path, dns.Encode());
-        if (composed != null) summary += "\n" + composed.Summary;
-        if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary)) return false;
+        var composed = await ComposeDns(path, dns.Encode());
+        if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary + "\n" + composed.Summary)) return false;
         var inherited = editing ? managedBase : null;
         await PickProfile(path, requiredHash: restoredRevision, subscription: subscription, editing: editing);
-        dnsSummary = composed?.Summary ?? "跟随订阅";
+        dnsSummary = composed.Summary;
         if (inherited != null && !IsManaged(path))
         {
             managedBase = inherited;

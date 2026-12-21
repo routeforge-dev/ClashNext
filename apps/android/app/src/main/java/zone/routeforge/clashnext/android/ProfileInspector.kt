@@ -404,7 +404,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                         else throw SettingsConflict()
                     }
                 }
-                if (edit.choice == null) Tunnel.dismissSelectionFailure()
+                if (edit.choice == null) Tunnel.dismissFailure(SELECTION_WARNING)
                 selectionFeedback = if (edit.choice == null) "已清除本订阅的选择。下次连接跟随订阅。"
                     else "已保存到本机，下次连接此订阅时恢复。"
             } catch (e: CancellationException) { throw e }
@@ -495,6 +495,16 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (source != null) checkManagedVersion(source)
     }
 
+    suspend fun inheritedLanNote(): String? {
+        val source = Tunnel.session?.profile ?: profile ?: return null
+        val before = saved ?: return null
+        return try {
+            if (withContext(Dispatchers.IO) { preferences.requiresLan(source, before) }) LAN_WARNING else null
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { "无法校验订阅的局域网访问设置。" }
+        catch (_: LinkageError) { "运行库不可用。" }
+    }
+
     fun previewOverride(settings: RuntimeSettings, field: RuntimeField, value: String?,
                         review: (SettingsEdit) -> Unit) = settingsWork { source, before ->
         if (settings !== before.value) throw SettingsConflict()
@@ -508,6 +518,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     fun saveOverride(edit: SettingsEdit) = settingsWork { source, before ->
         if (before !== edit.before) throw SettingsConflict()
         saved = withContext(Dispatchers.IO) { commitSettings(source, edit) }
+        if (!edit.lanBlocked) Tunnel.dismissFailure(LAN_WARNING)
         settingsFeedback = if (Tunnel.session == null) "已保存到本机。" else "已保存到本机，当前连接未改变。"
     }
 
@@ -613,7 +624,8 @@ internal class ProfileInspector internal constructor(application: Application, p
             selections = null
             selectionFeedback = ""
             selectionPreview = null
-            Tunnel.dismissSelectionFailure()
+            Tunnel.dismissFailure(SELECTION_WARNING)
+            Tunnel.dismissFailure(LAN_WARNING)
         }
     var comparison by mutableStateOf<JSONObject?>(null)
         private set

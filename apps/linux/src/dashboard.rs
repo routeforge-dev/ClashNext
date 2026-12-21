@@ -387,8 +387,15 @@ struct DnsDraft {
     preview: Option<String>,
 }
 
+impl DnsDraft {
+    fn has_editor(&self) -> bool {
+        !self.inherit && self.key != "allow-lan"
+    }
+}
+
 const RUNTIME_FIELDS: &[(&str, &str, &str)] = &[
     ("mixed-port", "混合端口", "1–65535，HTTP 和 SOCKS 共用回环端口。"),
+    ("allow-lan", "局域网访问", "仅本机可阻止订阅开放代理端口，不修改订阅原文。"),
     ("log-level", "日志级别", "仅合成，不改变 Linux 日志输出。"),
     ("sniffer.enable", "流量嗅探", "识别 TLS 或 HTTP 主机名。"),
     ("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
@@ -539,6 +546,91 @@ impl DnsQuery {
             self.result = result;
             self.pending = false;
         }
+    }
+}
+
+// The dashboard needs a live runtime. Offer only the relevant settings while
+// startup is blocked, then reopen through the normal profile and pin checks.
+struct LanRecovery {
+    source: Source,
+    settings: dns::Settings,
+    note: &'static str,
+    busy: bool,
+    preview: Option<String>,
+}
+
+pub(crate) fn recover_lan(settings: dns::Settings, source: Source, dark: bool) -> iced::Result {
+    let dark = dark || Appearance::load() == Appearance::Dark;
+    iced::application("ClashNext / 运行覆写", LanRecovery::update, LanRecovery::view)
+        .default_font(CJK)
+        .window(iced::window::Settings {
+            size: Size::new(600.0, 340.0),
+            min_size: Some(Size::new(460.0, 300.0)),
+            ..Default::default()
+        })
+        .theme(move |_: &LanRecovery| ui::theme(dark))
+        .subscription(|_| subscriptions())
+        .run_with(move || (LanRecovery { source, settings, note: "", busy: false, preview: None }, Task::none()))
+}
+
+impl LanRecovery {
+    fn view(&self) -> Element<'_, Message> {
+        let (label, next) = if self.preview.is_some() { ("保存并重新启动", Message::DnsSave) }
+            else { ("仅本机", Message::PreviewOverride) };
+        let body = column![
+            heading("SETTINGS", "运行覆写", 24),
+            panel(column![title("局域网访问 / 跟随订阅", 16), caption(dns::LAN_BLOCKED),
+                caption(if self.note.is_empty() { self.preview.as_deref().unwrap_or_default() } else { self.note }),
+                row![action(label, Tone::Primary, (!self.busy).then_some(next)),
+                    action("退出", Tone::Panel, Some(Message::Quit))].spacing(8),
+            ]),
+        ].spacing(16).padding(20);
+        container(scrollable(body)).width(Length::Fill).height(Length::Fill).style(ui::surface).into()
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Focus(true) => return iced::widget::focus_previous(),
+            Message::Focus(false) => return iced::widget::focus_next(),
+            Message::Quit => return iced::exit(),
+            Message::PreviewOverride | Message::DnsSave if !self.busy => {
+                let save = matches!(message, Message::DnsSave);
+                if save != self.preview.is_some() { return Task::none(); }
+                let expected = self.settings.clone();
+                let (format, source) = self.source.clone();
+                self.busy = true;
+                self.note = if save { "正在保存…" } else { "正在校验…" };
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let candidate = expected.edited("allow-lan", Some("false"));
+                        if save {
+                            Message::DnsSaved(candidate.and_then(|next| next.save(&expected, format, &source)))
+                        } else {
+                            Message::OverridePreviewed(candidate.and_then(|next| {
+                                let (config, _) = next.preview(format, &source, &Default::default())?;
+                                Ok(format!("预览：{}。保存后适用于所有订阅，不修改订阅原文。", config.readback["allow-lan"]))
+                            }))
+                        }
+                    }).await.unwrap_or(Message::DnsSaved(Err("校验失败，请重新打开设置。")))
+                }, std::convert::identity);
+            }
+            Message::OverridePreviewed(Ok(preview)) => {
+                self.busy = false;
+                self.preview = Some(preview);
+                self.note = "";
+            }
+            Message::OverridePreviewed(Err(error)) | Message::DnsSaved(Err(error)) => {
+                self.busy = false;
+                self.note = error;
+            }
+            Message::DnsSaved(Ok(_)) => {
+                use std::os::unix::process::CommandExt;
+                let _error = std::process::Command::new("/proc/self/exe").args(std::env::args_os().skip(1)).exec();
+                self.note = "已保存，但重新启动失败。请关闭窗口后重新打开。";
+            }
+            _ => {}
+        }
+        Task::none()
     }
 }
 
@@ -1190,9 +1282,14 @@ impl Dashboard {
                 if let Some(draft) = &mut self.dns_draft {
                     self.dns_note = match result {
                         Ok(note) => { draft.preview = Some(note); "" }
-                        Err(error) => { draft.preview = None; error }
+                        Err(error) => {
+                            draft.preview = None;
+                            if draft.key == "allow-lan" && draft.inherit && error == dns::LAN_BLOCKED {
+                                "订阅要求开放局域网访问，无法启动。原设置未变，仍为仅本机。"
+                            } else { error }
+                        }
                     };
-                    if !draft.inherit && presets(draft.key).is_empty() {
+                    if draft.has_editor() && presets(draft.key).is_empty() {
                         return iced::widget::text_input::focus(iced::widget::text_input::Id::new("dns-editor"));
                     }
                 }
@@ -1213,9 +1310,10 @@ impl Dashboard {
                 let draft = self.dns_draft.as_mut().unwrap();
                 draft.masked = !draft.masked;
             }
-            Message::DnsChoice(key, None) if self.runtime_fields => {
+            Message::DnsChoice(key, value) if self.runtime_fields => {
                 self.dns_draft = Some(DnsDraft {
-                    key, text: String::new(), masked: false, oversized: false, inherit: true, preview: None,
+                    key, text: value.unwrap_or_default().to_owned(), masked: false, oversized: false,
+                    inherit: value.is_none(), preview: None,
                 });
                 return self.update(Message::PreviewOverride);
             }
@@ -1835,7 +1933,8 @@ impl Dashboard {
                             let (config, ir) = settings.compose(fmt, &bytes)?;
                             let pins = Pins::review(scope, &ir)?;
                             let (source, report) = compare_source(&old, fmt, bytes, target)?;
-                            Ok((Review { source, pins, pending_save: false }, format!("{}\n{report}", config.summary)))
+                            let lan = &config.readback["allow-lan"];
+                            Ok((Review { source, pins, pending_save: false }, format!("局域网访问：{lan}\n{}\n{report}", config.summary)))
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -1909,7 +2008,7 @@ impl Dashboard {
                                         if let Some(review) = self.preview.as_mut() {
                                             review.pending_save = failure == SaveFailure::Pending;
                                         }
-                                        self.profile_report = failure.notice().into();
+                                        self.profile_report = format!("{}\n局域网访问：{}", failure.notice(), config.readback["allow-lan"]);
                                         return Task::none();
                                     }
                                 }
@@ -3029,16 +3128,21 @@ impl Dashboard {
         for &(key, name, hint) in if runtime { RUNTIME_FIELDS } else { DNS_FIELDS } {
             let local = self.settings.local(key).is_some();
             let origin = if local { "本地覆写" } else { "跟随订阅" };
-            let mut field = column![row![
-                action(format!("编辑 {name}"), Tone::Panel, idle.then_some(Message::DnsOpen(key))),
-                action("跟随订阅", Tone::Panel, (idle && local).then_some(Message::DnsChoice(key, None))),
-                caption(format!("{origin} / {}", self.config.readback[key])).width(Length::Fill),
-            ].spacing(8).align_y(iced::Alignment::Center)].spacing(8);
+            let controls = if key == "allow-lan" {
+                row![title(name, 14),
+                    action("仅本机", Tone::Panel, (idle && !local).then_some(Message::DnsChoice(key, Some("false"))))]
+            } else {
+                row![action(format!("编辑 {name}"), Tone::Panel, idle.then_some(Message::DnsOpen(key)))]
+            };
+            let mut field = column![controls
+                .push(action("跟随订阅", Tone::Panel, (idle && local).then_some(Message::DnsChoice(key, None))))
+                .push(caption(format!("{origin} / {}", self.config.readback[key])).width(Length::Fill))
+                .spacing(8).align_y(iced::Alignment::Center)].spacing(8);
             if let Some(draft) = self.dns_draft.as_ref().filter(|draft| draft.key == key) {
                 let preview = runtime && draft.preview.is_none();
                 let submit = (ready && !draft.oversized).then_some(if preview { Message::PreviewOverride } else { Message::DnsSave });
                 field = field.push(caption(hint));
-                if !draft.inherit {
+                if draft.has_editor() {
                     if presets(key).is_empty() {
                         let entry = input(hint, &draft.text).secure(draft.masked)
                             .id(iced::widget::text_input::Id::new("dns-editor"));

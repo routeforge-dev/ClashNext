@@ -116,6 +116,39 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
                 proc.wait(timeout=5)
     print('Restart preserved loopback binding and sniffer; explicit address won, busy port failed, no takeover.')
 
+    # Keep the original subscription intact. Only a boolean false can narrow it.
+    lan = root / 'lan.yaml'
+    original = b"allow-lan: true\nrules: ['MATCH,REJECT']\n"
+    lan.write_bytes(original)
+    launch = args + ['--profile', str(lan)]
+    settings.write_bytes(b'{"allow-lan":false,"dns.ipv6":false}')
+    with subprocess.Popen(launch, env=env, stdout=subprocess.PIPE) as proc:
+        try:
+            assert select.select([proc.stdout], [], [], 10)[0]
+            address = json.loads(proc.stdout.readline())['takeover']['listen_addr']
+            host, port = address.rsplit(':', 1)
+            assert host == '127.0.0.1' and int(port) > 0
+            with socket.create_connection((host, int(port)), timeout=3) as client:
+                client.sendall(b'\x05\x01\x00')
+                assert client.makefile('rb').read(2) == b'\x05\x00'
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+    assert lan.read_bytes() == original
+    blocked = subprocess.run(args[:2] + ['--listen', '0.0.0.0:0', '--profile', str(lan)],
+                             env=env, capture_output=True, timeout=5)
+    assert blocked.returncode != 0 and not blocked.stdout
+    for values in [{'dns.ipv6': False}, {'allow-lan': True}, {'allow-lan': 'false'}, {'allow-lan': 0}]:
+        raw = json.dumps(values).encode()
+        settings.write_bytes(raw)
+        # Invalid preferences must also block the otherwise valid built-in profile.
+        blocked = subprocess.run(args if 'allow-lan' in values else launch, env=env, capture_output=True, timeout=5)
+        assert blocked.returncode != 0 and not blocked.stdout
+        if 'allow-lan' not in values:
+            assert '局域网访问，无法启动'.encode() in blocked.stderr
+        assert settings.read_bytes() == raw and lan.read_bytes() == original
+    print('Headless LAN: loopback only, inherited LAN rejected, invalid overrides refused, source unchanged.')
+
     # A pending override cannot be composed losslessly on this sing-box source.
     # Both launch modes must surface the specific reason before announcing readiness.
     lossy = root / 'private-source.json'

@@ -215,8 +215,19 @@ focus_action 13
 expect_hosts '{"mixed-port":18173}'
 focus_action 10
 expect_hosts '{}'
-# The 9 runtime editors follow reload. Save a choice, not a system lease.
-focus_action 21
+# Only the alternative LAN policy is focusable, directly after the port editor.
+# Selecting it previews the change; the next decision commits just that key.
+focus_action 13
+expect_hosts '{}'
+focus_action 10
+expect_hosts '{"allow-lan":false}'
+focus_action 13
+expect_hosts '{"allow-lan":false}'
+focus_action 10
+expect_hosts '{}'
+echo 'LXQt LAN: local-only preview, save and return to subscription passed.'
+# The 10 runtime editors follow reload. Save a choice, not a system lease.
+focus_action 22
 preference="$(dirname "$settings")/takeover-preference"
 [[ $(<"$preference") == system-proxy && $(stat -c %a "$preference") == 600 ]]
 expect_hosts '{}'
@@ -441,3 +452,57 @@ click_label 放弃编辑
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"
 cmp "$managed/last-applied.yaml" "$work/before-modules.yaml"
 echo 'LXQt module library: disabled import, reviewed enable, render and discard left both files unchanged.'
+
+# An inherited LAN request must open settings, not a substitute listener. The
+# same process reopens the original profile only after the second decision.
+kill "$app"
+wait "$app" || [[ $? == 143 ]]
+sed 's/^allow-lan: false$/allow-lan: true/' default.yaml > "$work/lan.yaml"
+cp "$work/lan.yaml" "$work/original.yaml"
+settings="$work/lan-config/clashnext/dns-overrides.json"
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+XDG_CONFIG_HOME="$work/lan-config" "$binary" --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^ClashNext / ' | head -1)
+xdotool windowactivate --sync "$window"
+expect_text 局域网 无法启动
+focus_action 1
+expect_text 预览
+cp "$work/page.png" "$out/lan-recovery.png"
+test ! -e "$settings"
+python3 - "$port" <<'PY'
+import socket, sys
+with socket.socket() as probe:
+    probe.bind(('127.0.0.1', int(sys.argv[1])))
+PY
+click_label 重新启动
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^ClashNext$' | head -1)
+xdotool windowactivate --sync "$window"
+jq -e '. == {"allow-lan":false}' "$settings" >/dev/null
+python3 - "$port" <<'PY'
+import socket, sys
+with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3) as client:
+    client.sendall(b'\x05\x01\x00')
+    assert client.makefile('rb').read(2) == b'\x05\x00'
+PY
+# Disconnect and try to remove the only restriction on this subscription.
+xdotool key alt+1
+sleep .4
+focus_action 7
+sleep 1
+xdotool key alt+6
+sleep .5
+focus_action 10
+focus_action 13
+xdotool mousemove --window "$window" 470 350
+for attempt in {1..12}; do
+  text=$(ocr_window | tr -d '[:space:]')
+  [[ $text == *设置未变* ]] && break
+  xdotool click 5
+  sleep .3
+done
+echo "$text"
+[[ $text == *设置未变* ]]
+jq -e '. == {"allow-lan":false}' "$settings" >/dev/null
+cmp "$work/lan.yaml" "$work/original.yaml"
+echo 'LXQt LAN recovery: no listener until confirmation, SOCKS on restart, unsafe inheritance kept local-only.'

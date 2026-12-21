@@ -17,7 +17,8 @@ public sealed partial class MainWindow
     private DnsOverrides dns = new();
     private bool dnsReady, dnsUnreadable;
     private string dnsSummary = "跟随订阅";
-    private sealed record DnsCheck(string Revision, string Summary, string Preview);
+    private const string LanBlocked = "订阅要求开放局域网访问，内核无法启动。请在本机覆写中将“局域网访问”设为“仅本机”。";
+    private sealed record DnsCheck(string Revision, string Summary, string Preview, bool RequiresLan);
 
     // Never render profile text or inherited domains in the preview.
     private static async Task<DnsCheck> ComposeDns(string path, byte[] settings, string? key = null)
@@ -26,24 +27,27 @@ public sealed partial class MainWindow
             "--format", Format(path), "--settings-stdin");
         if ((string?)response["status"] != "ok" || (int?)response["format"] is not (0 or 1 or 2) ||
             response["effective"] is not JsonObject effective || (string?)response["profile"] is not string text ||
+            (bool?)effective["allow-lan"] is not bool requiresLan ||
             StrictUtf8.GetByteCount(text) is < 1 or > 8388608) throw new InvalidDataException();
         string Label(string key) => (bool?)effective[key] switch { true => "开启", false => "关闭", null => "跟随订阅" };
         var hash = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(text))).ToLowerInvariant();
-        string summary = $"合成配置 · DNS {Label("dns.enable")} / IPv6 {Label("dns.ipv6")}";
+        string summary = requiresLan ? LanBlocked : $"合成配置 · DNS {Label("dns.enable")} / IPv6 {Label("dns.ipv6")} / 局域网访问：仅本机";
         string preview = key switch
         {
+            "allow-lan" => requiresLan ? "跟随订阅" : "仅本机",
             "mixed-port" or "tun.mtu" => effective[key]?.GetValue<int>().ToString() ?? "未指定",
             "log-level" when (string?)effective[key] is "silent" or "error" or "warning" or "info" or "debug" => (string)effective[key]!,
             "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => Label(key),
             "sniffer.protocols" or "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
             _ => summary
         };
-        return new(hash, summary, preview);
+        return new(hash, summary, preview, requiresLan);
     }
 
     private string dnsBaseline = "";
     private string DnsKey => (string)((ComboBoxItem)DnsField.SelectedItem).Tag;
     private bool DnsDirty => dnsReady && DnsUpstream.Text != dnsBaseline;
+    private string? DraftValue => DnsKey == "allow-lan" && DnsUpstream.Text == "" ? null : DnsUpstream.Text;
 
     private void LoadDns()
     {
@@ -87,7 +91,7 @@ public sealed partial class MainWindow
         string? current = dns.Read(key);
         string source = dnsUnreadable ? "无法读取" : !dns.Contains(key) ? "跟随订阅" :
             current == null ? "本机覆写，已隐藏私密地址。保存将替换整项。" : "本机覆写";
-        DnsOrigin.Text = $"{key} │ {source}";
+        DnsOrigin.Text = key == "allow-lan" ? $"局域网访问 │ {source}" : $"{key} │ {source}";
         var (hint, example) = key switch
         {
             "hosts" => ("域名与 IP 或别名的 JSON 映射，域名不能重复。", "{\"local.test\":\"192.0.2.1\"}"),
@@ -97,6 +101,7 @@ public sealed partial class MainWindow
             "dns.fake-ip-filter" => ("每行一条规则，[] 表示空列表。", "*.example.org"),
             "dns.listen" => ("仅限回环地址和非零端口。保存不会开启监听。", "127.0.0.1:1053"),
             "mixed-port" => ("1 至 65535，仅回环监听。临时指定端口优先，以连接后的监听地址为准。", "7890"),
+            "allow-lan" => ("选择“仅本机”后，只有这台电脑能使用代理。若跟随要求开放局域网访问的订阅，内核将无法启动。", ""),
             "log-level" => ("合成配置中的日志级别，不改变 Windows 事件日志。", ""),
             "sniffer.enable" => ("合成配置中的嗅探开关，不开启系统接管。", ""),
             "sniffer.protocols" => ("tls、http 至少选一项，用英文逗号分隔。", "tls, http"),
@@ -113,6 +118,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(DnsUpstream, hint);
         string[]? choices = key switch
         {
+            "allow-lan" => ["跟随订阅", "仅本机"],
             "log-level" => ["silent", "error", "warning", "info", "debug"],
             "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => ["true", "false"],
             _ => null
@@ -120,15 +126,18 @@ public sealed partial class MainWindow
         LocalChoice.Visibility = choices == null ? Visibility.Collapsed : Visibility.Visible;
         DnsUpstream.Visibility = choices == null ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(LocalChoice, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
+        AutomationProperties.SetHelpText(LocalChoice, hint);
         LocalChoice.ItemsSource = choices;
-        LocalChoice.SelectedItem = current;
+        if (key == "allow-lan") LocalChoice.SelectedIndex = dnsUnreadable ? -1 : current == null ? 0 : 1;
+        else LocalChoice.SelectedItem = current;
         dnsBaseline = current ?? "";
         DnsUpstream.Text = dnsBaseline;
     }
 
     private void LocalChoiceChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (dnsReady && !busy && LocalChoice.SelectedItem is string value) DnsUpstream.Text = value;
+        if (!dnsReady || busy || LocalChoice.SelectedItem is not string value) return;
+        DnsUpstream.Text = DnsKey == "allow-lan" ? (LocalChoice.SelectedIndex == 1 ? "false" : "") : value;
     }
 
     private void RequireDnsReviewed()
@@ -144,11 +153,11 @@ public sealed partial class MainWindow
         bool dirty = DnsDirty;
         DnsUpstream.IsEnabled = editable;
         LocalChoice.IsEnabled = editable;
-        LocalPreview.IsEnabled = editable && (!dirty || !string.IsNullOrWhiteSpace(DnsUpstream.Text));
+        bool hasDraft = dirty && (DraftValue == null || !string.IsNullOrWhiteSpace(DnsUpstream.Text));
+        LocalPreview.IsEnabled = editable && (!dirty || hasDraft);
         DnsField.IsEnabled = !busy && !quitting && !dirty && !dnsUnreadable;
         DnsEnable.IsEnabled = DnsIpv6.IsEnabled = NodeIpv6.IsEnabled = DnsEnhanced.IsEnabled =
             DnsExcludeSimple.IsEnabled = editable && !dirty;
-        bool hasDraft = dirty && !string.IsNullOrWhiteSpace(DnsUpstream.Text);
         DnsClear.IsEnabled = editable && !hasDraft && dns.Contains(DnsKey);
         DnsSave.IsEnabled = editable && hasDraft;
         DnsDiscard.Content = dirty ? "放弃修改" : "重新读取偏好";
@@ -160,7 +169,7 @@ public sealed partial class MainWindow
                 true => "当前连接的 DNS 已生效。断开后可修改。",
                 false => "当前连接未启用 DNS。断开后可修改。",
                 _ => "正在确认当前连接的 DNS 状态。"
-            } : hadRuntime ? "等待断开连接。" : $"{dnsSummary} · 下次连接使用。";
+            } : hadRuntime ? "等待断开连接。" : dnsSummary == LanBlocked ? LanBlocked : $"{dnsSummary} · 下次连接使用。";
     }
 
     private void DnsFieldChanged(object sender, SelectionChangedEventArgs e)
@@ -192,11 +201,12 @@ public sealed partial class MainWindow
     }
 
     private void DiscardDns(object sender, RoutedEventArgs e) { LoadDns(); PaintControls(); }
-    private async void SaveDns(object sender, RoutedEventArgs e) => await CommitDns(DnsKey, DnsUpstream.Text);
+    private async void SaveDns(object sender, RoutedEventArgs e) => await SaveLocalDraft();
+    private Task SaveLocalDraft() => CommitDns(DnsKey, DraftValue);
     private async void ClearDns(object sender, RoutedEventArgs e) => await CommitDns(DnsKey, null);
 
     private async void PreviewLocal(object sender, RoutedEventArgs e) => await PreviewLocalDraft();
-    private Task PreviewLocalDraft() => CommitDns(DnsKey, DnsDirty ? DnsUpstream.Text : null, preview: true);
+    private Task PreviewLocalDraft() => CommitDns(DnsKey, DnsDirty ? DraftValue : null, preview: true);
 
     private Task CommitDns(string key, string? value, bool preview = false) => Action(async () =>
     {
@@ -220,16 +230,19 @@ public sealed partial class MainWindow
             if (preview)
             {
                 var candidate = await ComposeDns(path, next.Encode(), key);
-                DnsNote.Text = dns.Matches(DnsFile) ? $"合成候选 · {key}：{candidate.Preview}。未写入或启动。" :
+                string label = key == "allow-lan" ? "局域网访问" : key;
+                string warning = candidate.RequiresLan && candidate.Preview != LanBlocked ? LanBlocked : "";
+                DnsNote.Text = dns.Matches(DnsFile) ? $"合成候选 · {label}：{candidate.Preview}。{warning}未写入或启动。" :
                     "版本冲突：应用偏好已更改，请重新读取。";
                 return;
             }
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
-            dnsSummary = dns.Empty ? "跟随订阅" : check.Summary;
+            dnsSummary = check.Summary;
+            if (!check.RequiresLan && connectionFailure == LanBlocked) connectionFailure = null;
             DnsListen.IsChecked = false;
             ShowDnsField();
-            DnsNote.Text = value == null ? "此项已恢复跟随订阅，待重连。" : "此项已保存，待重连。";
+            DnsNote.Text = (value == null ? "此项已恢复跟随订阅" : "此项已保存") + (check.RequiresLan ? "。" : "，待重连。");
         }
         catch (OperationCanceledException) { DnsNote.Text = "校验超时，未保存。请重试。"; }
         catch (Exception error) when (Lossy(error)) { DnsNote.Text = LossyNotice; }

@@ -81,13 +81,13 @@ def exercise_overrides():
     open_tools()
     click('仅本地端口')
     app('本地端口 / 仅前台')
-    click('端口、日志、嗅探与 TUN')
-    for title in ('本地混合端口', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'VPN MTU',
+    click('端口、局域网、日志、嗅探与 TUN')
+    for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'VPN MTU',
                   '自动路由', '自动检测接口', '严格路由'):
         app(title + ' / 跟随订阅', scroll=True)
     click('重新读取本机设置', scroll=True)
     click('关闭', scroll=True)
-    click('端口、日志、嗅探与 TUN')
+    click('端口、局域网、日志、嗅探与 TUN')
     click('日志级别 / 跟随订阅')
     click('warning')
     click('校验并预览')
@@ -126,20 +126,65 @@ def exercise_overrides():
         app('已保存 / ' + value)
         click('返回列表')
 
+    def restrict_lan():
+        click('局域网访问 / 跟随订阅')
+        click('仅本机')
+        click('校验并预览')
+        app('合成候选 / 仅本机')
+        click('确认保存')
+        app('已保存 / 仅本机')
+        click('返回列表')
+
+    restrict_lan()
     number('本地混合端口', '21879')
     number('VPN MTU', '1380')
-    if json.loads(private_file(settings)) != {'mode': 'direct', 'dns.ipv6': True, 'mixed-port': 21879, 'tun.mtu': 1380}:
+    expected = {'mode': 'direct', 'dns.ipv6': True, 'mixed-port': 21879, 'tun.mtu': 1380}
+    saved = json.loads(private_file(settings))
+    if saved.pop('allow-lan', None) is not False or saved != expected:
         raise RuntimeError('Unexpected override types or lost unrelated settings')
     adb('shell', 'am', 'force-stop', fixture.PACKAGE)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     app('本地端口 已停止')
     app('启动本地端口')
+    click('配置')
+    fixture.choose('导入文件', 'instrument-next.yaml')
+    app('节点 1 · 策略组 2 · 规则 3')
     open_tools()
-    click('端口、日志、嗅探与 TUN')
+    click('端口、局域网、日志、嗅探与 TUN')
     app('本地混合端口 / 21879')
+    click('局域网访问 / 仅本机')
+    click('跟随订阅')
+    click('校验并预览')
+    app('仅本机 → 跟随订阅')
+    app('订阅要求开放局域网访问，无法启动')
+    click('确认保存')
+    app('已保存 / 跟随订阅')
+    app('订阅要求开放局域网访问，无法启动')
+    if json.loads(private_file(settings)) != expected:
+        raise RuntimeError('Restoring LAN inheritance did not remove only allow-lan')
+    click('返回列表')
     app('VPN MTU / 1380', scroll=True)
     click('关闭', scroll=True)
     click('返回配置')
+    click('首页')
+    click('启动本地端口')
+    app('连接失败：订阅要求开放局域网访问，无法启动')
+    open_tools()
+    click('端口、局域网、日志、嗅探与 TUN')
+    restrict_lan()
+    click('关闭', scroll=True)
+    click('返回配置')
+    click('首页')
+    click('启动本地端口')
+    app('HTTP / SOCKS5 · 127.0.0.1:21879')
+    click('停止本地端口')
+    app('本地端口 已停止')
+    adb('shell', 'am', 'force-stop', fixture.PACKAGE)
+    adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    app('本地端口 已停止')
+    click('配置')
+    app('本地配置')
+    print('LAN access UI: persisted false, refused inherited LAN and recovered on loopback', flush=True)
     print('override UI: preview cancellation, conflict, reset, restart and takeover preference without connection verified', flush=True)
 
 
@@ -272,9 +317,9 @@ def main():
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
         f"  - '{rule}'\n" for rule in ast.literal_eval(rules))
     fixture.publish(profile, 0)
-    fixture.publish('mode: global\n' + profile, 1)
+    fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:',
+    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'cron grants:', 'rule plans:', 'module library:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:

@@ -20,6 +20,10 @@ While disconnected, choose 配置 → 编辑规则列表 for a Clash block list 
 
 Disconnect the window listener and open 设置 → 运行覆写. Edit the mixed port (1–65535), log level, sniffer, TLS/HTTP protocols, excluded domains (JSON array, `[]` clears the list), TUN MTU (1280–9000) or routing switches. Choose 校验并预览, then 保存覆写. 跟随订阅 previews removing just that key. 重新读取 reloads the saved overrides; discard a conflicting draft first. Reconnect to use the new listener and sniffer. The log level and the three TUN routing switches are candidate values only: they do not change Linux logging or the worker’s per-user routing policy.
 
+In 局域网访问, choose 仅本机 and confirm 保存覆写 to keep the proxy on loopback even when a subscription requests LAN access. The window and headless service share this preference; the subscription stays unchanged. If the profile requests LAN access at startup, the window opens 运行覆写 without starting a listener. Choose 仅本机, then 保存并重新启动. The headless service refuses to start until the profile or preference changes.
+
+跟随订阅 removes the preference after confirmation. If the current subscription requests LAN access, the preview explains why it cannot start and keeps the existing preference. Switch to a loopback-only profile before removing it.
+
 设置 → 接管偏好 remembers a choice independently of the active session. Restarting the window or service never enables system proxy or TUN. Activate them separately and confirm in the window. System proxy requires an actual `127.0.0.1` listener.
 
 ## Routing preferences

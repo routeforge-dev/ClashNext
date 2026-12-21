@@ -11,7 +11,7 @@ import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSessio
 import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
-  LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnObservation } from '../DnsSettings';
+  LAN_BLOCKED, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import taskpool from '@ohos.taskpool';
 import { SyncRequest, syncWorker } from '../ProfileSync';
@@ -541,6 +541,7 @@ struct Index {
   private showPreview(preview: SettingsPreview): void {
     const usable = this.imported && !this.sampleOnly;
     this.savedPreview = usable ? preview : null;
+    if (usable && !preview.allowLan && this.vpnError === LAN_BLOCKED) this.vpnError = '';
     this.nextRouting = usable ? preview.routing : '';
     this.dnsMessage = usable ? `下次连接 / IPv6 解析：${preview.ipv6 ? '开' : '关'}` : '导入配置后可查看实际解析设置。';
   }
@@ -609,7 +610,7 @@ struct Index {
       this.showPreview(next);
       this.routingMessage = '';
       this.routingSaved = original.routing !== candidate.routing;
-      if (!reviewed) this.dnsMessage = SAVED_PENDING + this.dnsMessage;
+      if (!reviewed) this.dnsMessage = next.allowLan ? LAN_BLOCKED : SAVED_PENDING + this.dnsMessage;
       this.decision = '';
       return true;
     } catch (error) {
@@ -669,11 +670,12 @@ struct Index {
       const candidate = original.withOverride(field.key, draft);
       const preview = this.previewDns(candidate, true);
       const inherited = draft === undefined;
+      const origin = inherited ? (field.key === 'allow-lan' ? '跟随订阅' : '跟随配置') : '本机覆写';
       const value = inherited && (!this.imported || this.sampleOnly) ? '导入后确定' : preview.candidates[field.key];
       const plan = field.key === 'tun.mtu' ? `\n下次连接提交 MTU：${preview.mtu}` : '';
       AlertDialog.show({
         title: `保存${field.value}？`,
-        message: `${inherited ? '跟随配置' : '本机覆写'} / 候选：${value}${plan}\n${field.scope}\n适用于所有配置，不会自动连接或授权。`,
+        message: `${origin} / 候选：${value}${plan}\n${field.scope}\n适用于所有配置，不会自动连接或授权。`,
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: '确认保存', action: () => {
           if (session !== this.session || !this.dnsEditable()) {
@@ -1214,6 +1216,11 @@ struct Index {
         const current = this.currentSource();
         if (!source || !sameBytes(source, current)) throw new Error('stale source');
         const runtime = this.runtime(source, this.readDns());
+        if (runtime.allowLan) {
+          this.vpnAction = '';
+          this.vpnError = LAN_BLOCKED;
+          return;
+        }
         checkingSelections = true;
         const saved = readSelections(this.context.filesDir, this.sourceScope);
         if (!this.selections?.matches(saved)) throw new Error('stale selections');
@@ -2159,7 +2166,9 @@ struct Index {
 
   @Builder
   overrideEditor(field: OverrideField) {
-    Detail({ value: field.key + (this.overrideSaved === undefined ? ' / 跟随配置' : ' / 本机覆写') })
+    if (field.key !== 'allow-lan') {
+      Detail({ value: field.key + (this.overrideSaved === undefined ? ' / 跟随配置' : ' / 本机覆写') })
+    }
     if (this.savedPreview) {
       Detail({ value: '配置候选 / ' + this.savedPreview.candidates[field.key] })
     }
@@ -2197,14 +2206,21 @@ struct Index {
           this.overrideChoice('TLS', 'tls')
           this.overrideChoice('HTTP', 'http')
           this.overrideChoice('两者', this.overrideSaved === 'http,tls' ? 'http,tls' : 'tls,http')
+        } else if (field.key === 'allow-lan') {
+          this.overrideChoice('仅本机', 'false')
+          EfAction({ label: '跟随订阅', selected: this.overrideSaved === undefined,
+            actionEnabled: this.dnsEditable() && this.overrideSaved !== undefined,
+            onPress: () => this.reviewOverride() }).layoutWeight(1)
         } else {
           this.overrideChoice('开', 'true')
           this.overrideChoice('关', 'false')
         }
       }.width('100%')
     }
-    EfAction({ label: '此项跟随配置', selected: this.overrideSaved === undefined,
-      actionEnabled: this.dnsEditable() && this.overrideSaved !== undefined, onPress: () => this.reviewOverride() })
+    if (field.key !== 'allow-lan') {
+      EfAction({ label: '此项跟随配置', selected: this.overrideSaved === undefined,
+        actionEnabled: this.dnsEditable() && this.overrideSaved !== undefined, onPress: () => this.reviewOverride() })
+    }
   }
 
   @Builder

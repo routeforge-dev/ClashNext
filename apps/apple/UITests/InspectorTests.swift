@@ -305,8 +305,12 @@ final class InspectorTests: XCTestCase {
         app.launchArguments = ["--load-sample"]
         func open() throws {
             app.launch()
-            try selectTab("配置", in: app)
-            try tapEnabled("更多", in: app)
+            if app.frame.width >= 900 {
+                try selectTab("设置", in: app)
+            } else {
+                try selectTab("配置", in: app)
+                try tapEnabled("更多", in: app)
+            }
             try tapEnabled("runtime-overrides", in: app)
             XCTAssertTrue(app.textFields["override-mixed-port"].firstMatch.waitForExistence(timeout: 10))
         }
@@ -318,10 +322,16 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(message.label, "已保存到本机。")
         }
         try open()
+        XCTAssertFalse(app.buttons["override-allow-lan-开启"].firstMatch.exists)
+        try tapEnabled("override-allow-lan-仅本机", in: app)
         try tapEnabled("override-log-level-warning", in: app)
         try save()
         app.terminate()
         try open()
+        XCTAssertTrue(app.buttons["override-log-level-warning"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["override-allow-lan-仅本机"].firstMatch.isSelected)
+        try tapEnabled("override-allow-lan-跟随订阅", in: app)
+        XCTAssertTrue(app.buttons["override-allow-lan-跟随订阅"].firstMatch.isSelected)
         XCTAssertTrue(app.buttons["override-log-level-warning"].firstMatch.isSelected)
         try tapEnabled("overrides-inherit", in: app)
         try save()
@@ -329,6 +339,7 @@ final class InspectorTests: XCTestCase {
         let inherited = app.buttons["override-log-level-跟随订阅"].firstMatch
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: inherited)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        XCTAssertTrue(app.buttons["override-allow-lan-跟随订阅"].firstMatch.isSelected)
     }
 
     @MainActor

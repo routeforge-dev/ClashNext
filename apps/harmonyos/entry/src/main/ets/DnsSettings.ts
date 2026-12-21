@@ -3,6 +3,7 @@ export const DNS_LIMIT = 65536;
 export interface RuntimeConfig {
   bytes: ArrayBuffer;
   routing: string;
+  allowLan: boolean;
   ipv6: boolean | undefined;
   mtu: number;
 }
@@ -12,6 +13,7 @@ export interface SettingsPreview {
   // Digest of the runtime bytes the next connection would load.
   runtime: string;
   routing: string;
+  allowLan: boolean;
   ipv6: boolean;
   mtu: number;
   candidates: Record<string, string>;
@@ -26,10 +28,12 @@ export interface LiveReadback {
 }
 
 export const SAVED_PENDING = '已保存，待重连生效。';
+export const LAN_BLOCKED = '订阅要求开放局域网访问，无法启动。请在「本机覆写」中将「局域网访问」设为「仅本机」。';
 
 // "已生效" is a readback from the running session, never an inference from a successful save.
 export function applyStatus(saved: SettingsPreview | null, live: LiveReadback | null, failed: boolean): string {
   if (!saved) return '';
+  if (saved.allowLan) return LAN_BLOCKED;
   if (!live) return failed ? '已保存，尚未生效。连接失败，原因见「首页」。' : SAVED_PENDING;
   return live.runtimeRevision === saved.runtime && live.mode === saved.routing && live.mtu === saved.mtu ?
     '已生效。运行中的连接回读与已保存的版本一致。' : SAVED_PENDING + '运行中的连接仍在使用此前的版本。';
@@ -97,6 +101,7 @@ export interface OverrideField {
 const ROUTE_SCOPE = '仅配置候选。鸿蒙 VPN 固定使用双栈默认路由，不按此项改变系统路由或网卡。';
 export const OVERRIDES: OverrideField[] = [
   { key: 'mixed-port', value: '混合端口', hint: '1–65535', scope: '仅配置候选。鸿蒙 VPN 不监听混合端口。' },
+  { key: 'allow-lan', value: '局域网访问', hint: '', scope: '鸿蒙 VPN 不对局域网提供代理。选择「仅本机」可忽略订阅的开放要求，不修改订阅原文。' },
   { key: 'log-level', value: '日志级别', hint: '', scope: '仅配置候选，不改变鸿蒙系统日志级别。' },
   { key: 'sniffer.enable', value: '域名嗅探', hint: '', scope: '连接后按策略从 TLS 或 HTTP 请求识别域名。' },
   { key: 'sniffer.protocols', value: '嗅探协议', hint: '', scope: '仅在域名嗅探开启时使用。' },
@@ -139,6 +144,8 @@ function validSkipDomain(text: string): boolean {
 function checkOverride(key: string, value: SettingValue): void {
   if (key === 'mixed-port') {
     if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535) return;
+  } else if (key === 'allow-lan') {
+    if (value === false) return;
   } else if (key === 'tun.mtu') {
     if (typeof value === 'number') { checkedMtu(value); return; }
   } else if (key === 'log-level') {
@@ -173,7 +180,9 @@ function candidateLabel(key: string, value: SettingValue, local?: SettingValue):
   if (key === 'sniffer.skip-domain' && Array.isArray(value)) return `${value.length} 项`;
   if (key === 'log-level' && typeof value === 'string' && !LOG_LEVELS.includes(value)) return '其他级别';
   if (key === 'mixed-port' && value === 0 && local === undefined) return '0';
+  if (key === 'allow-lan' && value === true && local === undefined) return '订阅要求开放，无法启动';
   checkOverride(key, value);
+  if (key === 'allow-lan') return '仅本机';
   if (typeof value === 'boolean') return value ? '开' : '关';
   return Array.isArray(value) ? value.join(' + ').toUpperCase() : String(value);
 }
@@ -395,6 +404,7 @@ export class DnsSettings {
         dns.source !== (this.mode === 'follow' ? 'inherited' : 'local') || typeof dns.value !== 'boolean' ||
         (this.mode !== 'follow' && dns.value !== (this.mode === 'on'))) throw new Error('invalid settings report');
     return { revision: report.revision, runtime: report.runtime_revision, candidates: candidates,
+      allowLan: report.settings['allow-lan'].value === true,
       mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       routing: checkedRouting(mode.value, this.routing), ipv6: dns.value };
   }
@@ -405,6 +415,8 @@ export class DnsSettings {
     if (result.status !== 'ok' || result.format !== 0 || typeof result.profile !== 'string' ||
         !result.profile.trim() || !result.effective || typeof result.effective !== 'object' ||
         Array.isArray(result.effective)) throw new Error('runtime rejected');
+    const allowLan = result.effective['allow-lan'];
+    if (typeof allowLan !== 'boolean') throw new Error('invalid effective allow-lan');
     const ipv6 = result.effective['dns.ipv6'];
     if ((ipv6 !== undefined && typeof ipv6 !== 'boolean') ||
         (this.mode !== 'follow' && ipv6 !== (this.mode === 'on'))) throw new Error('invalid effective IPv6');
@@ -415,6 +427,7 @@ export class DnsSettings {
     const bytes = encode(result.profile);
     if (!bytes.byteLength || bytes.byteLength > 8 * 1024 * 1024) throw new Error('runtime size');
     return { bytes: bytes, routing: checkedRouting(result.effective['mode'], this.routing),
+      allowLan: allowLan,
       mtu: (local['tun.mtu'] as number | undefined) ?? 1500,
       ipv6: typeof ipv6 === 'boolean' ? ipv6 : undefined };
   }
@@ -428,7 +441,7 @@ export class DnsSettings {
     // The core revision binds the source bytes and proposed map. Also compare the full
     // prior map: a concurrent edit to the very key being replaced must conflict too.
     if (reviewed && (reviewed.revision !== next.revision || reviewed.runtime !== next.runtime ||
-        reviewed.routing !== next.routing || reviewed.mtu !== next.mtu)) {
+        reviewed.routing !== next.routing || reviewed.mtu !== next.mtu || reviewed.allowLan !== next.allowLan)) {
       throw new Error('stale review');
     }
     if (read().json() !== this.json()) throw new Error('stale settings');

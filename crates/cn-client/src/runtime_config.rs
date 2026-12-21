@@ -17,7 +17,7 @@ const SOURCE: &str = "invalid subscription profile";
 pub const LOSSY: &str = "profile cannot be converted without loss";
 
 pub const SETTING_KEYS: &[&str] = &[
-    "mode", "mixed-port", "log-level", "ipv6", "hosts", "dns.enable", "dns.ipv6",
+    "mode", "mixed-port", "allow-lan", "log-level", "ipv6", "hosts", "dns.enable", "dns.ipv6",
     "dns.listen", "dns.enhanced-mode", "dns.nameserver", "dns.direct-nameserver",
     "dns.default-nameserver", "dns.nameserver-policy", "dns.fake-ip-range",
     "dns.fake-ip-range6", "dns.fake-ip-filter", "dns.x-clashnext-exclude-simple-hostnames",
@@ -217,6 +217,8 @@ fn patch(settings: &Value) -> Result<Value, String> {
         let valid = match key.as_str() {
             "mode" => matches!(value.as_str(), Some("rule" | "global" | "direct")),
             "mixed-port" => value.as_u64().is_some_and(|p| (1..=65535).contains(&p)),
+            // A preference may restrict an imported profile, never grant network access.
+            "allow-lan" => value.as_bool() == Some(false),
             "log-level" => matches!(value.as_str(), Some("silent" | "error" | "warning" | "info" | "debug")),
             "ipv6" | "dns.enable" | "dns.ipv6" | "dns.x-clashnext-exclude-simple-hostnames"
             | "sniffer.enable" | "tun.auto-route" | "tun.auto-detect-interface" | "tun.strict-route" => value.is_boolean(),
@@ -323,7 +325,7 @@ pub fn compose_with_state(format: &str, source: &[u8], settings: &Value, base: O
         ("clash", rendered.into_bytes(), ir)
     };
     let effective = json!({"mode":ir.mode,"ipv6":ir.ipv6,"mixed-port":ir.mixed_port,
-        "log-level":ir.log_level,"dns.enable":ir.dns.enable,"dns.ipv6":ir.dns.ipv6,
+        "allow-lan":ir.allow_lan,"log-level":ir.log_level,"dns.enable":ir.dns.enable,"dns.ipv6":ir.dns.ipv6,
         "dns.enhanced-mode":if ir.dns.fake_ip_enabled {"fake-ip"} else {"redir-host"},
         "dns.x-clashnext-exclude-simple-hostnames":ir.dns.exclude_simple_hostnames,
         "sniffer.enable":ir.sniffer.enable,"sniffer.protocols":ir.sniffer.protocols,

@@ -76,6 +76,39 @@ fn http_req(
     (code, json_val)
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn takeover_only_requests_changes_in_a_private_desktop_session() {
+    use std::os::unix::{fs::{symlink, PermissionsExt}, net::UnixDatagram};
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("session");
+    fs::create_dir(&session).unwrap();
+    fs::set_permissions(&session, fs::Permissions::from_mode(0o700)).unwrap();
+    let request = |path: &std::path::Path, method: &str| {
+        Command::new(env!("CARGO_BIN_EXE_cn")).env("XDG_RUNTIME_DIR", path)
+            .args(["takeover", method]).output().unwrap()
+    };
+    assert!(!request(&session, "tun").status.success());
+    let inbox = UnixDatagram::bind(session.join("clashnext-takeover.sock")).unwrap();
+    inbox.set_nonblocking(true).unwrap();
+    let mut buf = [0; 32];
+    for method in ["local-port", "system-proxy", "tun"] {
+        let output = request(&session, method);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["status"], "requested");
+        assert_eq!(result["target"], "linux-desktop");
+        let n = inbox.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], method.as_bytes());
+    }
+    let alias = dir.path().join("alias");
+    symlink(&session, &alias).unwrap();
+    assert!(!request(&alias, "tun").status.success());
+    fs::set_permissions(&session, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!request(&session, "system-proxy").status.success());
+    assert_eq!(inbox.recv(&mut buf).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
 #[test]
 fn authenticated_dns_cache_reports_real_usage_and_requires_explicit_clear() {
     let dir = tempfile::tempdir().unwrap();
@@ -101,6 +134,41 @@ fn authenticated_dns_cache_reports_real_usage_and_requires_explicit_clear() {
         assert!(report["ipv4"]["capacity"].as_u64().unwrap() > 0);
         assert_eq!(report["ipv6"]["used"], 0);
     }
+}
+
+#[test]
+fn loopback_pin_survives_refresh_and_rejected_lan_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    let original = "allow-lan: true\nmixed-port: 0\nmode: rule\nrules: ['MATCH,REJECT']\n";
+    fs::write(&source, original).unwrap();
+    fs::write(&settings, br#"{"allow-lan":false}"#).unwrap();
+    let mut daemon = Daemon(Command::new(env!("CARGO_BIN_EXE_cn"))
+        .args(["proxy", "serve", "--http-controller", "127.0.0.1:0", "--profile"])
+        .arg(&source).arg("--settings-file").arg(&settings).stdout(Stdio::piped()).spawn().unwrap());
+    let stdout = daemon.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+    let line = rx.recv_timeout(WAIT).unwrap().unwrap().unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    let addr = ready["http_controller"].as_str().unwrap().parse().unwrap();
+    let bound: SocketAddr = ready["listening"].as_str().unwrap().parse().unwrap();
+    assert!(bound.ip().is_loopback());
+    assert_ne!(bound.port(), 0);
+    let refreshed = original.replace("mode: rule", "mode: direct");
+    fs::write(&source, &refreshed).unwrap();
+    assert_eq!(http_req(addr, "PUT", "/configs", None, None).0, 204);
+    assert_eq!(http_req(addr, "GET", "/configs", None, None).1["mode"], "direct");
+    for invalid in [r#"{"allow-lan":true,"mode":"rule"}"#, r#"{"mode":"rule"}"#] {
+        fs::write(&settings, invalid).unwrap();
+        assert_eq!(http_req(addr, "PUT", "/configs", None, None).0, 400);
+        let live = http_req(addr, "GET", "/v2/snapshot", None, None).1;
+        assert_eq!(live["takeover"]["listen_addr"], ready["listening"]);
+        assert_eq!(live["mode"], "direct");
+        TcpStream::connect_timeout(&bound, WAIT).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&source).unwrap(), refreshed);
 }
 
 #[test]

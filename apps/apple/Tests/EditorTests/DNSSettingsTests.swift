@@ -103,6 +103,66 @@ final class RuntimeOverrideTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalOnlyOverridesLANRequestUntilInheritanceIsRestored() async throws {
+        let root = try temporaryRoot()
+        let file = root.appendingPathComponent("settings.json")
+        let source = root.appendingPathComponent("profile.yaml")
+        let original = Data("allow-lan: true\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: source)
+        let store = ClashNextStore(preferencesFile: file)
+        await store.importProfileFile(at: source)
+        await store.confirmPendingReplacement()
+        XCTAssertEqual(store.currentProfile?.bytes, original)
+        var draft = try XCTUnwrap(store.overrideDraft)
+        XCTAssertNil(draft.allowLAN)
+        let initial = await store.previewOverrides(draft)
+        XCTAssertEqual(initial?.settings.allowLAN.source, "inherited")
+        XCTAssertEqual(initial?.settings.allowLAN.value, true)
+        await store.startLocalRuntime()
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        XCTAssertTrue(store.errorBanner?.contains("仅本机") == true)
+
+        draft.allowLAN = false
+        let candidate = await store.previewOverrides(draft)
+        let review = try XCTUnwrap(candidate, store.settingsFeedback)
+        XCTAssertEqual(review.settings.allowLAN.source, "local")
+        XCTAssertFalse(review.settings.allowLAN.value)
+        let saved = await store.saveOverrides(review)
+        XCTAssertTrue(saved, store.settingsFeedback)
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: file)), ["allow-lan": false])
+        let restarted = ClashNextStore(preferencesFile: file)
+        await restarted.importProfileFile(at: source)
+        await restarted.confirmPendingReplacement()
+        XCTAssertEqual(restarted.overrideDraft?.allowLAN, false)
+        let dnsSaved = await restarted.saveSettings { $0.ipv6 = false }
+        XCTAssertTrue(dnsSaved, restarted.settingsFeedback)
+        let preferences = RuntimePreferences(file: file)
+        let runtime = try preferences.compose(format: ProfileFormat.clash.rawValue, bytes: original)
+        let diff = try ProfileInspector.diffProfiles(oldData: original, oldFormat: .clash,
+                                                     newData: runtime.bytes, newFormat: .clash)
+        XCTAssertEqual(diff.setting_changes?["allow-lan"], ["true", "false"])
+        await restarted.startLocalRuntime()
+        XCTAssertTrue(restarted.isLocalRuntimeRunning, restarted.errorBanner ?? "")
+        XCTAssertEqual(restarted.snapshot?.takeover.listen_addr, "127.0.0.1:\(restarted.localProxyPort)")
+        var reset = try XCTUnwrap(restarted.overrideDraft)
+        XCTAssertEqual(reset.allowLAN, false)
+        reset.reset()
+        let inherited = await restarted.previewOverrides(reset)
+        XCTAssertEqual(inherited?.settings.allowLAN.source, "inherited")
+        XCTAssertEqual(inherited?.settings.allowLAN.value, true)
+        let restored = await restarted.saveOverrides(try XCTUnwrap(inherited))
+        XCTAssertTrue(restored, restarted.settingsFeedback)
+        XCTAssertEqual(restarted.settingsAdoption, .pending)
+        await restarted.stopLocalRuntime()
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: file)), ["dns.ipv6": false])
+        await restarted.startLocalRuntime()
+        XCTAssertFalse(restarted.isLocalRuntimeRunning)
+        XCTAssertEqual(restarted.localProxyPort, 0)
+        XCTAssertTrue(restarted.errorBanner?.contains("无法启动") == true)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
+    @MainActor
     func testBoundaryValuesAndInvalidSettingsNeverPartiallySave() async throws {
         let file = try temporaryRoot().appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
@@ -125,6 +185,7 @@ final class RuntimeOverrideTests: XCTestCase {
         let bytes = try Data(contentsOf: file)
         let edits: [(inout RuntimeOverrideDraft) -> Void] = [
             { $0.port = "0" }, { $0.port = "65536" }, { $0.port = "+42" }, { $0.port = " " },
+            { $0.allowLAN = true },
             { $0.mtu = "1279" }, { $0.mtu = "9001" }, { $0.mtu = "1500.5" },
             { $0.logLevel = "warn" }, { $0.protocols = [] }, { $0.protocols = ["HTTP"] },
             { $0.protocols = ["tls", "http", "tls"] }, { $0.skipDomains = "a\tb" },
@@ -141,8 +202,11 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertTrue(try Data(contentsOf: file) == bytes)
         XCTAssertFalse(store.redactedDiagnosticsString().contains("private-sentinel"))
         for invalid in [#"{"sniffer.enable":1}"#, #"{"tun.strict-route":"true"}"#,
+                        #"{"allow-lan":true}"#, #"{"allow-lan":"false"}"#, #"{"allow-lan":0}"#, #"{"allow-lan":null}"#,
                         #"{"mixed-port":"8888"}"#, #"{"tun.mtu":0}"#, #"{"sniffer.protocols":[]}"#] {
             try Data(invalid.utf8).write(to: file, options: .atomic)
+            XCTAssertThrowsError(try RuntimePreferences(file: file).compose(format: ProfileFormat.clash.rawValue,
+                                                                           bytes: Data("rules: ['MATCH,DIRECT']\n".utf8)))
             await store.reloadSettings()
             XCTAssertNil(store.overrideDraft)
             let accepted = await store.saveSettings { $0.networkIPv6 = true }

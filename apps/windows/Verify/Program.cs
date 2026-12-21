@@ -229,6 +229,7 @@ try
     }
     catch (InvalidDataException) { Require(DnsOverrides.Load(settingsPath).Ipv6 == true, "stale writer rollback"); }
     await VerifyDnsEdits(settingsPath);
+    await VerifyLanAccess(directory);
     await VerifySelections(directory, sourceBefore);
     await VerifyModes(directory, sourceBefore);
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
@@ -281,6 +282,49 @@ static void VerifyManagedUndo()
         "undo offered over an externally replaced copy");
     Require(!Presentation.ManagedUndoable(second, second, first, true), "undo offered while connected");
     Console.WriteLine("managed-undo: offered only while disconnected for a pending save with a different applied version");
+}
+
+static async Task VerifyLanAccess(string directory)
+{
+    string profile = Path.Combine(directory, "lan.yaml");
+    string path = Path.Combine(directory, "lan.json");
+    const string source = "allow-lan: true\nrules: ['MATCH,DIRECT']\n";
+    await File.WriteAllTextAsync(profile, source);
+    var inherited = new DnsOverrides();
+    foreach (var invalid in new[] { "true", "\"false\"", "\"true\"", "0", "1", "null", "[]", "{}" })
+    {
+        try { inherited.Edit("allow-lan", invalid); throw new Exception("Unsafe LAN draft accepted"); }
+        catch (InvalidDataException) { }
+        string external = "{\"allow-lan\":" + invalid + "}";
+        await File.WriteAllTextAsync(path, external);
+        try { DnsOverrides.Load(path); throw new Exception("Unsafe LAN preference accepted"); }
+        catch (InvalidDataException) { Require(await File.ReadAllTextAsync(path) == external, "Invalid LAN file rewritten"); }
+    }
+    File.Delete(path);
+    var local = inherited.Edit("allow-lan", "false");
+    await local.Save(path, bytes => Task.FromResult(bytes.Length), inherited);
+    Require(await File.ReadAllTextAsync(path) == "{\"allow-lan\":false}", "LAN restriction is not a JSON boolean");
+    var disk = DnsOverrides.Load(path);
+    await disk.WithMode("rule").Save(path, bytes => Task.FromResult(bytes.Length), disk);
+    var saved = DnsOverrides.Load(path);
+    Require(saved.Read("allow-lan") == "false" && saved.Mode == "rule", "Mode edit lost LAN restriction");
+    using (var localOnly = new Runtime())
+    {
+        await localOnly.Start(profile, sandbox: true, port: 0, settingsFile: path);
+        Require(IPAddress.IsLoopback(IPEndPoint.Parse(localOnly.Listener!).Address), "LAN restriction did not bind to loopback");
+    }
+    await saved.Edit("allow-lan", null).Save(path, bytes => Task.FromResult(bytes.Length), saved);
+    Require(inherited.WithMode("rule").Matches(path), "Restoring LAN inheritance changed another preference");
+    using var blocked = new Runtime();
+    try
+    {
+        await blocked.Start(profile, sandbox: true, port: 0, settingsFile: path);
+        throw new Exception("Inherited LAN request started a listener");
+    }
+    catch (EndOfStreamException) { }
+    Require(!blocked.Running && blocked.Listener == null && await File.ReadAllTextAsync(profile) == source,
+        "Rejected LAN request exposed a listener or changed the source");
+    Console.WriteLine("lan-access: invalid preferences rejected, false persisted across mode save, loopback bound, inherited true refused");
 }
 
 static async Task VerifyDnsEdits(string path)
