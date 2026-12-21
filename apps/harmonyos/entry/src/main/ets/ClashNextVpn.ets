@@ -2,9 +2,9 @@ import VpnExtensionAbility from '@ohos.app.ability.VpnExtensionAbility';
 import Want from '@ohos.app.ability.Want';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
-import { BUNDLE, LAUNCH_FAILED, OBSERVATION, RUNTIME, readProfile, readSelections, replaceFile, revisionOf, VPN_WANT } from './Profile';
+import { BUNDLE, encodeText, LAUNCH_FAILED, OBSERVATION, RUNTIME, readProfile, readSelections, replaceFile, revisionOf, VPN_WANT } from './Profile';
 import { checkedSelection, checkedScope, verifiedLaunch } from './SourceEdit';
-import { checkedMtu, checkedRouting } from './DnsSettings';
+import { checkedMtu, checkedRouting, stagedVpnBlock } from './DnsSettings';
 import { queryDns } from './DnsQuery';
 
 import fs from '@ohos.file.fs';
@@ -56,6 +56,12 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       const path = this.context.cacheDir + RUNTIME;
       const profile = verifiedLaunch(readProfile(path), expected, revisionOf);
       fs.unlinkSync(path);
+      // The verified bytes already contain local overrides. Never read or apply them again.
+      const block = stagedVpnBlock(core.settingsProfile(profile, encodeText('{}')));
+      if (block) {
+        this.fail(launchId, block);
+        return;
+      }
       checkedScope(this.sourceRevision);
       const saved = readSelections(this.context.filesDir, this.selectionScope);
       const selections = verifiedLaunch(saved.launch(), expectedSelections, revisionOf);
@@ -165,11 +171,13 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     this.record(`TUN sampled | ${result.rule_count} rules | ${result.traffic.bytes_uploaded} B up | ${result.traffic.bytes_downloaded} B down`);
   }
 
-  private fail(launchId: string = ''): void {
+  private fail(launchId: string = '', block: string = ''): void {
     this.closing = true;
     this.release('Setup or packet processing failed.').then((released: boolean) => {
       if (released && launchId) {
-        try { replaceFile(this.context.cacheDir + LAUNCH_FAILED, launchId); } catch { /* UI heartbeat expires. */ }
+        try {
+          replaceFile(this.context.cacheDir + LAUNCH_FAILED, block ? launchId + '\n' + block : launchId);
+        } catch { /* UI heartbeat expires. */ }
       }
     }).finally(() => {
       vpnExtension.stopVpnExtensionAbility(VPN_WANT).catch(() => {});

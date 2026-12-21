@@ -8,7 +8,8 @@ import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Sele
   checkedSelection, SELECTION_LIMIT, unpackImport, editFailure, importModule, ModuleReview,
   readModules, RemoteModuleReview, reviewRewrites, RewriteReview } from '../entry/src/main/ets/SourceEdit.ts';
 import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, SAVED_PENDING,
-  SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation } from '../entry/src/main/ets/DnsSettings.ts';
+  SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
+  stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 
 const bytes = text => new TextEncoder().encode(text).buffer;
@@ -329,8 +330,9 @@ test('sample sessions and their edited descendants cannot create managed copies'
 const decode = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 
 const servers = 'https://1.1.1.1/dns-query\n9.9.9.9';
+const routeDefaults = { 'tun.auto-route': true, 'tun.auto-detect-interface': true, 'tun.strict-route': true };
 const runtimeReply = { status: 'ok', format: 0, profile: '# 运行配置\ndns: { ipv6: false }',
-  effective: { mode: 'rule', 'dns.ipv6': false, 'mixed-port': 7891, 'allow-lan': false } };
+  effective: { ...routeDefaults, mode: 'rule', 'dns.ipv6': false, 'mixed-port': 7891, 'allow-lan': false } };
 const advancedCases = [
   ['hosts', 'test.invalid = 127.0.0.1\nother.invalid = ::1', { 'test.invalid': '127.0.0.1', 'other.invalid': '::1' }],
   ['dns.direct-nameserver', servers, servers.split('\n')],
@@ -347,7 +349,7 @@ const advancedCases = [
 const inheritedDns = Object.fromEntries(advancedCases.map(([key]) => [key, { source: 'inherited' }]));
 const defaults = { 'mixed-port': 7890, 'allow-lan': false, 'log-level': 'info', 'sniffer.enable': false,
   'sniffer.protocols': ['tls', 'http'], 'sniffer.skip-domain': [], 'tun.mtu': 1420,
-  'tun.auto-route': true, 'tun.auto-detect-interface': true, 'tun.strict-route': true };
+  ...routeDefaults };
 const origins = local => Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key,
   Object.hasOwn(local, key) ? { source: 'local', value: local[key] } : { source: 'inherited', value }]));
 const report = {
@@ -458,6 +460,70 @@ test('each entry of the local override picker survives restart, composes and cle
     effective: { ...runtimeReply.effective, 'tun.mtu': 1420 } })).mtu, 1500);
 });
 
+for (const key of Object.keys(routeDefaults)) {
+  test(`HarmonyOS TUN_ROUTE_GATE ${key}: save, restart, inherit and repair without blocking offline composition`, () => {
+    let stored = '{"dns.ipv6":false}';
+    const read = () => DnsSettings.parse(stored);
+    const source = bytes(`tun:\n  ${key.slice(4)}: false\n# secret-token`);
+    const review = settings => settings.preview(source, bytes, (_, options) => {
+      const local = JSON.parse(decode(options));
+      const entry = Object.hasOwn(local, key) ? { source: 'local', value: local[key] } : { source: 'inherited', value: false };
+      return JSON.stringify({ ...report, revision: digest(options), settings: { ...report.settings, [key]: entry } });
+    });
+    const save = draft => {
+      const current = read();
+      const candidate = current.withOverride(key, draft);
+      return current.save(candidate, review, offline, read, text => { stored = text; }, review(candidate));
+    };
+    const compose = value => read().compose(source, bytes, () => JSON.stringify({ ...runtimeReply,
+      profile: decode(source), effective: { ...runtimeReply.effective, [key]: value } }));
+    const blocked = saved => {
+      assert.equal(saved.candidates[key], '关');
+      const runtime = compose(false);
+      assert.equal(decode(runtime.bytes), decode(source)); // offline trace still receives the profile
+      assert.equal(runtime.vpnBlock, key);
+      const message = applyStatus(saved, { runtimeRevision: saved.runtime, mode: 'rule', mtu: 1500 }, false);
+      assert.equal(message, vpnBlockMessage(runtime.vpnBlock));
+      assert.ok(message.includes(key));
+      assert.match(message, /已关闭，无法启动 VPN.*本机覆写.*「开」/);
+      assert.doesNotMatch(message, /已生效|secret-token/);
+      assert.equal(launchFailure('current', `current\n${key}`), message);
+    };
+    const staged = value => stagedVpnBlock(JSON.stringify({ ...report, settings: { ...report.settings,
+      [key]: { source: 'inherited', value } } }));
+    assert.equal(staged(false), key);
+    assert.equal(staged(true), '');
+    assert.throws(() => staged('false'), /invalid effective TUN route/);
+    assert.throws(() => stagedVpnBlock(JSON.stringify({ ...report, status: 'invalid' })), /invalid settings report/);
+    blocked(review(read()));
+    assert.equal(save('true').vpnBlock, '');
+    assert.equal(compose(true).vpnBlock, '');
+    assert.throws(() => compose(false), /override mismatch/);
+    blocked(save('false'));
+    assert.equal(read().overrideDraft(key), 'false');
+    blocked(save(undefined));
+    assert.equal(read().overrideDraft(key), undefined);
+    for (const bad of [undefined, 'false', null, 0]) assert.throws(() => compose(bad), /invalid effective TUN route/);
+  });
+}
+
+test('HarmonyOS TUN_ROUTE_GATE: defaults, ordered refusals and launch-scoped errors', () => {
+  const settings = new DnsSettings();
+  const effective = { ...runtimeReply.effective, 'tun.auto-route': false, 'tun.auto-detect-interface': false,
+    'tun.strict-route': false, 'allow-lan': true };
+  const block = () => settings.compose(base, bytes, () => JSON.stringify({ ...runtimeReply, effective })).vpnBlock;
+  for (const key of Object.keys(routeDefaults)) {
+    assert.equal(block(), key);
+    effective[key] = true;
+  }
+  assert.equal(block(), 'allow-lan');
+  effective['allow-lan'] = false;
+  assert.equal(block(), '');
+  assert.equal(launchFailure('current', 'old\ntun.auto-route'), '');
+  assert.equal(launchFailure('current', 'current\ntun.auto-route\nsecret-token'), '');
+  assert.match(launchFailure('current', 'current'), /VPN 启动失败/);
+});
+
 test('allow-lan: true stays blocked until a false override is saved and returns on inheritance', () => {
   const key = 'allow-lan';
   const raw = 'mode: rule\nallow-lan: true\n';
@@ -475,11 +541,11 @@ test('allow-lan: true stays blocked until a false override is saved and returns 
     effective: { ...runtimeReply.effective, [key]: value } }));
   const inherited = read();
   assert.match(review(inherited).candidates[key], /无法启动/);
-  assert.equal(runtime(true).allowLan, true);
+  assert.equal(runtime(true).vpnBlock, 'allow-lan');
   const local = inherited.withOverride(key, 'false');
   const saved = inherited.save(local, review, offline, read, write, review(local));
   assert.equal(saved.candidates[key], '仅本机');
-  assert.equal(runtime(false).allowLan, false);
+  assert.equal(runtime(false).vpnBlock, '');
   assert.throws(() => runtime(true), /override mismatch/);
   const reopened = read();
   reopened.save(reopened.edit('off', '1.1.1.1'), review, offline, read, write);
