@@ -320,7 +320,7 @@ def main():
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
-                   'VPN route requirements:', 'VPN preflight:',
+                   'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
@@ -328,6 +328,9 @@ def main():
         print(entry.split('ClashNextVPN: ')[-1], flush=True)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     open_tools()
+    click('本机证书', scroll=True)
+    app('刷新以查看本机证书状态。')
+    click('关闭')
     app('本地定时脚本', scroll=True)
     click('本次网络授权', scroll=True)
     app('完整 HTTPS 地址', scroll=True)
