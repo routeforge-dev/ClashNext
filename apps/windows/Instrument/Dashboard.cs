@@ -114,7 +114,8 @@ public sealed partial class MainWindow
         QuickTakeover.IsEnabled = CanToggleProxy;
         QuickTun.Content = TunTitle;
         QuickTun.IsEnabled = CanToggleTun;
-        TunAvailability.Text = runtime.TunActive ? "Wintun 双栈已启用" : tunReason ?? "Wintun 双栈预检通过";
+        TunAvailability.Text = runtime.TunActive ? "Wintun 双栈已启用" : reviewedDns?.TunBlock ?? tunReason ??
+            "Wintun 系统预检通过，启用前仍需核对配置并单独确认。";
         bool changed = draft != takeover;
         TakeoverChoice.IsEnabled = !busy && !hadRuntime;
         TakeoverSave.IsEnabled = changed && TakeoverChoice.IsEnabled;

@@ -136,7 +136,8 @@ public sealed class DnsOverrides
         { throw new InvalidDataException(); }
     }
 
-    public bool Matches(string path) => JsonNode.DeepEquals(Load(path).values, values);
+    public bool HasSameValues(DnsOverrides other) => JsonNode.DeepEquals(other.values, values);
+    public bool Matches(string path) => HasSameValues(Load(path));
 
     // The controller needs an existing private file even when all values are inherited.
     public static async Task EnsureFile(string path)

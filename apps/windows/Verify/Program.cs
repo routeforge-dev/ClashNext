@@ -230,6 +230,7 @@ try
     catch (InvalidDataException) { Require(DnsOverrides.Load(settingsPath).Ipv6 == true, "stale writer rollback"); }
     await VerifyDnsEdits(settingsPath);
     await VerifyLanAccess(directory);
+    await VerifyTunRoutes(directory);
     await VerifySelections(directory, sourceBefore);
     await VerifyModes(directory, sourceBefore);
     foreach (var before in new ProxyOptions[] { new(1, null), new(9, ""), new(5, "http=localhost:8") })
@@ -325,6 +326,54 @@ static async Task VerifyLanAccess(string directory)
     Require(!blocked.Running && blocked.Listener == null && await File.ReadAllTextAsync(profile) == source,
         "Rejected LAN request exposed a listener or changed the source");
     Console.WriteLine("lan-access: invalid preferences rejected, false persisted across mode save, loopback bound, inherited true refused");
+}
+
+static async Task VerifyTunRoutes(string directory)
+{
+    string profile = Path.Combine(directory, "routes.yaml"), path = Path.Combine(directory, "routes.json");
+    const string source = "hosts: {private-route.test: 192.0.2.1}\nrules: ['MATCH,DIRECT']\n";
+    const string disabled = source + "tun:\n  auto-route: false\n  auto-detect-interface: false\n  strict-route: false\n";
+    string[] keys = ["tun.auto-route", "tun.auto-detect-interface", "tun.strict-route"];
+    var inherited = new DnsOverrides();
+    using var session = new Runtime();
+    async Task Refused(string key, string? file)
+    {
+        try
+        {
+            await session.Start(profile, sandbox: true, port: 0, tun: true, settingsFile: file);
+            throw new Exception("Incompatible routes reached Wintun");
+        }
+        catch (Runtime.TunRouteException error)
+        {
+            Require(error.Message.Contains(key) && error.Message.Contains("已关闭") && error.Message.Contains("true") &&
+                !error.Message.Contains("private-route"), "Missing, incorrect or unsafe TUN refusal: " + key);
+        }
+        Require(!session.Running && !session.TunActive && session.Listener == null, "Rejected TUN started a session");
+    }
+
+    await File.WriteAllTextAsync(profile, source);
+    Require((await CnTool.Compose(profile, "clash", inherited.Encode())).TunBlock == null, "Default routes blocked");
+    foreach (string key in keys)
+    {
+        await File.WriteAllBytesAsync(path, inherited.Edit(key, "false").Encode());
+        await Refused(key, path);
+    }
+    await File.WriteAllTextAsync(profile, disabled);
+    await Refused(keys[0], null);
+    var local = inherited;
+    foreach (string key in keys)
+    {
+        await File.WriteAllBytesAsync(path, local.Encode());
+        await Refused(key, path);
+        local = local.Edit(key, "true");
+    }
+    Require((await CnTool.Compose(profile, "clash", local.Encode())).TunBlock == null, "Local true did not restore eligibility");
+    await File.WriteAllBytesAsync(path, local.Edit(keys[1], null).Encode());
+    await Refused(keys[1], path);
+    await session.Start(profile, sandbox: true, port: 0, settingsFile: path);
+    Require(session.Running && !session.TunActive && IPAddress.IsLoopback(IPEndPoint.Parse(session.Listener!).Address) &&
+        await File.ReadAllTextAsync(profile) == disabled, "Route refusal affected Mixed or rewrote the profile");
+    Console.WriteLine("tun-route-policy: defaults, three local refusals, inherited priority, restoration, redaction and Mixed loopback");
 }
 
 static async Task VerifyDnsEdits(string path)

@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using ClashNext.Windows;
 using Microsoft.UI.Xaml;
@@ -16,21 +15,21 @@ public sealed partial class MainWindow
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext"), "dns-overrides.json");
     private DnsOverrides dns = new();
     private bool dnsReady, dnsUnreadable;
-    private string dnsSummary = "跟随订阅";
+    private DnsCheck? reviewedDns;
+    private string DnsSummary => reviewedDns?.Summary ?? (dns.Empty ? "跟随订阅" : "已读取本机偏好");
     private const string LanBlocked = "订阅要求开放局域网访问，内核无法启动。请在本机覆写中将“局域网访问”设为“仅本机”。";
-    private sealed record DnsCheck(string Revision, string Summary, string Preview, bool RequiresLan);
+    private sealed record DnsCheck(string Revision, string Summary, string Preview, bool RequiresLan, string? TunBlock)
+    {
+        public string Description => TunBlock == null ? Summary : $"{Summary}\n{TunBlock}";
+    }
 
     // Never render profile text or inherited domains in the preview.
     private static async Task<DnsCheck> ComposeDns(string path, byte[] settings, string? key = null)
     {
-        var response = await ToolInput(settings, "profile", "runtime", "--profile", path,
-            "--format", Format(path), "--settings-stdin");
-        if ((string?)response["status"] != "ok" || (int?)response["format"] is not (0 or 1 or 2) ||
-            response["effective"] is not JsonObject effective || (string?)response["profile"] is not string text ||
-            (bool?)effective["allow-lan"] is not bool requiresLan ||
-            StrictUtf8.GetByteCount(text) is < 1 or > 8388608) throw new InvalidDataException();
+        var composed = await CnTool.Compose(path, Format(path), settings);
+        var effective = composed.Effective;
+        if ((bool?)effective["allow-lan"] is not bool requiresLan) throw new InvalidDataException();
         string Label(string key) => (bool?)effective[key] switch { true => "开启", false => "关闭", null => "跟随订阅" };
-        var hash = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(text))).ToLowerInvariant();
         string summary = requiresLan ? LanBlocked : $"合成配置 · DNS {Label("dns.enable")} / IPv6 {Label("dns.ipv6")} / 局域网访问：仅本机";
         string preview = key switch
         {
@@ -41,7 +40,7 @@ public sealed partial class MainWindow
             "sniffer.protocols" or "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
             _ => summary
         };
-        return new(hash, summary, preview, requiresLan);
+        return new(composed.Revision, summary, preview, requiresLan, composed.TunBlock);
     }
 
     private string dnsBaseline = "";
@@ -52,11 +51,16 @@ public sealed partial class MainWindow
     private void LoadDns()
     {
         dnsReady = false;
-        try { dns = DnsOverrides.Load(DnsFile); dnsUnreadable = false; }
-        catch { dns = new(); dnsUnreadable = true; }
+        try
+        {
+            var loaded = DnsOverrides.Load(DnsFile);
+            if (reviewedDns != null && !dns.HasSameValues(loaded)) reviewedDns = null;
+            dns = loaded;
+            dnsUnreadable = false;
+        }
+        catch { dns = new(); dnsUnreadable = true; reviewedDns = null; }
         DnsListen.IsChecked = false;
         DnsNote.Text = "";
-        dnsSummary = dns.Empty ? "跟随订阅" : "已读取本机偏好";
         Modes.SelectedItem = dnsUnreadable ? null : dns.Mode;
         if (DnsField.SelectedIndex < 0) DnsField.SelectedIndex = 0;
         ShowDnsChoices();
@@ -108,7 +112,7 @@ public sealed partial class MainWindow
             "sniffer.skip-domain" => ("每行一个域名，最多 128 项，每项最多 255 字节。[] 表示空列表。", "example.org"),
             "tun.mtu" => ("1280 至 9000。启用 Wintun 后应用并核对双栈 MTU；未在本机覆写时使用 1500。", "1500"),
             "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" =>
-                ("仅合成候选，不改变 Windows 路由或接口。启用 Wintun 仍需单独确认。", ""),
+                ("Wintun 只支持自动双栈路由、自动检测接口和严格路由。三项默认开启，任一关闭都无法启用 TUN，不影响本地端口。保存不授权接管，启用仍需单独确认和系统检查。严格路由不是断网保护。", ""),
             "dns.default-nameserver" => ("引导解析使用 IP 地址，每行一个或用英文逗号分隔。", "127.0.0.1:5353"),
             _ => ("每行一个地址或用英文逗号分隔。含逗号的地址请用 JSON 数组。", "127.0.0.1:5353")
         };
@@ -169,7 +173,8 @@ public sealed partial class MainWindow
                 true => "当前连接的 DNS 已生效。断开后可修改。",
                 false => "当前连接未启用 DNS。断开后可修改。",
                 _ => "正在确认当前连接的 DNS 状态。"
-            } : hadRuntime ? "等待断开连接。" : dnsSummary == LanBlocked ? LanBlocked : $"{dnsSummary} · 下次连接使用。";
+            } : hadRuntime ? "等待断开连接。" : reviewedDns is { RequiresLan: true } or { TunBlock: not null }
+                ? reviewedDns.Description : $"{DnsSummary} · 下次连接使用。";
     }
 
     private void DnsFieldChanged(object sender, SelectionChangedEventArgs e)
@@ -232,17 +237,21 @@ public sealed partial class MainWindow
                 var candidate = await ComposeDns(path, next.Encode(), key);
                 string label = key == "allow-lan" ? "局域网访问" : key;
                 string warning = candidate.RequiresLan && candidate.Preview != LanBlocked ? LanBlocked : "";
+                warning += candidate.TunBlock;
                 DnsNote.Text = dns.Matches(DnsFile) ? $"合成候选 · {label}：{candidate.Preview}。{warning}未写入或启动。" :
                     "版本冲突：应用偏好已更改，请重新读取。";
                 return;
             }
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
-            dnsSummary = check.Summary;
+            reviewedDns = check;
             if (!check.RequiresLan && connectionFailure == LanBlocked) connectionFailure = null;
             DnsListen.IsChecked = false;
             ShowDnsField();
-            DnsNote.Text = (value == null ? "此项已恢复跟随订阅" : "此项已保存") + (check.RequiresLan ? "。" : "，待重连。");
+            DnsNote.Text = (value == null ? "此项已恢复跟随订阅" : "此项已保存") +
+                (key is "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route"
+                    ? "。" + (check.TunBlock ?? "启用 TUN 仍需单独确认和系统检查。")
+                    : check.RequiresLan ? "。" : "，待重连。");
         }
         catch (OperationCanceledException) { DnsNote.Text = "校验超时，未保存。请重试。"; }
         catch (Exception error) when (Lossy(error)) { DnsNote.Text = LossyNotice; }
