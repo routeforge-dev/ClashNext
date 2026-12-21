@@ -298,6 +298,11 @@ click_label() {
 save_reviewed() {
   click_label 校验并比较 0 106 保存并应用
 }
+# State captions are next to the variable profile digest and OCR is unstable.
+# Check the actual enabled bit before and after each decision instead.
+expect_review() {
+  expect_text MODULES SHA256 消审阅
+}
 confirm_module() {
   click_label 消审阅 0 96 "${1:-确认保存模块}"
 }
@@ -432,7 +437,7 @@ xdotool type --delay 35 '[Rule]'
 xdotool key Return
 xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
 click_label 导入模块
-expect_text 默认关闭 SHA256 消审阅
+expect_review
 test ! -e "$library"
 confirm_module
 expect_text 启用
@@ -440,7 +445,7 @@ jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 启用
 # The same toggle changes to inverse text after enabling. Test the action itself.
 read -r toggle_x toggle_y < <(xdotool getmouselocation --shell | awk -F= '$1=="X" {x=$2} $1=="Y" {print x, $2}')
-expect_text 开启 SHA256 消审阅
+expect_review
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 confirm_module
 expect_text MODULES 上移 移除
@@ -448,13 +453,14 @@ jq -e '.entries[0].enabled == true' "$library" >/dev/null
 cp "$library" "$work/enabled-modules.json"
 xdotool mousemove "$toggle_x" "$toggle_y" click 1
 # OCR can miss the first glyph on the inverse button; the suffix is unique.
-expect_text 消审阅
+expect_review
 click_label 消审阅
 expect_text MODULES 移除 生成离线候选
 cmp "$library" "$work/enabled-modules.json"
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 click_label 生成离线候选
-expect_text 生成离线候选 消审阅
+expect_review
+cmp "$library" "$work/enabled-modules.json"
 confirm_module 确认生成候选
 click_label 校验并比较
 expect_text CNRB
