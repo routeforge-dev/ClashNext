@@ -821,14 +821,14 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(PathBuf);
     impl TempDir {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let p = std::env::temp_dir().join(format!("clashnext-mitm-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&p).unwrap();
             Self(p)
         }
-        fn path(&self) -> &Path { &self.0 }
+        pub(super) fn path(&self) -> &Path { &self.0 }
     }
     impl Drop for TempDir {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }

@@ -35,8 +35,17 @@ pub(super) fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
+pub(super) struct CaLock(fs::File);
+
+impl Drop for CaLock {
+    fn drop(&mut self) {
+        // A forked child can retain this open file description until exec.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 // All writers, including the CLI, hold this lock from the revision check through publication.
-pub(super) fn lock(dir: &Path) -> io::Result<fs::File> {
+pub(super) fn lock(dir: &Path) -> io::Result<CaLock> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -51,7 +60,18 @@ pub(super) fn lock(dir: &Path) -> io::Result<fs::File> {
     fs2::FileExt::try_lock_exclusive(&file).map_err(|e| {
         if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() { io::ErrorKind::WouldBlock.into() } else { e }
     })?;
-    Ok(file)
+    Ok(CaLock(file))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn ca_review_lock_does_not_outlive_its_transaction_in_a_duplicate_descriptor() {
+    let dir = super::tests::TempDir::new();
+    let guard = lock(dir.path()).unwrap();
+    let _inherited = guard.0.try_clone().unwrap();
+    assert_eq!(manage_ca(dir.path(), br#"{"op":"init"}"#)["status"], "busy");
+    drop(guard);
+    assert_eq!(manage_ca(dir.path(), br#"{"op":"init"}"#)["status"], "ready");
 }
 
 fn read_bounded(file: fs::File, limit: usize, out: &mut Vec<u8>) -> io::Result<()> {
