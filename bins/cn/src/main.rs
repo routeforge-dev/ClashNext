@@ -1304,6 +1304,12 @@ fn run() -> Result<Option<Value>, String> {
                 let text = std::str::from_utf8(&source).map_err(|_| "invalid profile encoding")?;
                 load_cached(args.format, text, &args.profile, &state)?
             };
+            #[cfg(windows)]
+            if args.windows_tun_egress.is_some() {
+                if let Some(key) = ir.tun.missing_route_requirement() {
+                    return Err(format!("Wintun requires {key} to be enabled"));
+                }
+            }
             if let (Some(dir), Some(revision)) = (&args.rewrite_library_dir, &args.rewrite_library_revision) {
                 if !matches!(args.format, Format::Clash) {
                     return Err("reviewed rewrites require a Clash profile".into());

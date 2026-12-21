@@ -1083,6 +1083,22 @@ pub struct TunConfig {
     pub bypass_processes: Vec<String>,
 }
 
+impl TunConfig {
+    /// Current full-tunnel hosts cannot substitute manual routes, a fixed uplink
+    /// or relaxed capture. Passing this check never grants OS permission.
+    pub fn missing_route_requirement(&self) -> Option<&'static str> {
+        if !self.auto_route {
+            Some("tun.auto-route")
+        } else if !self.auto_detect_interface {
+            Some("tun.auto-detect-interface")
+        } else if !self.strict_route {
+            Some("tun.strict-route")
+        } else {
+            None
+        }
+    }
+}
+
 impl Default for TunConfig {
     fn default() -> Self {
         Self {

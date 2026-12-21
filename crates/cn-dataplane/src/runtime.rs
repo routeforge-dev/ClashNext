@@ -823,6 +823,11 @@ impl ProxyRuntime {
             // Block bootstrap readers until the matching empty cache is ready.
             let dns = self.dns.read();
             let mut bootstrap = self.bootstrap.write();
+            if bootstrap.tun {
+                if let Some(key) = profile.tun.missing_route_requirement() {
+                    return Err(ConfigError::new(key, "cannot disable a required route setting during TUN capture").into());
+                }
+            }
             if let Some(handle) = dns.as_ref() {
                 handle.reload(&profile.dns)?;
             }
@@ -4320,6 +4325,26 @@ mod dns_reload_tests {
         let v6 = Some("2001:db8::1".parse::<IpAddr>().unwrap());
         assert_eq!(clone.resolve_ip_for_routing("node.test").await.unwrap(), v6);
         assert_eq!(runtime.dns().unwrap().peek_domain_fake_ip("cached.test"), Some(fake));
+    }
+
+    #[test]
+    fn tun_reload_rejects_disabled_route_requirements_before_changing_dns_or_policy() {
+        let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let dns = ConfiguredDns::for_tun(&profile.dns).unwrap();
+        runtime.attach_tun_dns(&profile, dns);
+        let policy = runtime.policy_arc();
+        let bootstrap = runtime.bootstrap_dns();
+        let mixed = ProxyRuntime::from_profile(&profile).unwrap();
+        for key in ["auto-route", "auto-detect-interface", "strict-route"] {
+            let next = import_clash_yaml(&format!("tun: {{{key}: false}}\nmode: global\nrules: ['MATCH,REJECT']")).unwrap();
+            mixed.reload_profile(&next).unwrap();
+            assert!(runtime.reload_profile(&next).is_err());
+            assert!(runtime.reload_subscription(&next, None, Default::default()).is_err());
+            assert!(Arc::ptr_eq(&policy, &runtime.policy_arc()));
+            assert!(Arc::ptr_eq(&bootstrap, &runtime.bootstrap_dns()));
+            assert_eq!(runtime.snapshot_v2(true)["mode"], "rule");
+        }
     }
 
     #[test]

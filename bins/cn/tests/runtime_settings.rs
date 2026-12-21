@@ -222,6 +222,30 @@ fn query_aaaa_uses_the_requested_record_type_even_over_ipv4() {
     assert_eq!(result["type"], "AAAA");
 }
 
+#[cfg(windows)]
+#[test]
+fn wintun_rejects_incompatible_routes_before_the_driver_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("source.yaml");
+    let settings = dir.path().join("local.json");
+    for key in ["auto-route", "auto-detect-interface", "strict-route"] {
+        for inherited in [true, false] {
+            let source = format!("tun: {{{key}: {}}}\nrules: ['MATCH,REJECT']\n", !inherited);
+            fs::write(&profile, source).unwrap();
+            let local = if inherited { json!({}) } else { json!({(format!("tun.{key}")):false}) };
+            fs::write(&settings, local.to_string()).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_cn"))
+                .args(["proxy", "serve", "--sandbox-loopback", "--profile"]).arg(&profile)
+                .arg("--settings-file").arg(&settings)
+                .args(["--http-controller", "127.0.0.1:0", "--windows-tun-egress", "1"])
+                .output().unwrap();
+            assert!(!output.status.success() && output.stdout.is_empty());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(&format!("Wintun requires tun.{key} to be enabled")), "{error}");
+        }
+    }
+}
+
 #[test]
 fn sniffer_and_tun_settings_validate_round_trip_and_inherit() {
     let dir = tempfile::tempdir().unwrap();

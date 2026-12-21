@@ -264,7 +264,7 @@ Editing the source itself remains possible.
 | dns.fake-ip-range, dns.fake-ip-range6, dns.fake-ip-filter | file | Fake-IP allocator and exclusions | set | restart for pool changes | mapping and query behavior | shared core | DNS tests; per-host coverage pending |
 | sniffer.enable, sniffer.protocols, sniffer.skip-domain | file | Mixed/TUN TLS SNI & HTTP Host sniffer | set | start/reload | `takeover.sniff_enabled` and filtered routing | shared core | sniff policy tests, runtime_settings |
 | tun.mtu | file | packet engine and host tunnel interface | set (1280–9000) | reconnect | check the actual interface MTU where available | native hosts | runtime_settings, host VPN and isolated TUN checks |
-| tun.auto-route, tun.auto-detect-interface, tun.strict-route | file | rendered profile only | set | no system change | candidate values, not evidence of active routes | shared core | runtime_settings |
+| tun.auto-route, tun.auto-detect-interface, tun.strict-route | file | full-tunnel startup and TUN policy reload | set or inherit | reconnect, never implicit takeover | an incompatible request is refused, not silently applied | native TUN hosts | runtime_settings, tun_ffi, runtime |
 
 Use `cn profile set allow-lan false --profile SOURCE --settings-file LOCAL` to
 restrict an imported profile to loopback. Use `--inherit` instead of `false`
@@ -278,6 +278,13 @@ The Linux worker owns an exclusive TUN and checks routes for the requesting UID;
 Windows validates the preferred IPv4 and IPv6 gateways and stops on drift.
 Apple, Android and HarmonyOS submit dual-stack routes through their VPN APIs.
 A subscription cannot select a physical adapter or authorize route changes.
+Full capture requires all three effective TUN switches above (default `true`).
+An explicit `false` from the source or local settings vetoes startup: there is
+no manual-route, fixed-interface or relaxed-capture mode. Enable the indicated
+switch locally or change the source. Inheriting a disabled value still blocks
+capture. Offline edits and loopback Mixed operation remain available. Saving a
+preference does not interrupt a running VPN; an incompatible TUN reload leaves
+the previous session intact. A successful check does not authorize takeover.
 Do not infer a working kill switch or leak protection from `tun.strict-route`.
 
 Keep the reviewed subscription and its revision unchanged. Store only local overrides
