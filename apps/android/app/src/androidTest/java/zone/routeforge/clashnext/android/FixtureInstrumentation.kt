@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities.*
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Base64
+import kotlinx.coroutines.launch
 
 class FixtureInstrumentation : Instrumentation() {
     private lateinit var payload: ByteArray
@@ -944,6 +945,70 @@ class FixtureInstrumentation : Instrumentation() {
         android.util.Log.i("ClashNextVPN", "VPN preflight: rejected before consent and recovered on profile replacement")
     }
 
+    private fun exerciseLocalCertificates() = kotlinx.coroutines.runBlocking {
+        val root = java.io.File(targetContext.cacheDir, "ca-" + java.util.UUID.randomUUID())
+        check(root.mkdir())
+        try {
+            fun manager() = LocalCertificates { root }
+            fun review(owner: LocalCertificates): CertificateReview {
+                owner.startReview()
+                return checkNotNull(owner.review)
+            }
+            val owner = manager()
+            val other = manager()
+            owner.refresh()
+            check(owner.status == CertificateStatus.Empty)
+            val cancelled = review(owner)
+            owner.cancel()
+            val create = review(owner)
+            owner.confirm(cancelled)
+            other.refresh()
+            check(other.status == CertificateStatus.Empty && owner.review === create)
+            owner.confirm(create)
+            val first = owner.status as CertificateStatus.Ready
+            check(first.protectedKey && first.validIdentity && first.digest.matches(Regex("[0-9a-f]{64}")))
+            other.refresh()
+            check(other.status == first)
+            val stale = review(other)
+            val cancelledRevoke = review(owner)
+            owner.cancel()
+            owner.confirm(cancelledRevoke)
+            owner.refresh()
+            check(owner.status == first)
+            val revoke = review(owner)
+            check(revoke.before.fingerprint == first.digest)
+            owner.confirm(revoke)
+            check(owner.status == CertificateStatus.Revoked(first.digest))
+            owner.confirm(review(owner))
+            val replacement = owner.status as CertificateStatus.Ready
+            check(replacement.digest != first.digest)
+            other.confirm(stale)
+            check(other.status == CertificateStatus.Conflict && other.review == null)
+            other.refresh()
+            check(other.status == replacement)
+            check(revoke.readback(CertificateStatus.Revoked(first.digest), replacement) == CertificateStatus.Conflict)
+            val closing = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { other.refresh() }
+            other.close()
+            closing.join()
+            check(other.status == null)
+            owner.confirm(review(owner))
+            check(owner.status == CertificateStatus.Revoked(replacement.digest))
+
+            fun parse(text: String) = CertificateStatus.parse(text.encodeToByteArray())
+            val unsafe = parse("""{"status":"ready","fingerprint_sha256":"${first.digest}","key_protected":false,"identity_valid":true,"path":"/private/sentinel"}""")
+            check(unsafe.action != null && "请勿信任" in unsafe.summary && "sentinel" !in unsafe.summary)
+            check("请勿信任" in CertificateStatus.Ready(first.digest, true, false).summary)
+            check(parse("""{"status":"revoked","revoked_sha256":null}""").action == null)
+            check(parse("""{"status":"revoked","revoked_sha256":"/private/sentinel"}""") == CertificateStatus.Failed)
+            check(parse("""{"status":"ready","fingerprint_sha256":"/private/sentinel","key_protected":true,"identity_valid":true}""") == CertificateStatus.Failed)
+            val error = parse("""{"status":"io","error":"/private/sentinel","key":"secret-sentinel"}""")
+            check(error.action == null && error.fingerprint == null && "sentinel" !in error.summary)
+        } finally {
+            check(root.deleteRecursively())
+        }
+        android.util.Log.i("ClashNextVPN", "local certificate: isolated create, cancel, revoke, rotation, stale review and redaction verified")
+    }
+
     private fun exerciseManagedStorage() {
         val dir = java.io.File(targetContext.cacheDir, "managed-" + java.util.UUID.randomUUID())
         check(dir.mkdir())
@@ -1264,6 +1329,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(classifiedCounts(sample.put("rejected_connections", -1)) == null)
             check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
+                exerciseLocalCertificates()
                 exerciseDns()
                 exerciseSelections()
                 exerciseFields()

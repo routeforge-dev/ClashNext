@@ -24,6 +24,7 @@ internal object NativeProfile {
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
+    external fun manageCa(directory: ByteArray, request: ByteArray): ByteArray?
     external fun moduleLibrary(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
     external fun moduleRemote(directory: ByteArray, profile: ByteArray, request: ByteArray, expected: ByteArray?): ByteArray?
     external fun save(directory: ByteArray, profile: ByteArray, expected: ByteArray?): ByteArray?

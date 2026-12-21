@@ -451,6 +451,7 @@ private val Phase.label: String get() = when (this) {
                                     }
                                 }
                             }
+                            LocalCertificateSettings()
                             LocalCronPanel()
                             Panel("DNS 与 Fake-IP", "DNS & FAKE-IP") {
                                 val takeover = vpn.snapshot?.getJSONObject("takeover")

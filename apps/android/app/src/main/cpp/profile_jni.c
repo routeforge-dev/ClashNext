@@ -80,6 +80,15 @@ JNIEXPORT jbyteArray JNICALL METHOD(moduleRemote)(JNIEnv *env, jobject self, jby
     return moduleRequest(env, directory, profile, request, expected, JNI_TRUE);
 }
 
+JNIEXPORT jbyteArray JNICALL METHOD(manageCa)(JNIEnv *env, jobject self, jbyteArray directory, jbyteArray request) {
+    Bytes dir = borrow(env, directory, 4096);
+    Bytes data = dir.ptr ? borrow(env, request, 256) : (Bytes){0};
+    char *json = data.ptr ? cn_ca_manage_json(dir.ptr, dir.len, data.ptr, data.len) : NULL;
+    release(env, data);
+    release(env, dir);
+    return result(env, json);
+}
+
 JNIEXPORT jbyteArray JNICALL METHOD(syncProfile)(JNIEnv *env, jobject self, jbyteArray directory, jbyteArray request) {
     Bytes dir = borrow(env, directory, 4096);
     Bytes data = dir.ptr ? borrow(env, request, 65536) : (Bytes){0};
