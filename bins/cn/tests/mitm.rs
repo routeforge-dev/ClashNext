@@ -50,6 +50,47 @@ fn ctrl_req(ctrl: SocketAddr, method: &str, path: &str, secret: &str, body: Opti
     (status, json)
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn ca_status_and_load_reject_broadened_key_access() {
+    use cn_dataplane::mitm::{ca_status, init_ca, MitmAuthority};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let key = dir.join("ca.key.der");
+    assert!(init_ca(dir).unwrap().key_protected);
+    let names = ["owned.test".to_owned()];
+    assert!(MitmAuthority::load(dir, &names).is_ok());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let status = Command::new("icacls.exe").arg(&key).args(["/grant", "*S-1-1-0:R"]).output().unwrap();
+        assert!(status.status.success());
+    }
+    assert_eq!(ca_status(dir).unwrap()["key_protected"], false);
+    assert_eq!(MitmAuthority::load(dir, &names).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn revoking_a_linked_key_never_overwrites_another_file() {
+    use cn_dataplane::mitm::{ca_status, init_ca, revoke_ca, MitmAuthority};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    init_ca(dir).unwrap();
+    let key = dir.join("ca.key.der");
+    let other = dir.join("other");
+    fs::hard_link(&key, &other).unwrap();
+    assert_eq!(ca_status(dir).unwrap()["key_protected"], false);
+    assert!(MitmAuthority::load(dir, &["owned.test".to_owned()]).is_err());
+    let before = fs::read(&other).unwrap();
+    revoke_ca(dir).unwrap();
+    assert!(!key.exists());
+    assert!(fs::read(other).unwrap() == before);
+}
+
 #[test]
 fn mitm_ca_init_per_host_toggle_and_revocation_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
