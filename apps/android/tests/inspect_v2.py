@@ -320,7 +320,7 @@ def main():
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
     for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
-                   'cron grants:', 'rule plans:', 'module library:'):
+                   'cron grants:', 'rule plans:', 'module library:', 'module rewrite:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
