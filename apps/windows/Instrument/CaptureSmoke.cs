@@ -30,6 +30,7 @@ public sealed partial class MainWindow
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2]);
+            await ExercisePrivateRequests(theme, commit, output);
             await ExerciseManagedCopy(args[2]);
             await ExerciseManagedReadback();
             await ExerciseManagedUndo();
@@ -147,9 +148,12 @@ public sealed partial class MainWindow
         await Import("first", refreshed);
         await StartSelectionFixture();
         await ExpectMember("REJECT");
+        await ChangeCapture(() => Task.FromResult(true));
+        if (CaptureReading != true) throw new InvalidDataException("Subscription capture did not start");
         await StopConnection();
         await Import("second", refreshed);
         await StartSelectionFixture();
+        if (CaptureReading != false || requestGrant != null) throw new InvalidDataException("Subscription inherited capture");
         await ExpectMember("DIRECT");
         await StopConnection();
         await Import("first", refreshed.Replace("DIRECT, REJECT", "DIRECT"));
@@ -161,6 +165,147 @@ public sealed partial class MainWindow
         await ExpectMember("DIRECT");
         await StopConnection();
         if (!await Preview(fixture, confirm: _ => Task.FromResult(true))) throw new InvalidDataException("Fixture not restored");
+    }
+
+    private async Task ExercisePrivateRequests(string theme, string commit, string output)
+    {
+        static Task<bool> Yes() => Task.FromResult(true);
+        static Task<bool> Unexpected() => throw new InvalidDataException("Stopping capture required confirmation");
+        void RequireCleared()
+        {
+            if (requestGrant != null || recentRequests.Length != 0 || RequestRows.Items.Count != 0 ||
+                RequestDetail.Text != "" || RequestCount.Text != "" || RequestResults.Visibility != Visibility.Collapsed ||
+                StatusFilter.SelectedIndex != 0 || ProtocolFilter.SelectedIndex != 0 || sample?["requests"] != null)
+                throw new InvalidDataException("Request history or filters survived stop");
+        }
+        OpenPage(2);
+        RequestTab.IsChecked = true;
+        if (CaptureButton.IsEnabled || RequestPane.Visibility != Visibility.Visible || SessionPane.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Disconnected request controls");
+        await StartVerified(true);
+        if (CaptureReading != false || !CaptureButton.IsEnabled || runtime.TunActive || guard.Active)
+            throw new InvalidDataException("Capture not opt-in or fixture not isolated");
+        await ChangeCapture(() => Task.FromResult(false));
+        if (CaptureReading != false || requestGrant != null) throw new InvalidDataException("Cancelled capture started");
+
+        using var origin = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        origin.Start();
+        var proxy = System.Net.IPEndPoint.Parse(runtime.Listener!);
+        async Task Exchange(int? status, bool inspectPending = false)
+        {
+            using var deadline = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var token = deadline.Token;
+            using var client = new System.Net.Sockets.TcpClient();
+            await client.ConnectAsync(proxy.Address, proxy.Port, token);
+            using var stream = client.GetStream();
+            var target = origin.LocalEndpoint;
+            if (status == null)
+            {
+                await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"), token);
+                // One TLS ClientHello carrying an SNI marker. No certificate, DNS or remote server.
+                byte[] hello = [0x16, 3, 1, 0, 70, 1, 0, 0, 66, 3, 3, ..new byte[32], 0, 0, 2, 0x13, 1, 1, 0,
+                    0, 23, 0, 0, 0, 19, 0, 17, 0, 0, 14, ..System.Text.Encoding.ASCII.GetBytes("secret.invalid")];
+                await stream.WriteAsync(hello, token);
+                using var tunnel = await origin.AcceptTcpClientAsync(token);
+                await tunnel.GetStream().ReadExactlyAsync(new byte[hello.Length], token);
+                return;
+            }
+            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                $"GET http://{target}/secret-path?secret-query HTTP/1.1\r\nHost: {target}\r\nUser-Agent: secret-agent\r\nX-Test: secret-header\r\nConnection: close\r\n\r\n"), token);
+            using (var peer = await origin.AcceptTcpClientAsync(token))
+            {
+                using var upstream = peer.GetStream();
+                using var reader = new StreamReader(upstream, leaveOpen: true);
+                while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+                if (inspectPending)
+                {
+                    await Refresh();
+                    StatusFilter.SelectedIndex = 2;
+                    if (RequestRows.Items.Count != 1 || !RequestDetail.Text.Contains("未观测") || !CaptureScope.Text.Contains("不代表失败"))
+                        throw new InvalidDataException("Pending request not distinguished");
+                    StatusFilter.SelectedIndex = 1;
+                    if (RequestRows.Items.Count != 0 || RequestDetail.Text != "") throw new InvalidDataException("Pending marked as error");
+                }
+                await upstream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 {status} Test\r\nContent-Length: 11\r\nConnection: close\r\n\r\nsecret-body"), token);
+            }
+            await stream.CopyToAsync(Stream.Null, token);
+        }
+
+        await Exchange(200);
+        var off = await runtime.Snapshot();
+        if ((bool?)off["capabilities"]?["requests"] != false || off["requests"] != null)
+            throw new InvalidDataException("Captured traffic before confirmation");
+        var priorSettings = await File.ReadAllBytesAsync(DnsFile);
+        var session = runtime.SessionId;
+        await ChangeCapture(Yes);
+        if (CaptureReading != true || RequestResults.Visibility != Visibility.Visible || RequestRows.Items.Count != 0 ||
+            (string)CaptureButton.Content != "停止并清空") throw new InvalidDataException("Empty capture readback");
+        await Exchange(399);
+        await Exchange(400, inspectPending: true);
+        await Exchange(null);
+        await Refresh();
+        if (RequestRows.Items.Count != 1 || RequestRows.SelectedItem is not RequestSummary { Status: 400, Method: "GET", Upload: > 0, Download: > 0 } ||
+            !RequestDetail.Text.Contains("HTTP 错误 400") || !RequestDetail.Text.Contains("连接 #") ||
+            !RequestDetail.Text.Contains("MATCH[0]") || !RequestDetail.Text.Contains("DIRECT → GROUP-"))
+            throw new InvalidDataException("Request detail did not show observed route and status");
+        ProtocolFilter.SelectedIndex = 2;
+        if (RequestRows.Items.Count != 0 || RequestDetail.Text != "") throw new InvalidDataException("Combined filter leaked HTTP");
+        StatusFilter.SelectedIndex = 2;
+        if (RequestRows.Items.Count != 1 || RequestRows.SelectedItem is not RequestSummary { Protocol: "HTTPS", Status: null })
+            throw new InvalidDataException("Missing HTTPS without status");
+        ProtocolFilter.SelectedIndex = 1;
+        if (RequestRows.Items.Count != 0) throw new InvalidDataException("Pending status was not refreshed");
+        StatusFilter.SelectedIndex = 3;
+        if (RequestRows.Items.Count != 1 || !RequestDetail.Text.Contains("已观测 399")) throw new InvalidDataException("Normal status filter");
+        ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 0;
+        var raw = (await runtime.Snapshot())["requests"]!.AsArray();
+        var serialized = raw.ToJsonString();
+        if (raw.Count != 3 || RequestRows.Items.Count != 3 || sample?["requests"] != null ||
+            RequestRows.Items[0] is not RequestSummary { Protocol: "HTTPS" } ||
+            serialized.Contains("secret") || serialized.Contains("127.0.0.1") || serialized.Contains("Local") ||
+            recentRequests.Any(r => (r.Label + r.Details).Contains("secret")))
+            throw new InvalidDataException("Unsafe request display or snapshot");
+        var unsafeRow = raw[0]!.AsObject();
+        unsafeRow["rule"] = "secret.invalid[1]";
+        unsafeRow["method"] = "secret";
+        unsafeRow["chains"] = new System.Text.Json.Nodes.JsonArray("NODE-secret", "secret.invalid");
+        var safe = RequestSummary.Read(unsafeRow) ?? throw new InvalidDataException();
+        if ((safe.Label + safe.Details).Contains("secret")) throw new InvalidDataException("Untrusted fields displayed");
+        RequestRows.SelectedIndex = 1;
+        await Capture(Surface, "requests", theme, commit, output);
+        ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 1;
+        await ChangeCapture(Unexpected);
+        RequireCleared();
+        if (CaptureReading != false || runtime.SessionId != session || (await runtime.Snapshot())["requests"] != null ||
+            !priorSettings.SequenceEqual(await File.ReadAllBytesAsync(DnsFile))) throw new InvalidDataException("Capture stop changed the session");
+        await ChangeCapture(Yes);
+        if (CaptureReading != true || RequestRows.Items.Count != 0) throw new InvalidDataException("Reauthorization revived history");
+        await Exchange(200);
+        await Refresh();
+        if (RequestRows.Items.Count != 1) throw new InvalidDataException("Missing fresh traffic");
+        // No UI toggle: a newer snapshot must revoke a previously confirmed grant on its own.
+        await runtime.SetRequestCapture(session, false);
+        await Refresh();
+        RequireCleared();
+        if (CaptureReading != false || (string)CaptureButton.Content != "本次开启") throw new InvalidDataException("Ignored runtime stop");
+        await ChangeCapture(Yes);
+        await Exchange(200);
+        await Refresh();
+        OpenPage(0);
+        await StopConnection();
+        RequireCleared();
+        await StartVerified(true);
+        if (CaptureReading != false) throw new InvalidDataException("Restart inherited consent");
+        await ChangeCapture(async () =>
+        {
+            await StopConnection();
+            await StartVerified(true);
+            return true;
+        });
+        if (requestGrant != null || (bool?)(await runtime.Snapshot())["capabilities"]?["requests"] != false)
+            throw new InvalidDataException("Late confirmation applied to another child");
+        await StopConnection();
     }
 
     private async Task ExerciseManagedSelections()

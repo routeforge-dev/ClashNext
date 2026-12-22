@@ -16,6 +16,8 @@ public sealed class Runtime : IDisposable
     private KillOnCloseJob? job;
     public int Pid => process is { HasExited: false } ? process.Id : throw new InvalidOperationException();
     public bool Running => process is { HasExited: false } && controller != null;
+    // A Runtime is reused across reconnects; neither the PID nor the listening port is a session identity.
+    public ulong SessionId { get; private set; }
     public string? Listener { get; private set; }
     public IPEndPoint? DnsListener { get; private set; }
     public bool PersistMode { get; init; }
@@ -108,7 +110,7 @@ public sealed class Runtime : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
-            "--http-controller", "127.0.0.1:0", "--controller-secret", token })
+            "--http-controller", "127.0.0.1:0", "--controller-secret", token, "--private-request-control" })
             start.ArgumentList.Add(arg);
         if (rewrite != null)
         {
@@ -223,6 +225,7 @@ public sealed class Runtime : IDisposable
                 Timeout = TimeSpan.FromSeconds(enableDns || tun ? 8 : 4), MaxResponseContentBufferSize = 16 * 1024 * 1024
             };
             controller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            SessionId++;
             if (routes != null)
                 await routes.Install((ulong)ready["wintun_luid"]!, (uint)ready["wintun_mtu"]!, deadline.Token);
             var initial = await Snapshot();
@@ -260,6 +263,17 @@ public sealed class Runtime : IDisposable
         if ((int?)result["schema_version"] is not (2 or 3) || (string?)result["origin"] != "live_runtime" ||
             (string?)result["status"] != "ok") throw new InvalidDataException();
         return result;
+    }
+
+    public async Task SetRequestCapture(ulong sessionId, bool enabled)
+    {
+        if (sessionId != SessionId) throw new InvalidOperationException();
+        using var response = await Send(HttpMethod.Patch, "v2/request-capture", new { enabled });
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
+        var receipt = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+        if (!Running || sessionId != SessionId || (bool?)receipt?["enabled"] != enabled)
+            throw new InvalidDataException();
     }
 
     public Task RefreshRewrites() => RequestRewrites(null);

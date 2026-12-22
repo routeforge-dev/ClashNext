@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ClearRequests();
         DnsName.TextChanging += (_, _) => ResetDnsQuery();
         DnsKind.SelectionChanged += (_, _) => ResetDnsQuery();
         AppWindow.Resize(new SizeInt32(1160, 820));
@@ -183,6 +184,7 @@ public sealed partial class MainWindow : Window
     });
     private async Task StopConnection()
     {
+        ClearRequests();
         if (!smoke) await guard.Restore();
         runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
         SelectionNote.Text = "";
@@ -284,6 +286,7 @@ public sealed partial class MainWindow : Window
     {
         if (hadRuntime && !runtime.Running)
         {
+            ClearRequests();
             try { await guard.Restore(); }
             finally
             {
@@ -294,8 +297,17 @@ public sealed partial class MainWindow : Window
                 await PaintManaged();
             }
         }
-        try { sample = runtime.Running ? await runtime.Snapshot() : null; }
-        catch { sample = null; Route.Text = "快照不可用"; throw; }
+        var session = runtime.SessionId;
+        try
+        {
+            var next = runtime.Running ? await runtime.Snapshot() : null;
+            if (session == runtime.SessionId) AdoptSample(runtime.Running ? next : null);
+        }
+        catch
+        {
+            if (session == runtime.SessionId) { AdoptSample(null); Route.Text = "快照不可用"; }
+            throw;
+        }
         finally { Paint(); }
     }
     private void Paint()
@@ -369,6 +381,7 @@ public sealed partial class MainWindow : Window
         }
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
+        PaintCaptureControls(live);
         CertificateRefresh.IsEnabled = CertificateChange.IsEnabled = !busy && !quitting;
         if (takeoverReady) PaintTakeover();
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
@@ -414,9 +427,12 @@ public sealed partial class MainWindow : Window
         return Action(async () =>
         {
             Route.Text = "等待查询";
+            var session = runtime.SessionId;
             try
             {
-                sample = await runtime.Mode(mode, persist);
+                var nextSample = await runtime.Mode(mode, persist);
+                if (session != runtime.SessionId) return;
+                AdoptSample(nextSample);
                 if (persist)
                 {
                     savedMode = runtime.ReviewedMode;
@@ -428,6 +444,7 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception error)
             {
+                if (session != runtime.SessionId) return;
                 bool conflict = error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Conflict };
                 ModeMessage = conflict ? "版本冲突，未保存。请断开后重新读取偏好并检查配置。" :
                     persist ? "未能确认保存和应用结果，请核对偏好与运行模式。" : "未能确认临时切换，请核对运行模式。";
@@ -596,6 +613,7 @@ public sealed partial class MainWindow : Window
         if (busy || quitting) return;
         await Action(async () =>
         {
+            ClearRequests();
             if (!smoke) await guard.Restore();
             runtime.Dispose(); ClearSubscription(); timer.Stop(); DisposeTrayIcon(); quitting = true;
             Application.Current.Exit();

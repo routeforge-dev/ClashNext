@@ -146,8 +146,47 @@
             <StackPanel x:Name="NodeCards"/>
           </StackPanel>
           <StackPanel x:Name="ConnectionsPage" Spacing="10" Visibility="Collapsed">
-            <TextBlock Text="已有连接沿用建立时出口" Style="{StaticResource Caption}"/>
-            <Grid ColumnSpacing="12">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <RadioButton Style="{StaticResource CommandTab}" GroupName="Observation" Content="实时连接" IsChecked="True" Checked="ChangeObservation"/>
+              <RadioButton x:Name="RequestTab" Style="{StaticResource CommandTab}" GroupName="Observation" Content="请求摘要" Checked="ChangeObservation"/>
+            </StackPanel>
+            <Border x:Name="RequestPane" Style="{StaticResource Module}" Visibility="Collapsed">
+              <StackPanel Spacing="10">
+                <Grid ColumnSpacing="10">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="// RECENT REQUESTS" Style="{StaticResource Eyebrow}"/>
+                    <TextBlock x:Name="RequestState" Style="{StaticResource Section}" AutomationProperties.LiveSetting="Polite"/>
+                  </StackPanel>
+                  <Button Grid.Column="1" x:Name="CaptureButton" Style="{StaticResource CutButton}" Click="ToggleCapture" VerticalAlignment="Center"/>
+                </Grid>
+                <TextBlock x:Name="CaptureScope" Style="{StaticResource Caption}"/>
+                <StackPanel x:Name="RequestResults" Spacing="8" Visibility="Collapsed">
+                  <Grid ColumnSpacing="10" HorizontalAlignment="Left">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <ComboBox x:Name="ProtocolFilter" CornerRadius="0" SelectionChanged="FilterRequests" AutomationProperties.Name="请求协议">
+                      <ComboBoxItem Content="全部协议"/><ComboBoxItem Content="HTTP"/><ComboBoxItem Content="HTTPS"/>
+                    </ComboBox>
+                    <ComboBox Grid.Column="1" x:Name="StatusFilter" CornerRadius="0" SelectionChanged="FilterRequests" AutomationProperties.Name="响应状态">
+                      <ComboBoxItem Content="全部状态"/><ComboBoxItem Content="HTTP 错误"/><ComboBoxItem Content="未观测"/><ComboBoxItem Content="已观测（非错误）"/>
+                    </ComboBox>
+                  </Grid>
+                  <TextBlock x:Name="RequestCount" Style="{StaticResource Caption}"/>
+                  <Grid x:Name="RequestGrid" ColumnSpacing="16" RowSpacing="8" SizeChanged="ResizeRequests">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RequestTrack" Width="*"/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <ListView x:Name="RequestRows" MaxHeight="330" SelectionChanged="InspectRequest" ItemContainerStyle="{StaticResource SessionRow}" AutomationProperties.Name="最近请求，最新在前">
+                      <ListView.ItemTemplate><DataTemplate>
+                        <Border Style="{StaticResource Record}"><TextBlock Text="{Binding Label}" TextWrapping="Wrap"/></Border>
+                      </DataTemplate></ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="RequestDetail" Grid.Column="1" Style="{StaticResource Reading}"/>
+                  </Grid>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <TextBlock x:Name="SessionScope" Text="已有连接沿用建立时出口" Style="{StaticResource Caption}"/>
+            <Grid x:Name="SessionPane" ColumnSpacing="12">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="3*"/>
                 <ColumnDefinition Width="2*"/>
