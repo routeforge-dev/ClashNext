@@ -1,5 +1,4 @@
 import CNProfile
-import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -27,12 +26,17 @@ struct ProfileSyncRequest: Encodable, Sendable {
 
     func slot(profile: String) throws -> String {
         let identity = [profile, provider, endpoint, username] + (provider == "s3" ? [region, bucket, key, String(path_style)] : [])
-        return SHA256.hash(data: try JSONEncoder().encode(identity)).map { String(format: "%02x", $0) }.joined()
+        return try JSONEncoder().encode(identity).sha256Hex
+    }
+
+    var destination: String {
+        let host = URLComponents(string: endpoint)?.host ?? ""
+        return (provider == "s3" ? "S3" : "WebDAV") + " · " + host
     }
 }
 
 enum ProfileSync {
-    enum Failure: Error { case invalid }
+    enum Failure: Error { case invalid, stale }
     enum Status: String, Decodable, Sendable {
         case unchanged, localChanged = "local_changed", remoteChanged = "remote_changed", conflict, pushed, pulled
         var label: String {
@@ -40,67 +44,142 @@ enum ProfileSync {
             case .unchanged: "无变化"
             case .localChanged: "本地有变化"
             case .remoteChanged: "远端有变化"
-            case .conflict: "版本冲突，未覆盖配置。"
+            case .conflict: "版本冲突，未覆盖配置。可只读查看远端，保留两边的修改。"
             case .pushed: "已推送"
             case .pulled: "已拉取，待审阅。"
             }
         }
     }
-    struct Review: Sendable {
-        let profile: InspectedProfile
-        let diff: ProfileDiffV2?
-        let selectionSourceID: String
-        let baseline: URL
+
+    enum Source: Sendable {
+        case session(String), managed, file(URL, String)
+
+        var identity: String {
+            switch self {
+            case .session(let id): id
+            case .managed: "managed"
+            case .file(let url, _): url.standardizedFileURL.path
+            }
+        }
+    }
+
+    struct Ticket: Equatable, Sendable {
+        let session: UUID
+        let connection: UInt64
+        let method: TakeoverMethod
+        let temporaryMode: RoutingModeOption?
+    }
+
+    struct Context: Sendable {
+        let ticket: Ticket
+        let source: Source
+        let copy: ManagedClashCopy
+        let openedRevision: String?
+        let base: InspectedProfile?
+        let preferences: RuntimePreferences
+
+        // Edits and sync are session-only. Compare the backing file to the version
+        // originally opened, not to the possibly edited bytes in the session.
+        func checkSource() throws {
+            switch source {
+            case .session: return
+            case .managed:
+                guard try copy.read().sha256Hex == openedRevision else { throw Failure.stale }
+            case .file(let url, let digest):
+                guard try ProfileInspector.readFile(at: url).0.sha256Hex == digest else { throw Failure.stale }
+            }
+        }
+    }
+
+    struct Baseline: Sendable {
+        let file: URL
         let previous: Data?
         let next: Data
 
-        func commit() throws {
-            guard try ProfileSync.readBaseline(baseline) == previous else { throw Failure.invalid }
-            try next.write(to: baseline, options: .atomic)
+        func check(_ expected: Data?) throws {
+            let directory = file.deletingLastPathComponent()
+            try ProfileSync.checkPrivateDirectory(directory.deletingLastPathComponent())
+            try ProfileSync.checkPrivateDirectory(directory)
+            guard try RuntimePreferences(file: file).syncBaseline() == expected else { throw Failure.stale }
+        }
+
+        // Called only after offline acceptance, without a suspension before installation.
+        func publish(validate: () throws -> Void) throws {
+            try check(previous)
+            try RuntimePreferences(file: file).publishSyncBaseline(next, previous: previous, validate: validate)
         }
     }
-    private static func readBaseline(_ url: URL) throws -> Data? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard attrs[.type] as? FileAttributeType == .typeRegular,
-              let size = attrs[.size] as? NSNumber, size.intValue <= 65536 else { throw Failure.invalid }
-        return try Data(contentsOf: url)
+
+    struct Undo: Sendable {
+        let bytes: Data
+        let name: String
+        let sourceID: String
+        let baseline: Baseline
+
+        func review(in context: Context) throws -> Review {
+            try baseline.check(baseline.next)
+            let review = try Review.prepare(bytes, name: name, sourceID: sourceID, origin: "本次会话 · 上一版",
+                                            purpose: .undo(baseline), in: context)
+            try context.checkSource()
+            return review
+        }
     }
 
-    private static func privateDirectory(_ url: URL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let attrs = try fm.attributesOfItem(atPath: url.path)
+    struct Review: Sendable {
+        enum Purpose: Sendable { case adopt(Baseline), compare, undo(Baseline) }
+        let id = UUID()
+        let ticket: Ticket
+        let profile: InspectedProfile
+        let diff: ProfileDiffV2?
+        let origin: String
+        let purpose: Purpose
+        let preflight: OfflineProfileCheck?
+
+        var comparisonOnly: Bool { if case .compare = purpose { return true }; return false }
+        var reverting: Bool { if case .undo = purpose { return true }; return false }
+
+        static func prepare(_ bytes: Data, name: String, sourceID: String, origin: String,
+                            purpose: Purpose, in context: Context) throws -> Self {
+            let profile = try ProfileInspector.inspectBytes(bytes, sourceName: name, format: .clash, cnrbOutputURL: nil)
+            guard profile.report.profile_id?.utf8.count == 64, !ManagedClashCopy.isSample(bytes) else { throw Failure.invalid }
+            let diff = try context.base.map { old in
+                let diff = try ProfileInspector.diffProfiles(oldData: old.bytes, oldFormat: .clash, newData: bytes, newFormat: .clash)
+                guard diff.origin == "offline_profile", diff.status == "ok", diff.old_profile_id == old.report.profile_id,
+                      diff.new_profile_id == profile.report.profile_id else { throw Failure.invalid }
+                return diff
+            }
+            let preflight: OfflineProfileCheck?
+            if case .compare = purpose {
+                preflight = nil
+            } else {
+                // A rejected candidate remains readable but cannot advance the baseline.
+                preflight = try? OfflineProfileCheck.prepare(profile, sourceID: sourceID, method: context.ticket.method,
+                                                             preferences: context.preferences)
+            }
+            return Self(ticket: context.ticket, profile: profile, diff: diff, origin: origin,
+                        purpose: purpose, preflight: preflight)
+        }
+    }
+
+    enum Outcome: Sendable {
+        case result(Status), uploaded(Status, Baseline), review(Review)
+    }
+
+    private static func checkPrivateDirectory(_ url: URL) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
         guard attrs[.type] as? FileAttributeType == .typeDirectory,
               attrs[.posixPermissions] as? Int == 0o700 else { throw Failure.invalid }
     }
 
-    static func run(_ request: ProfileSyncRequest, profileID: String, base: InspectedProfile?) throws -> (Status, Review?) {
+    private static func privateDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try checkPrivateDirectory(url)
+    }
+
+    typealias Exchange = @Sendable (URL, Data) throws -> Status
+
+    static func exchange(stage: URL, payload: Data) throws -> Status {
         struct Response: Decodable { let status: Status }
-        guard request.ready, request.action != .push || base != nil else { throw Failure.invalid }
-        let payload = try JSONEncoder().encode(request)
-        guard payload.count <= 65536 else { throw Failure.invalid }
-        let fm = FileManager.default
-        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        var root = support.appendingPathComponent("ClashNext.ProfileSync", isDirectory: true)
-        try privateDirectory(root)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try root.setResourceValues(values)
-        let directory = root.appendingPathComponent(try request.slot(profile: profileID), isDirectory: true)
-        try privateDirectory(directory)
-        let baseline = directory.appendingPathComponent("profile.yaml.sync.json")
-        let previous = try readBaseline(baseline)
-        // Keep Rust's plaintext, backups and tentative ETag isolated until review.
-        let stage = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try privateDirectory(stage)
-        defer { try? fm.removeItem(at: stage) }
-        let file = stage.appendingPathComponent("profile.yaml")
-        let state = stage.appendingPathComponent("profile.yaml.sync.json")
-        try previous?.write(to: state, options: .withoutOverwriting)
-        if previous != nil || request.action == .push {
-            try base?.bytes.write(to: file, options: .withoutOverwriting)
-        }
         let ptr = Array(stage.path.utf8).withUnsafeBufferPointer { dir in
             payload.withUnsafeBytes { raw in
                 cn_profile_sync_json(dir.baseAddress, dir.count, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
@@ -110,22 +189,56 @@ enum ProfileSync {
         defer { cn_json_free(ptr) }
         let count = strnlen(ptr, 1024)
         guard count < 1024 else { throw Failure.invalid }
-        let status = try JSONDecoder().decode(Response.self, from: Data(bytes: ptr, count: count)).status
-        if status == .conflict || request.action == .status { return (status, nil) }
-        guard let next = try readBaseline(state) else { throw Failure.invalid }
+        return try JSONDecoder().decode(Response.self, from: Data(bytes: ptr, count: count)).status
+    }
+
+    static func run(_ request: ProfileSyncRequest, in context: Context, compare: Bool, exchange: Exchange) throws -> Outcome {
+        guard request.ready, request.action != .push || context.base != nil, !compare || request.action == .pull,
+              context.base == nil || context.base?.format == .clash else { throw Failure.invalid }
+        try context.checkSource()
+        let payload = try JSONEncoder().encode(request)
+        guard payload.count <= 65536 else { throw Failure.invalid }
+        let fm = FileManager.default
+        let support = try context.copy.root ?? fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+        var root = support.appendingPathComponent("ClashNext.ProfileSync", isDirectory: true)
+        try privateDirectory(root)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try root.setResourceValues(values)
+        let slot = try request.slot(profile: context.source.identity)
+        let directory = root.appendingPathComponent(slot, isDirectory: true)
+        try privateDirectory(directory)
+        let baseline = directory.appendingPathComponent("profile.yaml.sync.json")
+        let previous = try RuntimePreferences(file: baseline).syncBaseline()
+        let stage = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try privateDirectory(stage)
+        defer { try? fm.removeItem(at: stage) }
+        let file = stage.appendingPathComponent("profile.yaml")
+        let state = stage.appendingPathComponent("profile.yaml.sync.json")
+        // Only the explicit, read-only comparison uses an empty slot. In particular,
+        // never hide an untracked local edit from Rust's first-contact conflict check.
+        if !compare {
+            try previous?.write(to: state, options: .withoutOverwriting)
+            try context.base?.bytes.write(to: file, options: .withoutOverwriting)
+        }
+        let status = try exchange(stage, payload)
+        try context.checkSource()
+        guard try RuntimePreferences(file: baseline).syncBaseline() == previous else { throw Failure.stale }
+        if status == .conflict || request.action == .status { return .result(status) }
+        guard let next = try RuntimePreferences(file: state).syncBaseline(), !next.isEmpty else { throw Failure.invalid }
+        let change = Baseline(file: baseline, previous: previous, next: next)
         if request.action == .push {
-            guard status == .pushed || status == .unchanged, try readBaseline(baseline) == previous else { throw Failure.invalid }
-            try next.write(to: baseline, options: .atomic)
-            return (status, nil)
+            guard status == .pushed || status == .unchanged else { throw Failure.invalid }
+            return .uploaded(status, change)
         }
         guard status == .pulled else { throw Failure.invalid }
         let bytes = try ProfileInspector.readFile(at: file).0
-        let profile = try ProfileInspector.inspectBytes(bytes, sourceName: "同步 · profile.yaml", format: .clash, cnrbOutputURL: nil)
-        let diff = try base.map {
-            try ProfileInspector.diffProfiles(oldData: $0.bytes, oldFormat: .clash, newData: bytes, newFormat: .clash)
-        }
-        return (status, Review(profile: profile, diff: diff, selectionSourceID: try request.slot(profile: "remote"),
-                               baseline: baseline, previous: previous, next: next))
+        let remote = try request.slot(profile: "remote")
+        let review = try Review.prepare(bytes, name: "同步 · profile.yaml", sourceID: remote,
+                                        origin: "\(request.destination) · \(remote.prefix(12))",
+                                        purpose: compare ? .compare : .adopt(change), in: context)
+        return .review(review)
     }
 }
 
@@ -135,6 +248,8 @@ struct ProfileSyncPlane: View {
     @State private var request = ProfileSyncRequest()
     @State private var expanded = false
     @State private var confirmPush = false
+    @State private var pushSession: UUID?
+    @State private var operation: Task<Void, Never>?
 
     var body: some View {
         InstrumentPlane {
@@ -155,13 +270,27 @@ struct ProfileSyncPlane: View {
                     SecureField(request.provider == "s3" ? "Access Key ID" : "用户名", text: $request.username)
                     SecureField(request.provider == "s3" ? "Secret Access Key" : "服务密码", text: $request.secret)
                     SecureField("同步加密口令", text: $request.password)
+                    if let profile = store.currentProfile {
+                        Text(verbatim: "当前会话：\(profile.sourceName) · \((profile.report.profile_id ?? "").prefix(12))")
+                    }
+                    Text("只同步当前 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。凭据仅本次使用。")
+                        .font(.caption)
                     InstrumentActionRow {
                         Button("状态") { perform(.status) }
-                        Button("推送") { confirmPush = true }.disabled(store.currentProfile == nil)
+                        Button("推送") { pushSession = store.sessionRevision; confirmPush = true }.disabled(store.currentProfile == nil)
                         Button("拉取") { perform(.pull) }
                     }
                     .buttonStyle(InstrumentButtonStyle())
                     .disabled(!request.ready || !store.canSyncProfile)
+                    if store.canCompareSync(request) {
+                        Button("只读对照远端版本") { perform(.pull, compare: true) }
+                            .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("sync-compare")
+                    }
+                    if let retry = store.syncRetry {
+                        Button(retry == .pull ? "重新拉取" : "重试状态检查") { perform(retry) }
+                            .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("sync-retry")
+                            .disabled(!request.ready || !store.canSyncProfile)
+                    }
                 }
                 .privacySensitive().autocorrectionDisabled()
                 #if os(iOS)
@@ -172,28 +301,29 @@ struct ProfileSyncPlane: View {
             .accessibilityIdentifier("manual-profile-sync")
             if let message = store.syncMessage { Text(message).font(.caption) }
             if let review = store.syncReview {
-                InstrumentRule()
-                Text("远端配置 · 离线审阅").font(.headline)
-                if let diff = review.diff {
-                    Text("节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) · 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0)")
-                }
-                ScrollView([.vertical, .horizontal]) {
-                    Text(verbatim: String(decoding: review.profile.bytes, as: UTF8.self)).font(.caption.monospaced()).privacySensitive()
-                }.frame(height: 180)
-                InstrumentActionRow {
-                    Button("离线应用") { Task { await store.acceptSyncReview() } }.disabled(!store.canAcceptSyncReview)
-                    Button("放弃") { store.discardSyncReview() }
-                }.buttonStyle(InstrumentButtonStyle()).disabled(store.isCheckingProfile)
+                SyncComparison(store: store, review: review, operation: $operation).id(review.id)
             } else if !store.canSyncProfile && !store.isCheckingProfile {
-                Text("仅限离线、无待处理编辑的 Clash 配置。示例配置不可同步。") .font(.caption)
+                Text("仅限离线、无待处理编辑的 Clash 原文。示例和模块合成配置不可同步。").font(.caption)
+            }
+            if let session = store.syncUndoSession, store.syncReview == nil {
+                Button("离线查看上一版并撤销…") {
+                    operation = Task { await store.reviewSyncUndo(session: session) }
+                }.buttonStyle(InstrumentButtonStyle()).disabled(!store.canSyncProfile)
+                    .accessibilityIdentifier("sync-undo")
             }
         }
-        .confirmationDialog("推送当前配置到远端？", isPresented: $confirmPush, titleVisibility: .visible) {
-            Button("推送") { perform(.push) }
+        .confirmationDialog("推送当前配置到 \(request.destination)？", isPresented: $confirmPush, titleVisibility: .visible) {
+            Button("推送") { if pushSession == store.sessionRevision { perform(.push) } }
             Button("取消", role: .cancel) {}
         }
         .onChange(of: request.provider) { _, _ in clearCredentials() }
-        .onDisappear { clearCredentials() }
+        .onChange(of: request.endpoint) { _, _ in clearCredentials() }
+        .onDisappear {
+            operation?.cancel()
+            operation = nil
+            clearCredentials()
+            if let id = store.syncReview?.id { store.discardSyncReview(id: id) }
+        }
     }
 
     private func clearCredentials() {
@@ -202,9 +332,60 @@ struct ProfileSyncPlane: View {
         request.secret = ""
     }
 
-    private func perform(_ action: ProfileSyncRequest.Action) {
+    private func perform(_ action: ProfileSyncRequest.Action, compare: Bool = false) {
         var snapshot = request
         snapshot.action = action
-        Task { [snapshot] in await store.syncProfile(snapshot) }
+        let session = store.sessionRevision
+        operation = Task { [snapshot] in
+            await store.syncProfile(snapshot, session: session, compare: compare)
+        }
+    }
+}
+
+@MainActor
+private struct SyncComparison: View {
+    let store: ClashNextStore
+    let review: ProfileSync.Review
+    @Binding var operation: Task<Void, Never>?
+    @State private var showLocal = false
+
+    var body: some View {
+        InstrumentRule()
+        Text(review.reverting ? "撤销同步 · 离线审阅" : "远端配置 · 离线审阅").font(.headline)
+        Text(verbatim: review.origin).privacySensitive()
+        if let diff = review.diff {
+            Text("节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) / 修改 \(diff.nodes?.changed.count ?? 0) · 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0)")
+            Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)")
+            ForEach(diff.settingChangeRows, id: \.self) { Text(verbatim: $0).font(.caption) }
+            Picker("对照原文", selection: $showLocal) {
+                Text("当前版本").tag(true)
+                Text(review.reverting ? "上一版" : "远端版本").tag(false)
+            }.pickerStyle(.segmented)
+        }
+        let visible = showLocal ? store.currentProfile : review.profile
+        if let visible {
+            Text("SHA-256 \((visible.report.profile_id ?? "").prefix(20))… · \(visible.bytes.count) 字节").font(.caption.monospaced())
+            ScrollView([.vertical, .horizontal]) {
+                Text(verbatim: String(decoding: visible.bytes, as: UTF8.self)).font(.caption.monospaced()).privacySensitive()
+            }.frame(height: 180)
+        }
+        if review.comparisonOnly {
+            Text("仅供对照。请保留本地编辑，手动解决差异后再检查状态。不会覆盖任一版本。")
+        } else if let mode = review.preflight?.mode {
+            Text("下次手动连接的路由模式：\((review.ticket.temporaryMode ?? mode).title)。仅更换本次会话，不修改原文件或系统隧道。")
+            if mode == .direct || review.ticket.temporaryMode == .direct { Text("直连模式会绕过代理，请核对本机设置和配置。") }
+            if review.reverting { Text("不回退远端或同步基线。撤销后再同步将视为本地修改。") }
+        } else {
+            Text("无法通过离线检查，请核对本机设置和已保存的策略选择。未应用或更改同步基线。")
+        }
+        InstrumentActionRow {
+            if !review.comparisonOnly {
+                Button(review.reverting ? "确认离线撤销" : "确认离线应用") {
+                    operation = Task { await store.acceptSyncReview(id: review.id) }
+                }.disabled(!store.canAcceptSyncReview).accessibilityIdentifier("sync-confirm")
+            }
+            Button(review.comparisonOnly ? "关闭对照" : "放弃") { store.discardSyncReview(id: review.id) }
+                .accessibilityIdentifier("sync-discard")
+        }.buttonStyle(InstrumentButtonStyle()).disabled(store.isCheckingProfile)
     }
 }

@@ -372,14 +372,15 @@ final class SourceEditTests: XCTestCase {
     }
 
     func testSyncReviewRejectsStaleBaseline() throws {
-        let baseline = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: baseline) }
-        let profile = try ProfileInspector.inspectBytes(Data("mode: rule\nrules:\n  - MATCH,DIRECT\n".utf8),
-            sourceName: "profile.yaml", format: .clash, cnrbOutputURL: nil)
-        let review = ProfileSync.Review(profile: profile, diff: nil, selectionSourceID: PolicySelections.sourceID("remote"),
-                                        baseline: baseline, previous: nil, next: Data([1]))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let slot = root.appendingPathComponent("slot")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let baseline = slot.appendingPathComponent("profile.yaml.sync.json")
+        let review = ProfileSync.Baseline(file: baseline, previous: nil, next: Data([1]))
         try Data([2]).write(to: baseline)
-        XCTAssertThrowsError(try review.commit())
+        XCTAssertThrowsError(try review.publish { XCTFail("A stale review reached publication") })
         XCTAssertEqual(try Data(contentsOf: baseline), Data([2]))
     }
 
