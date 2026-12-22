@@ -226,6 +226,71 @@ def exercise_managed_replacement(profile):
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
 
 
+def exercise_subscriptions():
+    adb, click, app = fixture.adb, fixture.click, fixture.app
+    click('配置')
+    click('管理订阅')
+    app('订阅 1 / 版本与恢复')
+    click('开启自动更新')
+    app('关闭自动更新')
+    click('关闭自动更新')
+    click('审阅新版本', scroll=True)
+    app('审阅订阅 1')
+    click('取消审阅订阅', scroll=True)
+    click('订阅 2')
+    click('审阅新版本', scroll=True)
+    app('下次连接 / global')
+    click('确认切换订阅', scroll=True)
+    app('已切换至订阅 2，尚未连接。')
+    click('订阅 1')
+    click('审阅新版本', scroll=True)
+    app('模式 global → rule', scroll=True)
+    click('确认切换订阅', scroll=True)
+    app('已切换至订阅 1，尚未连接。')
+    click('移除订阅', scroll=True)
+    click('确认移除', scroll=True)
+    app('已移除订阅 1')
+    click('添加订阅')
+    fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                             n.get('class') == 'android.widget.EditText', 'masked subscription address'))
+    adb('shell', 'input', 'text', 'https://subscriptions.example/new')
+    if any('subscriptions.example' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Subscription address rendered as cleartext')
+    click('保存订阅', scroll=True)
+    app('已添加订阅 3，请手动刷新。')
+    if 'subscriptions.example' in private_file('no_backup/subscriptions/index.json'):
+        raise RuntimeError('Unencrypted subscription address in index')
+    click('移除订阅', scroll=True)
+    click('确认移除', scroll=True)
+    app('已移除订阅 3')
+    click('关闭订阅')
+    click('首页')
+    app('VPN 已停止')
+    # Reopen the app with the normal empty offline profile; keep source 2 for the live guards.
+    adb('shell', 'am', 'force-stop', fixture.PACKAGE)
+    adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    app('订阅 / 1', scroll=True)
+    print('subscription UI: masked add, toggle, decline, switch, remove and reopen verified', flush=True)
+
+
+def exercise_subscription_guard(scope):
+    fixture.click('配置')
+    fixture.click('管理订阅')
+    fixture.app('连接中仅可管理和刷新')
+    fixture.click('开启定期测速')
+    fixture.app('每 300 秒')
+    fixture.app('第三方和局域网')
+    fixture.click('取消测速')
+    fixture.click('开启定期测速')
+    fixture.click('授权本次测速')
+    fixture.app('未开启测速，请检查是否有可测速的自动组。')
+    fixture.tap(fixture.app('切换到已确认版本', scroll=True))
+    fixture.app('连接中仅可管理和刷新')
+    fixture.click('关闭订阅')
+    fixture.click('首页')
+    fixture.app(scope)
+    print('subscription live guard: ' + scope, flush=True)
+
 def exercise_request_capture():
     fixture.click('请求')
     fixture.app('本地端口 / 请求摘要已关闭')
@@ -278,6 +343,7 @@ def exercise_request_capture():
     fixture.click('HTTP 错误')
     fixture.tap(fixture.app(summary))
     fixture.app('请求详情 / 连接 #')
+    fixture.app('原因 / 请求无效')
     fixture.app('连接上传')
     fixture.app('策略链（叶子在前） / DIRECT')
     if any('private-sentinel' in fixture.label(n) for n in fixture.tree()):
@@ -393,7 +459,8 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('private requests:', 'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
+    for marker in ('private requests:', 'request reasons:', 'subscription recovery:', 'session probes:',
+                   'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
@@ -401,6 +468,7 @@ def main():
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
         print(entry.split('ClashNextVPN: ')[-1], flush=True)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    exercise_subscriptions()
     open_tools()
     click('本机证书', scroll=True)
     app('刷新以查看本机证书状态。')
@@ -564,6 +632,7 @@ def main():
     click('首页')
     click('启动本地端口')
     app('HTTP / SOCKS5 · 127.0.0.1:21879')
+    exercise_subscription_guard('HTTP / SOCKS5 · 127.0.0.1:21879')
     exercise_request_capture()
     click('配置')
     click('本次会话重写')
@@ -600,6 +669,7 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
+    exercise_subscription_guard('VPN 已连接')
     # API 35 denies netlink dumps to adb shell. Read Android's VPN LinkProperties instead.
     links = adb('shell', 'dumpsys', 'connectivity')
     if not re.search(r'InterfaceName:\s*tun\d+\b[^}]*?\bMTU:\s*1380\b', links, re.I):
@@ -667,6 +737,12 @@ def main():
     click('清除本订阅的选择', scroll=True)
     click('确认清除')
     app('已清除本订阅的选择', scroll=True)
+    click('配置')
+    click('管理订阅')
+    click('移除订阅', scroll=True)
+    click('确认移除', scroll=True)
+    app('已移除订阅 2')
+    click('关闭订阅')
     click('请求')
     app('连接 VPN 后可查看实时连接')
 

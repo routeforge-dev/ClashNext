@@ -474,6 +474,21 @@ class FixtureInstrumentation : Instrumentation() {
         check(unknown.summary == "#42 / HTTPS — / 未观测" && !unknown.matches(null, RequestStatus.Error))
         check(unknown.chain == "NODE-0aacb123 → GROUP-a123abcd" && unknown.rule == "DOMAIN[7]")
         check(unknown.upload == 13L && unknown.download == 24L && records.none { "private-sentinel" in it.summary })
+        check(error.reason == "请求无效" && ok.reason == null && unknown.reason == null)
+        fun reason(status: Int?, failure: String?): RequestRecord {
+            val entry = org.json.JSONObject().put("seq", 1).put("connection_id", 2).put("protocol", "http")
+                .put("upload", 1).put("download", 0).put("status", status ?: org.json.JSONObject.NULL).put("failure", failure)
+            return recentRequests(org.json.JSONArray().put(entry)).single()
+        }
+        check(reason(404, "upstream_timeout").reason == "未找到")
+        check(reason(418, null).reason == "客户端请求错误" && reason(599, null).reason == "服务端错误")
+        check(reason(200, "upstream_reset").reason == null)
+        for ((code, label) in mapOf("upstream_reset" to "上游连接重置", "upstream_timeout" to "上游连接超时",
+            "upstream_io" to "上游传输错误", "upstream_io:private-sentinel" to null, "UPSTREAM_RESET" to null, null to null)) {
+            val item = reason(null, code)
+            check(item.kind == RequestStatus.Unknown && item.reason == label && "private-sentinel" !in item.summary)
+        }
+        android.util.Log.i("ClashNextVPN", "request reasons: HTTP 400/404, transport allowlist and unknown status verified")
 
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
@@ -1438,6 +1453,8 @@ class FixtureInstrumentation : Instrumentation() {
                 exerciseLocalCertificates()
                 exerciseDns()
                 exerciseSelections()
+                exerciseSubscriptions()
+                exerciseSessionProbes()
                 exerciseFields()
                 val old = Profile(0, payload.copyOf(), org.json.JSONObject())
                 val text = payload.decodeToString()
@@ -1500,15 +1517,20 @@ class FixtureInstrumentation : Instrumentation() {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 check(resolver.update(uri, values, null, null) == 1)
-                if (filename == "inspector-smoke.yaml") exerciseEditor(uri)
+                if (filename == "inspector-smoke.yaml") {
+                    exerciseEditor(uri)
+                    publishSubscriptionCandidates(payload)
+                }
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e
             }
             finish(Activity.RESULT_OK, Bundle().apply { putString("fixture", "published") })
         } catch (e: Exception) {
-            val line = e.stackTrace.firstOrNull { it.fileName == "FixtureInstrumentation.kt" }?.lineNumber
-            finish(Activity.RESULT_CANCELED, Bundle().apply { putString("fixture", "${e.javaClass.simpleName}:$line") })
+            val frame = e.stackTrace.firstOrNull { it.fileName == "FixtureInstrumentation.kt" || it.fileName == "SubscriptionInstrumentation.kt" }
+            finish(Activity.RESULT_CANCELED, Bundle().apply {
+                putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
+            })
         }
     }
 }

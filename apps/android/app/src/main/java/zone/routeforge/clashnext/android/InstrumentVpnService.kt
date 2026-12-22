@@ -22,7 +22,11 @@ import org.json.JSONObject
 
 internal enum class Phase { Offline, Starting, Live, Stopping }
 internal data class VpnState(val phase: Phase = Phase.Offline, val snapshot: JSONObject? = null,
-                             val observed: String? = null, val note: String = "", val capture: RequestCapture? = null)
+                             val observed: String? = null, val note: String = "", val capture: RequestCapture? = null,
+                             val probes: HealthProbes? = null)
+internal class HealthProbes(val session: Session, val enabled: Boolean, val pending: Command.Probes? = null,
+                            val failed: Boolean = false)
+private class ProbeAuthorizationFailure : Exception()
 internal val VpnState.liveMode: String?
     get() = if (phase == Phase.Live) routingMode(snapshot?.opt("mode")) else null
 
@@ -31,6 +35,7 @@ internal sealed interface Command {
     data class Select(val group: String, val member: String) : Command
     data class Trace(val id: Long) : Command
     class Capture(val enabled: Boolean) : Command
+    class Probes(val enabled: Boolean) : Command
     data object Trim : Command
 }
 internal const val MODE_REJECTED = "路由模式切换未生效，仍在使用原模式。"
@@ -92,6 +97,10 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         return if (status == 0) "" else "内核拒绝更改请求摘要。"
     }
 
+    fun applyProbes(command: Command.Probes): String {
+        if (stopping) return ""
+        return if (NativeProfile.healthProbes(nativeHandle, local, command.enabled) == 0) "" else "内核拒绝定期测速。"
+    }
     @Synchronized fun closeHandle() {
         val handle = nativeHandle
         nativeHandle = 0L
@@ -150,6 +159,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     fun failureNote(error: Exception): String = when (error) {
         is LocalStartupFailure -> "无法启动本地代理，请检查端口占用和策略组选择，或恢复端口继承。"
         is CaptureFailure -> "无法确认请求摘要已关闭，已结束本次连接。"
+        is ProbeAuthorizationFailure -> "定期测速状态与授权不符，已结束本次连接。"
         is LossyConversion -> "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
         is LanAccessRequired -> LAN_WARNING
         is VpnRouteRequired -> error.warning
@@ -184,10 +194,20 @@ internal object Tunnel {
     @Synchronized fun stop(s: Session) {
         if (s === session) { s.stopping = true; state.value = VpnState(Phase.Stopping) }
     }
+    @Synchronized fun changeProbes(s: Session, enabled: Boolean): Boolean {
+        val current = state.value
+        val probes = current.probes ?: return false
+        if (session !== s || s.stopping || current.phase != Phase.Live || probes.pending != null ||
+            current.capture?.pending != null || probes.enabled == enabled) return false
+        val command = Command.Probes(enabled)
+        if (!s.commands.offer(command)) return false
+        state.value = current.copy(probes = HealthProbes(s, probes.enabled, command))
+        return true
+    }
     @Synchronized fun changeCapture(s: Session, enabled: Boolean): Boolean {
         val current = state.value
         val capture = current.capture ?: return false
-        if (session !== s || s.stopping || capture.pending != null || capture.enabled == enabled) return false
+        if (session !== s || s.stopping || capture.pending != null || current.probes?.pending != null || capture.enabled == enabled) return false
         val command = Command.Capture(enabled)
         if (!s.commands.offer(command)) return false
         // Remove history immediately, including while a pre-stop sample is still in flight.
@@ -199,8 +219,19 @@ internal object Tunnel {
         if (s !== session || s.stopping) return
         val previous = state.value.capture
         val change = command as? Command.Capture
-        if (previous?.pending !== change) return
-        val enabled = snapshot.capabilities.requests
+        val oldProbes = state.value.probes
+        val probeChange = command as? Command.Probes
+        if (previous?.pending !== change || oldProbes?.pending !== probeChange) return
+        val caps = snapshot.capabilities
+        val enabled = caps.requests
+        val actual = caps.healthProbes
+        if (actual == true && oldProbes?.enabled != true && (probeChange?.enabled != true || note.isNotEmpty()))
+            throw ProbeAuthorizationFailure()
+        val probes = when {
+            actual == null -> null
+            probeChange == null && oldProbes?.enabled == actual -> oldProbes
+            else -> HealthProbes(s, actual, failed = probeChange != null && (actual != probeChange.enabled || note.isNotEmpty()))
+        }
         // Never retain an unexpectedly active collector, including after a rejected stop.
         if (enabled && ((change?.enabled ?: previous?.enabled) != true || (change != null && note.isNotEmpty())))
             throw CaptureFailure()
@@ -210,10 +241,10 @@ internal object Tunnel {
         val feedback = when {
             command is Command.Select && snapshot.currentMember(command.group) != command.member ->
                 "策略组切换后回读不一致，请核对当前成员。"
-            change != null -> ""
+            change != null || probeChange != null -> ""
             else -> note
         }
-        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture)
+        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture, probes)
     }
     @Synchronized fun reject(note: String) {
         if (session == null) state.value = VpnState(note = note)
@@ -331,6 +362,7 @@ class InstrumentVpnService : VpnService() {
                 note = ""
                 when (cmd) {
                     is Command.Capture -> note = s.applyCapture(cmd)
+                    is Command.Probes -> note = s.applyProbes(cmd)
                     is Command.Mode -> note = modeNote(NativeProfile.mode(h, cmd.index))
                     is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "策略组切换失败"
                     is Command.Trace -> trace = try {
@@ -346,7 +378,7 @@ class InstrumentVpnService : VpnService() {
             underlay.refresh(now)
             if (now >= nextSample) {
                 Tunnel.publish(s, snapshot(h), trace, note, cmd)
-                if (cmd is Command.Capture) note = ""
+                if (cmd is Command.Capture || cmd is Command.Probes) note = ""
                 nextSample = now + 1000
             }
             var progressed = false
