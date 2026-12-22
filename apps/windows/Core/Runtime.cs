@@ -95,7 +95,7 @@ public sealed class Runtime : IDisposable
 
     public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null,
-        bool enableDns = false, SelectionScope? selections = null, RewriteScope? rewrite = null)
+        bool enableDns = false, SelectionScope? selections = null, RewriteScope? rewrite = null, bool sessionHealthProbes = false)
     {
         if (process != null) throw new InvalidOperationException();
         string format = Path.GetExtension(profile).ToLowerInvariant() switch
@@ -112,6 +112,11 @@ public sealed class Runtime : IDisposable
         foreach (string arg in new[] { "proxy", "serve", "--profile", Path.GetFullPath(profile), "--format", format,
             "--http-controller", "127.0.0.1:0", "--controller-secret", token, "--private-request-control" })
             start.ArgumentList.Add(arg);
+        if (sessionHealthProbes)
+        {
+            if (tun || ruleStore != null || rewrite != null) throw new InvalidOperationException();
+            start.ArgumentList.Add("--session-health-probes");
+        }
         if (rewrite != null)
         {
             if (tun || ruleStore != null || format != "clash" || !Path.IsPathFullyQualified(rewrite.LibraryDirectory))
@@ -230,6 +235,8 @@ public sealed class Runtime : IDisposable
                 await routes.Install((ulong)ready["wintun_luid"]!, (uint)ready["wintun_mtu"]!, deadline.Token);
             var initial = await Snapshot();
             if ((string?)initial["takeover"]?["listen_addr"] != Listener) throw new InvalidDataException();
+            // Old cores may omit the capability on ordinary connections, never on an authorized one.
+            if ((HealthProbes(initial) == true) != sessionHealthProbes) throw new InvalidDataException();
             if (rewrite != null)
             {
                 rewriteAuthorized = true;
@@ -297,6 +304,9 @@ public sealed class Runtime : IDisposable
         Rewrites = new(active, current, RewriteCounts.From(report["counts"]), Hit("map_local"), Hit("url"),
             Hit("request_headers"), Hit("response_headers"), Hit("response_body"));
     }
+
+    public static bool? HealthProbes(JsonObject? snapshot) => snapshot?["capabilities"] is JsonObject capabilities &&
+        capabilities["health_probes"] is JsonValue flag && flag.TryGetValue<bool>(out var enabled) ? enabled : null;
 
     public record TakeoverCapabilities(bool tun, bool system_proxy, bool local_port);
     public record RuntimeCapabilities(TakeoverCapabilities takeover, bool requests, bool modules,
