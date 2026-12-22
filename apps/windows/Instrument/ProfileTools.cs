@@ -97,7 +97,7 @@ public sealed partial class MainWindow
             throw new InvalidDataException();
         await PickProfile(ManagedPath, hash);
         stable.Dispose();
-        ClearSubscription();
+        ReplaceSessionCopy();
         return true;
     }
 
@@ -169,7 +169,7 @@ public sealed partial class MainWindow
     private static bool Lossy(Exception error) => error is InvalidDataException && error.Message == LossyRefusal;
 
     private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null,
-        bool editing = false, Uri? subscription = null, string? restoredRevision = null)
+        bool editing = false, SubscriptionReview? subscription = null, string? restoredRevision = null)
     {
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         RequireDnsReviewed();
@@ -207,7 +207,7 @@ public sealed partial class MainWindow
             ManagedStatus.Text = "已选中会话副本，托管文件尚未更新。";
         }
         baseline?.Dispose();
-        ClearSubscription(owned || string.Equals(subscriptionCache, path, StringComparison.OrdinalIgnoreCase) ? path : null);
+        ReplaceSessionCopy(owned || string.Equals(subscriptionCache, path, StringComparison.OrdinalIgnoreCase) ? path : null);
         ConfigSummary.Text = summary; DoctorResult.Text = "等待检查";
         return true;
     }

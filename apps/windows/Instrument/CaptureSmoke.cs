@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -29,7 +30,8 @@ public sealed partial class MainWindow
             await PickProfile(args[2]);
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
-            await ExerciseSubscriptionSelections(args[2]);
+            await ExerciseSubscriptionSelections(args[2], theme, commit, output);
+            await ExerciseSessionHealth(args[2], theme, commit, output);
             await ExercisePrivateRequests(theme, commit, output);
             await ExerciseManagedCopy(args[2]);
             await ExerciseManagedReadback();
@@ -82,7 +84,7 @@ public sealed partial class MainWindow
             else throw new InvalidOperationException();
         }
         catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
-        finally { runtime.Dispose(); ClearSubscription(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
+        finally { runtime.Dispose(); CloseSubscriptions(); DisposeTrayIcon(); quitting = true; Application.Current.Exit(); }
     }
 
     private async Task StartSelectionFixture()
@@ -110,21 +112,96 @@ public sealed partial class MainWindow
         await ExpectMember(key);
     }
 
-    private async Task ExerciseSubscriptionSelections(string fixture)
+    private async Task ExerciseSubscriptionSelections(string fixture, string theme, string commit, string output)
     {
-        OpenPage(1);
+        OpenPage(3);
         string source = await ReadSource();
-        async Task Import(string account, string body)
+        var now = DateTimeOffset.UtcNow;
+        static Task<bool> Approve(string summary) => Task.FromResult(summary.Contains("订阅") && !summary.Contains("private-account"));
+        HttpResponseMessage Response(string body)
         {
-            var cache = CachePath("yaml");
-            await File.WriteAllTextAsync(cache, body, StrictUtf8);
-            var address = new Uri("https://subscription.invalid/profile?account=" + account);
-            if (!await Preview(cache, owned: true, confirm: _ => Task.FromResult(true), subscription: address))
-                throw new InvalidDataException("Subscription not adopted");
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(StrictUtf8.GetBytes(body)) };
+            response.Headers.TryAddWithoutValidation("Subscription-Userinfo", "total=1024;upload=256;download=512;note=private-account");
+            return response;
         }
-        await Import("first", source);
+        void Add(string address)
+        {
+            SourceUrl.Password = address;
+            AddSourceClick(AddSource, null!);
+            if (SourceUrl.Password != "" || SubscriptionNotice.Text.Contains("private-account")) throw new InvalidDataException("Unsafe address input");
+        }
+        foreach (var address in new[] { "http://subscription.invalid/", "https://private-account@subscription.invalid/",
+            "https://@subscription.invalid/", "https://subscription.invalid/#private-account", "https://subscription.invalid/#" }) Add(address);
+        Add("https://subscription.invalid/" + new string('x', 8193));
+        if (subscriptions.Count != 0) throw new InvalidDataException("Unsafe subscription URL accepted");
+        const string prefix = "https://subscription.invalid/profile?private-account=";
+        Add(prefix + "first");
+        Add(prefix + "second");
+        Add(prefix + "first");
+        if (subscriptions.Count != 2 || SubscriptionList.SelectedIndex != 0 || AutomaticSource.IsChecked != false ||
+            subscriptions.Any(s => s.SessionOnly || s.Current.Automatic) || SubscriptionList.Items.Cast<string>().Any(s => s.Contains("private-account")))
+            throw new InvalidDataException("Subscription isolation or default consent missing");
+        var first = subscriptions[0];
+        var second = subscriptions[1];
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started = 0;
+        Task<HttpResponseMessage> Delayed(System.Threading.CancellationToken _) { started++; return pending.Task; }
+        Task<HttpResponseMessage> Count(System.Threading.CancellationToken _) { started++; return Task.FromResult(Response(source)); }
+        SetSubscriptionActivity(true);
+        await CheckDueSubscriptions(now, Count);
+        AutomaticSource.IsChecked = true;
+        AutomaticSourceClick(AutomaticSource, null!);
+        SetSubscriptionActivity(false);
+        await CheckDueSubscriptions(now, Count);
+        if (started != 0 || first.Current.Attempt != null) throw new InvalidDataException("Refresh without foreground consent");
+        SetSubscriptionActivity(true);
+        var fetch = CheckDueSubscriptions(now, Delayed);
+        await CheckDueSubscriptions(now.AddHours(1), Count);
+        SubscriptionList.SelectedIndex = 1;
+        pending.SetResult(Response(source));
+        await fetch;
+        if (started != 1 || first.Current.Candidate == null || first.Current.Confirmed != null || second.Current.Candidate != null ||
+            SelectedSource != second || profilePath != fixture || runtime.Running || ReviewCandidate.IsEnabled || Usage.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Late fetch changed selected profile or crossed sources");
+        SubscriptionList.SelectedIndex = 0;
+        if (!ReviewCandidate.IsEnabled || Usage.Value != 75 || SubscriptionInfo.Text.Contains("private-account") ||
+            await ReviewSubscription("candidate", _ => Task.FromResult(false)) ||
+            await ReviewSubscription("candidate", _ => { SubscriptionList.SelectedIndex = 1; return Task.FromResult(true); }) ||
+            first.Current.Confirmed != null || profilePath != fixture) throw new InvalidDataException("Stale or cancelled review adopted");
+        SubscriptionList.SelectedIndex = 0;
+        if (!await ReviewSubscription("candidate", Approve) || first.Current.Applied != null || first.Current.Candidate != null ||
+            first.Current.Confirmed?.Hash != reviewedHash || await ReadSource() != source) throw new InvalidDataException("Subscription review not adopted");
+        await CheckDueSubscriptions(now.AddMinutes(59), Count);
+        if (started != 1) throw new InvalidDataException("Subscription schedule not throttled");
+        await CheckDueSubscriptions(now.AddHours(1), Count);
+        if (started != 2 || first.Current.Candidate != null || first.Current.Confirmed?.Hash != reviewedHash)
+            throw new InvalidDataException("Unchanged hourly refresh replaced the review");
+        now = now.AddHours(1);
+        OpenPage(1);
         await StartSelectionFixture();
         await PinMember("REJECT");
+        var applied = first.Current.Applied ?? throw new InvalidDataException("Missing startup checkpoint");
+        var session = runtime.SessionId;
+        await RefreshSubscription(first, now, _ => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Redirect)));
+        if (first.Current.Health != SubscriptionSource.Result.Network || first.Current.Applied != applied || !runtime.Running ||
+            !Fetch.IsEnabled || ReviewConfirmed.IsEnabled) throw new InvalidDataException("Redirect changed live subscription");
+        var tooLarge = Response(source);
+        tooLarge.Content.Headers.ContentLength = 8388609;
+        await RefreshSubscription(first, now, _ => Task.FromResult(tooLarge));
+        if (first.Current.Health != SubscriptionSource.Result.Invalid || first.Current.Candidate != null)
+            throw new InvalidDataException("Oversized subscription accepted");
+        await RefreshSubscription(first, now, _ => Task.FromResult(Response("invalid: [")));
+        if (first.Current.Health != SubscriptionSource.Result.Invalid || first.Current.Candidate != null || first.Current.Applied != applied ||
+            first.Current.Confirmed != applied || !runtime.Running || runtime.SessionId != session || (string)Fetch.Content != "重试刷新")
+            throw new InvalidDataException("Invalid response damaged checkpoint or live proxy");
+        await ExpectMember("REJECT");
+        async Task Import(int index, string body)
+        {
+            SubscriptionList.SelectedIndex = index;
+            await RefreshSubscription(subscriptions[index], now, _ => Task.FromResult(Response(body)));
+            if (!await ReviewSubscription("candidate", Approve) || await ReadSource() != body)
+                throw new InvalidDataException("Subscription not adopted");
+        }
         var file = Directory.EnumerateFiles(smokeDirectory, "selection-*.json").Single();
         var saved = await File.ReadAllBytesAsync(file);
         await File.WriteAllTextAsync(file, "{");
@@ -145,26 +222,130 @@ public sealed partial class MainWindow
         await PinMember("DIRECT");
         await StopConnection();
         var refreshed = source + "\n# refresh\n";
-        await Import("first", refreshed);
+        if (!File.Exists(first.FileFor(applied))) throw new InvalidDataException("Editing released last usable subscription");
+        await Import(0, refreshed);
         await StartSelectionFixture();
         await ExpectMember("REJECT");
         await ChangeCapture(() => Task.FromResult(true));
         if (CaptureReading != true) throw new InvalidDataException("Subscription capture did not start");
         await StopConnection();
-        await Import("second", refreshed);
+        await Import(1, refreshed);
         await StartSelectionFixture();
         if (CaptureReading != false || requestGrant != null) throw new InvalidDataException("Subscription inherited capture");
         await ExpectMember("DIRECT");
         await StopConnection();
-        await Import("first", refreshed.Replace("DIRECT, REJECT", "DIRECT"));
+        applied = first.Current.Applied ?? throw new InvalidDataException("Missing refreshed checkpoint");
+        var unavailable = refreshed.Replace("DIRECT, REJECT", "DIRECT");
+        await Import(0, unavailable);
         try { await StartVerified(true); throw new InvalidDataException("Unavailable saved member silently ignored"); }
         catch (EndOfStreamException) { }
+        OpenPage(3);
+        if (!first.Current.StartFailed || first.Current.Applied != applied || first.Current.Confirmed == applied ||
+            !ReviewApplied.IsEnabled || runtime.Running || second.Current.StartFailed || !SubscriptionVersions.Text.Contains("应用失败"))
+            throw new InvalidDataException("Failed start rotated the recovery copy");
+        await RefreshSubscription(first, now, _ => Task.FromResult(Response(source)));
+        var preserved = first.Current.Candidate ?? throw new InvalidDataException("Missing candidate");
+        var pendingFile = first.FileFor(preserved);
+        await File.WriteAllTextAsync(pendingFile, refreshed, StrictUtf8);
+        if (await ReviewSubscription("candidate", Approve) || first.Current.Applied != applied || await ReadSource() != unavailable)
+            throw new InvalidDataException("Replaced candidate adopted");
+        await File.WriteAllTextAsync(pendingFile, source, StrictUtf8);
+        await CheckDueSubscriptions(now.AddHours(1), Count);
+        if (started != 2) throw new InvalidDataException("Automatic refresh replaced an unreviewed candidate");
+        await RefreshSubscription(first, now, _ => Task.FromException<HttpResponseMessage>(new HttpRequestException("private-account")));
+        if (first.Current.Candidate != preserved || SubscriptionHealth.Text.Contains("private-account") ||
+            first.Current.Applied != applied || first.Current.Health != SubscriptionSource.Result.Network)
+            throw new InvalidDataException("Failed retry discarded candidate or leaked diagnostics");
+        Surface.UpdateLayout();
+        SubscriptionPanel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+        await Capture(SubscriptionPanel, "subscriptions", theme, commit, output);
+        if (!await ReviewSubscription("applied", Approve) || await ReadSource() != refreshed || runtime.Running || first.Current.Candidate != preserved)
+            throw new InvalidDataException("Offline recovery did not restore the verified bytes");
+        OpenPage(1);
+        await StartSelectionFixture();
+        await ExpectMember("REJECT");
+        await StopConnection();
+        await Import(0, unavailable);
         await ClearSelectedMembers(() => Task.FromResult(true));
         if (!SelectionNote.Text.Contains("已清除")) throw new InvalidDataException("Could not clear unavailable member offline");
         await StartSelectionFixture();
         await ExpectMember("DIRECT");
         await StopConnection();
         if (!await Preview(fixture, confirm: _ => Task.FromResult(true))) throw new InvalidDataException("Fixture not restored");
+        var checkpoint = first.Current.Applied;
+        subscriptions.Clear();
+        LoadSubscriptions();
+        if (subscriptions.Count != 2 || !subscriptions[0].Current.Automatic || subscriptions[1].Current.Automatic ||
+            subscriptions[0].Current.Applied != checkpoint || subscriptions[1].Current.Applied != second.Current.Applied ||
+            !await ReviewSubscription("confirmed", Approve) || await ReadSource() != unavailable)
+            throw new InvalidDataException("Private subscription index did not round trip");
+        foreach (string fileName in Directory.EnumerateFiles(SubscriptionRoot, "*", SearchOption.AllDirectories))
+            if (System.Text.Encoding.UTF8.GetString(await File.ReadAllBytesAsync(fileName)).Contains("private-account"))
+                throw new InvalidDataException("Unprotected subscription address");
+        pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removed = subscriptions[0];
+        var late = RefreshSubscription(removed, now, Delayed);
+        RemoveSubscription(removed);
+        pending.SetResult(Response(source));
+        await late;
+        if (subscriptions.Count != 1 || SelectedSource?.Current.Applied != second.Current.Applied ||
+            adoptedSubscription != null || await ReadSource() != unavailable || removed.Current.Candidate != null)
+            throw new InvalidDataException("Removal disturbed the session copy or accepted late bytes");
+        RemoveSubscription(subscriptions[0]);
+        if (Directory.EnumerateFiles(SubscriptionRoot, "*", SearchOption.AllDirectories).Any() ||
+            !await Preview(fixture, confirm: _ => Task.FromResult(true))) throw new InvalidDataException("Subscription cleanup failed");
+        Console.WriteLine($"subscription-recovery/{theme}: private sources, foreground throttle, stale review, live retry, selection failure, rollback, reload and removal passed");
+    }
+
+    private async Task ExerciseSessionHealth(string fixture, string theme, string commit, string output)
+    {
+        OpenPage(5);
+        static Task<bool> Yes(string _) => Task.FromResult(true);
+        if (ClashNext.Windows.Runtime.HealthProbes(new System.Text.Json.Nodes.JsonObject()) != null || !PeriodicStart.IsEnabled)
+            throw new InvalidDataException("Legacy health capability or initial controls");
+        await Action(() => StartPeriodic(Yes));
+        if (runtime.Running || !PeriodicStatus.Text.Contains("不可用")) throw new InvalidDataException("Select-only probe grant accepted");
+
+        using var endpoint = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        endpoint.Start();
+        var port = ((System.Net.IPEndPoint)endpoint.LocalEndpoint).Port;
+        string profile = $"mode: rule\nproxies:\n  - {{name: local-node, type: socks5, server: 127.0.0.1, port: {port}}}\n" +
+            "proxy-groups:\n  - {name: auto, type: url-test, proxies: [local-node], url: 'http://127.0.0.1:8080/health', interval: 60}\n" +
+            "rules:\n  - MATCH,auto\n";
+        if (!await PreviewEdit(await ReadSource(), profile, Yes)) throw new InvalidDataException("Health profile not reviewed");
+        bool reviewed = false;
+        await Action(() => StartPeriodic(summary =>
+        {
+            reviewed = summary.Contains("300 秒") && summary.Contains("第三方") && summary.Contains("局域网") &&
+                summary.Contains("本次") && summary.Contains("Smart") && !summary.Contains("127.0.0.1");
+            return Task.FromResult(false);
+        }));
+        if (!reviewed || runtime.Running || endpoint.Pending()) throw new InvalidDataException("Cancelled grant contacted endpoint");
+        await Action(() => StartPeriodic(async _ => { await Preview(fixture, confirm: Yes); return true; }));
+        if (runtime.Running || endpoint.Pending() || profilePath != fixture || !PeriodicStatus.Text.Contains("已变化"))
+            throw new InvalidDataException("Stale probe consent used");
+        if (!await PreviewEdit(await ReadSource(), profile, Yes)) throw new InvalidDataException("Health profile not restored");
+        await Action(() => StartPeriodic(Yes));
+        if (!runtime.Running || runtime.TunActive || guard.Active || ClashNext.Windows.Runtime.HealthProbes(sample) != true ||
+            !PeriodicStatus.Text.Contains("已开启") || !PeriodicStop.IsEnabled || PeriodicStop.Visibility != Visibility.Visible)
+            throw new InvalidDataException("Missing live session health receipt");
+        using var child = System.Diagnostics.Process.GetProcessById(runtime.Pid);
+        using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var probe = await endpoint.AcceptTcpClientAsync(timeout.Token);
+        var hello = new byte[3];
+        await probe.GetStream().ReadExactlyAsync(hello, timeout.Token);
+        if (!hello.SequenceEqual(new byte[] { 5, 1, 0 })) throw new InvalidDataException("No immediate group probe");
+        PeriodicPanel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+        await Capture(PeriodicPanel, "session-health", theme, commit, output);
+        await Action(StopConnection);
+        if (runtime.Running || !child.HasExited || PeriodicStop.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Revocation left the probe process alive");
+        await StartVerified(true);
+        if (ClashNext.Windows.Runtime.HealthProbes(sample) != false || endpoint.Pending() || !PeriodicStatus.Text.Contains("未开启"))
+            throw new InvalidDataException("Ordinary reconnect inherited probe consent");
+        await StopConnection();
+        if (!await Preview(fixture, confirm: Yes)) throw new InvalidDataException("Health fixture not restored");
+        Console.WriteLine($"session-health/{theme}: missing capability, empty group, cancel, stale grant, loopback probe, revoke and reconnect passed");
     }
 
     private async Task ExercisePrivateRequests(string theme, string commit, string output)
@@ -246,7 +427,7 @@ public sealed partial class MainWindow
         await Exchange(null);
         await Refresh();
         if (RequestRows.Items.Count != 1 || RequestRows.SelectedItem is not RequestSummary { Status: 400, Method: "GET", Upload: > 0, Download: > 0 } ||
-            !RequestDetail.Text.Contains("HTTP 错误 400") || !RequestDetail.Text.Contains("连接 #") ||
+            !RequestDetail.Text.Contains("HTTP 错误 400 · 请求无效") || !RequestDetail.Text.Contains("连接 #") ||
             !RequestDetail.Text.Contains("MATCH[0]") || !RequestDetail.Text.Contains("DIRECT → GROUP-"))
             throw new InvalidDataException("Request detail did not show observed route and status");
         ProtocolFilter.SelectedIndex = 2;
@@ -270,8 +451,25 @@ public sealed partial class MainWindow
         unsafeRow["rule"] = "secret.invalid[1]";
         unsafeRow["method"] = "secret";
         unsafeRow["chains"] = new System.Text.Json.Nodes.JsonArray("NODE-secret", "secret.invalid");
-        var safe = RequestSummary.Read(unsafeRow) ?? throw new InvalidDataException();
-        if ((safe.Label + safe.Details).Contains("secret")) throw new InvalidDataException("Untrusted fields displayed");
+        void CheckReason(ulong? status, string? failure, string? expected)
+        {
+            unsafeRow["status"] = status;
+            unsafeRow["failure"] = failure;
+            var safe = RequestSummary.Read(unsafeRow) ?? throw new InvalidDataException();
+            if (safe.Reason != expected || (safe.Label + safe.Details).Contains("secret") || safe.Details.Contains("upstream_") ||
+                (expected != null && !safe.Details.Contains(expected)) || safe.Matches(0, 1) != (status >= 400) ||
+                safe.Matches(0, 2) != (status == null)) throw new InvalidDataException("Unsafe or ambiguous request reason");
+        }
+        CheckReason(null, null, null);
+        CheckReason(null, "upstream_reset secret.invalid", null);
+        CheckReason(null, "upstream_reset", "上游连接重置");
+        CheckReason(null, "upstream_timeout", "上游连接超时");
+        CheckReason(null, "upstream_io", "上游传输错误");
+        CheckReason(200, "upstream_io", null);
+        CheckReason(404, "upstream_timeout", "未找到");
+        CheckReason(418, "secret", "客户端请求错误");
+        CheckReason(599, null, "服务端错误");
+        Console.WriteLine($"request-reasons/{theme}: HTTP 400/404, transport allowlist, redaction and unobserved filters passed");
         RequestRows.SelectedIndex = 1;
         await Capture(Surface, "requests", theme, commit, output);
         ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 1;
@@ -1380,6 +1578,6 @@ public sealed partial class MainWindow
         using var read = memory.AsStreamForRead(); await read.CopyToAsync(file);
         await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new
         { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, source = "WinUI RenderTargetBitmap",
-            origin = view == "certificate" ? "isolated_local_certificate" : "live_runtime" }));
+            origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery", _ => "live_runtime" } }));
     }
 }
