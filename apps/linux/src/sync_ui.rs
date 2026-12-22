@@ -1,0 +1,213 @@
+use super::*;
+use crate::dashboard::{action, caption, heading, input, mono, panel, record, Tone};
+use iced::{widget::{column, row, Column}, Element};
+
+impl Dashboard {
+    fn sync_ready(&self) -> bool {
+        self.page == Page::Profile && !self.feeds.open && self.can_switch_profile()
+            && self.source.0 == "clash" && !self.sync.generated && !self.pins.blocked()
+    }
+
+    pub(in crate::dashboard) fn leave_sync(&mut self) {
+        if self.sync.pending.take().is_some() {
+            self.sync.cancelled.store(true, Ordering::Release);
+            self.reading = false;
+            self.sync.note = "已离开同步页，未更新本机基线。若刚才推送，请先检查远端状态。";
+        }
+        if self.sync.reviewing() {
+            self.sync.cancel_review();
+            self.preview = None;
+            self.profile_report.clear();
+        }
+        self.sync.fields.clear_auth();
+        self.sync.retry = None;
+    }
+
+    fn sync_current(&self, candidate: &Candidate) -> bool {
+        self.sync_ready() && candidate.tx.session.matches(&self.source, &self.runtime, &self.pins, &self.settings)
+    }
+
+    pub(in crate::dashboard) fn sync_event(&mut self, event: Event) -> Task<Message> {
+        let editable = self.page == Page::Profile && !self.feeds.open && self.can_choose_file();
+        if editable && matches!(&event, Event::Input(..) | Event::Provider(_) | Event::PathStyle(_) | Event::Clear) {
+            self.sync.note = "";
+            self.sync.retry = None;
+        }
+        match event {
+            Event::Input(index, value) if editable => self.sync.fields.change(index, value.0),
+            Event::Provider(s3) if editable => {
+                self.sync.fields = Fields::default();
+                self.sync.fields.s3 = s3;
+            }
+            Event::PathStyle(on) if editable => {
+                self.sync.fields.clear_auth();
+                self.sync.fields.path_style = on;
+            }
+            Event::Clear if editable => {
+                self.sync.fields.clear_auth();
+                self.sync.note = "已清除本次账户和口令。";
+            }
+            Event::Retry if editable => {
+                if let Some(op) = self.sync.retry { return self.sync_event(Event::Start(op)); }
+            }
+            Event::Start(op) if editable && self.sync_ready() => {
+                if self.sync.builtin && op == Operation::Push { return Task::none(); }
+                let Ok(settings_path) = dns::path() else { self.sync.note = FAILED; return Task::none(); };
+                self.sync.cancelled = Arc::new(AtomicBool::new(false));
+                let session = Session { source: self.source.clone(), builtin: self.sync.builtin, pins: self.pins.clone(),
+                    runtime: self.runtime.clone(), generation: self.runtime.policy_generation(),
+                    settings: self.settings.clone(), settings_path, cancelled: self.sync.cancelled.clone() };
+                let nonce = Arc::new(());
+                self.sync.pending = Some((nonce.clone(), op));
+                self.sync.retry = None;
+                self.sync.note = if op.offline() { "正在读取本机副本…" } else { "正在同步…" };
+                self.reading = true;
+                self.profile_report.clear();
+                self.rewrite.review = None;
+                return Task::perform(run(session, self.sync.fields.clone(), op), move |result| {
+                    Message::Sync(Event::Finished(nonce.clone(), result))
+                });
+            }
+            Event::Finished(nonce, result) => {
+                if !self.sync.pending.as_ref().is_some_and(|(key, _)| Arc::ptr_eq(key, &nonce)) { return Task::none(); }
+                self.reading = false;
+                let Some(reply) = self.sync.finish(&nonce, result) else { return Task::none(); };
+                self.sync.note = match &*reply {
+                    Outcome::Note(note) => note,
+                    Outcome::StagedPush(candidate, stage) if self.sync_current(candidate) => {
+                        let tx = &candidate.tx;
+                        match tx.store.publish(&tx.before, &candidate.next, stage, || tx.session.check()) {
+                            Ok(()) => "已确认远端与所选 YAML 一致，已保存本机基线。",
+                            Err(_) => "推送后本机副本未更新，请检查状态并重新审阅。",
+                        }
+                    }
+                    Outcome::Preview(candidate, review, report) if self.sync_current(candidate) => {
+                        self.sync.review = Some((nonce, candidate.clone()));
+                        self.preview = Some(review.clone());
+                        self.profile_report.clone_from(report);
+                        self.pin_note = "";
+                        ""
+                    }
+                    _ => STALE,
+                };
+            }
+            Event::Confirm(nonce) if self.sync_ready() => {
+                let Some(review) = self.preview.clone() else { return Task::none(); };
+                let Ok(candidate) = self.sync.reviewed(&nonce, &review) else {
+                    self.sync.note = STALE;
+                    return Task::none();
+                };
+                if !self.sync_current(&candidate) { self.sync.note = STALE; return Task::none(); }
+                self.reading = true;
+                self.sync.pending = Some((nonce.clone(), candidate.tx.op));
+                self.sync.note = "正在离线校验路由、手选和本机副本…";
+                return Task::perform(async move {
+                    tokio::task::spawn_blocking(move || candidate.prepare(&review).map(Arc::new)).await.unwrap_or(Err(FAILED))
+                }, move |result| Message::Sync(Event::Prepared(nonce.clone(), result)));
+            }
+            Event::Prepared(nonce, result) => {
+                if !self.sync.pending.as_ref().is_some_and(|(key, _)| Arc::ptr_eq(key, &nonce)) { return Task::none(); }
+                self.sync.pending = None;
+                self.reading = false;
+                let Some(review) = self.preview.as_ref() else { return Task::none(); };
+                let committed = result.and_then(|prepared| {
+                    let candidate = self.sync.reviewed(&nonce, review)?;
+                    if !self.sync_current(&candidate) { return Err(STALE); }
+                    candidate.commit(review, &prepared)?;
+                    Ok((candidate.tx.op, prepared))
+                });
+                let review = self.preview.take().unwrap();
+                self.sync.review = None;
+                self.profile_report.clear();
+                match committed {
+                    Err(note) => self.sync.note = note,
+                    Ok((op, prepared)) => {
+                        self.expire_requests();
+                        self.runtime = prepared.replacement.runtime.clone();
+                        let task = self.update(Message::Applied(Ok((review, prepared.replacement.config.clone(), None))));
+                        self.sync.note = match op {
+                            Operation::Undo => "已离线回退，远端和同步基线未变。下次同步将比较本地修改。",
+                            Operation::Reopen => "已打开本机副本，未访问远端。",
+                            _ => "已采用审阅版本并保存本机基线，仍处于断开状态。",
+                        };
+                        self.profile_report = self.sync.note.into();
+                        return task;
+                    }
+                }
+            }
+            _ => (),
+        }
+        Task::none()
+    }
+
+    pub(in crate::dashboard) fn sync_panel(&self) -> Element<'_, Message> {
+        let form = &self.sync;
+        let fields = &form.fields;
+        let editable = self.can_choose_file();
+        let ready = editable && self.sync_ready();
+        let field = |index: usize, label: &'static str| {
+            let mut entry = input(label, &fields.values[index]).secure(index == 1 || index >= 5);
+            if editable { entry = entry.on_input(move |s| Message::Sync(Event::Input(index, Field(s)))); }
+            column![caption(label), entry]
+        };
+        let provider = |s3| action(if s3 { "S3" } else { "WebDAV" }, Tone::PanelChoice(fields.s3 == s3),
+            (editable && fields.s3 != s3).then_some(Message::Sync(Event::Provider(s3))));
+        let start = |op: Operation| action(op.label(), Tone::Panel,
+            (ready && !(form.builtin && op == Operation::Push)).then_some(Message::Sync(Event::Start(op))));
+        let mut body = column![
+            heading("PROFILE SYNC", "手动同步", 20),
+            caption("远端加密，本机保留两版明文。离开配置页清除凭据。断开后可同步，不会自动连接。"),
+            caption(if form.builtin { "未选择本地原文。可直接拉取，或先预览并应用本地 Clash YAML。".to_owned() }
+                else if self.source.0 != "clash" || form.generated { "请先打开 Clash YAML 原文，合成配置不能同步。".to_owned() }
+                else { format!("同步当前已应用的 YAML 原文 · {} · {} 字节（不含本机覆写）", self.pins.scope.label, self.source.1.len()) }),
+            row![provider(false), provider(true), action("清除凭据", Tone::Panel, editable.then_some(Message::Sync(Event::Clear)))].spacing(8),
+            field(0, if fields.s3 { "HTTPS 端点（AWS 可留空）" } else { "HTTPS 文件地址" }),
+        ];
+        if fields.s3 {
+            body = body.push(row![field(2, "区域"), field(3, "存储桶")].spacing(8))
+                .push(field(4, "对象键"))
+                .push(action(if fields.path_style { "路径式寻址 · 开" } else { "路径式寻址 · 关" }, Tone::Panel,
+                    editable.then_some(Message::Sync(Event::PathStyle(!fields.path_style)))));
+        } else { body = body.push(field(1, "WebDAV 用户名")); }
+        body = body.push(caption("离线操作只需填写上方目标，不需要密码或访问密钥。"))
+            .push(row![start(Operation::Reopen), start(Operation::Undo)].spacing(8));
+        if fields.s3 { body = body.push(field(5, "Access Key ID")); }
+        let mut recovery = row![start(Operation::Compare)].spacing(8);
+        if let Some(op) = form.retry {
+            recovery = recovery.push(action(format!("重试：{}", op.label()), Tone::Primary,
+                ready.then_some(Message::Sync(Event::Retry))));
+        }
+        body = body.push(field(6, if fields.s3 { "Secret Access Key" } else { "WebDAV 密码" }))
+            .push(field(7, "独立同步加密口令"))
+            .push(row![start(Operation::Inspect), start(Operation::Push), start(Operation::Pull)].spacing(8))
+            .push(recovery).push(caption(form.note));
+        panel(body)
+    }
+
+    pub(in crate::dashboard) fn sync_review(&self) -> Option<Column<'_, Message>> {
+        let (nonce, candidate) = self.sync.review.as_ref()?;
+        let review = self.preview.as_ref()?;
+        let op = candidate.tx.op;
+        let (label, note) = match op {
+            Operation::Compare => ("远端对照", "只读。保留两端及本机基线，不合并、不覆盖。"),
+            Operation::Undo => ("离线回退", "恢复上一版本，不回退远端或基线。下次同步按本地修改比较。"),
+            Operation::Reopen => ("本机副本", "只切换本次窗口，不访问远端。"),
+            _ => ("远端候选", "确认后才保存副本及基线。原始文件不会改写。"),
+        };
+        let mut body = column![
+            heading("SYNC REVIEW", label, 20),
+            caption(format!("{} · {}", candidate.tx.target.label, &candidate.tx.target.id[..12])),
+            caption(format!("当前来源：{}。{note}", self.pins.scope.label)),
+        ];
+        if op != Operation::Compare {
+            body = body.push(caption("核对路由和手选，明确的直连规则可能放行流量。确认后仍断开，不启用接管。"))
+                .push(self.pin_actions(&review.pins, true));
+        }
+        let mut buttons = row![action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))].spacing(8);
+        if op != Operation::Compare {
+            buttons = buttons.push(action(if op == Operation::Undo { "确认离线回退" } else { "确认采用此版本" },
+                Tone::Primary, (self.sync_ready() && !review.pins.blocked()).then(|| Message::Sync(Event::Confirm(nonce.clone())))));
+        }
+        Some(column![panel(body.push(buttons).push(caption(self.sync.note)).push(record(mono(&self.profile_report))))])
+    }
+}

@@ -618,11 +618,7 @@ enum Message {
     Edit(text_editor::Action),
     DiscardEdit,
     Sample,
-    SyncField(usize, sync::Field),
-    SyncProvider(bool),
-    PathStyle(bool),
-    Sync(&'static str),
-    SyncDone(&'static str, Option<PathBuf>),
+    Sync(sync::Event),
     Review,
     Apply,
     Preview(Result<(Review, String), String>),
@@ -862,13 +858,13 @@ pub fn run(
                 settings,
                 dns_note: "",
                 query: DnsQuery::default(),
-                managed,
                 pin_note: if pins.blocked() { pins::INVALID } else { "" },
                 pins,
                 pin_confirm: None,
                 pending_selection: None,
                 preview: None,
-                sync: sync::Form::default(),
+                sync: sync::Form::new(path.is_none() && managed.is_none()),
+                managed,
                 feeds: feeds::State::default(),
                 health: health::State::default(),
                 certificate: certificate::Manager::default(),
@@ -1234,6 +1230,12 @@ impl Dashboard {
         self.draft.is_none() && self.preview.is_some()
     }
 
+    fn can_switch_profile(&self) -> bool {
+        self.offline() && !self.probing && !self.query.pending && self.pending_selection.is_none()
+            && self.pending_mode.is_none() && self.pin_confirm.is_none() && self.dns_draft.is_none()
+            && self.draft.is_none() && !self.reading
+    }
+
     fn can_choose_file(&self) -> bool {
         self.tun.is_none() && !self.tun_confirm && !self.reading && !self.starting && !self.service_starting && !self.proxy_confirm
             && self.draft.is_none() && self.preview.is_none() && self.dns_draft.is_none() && self.pin_confirm.is_none()
@@ -1351,7 +1353,7 @@ impl Dashboard {
         }
         // Resolve a file or sync review explicitly before switching inputs.
         if self.draft.is_none() && !self.can_choose_file()
-            && matches!(&message, Message::Path(_) | Message::Sample | Message::Sync(_)
+            && matches!(&message, Message::Path(_) | Message::Sample
                 | Message::BeginEdit | Message::LoadFields(_) | Message::DraftPort(_)
                 | Message::DraftSetting(_, _) | Message::Review)
         {
@@ -1372,7 +1374,11 @@ impl Dashboard {
                 if self.page != page {
                     if self.page == Page::Settings { self.certificate.leave(); }
                     if self.page == Page::Connections { self.requests.leave(); }
-                    if self.page == Page::Profile { self.feeds.leave(); self.health.reset(); }
+                    if self.page == Page::Profile {
+                        self.feeds.leave();
+                        self.health.reset();
+                        self.leave_sync();
+                    }
                     self.rewrite.review = None;
                     if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
                     if page == Page::Profile && !self.reading { self.refresh_session(); }
@@ -1388,6 +1394,7 @@ impl Dashboard {
             Message::Certificate(event) => return self.certificate.update(event, self.page == Page::Settings),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
             Message::Feeds(event) => return self.feed_event(event),
+            Message::Sync(event) => return self.sync_event(event),
             Message::Health(event) => self.health_event(event),
             Message::DnsName(name) if !self.query.pending => {
                 self.query.name = name;
@@ -2139,6 +2146,7 @@ impl Dashboard {
             }
             Message::DiscardEdit if !self.reading && (self.draft.is_some() || self.preview.is_some()) => {
                 self.feeds.cancel_review();
+                self.sync.cancel_review();
                 self.pin_confirm = None;
                 self.pin_note = "";
                 self.draft = None;
@@ -2169,28 +2177,6 @@ impl Dashboard {
                         return self.update(Message::Review);
                     }
                     None => self.profile_report = "无法写出示例配置".into(),
-                }
-            }
-            Message::SyncField(index, value) if !self.reading => self.sync.fields[index] = value.0,
-            Message::SyncProvider(s3) if !self.reading => {
-                self.sync = sync::Form { s3, ..Default::default() };
-            }
-            Message::PathStyle(value) if !self.reading => self.sync.path_style = value,
-            Message::Sync(op) if !self.reading && self.draft.is_none() && self.offline() => {
-                self.reading = true;
-                self.preview = None;
-                self.profile_report.clear();
-                let source = (op == "push").then(|| self.source.1.clone());
-                let request = self.sync.take_request();
-                return Task::perform(request.run(op, source), |(note, path)| Message::SyncDone(note, path));
-            }
-            Message::SyncDone(note, path) => {
-                self.reading = false;
-                self.sync.note = note;
-                if let Some(path) = path.and_then(|p| p.into_os_string().into_string().ok()) {
-                    self.path = path;
-                    self.path_kind = Kind::Subscription;
-                    return self.update(Message::Review);
                 }
             }
             Message::Review if !self.reading => {
@@ -2277,7 +2263,7 @@ impl Dashboard {
                     Err(e) => e,
                 };
             }
-            Message::Apply if !self.reading && self.pin_confirm.is_none() && !self.feeds.open => {
+            Message::Apply if !self.reading && self.pin_confirm.is_none() && !self.feeds.open && !self.sync.reviewing() => {
                 if self.draft.is_some() && !self.offline() {
                     self.preview = None;
                     self.profile_report = "请断开连接并重新比较。".into();
@@ -2345,6 +2331,7 @@ impl Dashboard {
                         };
                         self.query.invalidate();
                         self.health.reset();
+                        self.sync.applied(self.draft.as_ref());
                         self.source = source;
                         self.pins = pins;
                         self.refresh_session();
@@ -3228,6 +3215,7 @@ impl Dashboard {
 
     fn profile(&self) -> Column<'_, Message> {
         if self.feeds.open { return self.feed_page(); }
+        if let Some(review) = self.sync_review() { return review; }
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
         if let Some(Draft::Modules(draft)) = &self.draft { return self.module_editor(draft, scope); }
@@ -3373,7 +3361,7 @@ impl Dashboard {
                     record(mono(&self.profile_report))
                 },
             ]),
-            self.sync.view(choose && self.offline(), self.source.0 == "clash"),
+            self.sync_panel(),
         ]
         .push_maybe(self.local_session().then(|| self.session_panel()))
         .spacing(12)

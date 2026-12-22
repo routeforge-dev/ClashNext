@@ -160,7 +160,7 @@ impl fmt::Debug for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("Subscription") }
 }
 
-fn explicit_rules(bytes: &[u8]) -> Result<(), &'static str> {
+pub(super) fn explicit_rules(bytes: &[u8]) -> Result<(), &'static str> {
     if !(1..=cn_client::MAX_PROFILE_BYTES).contains(&bytes.len()) { return Err(INVALID); }
     // The generic importer supplies MATCH,DIRECT for a missing rules field.
     // In particular, never turn an API error object into a direct profile.
@@ -220,12 +220,6 @@ impl Dashboard {
             let bytes = http::download((*url).clone()).await?;
             tokio::task::spawn_blocking(move || validate(bytes, scope, &settings)).await.unwrap_or(Err(INVALID))
         }, move |result| Message::Feeds(Event::Downloaded(id, request, result)))
-    }
-
-    fn can_switch_feed(&self) -> bool {
-        self.offline() && !self.probing && !self.query.pending && self.pending_selection.is_none()
-            && self.pending_mode.is_none() && self.pin_confirm.is_none() && self.dns_draft.is_none()
-            && self.draft.is_none() && !self.reading
     }
 
     pub(super) fn feed_event(&mut self, event: Event) -> Task<Message> {
@@ -307,7 +301,7 @@ impl Dashboard {
                     Err(note) => note,
                 };
             }
-            Event::Review(id, slot) if ready && self.can_switch_feed() && self.feeds.removing.is_none() => {
+            Event::Review(id, slot) if ready && self.can_switch_profile() && self.feeds.removing.is_none() => {
                 let Some(ticket) = self.feeds.ticket(id, slot) else { return Task::none(); };
                 let scope = self.feeds.find(id).unwrap().store.scope.clone();
                 let settings = self.settings.clone();
@@ -336,7 +330,7 @@ impl Dashboard {
                     Err(_) => self.feeds.note = "比较失败，请检查配置、手选与本机覆写，或审阅已确认版本。",
                 }
             }
-            Event::Confirm(nonce) if visible && self.can_switch_feed() => {
+            Event::Confirm(nonce) if visible && self.can_switch_profile() => {
                 let Some(review) = self.preview.clone().filter(|r| !r.pins.blocked()) else { return Task::none(); };
                 let Some((feed, ticket)) = self.feeds.reviewed(&nonce, &review) else {
                     self.feeds.note = STALE;
@@ -391,7 +385,7 @@ impl Dashboard {
                 caption("确认将切换本次窗口配置并保存私有副本，不会连接。请核对路由，默认策略可能直连。"),
                 self.pin_actions(&review.pins, true),
                 row![action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
-                    action("确认切换", Tone::Primary, send(self.can_switch_feed() && !review.pins.blocked(), Event::Confirm(ticket.nonce.clone())))].spacing(8),
+                    action("确认切换", Tone::Primary, send(self.can_switch_profile() && !review.pins.blocked(), Event::Confirm(ticket.nonce.clone())))].spacing(8),
                 caption(self.feeds.note),
                 record(super::mono(&self.profile_report)),
             ])];
@@ -431,7 +425,7 @@ impl Dashboard {
                 for slot in [Slot::Candidate, Slot::Confirmed, Slot::Previous] {
                     let Some(version) = feed.version(slot) else { continue; };
                     let label = match slot { Slot::Candidate => "审阅候选", Slot::Confirmed => "审阅已确认版", Slot::Previous => "审阅回退" };
-                    let enabled = edit && self.can_switch_feed() && !self.feeds.fetching.is_some_and(|(n, _)| n == id);
+                    let enabled = edit && self.can_switch_profile() && !self.feeds.fetching.is_some_and(|(n, _)| n == id);
                     item = item.push(row![
                         action(label, if slot == Slot::Candidate { Tone::Primary } else { Tone::Panel }, send(enabled, Event::Review(id, slot))),
                         caption(format!("{} / {} / {} B", slot.label(), &version.digest[..12], version.bytes.len())),
