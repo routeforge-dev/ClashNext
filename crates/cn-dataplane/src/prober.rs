@@ -3,7 +3,7 @@
 use crate::{
     outbound::{TargetAddr, TargetHost},
     protocols::BoxStream,
-    runtime::ProxyRuntime,
+    runtime::{CompiledPolicy, ProxyRuntime},
     telemetry::{now_unix_ms, redact_event_text, ExitObservation, FailureKind, RuntimeEventKind},
 };
 use cn_dns::resolver::tls_connector_from_roots;
@@ -297,6 +297,18 @@ impl ProxyRuntime {
         exit_check_url: Option<&str>,
         timeout_dur: Duration,
     ) -> Result<DetailedProbeReport, ProbeError> {
+        self.probe_with_policy(self.policy_arc(), target_name, url_str, exit_check_url, timeout_dur)
+            .await
+    }
+
+    async fn probe_with_policy(
+        &self,
+        policy: Arc<CompiledPolicy>,
+        target_name: &str,
+        url_str: &str,
+        exit_check_url: Option<&str>,
+        timeout_dur: Duration,
+    ) -> Result<DetailedProbeReport, ProbeError> {
         if timeout_dur.is_zero() {
             return Err(ProbeError::InvalidUrl("timeout must be positive"));
         }
@@ -306,7 +318,6 @@ impl ProxyRuntime {
             None => None,
         };
 
-        let policy = self.policy_arc();
         if !policy.outbounds.has_target(target_name) {
             return Err(ProbeError::UnknownTarget(target_name.to_owned()));
         }
@@ -600,6 +611,27 @@ impl ProxyRuntime {
         })
     }
 
+    async fn probe_health_round(&self, override_url: Option<&str>) {
+        let policy = self.policy_arc();
+        for (name, group_url) in policy.outbounds.auto_probe_targets() {
+            // A replacement can reuse the name with a different server. Both the
+            // URL and the dial must refer to the policy that created this queue.
+            let current = self.policy_arc();
+            if !Arc::ptr_eq(&policy, &current) {
+                break;
+            }
+            let _ = self
+                .probe_with_policy(
+                    current,
+                    &name,
+                    override_url.unwrap_or(&group_url),
+                    None,
+                    Duration::from_secs(5),
+                )
+                .await;
+        }
+    }
+
     /// Spawns a periodic background task probing all leaf proxy nodes referenced by
     /// automated health groups (`Fallback`, `UrlTest`, `LoadBalance`, `SmartEwma`).
     pub fn spawn_health_prober(
@@ -613,13 +645,7 @@ impl ProxyRuntime {
             let mut ticker = tokio::time::interval(period);
             loop {
                 ticker.tick().await;
-                let targets = rt.policy_arc().outbounds.auto_probe_targets();
-                for (node_name, group_url) in targets {
-                    let url = override_url.as_deref().unwrap_or(group_url.as_str());
-                    let _ = rt
-                        .probe_delay(&node_name, url, Duration::from_secs(5))
-                        .await;
-                }
+                rt.probe_health_round(override_url.as_deref()).await;
             }
         })
     }
@@ -628,6 +654,49 @@ impl ProxyRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn replacing_a_subscription_discards_queued_probes_for_reused_names() {
+        use cn_ir::clash::import_clash_yaml;
+        use tokio::net::TcpListener;
+
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let previous = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let next = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile = |members: &str, path: &str, second: &TcpListener| {
+            import_clash_yaml(&format!(
+                "proxies:\n  - {{name: a, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: b, type: socks5, server: 127.0.0.1, port: {}}}\nproxy-groups:\n  - {{name: auto, type: url-test, proxies: [{members}], url: 'http://127.0.0.1:8080/{path}', interval: 60}}\nrules: ['MATCH,auto']\n",
+                first.local_addr().unwrap().port(), second.local_addr().unwrap().port()
+            ))
+            .unwrap()
+        };
+        let rt = ProxyRuntime::from_profile(&profile("a, b", "old", &previous)).unwrap();
+        let round = rt.probe_health_round(None);
+        tokio::pin!(round);
+        let (pending, _) = tokio::select! {
+            result = first.accept() => result.unwrap(),
+            _ = &mut round => panic!("first proxy was never contacted"),
+        };
+        rt.reload_profile(&profile("b", "new", &next)).unwrap();
+        drop(pending);
+        tokio::select! {
+            _ = &mut round => (),
+            _ = previous.accept() => panic!("old schedule continued after replacement"),
+            _ = next.accept() => panic!("old schedule contacted new node b"),
+        }
+        let fresh = rt.probe_health_round(None);
+        tokio::pin!(fresh);
+        let (mut peer, _) = tokio::select! {
+            result = next.accept() => result.unwrap(),
+            _ = &mut fresh => panic!("new schedule did not contact node b"),
+        };
+        let mut greeting = [0; 3];
+        tokio::select! {
+            result = peer.read_exact(&mut greeting) => { result.unwrap(); },
+            _ = &mut fresh => panic!("new proxy handshake did not start"),
+        }
+        assert_eq!(greeting, [5, 1, 0]);
+    }
 
     #[test]
     fn parses_valid_exit_observations_and_redacts_non_ip_bodies() {
