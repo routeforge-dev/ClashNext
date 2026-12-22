@@ -114,6 +114,36 @@ rules: ['MATCH,pick']
 }
 
 #[test]
+fn failed_provider_does_not_starve_later_updates_or_erase_last_good_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_str().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    fs::write(&profile, "proxy-providers:\n  a: {type: file, path: a.yaml}\n  b: {type: file, path: b.yaml}\nproxy-groups:\n  - {name: pick, type: select, use: [a, b]}\nrules: ['MATCH,pick']\n").unwrap();
+    let profile = profile.to_str().unwrap();
+    let write = |file: &str, node: &str| {
+        fs::write(dir.path().join(file), format!("proxies: [{{name: {node}, type: http, server: 127.0.0.1, port: 8080}}]\n")).unwrap();
+    };
+    let update = ["sub", "update", "--profile", profile, "--state-dir", state];
+    let inspect = ["profile", "inspect", "--profile", profile, "--state-dir", state];
+    write("a.yaml", "first");
+    write("b.yaml", "second");
+    run(&update);
+    fs::write(dir.path().join("a.yaml"), "proxies: []\n# private-token").unwrap();
+    write("b.yaml", "replaced");
+    let partial = invoke(&update);
+    assert!(!partial.status.success());
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("a: invalid provider payload"));
+    let health = run(&["sub", "list", "--state-dir", state]);
+    assert_eq!(health["providers"][0]["health"], "stale");
+    assert_eq!(health["providers"][1]["health"], "ok");
+    assert_eq!(run(&inspect)["group_members"]["pick"], json!(["first", "replaced"]));
+    write("a.yaml", "recovered");
+    write("b.yaml", "not-selected");
+    run(&["sub", "update", "--profile", profile, "--state-dir", state, "--provider", "a"]);
+    assert_eq!(run(&inspect)["group_members"]["pick"], json!(["recovered", "replaced"]));
+}
+
+#[test]
 fn refresh_failure_preserves_last_success_until_valid_replacement() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

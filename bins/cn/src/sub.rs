@@ -10,7 +10,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Subcommand)]
@@ -126,18 +126,61 @@ pub(crate) fn run(action: Action) -> Result<Value, String> {
                 .build()
                 .map_err(|e| e.to_string())?;
             let mut rows = Vec::new();
+            let mut errors = Vec::new();
             for (name, spec) in &ir.proxy_providers {
                 if provider.as_ref().is_some_and(|s| s != name) {
                     continue;
                 }
-                let meta = rt
-                    .block_on(update(&state_dir, base, name, spec))
-                    .map_err(|e| format!("{name}: {e}"))?;
+                let meta = match rt.block_on(update(&state_dir, base, name, spec)) {
+                    Ok(meta) => meta,
+                    Err(e) => {
+                        errors.push(format!("{name}: {e}"));
+                        continue;
+                    }
+                };
                 let mut row = report(name, Some(&meta), None);
                 row["source"] = json!(redacted_source(spec));
                 rows.push(row);
             }
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
             Ok(json!({"providers":rows}))
+        }
+    }
+}
+
+struct ScheduledProvider {
+    name: String,
+    spec: ProxyProviderSpec,
+    failed_at: Option<Instant>,
+}
+
+impl ScheduledProvider {
+    fn refresh_due(
+        &mut self,
+        state: &Path,
+        base: &Path,
+        handle: &tokio::runtime::Handle,
+        clock: impl Fn() -> Instant,
+    ) -> bool {
+        let interval = self.spec.interval_secs;
+        if self.failed_at.is_some_and(|at| clock().duration_since(at).as_secs() < interval.min(60))
+            || Metadata::load(state, &self.name, &self.spec).is_some_and(|m| m.age() < interval)
+        {
+            return false;
+        }
+        match handle.block_on(update(state, base, &self.name, &self.spec)) {
+            Ok(_) => {
+                self.failed_at = None;
+                true
+            }
+            Err(e) => {
+                // Start the cooldown after the attempt, including a slow timeout.
+                self.failed_at = Some(clock());
+                eprintln!("cn: {}: {e}", self.name);
+                false
+            }
         }
     }
 }
@@ -152,40 +195,76 @@ pub(crate) async fn follow(
 ) {
     // Parsing and syncing caches must not stall the proxy's single-threaded reactor.
     let handle = tokio::runtime::Handle::current();
-    let providers = Arc::new(providers);
-    loop {
+    let mut schedule: Vec<_> = providers
+        .into_iter()
+        .filter(|(_, spec)| spec.interval_secs > 0)
+        .map(|(name, spec)| ScheduledProvider { name, spec, failed_at: None })
+        .collect();
+    while !schedule.is_empty() {
         let settings = settings.clone();
-        let (profile, state, runtime, providers, handle) = (
-            profile.clone(),
-            state.clone(),
-            runtime.clone(),
-            providers.clone(),
-            handle.clone(),
+        let (profile, state, runtime, handle) = (
+            profile.clone(), state.clone(), runtime.clone(), handle.clone(),
         );
-        let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let result = tokio::task::spawn_blocking(move || {
             let mut changed = false;
-            for (name, spec) in providers.iter() {
-                if spec.interval_secs == 0
-                    || Metadata::load(&state, name, spec)
-                        .is_some_and(|m| m.age() < spec.interval_secs)
-                {
-                    continue;
-                }
-                match handle.block_on(update(&state, profile_dir(&profile), name, spec)) {
-                    Ok(_) => changed = true,
-                    Err(e) => eprintln!("cn: {name}: {e}"),
-                }
+            for provider in &mut schedule {
+                changed |= provider.refresh_due(&state, profile_dir(&profile), &handle, Instant::now);
             }
             if changed {
-                let ir = super::settings::load(format, &profile, &state, &settings)?;
-                runtime.reload_profile(&ir).map_err(|e| e.to_string())?;
+                let result = super::settings::load(format, &profile, &state, &settings)
+                    .and_then(|ir| runtime.reload_profile(&ir).map_err(|e| e.to_string()));
+                if result.is_err() {
+                    eprintln!("cn: subscription reload failed; keeping previous profile");
+                }
             }
-            Ok(())
+            schedule
         })
         .await;
-        if !matches!(result, Ok(Ok(()))) {
-            eprintln!("cn: subscription reload failed; keeping previous profile");
-        }
+        let Ok(next) = result else {
+            eprintln!("cn: subscription worker stopped; keeping previous profile");
+            return;
+        };
+        schedule = next;
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_failure_waits_only_for_its_own_retry_window() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        for (interval, retry) in [(5, 5), (3600, 60)] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path();
+            let source = base.join("nodes.yaml");
+            let mut feed = ScheduledProvider {
+                name: "feed".to_owned(),
+                spec: serde_json::from_value(json!({
+                    "type": "file", "path": "nodes.yaml", "interval": interval
+                })).unwrap(),
+                failed_at: None,
+            };
+            let start = Instant::now();
+            let tick = |feed: &mut ScheduledProvider, secs| {
+                feed.refresh_due(base, base, rt.handle(), || start + Duration::from_secs(secs))
+            };
+            assert!(!tick(&mut feed, 0));
+            let failure = base.join("providers/feed.error");
+            assert!(failure.is_file());
+            fs::write(source, "proxies: [{name: recovered, type: http, server: 127.0.0.1, port: 8080}]").unwrap();
+            let mut other = ScheduledProvider {
+                name: "other".to_owned(), spec: feed.spec.clone(), failed_at: None,
+            };
+            assert!(tick(&mut other, 1));
+            assert!(!tick(&mut feed, retry - 1));
+            assert!(failure.is_file());
+            assert!(tick(&mut feed, retry));
+            assert!(!failure.exists());
+            let nodes = cn_ir::providers::Cache::load(base, "feed", &feed.spec).unwrap();
+            assert_eq!(nodes[0].name, "recovered");
+        }
     }
 }
