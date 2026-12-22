@@ -224,6 +224,54 @@ def exercise_managed_replacement(profile):
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
 
 
+def exercise_request_capture():
+    fixture.click('请求')
+    fixture.app('本地端口 / 请求摘要已关闭')
+    fixture.click('开启请求摘要')
+    fixture.click('取消')
+    fixture.app('本地端口 / 请求摘要已关闭')
+    fixture.click('开启请求摘要')
+    fixture.click('仅本次开启')
+    fixture.app('本地端口 / 仅本次已开启')
+    fixture.app('等待本次连接的新请求。')
+    summary = 'HTTP GET / HTTP 错误 400'
+
+    def send_request():
+        result = fixture.adb('shell', 'am', 'instrument', '-w', '-r', '-e', 'port', '21879', '-e', 'request', '1',
+                             fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.TrafficInstrumentation')
+        if 'INSTRUMENTATION_RESULT: traffic=loopback' not in result:
+            raise RuntimeError('Loopback request did not complete')
+        fixture.app(summary)
+
+    send_request()
+    fixture.click('HTTPS')
+    fixture.app('没有符合筛选条件的请求。')
+    fixture.click('HTTP')
+    fixture.click('未观测')
+    fixture.app('没有符合筛选条件的请求。')
+    fixture.click('HTTP 错误')
+    fixture.tap(fixture.app(summary))
+    fixture.app('请求详情 / 连接 #')
+    fixture.app('连接上传')
+    fixture.app('策略链（叶子在前） / DIRECT')
+    if any('private-sentinel' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Private request fields visible in details')
+    fixture.click('关闭详情')
+    fixture.click('HTTPS')
+    fixture.click('未观测')
+    fixture.app('没有符合筛选条件的请求。')
+    fixture.click('停止并清空')
+    fixture.app('本地端口 / 请求摘要已关闭')
+    fixture.click('开启请求摘要')
+    fixture.click('仅本次开启')
+    fixture.app('等待本次连接的新请求。')
+    # Either stale filter would hide the next plaintext, completed response.
+    send_request()
+    fixture.click('停止并清空')
+    fixture.app('本地端口 / 请求摘要已关闭')
+    print('private requests UI: consent, cancellation, filters, details and clearing verified', flush=True)
+
+
 def exercise_dns(scope):
     open_tools()
     fixture.click('DNS 查询与反查', scroll=True)
@@ -319,7 +367,7 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
+    for marker in ('private requests:', 'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
         entry = next((line for line in reversed(notes) if marker in line), None)
@@ -490,6 +538,7 @@ def main():
     click('首页')
     click('启动本地端口')
     app('HTTP / SOCKS5 · 127.0.0.1:21879')
+    exercise_request_capture()
     click('配置')
     click('本次会话重写')
     app('本次重写未启用')
@@ -571,6 +620,7 @@ def main():
     app('group_selected', scroll=True)
     click('请求')
     app('请求与实时连接')
+    app('VPN / 请求摘要已关闭')
     fixture.roundtrip()
     click('首页')
     app('本次连接分布 / 已分类')
