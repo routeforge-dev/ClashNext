@@ -169,7 +169,8 @@ public sealed partial class MainWindow
     private static bool Lossy(Exception error) => error is InvalidDataException && error.Message == LossyRefusal;
 
     private async Task<bool> Preview(string path, bool owned = false, Func<string, Task<bool>>? confirm = null,
-        bool editing = false, SubscriptionReview? subscription = null, string? restoredRevision = null)
+        bool editing = false, SubscriptionReview? subscription = null, string? restoredRevision = null,
+        string? compareWith = null, System.Action<string>? publishSync = null)
     {
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         RequireDnsReviewed();
@@ -183,9 +184,10 @@ public sealed partial class MainWindow
         if ((string?)check["status"] != "ok") throw new InvalidDataException();
         var counts = check["counts"];
         string summary = $"{Format(path)} · {Number(counts?["nodes"])} 个节点 · {Number(counts?["groups"])} 个组 · {Number(counts?["rules"])} 条规则";
-        if (profilePath != null && restoredRevision == null)
+        var original = compareWith ?? profilePath;
+        if (original != null && restoredRevision == null)
         {
-            var diff = await Tool("profile", "diff", "--old", profilePath, "--new", path, "--old-format", Format(profilePath), "--new-format", Format(path), "--json");
+            var diff = await Tool("profile", "diff", "--old", original, "--new", path, "--old-format", Format(original), "--new-format", Format(path), "--json");
             if ((string?)diff["status"] != "ok") throw new InvalidDataException();
             if ((string?)diff["old_mode"] != (string?)diff["new_mode"])
                 summary += $"\n路由模式 {diff["old_mode"]} → {diff["new_mode"]}";
@@ -195,11 +197,19 @@ public sealed partial class MainWindow
                     if (settings[key] is JsonArray { Count: 2 } change)
                         summary += $"\n{label} {change[0]} → {change[1]}";
             summary += $"\n节点 +{diff["nodes"]!["added"]!.AsArray().Count} / −{diff["nodes"]!["removed"]!.AsArray().Count} · 规则 {Number(diff["rules"]?["old_count"])} → {Number(diff["rules"]?["new_count"])}";
+            if (publishSync != null)
+            {
+                // Equal counts can hide a changed rule target or a reordered policy.
+                string rules = (bool?)diff["rules"]?["order_changed"] == true ? "顺序已变" :
+                    (bool?)diff["rules"]?["equal"] == true ? "内容相同" : "内容已变";
+                summary += $"（{rules}）\n修改节点 {diff["nodes"]!["changed"]!.AsArray().Count} · " +
+                    $"组 +{diff["groups"]!["added"]!.AsArray().Count} / −{diff["groups"]!["removed"]!.AsArray().Count} / 修改 {diff["groups"]!["changed"]!.AsArray().Count}";
+            }
         }
         var composed = await ComposeDns(path, dns.Encode());
         if (restoredRevision == null && !await (confirm ?? ConfirmProfile)(summary + "\n" + composed.Description)) return false;
         var inherited = editing ? managedBase : null;
-        await PickProfile(path, requiredHash: restoredRevision, subscription: subscription, editing: editing);
+        await PickProfile(path, requiredHash: restoredRevision, subscription: subscription, editing: editing, publishSync: publishSync);
         reviewedDns = composed;
         if (inherited != null && !IsManaged(path))
         {

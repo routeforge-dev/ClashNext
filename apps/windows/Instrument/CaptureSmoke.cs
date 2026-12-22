@@ -28,6 +28,7 @@ public sealed partial class MainWindow
                 "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => throw new ArgumentException()
             };
             await PickProfile(args[2]);
+            await ExerciseSyncReview(args[2], theme);
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2], theme, commit, output);
