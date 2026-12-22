@@ -197,7 +197,7 @@ final class SourceEditTests: XCTestCase {
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
         await store.startLocalRuntime()
-        let before = store.snapshot
+        XCTAssertNotNil(store.snapshot?.routingMode)
         let savedDNS = await store.saveSettings { $0.ipv6 = false }
         XCTAssertTrue(savedDNS, store.settingsFeedback)
         let savedMode = await store.saveRoutingMode(.direct)
@@ -213,8 +213,18 @@ final class SourceEditTests: XCTestCase {
         XCTAssertFalse(store.settingsPending)
         XCTAssertEqual(store.runtimeSettings.ipv6, false)
         await store.stopLocalRuntime()
+    }
 
-        let data = try JSONEncoder().encode(XCTUnwrap(before))
+    func testRoutingModeRejectsInvalidLiveSnapshots() throws {
+        let source = Data(SampleProfiles.primaryClashYAML.utf8)
+        var handle = source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            cn_tun_open(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, nil, 0, 1500, 1)
+        }
+        defer { _ = cn_tun_close(&handle) }
+        let raw = try XCTUnwrap(cn_tun_snapshot_json(handle))
+        defer { cn_json_free(raw) }
+        let data = Data(bytes: raw, count: strlen(raw))
+        XCTAssertNotNil(try JSONDecoder().decode(RuntimeSnapshotV2.self, from: data).routingMode)
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         for (key, badValue) in [("mode", "unknown"), ("origin", "offline_profile"), ("status", "error")] {
             let original = fields.updateValue(badValue, forKey: key)
