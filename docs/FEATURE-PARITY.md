@@ -21,6 +21,9 @@ Use one private `--state-dir DIR` for `cn sub update --profile P`, `cn sub list`
 Sources: [importers and overlays](../crates/cn-ir/src), [rule compiler](../crates/cn-rules/src/cnrb.rs), [runtime queries](../crates/cn-dataplane/src/runtime.rs), [provider cache](../crates/cn-client/src/providers.rs), [refresh loop](../bins/cn/src/sub.rs), [module CLI](../bins/cn/src/module.rs).
 
 `cn sub list` reports `health` offline: `ok` after a successful update, `stale` when a refresh failed but the same source has a previous cache, or `failed` when no matching cache is available. `last_success_at` and `last_error_at` are Unix seconds or null. `last_error` is `network`, `timeout`, `http`, `file`, `too_large`, `invalid_payload` or `storage`, never a URL or response body. A failed refresh leaves the old payload in place. Retry with `cn sub update --profile P --state-dir DIR --provider NAME`; a successful manual or scheduled refresh clears the error.
+
+A bulk `cn sub update` tries every provider, keeps successful replacements and exits nonzero if any failed. Use `cn sub list` to check each result. During `--refresh-providers`, a failed source waits for its interval (at most 60 seconds) before the next automatic attempt. The delay applies only to that source in the current session. A manual update can retry immediately.
+
 ## F2. Connection, takeover and routing mode
 
 The primary connection action uses the selected takeover method. **Takeover** determines which traffic reaches the engine. **Routing mode** (`rule`, `global`, `direct`) determines what the engine does with it. The [v3 snapshot](CLIENT-CONTRACT.md) separates `takeover.available`, active `takeover.mode`, actual `listen_addr` and routing `mode`. A request to connect is not proof of takeover. Older v2 snapshots do not establish capability availability.
