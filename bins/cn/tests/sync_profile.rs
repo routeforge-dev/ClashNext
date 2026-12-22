@@ -169,6 +169,100 @@ async fn webdav_two_devices() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s3_two_devices_recover_after_offline_and_keep_independent_baselines() {
+    use serde_json::Value;
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut body = Vec::new();
+        let mut version = 0;
+        // Drop both attempts at the first read after divergence, then allow an explicit retry.
+        let requests = ["GET", "PUT", "GET", "GET", "PUT", "GET", "GET", "GET", "GET", "GET", "PUT", "GET"];
+        for (index, method) in requests.into_iter().enumerate() {
+            let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut head).await.unwrap(), 0);
+            }
+            assert!(head.starts_with(&format!("{method} /devices/selected.cns HTTP/1.1\r\n")));
+            assert!(head.contains("Credential=EXAMPLEACCESSID/"));
+            if matches!(index, 5 | 6) { continue; }
+            if method == "PUT" {
+                if version == 0 {
+                    assert!(head.contains("If-None-Match: *\r\n"));
+                } else {
+                    assert!(head.contains(&format!("If-Match: \"v{version}\"\r\n")));
+                }
+                let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: "))
+                    .unwrap().parse().unwrap();
+                body.resize(length, 0);
+                stream.read_exact(&mut body).await.unwrap();
+                assert!(body.starts_with(b"CNS1"));
+                assert!(!body.windows(10).any(|w| w == b"mixed-port"));
+                version += 1;
+            }
+            let content = if method == "GET" { body.as_slice() } else { &[] };
+            let code = if version == 0 { 404 } else { 200 };
+            stream.write_all(format!("HTTP/1.1 {code} Response\r\nETag: \"v{version}\"\r\nContent-Length: {}\r\n\r\n", content.len()).as_bytes()).await.unwrap();
+            stream.write_all(content).await.unwrap();
+        }
+        version
+    });
+    let run = |device: &tempfile::TempDir, action: &str, ok: bool| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cn"))
+            .args(["sync", "s3", action, "--profile", "selected.yaml", "--endpoint", &endpoint,
+                "--region", "us-east-1", "--bucket", "devices", "--key", "selected.cns", "--path-style"])
+            .current_dir(device.path())
+            .env("CN_SYNC_PASSWORD", "local-vault-passphrase")
+            .env("AWS_ACCESS_KEY_ID", "EXAMPLEACCESSID")
+            .env("AWS_SECRET_ACCESS_KEY", "example-s3-secret")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for private in ["local-vault-passphrase", "EXAMPLEACCESSID", "example-s3-secret", "mixed-port", "Signature="] {
+            assert!(!stdout.contains(private) && !stderr.contains(private));
+        }
+        assert_eq!(output.status.success(), ok, "{stderr}");
+        if ok { serde_json::from_slice::<Value>(&output.stdout).unwrap()["status"].as_str().unwrap().to_owned() }
+        else { stderr.into_owned() }
+    };
+    let left = a.path().join("selected.yaml");
+    let right = b.path().join("selected.yaml");
+    let state = b.path().join("selected.yaml.sync.json");
+    let first = b"mixed-port: 7301\n";
+    let second = b"mixed-port: 7302\n";
+    let edits = b"mixed-port: 7303\n";
+    fs::write(&left, first).unwrap();
+    fs::write(a.path().join("local-settings.json"), b"private-machine-settings").unwrap();
+    assert_eq!(run(&a, "push", true), "pushed");
+    assert_eq!(run(&b, "pull", true), "pulled");
+    assert_eq!(fs::read(&right).unwrap(), first);
+    assert!(!b.path().join("local-settings.json").exists());
+    let v1 = fs::read(&state).unwrap();
+    fs::write(&left, second).unwrap();
+    fs::write(&right, edits).unwrap();
+    assert_eq!(run(&a, "push", true), "pushed");
+    assert!(run(&b, "push", false).contains("sync I/O failed"));
+    assert_eq!(fs::read(&right).unwrap(), edits);
+    assert_eq!(fs::read(&state).unwrap(), v1);
+    assert!(run(&b, "push", false).contains("sync conflict:"));
+    assert_eq!(fs::read(&right).unwrap(), edits);
+    assert_eq!(fs::read(&state).unwrap(), v1);
+    let reviewed = b.path().join("selected.remote-v2.yaml");
+    assert_eq!(fs::read(&reviewed).unwrap(), second);
+    fs::copy(&reviewed, &right).unwrap();
+    assert_eq!(run(&b, "pull", true), "pulled");
+    fs::write(&right, edits).unwrap();
+    assert_eq!(run(&b, "push", true), "pushed");
+    assert_eq!(run(&a, "pull", true), "pulled");
+    assert_eq!(fs::read(&left).unwrap(), edits);
+    assert_eq!(fs::read(a.path().join("selected.yaml.bak")).unwrap(), second);
+    assert_eq!(server.await.unwrap(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_refuses_blind_writes_recovers_race_and_reconciles_lost_ack() {
     const PASSWORD: &str = "s3-vault-passphrase";
     const ACCESS: &str = "EXAMPLEACCESSID";
