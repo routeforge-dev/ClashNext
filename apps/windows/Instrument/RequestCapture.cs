@@ -172,6 +172,9 @@ public sealed partial class MainWindow
     private void ResizeRequests(object sender, SizeChangedEventArgs e)
     {
         bool narrow = e.NewSize.Width < 570;
+        // A wrapped reason or changing counters can resize the row. Only a
+        // width breakpoint change requires laying out the columns again.
+        if (Grid.GetRow(RequestDetail) == (narrow ? 1 : 0)) return;
         RequestTrack.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         RequestGrid.ColumnSpacing = narrow ? 0 : 16;
         Grid.SetColumn(RequestDetail, narrow ? 0 : 1);
