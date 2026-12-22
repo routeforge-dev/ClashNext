@@ -450,6 +450,7 @@ def private_requests(stream, log):
     assert not stopped["capabilities"]["requests"] and not stopped.get("requests")
     assert not snapshot(stream, b"+").get("requests")
     assert not snapshot(stream, b"-")["capabilities"]["requests"]
+    print("Private TUN requests: consent, 404 metadata, anonymous chain, stop and re-grant verified", flush=True)
 
 
 def connect(uid=UID, gid=GID):

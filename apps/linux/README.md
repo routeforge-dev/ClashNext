@@ -66,6 +66,10 @@ The unit starts `--headless` on `127.0.0.1` using the merged mixed port (default
 
 ## Optional per-user TUN (增强模式)
 
+Upgrade the desktop and the system TUN worker together. The private socket now
+uses `CNT4` for per-session request controls; mismatched versions refuse to connect.
+Request summaries start off, are kept in memory only, and are cleared on stop.
+
 Use a verified package on Ubuntu 24.04 with systemd, `/usr/sbin/ip` (iproute2), IPv6 and `/dev/net/tun`. Install the **system** units separately from the user service. From the extracted package, as the intended desktop user:
 
 ```sh
