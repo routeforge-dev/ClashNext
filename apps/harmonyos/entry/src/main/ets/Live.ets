@@ -1,4 +1,5 @@
 import { DnsRequest } from './DnsQuery';
+import { probeState } from './HealthProbes';
 import { LiveReadback } from './DnsSettings';
 import { SelectedGroup } from './SourceEdit';
 import { CaptureCapabilities, CaptureSnapshot, captureState } from './RequestCapture';
@@ -35,6 +36,7 @@ export interface View extends LiveReadback {
   sourceRevision?: string;
   classified?: number[];
   requestCapture?: boolean;
+  healthProbes?: boolean;
   session: string; sampled: number; groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
@@ -44,6 +46,7 @@ interface RawNode { exit_observation: Exit | null; protocol: string; probe_rtt_m
 interface Takeover { tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[] }
 interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
 export interface RuntimeCapabilities extends CaptureCapabilities {
+  health_probes?: boolean;
   takeover: TakeoverCapabilities; modules: boolean; rewrite: boolean;
   scripts: boolean; mitm: boolean; subscriptions: boolean; traffic_history: boolean; path_probe: boolean;
 }
@@ -88,6 +91,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
     s.counts.rejected_connections ?? -1];
   if (classifiedTotal(values) > 0) view.classified = values;
   view.requestCapture = captureState(s);
+  view.healthProbes = probeState(s.schema_version, s.capabilities);
   return view;
 }
 

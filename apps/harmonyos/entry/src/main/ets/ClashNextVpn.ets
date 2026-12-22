@@ -12,6 +12,7 @@ import { CardPublisher } from './form/CardPublisher';
 import util from '@ohos.util';
 import { COMMAND, Command, LIVE, fresh, Snapshot, describeRoute, project } from './Live';
 import { READ_CAPTURE, REQUEST_REPLY, requestReply, START_CAPTURE, STOP_CAPTURE } from './RequestCapture';
+import { START_PROBES, STOP_PROBES } from './HealthProbes';
 
 export default class ClashNextVpn extends VpnExtensionAbility {
   private session: string = util.generateRandomUUID();
@@ -159,6 +160,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       if (cmd.op === START_CAPTURE || cmd.op === STOP_CAPTURE) {
         this.clearRequestReply();
         reply = core.setRequestCapture(cmd.op === START_CAPTURE) ? '' : '请求观测切换被拒绝。';
+      } else if (cmd.op === START_PROBES || cmd.op === STOP_PROBES) {
+        reply = core.setHealthProbes(cmd.op === START_PROBES) ? '' : '定期测速切换被拒绝。';
       } else if (cmd.op === 'select') {
         if (core.selectGroup(cmd.group, cmd.member)) {
           checkedSelection(this.checkedSnapshot().groups[cmd.group], cmd.group, cmd.member);

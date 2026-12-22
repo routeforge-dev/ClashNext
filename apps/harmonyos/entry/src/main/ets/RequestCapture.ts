@@ -16,6 +16,7 @@ export interface RequestSample {
   protocol: string;
   method?: string | null;
   status?: number | null;
+  failure?: string | null;
   upload: number;
   download: number;
   rule: string;
@@ -63,10 +64,12 @@ function summaries(samples?: RequestSample[]): RequestSample[] {
     const status = r.status;
     const validChain = Array.isArray(r.chains) && r.chains.length <= 64 && r.chains.every((hop: string): boolean =>
       typeof hop === 'string' && /^(DIRECT|REJECT|(NODE|GROUP)-[0-9a-f]{8})$/.test(hop));
-    rows.push({ seq: r.seq, unix_ms: r.unix_ms, connection_id: r.connection_id, protocol: r.protocol,
+    const row: RequestSample = { seq: r.seq, unix_ms: r.unix_ms, connection_id: r.connection_id, protocol: r.protocol,
       method: typeof r.method === 'string' && METHODS.includes(r.method) ? r.method : null,
       status: typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 999 ? status : null,
-      upload: r.upload, download: r.download, rule: ruleLabel(r.rule), chains: validChain ? r.chains : [] });
+      upload: r.upload, download: r.download, rule: ruleLabel(r.rule), chains: validChain ? r.chains : [] };
+    if ((status === undefined || status === null) && transportReason(r.failure)) row.failure = r.failure;
+    rows.push(row);
   }
   return rows;
 }
@@ -82,8 +85,36 @@ export function requestStatus(row: RequestSample): string {
   return (status >= 400 ? 'HTTP 错误 ' : '已观测 ') + status;
 }
 
+function transportReason(failure?: string | null): string {
+  switch (failure) {
+    case 'upstream_reset': return '上游连接重置';
+    case 'upstream_timeout': return '上游连接超时';
+    case 'upstream_io': return '上游传输错误';
+    default: return '';
+  }
+}
+
+function requestReason(row: RequestSample): string {
+  const status = row.status;
+  if (status === null || status === undefined) return transportReason(row.failure);
+  switch (status) {
+    case 400: return '请求无效';
+    case 401: return '需要认证';
+    case 403: return '拒绝访问';
+    case 404: return '未找到';
+    case 429: return '请求过多';
+    case 500: return '服务端错误';
+    case 502: return '网关错误';
+    case 503: return '服务暂不可用';
+    case 504: return '网关超时';
+    default: return status >= 400 && status < 500 ? '客户端请求错误' :
+      status >= 500 && status < 600 ? '服务端错误' : '';
+  }
+}
+
 export function requestDetail(row: RequestSample): string {
-  return `连接 #${row.connection_id} / ${requestStatus(row)}\n连接上传 ${row.upload} B / 下载 ${row.download} B\n` +
+  const reason = requestReason(row);
+  return `连接 #${row.connection_id} / ${requestStatus(row)}${reason ? ' ' + reason : ''}\n连接上传 ${row.upload} B / 下载 ${row.download} B\n` +
     `规则 / ${row.rule || '未观测'}\n策略链（叶子在前） / ${row.chains.join(' ← ') || '未观测'}`;
 }
 
