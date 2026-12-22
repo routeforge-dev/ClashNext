@@ -290,7 +290,7 @@
               <StackPanel Spacing="8">
                 <TextBlock Text="// PROFILE SYNC" Style="{StaticResource Eyebrow}"/>
                 <TextBlock Text="手动同步" Style="{StaticResource Section}"/>
-                <TextBlock Text="仅 Clash YAML · 本机私有副本为明文，远端加密。拉取后待审阅。" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                <TextBlock Text="断开后仅同步已审阅的 Clash YAML。远端加密，本机副本为明文。请勿在配置或注释中存放密钥。本机覆写与接管权限不同步。" Style="{StaticResource Caption}"/>
                 <StackPanel x:Name="SyncFields" Spacing="8">
                   <ComboBox x:Name="SyncProvider" SelectedIndex="0" SelectionChanged="SyncProviderChanged" Header="存储服务">
                     <ComboBoxItem Content="WebDAV"/><ComboBoxItem Content="S3"/>
@@ -306,13 +306,20 @@
                   </StackPanel>
                   <PasswordBox x:Name="StorageSecret" Header="WebDAV 密码 / S3 Secret Access Key"/>
                   <PasswordBox x:Name="VaultPassword" Header="同步加密口令"/>
+                  <TextBlock Text="每次联网操作后清空密码和密钥。发生冲突时请对照远端，不会自动合并。" Style="{StaticResource Caption}"/>
                   <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="副本状态" Tag="status" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                    <Button Content="检查状态" Tag="status" Style="{StaticResource CutButton}" Click="ManualSync"/>
                     <Button Content="推送当前配置" Tag="push" Style="{StaticResource CutButton}" Click="ManualSync"/>
-                    <Button Content="拉取并审阅" Tag="pull" Style="{StaticResource CutButton}" Click="ManualSync"/>
                   </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="拉取并审阅…" Tag="pull" Style="{StaticResource PrimaryButton}" Click="ManualSync"/>
+                    <Button x:Name="SyncCompare" Content="对照远端…" Tag="compare" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                  </StackPanel>
+                  <Button x:Name="SyncUndo" Content="离线撤销上次采用…" Tag="undo" Style="{StaticResource CutButton}" Click="ManualSync"/>
+                  <TextBlock Text="离线撤销只需填写相同目标（WebDAV 还需用户名），不回退远端。" Style="{StaticResource Caption}"/>
+                  <Button x:Name="SyncRetry" Visibility="Collapsed" Style="{StaticResource CutButton}" Click="ManualSync" Tag="retry"/>
                 </StackPanel>
-                <TextBlock x:Name="SyncReport" Text="尚未同步" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="SyncReport" Text="尚未同步" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </Border>
           </StackPanel>
