@@ -52,6 +52,26 @@ impl Scope {
             Kind::Sample => "sample", Kind::Subscription => "subscription", Kind::Session => return Ok(Self::session()),
         };
         let source = source.map(fs::canonicalize).transpose().map_err(|_| "无法确认配置来源。")?;
+        Self::named(kind, namespace, source, dir)
+    }
+
+    // Keep the original per-target pin identity, even before the first pull.
+    // Sync checks its own atomic snapshot rather than a mutable input file.
+    pub(crate) fn sync_target(dir: &Path, slot: &Path) -> Result<Self, &'static str> {
+        let source = slot.canonicalize().map_err(|_| UNAVAILABLE)?.join("profile.yaml");
+        let mut scope = Self::named(Kind::Subscription, "subscription", Some(source), dir)?;
+        scope.source = None;
+        Ok(scope)
+    }
+
+    pub(crate) fn check_source(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        if self.source.is_some() && self.read_source()?.as_slice() != bytes {
+            return Err("来源文件已变化，请重新载入后同步。");
+        }
+        Ok(())
+    }
+
+    fn named(kind: Kind, namespace: &str, source: Option<PathBuf>, dir: &Path) -> Result<Self, &'static str> {
         let mut hash = Sha256::new();
         hash.update(namespace.as_bytes());
         hash.update([0]);

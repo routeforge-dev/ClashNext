@@ -158,7 +158,7 @@ impl Settings {
         Self::read(&path()?)
     }
 
-    fn read(path: &Path) -> Result<Self, &'static str> {
+    pub(crate) fn read(path: &Path) -> Result<Self, &'static str> {
         let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
