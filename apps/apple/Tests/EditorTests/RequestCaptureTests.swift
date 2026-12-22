@@ -36,7 +36,7 @@ final class RequestCaptureTests: XCTestCase {
         XCTAssertEqual(row.outcome, .error)
         XCTAssertGreaterThan(row.connection_id, 0)
         XCTAssertGreaterThan(row.upload, 0)
-        XCTAssertGreaterThan(row.download, 0)
+        XCTAssertEqual(row.download, UInt64(Self.response.utf8.count))
         XCTAssertEqual(row.rule, "MATCH[0]")
         XCTAssertEqual(row.chains, ["DIRECT"])
         let diagnostics = store.redactedDiagnosticsString()
@@ -134,8 +134,7 @@ final class RequestCaptureTests: XCTestCase {
         XCTAssertTrue(RequestFilter(scheme: .https, outcome: .error).recent(rows).isEmpty)
     }
 
-    // Synchronous loopback only. Wait for the proxied head before returning a
-    // real HTTP error so the readback includes both directions of the exchange.
+    private static let response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     private static func exchange(port: UInt16) throws {
         func address(_ port: UInt16) -> sockaddr_in {
             var value = sockaddr_in()
@@ -197,7 +196,13 @@ final class RequestCaptureTests: XCTestCase {
         guard upstream >= 0 else { throw POSIXError(.EIO) }
         defer { Darwin.close(upstream) }
         XCTAssertTrue(try head(upstream).contains("/private-test"))
-        try send(upstream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        XCTAssertTrue(try head(client).hasPrefix("HTTP/1.1 404 "))
+        try send(upstream, response)
+        guard Darwin.shutdown(upstream, Int32(SHUT_WR)) == 0 else { throw POSIXError(.EIO) }
+        XCTAssertEqual(try head(client), response)
+        // The socket may deliver bytes before the relay has accounted for its write.
+        // Forwarded EOF comes after that write and its counter update.
+        try readable(client)
+        var extra: UInt8 = 0
+        XCTAssertEqual(Darwin.recv(client, &extra, 1, 0), 0)
     }
 }
