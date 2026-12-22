@@ -21,7 +21,7 @@ const FAMILIES: [(&str, &str, &str); 2] = [
     ("-4", "192.0.2.2/32", "198.51.100.1"),
     ("-6", "2001:2:0:1::2/128", "2001:db8::1"),
 ];
-pub const VERSION: &[u8; 4] = b"CNT3";
+pub const VERSION: &[u8; 4] = b"CNT4";
 pub const QUERY_LIMIT: usize = 2048;
 pub const REPORT_LIMIT: usize = 256 * 1024;
 pub const SETTINGS_LIMIT: usize = 1024 * 1024;
@@ -405,6 +405,7 @@ fn pump(mut routes: Routes, engine: UserspaceTunEngine, control: &mut UnixStream
             match command[0] {
                 b'X' => return Ok(()),
                 b'S' => (),
+                b'+' | b'-' => runtime.set_private_request_capture(command[0] == b'+'),
                 b'Q' => query = Some(start_query(control.try_clone()?, runtime.clone())),
                 b'R' => runtime.set_routing_mode(RoutingMode::Rule),
                 b'G' => runtime.set_routing_mode(RoutingMode::Global),

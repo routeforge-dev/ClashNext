@@ -28,9 +28,11 @@ impl Listener {
             loop {
                 if let Some(server) = next.take() {
                     let _ = tx.send(server.local_addr().map(Some).map_err(|e| e.to_string()));
+                    let runtime = server.runtime().clone();
                     let result = server
                         .serve(async { while let Some(Some(_)) = rx.recv().await {} })
                         .await;
+                    runtime.set_private_request_capture(false);
                     let _ = tx.send(result.map(|_| None).map_err(|e| e.to_string()));
                 }
                 match rx.recv().await {
@@ -51,6 +53,30 @@ impl Listener {
         });
         Ok(Self { commands, state, explicit })
     }
+}
+
+#[test]
+fn reconnecting_the_same_runtime_never_inherits_request_capture() {
+    let executor = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    executor.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let ir = crate::profile::parse("clash", crate::profile::DEFAULT).unwrap();
+            let runtime = ProxyRuntime::from_profile(&ir).unwrap();
+            let mut listener = Listener::new(&executor, None, None, None).unwrap();
+            for _ in 0..2 {
+                listener.commands.send(Some((runtime.clone(), 0))).await.unwrap();
+                listener.state.changed().await.unwrap();
+                let sample = runtime.snapshot_v2_typed(false);
+                assert!(sample.takeover.proxy_listening && !sample.capabilities.requests);
+                runtime.set_private_request_capture(true);
+                assert!(runtime.snapshot_v2_typed(false).capabilities.requests);
+                listener.commands.send(None).await.unwrap();
+                listener.state.changed().await.unwrap();
+                let stopped = runtime.snapshot_v2_typed(false);
+                assert!(!stopped.takeover.proxy_listening && !stopped.capabilities.requests);
+            }
+        }).await.unwrap();
+    });
 }
 
 #[tokio::test]

@@ -19,6 +19,7 @@ pub fn installed() -> bool {
 }
 
 pub enum Command {
+    Capture(bool),
     Mode(RoutingMode),
     Select(String, String),
     Query(String, &'static str, oneshot::Sender<serde_json::Value>),
@@ -40,9 +41,39 @@ fn publish(latest: &mut Option<Sample>, snapshot: RuntimeSnapshotV2, requested: 
     *latest = Some(Sample { snapshot, mode_reply, selection_reply });
 }
 
+// A poll or DNS reply already in flight is not a capture acknowledgement.
+// Keep coalescing policy replies, but discard rows across the command barrier.
+#[derive(Default)]
+struct Inbox {
+    latest: Option<Sample>,
+    waiting: Option<bool>,
+}
+
+impl Inbox {
+    fn wait_for(&mut self, enabled: bool) {
+        self.waiting = Some(enabled);
+        if let Some(sample) = &mut self.latest { sample.snapshot.requests.clear(); }
+    }
+
+    fn receive(&mut self, mut snapshot: RuntimeSnapshotV2, capture: Option<bool>,
+               mode: Option<RoutingMode>, selection: Option<(String, String)>) -> io::Result<()> {
+        if capture.is_some_and(|expected| expected != snapshot.capabilities.requests) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if capture == self.waiting { self.waiting = None; }
+        if self.waiting.is_some() || !snapshot.capabilities.requests { snapshot.requests.clear(); }
+        publish(&mut self.latest, snapshot, mode, selection);
+        Ok(())
+    }
+
+    fn take(&mut self) -> Option<Sample> {
+        if self.waiting.is_some() { None } else { self.latest.take() }
+    }
+}
+
 pub struct Session {
     tx: mpsc::SyncSender<Command>,
-    latest: Arc<Mutex<Option<Sample>>>,
+    latest: Arc<Mutex<Inbox>>,
     failure: mpsc::Receiver<&'static str>,
     socket: UnixStream,
 }
@@ -97,7 +128,7 @@ impl Session {
         let bytes = config.bytes.clone();
         let mtu = config.mtu;
         let (tx, rx) = mpsc::sync_channel(16);
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(Inbox::default()));
         let updates = latest.clone();
         let (failed, failure) = mpsc::channel();
         std::thread::Builder::new().name("cn-tun-client".into()).spawn(move || {
@@ -113,6 +144,7 @@ impl Session {
                 write_frame(&mut io, &bytes, cn_client::MAX_PROFILE_BYTES)?;
                 write_frame(&mut io, &serde_json::to_vec(&(mode, &groups, mtu))?, SETTINGS_LIMIT)?;
                 let mut first = true;
+                let mut capture = None;
                 let mut requested = None;
                 let mut selection = None;
                 loop {
@@ -121,6 +153,10 @@ impl Session {
                         note = error;
                         io::ErrorKind::InvalidData
                     })?;
+                    if first && (value.capabilities.requests || !value.requests.is_empty()) {
+                        note = "增强模式初始隐私状态异常，已断开。";
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                     if first && (value.mode != cn_client::routing_mode_slug(mode) || groups.iter().any(|(g, m)| {
                         !crate::pins::matches_current(&value, g, m)
                     })) {
@@ -129,8 +165,12 @@ impl Session {
                     }
                     first = false;
                     note = "增强模式服务连接中断，请检查服务和路由。";
-                    publish(&mut updates.lock().unwrap(), value, requested.take(), selection.take());
+                    updates.lock().unwrap().receive(value, capture.take(), requested.take(), selection.take())?;
                     match rx.recv_timeout(Duration::from_millis(500)) {
+                        Ok(Command::Capture(enabled)) => {
+                            capture = Some(enabled);
+                            io.write_all(if enabled { b"+" } else { b"-" })?;
+                        }
                         Ok(Command::Mode(m)) => {
                             requested = Some(m);
                             io.write_all(match m {
@@ -167,7 +207,16 @@ impl Session {
             Err(mpsc::TryRecvError::Empty) => Ok(sample),
         }
     }
-    pub fn send(&self, command: Command) -> bool { self.tx.try_send(command).is_ok() }
+    pub fn send(&self, command: Command) -> bool {
+        if let Command::Capture(enabled) = command {
+            let mut inbox = self.latest.lock().unwrap();
+            if self.tx.try_send(command).is_err() { return false; }
+            inbox.wait_for(enabled);
+            true
+        } else {
+            self.tx.try_send(command).is_ok()
+        }
+    }
 }
 
 impl Drop for Session {
@@ -223,6 +272,29 @@ mod tests {
         assert_eq!(latest.take().unwrap().selection_reply, Some(true));
         publish(&mut latest, runtime.snapshot_v2_typed(true), None, None);
         assert_eq!(latest.unwrap().selection_reply, None);
+    }
+
+    #[tokio::test]
+    async fn stop_supersedes_an_inflight_start_and_does_not_lose_policy_replies() {
+        let ir = crate::profile::parse("clash", crate::profile::DEFAULT).unwrap();
+        let runtime = cn_dataplane::runtime::ProxyRuntime::from_profile(&ir).unwrap();
+        let poll = || runtime.snapshot_v2_typed(true);
+        let mut inbox = Inbox::default();
+        inbox.wait_for(true);
+        inbox.receive(poll(), None, Some(RoutingMode::Rule), None).unwrap();
+        assert!(inbox.take().is_none());
+        inbox.wait_for(false);
+        runtime.set_private_request_capture(true);
+        inbox.receive(poll(), Some(true), None, None).unwrap();
+        inbox.receive(poll(), None, None, None).unwrap();
+        assert!(inbox.take().is_none());
+        assert!(inbox.receive(poll(), Some(false), None, None).is_err());
+        runtime.set_private_request_capture(false);
+        inbox.receive(poll(), Some(false), None, None).unwrap();
+        inbox.receive(poll(), None, None, None).unwrap();
+        let ready = inbox.take().unwrap();
+        assert_eq!(ready.mode_reply, Some(true));
+        assert!(!ready.snapshot.capabilities.requests);
     }
 
     #[test]
