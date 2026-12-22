@@ -134,6 +134,22 @@ function validScalar(key: string, value: string): boolean {
 interface RuleCounts {
   old_count: number;
   new_count: number;
+  equal?: boolean;
+  order_changed?: boolean;
+}
+
+interface ChangeSet {
+  added: Object[];
+  removed: Object[];
+  changed: Object[];
+}
+
+function changeSummary(label: string, items?: ChangeSet): string {
+  if (items === undefined) return '';
+  if (!items || !Array.isArray(items.added) || !Array.isArray(items.removed) || !Array.isArray(items.changed)) {
+    throw new Error('invalid diff');
+  }
+  return `\n${label}：新增 ${items.added.length} / 移除 ${items.removed.length} / 修改 ${items.changed.length}`;
 }
 
 interface Comparison {
@@ -143,6 +159,8 @@ interface Comparison {
   old_mode: string;
   new_mode: string;
   rules: RuleCounts;
+  nodes?: ChangeSet;
+  groups?: ChangeSet;
   setting_changes?: Record<string, string[]>;
 }
 
@@ -931,6 +949,9 @@ export class SourceEdit {
       throw new Error('invalid diff');
     }
     let summary = `模式 ${result.old_mode} → ${result.new_mode} · 规则 ${result.rules.old_count} → ${result.rules.new_count}`;
+    if (result.rules.order_changed) summary += '（顺序改变）';
+    else if (result.rules.equal === false) summary += '（内容改变）';
+    summary += changeSummary('策略组', result.groups) + changeSummary('节点', result.nodes);
     const changes = result.setting_changes;
     if (changes !== undefined) {
       if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error('invalid diff');
