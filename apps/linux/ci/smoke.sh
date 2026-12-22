@@ -175,10 +175,13 @@ for theme in light dark; do
   "$binary" "${args[@]}" &
   pid=$!
   trap 'kill "$pid" 2>/dev/null || true' EXIT
-  window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$pid" --name 'ClashNext' | head -n1)
-  for attempt in {1..40}; do
-    import -window "$window" "$out/$theme.png"
-    if /usr/bin/python3 - "$out/$theme.png" "$theme" <<'PY'
+  # X11 may destroy a transient window during enumeration or before import.
+  # Always locate the current mapped window of this process, not a stale XID.
+  deadline=$((SECONDS + 40))
+  while :; do
+    if window=$(xdotool search --all --onlyvisible --limit 1 --pid "$pid" --name 'ClashNext') &&
+       import -window "$window" "$out/$theme.png" &&
+       /usr/bin/python3 - "$out/$theme.png" "$theme" <<'PY'
 from collections import Counter
 from PIL import Image
 import sys
@@ -195,7 +198,10 @@ assert sum(selected.histogram()[:90]) > 45, 'selected navigation label missing'
 assert sum(other.histogram()[160:]) > 300, 'inactive navigation labels missing'
 PY
     then break; fi
-    (( attempt < 40 )) || exit 1
+    if (( SECONDS >= deadline )); then
+      echo "No verified $theme window before the capture deadline" >&2
+      exit 1
+    fi
     sleep .25
   done
   kill "$pid"
