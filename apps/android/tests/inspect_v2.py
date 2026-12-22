@@ -3,6 +3,8 @@ import ast
 import io
 import json
 import re
+import select
+import socket
 import subprocess
 import sys
 import time
@@ -237,10 +239,34 @@ def exercise_request_capture():
     summary = 'HTTP GET / HTTP 错误 400'
 
     def send_request():
-        result = fixture.adb('shell', 'am', 'instrument', '-w', '-r', '-e', 'port', '21879', '-e', 'request', '1',
-                             fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.TrafficInstrumentation')
-        if 'INSTRUMENTATION_RESULT: traffic=loopback' not in result:
-            raise RuntimeError('Loopback request did not complete')
+        # The emulator maps 10.0.2.2 to the runner's loopback. Keep the app and its grant alive.
+        with socket.socket() as origin:
+            origin.bind(('127.0.0.1', 0))
+            origin.listen(1)
+            origin.settimeout(10)
+            host = f'10.0.2.2:{origin.getsockname()[1]}'
+            with subprocess.Popen(['adb', '-e', 'shell', '-T', 'run-as', fixture.PACKAGE,
+                                   'toybox', 'nc', '127.0.0.1', '21879'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                try:
+                    client.stdin.write((f'GET http://{host}/private-sentinel?fixture HTTP/1.1\r\nHost: {host}\r\n'
+                                        'User-Agent: private-sentinel\r\nConnection: close\r\n\r\n').encode())
+                    client.stdin.flush()
+                    peer, _ = origin.accept()
+                    with peer, peer.makefile('rb') as reader:
+                        peer.settimeout(10)
+                        if reader.readline(512) != b'GET /private-sentinel?fixture HTTP/1.1\r\n':
+                            raise RuntimeError('Unexpected loopback request')
+                        for _ in range(32):
+                            if reader.readline(1024) == b'\r\n':
+                                break
+                        else:
+                            raise RuntimeError('Incomplete loopback headers')
+                        peer.sendall(b'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                    if not select.select([client.stdout], [], [], 10)[0] or client.stdout.readline(128) != b'HTTP/1.1 400 Bad Request\r\n':
+                        raise RuntimeError('Loopback response did not traverse the proxy')
+                finally:
+                    client.kill()
         fixture.app(summary)
 
     send_request()

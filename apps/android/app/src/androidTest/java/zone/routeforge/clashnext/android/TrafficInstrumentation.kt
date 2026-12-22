@@ -35,20 +35,13 @@ internal fun exchangeHttp(proxyPort: Int, waiting: () -> Unit = {}) {
 // Run in the test APK's own process, so the activity and service under test stay alive.
 class TrafficInstrumentation : Instrumentation() {
     private var port = 0
-    private var request = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         port = requireNotNull(arguments?.getString("port")).toInt()
-        request = arguments?.getString("request") == "1"
         start()
     }
     override fun onStart() {
         try {
-            if (request) {
-                exchangeHttp(port)
-                finish(Activity.RESULT_OK, Bundle().apply { putString("traffic", "loopback") })
-                return
-            }
             Socket().use { socket ->
                 socket.soTimeout = 120_000
                 socket.connect(InetSocketAddress("10.0.2.2", port), 10_000)
