@@ -273,6 +273,48 @@ pub(crate) fn parse_exit_observation(
     })
 }
 
+/// Dropping a grant aborts any in-flight dial as well as the interval. Neither
+/// the timer nor the queued targets own the runtime while the task sleeps.
+pub(crate) struct SessionProbes {
+    task: JoinHandle<()>,
+    _grant: Arc<()>,
+}
+
+impl SessionProbes {
+    pub(crate) fn start(runtime: &Arc<ProxyRuntime>, executor: &tokio::runtime::Handle) -> Option<Self> {
+        let targets = runtime.policy_arc().outbounds.auto_probe_targets();
+        if targets.is_empty() || targets.values().any(|url| ParsedHttpTarget::parse(url).is_err()) {
+            return None;
+        }
+        let runtime = Arc::downgrade(runtime);
+        let grant = Arc::new(());
+        let current = Arc::downgrade(&grant);
+        let task = executor.spawn(async move {
+            loop {
+                for (name, url) in &targets {
+                    let Some(rt) = runtime.upgrade() else { return; };
+                    // Load policy first: revocation precedes publishing a replacement.
+                    let policy = rt.policy_arc();
+                    if current.strong_count() == 0 { return; }
+                    let _ = rt.probe_with_policy(policy, name, url, None, Duration::from_secs(5)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(300)).await;
+            }
+        });
+        Some(Self { task, _grant: grant })
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        !self.task.is_finished()
+    }
+}
+
+impl Drop for SessionProbes {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 impl ProxyRuntime {
     /// Measures end-to-end HTTP/HTTPS latency (`ms >= 1`) through `target_name`
     /// (node or policy group) to `url_str`, updating telemetry RTT/EWMA and health.
@@ -654,6 +696,42 @@ impl ProxyRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn session_probes_require_an_active_listener_and_cancel_the_inflight_dial() {
+        use cn_ir::clash::import_clash_yaml;
+        use tokio::net::TcpListener;
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile = import_clash_yaml(&format!(
+            "proxies:\n  - {{name: leaf, type: socks5, server: 127.0.0.1, port: {}}}\nproxy-groups:\n  - {{name: auto, type: url-test, proxies: [leaf], url: 'http://127.0.0.1:8080/check', interval: 60}}\nrules: ['MATCH,auto']\n",
+            proxy.local_addr().unwrap().port()
+        )).unwrap();
+        let rt = ProxyRuntime::from_profile(&profile).unwrap();
+        let set = |on| rt.set_session_health_probes(on, &tokio::runtime::Handle::current());
+        let active = || rt.snapshot_v2_typed(false).capabilities.health_probes;
+        assert!(!set(true));
+        let server = crate::MixedServer::bind_runtime("127.0.0.1:0".parse().unwrap(), rt.clone(), crate::Limits::default()).await.unwrap();
+        assert!(!active());
+        for stop in [true, false] {
+            assert!(set(true));
+            assert!(active());
+            let (mut peer, _) = timeout(Duration::from_secs(3), proxy.accept()).await.unwrap().unwrap();
+            let mut greeting = [0; 3];
+            peer.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            assert!(set(true));
+            let mut invalid = profile.clone();
+            invalid.allow_lan = true;
+            assert!(rt.reload_profile(&invalid).is_err());
+            assert!(active());
+            if stop { assert!(set(false)); } else { rt.reload_profile(&profile).unwrap(); }
+            assert!(!active());
+            assert_eq!(timeout(Duration::from_secs(3), peer.read(&mut greeting)).await.unwrap().unwrap(), 0);
+        }
+        assert!(set(true));
+        drop(server);
+        assert!(!active());
+    }
 
     #[tokio::test]
     async fn replacing_a_subscription_discards_queued_probes_for_reused_names() {
