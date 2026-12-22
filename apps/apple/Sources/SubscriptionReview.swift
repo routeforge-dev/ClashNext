@@ -9,9 +9,9 @@ struct SubscriptionReview: Sendable {
     let temporaryMode: RoutingModeOption?
     let profile: InspectedProfile
     let diff: ProfileDiffV2?
-    let selections: PolicySelections.Snapshot
-    let settingsRevision: String
-    let mode: RoutingModeOption?
+    let preflight: OfflineProfileCheck
+    var selections: PolicySelections.Snapshot { preflight.selections }
+    var mode: RoutingModeOption? { preflight.mode }
     var requiresSelectionReset: Bool { mode == nil }
 
     static func prepare(_ choice: ProfileSubscriptions.Choice, session: UUID, connectionRevision: UInt64, base: InspectedProfile?,
@@ -25,7 +25,37 @@ struct SubscriptionReview: Sendable {
                   diff.new_profile_id == profile.report.profile_id else { throw SubscriptionProblem.invalid }
             return diff
         }
-        let selections = try PolicySelections(preferences: preferences, sourceID: choice.source.selectionID).load()
+        let check = try OfflineProfileCheck.prepare(profile, sourceID: choice.source.selectionID, method: method,
+                                                    preferences: preferences)
+        return Self(choice: choice, session: session, connectionRevision: connectionRevision,
+                    method: method, temporaryMode: temporaryMode, profile: profile, diff: diff, preflight: check)
+    }
+
+    func stage(preferences: RuntimePreferences) throws -> SubscriptionVersion? {
+        try preflight.validate(preferences)
+        if choice.copy != .candidate {
+            guard try choice.read().bytes == profile.bytes else { throw SubscriptionProblem.stale }
+            return nil
+        }
+        let version = try SubscriptionVersion(profile)
+        do {
+            try choice.archive.stage(version, source: choice.source.id, bytes: profile.bytes)
+            return version
+        } catch {
+            try? choice.archive.delete(version, source: choice.source.id)
+            throw SubscriptionProblem.storage
+        }
+    }
+}
+
+struct OfflineProfileCheck: Sendable {
+    let selections: PolicySelections.Snapshot
+    let settingsRevision: String
+    let mode: RoutingModeOption?
+
+    static func prepare(_ profile: InspectedProfile, sourceID: String, method: TakeoverMethod,
+                        preferences: RuntimePreferences) throws -> Self {
+        let selections = try PolicySelections(preferences: preferences, sourceID: sourceID).load()
         let runtime: RuntimeProfile
         do {
             runtime = try preferences.compose(format: profile.format.rawValue, bytes: profile.bytes)
@@ -37,9 +67,7 @@ struct SubscriptionReview: Sendable {
         } catch { throw SubscriptionProblem.settings }
         let mode = checkSelections(selections, runtime: runtime)
         if mode == nil, selections.choices?.isEmpty == true { throw SubscriptionProblem.invalid }
-        return Self(choice: choice, session: session, connectionRevision: connectionRevision,
-                    method: method, temporaryMode: temporaryMode, profile: profile,
-                    diff: diff, selections: selections, settingsRevision: runtime.settings.revision, mode: mode)
+        return Self(selections: selections, settingsRevision: runtime.settings.revision, mode: mode)
     }
 
     // A nil bound-port pointer requests a private, listener-free handle. Do not attach DNS,
@@ -62,22 +90,10 @@ struct SubscriptionReview: Sendable {
         return snapshot.routingMode
     }
 
-    func stage(preferences: RuntimePreferences) throws -> SubscriptionVersion? {
-        let latest = try PolicySelections(preferences: preferences, sourceID: choice.source.selectionID).load()
+    func validate(_ preferences: RuntimePreferences) throws {
+        let latest = try PolicySelections(preferences: preferences, sourceID: selections.sourceID).load()
         guard latest.payload == selections.payload, try preferences.load().revision == settingsRevision else {
             throw SubscriptionProblem.stale
-        }
-        if choice.copy != .candidate {
-            guard try choice.read().bytes == profile.bytes else { throw SubscriptionProblem.stale }
-            return nil
-        }
-        let version = try SubscriptionVersion(profile)
-        do {
-            try choice.archive.stage(version, source: choice.source.id, bytes: profile.bytes)
-            return version
-        } catch {
-            try? choice.archive.delete(version, source: choice.source.id)
-            throw SubscriptionProblem.storage
         }
     }
 }

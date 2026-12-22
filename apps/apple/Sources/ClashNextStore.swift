@@ -545,8 +545,11 @@ final class ClashNextStore {
     private var openedRevision: String?
     private(set) var pendingManagedOpen = false
     private(set) var sessionRevision = UUID()
-    private var syncIdentity = "remote"
-    private var pendingImportIdentity: String?
+    private var syncSource = ProfileSync.Source.session("remote")
+    private var pendingImportURL: URL?
+    private var syncUndo: ProfileSync.Undo?
+    private var syncConflictSlot: String?
+    private(set) var syncRetry: ProfileSyncRequest.Action?
     private(set) var syncReview: ProfileSync.Review? {
         didSet { updateLaunchLease() }
     }
@@ -563,53 +566,131 @@ final class ClashNextStore {
     }
     private(set) var syncMessage: String?
 
+    private var syncTicket: ProfileSync.Ticket {
+        .init(session: sessionRevision, connection: snapshotRevision, method: takeoverMethod, temporaryMode: nextConnectionMode)
+    }
+
+    private var syncContext: ProfileSync.Context? {
+        guard let preferences else { return nil }
+        return .init(ticket: syncTicket, source: syncSource, copy: managedCopy, openedRevision: openedRevision,
+                     base: currentProfile, preferences: preferences)
+    }
+
     var canSyncProfile: Bool {
-        canOpenManaged && !sampleSession
+        profileReadyToStart && offlineForReview && !sampleSession && moduleBase == nil && preferences != nil
             && (currentProfile == nil || currentProfile?.format == .clash)
     }
 
-    func syncProfile(_ request: ProfileSyncRequest) async {
-        guard canSyncProfile, request.ready else { return }
-        let base = currentProfile, session = sessionRevision, identity = syncIdentity
+    var syncUndoSession: UUID? { syncUndo == nil ? nil : sessionRevision }
+
+    func canCompareSync(_ request: ProfileSyncRequest) -> Bool {
+        guard let syncConflictSlot, canSyncProfile, request.ready else { return false }
+        return (try? request.slot(profile: syncSource.identity)) == syncConflictSlot
+    }
+
+    private func validateSync(_ ticket: ProfileSync.Ticket) throws {
+        guard !Task.isCancelled, ticket == syncTicket, offlineForReview,
+              sourceDraft == nil, pendingReplacementProfile == nil else { throw ProfileSync.Failure.stale }
+    }
+
+    func syncProfile(_ request: ProfileSyncRequest, session: UUID, compare: Bool = false,
+                     exchange: @escaping ProfileSync.Exchange = ProfileSync.exchange) async {
+        guard session == sessionRevision, !Task.isCancelled, request.ready, canSyncProfile, let context = syncContext,
+              !compare || canCompareSync(request) else { return }
         isCheckingProfile = true
+        syncRetry = nil
+        if !compare { syncConflictSlot = nil }
         syncMessage = "正在同步…"
         defer { isCheckingProfile = false }
         do {
-            let (status, review) = try await Task.detached(priority: .utility) {
-                try ProfileSync.run(request, profileID: identity, base: base)
+            let outcome = try await Task.detached(priority: .utility) {
+                try ProfileSync.run(request, in: context, compare: compare, exchange: exchange)
             }.value
-            guard session == sessionRevision, !Task.isCancelled else {
-                syncMessage = "会话已变化，请重新检查状态。"
-                return
+            try validateSync(context.ticket)
+            switch outcome {
+            case .result(let status):
+                if status == .conflict { syncConflictSlot = try request.slot(profile: context.source.identity) }
+                syncMessage = status.label
+            case .uploaded(let status, let change):
+                try change.publish { try self.validateSync(context.ticket) }
+                syncMessage = status.label
+            case .review(let review):
+                syncReview = review
+                syncMessage = compare ? "已验证远端副本，仅供对照。" : ProfileSync.Status.pulled.label
             }
-            syncMessage = status.label
-            syncReview = review
+        } catch ProfileSync.Failure.stale {
+            syncMessage = "配置、连接或同步版本已变化。请重新打开原文件并检查状态。"
         } catch {
-            syncMessage = "同步未确认，请检查地址、凭据、加密口令和配置。"
+            syncMessage = "同步未确认，请检查地址、凭据、加密口令和配置。推送失败后请先检查状态。"
+            if !compare { syncRetry = request.action == .pull ? .pull : .status }
         }
     }
 
-    func discardSyncReview() {
-        guard !isCheckingProfile else { return }
+    func discardSyncReview(id: UUID) {
+        guard !isCheckingProfile, syncReview?.id == id else { return }
         syncReview = nil
         syncMessage = nil
     }
 
-    func acceptSyncReview() async {
-        guard canAcceptSyncReview, let review = syncReview else { return }
+    func reviewSyncUndo(session: UUID) async {
+        guard session == sessionRevision, !Task.isCancelled, canSyncProfile, let undo = syncUndo,
+              let context = syncContext else { return }
         isCheckingProfile = true
         defer { isCheckingProfile = false }
         do {
-            try await Task.detached(priority: .utility) { try review.commit() }.value
-            guard offlineForEditing else {
-                syncMessage = "连接状态已变化，未应用配置，请重新拉取。"
-                syncReview = nil
-                return
-            }
-            await applyProfile(review.profile, sourceID: review.selectionSourceID, managedRevision: openedRevision)
-            syncMessage = "已离线应用到当前会话。"
+            let review = try await Task.detached(priority: .userInitiated) { try undo.review(in: context) }.value
+            try validateSync(context.ticket)
+            syncReview = review
+            syncMessage = nil
         } catch {
-            syncMessage = "无法确认同步版本，未应用配置。"
+            syncMessage = "无法核对上一版或同步基线，已保留当前会话。"
+        }
+    }
+
+    func acceptSyncReview(id: UUID) async {
+        guard !isCheckingProfile, let review = syncReview, review.id == id, !review.comparisonOnly else { return }
+        guard canAcceptSyncReview, let context = syncContext, let check = review.preflight else {
+            syncMessage = "无法确认离线配置，未应用或保存同步版本。"
+            return
+        }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try check.validate(context.preferences)
+                try context.checkSource()
+            }.value
+            try validateSync(review.ticket)
+            guard syncReview?.id == id else { throw ProfileSync.Failure.stale }
+            let undo: ProfileSync.Undo?
+            switch review.purpose {
+            case .compare: return
+            case .undo(let change):
+                try change.check(change.next)
+                undo = nil
+            case .adopt(let change):
+                if let currentProfile, currentProfile.bytes != review.profile.bytes {
+                    guard let currentSourceID else { throw ProfileSync.Failure.stale }
+                    undo = .init(bytes: currentProfile.bytes, name: currentProfile.sourceName,
+                                 sourceID: currentSourceID, baseline: change)
+                } else if let previous = syncUndo, previous.baseline.file == change.file {
+                    undo = .init(bytes: previous.bytes, name: previous.name, sourceID: previous.sourceID, baseline: change)
+                } else { undo = nil }
+                try change.publish { try self.validateSync(review.ticket) }
+            }
+            // Same actor turn as the last check and conditional rename. Unlike applyProfile,
+            // this cannot reload a live listener, reject a swap, or suspend before install.
+            lastProfileDiff = review.diff
+            installProfile(review.profile, sourceID: check.selections.sourceID, managedRevision: openedRevision,
+                           derivedSample: false, saved: check.selections)
+            syncUndo = undo
+            errorBanner = nil
+            statusBanner = nil
+            syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已离线应用到当前会话。"
+            await runTrace()
+        } catch {
+            syncReview = nil
+            syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
         }
     }
 
@@ -869,8 +950,9 @@ final class ClashNextStore {
     }
 
     var canAcceptSyncReview: Bool {
-        syncReview != nil && offlineForEditing && !savingOnDemand && !isCheckingProfile
-            && sourceDraft == nil && pendingReplacementProfile == nil
+        guard let review = syncReview else { return false }
+        return review.preflight?.mode != nil && !review.comparisonOnly && review.ticket == syncTicket
+            && offlineForReview && !isCheckingProfile && sourceDraft == nil && pendingReplacementProfile == nil
     }
 
     var canOpenManaged: Bool {
@@ -955,8 +1037,8 @@ final class ClashNextStore {
                 pendingReplacementProfile = next
                 pendingReplacementDiff = diff
             } else {
-                syncIdentity = "managed"
-                await applyProfile(next, sourceID: PolicySelections.sourceID("managed"), managedRevision: next.report.profile_id)
+                guard await applyProfile(next, sourceID: PolicySelections.sourceID("managed"), managedRevision: next.report.profile_id) else { return }
+                syncSource = .managed
                 statusBanner = "已离线打开托管副本。"
             }
         } catch {
@@ -1451,7 +1533,7 @@ final class ClashNextStore {
             && source.confirmed != nil && proto?.providerConfiguration?["profileID"] as? String == source.confirmed?.digest
     }
 
-    private var subscriptionOffline: Bool {
+    private var offlineForReview: Bool {
         offlineForEditing && !savingOnDemand && !changingTakeover && !changingCapture && !isSystemTunnelConnected
     }
 
@@ -1465,7 +1547,7 @@ final class ClashNextStore {
             try SubscriptionReview.prepare(choice, session: session, connectionRevision: connectionRevision, base: base, method: method,
                                            temporaryMode: temporary, preferences: preferences)
         }.value
-        guard !Task.isCancelled, subscriptionOffline, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
+        guard !Task.isCancelled, offlineForReview, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
         return review
     }
 
@@ -1497,7 +1579,7 @@ final class ClashNextStore {
         }.value
         let choice = review.choice
         do {
-            guard !Task.isCancelled, subscriptionOffline, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
+            guard !Task.isCancelled, offlineForReview, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
             // No suspension from the final ticket/connection check through the index and session swap.
             try subscriptions.publish(choice, staged: staged)
         } catch RuntimePreferences.Failure.unconfirmed {
@@ -1508,7 +1590,7 @@ final class ClashNextStore {
             throw error
         }
         lastProfileDiff = review.diff
-        syncIdentity = "subscription:" + choice.source.id.uuidString
+        syncSource = .session("subscription:" + choice.source.id.uuidString)
         installProfile(review.profile, sourceID: choice.source.selectionID, managedRevision: nil,
                        derivedSample: false, saved: review.selections)
         errorBanner = nil
@@ -1548,7 +1630,7 @@ final class ClashNextStore {
             pendingReplacementDiff = nil
             lastProfileDiff = result.1
             guard await applyProfile(result.0, sourceID: PolicySelections.sourceID("sample")) else { return }
-            syncIdentity = "remote"
+            syncSource = .session("remote")
             statusBanner = "已打开示例配置（\(result.0.report.counts?.rules ?? 0) 条规则）。示例节点是虚构的，不会连接。"
         } catch let err as ProfileInspectionError {
             errorBanner = err.userMessage
@@ -1591,14 +1673,15 @@ final class ClashNextStore {
             }.value
 
             if existing != nil, let diff = outcome.1 {
-                pendingImportIdentity = url.standardizedFileURL.path
+                pendingImportURL = url
                 pendingReplacementProfile = outcome.0
                 pendingReplacementDiff = diff
                 lastProfileDiff = diff
                 statusBanner = "Diff preview ready for \(outcome.0.sourceName). Confirm replacement to apply."
             } else {
-                syncIdentity = url.standardizedFileURL.path
-                await applyProfile(outcome.0, sourceID: PolicySelections.sourceID("file:" + syncIdentity))
+                let source = ProfileSync.Source.file(url, outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex)
+                guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID("file:" + source.identity)) else { return }
+                syncSource = source
                 statusBanner = "Imported \(outcome.0.sourceName)."
             }
         } catch let err as ProfileInspectionError {
@@ -1644,30 +1727,33 @@ final class ClashNextStore {
         let renderedBase = pendingModule?.library.base
         pendingModule = nil
         if pendingSourceEdit || pendingManagedOpen { lastProfileDiff = pendingReplacementDiff }
-        let identity = pendingManagedOpen ? "managed" : (pendingImportIdentity ?? syncIdentity)
+        let source: ProfileSync.Source
         let sourceID: String
         if pendingManagedOpen {
+            source = .managed
             sourceID = PolicySelections.sourceID("managed")
         } else if pendingSourceEdit, let currentSourceID {
+            source = syncSource
             sourceID = currentSourceID
-        } else if let pendingImportIdentity {
-            sourceID = PolicySelections.sourceID("file:" + pendingImportIdentity)
+        } else if let pendingImportURL {
+            source = .file(pendingImportURL, next.report.profile_id ?? next.bytes.sha256Hex)
+            sourceID = PolicySelections.sourceID("file:" + source.identity)
         } else { return }
-        pendingImportIdentity = nil
+        pendingImportURL = nil
         pendingManagedOpen = false
         pendingSourceEdit = false
         pendingReplacementProfile = nil
         pendingReplacementDiff = nil
         guard await applyProfile(next, sourceID: sourceID, managedRevision: revision, derivedSample: derivedSample) else { return }
         moduleBase = renderedBase
-        syncIdentity = identity
+        syncSource = source
         statusBanner = "Applied replacement profile \(next.sourceName)."
     }
 
     func discardPendingReplacement() {
         guard !isCheckingProfile else { return }
         pendingModule = nil
-        pendingImportIdentity = nil
+        pendingImportURL = nil
         pendingManagedOpen = false
         if pendingSourceEdit { statusBanner = "已保留当前配置。" }
         pendingSourceEdit = false
@@ -1780,6 +1866,9 @@ final class ClashNextStore {
         dnsLookup.invalidate()
         syncReview = nil
         syncMessage = nil
+        syncUndo = nil
+        syncConflictSlot = nil
+        syncRetry = nil
         sampleSession = derivedSample || ManagedClashCopy.isSample(profile.bytes)
         openedRevision = managedRevision
         sessionRevision = UUID()

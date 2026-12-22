@@ -1,0 +1,311 @@
+import Foundation
+import XCTest
+@testable import ClashNext_iOS
+
+final class ProfileSyncTests: XCTestCase {
+    private static let first = Data("mode: rule\nrules: ['MATCH,REJECT']\n".utf8)
+    private static let second = Data("mode: rule\nrules: ['DOMAIN,example.org,DIRECT', 'MATCH,REJECT']\n".utf8)
+    private static let third = Data("mode: rule\nrules: ['DOMAIN,example.net,REJECT', 'MATCH,REJECT']\n".utf8)
+    private static let vault = ProfileSyncRequest(action: .pull, endpoint: "https://storage.example.invalid/vault",
+        username: "sync-user-sentinel", secret: "service-secret-sentinel", password: "vault-password-sentinel")
+
+    private struct Version: Sendable {
+        let bytes: Data
+        let state: Data
+
+        init(_ bytes: Data, tag: String, request: ProfileSyncRequest) throws {
+            self.bytes = bytes
+            let path = request.provider == "s3" ? "\(request.endpoint)/\(request.bucket)/\(request.key)" : request.endpoint
+            let settings: [String: Any] = ["provider": request.provider, "path": path, "enabled": true,
+                                           "credential_ref": "native:session"]
+            state = try JSONSerialization.data(withJSONObject: ["settings": settings, "etag_hex": tag,
+                "local_sha256": bytes.sha256Hex], options: [.sortedKeys])
+        }
+
+        // Exercise the real host staging and publication paths. Only the blocking
+        // transport boundary is supplied by the test; no provider is contacted.
+        func transfer(local: Data?, previous: Data?, push: Bool = false) -> ProfileSync.Exchange {
+            { stage, payload in
+                let manager = FileManager.default
+                let attrs = try manager.attributesOfItem(atPath: stage.path)
+                XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o700)
+                let input = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+                XCTAssertEqual(input["action"] as? String, push ? "push" : "pull")
+                let file = stage.appendingPathComponent("profile.yaml")
+                let baseline = stage.appendingPathComponent("profile.yaml.sync.json")
+                XCTAssertEqual(try RuntimePreferences(file: file).syncBaseline(), local)
+                XCTAssertEqual(try RuntimePreferences(file: baseline).syncBaseline(), previous)
+                let expected = [local == nil ? nil : file.lastPathComponent,
+                                previous == nil ? nil : baseline.lastPathComponent].compactMap { $0 }
+                XCTAssertEqual(try manager.contentsOfDirectory(atPath: stage.path).sorted(), expected.sorted())
+                if push { XCTAssertEqual(local, bytes) } else { try bytes.write(to: file, options: .atomic) }
+                try state.write(to: baseline, options: .atomic)
+                return push ? .pushed : .pulled
+            }
+        }
+    }
+
+    @MainActor
+    private func device(_ root: URL, local: Data? = nil) async throws -> ClashNextStore {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = ClashNextStore(managedRoot: root, preferencesFile: root.appendingPathComponent("settings.json"),
+                                   defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        await store.refreshTunnelPreferences()
+        if let local {
+            let file = root.appendingPathComponent("input.yaml")
+            try local.write(to: file)
+            await store.importProfileFile(at: file)
+            XCTAssertEqual(store.currentProfile?.bytes, local)
+        }
+        XCTAssertTrue(store.canSyncProfile)
+        return store
+    }
+
+    private func baseline(_ root: URL, identity: String = "remote", request: ProfileSyncRequest = ProfileSyncTests.vault) throws -> URL {
+        let slot = try request.slot(profile: identity)
+        return root.appendingPathComponent("ClashNext.ProfileSync").appendingPathComponent(slot)
+            .appendingPathComponent("profile.yaml.sync.json")
+    }
+
+    @MainActor
+    func testTwoDevicesReviewCancelReplayAndUndoRemainsALocalEdit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let left = root.appendingPathComponent("left"), right = root.appendingPathComponent("right")
+        let a = try await device(left, local: Self.first), b = try await device(right)
+        let input = left.appendingPathComponent("input.yaml")
+        let aState = try baseline(left, identity: input.standardizedFileURL.path), bState = try baseline(right)
+        let pull = Self.vault
+        var push = pull
+        push.action = .push
+        let v1 = try Version(Self.first, tag: "22763122", request: pull)
+        let v2 = try Version(Self.second, tag: "22763222", request: pull)
+        await a.syncProfile(push, session: a.sessionRevision, exchange: v1.transfer(local: Self.first, previous: nil, push: true))
+        XCTAssertEqual(try Data(contentsOf: aState), v1.state)
+        await b.syncProfile(pull, session: b.sessionRevision, exchange: v1.transfer(local: nil, previous: nil))
+        let initial = try XCTUnwrap(b.syncReview)
+        XCTAssertNil(b.currentProfile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bState.path))
+        XCTAssertFalse(b.profileReadyToStart)
+        await b.startLocalRuntime()
+        XCTAssertFalse(b.isLocalRuntimeRunning)
+        XCTAssertNil(b.currentProfile)
+        await b.acceptSyncReview(id: initial.id)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+        XCTAssertEqual(try Data(contentsOf: bState), v1.state)
+
+        try Self.second.write(to: input, options: .atomic)
+        await a.importProfileFile(at: input)
+        await a.confirmPendingReplacement()
+        await a.syncProfile(push, session: a.sessionRevision, exchange: v2.transfer(local: Self.second, previous: v1.state, push: true))
+        XCTAssertEqual(try Data(contentsOf: aState), v2.state)
+        let session = b.sessionRevision
+        let update = v2.transfer(local: Self.first, previous: v1.state)
+        await b.syncProfile(pull, session: session, exchange: update)
+        let cancelled = try XCTUnwrap(b.syncReview)
+        XCTAssertEqual(cancelled.diff?.rules?.old_count, 1)
+        XCTAssertEqual(cancelled.diff?.rules?.new_count, 2)
+        b.discardSyncReview(id: cancelled.id)
+        XCTAssertNil(b.syncReview)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+        XCTAssertEqual(try Data(contentsOf: bState), v1.state)
+        await b.syncProfile(pull, session: session, exchange: update)
+        let reviewed = try XCTUnwrap(b.syncReview)
+        await b.acceptSyncReview(id: cancelled.id)
+        XCTAssertEqual(b.syncReview?.id, reviewed.id)
+        XCTAssertEqual(try Data(contentsOf: bState), v1.state)
+        await b.acceptSyncReview(id: reviewed.id)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.second)
+        XCTAssertNotEqual(b.sessionRevision, session)
+        XCTAssertFalse(b.isLocalRuntimeRunning)
+        XCTAssertFalse(b.isSystemTunnelConnected)
+        XCTAssertEqual(try Data(contentsOf: bState), v2.state)
+        await b.reviewSyncUndo(session: session)
+        XCTAssertNil(b.syncReview)
+        await b.reviewSyncUndo(session: try XCTUnwrap(b.syncUndoSession))
+        let undo = try XCTUnwrap(b.syncReview)
+        XCTAssertTrue(undo.reverting)
+        XCTAssertEqual(undo.profile.bytes, Self.first)
+        await b.acceptSyncReview(id: undo.id)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+        XCTAssertNil(b.syncUndoSession)
+        XCTAssertEqual(try Data(contentsOf: bState), v2.state)
+        XCTAssertEqual(try Data(contentsOf: aState), v2.state)
+        XCTAssertEqual(try Data(contentsOf: input), Self.second)
+        var status = pull
+        status.action = .status
+        await b.syncProfile(status, session: b.sessionRevision) { stage, _ in
+            let local = try Data(contentsOf: stage.appendingPathComponent("profile.yaml"))
+            let state = try Data(contentsOf: stage.appendingPathComponent("profile.yaml.sync.json"))
+            let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: state) as? [String: Any])
+            guard state == v2.state, local == v1.bytes, saved["local_sha256"] as? String != local.sha256Hex else {
+                throw ProfileSync.Failure.invalid
+            }
+            return .localChanged
+        }
+        XCTAssertEqual(b.syncMessage, ProfileSync.Status.localChanged.label)
+
+        // The other device now publishes a third version. The undo and its v2
+        // baseline must both survive a divergent pull and a read-only inspection.
+        let v3 = try Version(Self.third, tag: "22763322", request: pull)
+        try Self.third.write(to: input, options: .atomic)
+        await a.importProfileFile(at: input)
+        await a.confirmPendingReplacement()
+        await a.syncProfile(push, session: a.sessionRevision, exchange: v3.transfer(local: Self.third, previous: v2.state, push: true))
+        await b.syncProfile(pull, session: b.sessionRevision) { stage, _ in
+            XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("profile.yaml")), v1.bytes)
+            XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("profile.yaml.sync.json")), v2.state)
+            try v3.bytes.write(to: stage.appendingPathComponent("profile.remote-v3.yaml"))
+            return .conflict
+        }
+        XCTAssertTrue(b.canCompareSync(pull))
+        await b.syncProfile(pull, session: b.sessionRevision, compare: true, exchange: v3.transfer(local: nil, previous: nil))
+        let remote = try XCTUnwrap(b.syncReview)
+        XCTAssertTrue(remote.comparisonOnly)
+        XCTAssertEqual(remote.diff?.old_profile_id, v1.bytes.sha256Hex)
+        XCTAssertEqual(remote.diff?.new_profile_id, v3.bytes.sha256Hex)
+        await b.acceptSyncReview(id: remote.id)
+        b.discardSyncReview(id: remote.id)
+        XCTAssertEqual(b.currentProfile?.bytes, Self.first)
+        XCTAssertEqual(try Data(contentsOf: aState), v3.state)
+        XCTAssertEqual(try Data(contentsOf: bState), v2.state)
+        let files = try FileManager.default.contentsOfDirectory(atPath: bState.deletingLastPathComponent().path)
+        XCTAssertEqual(Set(files), ["profile.yaml.sync.json", "profile.yaml.sync.json.lock"])
+        print("CN_APPLE_SYNC_TWO_DEVICES_REVIEW_UNDO_OK")
+    }
+
+    @MainActor
+    func testS3ConflictIsolatedComparisonRetryAndSessionPrivacy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await device(root, local: Self.first)
+        let file = root.appendingPathComponent("input.yaml")
+        var request = Self.vault
+        request.provider = "s3"
+        request.endpoint = "https://storage.example.invalid"
+        request.region = "us-east-1"
+        request.bucket = "private-vault"
+        request.key = "backup/profile.cns"
+        let state = try baseline(root, identity: file.standardizedFileURL.path, request: request)
+        let version = try Version(Self.second, tag: "22763222", request: request)
+        let session = store.sessionRevision
+        await store.syncProfile(request, session: session) { stage, _ in
+            try Self.third.write(to: stage.appendingPathComponent("profile.yaml.bak"))
+            throw URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: Self.vault.secret])
+        }
+        XCTAssertEqual(store.syncRetry, .pull)
+        XCTAssertFalse((store.syncMessage ?? "").contains(request.secret))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path).isEmpty)
+        await store.syncProfile(request, session: session) { stage, _ in
+            XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("profile.yaml")), Self.first)
+            try Self.second.write(to: stage.appendingPathComponent("profile.remote-v2.yaml"))
+            return .conflict
+        }
+        XCTAssertNil(store.syncRetry)
+        XCTAssertTrue(store.canCompareSync(request))
+        var other = request
+        other.key = "other.cns"
+        XCTAssertFalse(store.canCompareSync(other))
+        await store.syncProfile(request, session: session, compare: true, exchange: version.transfer(local: nil, previous: nil))
+        let review = try XCTUnwrap(store.syncReview)
+        XCTAssertTrue(review.comparisonOnly)
+        XCTAssertNotNil(review.diff)
+        XCTAssertEqual(review.profile.bytes, Self.second)
+        XCTAssertFalse(store.canAcceptSyncReview)
+        await store.acceptSyncReview(id: review.id)
+        store.discardSyncReview(id: review.id)
+        XCTAssertEqual(store.currentProfile?.bytes, Self.first)
+        XCTAssertEqual(store.sessionRevision, session)
+        XCTAssertEqual(try Data(contentsOf: file), Self.first)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path).isEmpty)
+        let output = review.origin + (store.syncMessage ?? "") + store.redactedDiagnosticsString() + state.path
+        for credential in [request.username, request.secret, request.password] { XCTAssertFalse(output.contains(credential)) }
+        print("CN_APPLE_SYNC_S3_CONFLICT_RETRY_PRIVACY_OK")
+    }
+
+    @MainActor
+    func testRejectChangedFileBaselineSettingsAndRefusedApplicationPreservesUndo() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await device(root, local: Self.first)
+        let file = root.appendingPathComponent("input.yaml"), settings = root.appendingPathComponent("settings.json")
+        let request = Self.vault
+        let state = try baseline(root, identity: file.standardizedFileURL.path)
+        let v1 = try Version(Self.first, tag: "22763122", request: request)
+        let v2 = try Version(Self.second, tag: "22763222", request: request)
+        let v3 = try Version(Self.third, tag: "22763322", request: request)
+        var push = request
+        push.action = .push
+        await store.syncProfile(push, session: store.sessionRevision, exchange: v1.transfer(local: Self.first, previous: nil, push: true))
+        await store.syncProfile(request, session: store.sessionRevision, exchange: v2.transfer(local: Self.first, previous: v1.state))
+        await store.acceptSyncReview(id: try XCTUnwrap(store.syncReview?.id))
+        XCTAssertEqual(store.currentProfile?.bytes, Self.second)
+        let session = store.sessionRevision
+        let next = v3.transfer(local: Self.second, previous: v2.state)
+        for change in ["file", "baseline", "settings", "cancel"] {
+            await store.syncProfile(request, session: session, exchange: next)
+            let id = try XCTUnwrap(store.syncReview?.id)
+            switch change {
+            case "file": try Self.third.write(to: file, options: .atomic)
+            case "baseline": try v1.state.write(to: state, options: .atomic)
+            case "settings": try Data(#"{"ipv6":true}"#.utf8).write(to: settings)
+            default: break
+            }
+            let confirmation = Task { @MainActor in await store.acceptSyncReview(id: id) }
+            if change == "cancel" { confirmation.cancel() }
+            await confirmation.value
+            XCTAssertEqual(store.currentProfile?.bytes, Self.second)
+            XCTAssertEqual(store.sessionRevision, session)
+            XCTAssertEqual(store.syncUndoSession, session)
+            XCTAssertEqual(try Data(contentsOf: state), change == "baseline" ? v1.state : v2.state)
+            XCTAssertEqual(try Data(contentsOf: file), change == "file" ? Self.third : Self.first)
+            try Self.first.write(to: file, options: .atomic)
+            try v2.state.write(to: state, options: .atomic)
+            if change == "settings" { try FileManager.default.removeItem(at: settings) }
+        }
+        try Data("not-json".utf8).write(to: settings)
+        await store.syncProfile(request, session: session, exchange: next)
+        let rejected = try XCTUnwrap(store.syncReview)
+        XCTAssertFalse(store.canAcceptSyncReview)
+        await store.acceptSyncReview(id: rejected.id)
+        XCTAssertFalse((store.syncMessage ?? "").contains("已离线应用"))
+        XCTAssertEqual(store.currentProfile?.bytes, Self.second)
+        XCTAssertEqual(try Data(contentsOf: state), v2.state)
+        store.discardSyncReview(id: rejected.id)
+        try FileManager.default.removeItem(at: settings)
+        await store.reviewSyncUndo(session: session)
+        XCTAssertEqual(store.syncReview?.profile.bytes, Self.first)
+        print("CN_APPLE_SYNC_STALE_REFUSAL_PRESERVES_UNDO_OK")
+    }
+
+    @MainActor
+    func testUploadReplyCannotAdvanceChangedFileOrCompetingBaseline() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await device(root, local: Self.first)
+        let file = root.appendingPathComponent("input.yaml")
+        var push = Self.vault
+        push.action = .push
+        let state = try baseline(root, identity: file.standardizedFileURL.path)
+        let v1 = try Version(Self.first, tag: "22763122", request: push)
+        let v2 = try Version(Self.second, tag: "22763222", request: push)
+        let transfer = v1.transfer(local: Self.first, previous: nil, push: true)
+        await store.syncProfile(push, session: store.sessionRevision) { stage, payload in
+            let result = try transfer(stage, payload)
+            try Self.second.write(to: file, options: .atomic)
+            return result
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.path))
+        XCTAssertEqual(try Data(contentsOf: file), Self.second)
+        try Self.first.write(to: file, options: .atomic)
+        await store.syncProfile(push, session: store.sessionRevision) { stage, payload in
+            let result = try transfer(stage, payload)
+            try v2.state.write(to: state, options: .atomic)
+            return result
+        }
+        XCTAssertEqual(try Data(contentsOf: state), v2.state)
+        XCTAssertEqual(store.currentProfile?.bytes, Self.first)
+        XCTAssertNotEqual(store.syncMessage, ProfileSync.Status.pushed.label)
+        print("CN_APPLE_SYNC_UPLOAD_RACE_OK")
+    }
+}
