@@ -20,14 +20,15 @@ public sealed partial class MainWindow
         capabilities["requests"] is JsonValue value && value.TryGetValue<bool>(out var active) ? active : null;
 
     private sealed record RequestSummary(ulong Seq, ulong Connection, DateTimeOffset Time, string Protocol,
-        string? Method, ushort? Status, ulong Upload, ulong Download, string Rule, string Chain)
+        string? Method, ushort? Status, string? Reason, ulong Upload, ulong Download, string Rule, string Chain)
     {
         private string Observation => Status switch
         {
             null => "未观测", >= 400 => $"HTTP 错误 {Status}", _ => $"已观测 {Status}"
         };
         public string Label => $"{Time:HH:mm:ss}  │  {Protocol} {Method}\n#{Seq}  /  {Observation}";
-        public string Details => $"连接 #{Connection}  /  {Protocol} {Method}\n状态：{Observation}\n" +
+        public string Details => $"连接 #{Connection}  /  {Protocol} {Method}\n状态：{Observation}" +
+            (Reason == null ? "\n" : $" · {Reason}\n") +
             $"连接上传 {Upload:N0} B  /  下载 {Download:N0} B\n规则：{Rule}\n策略链（叶子在前）\n{Chain}";
         public override string ToString() => Label;
 
@@ -59,9 +60,22 @@ public sealed partial class MainWindow
             if (method is not ("GET" or "HEAD" or "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS" or "CONNECT" or "TRACE"))
                 method = null;
             ushort? status = Number("status") is ulong code and >= 100 and <= 999 ? (ushort)code : null;
+            // A missing HTTP status alone says nothing about the transport. Never bind raw diagnostics.
+            string? reason = status switch
+            {
+                400 => "请求无效", 401 => "需要认证", 403 => "拒绝访问", 404 => "未找到", 429 => "请求过多",
+                500 => "服务端错误", 502 => "网关错误", 503 => "服务暂不可用", 504 => "网关超时",
+                >= 400 and < 500 => "客户端请求错误", >= 500 and < 600 => "服务端错误",
+                null when row["status"] == null => Text(row["failure"]) switch
+                {
+                    "upstream_reset" => "上游连接重置", "upstream_timeout" => "上游连接超时",
+                    "upstream_io" => "上游传输错误", _ => null
+                },
+                _ => null
+            };
             string chain = row["chains"] is JsonArray { Count: > 0 } hops ? string.Join(" → ", hops.Select(Hop)) : "—";
             return new(seq, connection, DateTimeOffset.FromUnixTimeMilliseconds((long)ms).ToLocalTime(),
-                protocol == "http" ? "HTTP" : "HTTPS", method, status, upload, download,
+                protocol == "http" ? "HTTP" : "HTTPS", method, status, reason, upload, download,
                 RuleLabel(Text(row["rule"])), chain);
         }
     }
@@ -110,7 +124,7 @@ public sealed partial class MainWindow
             active == null ? "暂时无法读取本机状态。可停止观测，或断开连接以清空记录。" :
             active == false ? "仅保留最近 64 条匿名摘要。停止、断开或重载配置即清空，下次需重新确认。" :
             !visible ? "本机仍在观测，摘要已隐藏。请停止观测或断开连接。" :
-            "仅本次连接，最多 64 条。状态码 ≥ 400 为 HTTP 错误。未观测包括仍在等待或内容加密，不代表失败。";
+            "仅本次连接，最多 64 条。状态码 ≥ 400 为 HTTP 错误。未观测指没有 HTTP 状态，不代表失败；明确的传输错误在详情中列出。";
         if (visible && RequestResults.Visibility != Visibility.Visible) PaintRequests();
         RequestResults.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
     }

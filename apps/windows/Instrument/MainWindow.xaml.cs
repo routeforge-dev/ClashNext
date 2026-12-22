@@ -47,15 +47,69 @@ public sealed partial class MainWindow : Window
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
         AppWindow.Closing += (window, e) => { e.Cancel = !quitting; if (!quitting) _ = Quit(); };
         Surface.Loaded += Loaded;
+        if (!smoke) Activated += (_, args) => SetSubscriptionActivity(args.WindowActivationState != WindowActivationState.Deactivated);
         timer.Tick += async (_, _) =>
         {
+            if (!busy && !quitting) _ = CheckDueSubscriptions(DateTimeOffset.UtcNow);
             // Refreshing through Action disables inputs, which would steal focus while editing offline.
-            if (!busy && !quitting && (hadRuntime || SettingsPage.Visibility != Visibility.Visible))
+            if (!busy && !quitting && (hadRuntime || (SettingsPage.Visibility != Visibility.Visible && Config.Visibility != Visibility.Visible)))
                 await Action(Refresh, false);
         };
         LoadDns();
         Paint();
     }
+    private string? periodicFailure;
+    private bool CanStartPeriodic => !hadRuntime && !runtime.Running && !quitting && profilePath != null &&
+        ruleStore == null && !guard.Active && (smoke || !GuardClient.Pending) && !DnsDirty && !dnsUnreadable;
+
+    private void PaintPeriodicHealth()
+    {
+        bool live = hadRuntime && runtime.Running;
+        bool? enabled = live ? Runtime.HealthProbes(sample) : false;
+        bool canStart = CanStartPeriodic;
+        PeriodicStart.IsEnabled = !busy && canStart;
+        PeriodicStart.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+        PeriodicStop.Visibility = live && enabled != false ? Visibility.Visible : Visibility.Collapsed;
+        PeriodicStop.IsEnabled = !busy && live;
+        PeriodicStatus.Text = !live ? canStart ? periodicFailure ?? "默认关闭。普通连接不会开启定期测速。" :
+            "请先断开，选择已审阅的配置并处理本机覆写。使用签名规则时不可用。" : enabled switch
+        {
+            true => "本次连接已开启。断开或成功重载配置即停止。",
+            false => "本次连接未开启。请断开后重新授权。",
+            null => "定期测速状态不可用。如需确保停止，请断开连接。"
+        };
+    }
+
+    private async void PeriodicStartClick(object sender, RoutedEventArgs e) => await Action(() => StartPeriodic(async summary =>
+    {
+        var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+            Title = "仅本次连接授权定期测速？", Content = summary, PrimaryButtonText = "授权测速并连接",
+            CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }));
+
+    private async Task StartPeriodic(Func<string, Task<bool>> confirm)
+    {
+        if (!CanStartPeriodic || selections is not { } reviewed) return;
+        if (!await confirm($"{identity}\n{PeriodicScope.Text}\n不启用系统代理或 TUN。断开或成功重载配置即停止。")) return;
+        if (!CanStartPeriodic || !ReferenceEquals(reviewed, selections))
+        { periodicFailure = Notice.Text = "配置或连接已变化，请重新审阅。"; return; }
+        connectionFailure = null;
+        try
+        {
+            // The grant is an argument to one launch, not a preference for a future connection.
+            await StartVerified(smoke, sessionHealthProbes: true);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
+            System.Net.Http.HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            if (hadRuntime) await StopConnection();
+            periodicFailure = Notice.Text = "定期测速不可用，未保持连接。请检查配置是否含可测自动组，以及内核是否支持本次授权。";
+        }
+    }
+
+    private async void PeriodicStopClick(object sender, RoutedEventArgs e) => await Action(StopConnection);
+
     private static System.Drawing.Icon? ExtractApplicationIcon()
     {
         if (Environment.ProcessPath is not string path) return null;
@@ -72,7 +126,7 @@ public sealed partial class MainWindow : Window
     {
         Surface.Loaded -= Loaded;
         if (smoke) { await CaptureSmoke(); return; }
-        await Action(async () => { await guard.Restore(); RecoverCache(); await ProbeTun(); }); timer.Start();
+        await Action(async () => { await guard.Restore(); RecoverCache(); LoadSubscriptions(); await ProbeTun(); }); timer.Start();
     }
     private async Task Action(Func<Task> work, bool clear = true)
     {
@@ -82,7 +136,7 @@ public sealed partial class MainWindow : Window
         catch { Notice.Text = GuardClient.Pending ? "系统代理等待恢复。请检查 Windows 代理设置后重试。" : "操作失败，请检查配置或重试。"; }
         finally { busy = false; PaintControls(); }
     }
-    private async Task PickProfile(string path, string? requiredHash = null, Uri? subscription = null, bool editing = false)
+    private async Task PickProfile(string path, string? requiredHash = null, SubscriptionReview? subscription = null, bool editing = false)
     {
         // Hold a read-only share across hashing and startup in StartVerified too.
         using var file = File.OpenRead(path);
@@ -95,9 +149,17 @@ public sealed partial class MainWindow : Window
         bool managed = IsManaged(path);
         // Cache filenames rotate on every fetch; the managed filename never rotates, even on replacement.
         string source = managed ? "managed:" + hash : editing ? $"edit:{selections!.Id}:{hash}" :
-            subscription != null ? "subscription:" + subscription.AbsoluteUri : "file:" + Path.GetFullPath(path);
-        selections = new(Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(source))),
+            subscription != null ? "subscription:" + subscription.Source.Url.AbsoluteUri : "file:" + Path.GetFullPath(path);
+        var scope = new Runtime.SelectionScope(Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(source))),
             managed ? ManagedDirectory : Path.GetDirectoryName(DnsFile)!);
+        if (subscription != null)
+        {
+            AcceptSubscription(subscription, hash);
+            label = $"{subscription.Source.Current} · SHA-256 {hash[..12]}";
+        }
+        adoptedSubscription = subscription?.Source;
+        periodicFailure = null;
+        selections = scope;
         if (reviewedHash != hash) reviewedDns = null;
         reviewedHash = hash;
         managedBase = managed ? hash.ToLowerInvariant() : null;
@@ -121,8 +183,9 @@ public sealed partial class MainWindow : Window
     private void ChangePortOverride(object sender, RoutedEventArgs e) =>
         Port.IsEnabled = !busy && !hadRuntime && OverridePort.IsChecked == true;
 
-    private async Task StartVerified(bool sandbox, bool tun = false, Runtime.RewriteScope? rewrite = null)
+    private async Task StartVerified(bool sandbox, bool tun = false, Runtime.RewriteScope? rewrite = null, bool sessionHealthProbes = false)
     {
+        periodicFailure = null;
         SelectionNote.Text = "";
         try
         {
@@ -143,11 +206,13 @@ public sealed partial class MainWindow : Window
             if (tun && composed.TunBlock is string reason)
             {
                 Notice.Text = reason;
+                await RecordSubscriptionStart(false);
                 return;
             }
             if (composed.RequiresLan)
             {
                 Notice.Text = connectionFailure = LanBlocked;
+                await RecordSubscriptionStart(false);
                 return;
             }
             if (tun)
@@ -158,7 +223,7 @@ public sealed partial class MainWindow : Window
             }
             await runtime.Start(profilePath!, sandbox, requestedPort, ruleStore, revision, tun,
                 settings.Name, composed.Revision,
-                enableDns: DnsListen.IsChecked == true && !tun, selections: selections, rewrite: rewrite);
+                enableDns: DnsListen.IsChecked == true && !tun, selections: selections, rewrite: rewrite, sessionHealthProbes: sessionHealthProbes);
             DnsListen.IsChecked = false;
             savedMode = runtime.ReviewedMode;
             Modes.SelectedItem = savedMode!.Value;
@@ -167,9 +232,11 @@ public sealed partial class MainWindow : Window
             if (revision != null) await PaintManaged();
             else if (IsManaged(profilePath!)) ManagedStatus.Text = "已使用签名规则启动，未更新恢复副本。";
             await Refresh();
+            if (ruleStore == null && rewrite == null) await RecordSubscriptionStart(runtime.Running && sample != null);
         }
         catch
         {
+            await RecordSubscriptionStart(false);
             // No session adopted the saved version. The store keeps the checkpoint of the last one that was.
             if (!runtime.Running) await PaintManaged(failed: true);
             throw;
@@ -354,7 +421,7 @@ public sealed partial class MainWindow : Window
             Status.Text = profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
         Run.Content = connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开" : "连接";
         if (connectionFailure != null && !hadRuntime) Status.Text = "连接失败：" + connectionFailure;
-        Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; OverridePort.IsEnabled = !busy && !hadRuntime;
+        Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; OverridePort.IsEnabled = !busy && !hadRuntime;
         Port.IsEnabled = OverridePort.IsEnabled && OverridePort.IsChecked == true;
         Install.IsEnabled = !busy && profilePath != null && !hadRuntime;
         OpenManaged.IsEnabled = !busy && !hadRuntime && File.Exists(ManagedPath);
@@ -374,11 +441,13 @@ public sealed partial class MainWindow : Window
             if (DnsDirty || dnsUnreadable)
             {
                 Run.IsEnabled = !busy && hadRuntime;
-                Pick.IsEnabled = OpenSample.IsEnabled = Fetch.IsEnabled = EditCopy.IsEnabled = false;
+                Pick.IsEnabled = OpenSample.IsEnabled = EditCopy.IsEnabled = false;
                 OpenManaged.IsEnabled = SaveManaged.IsEnabled = UndoManaged.IsEnabled = Install.IsEnabled = false;
                 if (!hadRuntime) Status.Text = "请先在设置中处理本机覆写。";
             }
         }
+        PaintSubscriptionControls();
+        PaintPeriodicHealth();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();
         PaintCaptureControls(live);
@@ -615,7 +684,7 @@ public sealed partial class MainWindow : Window
         {
             ClearRequests();
             if (!smoke) await guard.Restore();
-            runtime.Dispose(); ClearSubscription(); timer.Stop(); DisposeTrayIcon(); quitting = true;
+            runtime.Dispose(); CloseSubscriptions(); timer.Stop(); DisposeTrayIcon(); quitting = true;
             Application.Current.Exit();
         });
     }

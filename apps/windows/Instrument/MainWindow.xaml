@@ -247,19 +247,43 @@
                 <TextBlock Text="支持 Clash YAML、Surge CONF 和 sing-box JSON。选择后在首页启动。" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <Border Style="{StaticResource Module}">
+            <Border x:Name="SubscriptionPanel" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
-                <TextBlock Text="// SUBSCRIPTION" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="// SUBSCRIPTIONS" Style="{StaticResource Eyebrow}"/>
                 <TextBlock Text="HTTPS 订阅" Style="{StaticResource Section}"/>
-                <PasswordBox x:Name="SourceUrl" Header="订阅地址"/>
-                <ComboBox x:Name="SubscriptionFormat" Header="配置格式" SelectedIndex="0">
-                  <ComboBoxItem Content="Clash YAML" Tag="yaml"/>
-                  <ComboBoxItem Content="Surge CONF" Tag="conf"/>
-                  <ComboBoxItem Content="sing-box JSON" Tag="json"/>
-                </ComboBox>
-                <ProgressBar x:Name="Usage" Visibility="Collapsed"/>
-                <TextBlock x:Name="SubscriptionInfo" Text="暂无订阅用量信息"/>
-                <Button x:Name="Fetch" Content="获取更新并预览" Style="{StaticResource CutButton}" Click="FetchSubscription"/>
+                <TextBlock Text="地址由 Windows 当前用户加密保护，配置副本以明文保存在本机应用目录。选择来源不会切换连接。" Style="{StaticResource Caption}"/>
+                <PasswordBox x:Name="SourceUrl" Header="新订阅地址" PasswordRevealMode="Hidden"/>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <ComboBox x:Name="SubscriptionFormat" AutomationProperties.Name="新订阅格式" SelectedIndex="0">
+                    <ComboBoxItem Content="Clash YAML" Tag="yaml"/>
+                    <ComboBoxItem Content="Surge CONF" Tag="conf"/>
+                    <ComboBoxItem Content="sing-box JSON" Tag="json"/>
+                  </ComboBox>
+                  <Button x:Name="AddSource" Content="添加订阅" Style="{StaticResource CutButton}" Click="AddSourceClick"/>
+                </StackPanel>
+                <TextBlock x:Name="SubscriptionNotice" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+                <ListView x:Name="SubscriptionList" MaxHeight="164" SelectionMode="Single" SelectionChanged="SubscriptionChanged"
+                          AutomationProperties.Name="选择订阅来源" ItemContainerStyle="{StaticResource SessionRow}"/>
+                <StackPanel x:Name="SubscriptionDetails" Spacing="8" Visibility="Collapsed">
+                  <TextBlock x:Name="SubscriptionHealth" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                  <ProgressBar x:Name="Usage" Visibility="Collapsed"/>
+                  <TextBlock x:Name="SubscriptionInfo" Style="{StaticResource Caption}"/>
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="Fetch" Content="刷新订阅" Style="{StaticResource CutButton}" Click="FetchSubscription"/>
+                    <Button x:Name="RemoveSource" Content="移除订阅…" Style="{StaticResource CutButton}" Click="RemoveSourceClick"/>
+                  </StackPanel>
+                  <CheckBox x:Name="AutomaticSource" Content="自动检查此订阅" Click="AutomaticSourceClick"/>
+                  <TextBlock Text="仅主窗口在前台时每小时检查。只下载并校验，待审阅时暂停。确认后仍需手动连接。" Style="{StaticResource Caption}"/>
+                  <Border Style="{StaticResource Record}">
+                    <StackPanel Spacing="8">
+                      <TextBlock x:Name="SubscriptionVersions" TextWrapping="Wrap"/>
+                      <TextBlock x:Name="SubscriptionGate" Style="{StaticResource Caption}"/>
+                      <Button x:Name="ReviewCandidate" Content="审阅候选…" Tag="candidate" Style="{StaticResource PrimaryButton}" Click="ReviewSourceClick"/>
+                      <Button x:Name="ReviewConfirmed" Content="切换到已确认版本…" Tag="confirmed" Style="{StaticResource CutButton}" Click="ReviewSourceClick"/>
+                      <Button x:Name="ReviewApplied" Content="恢复上次可用版本…" Tag="applied" Style="{StaticResource CutButton}" Click="ReviewSourceClick"/>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Module}">
@@ -378,6 +402,16 @@
                 <TextBlock x:Name="TakeoverDraftNote" TextWrapping="Wrap" Style="{StaticResource Reading}"/>
                 <Button x:Name="TakeoverSave" Content="保存接管方式" Style="{StaticResource PrimaryButton}" Click="SaveTakeover" IsEnabled="False"/>
                 <TextBlock x:Name="TunAvailability" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+            <Border x:Name="PeriodicPanel" Style="{StaticResource Module}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="// SESSION HEALTH" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="自动组定期测速" Style="{StaticResource Section}"/>
+                <TextBlock x:Name="PeriodicScope" Style="{StaticResource Caption}" Text="仅本次本地端口连接。仅测试 URL-Test、Fallback、LoadBalance、Smart 自动组，立即一次，之后每 300 秒访问配置指定的测速地址，可能访问第三方或局域网。请仅授权信任的配置。"/>
+                <TextBlock x:Name="PeriodicStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="PeriodicStart" Content="授权测速并连接…" Style="{StaticResource CutButton}" Click="PeriodicStartClick"/>
+                <Button x:Name="PeriodicStop" Content="断开并停止测速" Style="{StaticResource CutButton}" Click="PeriodicStopClick" Visibility="Collapsed"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Module}">
