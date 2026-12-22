@@ -477,6 +477,9 @@ def main():
     click('本次网络授权', scroll=True)
     app('完整 HTTPS 地址', scroll=True)
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    # Do not race the launcher's transition: an immediate start may leave the
+    # activity resumed throughout, never exercising the ON_PAUSE revocation.
+    fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'emulator home screen')
     adb('shell', 'am', 'start', '-W', '--activity-single-top', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '本次网络授权' and
                  n.get('checked') == 'false', 'cleared foreground network grant')
@@ -495,6 +498,12 @@ def main():
     click('关闭同步', scroll=True)
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
+    # Capture the ordinary profile page before a secure password dialog can
+    # bring up the IME. Never capture while entering or reviewing credentials.
+    for dark in (False, True):
+        adb('shell', 'cmd', 'uimode', 'night', 'yes' if dark else 'no')
+        app('本地配置')
+        capture('profile-' + ('dark' if dark else 'light'), dark)
     click('加密同步', scroll=True)
     app('HTTPS 文件地址')
     fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
@@ -505,11 +514,9 @@ def main():
         raise RuntimeError('Sync credential rendered as cleartext')
     click('关闭同步', scroll=True)
     app('节点 1 · 策略组 2 · 规则 3')
+    if any(fixture.label(n) == '关闭同步' or n.get('password') == 'true' for n in fixture.tree()):
+        raise RuntimeError('Sync form still visible after cancellation')
     print('profile sync UI: empty restore, S3 addressing, masked WebDAV credentials and cancellation verified', flush=True)
-    for dark in (False, True):
-        adb('shell', 'cmd', 'uimode', 'night', 'yes' if dark else 'no')
-        app('本地配置')
-        capture('profile-' + ('dark' if dark else 'light'), dark)
     click('编辑源文本', scroll=True)
     click('规则列表')
     app('规则总数 / 3')
