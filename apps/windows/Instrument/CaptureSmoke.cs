@@ -306,6 +306,7 @@ public sealed partial class MainWindow
         if (requestGrant != null || (bool?)(await runtime.Snapshot())["capabilities"]?["requests"] != false)
             throw new InvalidDataException("Late confirmation applied to another child");
         await StopConnection();
+        Console.WriteLine($"private-requests/{theme}: consent, 399/400, HTTPS, unanswered, anonymized details, stop and stale confirmation passed");
     }
 
     private async Task ExerciseManagedSelections()
