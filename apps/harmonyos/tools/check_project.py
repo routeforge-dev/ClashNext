@@ -55,8 +55,11 @@ def check_project():
     tabs = re.findall(r"\.tabBar\(this\.tab\((\d), '([^']+)', '[^']+'\)\)", ui)
     assert tabs == list(zip('0123', ['首页', '策略', '请求', '配置']))
     assert 'this.tools()' in ui and 'this.showTools = true' in ui and 'this.connections()' in ui
-    assert 'this.view.recentRequests' in ui and 's.capabilities?.requests' in (MAIN / 'ets/Live.ets').read_text()
     live = (MAIN / 'ets/Live.ets').read_text()
+    assert 'this.requestPanel()' in ui and 'view.requestCapture = captureState(s)' in live
+    # The persistent heartbeat and card may not carry the one-shot request history.
+    persistent_views = live + card_source + (MAIN / 'ets/form/CardPublisher.ets').read_text()
+    assert all(key not in persistent_views for key in ('recentRequests', 'RequestSample', 'REQUEST_REPLY'))
     assert all(f's.counts.{kind}_connections' in live for kind in ('direct', 'proxied', 'rejected'))
     assert 'classifiedTotal(values) > 0' in live and '本次连接分布 / 未采样' in ui
     assert ui.count(".id('connection-switch')") == 1 and 'this.shortcuts()' in ui
@@ -95,7 +98,7 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'manageCa', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'selectGroup', 'traceConnection', 'dnsQuery'}
+    assert calls == decls == registered == {'inspect', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'manageCa', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'setRequestCapture', 'selectGroup', 'traceConnection', 'dnsQuery'}
     assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
             < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
             < service.index('checkedMtu(this.mtu)') < service.index('core.prepare(profile, selections, this.mtu)')
@@ -106,6 +109,8 @@ def check_project():
     assert "dnsAddresses: ['192.0.2.53', '2001:2:0:1::53']" in service
     assert 'isIPv6Accepted: true' in service and "address: '::', family: 2 }, prefixLength: 0" in service
     binding = (CPP / 'binding.c').read_text()
+    assert 'setRequestCapture: (enabled: boolean) => boolean' in (package_path / package['types']).read_text()
+    assert 'cn_tun_set_request_capture' in binding and 'cn_tun_set_request_capture' in (ROOT / 'tools/build-native.sh').read_text()
     for symbol in ('cn_module_library_json', 'cn_module_remote_json', 'cn_ca_manage_json'):
         assert f'owned_json(env, {symbol}(' in binding and symbol in (ROOT / 'tools/build-native.sh').read_text()
     for method in ('runtime', 'settings', 'fields', 'patch', 'diff', 'save', 'sync'):

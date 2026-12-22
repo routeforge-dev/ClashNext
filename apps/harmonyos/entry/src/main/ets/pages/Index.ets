@@ -14,6 +14,8 @@ import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVAT
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
   launchFailure, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
+import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSample, START_CAPTURE, STOP_CAPTURE,
+  requestDetail, requestStatus } from '../RequestCapture';
 import taskpool from '@ohos.taskpool';
 import { certificateWorker, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
@@ -237,6 +239,7 @@ struct Index {
   @State vpnError: string = '';
   private vpnDeadline: number = 0;
   @State view: View | null = null;
+  @State requests: RequestInspector = new RequestInspector();
   @State query: string = '';
   @State sortRtt: boolean = false;
   @State pending: string = '';
@@ -248,6 +251,7 @@ struct Index {
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
 
   aboutToAppear(): void {
+    this.discardRequestReply();
     this.applyTheme(this.appearance);
     this.getUIContext().getFont().registerFont({ familyName: 'Saira', familySrc: $rawfile('Saira.ttf') });
     const path = this.context.cacheDir + PROFILE;
@@ -277,6 +281,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.clearRequests();
     this.resetCertificate();
     this.clearCredentials();
     this.clearModuleInput();
@@ -284,6 +289,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.clearRequests();
     this.resetCertificate();
     this.clearCredentials();
     this.clearModuleInput();
@@ -1235,22 +1241,81 @@ struct Index {
     }
   }
 
+  private clearRequests(): void {
+    this.requests.clear();
+    this.discardRequestReply();
+  }
+
+  private discardRequestReply(): void {
+    try {
+      const path = this.context.cacheDir + REQUEST_REPLY;
+      if (fs.accessSync(path)) fs.unlinkSync(path);
+    } catch (_) { /* The VPN extension also expires unread replies. */ }
+  }
+
+  private pollRequests(session: string): void {
+    const path = this.context.cacheDir + REQUEST_REPLY;
+    try {
+      if (fs.accessSync(path)) {
+        const text = fs.readTextSync(path);
+        fs.unlinkSync(path);
+        const reply = JSON.parse(text) as RequestReply;
+        if (fresh(reply.sampled, Date.now())) this.requests.receive(reply);
+      }
+      const now = Date.now();
+      if (!this.requests.needsRead(now, MAX_AGE)) return;
+      const cmd: Command = { session: session, id: util.generateRandomUUID(), issued: now,
+        op: READ_CAPTURE, group: '', member: '', connection: 0 };
+      replaceFile(this.context.cacheDir + COMMAND, JSON.stringify(cmd));
+      this.requests.reading(cmd.id, now);
+    } catch (_) {
+      this.requests.clear();
+      this.requests.message = '暂时无法读取请求摘要。';
+    }
+  }
+
+  private reviewCapture(): void {
+    this.refresh();
+    if (this.pending || this.vpnAction) return;
+    const review = this.requests.beginReview();
+    if (!review) return;
+    AlertDialog.show({
+      title: '仅本次 VPN 连接观测请求？',
+      message: '仅在本机查看最近 64 条匿名请求摘要，包含时间、协议、方法、状态、连接流量、规则与匿名策略链。' +
+        '不记录网址、域名、请求头或正文。停止观测或断开 VPN 后清空，重连需重新确认。',
+      cancel: () => this.requests.cancel(review),
+      primaryButton: { value: '取消', action: () => this.requests.cancel(review) },
+      secondaryButton: { value: '仅本次开启', action: () => {
+        this.refresh();
+        if (this.requests.confirm(review) && !this.pending && !this.vpnAction) this.submit(review.session, START_CAPTURE);
+      } }
+    });
+  }
+
   private refresh(): void {
     try {
       const view = JSON.parse(fs.readTextSync(this.context.cacheDir + LIVE)) as View;
       if (!fresh(view.sampled, Date.now())) throw new Error('Expired snapshot');
       if (this.view?.session !== view.session) this.resetCommands();
+      const revoke = this.requests.observe(view.session, view.requestCapture);
       // DNS may span two 3 s heartbeats plus the resolver's 5 s timeout.
       const expired = Date.now() - this.issued > (this.dnsPending ? 2 * MAX_AGE : MAX_AGE);
       if (this.pending && (view.replyId === this.pending || expired)) {
         const message = view.replyId === this.pending ? view.reply : '请求超时，请重试。';
-        if (this.dnsPending) this.dnsReply = message;
+        if (this.requests.pending) this.requests.completed(view.replyId === this.pending && view.reply === '');
+        else if (this.dnsPending) this.dnsReply = message;
         else this.reply = message;
         this.dnsPending = false;
         this.pending = '';
       }
       this.view = view;
+      if (revoke) this.submit(view.session, STOP_CAPTURE);
+      else if (this.active === 2 && !this.pending && !this.vpnAction && this.requests.authorized) {
+        this.pollRequests(view.session);
+      }
     } catch (_) {
+      if (this.view) this.clearRequests();
+      this.requests.observe('');
       this.view = null;
       this.resetCommands();
     }
@@ -1284,7 +1349,18 @@ struct Index {
   private send(op: string, group: string, member: string, connection: number, dns?: DnsRequest): void {
     const session = this.view?.session;
     this.refresh();
-    if (!session || this.view?.session !== session || this.pending) return;
+    if (!session || this.view?.session !== session || (this.pending && op !== STOP_CAPTURE)) return;
+    this.submit(session, op, group, member, connection, dns);
+  }
+
+  private submit(session: string, op: string, group: string = '', member: string = '', connection: number = 0,
+    dns?: DnsRequest): void {
+    const capture = op === START_CAPTURE || op === STOP_CAPTURE;
+    if (capture) {
+      if (this.pending) this.resetCommands();
+      this.requests.submitted(op);
+      this.discardRequestReply();
+    }
     const cmd: Command = { session: session, id: util.generateRandomUUID(), issued: Date.now(),
       op: op, group: group, member: member, connection: connection, dns: dns };
     if (!dns) this.inspecting = connection;
@@ -1294,9 +1370,10 @@ struct Index {
       this.issued = cmd.issued;
       this.dnsPending = !!dns;
       if (dns) this.dnsReply = '';
-      else this.reply = '等待扩展响应…';
+      else if (!capture) this.reply = '等待扩展响应…';
     } catch (_) {
-      if (dns) this.dnsReply = '无法提交 DNS 查询。';
+      if (capture) this.requests.completed(false);
+      else if (dns) this.dnsReply = '无法提交 DNS 查询。';
       else this.reply = '无法提交请求。';
     }
   }
@@ -1331,6 +1408,7 @@ struct Index {
     this.refresh();
     if ((this.vpnAction && !this.vpnError) || start === (this.view !== null)) return;
     if (start && (this.editing || this.sampleOnly || !this.imported)) return;
+    this.clearRequests();
     this.vpnAction = start ? '正在连接' : '正在断开';
     this.vpnDeadline = 0;
     this.vpnError = '';
@@ -1697,18 +1775,73 @@ struct Index {
   }
 
   @Builder
+  requestFilter(label: string, value: string, protocol: boolean) {
+    EfAction({ label: label, selected: (protocol ? this.requests.protocol : this.requests.outcome) === value,
+      onPress: () => {
+        this.requests.selected = -1;
+        if (protocol) this.requests.protocol = value;
+        else this.requests.outcome = value;
+      } }).layoutWeight(1)
+  }
+
+  @Builder
+  requestRows(rows: RequestSample[]) {
+    if (!rows.length) {
+      this.emptyState(this.requests.rows.length ? '没有符合筛选条件的请求。' : '等待本次连接的新请求。')
+    } else {
+      ForEach(rows, (row: RequestSample) => {
+        Column({ space: 6 }) {
+          EfAction({ label: `${new Date(row.unix_ms).toTimeString().slice(0, 8)}  ${row.protocol.toUpperCase()} ` +
+            `${row.method ?? ''} / ${requestStatus(row)}`, selected: this.requests.selected === row.seq,
+            onPress: () => { this.requests.selected = this.requests.selected === row.seq ? -1 : row.seq; } })
+          if (this.requests.selected === row.seq) {
+            Detail({ value: requestDetail(row) })
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%')
+      }, (row: RequestSample) => `${row.seq}:${row.status}:${row.upload}:${row.download}`)
+    }
+  }
+
+  @Builder
+  requestPanel() {
+    Column({ space: 8 }) {
+      SectionTitle({ title: '最近请求', label: 'RECENT REQUESTS' })
+      if (this.requests.pending) {
+        Detail({ value: this.requests.pending === START_CAPTURE ? '正在确认开启状态…' : '已清除页面记录，正在确认停止状态…' })
+      } else if (this.requests.enabled === true) {
+        Detail({ value: '本次 VPN 连接已开启观测。停止后清空，重连需重新确认。' })
+        EfAction({ label: '停止并清空', onPress: () => this.send(STOP_CAPTURE, '', '', 0) })
+        if (this.requests.authorized) {
+          Row({ space: 6 }) {
+            this.requestFilter('全部协议', '', true)
+            this.requestFilter('HTTP', 'http', true)
+            this.requestFilter('HTTPS', 'https', true)
+          }.width('100%')
+          Row({ space: 6 }) {
+            this.requestFilter('全部状态', '', false)
+            this.requestFilter('HTTP 错误', 'error', false)
+            this.requestFilter('未观测', 'unknown', false)
+          }.width('100%')
+          Detail({ value: 'HTTP 状态码 ≥ 400 为错误。未观测表示仍在等待或无法读取状态码，不代表失败。' })
+          Detail({ value: '最近 64 条，点按查看连接和策略详情。' })
+          this.requestRows(this.requests.visible())
+        }
+      } else if (this.requests.enabled === false) {
+        Detail({ value: '请求观测已关闭。仅在确认后为本次 VPN 连接记录匿名摘要。' })
+        EfAction({ label: '开启请求观测…', actionEnabled: !this.pending && !this.vpnAction,
+          onPress: () => this.reviewCapture() })
+      } else {
+        Detail({ value: '当前 VPN 未提供请求观测状态。' })
+      }
+      if (this.requests.message) { Detail({ value: this.requests.message }) }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   connections() {
     Column({ space: 16 }) {
       if (this.view) {
-        if (this.view.recentRequests) {
-          Column({ space: 8 }) {
-            SectionTitle({ title: '最近请求', label: 'RECENT REQUESTS' })
-            if (!this.view.recentRequests.length) { this.emptyState('未采样') }
-            ForEach(this.view.recentRequests, (line: string) => {
-              Detail({ value: line })
-            }, (line: string, index: number) => index.toString() + ':' + line)
-          }.alignItems(HorizontalAlign.Start).panel()
-        }
+        this.requestPanel()
         if (this.inspecting && this.reply) {
           Column({ space: 8 }) {
             SectionTitle({ title: `路由详情 / #${this.inspecting}`, label: 'ROUTE DETAILS' })
@@ -2537,6 +2670,7 @@ struct Index {
         .barBackgroundColor($r('app.color.surface')).divider({ strokeWidth: 1, color: $r('app.color.edge') })
         .onChange((index: number) => {
           this.active = index;
+          if (index !== 2) this.clearRequests();
           this.showTools = false;
           this.resetCertificate();
           this.showSync = false;

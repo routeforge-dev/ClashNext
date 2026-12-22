@@ -12,6 +12,140 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
+import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
+  START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
+
+const captureOff = { schema_version: 3, capabilities: { requests: false } };
+const captureOn = { schema_version: 3, capabilities: { requests: true } };
+const request = { seq: 1, unix_ms: 500, connection_id: 47, protocol: 'http', method: 'GET', status: 399,
+  upload: 89, download: 125, rule: 'DOMAIN-SUFFIX[2]', chains: ['NODE-123456ab', 'GROUP-abcdef01'] };
+
+function confirmedCapture(session) {
+  const page = new RequestInspector();
+  page.observe(session, captureState(captureOff));
+  const review = page.beginReview();
+  assert.ok(review);
+  assert.equal(page.confirm(review), true);
+  assert.equal(page.confirm(review), false);
+  page.submitted(START_CAPTURE);
+  assert.equal(page.enabled, false);
+  assert.equal(page.needsRead(1000, 7000), false);
+  assert.equal(page.observe(session, captureState(captureOn)), false);
+  page.completed(true);
+  assert.equal(page.needsRead(1000, 7000), true);
+  return page;
+}
+
+test('VPN capture requires one current confirmation and capability readback, never a stale acknowledgement', () => {
+  const page = new RequestInspector();
+  for (const missing of [{}, { schema_version: 2, capabilities: { requests: true } },
+    { schema_version: 3, capabilities: { requests: 'true' } }]) {
+    page.observe('first', captureState(missing));
+    assert.equal(page.beginReview(), null);
+    assert.equal(requestReply(missing, 'first', 'a', 1000), null);
+  }
+  page.observe('first', captureState(captureOff));
+  const cancelled = page.beginReview();
+  page.cancel(cancelled);
+  assert.equal(page.confirm(cancelled), false);
+  const replaced = page.beginReview();
+  page.observe('second', captureState(captureOff));
+  assert.equal(page.confirm(replaced), false);
+  assert.equal(page.confirm(page.beginReview()), true);
+  page.submitted(START_CAPTURE);
+  page.observe('second', captureState(captureOff));
+  page.completed(true);
+  assert.equal(page.enabled, false);
+  assert.match(page.message, /未确认/);
+  assert.equal(page.needsRead(1000, 7000), false);
+  assert.equal(page.confirm(page.beginReview()), true);
+  page.submitted(START_CAPTURE);
+  assert.equal(page.observe('third', captureState(captureOn)), true, 'orphaned capture must be stopped');
+  page.completed(true);
+  assert.equal(page.needsRead(1000, 7000), false);
+  assert.equal(new RequestInspector().observe('third', true), true, 'a restarted UI cannot inherit consent');
+});
+
+test('VPN request filters distinguish 399, 400 and unobserved responses; expansion follows live counters', () => {
+  const page = confirmedCapture('vpn');
+  const samples = [request, { ...request, seq: 2, status: 400 },
+    { ...request, seq: 3, protocol: 'https', method: null, status: null },
+    { ...request, seq: 4, status: undefined }];
+  page.reading('first', 1000);
+  page.receive(requestReply({ ...captureOn, requests: samples }, 'vpn', 'first', 1100));
+  assert.deepEqual(page.visible().map(requestStatus), ['未观测', '未观测', 'HTTP 错误 400', '已观测 399']);
+  page.outcome = 'error';
+  assert.deepEqual(page.visible().map(row => row.seq), [2]);
+  page.protocol = 'https';
+  assert.deepEqual(page.visible(), []);
+  page.outcome = 'unknown';
+  assert.deepEqual(page.visible().map(row => row.seq), [3]);
+  page.protocol = 'http';
+  assert.deepEqual(page.visible().map(row => row.seq), [4]);
+  page.selected = 4;
+  page.reading('second', 2000);
+  page.receive(requestReply({ ...captureOn, requests: [{ ...request, seq: 4, status: 204, download: 4242 }] },
+    'vpn', 'second', 2200));
+  assert.deepEqual(page.visible(), []);
+  page.outcome = '';
+  assert.match(requestDetail(page.visible()[0]), /连接 #47 .*已观测 204\n.*89 B .*4242 B\n.*DOMAIN-SUFFIX\[2\]\n.*NODE-123456ab ← GROUP-abcdef01/);
+});
+
+test('VPN summary mailbox ignores stale reads, drops late records on stop and clears filters even if stop is rejected', () => {
+  const page = confirmedCapture('vpn');
+  const snapshot = { ...captureOn, requests: [request] };
+  page.reading('old', 1000);
+  assert.equal(page.needsRead(8001, 7000), true);
+  page.reading('new', 8001);
+  page.receive(requestReply(snapshot, 'vpn', 'old', 8002));
+  page.receive(requestReply(snapshot, 'other', 'new', 8002));
+  assert.deepEqual(page.rows, []);
+  page.receive(requestReply(snapshot, 'vpn', 'new', 8002));
+  assert.deepEqual(page.rows, [request]);
+  page.receive(requestReply(captureOn, 'vpn', 'new', 8003));
+  assert.deepEqual(page.rows, [request], 'each read is single-use');
+  page.selected = 1;
+  page.protocol = 'http';
+  page.outcome = 'error';
+  page.reading('late', 8100);
+  page.submitted(STOP_CAPTURE);
+  assert.deepEqual([page.rows, page.selected, page.protocol, page.outcome], [[], -1, '', '']);
+  page.receive(requestReply(snapshot, 'vpn', 'late', 8200));
+  page.observe('vpn', captureState(captureOn));
+  page.completed(false);
+  assert.equal(page.enabled, true);
+  assert.equal(page.needsRead(8300, 7000), false);
+  assert.match(page.message, /未确认/);
+  page.submitted(STOP_CAPTURE);
+  page.observe('vpn', captureState(captureOff));
+  page.completed(true);
+  assert.equal(page.enabled, false);
+  assert.deepEqual(page.rows, []);
+  assert.equal(requestReply({ ...captureOff, requests: [request] }, 'vpn', 'late', 8400), null);
+});
+
+test('VPN request projection is bounded, never reads private fields and rechecks the sandbox reply', () => {
+  const dirty = { ...request, seq: 65, method: 'private-value', rule: 'private-value[0]',
+    chains: ['NODE-abcdefab', 'GROUP-private-value'], node: 'private-value', error: 'private-value',
+    headers: { cookie: 'private-value' }, body: 'private-value',
+    get url() { assert.fail('must not read URL'); }, get user_agent() { assert.fail('must not read UA'); } };
+  const requests = Array.from({ length: 64 }, (_, i) => ({ ...request, seq: i + 1 }));
+  requests.push(dirty);
+  const reply = requestReply({ ...captureOn, requests }, 'vpn', 'read', 1000);
+  assert.equal(reply.rows.length, 64);
+  assert.equal(reply.rows[0].seq, 2);
+  assert.deepEqual(reply.rows.at(-1), { ...request, seq: 65, method: null, rule: '', chains: [] });
+  assert.doesNotMatch(JSON.stringify(reply), /private-value/);
+  const page = confirmedCapture('vpn');
+  page.reading('read', 900);
+  page.receive({ ...reply, rows: [dirty, { ...request, protocol: 'private-value' },
+    { ...request, upload: 'private-value' }, { ...request, status: 'private-value', rule: 'MATCH[0]', chains: ['DIRECT'] }] });
+  assert.deepEqual(page.rows.map(requestStatus), ['未观测', '已观测 399']);
+  assert.doesNotMatch(page.rows.map(requestDetail).join('\n'), /private-value/);
+  page.reading('empty', 1200);
+  page.receive(requestReply(captureOn, 'vpn', 'empty', 1300));
+  assert.deepEqual(page.rows, []);
+});
 
 const readyCa = fingerprint_sha256 => ({ status: 'ready', fingerprint_sha256, key_protected: true, identity_valid: true });
 

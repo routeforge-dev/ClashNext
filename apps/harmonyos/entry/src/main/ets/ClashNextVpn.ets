@@ -11,12 +11,15 @@ import fs from '@ohos.file.fs';
 import { CardPublisher } from './form/CardPublisher';
 import util from '@ohos.util';
 import { COMMAND, Command, LIVE, fresh, Snapshot, describeRoute, project } from './Live';
+import { READ_CAPTURE, REQUEST_REPLY, requestReply, START_CAPTURE, STOP_CAPTURE } from './RequestCapture';
 
 export default class ClashNextVpn extends VpnExtensionAbility {
   private session: string = util.generateRandomUUID();
   private received: string = '';
   private replyId: string = '';
   private reply: string = '';
+  private requestRead: string = '';
+  private postedRequests: boolean = false;
   private connection?: vpnExtension.VpnConnection;
   private closing: boolean = false;
   private timer: number = -1;
@@ -30,6 +33,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private setup?: Promise<void>;
 
   onCreate(want: Want): void {
+    this.clearMailbox();
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在连接');
     const expected = want.parameters?.['runtimeRevision'];
     const routing = want.parameters?.['routingMode'];
@@ -107,21 +111,55 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     }
   }
 
+  private clearMailbox(): void {
+    this.clearRequestReply();
+    for (const file of [COMMAND, COMMAND + '.claimed']) {
+      try {
+        const path = this.context.cacheDir + file;
+        if (fs.accessSync(path)) fs.unlinkSync(path);
+      } catch (_) { /* A future session rejects commands bound to this one. */ }
+    }
+  }
+
+  private clearRequestReply(): void {
+    this.requestRead = '';
+    this.postedRequests = false;
+    try {
+      const path = this.context.cacheDir + REQUEST_REPLY;
+      if (fs.accessSync(path)) fs.unlinkSync(path);
+    } catch (_) {
+      this.postedRequests = true; // Retry at the next heartbeat; never fail the tunnel for a missing UI reply.
+    }
+  }
+
   private async consume(): Promise<void> {
     const path = this.context.cacheDir + COMMAND;
     let cmd: Command;
     try {
       if (!fs.accessSync(path)) return;
-      cmd = JSON.parse(fs.readTextSync(path)) as Command;
-      fs.unlinkSync(path);
+      // A stop can supersede a page poll. Claim the old file before reading so we never unlink the new command.
+      const claimed = path + '.claimed';
+      fs.renameSync(path, claimed);
+      try {
+        cmd = JSON.parse(fs.readTextSync(claimed)) as Command;
+      } finally {
+        fs.unlinkSync(claimed);
+      }
       if (cmd.session !== this.session || !cmd.id || cmd.id === this.received || !fresh(cmd.issued, Date.now())) return;
     } catch (_) {
+      return;
+    }
+    if (cmd.op === READ_CAPTURE) {
+      this.requestRead = cmd.id;
       return;
     }
     this.received = cmd.id;
     let reply: string;
     try {
-      if (cmd.op === 'select') {
+      if (cmd.op === START_CAPTURE || cmd.op === STOP_CAPTURE) {
+        this.clearRequestReply();
+        reply = core.setRequestCapture(cmd.op === START_CAPTURE) ? '' : '请求观测切换被拒绝。';
+      } else if (cmd.op === 'select') {
         if (core.selectGroup(cmd.group, cmd.member)) {
           checkedSelection(this.checkedSnapshot().groups[cmd.group], cmd.group, cmd.member);
           reply = '已临时切换，未修改下次连接的选择。';
@@ -155,6 +193,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   }
 
   private sample(): void {
+    if (this.postedRequests) this.clearRequestReply();
     this.consume();
     const result = this.checkedSnapshot();
     const view = project(result, this.session, this.replyId, this.reply);
@@ -163,6 +202,18 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     view.runtimeRevision = this.runtimeRevision;
     view.mtu = this.mtu;
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
+    if (this.requestRead) {
+      const reply = requestReply(result, this.session, this.requestRead, view.sampled);
+      this.requestRead = '';
+      if (reply) {
+        try {
+          replaceFile(this.context.cacheDir + REQUEST_REPLY, JSON.stringify(reply));
+          this.postedRequests = true;
+        } catch (_) {
+          this.clearRequestReply();
+        }
+      }
+    }
     try {
       this.cards.sample(this.context.filesDir, this.context.cacheDir, view);
     } catch (_) {
@@ -186,6 +237,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
 
   private async release(message: string): Promise<boolean> {
     clearInterval(this.timer);
+    this.clearMailbox();
     this.cards.state(this.context.filesDir, this.context.cacheDir, '正在断开');
     let phase: string = this.connection ? '未采样' : '未连接';
     try {
