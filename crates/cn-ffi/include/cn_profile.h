@@ -204,6 +204,9 @@ uint32_t cn_runtime_stats(const CNRuntimeHandle *handle, CNRuntimeStats *out);
 
 uint32_t cn_runtime_get_mode(const CNRuntimeHandle *handle, uint32_t *out_mode);
 uint32_t cn_runtime_set_mode(const CNRuntimeHandle *handle, uint32_t mode);
+/* 1: explicit local opt-in for anonymous request summaries; 0: stop and erase.
+ * Returns zero on success. Confirm via capabilities.requests on the live snapshot. */
+uint32_t cn_runtime_set_request_capture(const CNRuntimeHandle *handle, uint32_t enabled);
 
 /* Shrinks dynamic caches (such as Fake-IP mappings) under OS memory pressure. */
 uint32_t cn_runtime_memory_warning(const CNRuntimeHandle *handle, size_t *evicted_entries);
@@ -298,6 +301,8 @@ CNTunHandle cn_tun_open(const uint8_t *profile, size_t profile_len,
 int32_t cn_tun_send_packet(CNTunHandle handle, const uint8_t *packet, size_t len);
 int32_t cn_tun_recv_packet(CNTunHandle handle, uint8_t *out, size_t cap, size_t *out_len);
 int32_t cn_tun_set_mode(CNTunHandle handle, uint32_t mode);
+/* Same consent and reset semantics as cn_runtime_set_request_capture. */
+int32_t cn_tun_set_request_capture(CNTunHandle handle, uint32_t enabled);
 int32_t cn_tun_select_group(CNTunHandle handle, const uint8_t *group_ptr, size_t group_len,
                             const uint8_t *member_ptr, size_t member_len);
 /* Returns owned NUL-terminated Contract v3 live route trace JSON for a TUN session,

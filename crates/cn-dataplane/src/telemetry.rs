@@ -11,7 +11,8 @@ pub use cn_client::{
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{hash_map::RandomState, BTreeMap, VecDeque},
+    hash::BuildHasher,
     io,
     net::IpAddr,
     pin::Pin,
@@ -363,6 +364,21 @@ impl Default for TrafficRingState {
 }
 
 #[derive(Debug, Default)]
+struct RequestHistory {
+    entries: VecDeque<RequestEntry>,
+    // A fresh random seed for each private grant. Never retain the alias source strings.
+    private_labels: Option<RandomState>,
+}
+
+fn private_chain(labels: &RandomState, chain: &[String]) -> Vec<String> {
+    chain.iter().take(16).enumerate().map(|(index, name)| {
+        if matches!(name.as_str(), "DIRECT" | "REJECT") { return name.clone(); }
+        let role = if index == 0 { "NODE" } else { "GROUP" };
+        format!("{role}-{:08x}", labels.hash_one((role, name)) as u32)
+    }).collect()
+}
+
+#[derive(Debug, Default)]
 pub struct Telemetry {
     active_connections: AtomicUsize,
     total_connections: AtomicU64,
@@ -381,7 +397,7 @@ pub struct Telemetry {
     request_epoch: AtomicU64,
     request_log_capacity: AtomicUsize,
     next_request_seq: AtomicU64,
-    requests: Mutex<VecDeque<RequestEntry>>,
+    requests: Mutex<RequestHistory>,
 }
 
 fn is_uuid_token(tok: &str) -> bool {
@@ -627,11 +643,16 @@ impl Telemetry {
 
     /// New grants never inherit history or connections from an earlier grant.
     pub fn set_request_log_enabled(&self, enabled: bool) {
-        let mut ring = self.requests.lock();
-        if self.request_log_enabled() != enabled {
-            self.request_epoch.fetch_add(1, Ordering::Release);
-            ring.clear();
-        }
+        self.configure_requests(enabled, false);
+    }
+
+    pub(crate) fn configure_requests(&self, enabled: bool, private: bool) {
+        let mut history = self.requests.lock();
+        let active = self.request_log_enabled();
+        if active == enabled && (!enabled || history.private_labels.is_some() == private) { return; }
+        history.entries.clear();
+        history.private_labels = (enabled && private).then(RandomState::new);
+        self.request_epoch.fetch_add(if active == enabled { 2 } else { 1 }, Ordering::Release);
     }
 
     pub fn request_log_enabled(&self) -> bool {
@@ -643,18 +664,20 @@ impl Telemetry {
     }
 
     pub(crate) fn clear_requests(&self) {
-        let mut ring = self.requests.lock();
-        self.request_epoch.fetch_add(2, Ordering::Release);
-        ring.clear();
+        let mut history = self.requests.lock();
+        history.entries.clear();
+        // Native consent belongs to a specific loaded profile; a CLI log keeps its startup policy.
+        let revoke = history.private_labels.take().is_some();
+        self.request_epoch.fetch_add(if revoke { 1 } else { 2 }, Ordering::Release);
     }
 
     /// Resizes the request ring (minimum 1), evicting the oldest entries if needed.
     pub fn set_request_log_capacity(&self, capacity: usize) {
         let capacity = capacity.max(1);
-        let mut ring = self.requests.lock();
+        let mut history = self.requests.lock();
         self.request_log_capacity.store(capacity, Ordering::Relaxed);
-        while ring.len() > capacity {
-            ring.pop_front();
+        while history.entries.len() > capacity {
+            history.entries.pop_front();
         }
     }
 
@@ -674,49 +697,50 @@ impl Telemetry {
             return;
         };
         let live = self.connections.read().get(&connection_id).cloned();
-        let (authority, rule, rule_kind, chains, upload, download) = match &live {
-            Some(conn) => {
-                let meta = conn.meta.read();
-                let host = if meta.host.is_empty() {
-                    meta.destination_ip.clone().unwrap_or_default()
-                } else {
-                    meta.host.clone()
-                };
-                let authority = if host.contains(':') && !host.starts_with('[') {
-                    format!("[{host}]:{}", meta.destination_port)
-                } else {
-                    format!("{host}:{}", meta.destination_port)
-                };
-                (
-                    authority,
-                    meta.rule.clone(),
-                    meta.rule_kind.clone(),
-                    meta.chains.clone(),
-                    Arc::clone(&conn.upload),
-                    Arc::clone(&conn.download),
-                )
-            }
-            None => (
-                String::new(),
-                String::new(),
-                None,
-                Vec::new(),
-                Arc::new(AtomicU64::new(0)),
-                Arc::new(AtomicU64::new(0)),
-            ),
-        };
-        let url = ctx.log_url(&authority);
-        let mut ring = self.requests.lock();
-        // Parsing and route lookup may have spanned a reset. Serialize the final check with clearing.
+        let meta = live.as_ref().map(|conn| conn.meta.read());
+        let mut history = self.requests.lock();
         if !self.accepts_requests(epoch) { return; }
+        let private = history.private_labels.as_ref();
+        let (url, method, user_agent) = if private.is_some() {
+            let method = ctx.method.as_deref().filter(|m| matches!(*m,
+                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE"));
+            (String::new(), method.map(str::to_owned), None)
+        } else {
+            let authority = meta.as_ref().map(|m| {
+                let host = if m.host.is_empty() { m.destination_ip.as_deref().unwrap_or_default() } else { &m.host };
+                if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{}", m.destination_port) }
+                else { format!("{host}:{}", m.destination_port) }
+            }).unwrap_or_default();
+            (ctx.log_url(&authority), ctx.method.clone(), ctx.user_agent.clone())
+        };
+        let (rule, rule_kind, chains) = match meta.as_ref() {
+            Some(m) => {
+                let chains = match private {
+                    Some(labels) => private_chain(labels, &m.chains),
+                    None => m.chains.clone(),
+                };
+                // Only generated rule labels, never rule operands or profile names.
+                let rule = if private.is_none() || matches!(m.rule.as_str(), "DIRECT" | "GLOBAL") {
+                    m.rule.clone()
+                } else if let (Some(kind), Some(index)) = (&m.rule_kind, m.rule_index) {
+                    format!("{kind}[{index}]")
+                } else { String::new() };
+                (rule, m.rule_kind.clone(), chains)
+            }
+            None => (String::new(), None, Vec::new()),
+        };
+        let (upload, download) = match &live {
+            Some(conn) => (Arc::clone(&conn.upload), Arc::clone(&conn.download)),
+            None => (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0))),
+        };
         let entry = RequestEntry {
             seq: self.next_request_seq.fetch_add(1, Ordering::Relaxed),
             unix_ms: now_unix_ms(),
             connection_id,
             protocol: protocol.to_owned(),
-            method: ctx.method.clone(),
+            method,
             url,
-            user_agent: ctx.user_agent.clone(),
+            user_agent,
             rule,
             rule_kind,
             chains,
@@ -725,6 +749,8 @@ impl Telemetry {
             download,
         };
         let capacity = self.request_log_capacity.load(Ordering::Relaxed).max(1);
+        let capacity = if private.is_some() { capacity.min(64) } else { capacity };
+        let ring = &mut history.entries;
         while ring.len() >= capacity {
             ring.pop_front();
         }
@@ -735,6 +761,7 @@ impl Telemetry {
     pub fn requests_snapshot(&self) -> Vec<RequestSnapshotV2> {
         self.requests
             .lock()
+            .entries
             .iter()
             .map(RequestEntry::snapshot)
             .collect()
@@ -1211,6 +1238,36 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn private_requests_keep_only_bounded_metadata_and_grant_local_aliases() {
+        let telemetry = Arc::new(Telemetry::new());
+        telemetry.configure_requests(true, true);
+        let session = telemetry.enter_session();
+        session.set_route_metadata_v2("tcp", 0, None, 80, "private.test", "private rule".into(),
+            Some(7), Some("MATCH".into()), None, vec![], vec!["private node".into(), "private group".into()]);
+        let mut ctx = RequestContext { protocol: Some("http"), method: Some("PRIVATE".into()),
+            host: Some("private.test".into()), target: Some("/private?secret".into()), user_agent: Some("private".into()) };
+        let record = |ctx: &RequestContext| telemetry.record_request(session.request_epoch, session.id(), ctx,
+            Arc::new(AtomicU16::new(503)));
+        for _ in 0..64 { record(&ctx); }
+        ctx.method = Some("GET".into());
+        record(&ctx);
+        let records = telemetry.requests_snapshot();
+        assert_eq!(records.len(), 64);
+        assert_eq!(records[0].seq, 2);
+        assert!(records[0].method.is_none());
+        assert_eq!(records[63].method.as_deref(), Some("GET"));
+        assert_eq!(records[63].status, Some(503));
+        assert_eq!(records[63].rule, "MATCH[7]");
+        assert!(records[0].chains[0].starts_with("NODE-"));
+        assert!(records[0].chains[1].starts_with("GROUP-"));
+        assert_eq!(records[0].chains, records[63].chains);
+        assert!(records.iter().all(|r| r.url.is_empty() && r.user_agent.is_none()));
+        assert!(!serde_json::to_string(&records).unwrap().to_lowercase().contains("private"));
+        telemetry.configure_requests(false, true);
+        assert!(telemetry.requests_snapshot().is_empty());
+    }
 
     #[test]
     fn request_log_is_opt_in_bounded_and_evicts_the_oldest_entry() {

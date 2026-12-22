@@ -927,6 +927,11 @@ impl ProxyRuntime {
         self.telemetry.set_request_log_enabled(enabled);
     }
 
+    /// Local explicit consent for an in-memory, metadata-only log. No host or URL storage.
+    pub fn set_private_request_capture(&self, enabled: bool) {
+        self.telemetry.configure_requests(enabled, true);
+    }
+
     /// Host opt-in for `capabilities.path_probe`; effective only where
     /// [`crate::path_probe::supported`]. Returns the effective value.
     pub fn set_path_probe_enabled(&self, enabled: bool) -> bool {

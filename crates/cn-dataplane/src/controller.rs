@@ -35,6 +35,8 @@ pub struct ControllerConfig {
     pub secret: Option<String>,
     /// Session-local host grant. A profile-provided secret is not a grant.
     pub allow_rewrite_control: bool,
+    /// A separate host grant. Do not infer permission from a subscription secret.
+    pub private_request_control: bool,
     /// Optional default profile file path reloaded on `PUT /configs` when inline `payload` is omitted.
     pub default_profile_path: Option<PathBuf>,
     /// Default profile format (`"clash"`, `"singbox"`, `"surge"`) for `default_profile_path`.
@@ -591,6 +593,22 @@ async fn dispatch_request(
             ("200 OK", Some(json!({ "evicted": evicted })))
         }
         ("GET", "/v2/snapshot") => ("200 OK", Some(runtime.snapshot_v2(false))),
+        ("PATCH", "/v2/request-capture") => {
+            if !config.private_request_control || config.secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return ("403 Forbidden", None);
+            }
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Capture { enabled: bool }
+            if req.query.is_some() || req.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+                return ("400 Bad Request", None);
+            }
+            let Ok(capture) = serde_json::from_slice::<Capture>(&req.body) else {
+                return ("400 Bad Request", None);
+            };
+            runtime.set_private_request_capture(capture.enabled);
+            ("200 OK", Some(json!({"enabled":runtime.telemetry().request_log_enabled()})))
+        }
         ("GET" | "PATCH", "/v2/rewrite") => {
             if !config.allow_rewrite_control || config.secret.is_none() {
                 return ("403 Forbidden", None);
@@ -1068,6 +1086,34 @@ mod tests {
     use tokio::sync::oneshot;
 
     #[tokio::test]
+    async fn private_request_control_needs_both_host_and_secret_and_expires_on_reload() {
+        let profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let mut config = ControllerConfig::default();
+        let mut req = HttpRequest { method: "PATCH".into(), path: "/v2/request-capture".into(),
+            auth_header: None, query: None, body: br#"{"enabled":true}"#.to_vec() };
+        config.private_request_control = true;
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.0, "403 Forbidden");
+        config.private_request_control = false;
+        config.secret = Some("test".into());
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.0, "403 Forbidden");
+        config.private_request_control = true;
+        for invalid in [r#"{"enabled":true,"url":true}"#, r#"{"enabled":true,"enabled":false}"#, "[true]"] {
+            req.body = invalid.as_bytes().to_vec();
+            assert_eq!(dispatch_request(&req, &runtime, &config).await.0, "400 Bad Request");
+        }
+        assert_eq!(runtime.snapshot_v2(false)["capabilities"]["requests"], false);
+        req.body = br#"{"enabled":true}"#.to_vec();
+        assert_eq!(dispatch_request(&req, &runtime, &config).await.1.unwrap()["enabled"], true);
+        let mut invalid = profile.clone();
+        invalid.allow_lan = true;
+        assert!(runtime.reload_profile(&invalid).is_err());
+        assert_eq!(runtime.snapshot_v2(false)["capabilities"]["requests"], true);
+        runtime.reload_profile(&profile).unwrap();
+        assert_eq!(runtime.snapshot_v2(false)["capabilities"]["requests"], false);
+    }
+
+    #[tokio::test]
     async fn unconfigured_mitm_cannot_be_enabled_by_the_controller() {
         let profile = import_clash_yaml("rules: ['MATCH,REJECT']").unwrap();
         let runtime = ProxyRuntime::from_profile(&profile).unwrap();
@@ -1164,6 +1210,7 @@ rules:
             ControllerConfig {
                 secret: Some("s3cr3t-token".to_string()),
                 allow_rewrite_control: false,
+                private_request_control: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,
@@ -1351,6 +1398,7 @@ rules:
             ControllerConfig {
                 secret: Some("mode-secret".to_string()),
                 allow_rewrite_control: false,
+                private_request_control: false,
                 settings: Default::default(),
                 state_dir: None,
                 mode_store: None,

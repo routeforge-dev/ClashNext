@@ -275,6 +275,18 @@ pub unsafe extern "C" fn cn_tun_recv_packet(
 }
 
 #[no_mangle]
+pub extern "C" fn cn_tun_set_request_capture(handle: CNTunHandle, enabled: u32) -> i32 {
+    if enabled > 1 { return INVALID; }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(entries) = sessions().lock() else { return FAILED; };
+        let Some(session) = entries.by_handle.get(&handle).cloned() else { return INVALID; };
+        drop(entries);
+        session.runtime.set_private_request_capture(enabled == 1);
+        OK
+    })).unwrap_or(FAILED)
+}
+
+#[no_mangle]
 pub extern "C" fn cn_tun_set_mode(handle: CNTunHandle, mode: u32) -> i32 {
     if handle == 0 {
         return INVALID;
@@ -548,6 +560,8 @@ mod tests {
             );
 
             assert!(cn_tun_snapshot_json(0).is_null());
+            assert_eq!(cn_tun_set_request_capture(handle, 2), INVALID);
+            assert_eq!(cn_tun_set_request_capture(handle, 1), OK);
             let snap_ptr = cn_tun_snapshot_json(handle);
             assert!(!snap_ptr.is_null());
             let snap_str = std::ffi::CStr::from_ptr(snap_ptr).to_str().unwrap();
@@ -558,6 +572,13 @@ mod tests {
             assert_eq!(snap_json["origin"], "live_runtime");
             assert_eq!(snap_json["takeover"]["tun_active"], true);
             assert_eq!(snap_json["groups"]["Main"]["now"], "DIRECT");
+            assert_eq!(snap_json["capabilities"]["requests"], true);
+            assert_eq!(cn_tun_set_request_capture(handle, 0), OK);
+            let stopped = cn_tun_snapshot_json(handle);
+            assert!(!stopped.is_null());
+            let doc: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(stopped).to_bytes()).unwrap();
+            crate::cn_json_free(stopped);
+            assert_eq!(doc["capabilities"]["requests"], false);
 
             let stale = handle;
             assert_eq!(cn_tun_close(&mut handle), OK);
@@ -565,6 +586,7 @@ mod tests {
             assert_eq!(cn_tun_close(&mut handle), OK);
             assert_eq!(cn_tun_memory_warning(stale), INVALID);
             assert_eq!(cn_tun_set_mode(stale, CN_MODE_RULE), INVALID);
+            assert_eq!(cn_tun_set_request_capture(stale, 1), INVALID);
             assert!(cn_tun_snapshot_json(stale).is_null());
         }
     }
