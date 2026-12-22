@@ -1854,6 +1854,7 @@ struct LiveConnectionsPlaneView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        RequestCapturePlane(store: store).id(store.snapshot?.captureTicket)
         if typeSize.isAccessibilitySize {
             stackedConnections
         } else {
@@ -1901,17 +1902,6 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionList: some View {
         InstrumentPlane {
-            if let snapshot = store.snapshot, snapshot.capabilities?.requests == true {
-                InstrumentHeading(eyebrow: "RECENT REQUESTS", title: "最近请求")
-                let recent = Array((snapshot.requests ?? []).suffix(12).reversed())
-                if recent.isEmpty {
-                    Text("未采样").foregroundStyle(.secondary)
-                }
-                ForEach(recent, id: \.seq) { row in
-                    Text(row.label).font(.subheadline.monospacedDigit())
-                }
-                InstrumentRule()
-            }
             InstrumentHeading(eyebrow: "LIVE CONNECTIONS", title: "实时连接")
             if let counts = store.snapshot?.counts {
                 Text("活跃 \(counts.active_connections) / 代理 \(counts.proxied_connections) / 直连 \(counts.direct_connections) / 拒绝 \(counts.rejected_connections)")

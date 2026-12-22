@@ -272,21 +272,86 @@ struct ConnectionSnapshotV2: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-// Intentionally omit URLs, user agents and headers from the UI snapshot.
-struct RequestSummaryV2: Codable, Sendable, Equatable {
-    let seq: UInt64
-    let connection_id: UInt64
-    let `protocol`: String
+/// Only anonymous, displayable fields can enter the request list. Do not
+/// retain the original JSON, unrecognized method, rule payload or host name.
+struct RequestSummaryV2: Decodable, Sendable, Equatable, Identifiable {
+    enum Scheme: String, Decodable, Sendable, CaseIterable { case http, https }
+    enum Outcome: String, Sendable, CaseIterable {
+        case observed = "已观测", error = "HTTP 错误", unknown = "未观测"
+    }
+    private enum CodingKeys: String, CodingKey {
+        case seq, unix_ms, connection_id, scheme = "protocol", method, status, upload, download, rule, chains
+    }
+    let seq, unix_ms, connection_id, upload, download: UInt64
+    let scheme: Scheme
     let method: String?
     let status: UInt16?
+    let rule: String?
+    let chains: [String]
 
-    var label: String {
-        ["#\(connection_id)", self.protocol.uppercased(), method ?? "—", status.map { String($0) } ?? "—"]
-            .joined(separator: " / ")
+    var id: UInt64 { seq }
+    var outcome: Outcome {
+        guard let status else { return .unknown }
+        return status >= 400 ? .error : .observed
+    }
+    var statusLabel: String {
+        guard let status else { return "未观测" }
+        return "\(status) · \(outcome.rawValue)"
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try data.decode(UInt64.self, forKey: .seq)
+        unix_ms = try data.decode(UInt64.self, forKey: .unix_ms)
+        connection_id = try data.decode(UInt64.self, forKey: .connection_id)
+        upload = try data.decode(UInt64.self, forKey: .upload)
+        download = try data.decode(UInt64.self, forKey: .download)
+        scheme = try data.decode(Scheme.self, forKey: .scheme)
+        let verb = try data.decodeIfPresent(String.self, forKey: .method)
+        switch verb {
+        case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE": method = verb
+        default: method = nil
+        }
+        status = try data.decodeIfPresent(UInt16.self, forKey: .status)
+        let label = try data.decode(String.self, forKey: .rule)
+        rule = Self.safeRule(label) ? label : nil
+        let path = try data.decode([String].self, forKey: .chains)
+        chains = path.allSatisfy(Self.safeHop) ? path : []
+    }
+
+    private static func safeRule(_ rule: String) -> Bool {
+        if rule == "DIRECT" || rule == "GLOBAL" { return true }
+        guard let open = rule.firstIndex(of: "["), rule.last == "]",
+              UInt64(rule[rule.index(after: open)...].dropLast()) != nil else { return false }
+        switch rule[..<open] {
+        case "DOMAIN", "DOMAIN-WILDCARD", "DOMAIN-SET", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX",
+             "SRC-IP", "IN-PORT", "AND", "OR", "NOT", "GEOSITE", "IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN",
+             "PROCESS-NAME", "PROCESS-PATH", "DST-PORT", "SRC-PORT", "NETWORK", "PROTOCOL", "URL-REGEX",
+             "USER-AGENT", "RULE-SET", "TAILSCALE-MAGIC", "SUBNET", "MATCH": return true
+        default: return false
+        }
+    }
+
+    private static func safeHop(_ hop: String) -> Bool {
+        if hop == "DIRECT" || hop == "REJECT" { return true }
+        guard (hop.hasPrefix("NODE-") && hop.utf8.count == 13) ||
+              (hop.hasPrefix("GROUP-") && hop.utf8.count == 14) else { return false }
+        return hop.utf8.suffix(8).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 }
 
-struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
+struct RequestFilter: Equatable {
+    var scheme: RequestSummaryV2.Scheme?
+    var outcome: RequestSummaryV2.Outcome?
+
+    func recent(_ rows: [RequestSummaryV2]) -> [RequestSummaryV2] {
+        rows.suffix(64).reversed().filter { row in
+            (scheme == nil || scheme == row.scheme) && (outcome == nil || outcome == row.outcome)
+        }
+    }
+}
+
+struct RuntimeSnapshotV2: Decodable, Sendable, Equatable {
     let schema_version: UInt32
     let origin: String
     let status: String
@@ -302,8 +367,24 @@ struct RuntimeSnapshotV2: Codable, Sendable, Equatable {
     let group_order: [String]
     let nodes: [String: RuntimeNodeSnapshotV2]
     let connections: [ConnectionSnapshotV2]
-    let requests: [RequestSummaryV2]?
+    var requests: [RequestSummaryV2]?
     let events: [RuntimeEventV2]
+    var captureTicket: UUID?
+
+    var captureEnabled: Bool? {
+        guard captureTicket != nil, schema_version == 3, routingMode != nil else { return nil }
+        return capabilities?.requests
+    }
+
+    static func tunnelReply(_ data: Data) -> Self? {
+        struct Reply: Decodable {
+            let ticket: UUID
+            var snapshot: RuntimeSnapshotV2
+        }
+        guard var reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
+        reply.snapshot.captureTicket = reply.ticket
+        return reply.snapshot
+    }
 
     var routingMode: RoutingModeOption? {
         guard schema_version == 2 || schema_version == 3, origin == "live_runtime", status == "ok" else { return nil }

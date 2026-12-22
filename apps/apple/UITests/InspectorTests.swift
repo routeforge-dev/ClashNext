@@ -43,6 +43,48 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testRequestCaptureRequiresExplicitConfirmationAndClearsFilters() throws {
+        let initialOrientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { if initialOrientation != .unknown { XCUIDevice.shared.orientation = initialOrientation } }
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "--start-local-runtime"]
+        app.launch()
+        try selectTab("请求", in: app)
+        let start = app.buttons["request-capture-start"].firstMatch
+        let stop = app.buttons["request-capture-stop"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let cancel = app.alerts.buttons["取消"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertFalse(stop.exists)
+        start.tap()
+        let enable = app.alerts.buttons["仅本次开启"].firstMatch
+        XCTAssertTrue(enable.waitForExistence(timeout: 5))
+        enable.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        let outcome = app.buttons["request-filter-未观测"].firstMatch
+        let https = app.buttons["request-filter-HTTPS"].firstMatch
+        XCTAssertTrue(outcome.waitForExistence(timeout: 5))
+        https.tap()
+        outcome.tap()
+        XCTAssertTrue(outcome.isSelected)
+        XCTAssertTrue(https.isSelected)
+        stop.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertFalse(outcome.exists)
+        start.tap()
+        XCTAssertTrue(enable.waitForExistence(timeout: 5))
+        enable.tap()
+        XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["request-filter-全部状态"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["request-filter-全部协议"].firstMatch.isSelected)
+        stop.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testInstrumentWorkbenchDocumentPickerSampleRuntimeAndLiveTrace() throws {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let initialOrientation = XCUIDevice.shared.orientation

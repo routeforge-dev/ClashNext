@@ -1,0 +1,47 @@
+import CNProfile
+import Foundation
+
+/// Accessed only on the provider's packet queue. Neither the host identity nor
+/// the single-use control ticket is stored in VPN preferences or the app group.
+struct TunnelRequestCapture {
+    static let operation = "set_request_capture"
+    private var observer: UUID?
+    private(set) var ticket = UUID()
+
+    static func message(observer: UUID, ticket: UUID, enabled: Bool) -> [String: Any] {
+        ["op": operation, "observer": observer.uuidString, "ticket": ticket.uuidString, "enabled": enabled]
+    }
+
+    /// A tunnel may outlive its host. Clear the previous process's capture
+    /// before the first snapshot for a different observer, even on reconnect.
+    mutating func observe(_ payload: [String: Any], handle: CNTunHandle) -> Bool {
+        guard let identity = payload["observer"] as? String, let host = UUID(uuidString: identity) else { return false }
+        if observer != host {
+            guard cn_tun_set_request_capture(handle, 0) == 0 else { return false }
+            observer = host
+            ticket = UUID()
+        }
+        return true
+    }
+
+    mutating func apply(_ payload: [String: Any], handle: CNTunHandle) -> Bool {
+        guard payload.count == 4, payload["op"] as? String == Self.operation,
+              let observer, payload["observer"] as? String == observer.uuidString,
+              payload["ticket"] as? String == ticket.uuidString,
+              let flag = payload["enabled"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+              cn_tun_set_request_capture(handle, flag.boolValue ? 1 : 0) == 0 else { return false }
+        ticket = UUID()
+        return true
+    }
+
+    func snapshot(_ handle: CNTunHandle) -> Data? {
+        guard let raw = cn_tun_snapshot_json(handle) else { return nil }
+        defer { cn_json_free(raw) }
+        // Frame the original JSON without parsing and re-serializing the full
+        // snapshot on the packet queue. Only the system-generated UUID is interpolated.
+        var result = Data(#"{"ticket":"\#(ticket.uuidString)","snapshot":"#.utf8)
+        result.append(Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none))
+        result.append(0x7D)
+        return result
+    }
+}

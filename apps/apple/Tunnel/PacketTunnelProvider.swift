@@ -51,6 +51,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pathMonitor: NWPathMonitor?
     private var pollDelay = 10
     private var generation = UUID()
+    private var capture = TunnelRequestCapture()
+    private var captureExpiry: DispatchSourceTimer?
     private var buffer = [UInt8]()
 
     #if !(os(macOS) && CN_MACOS_DIRECT)
@@ -389,7 +391,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func dispatchIPC(_ op: String, _ payload: [String: Any], handle: CNTunHandle) -> Data {
         switch op {
         case "snapshot":
-            return snapshot(handle)
+            return snapshot(handle, payload)
+
+        case TunnelRequestCapture.operation:
+            guard capture.apply(payload, handle: handle) else { return Self.jsonBytes(["status": "error"]) }
+            captureExpiry?.cancel()
+            captureExpiry = nil
+            if payload["enabled"] as? Bool == true {
+                // The system extension may keep running after the app is gone.
+                let source = DispatchSource.makeTimerSource(queue: queue)
+                let ticket = capture.ticket
+                source.setEventHandler { [weak self] in
+                    guard let self, self.capture.ticket == ticket else { return }
+                    _ = cn_tun_set_request_capture(handle, 0)
+                    self.capture = TunnelRequestCapture()
+                    self.captureExpiry?.cancel()
+                    self.captureExpiry = nil
+                }
+                captureExpiry = source
+                source.resume()
+            }
+            return snapshot(handle, payload)
 
         case "settings":
             guard let settingsRevision else {
@@ -416,7 +438,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             let rc = cn_tun_set_mode(handle, mode)
             if rc == 0 {
-                return snapshot(handle)
+                return snapshot(handle, payload)
             }
             return Self.jsonBytes(["status": "error", "code": rc, "error": ["category": "set_mode_failed"]])
 
@@ -431,7 +453,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
             }
             if rc == 0 {
-                return snapshot(handle)
+                return snapshot(handle, payload)
             }
             return Self.jsonBytes(["status": "error", "code": rc, "error": ["category": "select_group_failed"]])
 
@@ -468,12 +490,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func snapshot(_ handle: CNTunHandle) -> Data {
-        guard let raw = cn_tun_snapshot_json(handle) else {
-            return Self.jsonBytes(["status": "error", "error": ["category": "snapshot_unavailable"]])
+    private func snapshot(_ handle: CNTunHandle, _ payload: [String: Any]) -> Data {
+        let previous = capture.ticket
+        guard capture.observe(payload, handle: handle) else { return Self.jsonBytes(["status": "error"]) }
+        if previous != capture.ticket {
+            captureExpiry?.cancel()
+            captureExpiry = nil
         }
-        defer { cn_json_free(raw) }
-        return Data(bytes: raw, count: strlen(raw))
+        captureExpiry?.schedule(deadline: .now() + .seconds(15))
+        return capture.snapshot(handle) ?? Self.jsonBytes(["status": "error"])
     }
 
     private static func jsonBytes(_ object: [String: Any]) -> Data {
@@ -584,6 +609,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func closeSession() {
         generation = UUID()
+        captureExpiry?.cancel()
+        captureExpiry = nil
+        capture = TunnelRequestCapture()
         settingsRevision = nil
         pathMonitor?.cancel()
         pathMonitor = nil
