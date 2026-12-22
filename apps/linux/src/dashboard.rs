@@ -14,6 +14,8 @@ mod ui;
 mod sync;
 #[path = "local_certificate.rs"]
 mod certificate;
+#[path = "requests.rs"]
+mod requests;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{action, caption, empty, figure, heading, input, panel, record, title, Tone, CJK};
 
@@ -534,6 +536,7 @@ fn dns_private(key: &str) -> bool {
 #[derive(Debug, Clone)]
 enum Message {
     Certificate(certificate::Event),
+    Requests(requests::Event),
     SwitchOverrides,
     PreviewOverride,
     OverridePreviewed(Result<String, &'static str>),
@@ -752,6 +755,7 @@ impl LanRecovery {
 struct Dashboard {
     runtime: Arc<ProxyRuntime>,
     sample: RuntimeSnapshotV2,
+    requests: requests::State,
     appearance: Appearance,
     system_dark: bool,
     appearance_note: &'static str,
@@ -837,6 +841,7 @@ pub fn run(
             let proxy_note = startup_proxy_note(proxy_backend);
             let mut state = Dashboard {
                 sample: runtime.snapshot_v2_typed(false),
+                requests: requests::State::default(),
                 runtime,
                 listener,
                 source,
@@ -920,7 +925,9 @@ impl Dashboard {
     fn publish_takeover(&mut self) {
         self.runtime
             .set_host_capabilities(tun_client::installed(), self.proxy_backend.is_supported(), self.proxy_on);
-        self.sample = self.runtime.snapshot_v2_typed(false);
+        if self.tun.is_none() {
+            self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
+        }
     }
 
     fn listener_port(&self) -> Option<u16> {
@@ -974,6 +981,7 @@ impl Dashboard {
     }
 
     fn stop_tun(&mut self) {
+        self.expire_requests();
         self.tun_confirm = false;
         if let Some(pending) = self.pending_mode.take() { self.mode_note = pending.failed(); }
         if self.pending_selection.take().is_some() { self.pin_note = "未确认增强模式手选，未修改偏好。"; }
@@ -1025,7 +1033,7 @@ impl Dashboard {
                             } else { "增强模式手选回读不一致，未同步到本地端口。" };
                         }
                     }
-                    self.sample = sample;
+                    self.accept_snapshot(sample);
                     self.proxy_note = "增强模式已启用。".into();
                 }
                 Ok(None) => (),
@@ -1035,6 +1043,7 @@ impl Dashboard {
                 }
             }
         } else {
+            if self.sample.takeover.proxy_listening && !self.listener_running() { self.expire_requests(); }
             self.publish_takeover();
         }
         self.ticks = (self.ticks + 1) % 10;
@@ -1348,6 +1357,7 @@ impl Dashboard {
             Message::Page(page) => {
                 if self.page != page {
                     if self.page == Page::Settings { self.certificate.leave(); }
+                    if self.page == Page::Connections { self.requests.leave(); }
                     self.rewrite.review = None;
                     if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
                     if page == Page::Profile && !self.reading { self.refresh_session(); }
@@ -1361,6 +1371,7 @@ impl Dashboard {
                 }
             }
             Message::Certificate(event) => return self.certificate.update(event, self.page == Page::Settings),
+            Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
             Message::DnsName(name) if !self.query.pending => {
                 self.query.name = name;
                 self.query.invalidate();
@@ -1481,6 +1492,7 @@ impl Dashboard {
                     Ok(next) => {
                         next.runtime.set_routing_mode(self.runtime.routing_mode());
                         self.query.invalidate();
+                        self.expire_requests();
                         self.runtime = next.runtime;
                         self.config = next.config;
                         self.settings = next.settings;
@@ -1539,6 +1551,7 @@ impl Dashboard {
                 match tun_client::Session::connect(&self.config, self.runtime.routing_mode(), selected) {
                     Ok(session) => {
                         self.query.invalidate();
+                        self.expire_requests();
                         self.tun = Some(session);
                         self.trace.clear();
                         self.proxy_note = "正在等待增强模式服务就绪…".into();
@@ -1561,11 +1574,15 @@ impl Dashboard {
                         return Task::none();
                     }
                     self.rewrite = SessionRewrite::default();
+                    self.expire_requests();
                     self.listener.state.mark_unchanged();
                     self.starting = self.listener.commands.try_send(Some((self.runtime.clone(), self.config.port))).is_ok();
                 } else if !enable {
                     self.rewrite = SessionRewrite::default();
-                    let _ = self.listener.commands.try_send(None);
+                    self.listener.state.mark_unchanged();
+                    if self.listener_running() && self.listener.commands.try_send(None).is_ok() {
+                        self.starting = true;
+                    }
                 }
             }
             Message::Doctor if !self.checking && !self.path.is_empty() => {
@@ -1646,13 +1663,13 @@ impl Dashboard {
                         } else {
                             let previous = self.runtime.routing_mode();
                             self.runtime.set_routing_mode(target);
-                            self.sample = self.runtime.snapshot_v2_typed(false);
+                            self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
                             self.mode_note = if self.sample.mode == cn_client::routing_mode_slug(target)
                                 && self.runtime.routing_mode() == target {
                                 "已保存，本地路由模式已生效。"
                             } else {
                                 self.runtime.set_routing_mode(previous);
-                                self.sample = self.runtime.snapshot_v2_typed(false);
+                                self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
                                 "已保存，本地回读不一致。请重新读取或撤销。"
                             };
                         }
@@ -1717,7 +1734,7 @@ impl Dashboard {
                     }
                     Err(_) => "无法切换到此成员。",
                 };
-                self.sample = self.runtime.snapshot_v2_typed(false);
+                self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
             }
             Message::Target(target) => self.target = target,
             Message::Trace(id) => {
@@ -2244,6 +2261,7 @@ impl Dashboard {
                     return Task::none();
                 }
                 if let Some(review) = self.preview.clone() {
+                    self.expire_requests();
                     let active = self.pins.clone();
                     self.reading = true;
                     let runtime = self.runtime.clone();
@@ -2365,7 +2383,7 @@ impl Dashboard {
             Message::ProbeDone(result) => {
                 self.probing = false;
                 self.routing_note = result;
-                self.sample = self.runtime.snapshot_v2_typed(false);
+                if self.tun.is_none() { self.accept_snapshot(self.runtime.snapshot_v2_typed(false)); }
             }
             Message::Service(service::Action::Start) if self.tun.is_some() || self.tun_confirm || !self.can_start() => {}
             Message::Service(action) if !self.service_busy => {
@@ -2393,7 +2411,10 @@ impl Dashboard {
                 self.stop_tun();
                 self.enable_system_proxy();
             }
-            Message::SystemProxy(Some(false)) => self.drop_system_proxy(),
+            Message::SystemProxy(Some(false)) if self.proxy_on => {
+                self.expire_requests();
+                self.drop_system_proxy();
+            }
             Message::SystemProxyCancel => { self.proxy_confirm = false; self.tun_confirm = false; }
             Message::Quit => {
                 self.stop_tun();
@@ -2881,7 +2902,7 @@ impl Dashboard {
         column![panel(groups), panel(measurements)].spacing(12)
     }
 
-    fn connections(&self) -> Column<'_, Message> {
+    fn live_connections(&self) -> Column<'_, Message> {
         let mut sessions = column![
             heading("ACTIVE SESSIONS", "实时连接", 20),
             caption("已有连接沿用建立时出口")

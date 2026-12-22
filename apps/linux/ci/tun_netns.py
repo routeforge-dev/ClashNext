@@ -22,6 +22,7 @@ UNIT = NAME + ".socket"
 UID, GID = 41001, 41002
 TARGETS = [(socket.AF_INET, "203.0.113.2"), (socket.AF_INET6, "2001:db8:42::2")]
 PORT = 28413
+HTTP_RESPONSE = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
 RESOLVER_UID = UID + 2
 RESOLVER_IPC = "\0" + NAME + "-dns"
 STUB, DNS_PEER = "127.0.0.53", TARGETS[0][1]
@@ -106,7 +107,17 @@ def echo_server(log):
                 conn, _ = server.accept()
                 with conn:
                     conn.settimeout(4)
-                    conn.sendall(conn.recv(1024))
+                    # All echo probes are 24 bytes. Read past TCP fragmentation
+                    # before distinguishing them from the HTTP fixture.
+                    payload = exact(conn, 24)
+                    if payload.startswith(b"GET /private "):
+                        while b"\r\n\r\n" not in payload:
+                            part = conn.recv(1024)
+                            assert part and len(payload) < 2048
+                            payload.extend(part)
+                        conn.sendall(HTTP_RESPONSE)
+                    else:
+                        conn.sendall(payload)
             else:
                 payload, addr = server.recvfrom(1024)
                 server.sendto(payload, addr)
@@ -418,6 +429,29 @@ def snapshot(stream, command=b""):
     return snap
 
 
+def private_requests(stream, log):
+    def exchange():
+        with inside(HOST, UID, GID), socket.create_connection((TARGETS[0][1], PORT), timeout=4) as client:
+            client.sendall(b"GET /private HTTP/1.1\r\nHost: hidden.test\r\nUser-Agent: private-agent\r\n\r\n")
+            assert exact(client, len(HTTP_RESPONSE)) == HTTP_RESPONSE
+        assert select.select([log], [], [], 1)[0] and os.read(log, 1) == b"!"
+
+    exchange()
+    assert not snapshot(stream, b"S").get("requests")
+    started = snapshot(stream, b"+")
+    assert started["capabilities"]["requests"] and not started.get("requests")
+    exchange()
+    sample = snapshot(stream, b"S")
+    item, = sample["requests"]
+    assert item["protocol"] == "http" and item["method"] == "GET" and item["status"] == 404
+    assert item["chains"][0] == "DIRECT" and item["chains"][1].startswith("GROUP-")
+    assert all(marker not in json.dumps(item) for marker in ("private", "hidden.test", "Local policy"))
+    stopped = snapshot(stream, b"-")
+    assert not stopped["capabilities"]["requests"] and not stopped.get("requests")
+    assert not snapshot(stream, b"+").get("requests")
+    assert not snapshot(stream, b"-")["capabilities"]["requests"]
+
+
 def connect(uid=UID, gid=GID):
     wait_for(idle)
     with inside(HOST, uid, gid):
@@ -430,7 +464,7 @@ def connect(uid=UID, gid=GID):
 @contextlib.contextmanager
 def worker():
     with connect() as stream:
-        assert exact(stream, 4) == b"CNT3"
+        assert exact(stream, 4) == b"CNT4"
         unit = run("systemctl", "list-units", "--state=running", "--no-legend", "--plain",
                    NAME + "@*.service").split()[0]
         pid = int(run("systemctl", "show", unit, "-p", "MainPID", "--value"))
@@ -564,6 +598,7 @@ def exercise(log, dns_logs):
         with worker() as (stream, pid):
             stream.sendall(request)
             first = snapshot(stream)
+            assert not first["capabilities"]["requests"] and not first.get("requests")
             assert first["mode"] == "rule" and first["groups"]["Local policy"]["now"] == "DIRECT"
             assert "tun" in ip("-d", "link", "show", "cnxt0")
             assert json.loads(ip("-j", "link", "show", "cnxt0"))[0]["mtu"] == 1500
@@ -574,6 +609,7 @@ def exercise(log, dns_logs):
             if stop in ("normal", "kill"):
                 dns_traffic(dns_logs, True)
             if stop == "normal":
+                private_requests(stream, log)
                 private_dns(dns_logs)
                 active = snapshot(stream, b"S")
                 assert active["counts"]["direct_connections"] >= 2
@@ -591,6 +627,8 @@ def exercise(log, dns_logs):
                 assert restored_mode["groups"]["Local policy"]["now"] == "REJECT"
                 traffic(log, False)
                 stream.sendall(b"X")
+            elif stop == "eof":
+                assert snapshot(stream, b"+")["capabilities"]["requests"]
             elif stop == "lost-route":
                 ip("-6", "route", "del", "default", "dev", "cnxt0", "table", "40901")
                 assert response(stream) == b"!session"
