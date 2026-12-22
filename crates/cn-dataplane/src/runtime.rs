@@ -306,6 +306,7 @@ pub struct ProxyRuntime {
     signed_rule_source: AtomicBool,
     supervised_outbounds: AtomicBool,
     path_probe_enabled: AtomicBool,
+    session_probes: RwLock<Option<crate::prober::SessionProbes>>,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
     rewrites: RwLock<crate::rewrite_session::RewriteSession>,
@@ -349,6 +350,7 @@ impl ProxyRuntime {
             signed_rule_source: AtomicBool::new(false),
             supervised_outbounds: AtomicBool::new(false),
             path_probe_enabled: AtomicBool::new(false),
+            session_probes: RwLock::default(),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
             rewrites: RwLock::default(),
@@ -675,6 +677,7 @@ impl ProxyRuntime {
         let mut current = self.listener_addr.write();
         if *current == Some(listener) {
             *current = None;
+            self.session_probes.write().take();
             self.rewrites.write().revoke();
         }
     }
@@ -850,6 +853,7 @@ impl ProxyRuntime {
             let node_count = outbounds.proxy_node_names().count();
             // A reviewed library must not follow a subscription switch. A failed
             // reload exits above, leaving both the active policy and grant intact.
+            self.session_probes.write().take();
             self.rewrites.write().profile_changed();
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
@@ -930,6 +934,29 @@ impl ProxyRuntime {
     /// Local explicit consent for an in-memory, metadata-only log. No host or URL storage.
     pub fn set_private_request_capture(&self, enabled: bool) {
         self.telemetry.configure_requests(enabled, true);
+    }
+
+    /// A native host grants automatic-group probes for this subscription only.
+    /// Serialize approval with listener shutdown and successful profile commits.
+    pub fn set_session_health_probes(
+        self: &Arc<Self>,
+        enabled: bool,
+        executor: &tokio::runtime::Handle,
+    ) -> bool {
+        if !enabled {
+            self.session_probes.write().take();
+            return true;
+        }
+        let _policy_guard = self.selections.read();
+        let listener = self.listener_addr.read();
+        if listener.is_none() && !self.bootstrap.read().tun {
+            return false;
+        }
+        let mut task = self.session_probes.write();
+        if !task.as_ref().is_some_and(crate::prober::SessionProbes::active) {
+            *task = crate::prober::SessionProbes::start(self, executor);
+        }
+        task.is_some()
     }
 
     /// Host opt-in for `capabilities.path_probe`; effective only where
@@ -1550,6 +1577,7 @@ impl ProxyRuntime {
         cn_client::RuntimeSnapshotV2 {
             capabilities: cn_client::Capabilities {
                 requests: requests_enabled,
+                health_probes: self.session_probes.read().as_ref().is_some_and(crate::prober::SessionProbes::active),
                 rewrite: self.rewrite_enabled(),
                 mitm: self.mitm_authority().is_some_and(|a| a.is_enabled()),
                 path_probe: self.path_probe_enabled(),
