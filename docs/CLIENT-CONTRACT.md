@@ -371,6 +371,7 @@ Readers support one previous version (`RUNTIME_CONTRACT_MIN_SUPPORTED = 2`). For
 | `capabilities.takeover.system_proxy` | bool | Host explicitly supports OS proxy integration and a listener is bound. Default false. |
 | `capabilities.takeover.local_port` | bool | A mixed listener is bound, including loopback `cn proxy`, Windows and Linux listener sessions. |
 | `capabilities.traffic_history` | bool | Live snapshots include the 60-sample `traffic.history` ring, even before the first sample. No persistence implied. |
+| `capabilities.health_probes` | bool | Active session-only automatic group probes. Missing means unsupported. This is not the persistent CLI interval setting. |
 | `capabilities.requests` | bool | Request observation is active. `cn proxy serve` keeps the existing CLI log unless `--private-request-control` is selected. Native sessions start with observation off. `cn requests --http-error` selects observed codes >= 400. `--unanswered` selects missing status, including pending requests, not necessarily failed connections. `--failed` includes both. |
 | `capabilities.rewrite` | bool | True only while a nonempty Mixed rewrite plan is active. Order: Map Local → URL rewrite → request headers → policy routing → response headers → bounded response body/JSON rewrite (<= 1 MiB). Offline reviews and paused plans do not qualify. Only the separate, explicitly authorized CLI MITM path can rewrite HTTPS after upstream verification. |
 | `capabilities.path_probe` | bool | The host enabled path probing (`ProxyRuntime::set_path_probe_enabled`) and this build has a backend (`cn_dataplane::path_probe::supported()`: Linux non-OHOS, macOS). True for `cn proxy serve` on those systems; false on FFI/mobile hosts and Windows. A probe may still fail at runtime (sandboxed sockets); the reason is returned to the caller and nothing is cached. Node latency probes do not imply path probing. |
@@ -434,6 +435,17 @@ built-in label or kind and index. Chains use `DIRECT`, `REJECT`, or session-loca
 `NODE-` and `GROUP-` pseudonyms. No request body, headers, host or path are kept
 in this ring. These are summaries of forwarded streams, not a log of denied
 connections. Do not persist them or include them in shared diagnostics.
+
+For a trusted profile only, after explicit user confirmation, invoke
+`cn_runtime_set_health_probes` on a bound Mixed listener or `cn_tun_set_health_probes`
+on a live tunnel. Pass 1 to enable, 0 to stop; zero return means accepted. Read
+`capabilities.health_probes` back. The desktop CLI host can instead start with
+`--session-health-probes` (not with `--health-check-interval-secs` or `--health-check-url`).
+It visits automatic groups' test URLs through their leaf proxies immediately and
+300 seconds after each round. This can contact third parties or local addresses.
+An empty target list or invalid URL rejects activation. Stop or successful profile
+replacement revokes the grant. A rejected replacement preserves it. Downloading a
+subscription never starts a probe.
 
 ### 5.2 Hop-by-Hop Route Trace (`RouteTraceV2`)
 

@@ -68,6 +68,8 @@ impl TakeoverCapabilities {
 pub struct Capabilities {
     pub takeover: TakeoverCapabilities,
     pub requests: bool,
+    #[serde(default)]
+    pub health_probes: bool,
     pub modules: bool,
     pub rewrite: bool,
     pub scripts: bool,

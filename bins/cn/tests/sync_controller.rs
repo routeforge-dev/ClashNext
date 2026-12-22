@@ -137,6 +137,42 @@ fn authenticated_dns_cache_reports_real_usage_and_requires_explicit_clear() {
 }
 
 #[test]
+fn session_health_probes_need_valid_groups_and_end_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("profile.yaml");
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cn"));
+        cmd.args(["proxy", "serve", "--session-health-probes", "--http-controller", "127.0.0.1:0", "--profile"])
+            .arg(&source).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd
+    };
+    fs::write(&source, "mixed-port: 0\nrules: ['MATCH,REJECT']").unwrap();
+    let no_group = command().output().unwrap();
+    assert!(!no_group.status.success());
+    assert!(String::from_utf8_lossy(&no_group.stderr).contains("require eligible automatic groups"));
+    assert_eq!(command().args(["--health-check-interval-secs", "30"]).output().unwrap().status.code(), Some(2));
+    assert_eq!(command().args(["--health-check-url", "http://127.0.0.1/"]).output().unwrap().status.code(), Some(2));
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let profile = format!("mixed-port: 0\nproxies:\n  - {{name: p, type: socks5, server: 127.0.0.1, port: {}}}\nproxy-groups:\n  - {{name: auto, type: url-test, proxies: [p], url: 'http://127.0.0.1:8080/test', interval: 60}}\nrules: ['MATCH,auto']\n", proxy.local_addr().unwrap().port());
+    fs::write(&source, &profile).unwrap();
+    let mut child = Daemon(command().spawn().unwrap());
+    let stdout = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || { let _ = tx.send(BufReader::new(stdout).lines().next()); });
+    let line = rx.recv_timeout(WAIT).unwrap().unwrap().unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    let addr = ready["http_controller"].as_str().unwrap().parse().unwrap();
+    let active = || http_req(addr, "GET", "/v2/snapshot", None, None).1["capabilities"]["health_probes"].as_bool().unwrap();
+    assert!(active());
+    fs::write(&source, "[").unwrap();
+    assert_eq!(http_req(addr, "PUT", "/configs", None, None).0, 400);
+    assert!(active());
+    fs::write(&source, profile).unwrap();
+    assert_eq!(http_req(addr, "PUT", "/configs", None, None).0, 204);
+    assert!(!active());
+}
+
+#[test]
 fn loopback_pin_survives_refresh_and_rejected_lan_reload() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.yaml");

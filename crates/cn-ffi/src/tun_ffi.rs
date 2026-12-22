@@ -287,6 +287,18 @@ pub extern "C" fn cn_tun_set_request_capture(handle: CNTunHandle, enabled: u32) 
 }
 
 #[no_mangle]
+pub extern "C" fn cn_tun_set_health_probes(handle: CNTunHandle, enabled: u32) -> i32 {
+    if enabled > 1 { return INVALID; }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(entries) = sessions().lock() else { return FAILED; };
+        let Some(session) = entries.by_handle.get(&handle).cloned() else { return INVALID; };
+        drop(entries);
+        let Some(executor) = session.executor.as_ref() else { return INVALID; };
+        if session.runtime.set_session_health_probes(enabled == 1, executor.handle()) { OK } else { INVALID }
+    })).unwrap_or(FAILED)
+}
+
+#[no_mangle]
 pub extern "C" fn cn_tun_set_mode(handle: CNTunHandle, mode: u32) -> i32 {
     if handle == 0 {
         return INVALID;
@@ -444,7 +456,10 @@ pub unsafe extern "C" fn cn_tun_close(handle: *mut u64) -> i32 {
             Err(_) => return FAILED,
         };
         unsafe { handle.write(0) };
-        if entry.is_some() {
+        if let Some(session) = entry {
+            if let Some(executor) = &session.executor {
+                session.runtime.set_session_health_probes(false, executor.handle());
+            }
             OK
         } else {
             INVALID
@@ -471,6 +486,38 @@ mod tests {
         let counter = unsafe { &*(ctx as *const AtomicUsize) };
         counter.fetch_add(1, Ordering::SeqCst);
         true
+    }
+
+    #[test]
+    fn tun_health_grant_stops_and_cannot_follow_a_reopened_handle() {
+        let _guard = SESSION_TEST.lock().unwrap();
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let profile = format!("proxies:\n  - {{name: p, type: socks5, server: 127.0.0.1, port: {}}}\nproxy-groups:\n  - {{name: auto, type: url-test, proxies: [p], url: 'http://127.0.0.1:8080/test', interval: 60}}\ndns:\n  nameserver: ['127.0.0.1:5353']\n  direct-nameserver: ['127.0.0.1:5353']\nrules: ['MATCH,auto']\n", proxy.local_addr().unwrap().port());
+        unsafe {
+            let open = || cn_tun_open(profile.as_ptr(), profile.len(), ptr::null(), 0, 1500, 1);
+            let active = |handle| {
+                let raw = cn_tun_snapshot_json(handle);
+                assert!(!raw.is_null());
+                let doc: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+                crate::cn_json_free(raw);
+                doc["capabilities"]["health_probes"].as_bool().unwrap()
+            };
+            let mut handle = open();
+            assert_ne!(handle, 0);
+            assert_eq!(cn_tun_set_health_probes(handle, 2), INVALID);
+            assert!(!active(handle));
+            assert_eq!(cn_tun_set_health_probes(handle, 1), OK);
+            assert!(active(handle));
+            assert_eq!(cn_tun_set_health_probes(handle, 0), OK);
+            assert!(!active(handle));
+            assert_eq!(cn_tun_set_health_probes(handle, 1), OK);
+            let stale = handle;
+            assert_eq!(cn_tun_close(&mut handle), OK);
+            handle = open();
+            assert_eq!(cn_tun_set_health_probes(stale, 1), INVALID);
+            assert!(!active(handle));
+            assert_eq!(cn_tun_close(&mut handle), OK);
+        }
     }
 
     #[test]

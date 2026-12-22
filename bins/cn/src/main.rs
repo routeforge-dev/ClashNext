@@ -538,6 +538,9 @@ struct Proxy {
     /// rules never match and network groups use their `default` policy.
     #[arg(long, env = "CN_NETWORK_CONTEXT", value_parser = parse_network_context)]
     network_context: Option<NetworkContext>,
+    /// Explicitly probe this trusted profile's automatic groups until stop or successful reload.
+    #[arg(long, conflicts_with_all = ["health_check_interval_secs", "health_check_url"])]
+    session_health_probes: bool,
     /// Optional periodic background health-check interval in seconds (`0` disables periodic probing).
     #[arg(long, default_value_t = 0)]
     health_check_interval_secs: u64,
@@ -1632,6 +1635,12 @@ fn run() -> Result<Option<Value>, String> {
                         } else {
                             None
                         };
+                        if args.session_health_probes && !runtime.set_session_health_probes(
+                            true, &tokio::runtime::Handle::current(),
+                        ) {
+                            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                                "session health probes require eligible automatic groups and valid test URLs"));
+                        }
                         if let Some((store, snapshot)) = &managed {
                             // Publish only after every requested listener has bound, before readiness.
                             // The checkpoint tracks the original managed source, not the derived document.
