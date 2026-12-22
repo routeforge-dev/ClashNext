@@ -2363,7 +2363,7 @@ struct Index {
       Detail({ value: '最多 8 个 HTTPS 域名地址，限 443 端口，最多 8192 个 ASCII 字符。可含查询参数，不支持用户信息、片段或跳转。' })
       TextInput({ text: this.subscriptionInput, placeholder: 'HTTPS 订阅地址' }).fieldStyle()
         .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
-        .privacySensitive(true).accessibilityText('HTTPS 订阅地址')
+        .accessibilityText('HTTPS 订阅地址')
         .onChange((text: string) => { this.subscriptionInput = text; })
       EfAction({ label: '添加订阅', actionEnabled: !!this.subscriptionInput && !!this.subscriptions,
         onPress: () => this.addFeed() })

@@ -71,7 +71,9 @@ export class PrivateSubscriptions implements SubscriptionStore {
     const query = lookup(scope);
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     const bytes = asset.querySync(query)[0].get(asset.Tag.SECRET) as Uint8Array;
-    try { return decodeText(bytes.buffer); } finally { bytes.fill(0); }
+    try {
+      return util.TextDecoder.create('utf-8', { fatal: true, ignoreBOM: true }).decodeToString(bytes);
+    } finally { bytes.fill(0); }
   }
 
   forget(scope: string): void {
