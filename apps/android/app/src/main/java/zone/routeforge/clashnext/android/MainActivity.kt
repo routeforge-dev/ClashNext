@@ -274,10 +274,6 @@ private val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWe
     }
 }
 
-internal fun requestSummary(row: JSONObject): String = listOf(
-    "#" + row.field("connection_id"), row.field("protocol").uppercase(), row.field("method"), row.field("status")
-).joinToString(" / ")
-
 private enum class Page(val tab: String, val english: String, val title: String, val section: String) {
     Home("首页", "HOME", "运行总览", "OVERVIEW"),
     Policy("策略", "POLICY", "路由策略", "ROUTING POLICY"),
@@ -371,15 +367,8 @@ private val Phase.label: String get() = when (this) {
                         Page.Home -> Unit
                         Page.Policy -> { Routes(inspector, vpn, command); Metrics(vpn.snapshot) }
                         Page.Connections -> {
-                            val sample = vpn.snapshot
-                            if (sample?.optJSONObject("capabilities")?.optBoolean("requests") == true) {
-                                Panel("最近请求", "RECENT REQUESTS") {
-                                    val rows = sample.optJSONArray("requests")?.objects().orEmpty().takeLast(12)
-                                    if (rows.isEmpty()) EmptyState("未采样")
-                                    rows.asReversed().forEach { row ->
-                                        Reading(requestSummary(row))
-                                    }
-                                }
+                            vpn.capture?.let { capture ->
+                                key(capture.session) { RequestPanel(capture) }
                             }
                             Connections(vpn, command)
                         }

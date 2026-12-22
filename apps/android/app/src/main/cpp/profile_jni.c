@@ -257,6 +257,9 @@ JNIEXPORT jbyteArray JNICALL METHOD(snapshot)(JNIEnv *env, jobject self, jlong h
 JNIEXPORT jbyteArray JNICALL METHOD(observed)(JNIEnv *env, jobject self, jlong h, jlong id) {
     return id > 0 ? result(env, cn_tun_trace_json(h, NULL, 0, 0, id)) : NULL;
 }
+JNIEXPORT jint JNICALL METHOD(setRequestCapture)(JNIEnv *env, jobject self, jlong h, jboolean enabled) {
+    return cn_tun_set_request_capture((CNTunHandle)h, enabled ? 1u : 0u);
+}
 JNIEXPORT jint JNICALL METHOD(mode)(JNIEnv *env, jobject self, jlong h, jint mode) {
     return cn_tun_set_mode(h, mode);
 }
@@ -317,6 +320,9 @@ JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format
 }
 JNIEXPORT jbyteArray JNICALL METHOD(localSnapshot)(JNIEnv *env, jobject self, jlong h) {
     return result(env, cn_runtime_snapshot_json((CNRuntimeHandle *)(intptr_t)h));
+}
+JNIEXPORT jint JNICALL METHOD(localSetRequestCapture)(JNIEnv *env, jobject self, jlong h, jboolean enabled) {
+    return (jint)cn_runtime_set_request_capture((CNRuntimeHandle *)(intptr_t)h, enabled ? 1u : 0u);
 }
 JNIEXPORT jint JNICALL METHOD(localMode)(JNIEnv *env, jobject self, jlong h, jint mode) {
     return cn_runtime_set_mode((CNRuntimeHandle *)(intptr_t)h, mode);

@@ -453,6 +453,113 @@ class FixtureInstrumentation : Instrumentation() {
         } finally { dir.deleteRecursively() }
     }
 
+    private fun exerciseRequestCapture() {
+        val rows = org.json.JSONArray("""[
+            {"seq":1,"connection_id":42,"protocol":"https","method":null,"status":null,"upload":13,"download":24,
+             "url":"https://private-sentinel.invalid/", "user_agent":"private-sentinel", "rule":"DOMAIN[7]",
+             "chains":["NODE-0aacb123","GROUP-a123abcd"]},
+            {"seq":2,"connection_id":43,"protocol":"http","method":"POST","status":399,"upload":15,"download":26,
+             "rule":"private-sentinel[7]","chains":["private-sentinel"]},
+            {"seq":3,"connection_id":44,"protocol":"http","method":"private-sentinel","status":400,"upload":17,"download":28,
+             "rule":"MATCH[2]","chains":["DIRECT"]},
+            {"seq":4,"connection_id":45,"protocol":"private-sentinel","method":"GET","status":200,"upload":1,"download":2}
+        ]""")
+        val records = recentRequests(rows)
+        check(records.map { it.seq } == listOf(3L, 2L, 1L))
+        val error = records.single { it.matches(RequestProtocol.HTTP, RequestStatus.Error) }
+        check(error.summary == "#44 / HTTP — / HTTP 错误 400" && error.rule == "MATCH[2]" && error.chain == "DIRECT")
+        val ok = records.single { it.matches(null, RequestStatus.Observed) }
+        check(ok.method == "POST" && ok.status == 399 && ok.rule == null && ok.chain == null)
+        val unknown = records.single { it.matches(RequestProtocol.HTTPS, RequestStatus.Unknown) }
+        check(unknown.summary == "#42 / HTTPS — / 未观测" && !unknown.matches(null, RequestStatus.Error))
+        check(unknown.chain == "NODE-0aacb123 → GROUP-a123abcd" && unknown.rule == "DOMAIN[7]")
+        check(unknown.upload == 13L && unknown.download == 24L && records.none { "private-sentinel" in it.summary })
+
+        val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
+        check(dir.mkdir())
+        try {
+            val profile = Profile(0, "mode: rule\nrules: ['MATCH,DIRECT']\n".encodeToByteArray(), org.json.JSONObject())
+            val runtime = RuntimePreferences(dir).compose(profile)
+            var previous: Session? = null
+            // No VpnService.prepare/establish, system consent or device traffic: only open the native TUN handle.
+            for (local in listOf(true, false, true)) {
+                val session = checkNotNull(Tunnel.begin(profile, local))
+                try {
+                    val handle = session.adoptHandle(if (local) NativeProfile.localOpen(runtime.format, runtime.bytes,
+                        runtime.dnsEnabled, 0, null) else NativeProfile.open(InstrumentVpnService(), runtime.bytes,
+                        runtime.vpnMtu, null), runtime)
+                    fun sample() = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
+                        .contract(3, "live_runtime")
+                    fun current() = checkNotNull(Tunnel.state.value.capture)
+                    fun publish() {
+                        val snapshot = sample()
+                        check("private-sentinel" !in snapshot.optJSONArray("requests").toString())
+                        Tunnel.publish(session, snapshot, null, "")
+                        check(!checkNotNull(Tunnel.state.value.snapshot).has("requests"))
+                    }
+                    fun change(enabled: Boolean) {
+                        val stale = sample()
+                        check(Tunnel.changeCapture(session, enabled))
+                        val command = session.commands.remove() as Command.Capture
+                        check(current().pending === command && current().rows.isEmpty())
+                        Tunnel.publish(session, stale, null, "")
+                        check(current().pending === command && current().rows.isEmpty())
+                        val note = session.applyCapture(command)
+                        val actual = sample()
+                        check(actual.getJSONObject("capabilities").get("requests") == enabled && note.isEmpty())
+                        check((actual.optJSONArray("requests")?.length() ?: 0) == 0)
+                        Tunnel.publish(session, actual, null, note, command)
+                        check(current().enabled == enabled && current().pending == null && !current().failed)
+                    }
+                    val first = sample()
+                    session.verifyStartup(runtime, first)
+                    check(!first.capabilities.requests && (first.optJSONArray("requests")?.length() ?: 0) == 0)
+                    Tunnel.publish(session, first, null, "")
+                    previous?.let { stale ->
+                        check(!Tunnel.changeCapture(stale, true))
+                        Tunnel.publish(stale, first, null, "stale")
+                        check(current().session === session && Tunnel.state.value.note.isEmpty())
+                    }
+                    check(!current().enabled && current().rows.isEmpty())
+                    val port = if (local) first.getJSONObject("takeover").getString("listen_addr").substringAfterLast(':').toInt() else 0
+                    if (local) {
+                        exchangeHttp(port)
+                        check((sample().optJSONArray("requests")?.length() ?: 0) == 0)
+                    }
+                    // The command was queued, but the unchanged live snapshot must not be treated as approval.
+                    check(Tunnel.changeCapture(session, true))
+                    val unconfirmed = session.commands.remove() as Command.Capture
+                    Tunnel.publish(session, sample(), null, "", unconfirmed)
+                    check(current().failed && !current().enabled && current().rows.isEmpty())
+                    change(true)
+                    if (local) {
+                        exchangeHttp(port) {
+                            publish()
+                            check(current().rows.single().kind == RequestStatus.Unknown)
+                        }
+                        publish()
+                        val observed = current().rows.single()
+                        check(observed.status == 400 && observed.method == "GET" && observed.rule == "MATCH[0]")
+                        check(observed.chain == "DIRECT" && observed.upload > 0 && observed.download > 0)
+                        val report = diagnostics(Tunnel.state.value)
+                        check("private-sentinel" !in report && "MATCH[0]" !in report && "GET" !in report)
+                    }
+                    change(false)
+                    check(current().rows.isEmpty())
+                    change(true)
+                    Tunnel.stop(session)
+                    check(Tunnel.state.value.capture == null && !Tunnel.changeCapture(session, true))
+                    previous = session
+                } finally {
+                    session.closeHandle()
+                    Tunnel.finish(session, "")
+                }
+            }
+            check(!java.io.File(dir, "runtime-settings.json").exists())
+            android.util.Log.i("ClashNextVPN", "private requests: loopback, TUN readback, filters, privacy and session reset verified")
+        } finally { dir.deleteRecursively() }
+    }
+
     // The UI only offers valid modes, so the rejection is driven against the real cores here.
     private fun exerciseModeRejection() {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
@@ -1319,8 +1426,6 @@ class FixtureInstrumentation : Instrumentation() {
             val tile = targetContext.packageManager.getServiceInfo(
                 android.content.ComponentName(targetContext, ConnectionTileService::class.java), 0)
             check(tile.exported && tile.permission == android.Manifest.permission.BIND_QUICK_SETTINGS_TILE)
-            val request = org.json.JSONObject().put("connection_id", 42).put("protocol", "https")
-                .put("url", "https://fixture.invalid/private").put("user_agent", "hidden")
             val sample = org.json.JSONObject().put("direct_connections", 0).put("proxied_connections", 0)
             check(classifiedCounts(sample) == null)
             check(classifiedCounts(sample.put("rejected_connections", 0)) == null)
@@ -1329,6 +1434,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(classifiedCounts(sample.put("rejected_connections", -1)) == null)
             check(classifiedCounts(sample.put("rejected_connections", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
+                exerciseRequestCapture()
                 exerciseLocalCertificates()
                 exerciseDns()
                 exerciseSelections()
@@ -1343,8 +1449,6 @@ class FixtureInstrumentation : Instrumentation() {
                 }
                 check(old.bytes.contentEquals(payload))
             }
-            check(requestSummary(request) == "#42 / HTTPS / — / —")
-            check(requestSummary(request.put("method", "GET").put("status", 204)) == "#42 / HTTPS / GET / 204")
             check(Phase.entries.map(::tileLabel) == listOf("未连接", "正在连接", "已连接", "正在断开"))
             // The widget never invents data: no live snapshot means "未采样".
             check(widgetReading(VpnState()) == WidgetReading(Phase.Offline, "未采样", "未采样"))

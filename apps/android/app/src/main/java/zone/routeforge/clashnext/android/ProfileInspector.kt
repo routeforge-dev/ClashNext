@@ -39,6 +39,7 @@ internal object NativeProfile {
     external fun localDnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun localRewrite(handle: Long, directory: ByteArray?, profile: ByteArray?, operation: ByteArray): ByteArray?
     external fun localSnapshot(handle: Long): ByteArray?
+    external fun localSetRequestCapture(handle: Long, enabled: Boolean): Int
     external fun localMode(handle: Long, value: Int): Int
     external fun localSelect(handle: Long, group: ByteArray, member: ByteArray): Int
     external fun localClose(handle: Long)
@@ -47,6 +48,7 @@ internal object NativeProfile {
     external fun send(handle: Long, packet: ByteArray, length: Int): Int
     external fun receive(handle: Long, packet: ByteArray): Int
     external fun snapshot(handle: Long): ByteArray?
+    external fun setRequestCapture(handle: Long, enabled: Boolean): Int
     external fun dnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun mode(handle: Long, value: Int): Int
     external fun select(handle: Long, group: ByteArray, member: ByteArray): Int
@@ -59,7 +61,7 @@ internal class RuntimeCapabilities(json: JSONObject?) {
     val tun = takeover?.optBoolean("tun") == true
     val systemProxy = takeover?.optBoolean("system_proxy") == true
     val localPort = takeover?.optBoolean("local_port") == true
-    val requests = json?.optBoolean("requests") == true
+    val requests = json?.opt("requests") == true
     val modules = json?.optBoolean("modules") == true
     val rewrite = json?.optBoolean("rewrite") == true
     val scripts = json?.optBoolean("scripts") == true
@@ -695,7 +697,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                 if (session.stopping) return@launch
                 val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
                     runtime.dnsEnabled, runtime.localPort, runtime.selections.data), runtime)
-                var pending: Command.Select? = null
+                var pending: Command? = null
                 while (!session.stopping) {
                     monitor.refresh(android.os.SystemClock.elapsedRealtime())
                     val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
@@ -704,8 +706,9 @@ internal class ProfileInspector internal constructor(application: Application, p
                     if (session.startupNetwork == null) session.verifyStartup(runtime, snapshot)
                     Tunnel.publish(session, snapshot, null, note, pending)
                     val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    pending = cmd as? Command.Select
+                    pending = cmd
                     note = when (cmd) {
+                        is Command.Capture -> session.applyCapture(cmd)
                         is Command.Mode -> modeNote(NativeProfile.localMode(handle, cmd.index))
                         is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
                             cmd.member.encodeToByteArray()) == 0) "" else "策略组切换失败"

@@ -22,7 +22,7 @@ import org.json.JSONObject
 
 internal enum class Phase { Offline, Starting, Live, Stopping }
 internal data class VpnState(val phase: Phase = Phase.Offline, val snapshot: JSONObject? = null,
-                             val observed: String? = null, val note: String = "")
+                             val observed: String? = null, val note: String = "", val capture: RequestCapture? = null)
 internal val VpnState.liveMode: String?
     get() = if (phase == Phase.Live) routingMode(snapshot?.opt("mode")) else null
 
@@ -30,6 +30,7 @@ internal sealed interface Command {
     data class Mode(val index: Int) : Command
     data class Select(val group: String, val member: String) : Command
     data class Trace(val id: Long) : Command
+    class Capture(val enabled: Boolean) : Command
     data object Trim : Command
 }
 internal const val MODE_REJECTED = "路由模式切换未生效，仍在使用原模式。"
@@ -81,6 +82,14 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         check(handle != 0L)
         nativeHandle = handle
         return handle
+    }
+
+    // Only the handle-owning worker runs commands and samples their readback, in order.
+    fun applyCapture(command: Command.Capture): String {
+        if (stopping) return ""
+        val status = if (local) NativeProfile.localSetRequestCapture(nativeHandle, command.enabled)
+            else NativeProfile.setRequestCapture(nativeHandle, command.enabled)
+        return if (status == 0) "" else "内核拒绝更改请求摘要。"
     }
 
     @Synchronized fun closeHandle() {
@@ -140,6 +149,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     private class LocalStartupFailure : Exception()
     fun failureNote(error: Exception): String = when (error) {
         is LocalStartupFailure -> "无法启动本地代理，请检查端口占用和策略组选择，或恢复端口继承。"
+        is CaptureFailure -> "无法确认请求摘要已关闭，已结束本次连接。"
         is LossyConversion -> "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。"
         is LanAccessRequired -> LAN_WARNING
         is VpnRouteRequired -> error.warning
@@ -174,12 +184,36 @@ internal object Tunnel {
     @Synchronized fun stop(s: Session) {
         if (s === session) { s.stopping = true; state.value = VpnState(Phase.Stopping) }
     }
+    @Synchronized fun changeCapture(s: Session, enabled: Boolean): Boolean {
+        val current = state.value
+        val capture = current.capture ?: return false
+        if (session !== s || s.stopping || capture.pending != null || capture.enabled == enabled) return false
+        val command = Command.Capture(enabled)
+        if (!s.commands.offer(command)) return false
+        // Remove history immediately, including while a pre-stop sample is still in flight.
+        state.value = current.copy(capture = RequestCapture(s, capture.enabled, pending = command))
+        return true
+    }
     @Synchronized fun publish(s: Session, snapshot: JSONObject, trace: String?, note: String,
-                              selection: Command.Select? = null) {
+                              command: Command? = null) {
         if (s !== session || s.stopping) return
-        val feedback = if (selection != null && snapshot.currentMember(selection.group) != selection.member)
-            "策略组切换后回读不一致，请核对当前成员。" else note
-        state.value = VpnState(Phase.Live, snapshot, trace, feedback)
+        val previous = state.value.capture
+        val change = command as? Command.Capture
+        if (previous?.pending !== change) return
+        val enabled = snapshot.capabilities.requests
+        // Never retain an unexpectedly active collector, including after a rejected stop.
+        if (enabled && ((change?.enabled ?: previous?.enabled) != true || (change != null && note.isNotEmpty())))
+            throw CaptureFailure()
+        val rows = snapshot.remove("requests") as? org.json.JSONArray
+        val capture = RequestCapture(s, enabled, rows = if (enabled) recentRequests(rows) else emptyList(),
+            failed = if (change != null) change.enabled != enabled || note.isNotEmpty() else previous?.failed == true)
+        val feedback = when {
+            command is Command.Select && snapshot.currentMember(command.group) != command.member ->
+                "策略组切换后回读不一致，请核对当前成员。"
+            change != null -> ""
+            else -> note
+        }
+        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture)
     }
     @Synchronized fun reject(note: String) {
         if (session == null) state.value = VpnState(note = note)
@@ -262,7 +296,7 @@ class InstrumentVpnService : VpnService() {
             }
         } catch (failure: Exception) {
             note = s.failureNote(failure)
-            if (failure !is SelectionFailure && failure !is LossyConversion && failure !is LanAccessRequired && failure !is VpnRouteRequired) {
+            if (failure !is CaptureFailure && failure !is SelectionFailure && failure !is LossyConversion && failure !is LanAccessRequired && failure !is VpnRouteRequired) {
                 // Record only the failure type and code location, never profile or packet data.
                 val frame = failure.stackTrace.firstOrNull { it.className == javaClass.name }
                 android.util.Log.w("ClashNextVPN", "${failure.javaClass.simpleName} at ${frame?.methodName}:${frame?.lineNumber}")
@@ -296,6 +330,7 @@ class InstrumentVpnService : VpnService() {
             if (cmd != null) {
                 note = ""
                 when (cmd) {
+                    is Command.Capture -> note = s.applyCapture(cmd)
                     is Command.Mode -> note = modeNote(NativeProfile.mode(h, cmd.index))
                     is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "策略组切换失败"
                     is Command.Trace -> trace = try {
@@ -310,7 +345,8 @@ class InstrumentVpnService : VpnService() {
             val now = SystemClock.elapsedRealtime()
             underlay.refresh(now)
             if (now >= nextSample) {
-                Tunnel.publish(s, snapshot(h), trace, note, cmd as? Command.Select)
+                Tunnel.publish(s, snapshot(h), trace, note, cmd)
+                if (cmd is Command.Capture) note = ""
                 nextSample = now + 1000
             }
             var progressed = false
