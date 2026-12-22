@@ -73,14 +73,43 @@ fn anonymous(label: &str) -> bool {
         .is_some_and(|id| id.len() == 8 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+fn reason(item: &Request) -> Option<&'static str> {
+    Some(match item.status {
+        Some(400) => "请求无效",
+        Some(401) => "需要认证",
+        Some(403) => "拒绝访问",
+        Some(404) => "未找到",
+        Some(429) => "请求过多",
+        Some(500) => "服务端错误",
+        Some(502) => "网关错误",
+        Some(503) => "服务暂不可用",
+        Some(504) => "网关超时",
+        Some(400..=499) => "客户端请求错误",
+        Some(500..=599) => "服务端错误",
+        Some(_) => return None,
+        None => match item.failure.as_deref() {
+            Some("upstream_reset") => "上游连接重置",
+            Some("upstream_timeout") => "上游连接超时",
+            Some("upstream_io") => "上游传输错误",
+            _ => return None,
+        },
+    })
+}
+
 fn details(item: &Request) -> String {
     let chain = if !item.chains.is_empty() && item.chains.iter().all(|hop| anonymous(hop)) {
         item.chains.join(" ← ")
     } else { "未观测".into() };
     let seconds = item.unix_ms / 1000;
-    format!("连接 #{}   /   {:02}:{:02}:{:02} UTC   /   上传 {} B   /   下载 {} B\n规则 {}\n策略链（出口在前）  {chain}",
+    let mut text = format!("连接 #{}   /   {:02}:{:02}:{:02} UTC   /   上传 {} B   /   下载 {} B\n规则 {}\n策略链（出口在前）  {chain}",
         item.connection_id, seconds / 3600 % 24, seconds / 60 % 60, seconds % 60,
-        item.upload, item.download, rule_label(&item.rule))
+        item.upload, item.download, rule_label(&item.rule));
+    if let Some(reason) = reason(item) {
+        use std::fmt::Write;
+        if let Some(status) = item.status { let _ = write!(text, "\nHTTP {status}  {reason}"); }
+        else { let _ = write!(text, "\n传输失败  /  {reason}"); }
+    }
+    text
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -188,7 +217,7 @@ impl State {
             row![protocol("全部协议", None), protocol("HTTP", Some(Protocol::Http)), protocol("HTTPS", Some(Protocol::Https))].spacing(6),
             row![outcome("全部状态", None), outcome("已观测", Some(Outcome::Observed)), outcome("HTTP 错误", Some(Outcome::Error)),
                 outcome("未观测", Some(Outcome::Unknown))].spacing(6),
-            caption("已观测：状态码低于 400。HTTP 错误：400 及以上。未观测：仍在等待或无法读取状态，不代表失败。"),
+            caption("已观测：状态码低于 400。HTTP 错误：400 及以上。未观测仅指没有 HTTP 状态码，明确的传输错误见详情。"),
         ].spacing(8);
         let mut matched = false;
         for item in sample.requests.iter().rev().take(64) {
@@ -355,6 +384,31 @@ mod tests {
         assert!(State::default().matches(&item).is_none());
     }
 
+    #[test]
+    fn request_reasons_require_observed_status_or_explicit_transport_evidence() {
+        let mut item: Request = serde_json::from_value(serde_json::json!({
+            "seq": 9, "unix_ms": 1, "connection_id": 12, "protocol": "http", "status": null,
+            "method": "GET", "url": "", "rule": "MATCH[0]", "chains": ["DIRECT"], "node": "DIRECT"
+        })).unwrap();
+        let pending = details(&item);
+        assert!(!pending.contains("失败") && !pending.contains("错误"));
+        item.failure = Some("upstream_io?token=private".into());
+        assert_eq!(details(&item), pending);
+        for (code, label) in [("upstream_io", "传输错误"), ("upstream_timeout", "连接超时"), ("upstream_reset", "连接重置")] {
+            item.failure = Some(code.into());
+            assert_eq!(Outcome::of(&item), Outcome::Unknown);
+            assert!(details(&item).contains(label) && !details(&item).contains(code));
+        }
+        for (status, label) in [(400, "请求无效"), (404, "未找到"), (418, "客户端请求错误"), (504, "网关超时"), (599, "服务端错误")] {
+            item.status = Some(status);
+            assert_eq!(Outcome::of(&item), Outcome::Error);
+            let reason = details(&item);
+            assert!(reason.contains(label) && reason.contains(&status.to_string()) && !reason.contains("连接重置"));
+        }
+        item.status = Some(204);
+        assert_eq!(details(&item), pending);
+    }
+
     // Read the forwarded head before inspecting status, leaving the origin reply pending.
     async fn open(proxy: std::net::SocketAddr, origin: &TcpListener) -> (TcpStream, TcpStream) {
         let addr = origin.local_addr().unwrap();
@@ -410,6 +464,7 @@ mod tests {
             assert!(item.upload > 0 && item.download > 0);
             let visible = details(item);
             assert!(visible.contains("MATCH[0]") && visible.contains("DIRECT ← GROUP-"));
+            assert!(visible.contains("403") && visible.contains("拒绝访问"));
             let serialized = serde_json::to_string(item).unwrap();
             for marker in ["private", "secret", "127.0.0.1", "Local policy"] {
                 assert!(!serialized.contains(marker));

@@ -8,6 +8,7 @@ pub fn target(explicit: Option<SocketAddr>, port: u16) -> SocketAddr {
 
 pub struct Listener {
     pub explicit: Option<SocketAddr>,
+    pub executor: tokio::runtime::Handle,
     // Each reconnect binds the current validated runtime, never a stale startup Arc.
     pub commands: mpsc::Sender<Option<(Arc<ProxyRuntime>, u16)>>,
     pub state: watch::Receiver<Result<Option<SocketAddr>, String>>,
@@ -33,6 +34,7 @@ impl Listener {
                         .serve(async { while let Some(Some(_)) = rx.recv().await {} })
                         .await;
                     runtime.set_private_request_capture(false);
+                    runtime.set_session_health_probes(false, &tokio::runtime::Handle::current());
                     let _ = tx.send(result.map(|_| None).map_err(|e| e.to_string()));
                 }
                 match rx.recv().await {
@@ -51,7 +53,7 @@ impl Listener {
                 }
             }
         });
-        Ok(Self { commands, state, explicit })
+        Ok(Self { commands, state, explicit, executor: executor.handle().clone() })
     }
 }
 
