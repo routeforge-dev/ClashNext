@@ -4,10 +4,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using ClashNext.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -15,113 +15,220 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow
 {
+    private sealed record SyncDestination(bool S3, string[] Options, string Id, string Label);
+    private (string Operation, string Target, string? Profile, string? Hash)? retrySync;
+
     private void SyncProviderChanged(object sender, SelectionChangedEventArgs e)
     {
         if (S3Fields == null || VaultPassword == null) return;
         bool s3 = SyncProvider.SelectedIndex == 1;
         S3Fields.Visibility = s3 ? Visibility.Visible : Visibility.Collapsed;
         DavUser.Visibility = s3 ? Visibility.Collapsed : Visibility.Visible;
-        SyncTarget.Text = AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        SyncTarget.Text = DavUser.Text = AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        retrySync = null;
+        SyncRetry.Visibility = Visibility.Collapsed;
         SyncReport.Text = "尚未同步";
     }
 
-    private async void ManualSync(object sender, RoutedEventArgs e) => await Action(async () =>
+    private SyncDestination Destination()
     {
-        if (DnsDirty || dnsUnreadable) { SyncReport.Text = "请先在设置中处理本机覆写。"; return; }
-        var op = (string)((Button)sender).Tag;
         bool s3 = SyncProvider.SelectedIndex == 1;
         string target = SyncTarget.Text.Trim(), user = DavUser.Text.Trim();
-        string id = AccessId.Password, secret = StorageSecret.Password, password = VaultPassword.Password;
-        AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
-        if (hadRuntime || runtime.Running) { SyncReport.Text = "请先断开连接。"; return; }
-        if (secret.Length == 0 || password.Length == 0 ||
-            (s3 && (id.Length == 0 || string.IsNullOrWhiteSpace(SyncRegion.Text) ||
-                string.IsNullOrWhiteSpace(SyncBucket.Text) || string.IsNullOrWhiteSpace(SyncKey.Text))) ||
-            (!s3 && (user.Length == 0 || user.Contains(':') || target.Length == 0)) ||
-            (target.Length > 0 && (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
-                uri.Scheme != Uri.UriSchemeHttps || target.IndexOfAny(['@', '?', '#', '\\']) >= 0)))
-        {
-            SyncReport.Text = "请填写凭据和目标，地址不能含认证信息、查询或片段。";
-            return;
-        }
+        string region = SyncRegion.Text.Trim(), bucket = SyncBucket.Text.Trim(), key = SyncKey.Text.Trim();
+        if (s3 ? region.Length == 0 || bucket.Length == 0 || key.Length == 0 || key.IndexOfAny(['?', '#', '\\']) >= 0 :
+            user.Length == 0 || user.Contains(':') || target.Length == 0) throw new ArgumentException();
+        var origin = target.Length > 0 ? target : $"https://s3.{region}.amazonaws.com";
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            origin.IndexOfAny(['@', '?', '#', '\\']) >= 0 || origin.Any(char.IsControl) ||
+            (s3 && uri.AbsolutePath != "/")) throw new ArgumentException();
         var args = new List<string>();
         if (s3)
         {
-            args.AddRange(["--region", SyncRegion.Text.Trim(), "--bucket", SyncBucket.Text.Trim(), "--key", SyncKey.Text.Trim()]);
+            args.AddRange(["--region", region, "--bucket", bucket, "--key", key]);
             if (target.Length > 0) args.AddRange(["--endpoint", target]);
             if (PathStyle.IsChecked == true) args.Add("--path-style");
         }
         else args.AddRange(["--target", target, "--username", user]);
-        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\0", args))));
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext", "Sync", digest);
-        var path = Path.Combine(dir, "profile.yaml");
-        SyncFields.Visibility = Visibility.Collapsed;
-        SyncReport.Text = "正在同步…";
-        try
+        var digest = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(string.Join("\0", args))));
+        return new(s3, args.ToArray(), digest, $"{(s3 ? "S3" : "WebDAV")} · {uri.IdnHost} · 对象 {digest[..12]}");
+    }
+
+    private static ProcessStartInfo SyncCommand(SyncDestination destination, string operation, string path,
+        string id, string secret, string password)
+    {
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
         {
-            if ((Directory.CreateDirectory(dir).Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
-            if (op == "push")
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (var arg in new[] { "sync", destination.S3 ? "s3" : "webdav", operation, "--profile", path }.Concat(destination.Options))
+            start.ArgumentList.Add(arg);
+        start.Environment["CN_SYNC_PASSWORD"] = password;
+        if (destination.S3)
+        {
+            start.Environment["AWS_ACCESS_KEY_ID"] = id;
+            start.Environment["AWS_SECRET_ACCESS_KEY"] = secret;
+        }
+        else start.Environment["CN_WEBDAV_PASSWORD"] = secret;
+        return start;
+    }
+
+    private async Task<bool> ConfirmSync(string summary, string operation)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
+            Title = operation switch { "compare" => "远端对照 · 只读", "undo" => "撤销上次采用？", _ => "采用远端配置？" },
+            Content = new ScrollViewer { MaxHeight = 360, Content = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap } },
+            PrimaryButtonText = operation switch { "compare" => "", "undo" => "仅恢复本机", _ => "确认采用" },
+            CloseButtonText = operation == "compare" ? "关闭" : "取消", DefaultButton = ContentDialogButton.Close
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async void ManualSync(object sender, RoutedEventArgs e) =>
+        await Action(() => RunSync((string)((Button)sender).Tag, SyncStatus));
+
+    private bool SyncOffline => !quitting && !hadRuntime && !runtime.Running && !guard.Active && (smoke || !GuardClient.Pending);
+
+    private async Task RunSync(string operation, Func<ProcessStartInfo, Task<string>> send,
+        Func<string, Task<bool>>? confirm = null)
+    {
+        var retry = retrySync;
+        retrySync = null;
+        SyncRetry.Visibility = Visibility.Collapsed;
+        string id = AccessId.Password, secret = StorageSecret.Password, password = VaultPassword.Password;
+        AccessId.Password = StorageSecret.Password = VaultPassword.Password = "";
+        if (!SyncOffline) { SyncReport.Text = "请先断开连接并恢复系统代理。"; return; }
+        if (DnsDirty || dnsUnreadable) { SyncReport.Text = "请先在设置中处理本机覆写。"; return; }
+        var selected = profilePath;
+        var reviewed = reviewedHash;
+        var scope = selections;
+        var session = runtime.SessionId;
+        var settings = dns;
+        SyncDestination destination;
+        try { destination = Destination(); }
+        catch (ArgumentException) { SyncReport.Text = "请填写存储目标。仅支持 HTTPS，地址不能含认证信息、查询或片段。"; return; }
+        if (operation == "retry")
+        {
+            if (retry is not { } prior || prior.Target != destination.Id || prior.Profile != selected || prior.Hash != reviewed)
+            { SyncReport.Text = "目标或配置已变化，请重新选择同步操作。"; return; }
+            operation = prior.Operation;
+        }
+        if (operation != "undo" && (secret.Length == 0 || password.Length == 0 || destination.S3 && id.Length == 0))
+        { SyncReport.Text = "请填写本次操作的存储凭据和同步加密口令。"; return; }
+        if (selected != null && (Format(selected) != "clash" || reviewed == null || ruleStore != null) ||
+            operation == "push" && selected == null)
+        { SyncReport.Text = "请选择已审阅、未附加签名规则的 Clash YAML。"; return; }
+        var parent = Path.GetDirectoryName(DnsFile)!;
+        void RequireSession()
+        {
+            RequireDnsReviewed();
+            if (!SyncOffline || runtime.SessionId != session || !ReferenceEquals(settings, dns) ||
+                !ReferenceEquals(selections, scope) || selected != profilePath || reviewed != reviewedHash || ruleStore != null ||
+                Destination().Id != destination.Id || selected != null && SyncSlot.Hash(selected) != reviewed)
+                throw new InvalidOperationException();
+        }
+        async Task<string> Transfer(string action, string path)
+        {
+            try { return await send(SyncCommand(destination, action, path, id, secret, password)); }
+            catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException or System.ComponentModel.Win32Exception)
             {
-                if (profilePath == null || Format(profilePath) != "clash" || reviewedHash == null)
-                {
-                    SyncReport.Text = "请选择已审阅的 Clash YAML。";
-                    return;
-                }
-                using var stable = File.OpenRead(profilePath);
-                if (stable.Length is < 1 or > 8388608 || Convert.ToHexString(await SHA256.HashDataAsync(stable)) != reviewedHash)
-                    throw new InvalidDataException();
-                var tmp = Path.Combine(dir, Guid.NewGuid().ToString("N"));
-                try
-                {
-                    File.Copy(profilePath, tmp);
-                    File.Move(tmp, path, true);
-                }
-                finally { ReleaseCache(tmp); }
-            }
-            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "cn.exe"))
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
-            };
-            foreach (var arg in new[] { "sync", s3 ? "s3" : "webdav", op, "--profile", path }.Concat(args))
-                start.ArgumentList.Add(arg);
-            start.Environment["CN_SYNC_PASSWORD"] = password;
-            if (s3)
-            {
-                start.Environment["AWS_ACCESS_KEY_ID"] = id;
-                start.Environment["AWS_SECRET_ACCESS_KEY"] = secret;
-            }
-            else start.Environment["CN_WEBDAV_PASSWORD"] = secret;
-            string status = await SyncStatus(start);
-            SyncReport.Text = status switch
-            {
-                "unchanged" => "无变更",
-                "local_changed" => "私有副本已变更",
-                "remote_changed" => "远端已变更",
-                "conflict" => "同步冲突，保留本地版本。远端冲突副本（如有）位于 " + dir + "\\profile.remote-*.yaml",
-                "pushed" => "已加密推送",
-                "pulled" => "已拉取，待审阅。",
-                _ => throw new InvalidDataException()
-            };
-            if (op == "pull" && status is ("pulled" or "unchanged") && !quitting)
-            {
-                // The sync baseline may already have advanced on a cancelled review.
-                using var stable = File.OpenRead(path);
-                if (stable.Length is < 1 or > 8388608) throw new InvalidDataException();
-                var hash = Convert.ToHexString(await SHA256.HashDataAsync(stable));
-                if (hash == reviewedHash) { SyncReport.Text = "当前配置与远端一致。"; return; }
-                var review = CachePath("yaml");
-                try
-                {
-                    File.Copy(path, review);
-                    SyncReport.Text = await Preview(review, owned: true)
-                        ? "已确认副本，尚未启动。" : "未采用拉取的副本。";
-                }
-                finally { if (profilePath != review) ReleaseCache(review); }
+                retrySync = (operation, destination.Id, selected, reviewed);
+                throw;
             }
         }
-        catch { SyncReport.Text = "同步或审阅失败，请检查权限、凭据及配置。"; }
-        finally { SyncFields.Visibility = Visibility.Visible; }
-    });
+        SyncReport.Text = operation == "undo" ? "正在读取本机版本…" : "正在检查加密副本…";
+        try
+        {
+            RequireSession();
+            using var slot = new SyncSlot(parent, destination.Id);
+            if (operation == "undo" && (slot.Baseline.PreviousHash == null || selected != null && reviewed != slot.Baseline.Hash))
+            { SyncReport.Text = "没有可撤销的采用记录，或当前配置已变化。请核对目标和本机版本。"; return; }
+            slot.Prepare(operation, selected, reviewed);
+            var status = operation == "undo" ? "offline" : await Transfer(operation == "compare" ? "pull" : operation, slot.Profile);
+            RequireSession();
+            slot.RequireCurrent();
+            if (status == "conflict")
+            { SyncReport.Text = "同步冲突，未覆盖任何版本。重新填写凭据，选择“对照远端”查看差异。"; return; }
+            if (operation == "status")
+            {
+                SyncReport.Text = status switch
+                {
+                    "unchanged" => "无变更。",
+                    "local_changed" => "本机有变更。确认后可手动推送。",
+                    "remote_changed" => "远端已变更，请拉取并审阅。",
+                    _ => throw new InvalidDataException()
+                };
+                return;
+            }
+            var candidate = slot.Candidate(operation);
+            void Publish(string hash)
+            {
+                using var local = selected == null ? null : File.OpenRead(selected);
+                RequireSession();
+                if (candidate.Hash != hash) throw new InvalidDataException();
+                slot.Publish(candidate, operation, selected, reviewed);
+            }
+            if (operation == "push" && status is "pushed" or "unchanged")
+            {
+                Publish(reviewed!);
+                SyncReport.Text = status == "pushed" ? "已加密推送当前 YAML。" : "当前配置与远端一致。";
+                return;
+            }
+            if (operation == "undo" ? status != "offline" : status != "pulled") throw new InvalidDataException();
+            var review = CachePath("yaml");
+            try
+            {
+                File.Copy(slot.Profile, review);
+                var previous = reviewed ?? slot.Baseline.Hash;
+                string from = previous == null ? "本机尚无副本" : $"本机 {previous[..12]}";
+                string to = operation == "undo" ? "上一本机版本" : "远端";
+                string effect = operation switch
+                {
+                    "compare" => "只读对照，不采用、不推送。",
+                    "undo" => "仅恢复本机，下次同步视为本机编辑。远端不变。",
+                    _ => "仅切换本机副本，不修改原文件，不会自动连接。"
+                };
+                bool adopted = await Preview(review, owned: true, compareWith: selected ?? (slot.Baseline.Hash != null ? slot.Baseline.Profile : null),
+                    publishSync: Publish, confirm: async summary =>
+                    {
+                        RequireSession();
+                        slot.RequireCurrent();
+                        if (SyncSlot.Hash(review) != candidate.Hash) throw new InvalidDataException();
+                        string text = $"{destination.Label}\n{from} → {to} {candidate.Hash![..12]}\n{summary}\n{effect}";
+                        bool accepted = await (confirm != null ? confirm(text) : ConfirmSync(text, operation));
+                        if (!accepted || operation == "compare") return false;
+                        RequireSession();
+                        slot.RequireCurrent();
+                        if (operation == "pull")
+                        {
+                            // A remote write while the dialog was open invalidates consent, even
+                            // when only the strong ETag changed. Never re-use a stale confirmation.
+                            using var latest = new SyncSlot(parent, destination.Id);
+                            if (await Transfer("pull", latest.Profile) != "pulled" ||
+                                latest.Candidate("pull") != (candidate with { Directory = Path.GetDirectoryName(latest.Profile)! }))
+                                throw new InvalidOperationException();
+                        }
+                        return true;
+                    });
+                SyncReport.Text = operation == "compare" ? "已对照远端，未更改本机或远端。" :
+                    !adopted ? "已取消，本机配置和同步记录未改变。" :
+                    operation == "undo" ? "已离线撤销。远端未改变，下次同步将显示本机变更。" : "已采用审阅版本，尚未连接。";
+            }
+            finally { if (profilePath != review) ReleaseCache(review); }
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
+            or ArgumentException or OperationCanceledException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+        {
+            if (retrySync != null)
+            {
+                SyncRetry.Visibility = Visibility.Visible;
+                SyncRetry.Content = operation switch { "push" => "重试推送", "status" => "重试检查", "compare" => "重试对照", _ => "重试拉取" };
+                SyncReport.Text = "同步未确认。请检查网络、权限及配置，重新填写凭据后重试。推送结果不明时请先检查状态。";
+            }
+            else SyncReport.Text = "未能确认版本。请核对本机文件、同步记录和远端版本后重新审阅。";
+        }
+    }
 
     private static async Task<string> SyncStatus(ProcessStartInfo start)
     {
@@ -140,6 +247,9 @@ public sealed partial class MainWindow
             }
             return (string?)JsonNode.Parse(output)?["status"] ?? throw new InvalidDataException();
         }
-        finally { if (!child.HasExited) child.Kill(true); }
+        finally
+        {
+            if (!child.HasExited) { child.Kill(true); await child.WaitForExitAsync(); }
+        }
     }
 }

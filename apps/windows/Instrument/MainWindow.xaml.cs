@@ -136,7 +136,8 @@ public sealed partial class MainWindow : Window
         catch { Notice.Text = GuardClient.Pending ? "系统代理等待恢复。请检查 Windows 代理设置后重试。" : "操作失败，请检查配置或重试。"; }
         finally { busy = false; PaintControls(); }
     }
-    private async Task PickProfile(string path, string? requiredHash = null, SubscriptionReview? subscription = null, bool editing = false)
+    private async Task PickProfile(string path, string? requiredHash = null, SubscriptionReview? subscription = null,
+        bool editing = false, System.Action<string>? publishSync = null)
     {
         // Hold a read-only share across hashing and startup in StartVerified too.
         using var file = File.OpenRead(path);
@@ -157,6 +158,9 @@ public sealed partial class MainWindow : Window
             AcceptSubscription(subscription, hash);
             label = $"{subscription.Source.Current} · SHA-256 {hash[..12]}";
         }
+        // The candidate is pinned and selection preparation has succeeded. Publish
+        // before changing the session; a failed write leaves all prior choices intact.
+        publishSync?.Invoke(hash);
         adoptedSubscription = subscription?.Source;
         periodicFailure = null;
         selections = scope;
@@ -447,6 +451,7 @@ public sealed partial class MainWindow : Window
             }
         }
         PaintSubscriptionControls();
+        SyncFields.IsEnabled = !busy && SyncOffline && !DnsDirty && !dnsUnreadable;
         PaintPeriodicHealth();
         LocalModules.IsEnabled = EditCopy.IsEnabled && profilePath != null && Format(profilePath) == "clash" && ruleStore == null;
         PaintRewriteControls();

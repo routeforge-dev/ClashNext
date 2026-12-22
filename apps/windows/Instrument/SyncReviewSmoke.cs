@@ -1,0 +1,229 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+
+namespace ClashNext.Instrument;
+
+public sealed partial class MainWindow
+{
+    // Run the packaged cn.exe against a single conditional object. Both clients
+    // use the real profile validation, encryption, CLI sidecars and conflict rules.
+    private async Task ExerciseSyncReview(string fixture, string theme)
+    {
+        static void Check(bool value, string failure)
+        {
+            if (!value) throw new Exception("sync-review: " + failure);
+        }
+        const string access = "fixtureAccess", secret = "fixtureSecret", password = "fixturePassword";
+        static bool Private(string value) => !value.Contains("fixtureAccess") && !value.Contains("fixtureSecret") &&
+            !value.Contains("fixturePassword") && !value.Contains("private-note") && !value.Contains("private-object");
+        static Task<bool> Accept(string summary) => Task.FromResult(true);
+        OpenPage(3);
+        PaintControls();
+        Check(SyncFields.IsEnabled && SyncCompare.IsEnabled && SyncUndo.IsEnabled && SyncFields.ActualTheme == Surface.ActualTheme,
+            "offline sync controls unavailable");
+        var original = await ReadSource();
+        DavUser.Text = "operator";
+        SyncTarget.Text = "https://dav.invalid/private-object";
+        var dav = SyncCommand(Destination(), "status", fixture, "", secret, password);
+        Check(dav.Environment["CN_WEBDAV_PASSWORD"] == secret && dav.Environment["CN_SYNC_PASSWORD"] == password &&
+            !dav.ArgumentList.Contains(secret) && !dav.ArgumentList.Contains(password), "WebDAV secret in arguments");
+        SyncTarget.Text += "?key=fixtureSecret";
+        StorageSecret.Password = secret;
+        VaultPassword.Password = password;
+        await RunSync("status", _ => throw new Exception("unsafe WebDAV URL sent"));
+        Check(Private(SyncReport.Text) && StorageSecret.Password == "" && VaultPassword.Password == "", "WebDAV form leak");
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var address = (IPEndPoint)listener.LocalEndpoint;
+        using var stop = new CancellationTokenSource();
+        int failPut = 0, revision = 0, requests = 0;
+        var server = Task.Run(async () =>
+        {
+            byte[] body = [];
+            try
+            {
+                while (true)
+                {
+                    using var socket = await listener.AcceptTcpClientAsync(stop.Token);
+                    socket.ReceiveTimeout = socket.SendTimeout = 5000;
+                    using var stream = new BufferedStream(socket.GetStream());
+                    var header = new StringBuilder();
+                    while (header.Length < 16384)
+                    {
+                        int next = stream.ReadByte();
+                        if (next < 0) throw new EndOfStreamException();
+                        header.Append((char)next);
+                        if (next == '\n' && header.Length >= 4 && header[^4] == '\r' && header[^3] == '\n' && header[^2] == '\r') break;
+                    }
+                    Interlocked.Increment(ref requests);
+                    var lines = header.ToString().Split("\r\n");
+                    Check(lines.Any(line => line.StartsWith("Authorization: AWS4-HMAC-SHA256 ")) &&
+                        lines[0].EndsWith(" /cn-test/private-object HTTP/1.1"), "invalid storage request");
+                    bool put = lines[0].StartsWith("PUT ");
+                    int status;
+                    if (put)
+                    {
+                        int count = int.Parse(lines.Single(s => s.StartsWith("Content-Length: ")).Split(':')[1]);
+                        Check(count is > 60 and < 16384, "unexpected vault size");
+                        var incoming = new byte[count];
+                        stream.ReadExactly(incoming);
+                        Check(Encoding.ASCII.GetString(incoming, 0, 4) == "CNS1" && !Encoding.ASCII.GetString(incoming).Contains("MATCH,Local"),
+                            "plaintext upload");
+                        string condition = revision == 0 ? "If-None-Match: *" : $"If-Match: \"v{revision}\"";
+                        if (!lines.Contains(condition, StringComparer.OrdinalIgnoreCase)) status = 412;
+                        else if (Interlocked.Exchange(ref failPut, 0) == 1) status = 503;
+                        else { body = incoming; Interlocked.Increment(ref revision); status = 200; }
+                    }
+                    else
+                    {
+                        Check(lines[0].StartsWith("GET "), "unexpected method");
+                        status = revision == 0 ? 404 : 200;
+                    }
+                    string tag = status == 200 ? $"ETag: \"v{revision}\"\r\n" : "";
+                    stream.Write(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Storage\r\n{tag}Content-Length: {(put ? 0 : body.Length)}\r\nConnection: close\r\n\r\n"));
+                    if (!put) stream.Write(body);
+                    stream.Flush();
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        });
+        try
+        {
+            SyncProvider.SelectedIndex = 1;
+            SyncRegion.Text = "test-1";
+            SyncBucket.Text = "cn-test";
+            SyncKey.Text = "private-object";
+            PathStyle.IsChecked = true;
+            SyncTarget.Text = "https://" + address;
+            var destination = Destination();
+            var root = Path.Combine(smokeDirectory, "Sync", destination.Id);
+            var peer = Path.Combine(Directory.CreateDirectory(Path.Combine(smokeDirectory, "peer")).FullName, "profile.yaml");
+            Task<string> Loopback(ProcessStartInfo start)
+            {
+                Check(start.Environment["AWS_ACCESS_KEY_ID"] == access && start.Environment["AWS_SECRET_ACCESS_KEY"] == secret &&
+                    start.Environment["CN_SYNC_PASSWORD"] == password && !start.ArgumentList.Any(arg => arg == access || arg == secret || arg == password),
+                    "S3 credential handling");
+                int endpoint = start.ArgumentList.IndexOf("--endpoint") + 1;
+                Check(endpoint > 0 && start.ArgumentList[endpoint] == "https://" + address, "non-loopback endpoint");
+                // Only the test process invokes the CLI's literal-loopback HTTP exception.
+                start.ArgumentList[endpoint] = "http://" + address;
+                return SyncStatus(start);
+            }
+            Task<string> Peer(string operation) => Loopback(SyncCommand(destination, operation, peer, access, secret, password));
+            SyncSlot.Version Current()
+            {
+                using var read = new SyncSlot(smokeDirectory, destination.Id);
+                return read.Baseline;
+            }
+            async Task Run(string operation, Func<string, Task<bool>>? review = null)
+            {
+                if (operation != "undo")
+                {
+                    AccessId.Password = access;
+                    StorageSecret.Password = secret;
+                    VaultPassword.Password = password;
+                }
+                await RunSync(operation, Loopback, review ?? (_ => throw new Exception("unexpected sync confirmation")));
+                Check(AccessId.Password == "" && StorageSecret.Password == "" && VaultPassword.Password == "" && Private(SyncReport.Text) &&
+                    !runtime.Running && !hadRuntime && !guard.Active && !runtime.TunActive, "leak or implicit connection");
+                Check(Directory.EnumerateDirectories(root).Count() == 1 && !Directory.EnumerateFiles(root, "*.bak", SearchOption.AllDirectories).Any() &&
+                    !Directory.EnumerateFiles(root, "*.remote-*", SearchOption.AllDirectories).Any(), "temporary plaintext retained");
+            }
+
+            await Run("push");
+            var first = Current();
+            Check(first.Hash == reviewedHash && revision == 1 && await Peer("pull") == "pulled" &&
+                await File.ReadAllTextAsync(peer) == original, "independent client did not receive selected source");
+            var local = original + "\n# private-note\n";
+            Check(await PreviewEdit(original, local, Accept), "local edit not selected");
+            Interlocked.Exchange(ref failPut, 1);
+            await Run("push");
+            Check(SyncRetry.Visibility == Visibility.Visible && Current() == first && revision == 1 && await ReadSource() == local,
+                "failed push replaced local mirror");
+            await Run("retry");
+            var saved = Current();
+            Check(revision == 2 && saved.Hash == reviewedHash && saved != first && await Peer("pull") == "pulled" &&
+                await File.ReadAllTextAsync(peer) == local, "retry did not send raw YAML");
+            var remote = original.Replace("mode: rule", "mode: global").Replace("MATCH,Local", "MATCH,REJECT");
+            await File.WriteAllTextAsync(peer, remote, StrictUtf8);
+            Check(await Peer("push") == "pushed", "second client push");
+            int reviews = 0;
+            Task<bool> Cancel(string summary)
+            {
+                reviews++;
+                Check(summary.Contains("S3") && summary.Contains("rule → global") && summary.Contains("已变") && Private(summary) && Current() == saved,
+                    "missing redacted source or diff, or premature commit");
+                return Task.FromResult(false);
+            }
+            await Run("pull", Cancel);
+            Check(reviews == 1 && Current() == saved && await ReadSource() == local, "cancelled review advanced baseline");
+            await Run("pull", async _ => { reviews++; await PickProfile(profilePath!); return true; });
+            Check(reviews == 2 && Current() == saved && await ReadSource() == local, "replaced session accepted stale review");
+            string selected = profilePath!;
+            await Run("pull", async _ => { reviews++; await File.WriteAllTextAsync(selected, original, StrictUtf8); return true; });
+            Check(reviews == 3 && Current() == saved && await File.ReadAllTextAsync(selected) == original, "external edit overwritten");
+            await File.WriteAllTextAsync(selected, local, StrictUtf8);
+            var priorState = await File.ReadAllBytesAsync(saved.State);
+            await Run("pull", async _ => { reviews++; await File.AppendAllTextAsync(saved.State, " "); return true; });
+            Check(reviews == 4 && Current().StateHash != saved.StateHash && await ReadSource() == local, "stale sidecar committed");
+            await File.WriteAllBytesAsync(saved.State, priorState);
+            await Run("pull", async _ =>
+            {
+                reviews++;
+                remote += "\n# newer\n";
+                await File.WriteAllTextAsync(peer, remote, StrictUtf8);
+                Check(await Peer("push") == "pushed", "remote race setup");
+                return true;
+            });
+            Check(reviews == 5 && Current() == saved && await ReadSource() == local, "stale remote committed");
+            await Run("pull", Accept);
+            var adopted = Current();
+            Check(adopted.PreviousHash == saved.Hash && adopted.Hash == reviewedHash && await ReadSource() == remote &&
+                File.ReadAllBytes(adopted.State).SequenceEqual(File.ReadAllBytes(peer + ".sync.json")), "reviewed pair not adopted");
+            int before = requests;
+            using (File.OpenRead(Path.Combine(root, "active"))) await Run("undo", Accept);
+            Check(Current() == adopted && await ReadSource() == remote && SyncReport.Text.Contains("未能确认"), "failed commit lost previous copy");
+            await Run("undo", Accept);
+            var restored = Current();
+            Check(requests == before && await ReadSource() == local && restored.Hash == saved.Hash && restored.StateHash == adopted.StateHash &&
+                restored.PreviousHash == null && revision == 4, "undo touched remote or rewound baseline");
+            await Run("status");
+            Check(SyncReport.Text.Contains("本机有变更"), "undo not reported as local edit");
+            await File.WriteAllTextAsync(peer, remote + "\n# divergent\n", StrictUtf8);
+            Check(await Peer("push") == "pushed", "peer divergence");
+            foreach (var operation in new[] { "status", "push", "pull" })
+            {
+                await Run(operation);
+                Check(SyncReport.Text.Contains("冲突") && Current() == restored && revision == 5, "conflict overwrote a version");
+            }
+            await Run("compare", summary =>
+            {
+                reviews++;
+                Check(summary.Contains("只读") && summary.Contains("rule → global") && Private(summary), "unsafe conflict comparison");
+                return Task.FromResult(true);
+            });
+            Check(reviews == 6 && Current() == restored && revision == 5 && await ReadSource() == local &&
+                Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).All(file =>
+                {
+                    string text = File.ReadAllText(file);
+                    return !text.Contains(access) && !text.Contains(secret) && !text.Contains(password);
+                }), "comparison adopted or persisted credentials");
+            Check(await Preview(fixture, confirm: Accept) && await ReadSource() == original, "original file changed");
+            SyncProvider.SelectedIndex = 0;
+            SyncRegion.Text = SyncBucket.Text = SyncKey.Text = "";
+            PathStyle.IsChecked = false;
+            OpenPage(0);
+            Console.WriteLine($"sync-review/{theme}: two clients, cancel, stale session/file/baseline/remote, failed publish, retry, offline undo, conflict compare and privacy passed");
+        }
+        finally { stop.Cancel(); await server; }
+    }
+}
