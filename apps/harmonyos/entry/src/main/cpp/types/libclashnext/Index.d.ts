@@ -23,6 +23,8 @@ export const trace: (profile: ArrayBuffer, host: string) => string;
 export const prepare: (profile: ArrayBuffer, selections: ArrayBuffer, mtu: number) => void;
 export const start: (tunFd: number) => void;
 export const snapshot: () => string;
+/** Live TUN only. Acceptance is not state; read capabilities.requests from the next snapshot. */
+export const setRequestCapture: (enabled: boolean) => boolean;
 export const stop: () => void;
 export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;

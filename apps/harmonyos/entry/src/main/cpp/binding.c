@@ -226,6 +226,18 @@ static napi_value snapshot(napi_env env, napi_callback_info info) {
     return owned_json(env, pump_snapshot());
 }
 
+static napi_value set_request_capture(napi_env env, napi_callback_info info) {
+    napi_value arg, result;
+    size_t count = 1;
+    bool enabled;
+    if (napi_get_cb_info(env, info, &count, &arg, NULL, NULL) != napi_ok || count != 1 ||
+        napi_get_value_bool(env, arg, &enabled) != napi_ok)
+        return error(env, "Expected a request capture switch");
+    CNTunHandle handle = pump_running_handle();
+    bool ok = handle && cn_tun_set_request_capture(handle, enabled ? 1u : 0u) == 0;
+    return napi_get_boolean(env, ok, &result) == napi_ok ? result : NULL;
+}
+
 static char *name_arg(napi_env env, napi_value value, size_t *length) {
     if (napi_get_value_string_utf8(env, value, NULL, 0, length) != napi_ok ||
         !*length || *length > CN_MAX_PROFILE_BYTES) return NULL;
@@ -340,6 +352,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "prepare", .method = prepare },
         { .utf8name = "start", .method = start },
         { .utf8name = "snapshot", .method = snapshot },
+        { .utf8name = "setRequestCapture", .method = set_request_capture },
         { .utf8name = "selectGroup", .method = select_group },
         { .utf8name = "traceConnection", .method = trace_connection },
         { .utf8name = "dnsQuery", .method = dns_query },

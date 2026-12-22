@@ -1,6 +1,7 @@
 import { DnsRequest } from './DnsQuery';
 import { LiveReadback } from './DnsSettings';
 import { SelectedGroup } from './SourceEdit';
+import { CaptureCapabilities, CaptureSnapshot, captureState } from './RequestCapture';
 
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
@@ -29,12 +30,11 @@ export interface Connection {
   rule: string; chains: string[]; upload: number; download: number;
 }
 export interface ConnectionRow extends Connection { exit: string }
-interface RequestSample { protocol: string; method?: string | null; status?: number | null; connection_id: number }
 export interface View extends LiveReadback {
   selectionScope?: string;
   sourceRevision?: string;
   classified?: number[];
-  recentRequests?: string[];
+  requestCapture?: boolean;
   session: string; sampled: number; groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
@@ -43,8 +43,8 @@ interface Exit { exit_ip: string; asn: string | null; observed_unix_ms: number }
 interface RawNode { exit_observation: Exit | null; protocol: string; probe_rtt_ms: number | null; handshake_rtt_ms: number | null; ewma_rtt_ms: number | null }
 interface Takeover { tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[] }
 interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
-export interface RuntimeCapabilities {
-  takeover: TakeoverCapabilities; requests: boolean; modules: boolean; rewrite: boolean;
+export interface RuntimeCapabilities extends CaptureCapabilities {
+  takeover: TakeoverCapabilities; modules: boolean; rewrite: boolean;
   scripts: boolean; mitm: boolean; subscriptions: boolean; traffic_history: boolean; path_probe: boolean;
 }
 interface Traffic { bytes_uploaded: number; bytes_downloaded: number }
@@ -58,10 +58,9 @@ export function classifiedTotal(values: number[]): number {
   const total = values[0] + values[1] + values[2];
   return Number.isSafeInteger(total) ? total : 0;
 }
-export interface Snapshot {
-  schema_version: number; origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
+export interface Snapshot extends CaptureSnapshot {
+  origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
   capabilities?: RuntimeCapabilities;
-  requests?: RequestSample[];
   rule_count: number; traffic: Traffic; counts: Counts; mode: string; groups: Record<string, SelectedGroup>; group_order: string[];
   nodes: Record<string, RawNode>; connections: Connection[];
 }
@@ -88,11 +87,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   const values: number[] = [s.counts.direct_connections ?? -1, s.counts.proxied_connections ?? -1,
     s.counts.rejected_connections ?? -1];
   if (classifiedTotal(values) > 0) view.classified = values;
-  if (s.capabilities?.requests) {
-    view.recentRequests = s.requests?.slice(-12).reverse().map((r: RequestSample): string => {
-      return '#' + r.connection_id + ' / ' + r.protocol.toUpperCase() + ' / ' + (r.method ?? '—') + ' / ' + (r.status ?? '—');
-    }) ?? [];
-  }
+  view.requestCapture = captureState(s);
   return view;
 }
 
