@@ -1,0 +1,260 @@
+package zone.routeforge.clashnext.android
+
+import android.app.Application
+import android.app.Instrumentation
+import android.util.Log
+import java.io.File
+import java.util.UUID
+import org.json.JSONObject
+
+private const val CHECKPOINT = "profile.yaml.sync.json"
+private const val MARKER = "sync-private-sentinel"
+
+private fun syncRequest(s3: Boolean) = JSONObject().apply {
+    put("provider", if (s3) "s3" else "webdav")
+    put("endpoint", if (s3) "https://storage.example" else "https://storage.example/profile.cns")
+    put("username", "account-$MARKER")
+    put("secret", "secret-$MARKER")
+    put("password", "password-$MARKER")
+    put("path_style", s3)
+    if (s3) {
+        put("region", "us-east-1")
+        put("bucket", "backups")
+        put("key", "profile.cns")
+    }
+}
+
+private fun checkpoint(s3: Boolean, tag: Int, bytes: ByteArray): ByteArray {
+    val target = if (s3) "https://storage.example/backups/profile.cns" else "https://storage.example/profile.cns"
+    val settings = JSONObject().put("provider", if (s3) "s3" else "webdav").put("path", target)
+        .put("enabled", true).put("credential_ref", "native:session")
+    return JSONObject().put("settings", settings).put("etag_hex", "223${tag}22")
+        .put("local_sha256", syncRevision(bytes)).toString().encodeToByteArray()
+}
+
+// Supply deterministic JNI file/results at the network boundary only. Each Android client
+// uses its own real private storage, inspector, native diff, runtime preflight and UI actions.
+private class SyncPeer(val owner: Instrumentation, val root: File, val s3: Boolean, original: ByteArray?) {
+    val managed = File(root, "managed/profile.yaml")
+    lateinit var model: ProfileInspector
+    private lateinit var reply: (File, JSONObject) -> ByteArray
+    var calls = 0
+        private set
+    val checkpoint get() = File(checkNotNull(root.listFiles()).single { it.name.startsWith("sync-") }, CHECKPOINT)
+
+    init {
+        check(root.mkdir())
+        if (original != null) {
+            check(checkNotNull(managed.parentFile).mkdir())
+            managed.writeBytes(original)
+            RuntimePreferences(root).saveTakeover(true)
+        }
+        val store = ProfileSync(root) { path, input ->
+            calls++
+            reply(File(path.decodeToString()), JSONObject(input.decodeToString()))
+        }
+        act {
+            model = ProfileInspector(owner.targetContext.applicationContext as Application, checkNotNull(managed.parentFile), root, store)
+            if (original != null) model.openManaged()
+        }
+    }
+
+    fun act(block: () -> Unit) {
+        owner.runOnMainSync { block() }
+        repeat(500) {
+            var done = false
+            owner.runOnMainSync { done = !model.busy }
+            if (done) return
+            Thread.sleep(10)
+        }
+        error("Sync action timed out")
+    }
+
+    fun exchange(op: SyncOperation, local: ByteArray?, before: ByteArray?, status: String,
+                 remote: ByteArray? = null, next: ByteArray? = null, during: () -> Unit = {}): SyncSession {
+        if (model.syncSession == null) act { model.openSync() }
+        val session = checkNotNull(model.syncSession)
+        var responded = false
+        reply = { stage, request ->
+            check(stage.parentFile?.parentFile == root.canonicalFile && request.getString("action") == op.wire)
+            check(request.getString("provider") == (if (s3) "s3" else "webdav"))
+            check(request.getString("secret") == "secret-$MARKER" && request.getString("password") == "password-$MARKER")
+            val file = File(stage, "profile.yaml")
+            val state = File(stage, CHECKPOINT)
+            check(local.contentEquals(file.bounded(LIMIT)) && before.contentEquals(state.bounded(65536)))
+            check(checkNotNull(stage.list()).all { it == file.name || it == state.name })
+            if (remote != null) {
+                if (status == "conflict") File(stage, "profile.remote-test.yaml").writeBytes(remote)
+                else {
+                    if (local != null) File(stage, "profile.yaml.bak").writeBytes(local)
+                    file.writeBytes(remote)
+                }
+            }
+            if (next != null) state.writeBytes(next)
+            during()
+            responded = true
+            val output = if (status == "offline") JSONObject().put("error", MARKER) else JSONObject().put("status", status)
+            output.toString().encodeToByteArray()
+        }
+        act { model.syncProfile(session, op, syncRequest(s3)) }
+        check(responded && MARKER !in session.message && MARKER !in model.feedback)
+        check(checkNotNull(checkpoint.parentFile?.list()).all { it == CHECKPOINT })
+        return session
+    }
+
+    fun cancel(session: SyncSession) = act { model.cancelSync(session) }
+    fun adopt(session: SyncSession, review: SyncReview = checkNotNull(session.review)) = act { model.confirmSync(session, review) }
+    fun retained(profile: Profile?, state: ByteArray?) {
+        check(model.profile === profile && state.contentEquals(checkpoint.bounded(65536)))
+    }
+}
+
+internal fun Instrumentation.exerciseProfileSync() {
+    val root = File(targetContext.cacheDir, UUID.randomUUID().toString())
+    check(root.mkdir())
+    val yaml = """
+        mode: rule
+        dns: {enable: true, nameserver: ['127.0.0.1'], direct-nameserver: ['127.0.0.1']}
+        proxy-groups: [{name: Choice, type: select, proxies: [REJECT, DIRECT]}]
+        rules: ['MATCH,Choice']
+    """.trimIndent()
+    val first = yaml.encodeToByteArray()
+    val second = yaml.replace("mode: rule", "mode: global").encodeToByteArray()
+    val third = "# new remote\n$yaml".encodeToByteArray()
+    try {
+        // The real JNI entry must reject an inline credential before any GET, not just
+        // leave it out of a summary. Use literal loopback even on a regression.
+        val unsafe = File(root, "unsafe")
+        check(unsafe.mkdir())
+        File(unsafe, "profile.yaml").writeText("password: $MARKER\n$yaml")
+        val input = syncRequest(false).put("action", "push").put("endpoint", "https://127.0.0.1:1/profile.cns")
+            .toString().encodeToByteArray()
+        val rejection = checkNotNull(NativeProfile.syncProfile(unsafe.path.encodeToByteArray(), input)).decodeToString()
+        check(JSONObject(rejection).getString("error").contains("invalid profile") && MARKER !in rejection)
+        check(!File(unsafe, CHECKPOINT).exists() && unsafe.deleteRecursively())
+
+        for (s3 in listOf(false, true)) {
+            val v1 = checkpoint(s3, 1, first)
+            val v2 = checkpoint(s3, 2, second)
+            val v3 = checkpoint(s3, 3, third)
+            val a = SyncPeer(this, File(root, "a-$s3"), s3, first)
+            val b = SyncPeer(this, File(root, "b-$s3"), s3, null)
+            val model = b.model
+            val push = a.exchange(SyncOperation.Push, first, null, "pushed", next = v1)
+            a.cancel(push)
+            check(a.checkpoint.readBytes().contentEquals(v1))
+
+            val cancelled = b.exchange(SyncOperation.Pull, null, null, "pulled", first, v1)
+            val oldReview = checkNotNull(cancelled.review)
+            check(!oldReview.readOnly && oldReview.diff == null && MARKER !in oldReview.source)
+            check(oldReview.source.contains("storage.example") && oldReview.source.contains(if (s3) "S3" else "WebDAV"))
+            b.retained(null, null)
+            b.cancel(cancelled)
+            val failure = b.exchange(SyncOperation.Pull, null, null, "offline")
+            check(failure.retry == SyncOperation.Pull && failure.review == null)
+            b.retained(null, null)
+            val initial = b.exchange(SyncOperation.Pull, null, null, "pulled", first, v1)
+            check(initial === failure && initial.retry == null)
+            b.adopt(cancelled, oldReview)
+            b.adopt(initial, oldReview)
+            b.retained(null, null)
+            b.adopt(initial)
+            check(checkNotNull(model.profile).bytes.contentEquals(first) && !model.localOnly && a.model.localOnly)
+            check(!model.canRecoverSync && a.checkpoint != b.checkpoint)
+            b.act { model.saveManaged(checkNotNull(model.profile)) }
+            val original = checkNotNull(model.profile)
+            check(original.managedRevision != null && b.managed.readBytes().contentEquals(first))
+            b.retained(original, v1)
+
+            a.act { a.model.beginEdit() }
+            a.act { a.model.updateDraft(second.decodeToString()); a.model.previewEdit() }
+            a.act { a.model.resolve(true) }
+            a.cancel(a.exchange(SyncOperation.Push, second, v1, "pushed", next = v2))
+            check(a.checkpoint.readBytes().contentEquals(v2) && a.managed.readBytes().contentEquals(first))
+            b.retained(original, v1)
+            fun pull() = b.exchange(SyncOperation.Pull, first, v1, "pulled", second, v2)
+            val declined = pull()
+            check(checkNotNull(declined.review?.diff).getString("new_mode") == "global")
+            check(model.connectableProfile == null && !model.requestConsent())
+            b.cancel(declined)
+            b.retained(original, v1)
+
+            val staleFile = pull()
+            b.managed.writeBytes(third)
+            b.adopt(staleFile)
+            b.retained(original, v1)
+            check(b.managed.readBytes().contentEquals(third) && model.syncSession == null)
+            b.managed.writeBytes(first)
+            val staleState = pull()
+            b.checkpoint.writeBytes(v3)
+            b.adopt(staleState)
+            b.retained(original, v3)
+            b.checkpoint.writeBytes(v1)
+            val staleSettings = pull()
+            val settings = File(b.root, "runtime-settings.json")
+            settings.writeText("{\"mode\":\"direct\"}")
+            b.adopt(staleSettings)
+            b.retained(original, v1)
+            check(settings.delete())
+            val altered = pull()
+            checkNotNull(altered.review).candidate.bytes[0] = '#'.code.toByte()
+            b.adopt(altered)
+            b.retained(original, v1)
+            val staleSession = pull()
+            b.act {
+                model.confirmSync(staleSession, checkNotNull(staleSession.review))
+                // Force a full session change before the post-I/O commit can run on main.
+                val session = checkNotNull(Tunnel.begin(original, local = true))
+                Tunnel.finish(session, "")
+            }
+            b.retained(original, v1)
+            check(model.syncSession == null && model.connectableProfile === original)
+            val cancelledInFlight = b.exchange(SyncOperation.Pull, first, v1, "pulled", second, v2) {
+                runOnMainSync { model.cancelSync(checkNotNull(model.syncSession)) }
+            }
+            check(cancelledInFlight.review == null && model.syncSession == null)
+            b.retained(original, v1)
+            b.adopt(pull())
+            val applied = checkNotNull(model.profile)
+            check(applied.bytes.contentEquals(second) && model.canRecoverSync && b.managed.readBytes().contentEquals(first))
+            b.retained(applied, v2)
+
+            val unsafeRuntime = "allow-lan: true\n$yaml".encodeToByteArray()
+            val blocked = b.exchange(SyncOperation.Pull, second, v2, "pulled", unsafeRuntime, checkpoint(s3, 3, unsafeRuntime))
+            check(blocked.review == null && blocked.message == LAN_WARNING && model.canRecoverSync)
+            b.cancel(blocked)
+            b.retained(applied, v2)
+            val calls = b.calls
+            b.act { model.openSync(undo = true) }
+            b.cancel(checkNotNull(model.syncSession))
+            b.retained(applied, v2)
+            b.act { model.openSync(undo = true) }
+            val undo = checkNotNull(model.syncSession)
+            check(checkNotNull(undo.review?.diff).getString("new_mode") == "rule")
+            b.adopt(undo)
+            val restored = checkNotNull(model.profile)
+            check(b.calls == calls && restored.bytes.contentEquals(first) && restored.sourceId == original.sourceId)
+            check(!model.canRecoverSync && Tunnel.session == null && Tunnel.state.value.phase == Phase.Offline)
+            b.retained(restored, v2)
+            val localEdit = b.exchange(SyncOperation.Status, first, v2, "local_changed")
+            check(localEdit.message.contains("本地版本有变更"))
+            val conflict = b.exchange(SyncOperation.Pull, first, v2, "conflict", third)
+            check(conflict.conflict != null && conflict.review == null)
+            b.retained(restored, v2)
+            val compare = b.exchange(SyncOperation.Compare, null, null, "pulled", third, v3)
+            val readOnly = checkNotNull(compare.review)
+            check(readOnly.readOnly && readOnly.candidate.bytes.contentEquals(third) && readOnly.diff != null)
+            b.adopt(compare)
+            b.retained(restored, v2)
+            b.cancel(compare)
+            check(a.checkpoint.readBytes().contentEquals(v2) && checkNotNull(a.model.profile).bytes.contentEquals(second))
+            // A completed upload cannot publish its old snapshot over a concurrent local baseline.
+            val selected = checkNotNull(a.model.profile)
+            a.exchange(SyncOperation.Push, second, v2, "unchanged", next = v2) { a.checkpoint.writeBytes(v3) }
+            a.retained(selected, v3)
+            check(a.model.syncSession == null)
+            check(root.walkTopDown().filter { it.isFile }.none { MARKER in it.readText() || MARKER in it.path })
+        }
+        Log.i("ClashNextVPN", "profile sync review: WebDAV/S3 isolated clients, cancellation, stale confirmation, offline undo, conflict comparison, retry and privacy verified")
+    } finally { root.deleteRecursively() }
+}
