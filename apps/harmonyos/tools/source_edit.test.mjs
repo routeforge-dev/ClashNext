@@ -12,8 +12,63 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
+import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
+import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
+
+test('HarmonyOS session health probes: one-use VPN consent, capability readback, refusal and stop', () => {
+  const probes = new ProbeConsent();
+  assert.equal(probes.begin(), null);
+  for (const capability of [undefined, {}, { health_probes: 'true' }, { health_probes: 1 }]) {
+    probes.observe('a', probeState(3, capability), true);
+    assert.equal(probes.enabled, undefined);
+    assert.equal(probes.begin(), null);
+  }
+  assert.equal(probeState(2, { health_probes: true }), undefined);
+  const off = probeState(3, { health_probes: false });
+  const on = probeState(3, { health_probes: true });
+  probes.observe('a', off, false);
+  assert.equal(probes.begin(), null, 'no automatic group');
+  probes.observe('a', off, true);
+  const cancelled = probes.begin();
+  probes.cancel();
+  assert.equal(probes.confirm(cancelled), false);
+  const stale = probes.begin();
+  probes.observe('b', off, true);
+  assert.equal(probes.confirm(stale), false);
+  const accepted = probes.begin();
+  assert.equal(probes.confirm(accepted), true);
+  assert.equal(probes.confirm(accepted), false);
+  probes.submitted(START_PROBES);
+  assert.equal(probes.begin(), null);
+  probes.completed(true);
+  assert.equal(probes.enabled, false);
+  assert.match(probes.message, /未确认开启/);
+  assert.equal(probes.confirm(probes.begin()), true);
+  probes.submitted(START_PROBES);
+  probes.completed(false);
+  assert.equal(probes.enabled, false);
+  assert.equal(probes.confirm(probes.begin()), true);
+  probes.submitted(START_PROBES);
+  probes.observe('b', on, true);
+  probes.completed(true);
+  assert.equal(probes.enabled, true);
+  assert.equal(probes.message, '');
+  probes.submitted(STOP_PROBES);
+  probes.completed(false);
+  assert.equal(probes.enabled, true);
+  assert.match(probes.message, /未确认停止/);
+  probes.submitted(STOP_PROBES);
+  probes.observe('b', off, true);
+  probes.completed(true);
+  assert.equal(probes.enabled, false);
+  const disconnected = probes.begin();
+  probes.observe('');
+  probes.observe('c', off, true);
+  assert.equal(probes.confirm(disconnected), false);
+  assert.equal(probes.enabled, false);
+});
 
 const captureOff = { schema_version: 3, capabilities: { requests: false } };
 const captureOn = { schema_version: 3, capabilities: { requests: true } };
@@ -89,6 +144,31 @@ test('VPN request filters distinguish 399, 400 and unobserved responses; expansi
   assert.deepEqual(page.visible(), []);
   page.outcome = '';
   assert.match(requestDetail(page.visible()[0]), /连接 #47 .*已观测 204\n.*89 B .*4242 B\n.*DOMAIN-SUFFIX\[2\]\n.*NODE-123456ab ← GROUP-abcdef01/);
+});
+
+test('HarmonyOS request reasons: HTTP status takes precedence, only observed transport codes survive projection', () => {
+  const rows = [[400, 'upstream_io', '400 请求无效'], [404, null, '404 未找到'], [401, null, '需要认证'],
+    [403, null, '拒绝访问'], [429, null, '请求过多'], [499, null, '客户端请求错误'], [500, null, '服务端错误'],
+    [502, null, '网关错误'], [503, null, '服务暂不可用'], [504, null, '网关超时'], [599, null, '服务端错误'],
+    [null, 'upstream_reset', '上游连接重置'], [undefined, 'upstream_timeout', '上游连接超时'],
+    [null, 'upstream_io', '上游传输错误'], [null, 'upstream_io?token=private', '未观测\n'],
+    [undefined, undefined, '未观测\n'], [200, 'upstream_reset', '已观测 200\n']];
+  const reply = requestReply({ ...captureOn, requests: rows.map(([status, failure], seq) =>
+    ({ ...request, seq, status, failure })) }, 'vpn', 'reasons', 1000);
+  assert.doesNotMatch(JSON.stringify(reply), /private/);
+  assert.equal(reply.rows[0].failure, undefined);
+  const page = confirmedCapture('vpn');
+  page.reading('reasons', 900);
+  page.receive(reply);
+  for (const row of page.rows) {
+    const detail = requestDetail(row);
+    assert.ok(detail.includes(rows[row.seq][2]), detail);
+    assert.doesNotMatch(detail, /private|upstream_/);
+  }
+  page.outcome = 'error';
+  assert.deepEqual(page.visible().map(r => r.status), [599, 504, 503, 502, 500, 499, 429, 403, 401, 404, 400]);
+  page.outcome = 'unknown';
+  assert.deepEqual(page.visible().map(r => r.seq), [15, 14, 13, 12, 11]);
 });
 
 test('VPN summary mailbox ignores stale reads, drops late records on stop and clears filters even if stop is rejected', () => {
@@ -322,6 +402,187 @@ const sourceA = selectionScope('document', 'file://picker/a', sourceHash);
 const sourceB = selectionScope('document', 'file://picker/b', sourceHash);
 const decodePins = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 const selections = (scope, data = bytes('{}')) => new Selections(scope, data, decodePins);
+
+const feedUrl = 'https://feed.example:443/private-subscription?token=private-secret';
+const feedOne = bytes("mode: rule\nproxy-groups:\n  - {name: Main, type: select, proxies: [REJECT, DIRECT]}\nrules: ['MATCH,Main']\n");
+const feedTwo = bytes("mode: rule\nrules: ['MATCH,REJECT']\n");
+const feedThree = bytes("mode: rule\nrules: ['DOMAIN,example.org,REJECT', 'MATCH,REJECT']\n");
+const feedInspect = data => {
+  if (![feedOne, feedTwo, feedThree].includes(data)) throw new Error('private-subscription');
+};
+
+function feedLibrary(t, secure = true) {
+  const dir = mkdtempSync(join(tmpdir(), 'clashnext-subscriptions-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const vault = new Map();
+  const record = join(dir, 'index');
+  const current = join(dir, 'active');
+  const path = (scope, revision) => join(dir, scope + '-' + revision);
+  writeFileSync(record, '[]');
+  const store = {
+    digest, index: () => readFileSync(record, 'utf8'),
+    remember(scope, address) { if (secure) vault.set(scope, address); return secure; },
+    address: scope => vault.get(scope), forget: scope => vault.delete(scope),
+    discard: (scope, revision) => rmSync(path(scope, revision), { force: true }),
+    read: (scope, revision) => Uint8Array.from(readFileSync(path(scope, revision))).buffer,
+    save(expected, next, review) {
+      if (expected !== store.index()) throw new Error('conflict');
+      if (review) {
+        writeFileSync(path(review.scope, review.revision), new Uint8Array(review.data));
+        writeFileSync(current, Buffer.concat([Buffer.from('\0' + review.scope), Buffer.from(review.data)]));
+      }
+      writeFileSync(record, next);
+    }
+  };
+  const book = new Subscriptions(store);
+  book.foreground(true);
+  book.add(sourceA, feedUrl);
+  const refresh = data => book.refresh(sourceA, Date.now(), false, async () => data, feedInspect);
+  const active = () => unpackImport(Uint8Array.from(readFileSync(current)).buffer, sourceHash, decodePins);
+  return { book, store, refresh, active, path };
+}
+
+test('HarmonyOS subscriptions: HTTPS authority, redirects and bounded streamed Clash body', () => {
+  for (const bad of ['http://feed.example/', 'https://user:secret@feed.example', 'https://@feed.example',
+    'https://feed.example#', 'https://feed.example:8443/', 'https://feed.example\\@host.example',
+    'https://feed.example\n', 'https://localhost', 'https://127.0.0.1', 'https://feed.example/%zz',
+    feedUrl.padEnd(8193, 'x')]) assert.throws(() => checkAddress(bad));
+  checkAddress(feedUrl.padEnd(8192, 'x'));
+  const response = new SubscriptionBody();
+  assert.throws(() => response.finish(200));
+  response.append(feedOne.slice(0, 5));
+  response.append(feedOne.slice(5));
+  for (const status of [206, 301, 302, 307, 308, 401, 500]) assert.throws(() => response.finish(status));
+  assert.deepEqual(response.finish(200), feedOne);
+  assert.equal(response.append(new ArrayBuffer(SUBSCRIPTION_LIMIT - feedOne.byteLength)), true);
+  assert.equal(response.finish(200).byteLength, SUBSCRIPTION_LIMIT);
+  assert.equal(response.append(new ArrayBuffer(1)), false);
+  assert.throws(() => response.finish(200), 'do not accept a truncated prefix');
+});
+
+test('HarmonyOS subscriptions: isolated confirmations, stale dialogs and removed-source responses', async t => {
+  const { book, store, refresh, active } = feedLibrary(t);
+  await refresh(feedOne);
+  const old = book.begin(sourceA, digest(feedOne), true);
+  book.add(sourceB, feedUrl + '2');
+  await book.refresh(sourceB, 500, false, async () => feedTwo, feedInspect);
+  const second = book.begin(sourceB, digest(feedTwo), true);
+  assert.throws(() => book.confirm(old, unexpected), /stale/);
+  book.confirm(second, () => selections(sourceB).verify({}));
+  assert.deepEqual(active(), { scope: sourceB, data: feedTwo });
+  assert.throws(() => book.confirm(second, unexpected), /stale/);
+  book.select(sourceA);
+  assert.throws(() => book.begin(sourceA, digest(feedTwo), false));
+  assert.equal(book.rows()[0].candidate, digest(feedOne));
+  const review = book.begin(sourceA, digest(feedOne), true);
+  book.select(sourceB);
+  book.select(sourceA);
+  assert.throws(() => book.confirm(review, unexpected), /stale/);
+  let deliver;
+  const pending = book.refresh(sourceA, 600, false, () => new Promise(resolve => { deliver = resolve; }), feedInspect);
+  book.remove(sourceA);
+  deliver(feedThree);
+  await pending;
+  assert.equal(store.address(sourceA), undefined);
+  assert.deepEqual(book.rows().map(r => [r.scope, r.candidate, r.confirmed]), [[sourceB, '', digest(feedTwo)]]);
+  assert.deepEqual(active(), { scope: sourceB, data: feedTwo });
+  assert.doesNotMatch(JSON.stringify(book.rows()) + store.index(), /private-|feed\.example|token=|MATCH/);
+});
+
+test('HarmonyOS subscriptions: opt-in foreground updates throttle failures and never overlap or auto-import', async t => {
+  const { book, store, active } = feedLibrary(t);
+  const now = 4 * REFRESH_INTERVAL;
+  assert.equal(book.due(now), '');
+  book.toggle(sourceA);
+  assert.equal(book.due(now), sourceA);
+  let finish;
+  const pending = book.refresh(sourceA, now, true, () => new Promise(resolve => { finish = resolve; }), feedInspect);
+  let requests = 0;
+  await book.refresh(sourceA, now + 10, false, async () => { requests++; return feedTwo; }, feedInspect);
+  assert.equal(requests, 0);
+  book.foreground(false);
+  finish(feedOne);
+  await pending;
+  assert.equal(book.rows()[0].candidate, '');
+  assert.equal(book.due(now * 2), '');
+  const restarted = new Subscriptions(store);
+  restarted.foreground(true);
+  assert.equal(restarted.due(now + REFRESH_INTERVAL - 1), '');
+  await restarted.refresh(sourceA, now + REFRESH_INTERVAL, true, async () => { throw new Error(feedUrl); }, feedInspect);
+  assert.match(restarted.rows()[0].health, /下载失败/);
+  assert.equal(restarted.due(now + REFRESH_INTERVAL + 1), '');
+  assert.doesNotMatch(JSON.stringify(restarted.rows()), /token|private/);
+  await restarted.refresh(sourceA, now + REFRESH_INTERVAL * 2, true, async () => feedTwo, feedInspect);
+  assert.equal(restarted.rows()[0].candidate, digest(feedTwo));
+  assert.equal(restarted.rows()[0].confirmed, '');
+  assert.throws(active, /ENOENT/);
+});
+
+test('HarmonyOS subscriptions: invalid pins, failed imports and refresh errors preserve last live rollback across restart', async t => {
+  const { book, store, refresh, active, path } = feedLibrary(t);
+  await refresh(feedOne);
+  const pins = selections(sourceA, bytes('{"Main":"REJECT"}'));
+  book.confirm(book.begin(sourceA, digest(feedOne), true), () => pins.verify({
+    Main: { name: 'Main', kind: 'select', now: 'REJECT', all: ['REJECT', 'DIRECT'] } }));
+  assert.equal(book.observed(sourceB, digest(feedOne)), false);
+  assert.equal(book.observed(sourceA, digest(feedTwo)), false);
+  assert.equal(book.observed(sourceA, digest(feedOne)), true);
+  await refresh(feedTwo);
+  const stale = book.begin(sourceA, digest(feedTwo), true);
+  await refresh(bytes('bad: ['));
+  assert.match(book.rows()[0].health, /校验失败/);
+  assert.throws(() => book.confirm(stale, unexpected), /stale/);
+  assert.throws(() => book.confirm(book.begin(sourceA, digest(feedTwo), true), () => pins.verify({})), /apply/);
+  assert.deepEqual(active().data, feedOne);
+  const before = store.index();
+  const save = store.save;
+  store.save = () => { throw new Error('write'); };
+  assert.throws(() => book.confirm(book.begin(sourceA, digest(feedTwo), true), () => selections(sourceA).verify({})), /apply/);
+  store.save = save;
+  assert.equal(store.index(), before);
+  assert.equal(book.rows()[0].confirmed, digest(feedOne));
+  assert.deepEqual(active().data, feedOne);
+  book.confirm(book.begin(sourceA, digest(feedTwo), true), () => selections(sourceA).verify({}));
+  await refresh(feedThree);
+  book.confirm(book.begin(sourceA, digest(feedThree), true), () => selections(sourceA).verify({}));
+  const reopened = new Subscriptions(store);
+  reopened.foreground(true);
+  assert.equal(reopened.rows()[0].previous, digest(feedTwo));
+  assert.equal(reopened.rows()[0].good, digest(feedOne));
+  const changed = reopened.begin(sourceA, digest(feedTwo), false);
+  writeFileSync(path(sourceA, digest(feedTwo)), 'corrupt');
+  assert.throws(() => reopened.confirm(changed, () => selections(sourceA).verify({})), /apply/);
+  assert.deepEqual(active().data, feedThree);
+  reopened.confirm(reopened.begin(sourceA, digest(feedOne), false), () => selections(sourceA).verify({}));
+  assert.deepEqual(active(), { scope: sourceA, data: feedOne });
+});
+
+test('HarmonyOS subscriptions: a damaged confirmed copy requires review before repair', async t => {
+  const { book, refresh, path, store } = feedLibrary(t);
+  const revision = digest(feedOne);
+  await refresh(feedOne);
+  book.confirm(book.begin(sourceA, revision, true), () => selections(sourceA).verify({}));
+  await refresh(feedOne);
+  assert.equal(book.rows()[0].candidate, '');
+  writeFileSync(path(sourceA, revision), 'corrupt');
+  await refresh(feedOne);
+  assert.equal(book.rows()[0].candidate, revision);
+  assert.throws(() => book.begin(sourceA, revision, false));
+  book.confirm(book.begin(sourceA, revision, true), () => selections(sourceA).verify({}));
+  assert.deepEqual(store.read(sourceA, revision), feedOne);
+});
+
+test('HarmonyOS subscriptions: unavailable Asset Store is foreground-only, never retained in the index', async t => {
+  const { book, store, refresh } = feedLibrary(t, false);
+  await refresh(feedOne);
+  assert.equal(book.rows()[0].secure, false);
+  const review = book.begin(sourceA, digest(feedOne), true);
+  book.foreground(false);
+  book.foreground(true);
+  assert.throws(() => book.confirm(review, unexpected), /stale/);
+  assert.deepEqual(book.rows(), []);
+  assert.equal(store.index(), '[]');
+});
 
 test('document identity survives edited bytes and restart; copies and equal documents do not share selections', t => {
   const dir = mkdtempSync(join(tmpdir(), 'clashnext-selection-'));

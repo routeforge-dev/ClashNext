@@ -1,4 +1,5 @@
 export const inspect: (profile: ArrayBuffer) => string;
+export const selectionPreview: (profile: ArrayBuffer, selections: ArrayBuffer) => string;
 /** UTF-8 flat settings JSON. The result contains the full private runtime configuration. */
 export const runtimeProfile: (profile: ArrayBuffer, settings: ArrayBuffer) => string;
 /** Candidate values, origins and revisions only; neither applies nor returns the profile. */
@@ -25,6 +26,8 @@ export const start: (tunFd: number) => void;
 export const snapshot: () => string;
 /** Live TUN only. Acceptance is not state; read capabilities.requests from the next snapshot. */
 export const setRequestCapture: (enabled: boolean) => boolean;
+/** Current running TUN only. Read capabilities.health_probes after the switch. */
+export const setHealthProbes: (enabled: boolean) => boolean;
 export const stop: () => void;
 export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;
