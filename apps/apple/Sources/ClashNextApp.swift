@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct ClashNextApp: App {
     @State private var store = ClashNextStore()
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("client.appearance") private var appearance = ClientAppearance.system
 
     #if os(macOS)
@@ -19,6 +20,10 @@ struct ClashNextApp: App {
         #if os(macOS)
         .defaultSize(width: 1080, height: 720)
         #endif
+        // Aggregate all windows so an inactive secondary scene cannot cancel the foreground sync.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            store.subscriptions.setActive(phase == .active)
+        }
 
         #if os(macOS)
         MenuBarExtra {

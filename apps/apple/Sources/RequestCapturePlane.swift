@@ -75,7 +75,7 @@ private struct RecentRequests: View {
             expanded = nil
             showAll = false
         }
-        Text("HTTP 错误指状态码 ≥ 400。未观测可能仍在等待响应，或看不到加密响应，不代表失败。")
+        Text("HTTP 错误指状态码 ≥ 400。未观测仅表示未取得状态码，不代表失败；已知的传输错误见详情。")
             .font(.caption).foregroundStyle(.secondary)
         let matches = filter.recent(rows)
         if matches.isEmpty {
@@ -122,6 +122,9 @@ private struct RecentRequests: View {
         VStack(alignment: .leading, spacing: 6) {
             LabeledContent("连接号", value: "#\(row.connection_id)")
             LabeledContent("响应状态", value: row.statusLabel)
+            if let reason = row.failureReason {
+                LabeledContent("失败原因", value: reason)
+            }
             LabeledContent("连接上传", value: "\(row.upload) 字节")
             LabeledContent("连接下载", value: "\(row.download) 字节")
             LabeledContent("命中规则", value: row.rule ?? "未观测")

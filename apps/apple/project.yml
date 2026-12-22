@@ -70,6 +70,7 @@ targetTemplates:
       path: Generated/${target_name}-Info.plist
       properties:
         CNKeychainGroup: $(AppIdentifierPrefix)zone.routeforge.clashnext.tunnel
+        CNSubscriptionKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         CNAppGroup: group.zone.routeforge.clashnext
         ITSAppUsesNonExemptEncryption: false
     settings:

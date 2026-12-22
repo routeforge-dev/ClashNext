@@ -396,6 +396,22 @@ struct RuntimePreferences: Sendable {
         return Saved(snapshot: try snapshot(from: confirmed), effectiveMode: preview.settings.mode.value)
     }
 
+    // Reuse the same no-follow, private regular-file and readback rules for host-only documents.
+    func privateDocument(limit: Int) throws -> Data? {
+        switch try readFile(limit: limit, privateFile: true) {
+        case .missing: return nil
+        case .bytes(let data): return data
+        case .damaged: throw Failure.invalid
+        }
+    }
+
+    func replacePrivateDocument(_ data: Data, previous: Data?, limit: Int) throws {
+        guard data.count <= limit else { throw Failure.invalid }
+        _ = try replace(data, expected: previous.map(Contents.bytes) ?? .missing) {
+            try readFile(limit: limit, privateFile: true)
+        }
+    }
+
     fileprivate func replace(_ data: Data, expected: Contents, readBack: () throws -> Contents) throws -> Data {
         guard isLocal else { throw Failure.invalid }
         var directory = file.deletingLastPathComponent()

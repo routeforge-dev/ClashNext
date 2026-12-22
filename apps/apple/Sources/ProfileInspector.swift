@@ -76,7 +76,15 @@ struct ManagedClashCopy: Sendable {
     func moduleDirectory(sourceID: String) throws -> URL {
         guard sourceID.utf8.count == 64,
               sourceID.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.invalid }
-        let root = try directory().appendingPathComponent("modules-" + sourceID, isDirectory: true)
+        return try privateDirectory("modules-" + sourceID)
+    }
+
+    func subscriptionDirectory() throws -> URL {
+        try privateDirectory("subscriptions")
+    }
+
+    private func privateDirectory(_ name: String) throws -> URL {
+        let root = try directory().appendingPathComponent(name, isDirectory: true)
         let manager = FileManager.default
         try manager.createDirectory(at: root, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
