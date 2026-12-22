@@ -83,6 +83,11 @@ If the local file changes during a successful upload, the remote already has
 another version. Sync reports a conflict, keeps the new local edits and prior
 baseline, and saves the uploaded snapshot as a local plaintext conflict copy.
 
+If a second operation changes, creates or removes the local `.sync.json` baseline
+during a remote read or write, a stale response cannot approve the new baseline.
+Check the target and run `status` again before retrying, even if the profile bytes
+are identical. This check does not replace serializing local edits and sync operations.
+
 A stale push, two different files without a baseline, divergent edits or a
 racing PUT leave the local file and sidecar untouched. Push and pull exit
 nonzero. When the remote is available, versioned, authenticated and valid,
