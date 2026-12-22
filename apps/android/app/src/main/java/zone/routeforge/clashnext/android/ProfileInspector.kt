@@ -22,6 +22,7 @@ import org.json.JSONObject
 internal object NativeProfile {
     init { System.loadLibrary("cn_profile_jni") }
     external fun inspect(format: Int, profile: ByteArray): ByteArray?
+    external fun validateSubscription(format: Int, profile: ByteArray, dns: Boolean, selections: ByteArray?): Boolean
     external fun runtimeProfile(format: Int, profile: ByteArray, settings: ByteArray, includeProfile: Boolean): ByteArray?
     external fun syncProfile(directory: ByteArray, request: ByteArray): ByteArray?
     external fun manageCa(directory: ByteArray, request: ByteArray): ByteArray?
@@ -49,6 +50,7 @@ internal object NativeProfile {
     external fun receive(handle: Long, packet: ByteArray): Int
     external fun snapshot(handle: Long): ByteArray?
     external fun setRequestCapture(handle: Long, enabled: Boolean): Int
+    external fun healthProbes(handle: Long, local: Boolean, enabled: Boolean): Int
     external fun dnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun mode(handle: Long, value: Int): Int
     external fun select(handle: Long, group: ByteArray, member: ByteArray): Int
@@ -62,6 +64,7 @@ internal class RuntimeCapabilities(json: JSONObject?) {
     val systemProxy = takeover?.optBoolean("system_proxy") == true
     val localPort = takeover?.optBoolean("local_port") == true
     val requests = json?.opt("requests") == true
+    val healthProbes = json?.opt("health_probes") as? Boolean
     val modules = json?.optBoolean("modules") == true
     val rewrite = json?.optBoolean("rewrite") == true
     val scripts = json?.optBoolean("scripts") == true
@@ -96,7 +99,7 @@ internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONOb
     val moduleBase: ByteArray? = null)
 internal class SelectionEdit(val before: SelectionSnapshot, val choice: Command.Select?, val session: Session?)
 private class InputFailure(val feedback: String) : Exception()
-private const val LIMIT = 8 * 1024 * 1024
+internal const val LIMIT = 8 * 1024 * 1024
 internal const val EDIT_LIMIT = 256 * 1024
 internal const val FIELD_PAGE_SIZE = 32
 private val rootKinds = mapOf("mode" to "mode", "mixed-port" to "port", "allow-lan" to "bool",
@@ -253,13 +256,13 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision, old.sourceId, old.managedSourceId) to diff
 }
 
-private val moduleHost = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}")
+internal val httpsHost = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}")
 
 internal class ModuleRow(row: JSONObject, val index: Int) {
     val enabled = row.get("enabled") as Boolean
     val digest = (row.get("digest") as String).also { require(it.matches(Regex("[0-9a-f]{64}"))) }
     val remoteHost = if (row.isNull("remote_host")) null else (row.get("remote_host") as String).also {
-        require(it.length <= 253 && it.matches(moduleHost))
+        require(it.length <= 253 && it.matches(httpsHost))
     }
     val summary: String
     init {
@@ -444,10 +447,13 @@ internal class ModuleLibrary(root: File, val profile: Profile) {
     }
 }
 
-internal class ProfileInspector internal constructor(application: Application, private val managedDir: File) : AndroidViewModel(application) {
+internal class ProfileInspector internal constructor(application: Application, private val managedDir: File,
+    storage: File = application.noBackupFilesDir, download: suspend (String) -> ByteArray = ::downloadSubscription,
+) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, File(application.noBackupFilesDir, "managed"))
     private var reviewingManagedFile = false
-    private val preferences = RuntimePreferences(application.noBackupFilesDir)
+    private val preferences = RuntimePreferences(storage)
+    val subscriptions = Subscriptions(viewModelScope, SubscriptionFiles(storage), preferences, download)
     var takeoverFeedback by mutableStateOf("")
         private set
     var localOnly by mutableStateOf(try { preferences.localOnly() } catch (_: Exception) {
@@ -455,7 +461,30 @@ internal class ProfileInspector internal constructor(application: Application, p
         true // Never fall back to system takeover on a damaged preference.
     })
         private set
-    val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null && selectionPreview == null
+    val canChooseTakeover: Boolean get() = !busy && !consentPending && draft == null && comparison == null &&
+        selectionPreview == null && subscriptions.review == null
+    private val subscriptionOffline get() = !consentPending && draft == null && comparison == null && modePreview == null &&
+        selectionPreview == null && modules == null && takeoverFeedback.isEmpty() && Tunnel.session == null &&
+        Tunnel.state.value.phase == Phase.Offline
+    val canReviewSubscription get() = !busy && subscriptionOffline && subscriptions.editable
+
+    fun previewSubscription(source: SubscriptionSource, revision: String) {
+        if (!canReviewSubscription) return
+        work { subscriptions.preview(source, revision, profile, localOnly) }
+    }
+
+    fun confirmSubscription(edit: SubscriptionReview, clear: Boolean) {
+        fun current() = subscriptionOffline && profile === edit.baseline && localOnly == edit.local
+        if (subscriptions.review !== edit || !current()) return
+        work {
+            val approved = subscriptions.confirm(edit, clear, ::current)
+            if (clear && selectionSource?.sourceId == edit.source.id) refreshSelections()
+            if (approved == null || !current()) return@work
+            candidate = approved
+            finishReview(true)
+            feedback = subscriptions.message
+        }
+    }
     var settingsFeedback by mutableStateOf("")
         private set
     private var saved by mutableStateOf(readSettings())
@@ -709,6 +738,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                     pending = cmd
                     note = when (cmd) {
                         is Command.Capture -> session.applyCapture(cmd)
+                        is Command.Probes -> session.applyProbes(cmd)
                         is Command.Mode -> modeNote(NativeProfile.localMode(handle, cmd.index))
                         is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
                             cmd.member.encodeToByteArray()) == 0) "" else "策略组切换失败"
@@ -729,7 +759,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         Tunnel.session?.takeIf { it.local }?.let(Tunnel::stop)
     }
 
-    override fun onCleared() { stopLocal(); super.onCleared() }
+    override fun onCleared() { subscriptions.pause(); stopLocal(); super.onCleared() }
     private var selectedProfile by mutableStateOf<Profile?>(null)
     var profile: Profile?
         get() = selectedProfile
@@ -1139,7 +1169,8 @@ internal class ProfileInspector internal constructor(application: Application, p
     }
 
     val connectableProfile: Profile?
-        get() = if (busy || consentPending || modePreview != null || selectionPreview != null || takeoverFeedback.isNotEmpty() || modules != null) null
+        get() = if (busy || consentPending || modePreview != null || selectionPreview != null || takeoverFeedback.isNotEmpty() ||
+            modules != null || subscriptions.review != null) null
             else connectableProfileIgnoringBusy()?.takeUnless { it.sampleOnly }
 
     fun beginEdit() {
