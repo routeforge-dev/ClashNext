@@ -273,7 +273,7 @@ public sealed partial class MainWindow
     }
     private void PaintSessions()
     {
-        if (ConnectionsPage.Visibility != Visibility.Visible) return;
+        if (ConnectionsPage.Visibility != Visibility.Visible || SessionPane.Visibility != Visibility.Visible) return;
         ulong? selected = (Sessions.SelectedItem as Session)?.Id;
         var rows = sample?["connections"]?.AsArray().OfType<JsonObject>().Select(c => new Session((ulong)c["id"]!,
             $"{Host(c)}:{Number(c["destination_port"])}  ·  {c["network"]}\n规则 #{Number(c["rule_index"])}   ↑ {Number(c["upload"])} B   ↓ {Number(c["download"])} B", c)).ToArray() ?? [];
