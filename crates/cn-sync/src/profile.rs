@@ -185,8 +185,9 @@ pub fn sync(
     action: Action,
 ) -> Result<Status, SyncError> {
     let state_path = beside(path, ".sync.json");
-    let state = read(&state_path, 64 * 1024)?
-        .map(|data| serde_json::from_slice::<State>(&data).map_err(|_| SyncError::InvalidState))
+    let baseline = read(&state_path, 64 * 1024)?;
+    let state = baseline.as_deref()
+        .map(|data| serde_json::from_slice::<State>(data).map_err(|_| SyncError::InvalidState))
         .transpose()?;
     if !settings.enabled || state.as_ref().is_some_and(|s| s.settings != settings) {
         return Err(SyncError::InvalidState);
@@ -241,7 +242,12 @@ pub fn sync(
     let diverged = local_changed && remote_changed && !equal && local.is_some();
     // A GET can outlive the local snapshot, even when it matches the remote.
     // Check before updating the baseline, replacing a backup or issuing a PUT.
-    let local_replaced = || read(path, MAX_PLAINTEXT_LEN).map(|latest| latest != local);
+    // A second device operation can advance the ETag without changing the
+    // local bytes. Never publish an older response over that newer baseline.
+    let baseline_changed = || read(&state_path, 64 * 1024).map(|latest| latest != baseline);
+    let local_replaced = || -> Result<bool, SyncError> {
+        Ok(baseline_changed()? || read(path, MAX_PLAINTEXT_LEN)? != local)
+    };
     if reused_tag
         || stale_write
         || diverged
@@ -256,6 +262,9 @@ pub fn sync(
         return Ok(Status::Conflict);
     }
     let save = |data: &[u8], tag: &Etag| {
+        if baseline_changed()? {
+            return Err(SyncError::Conflict);
+        }
         let state = State {
             settings,
             etag_hex: hex::encode(tag.as_bytes()),
@@ -264,7 +273,7 @@ pub fn sync(
         write(
             &state_path,
             &serde_json::to_vec(&state).map_err(|_| SyncError::InvalidState)?,
-            true,
+            baseline.is_some(),
         )
     };
     match action {
@@ -484,6 +493,79 @@ mod tests {
             } else {
                 assert!(!copy.exists());
             }
+        }
+    }
+
+    #[test]
+    fn changed_sidecar_during_get_blocks_upload_and_pull_before_backup() {
+        let local = b"mixed-port: 1234\n";
+        let vault = encrypt(local, b"pw").unwrap();
+        for action in [Action::Push, Action::Pull] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("device.yaml");
+            let sidecar = beside(&file, ".sync.json");
+            let previous = State {
+                settings: settings(),
+                etag_hex: hex::encode(b"\"v1\""),
+                local_sha256: hash(local),
+            };
+            std::fs::write(&file, b"mixed-port: 4321\n").unwrap();
+            std::fs::write(&sidecar, serde_json::to_vec(&previous).unwrap()).unwrap();
+            let remote = ReplaceDuringGet {
+                file: &sidecar,
+                remote: Cell::new(Some(vault.clone())),
+                lose_put_reply: Cell::new(false),
+            };
+            assert_eq!(sync(&remote, &file, settings(), b"pw", action).unwrap(), Status::Conflict);
+            assert_eq!(std::fs::read(&sidecar).unwrap(), REPLACEMENT);
+            assert_eq!(std::fs::read(&file).unwrap(), b"mixed-port: 4321\n");
+            assert_eq!(std::fs::read(dir.path().join("device.remote-v1.yaml")).unwrap(), local);
+            assert!(!beside(&file, ".bak").exists());
+        }
+    }
+
+    #[test]
+    fn new_baseline_during_put_or_lost_reply_is_not_overwritten() {
+        struct SaveBaseline<'a> {
+            path: &'a Path,
+            state: &'a [u8],
+            lose_reply: bool,
+            sent: Cell<Option<Vec<u8>>>,
+        }
+        impl RemoteVault for SaveBaseline<'_> {
+            fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> {
+                let Some(upload) = self.sent.take() else { return Ok(None); };
+                write(self.path, self.state, false)?;
+                Ok(Some((upload, Etag::from_bytes(b"\"v2\"").unwrap())))
+            }
+            fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError> {
+                assert!(expected.is_none());
+                if self.lose_reply {
+                    self.sent.set(Some(bytes.to_vec()));
+                    return Err(SyncError::Conflict);
+                }
+                write(self.path, self.state, false)?;
+                Ok(Etag::from_bytes(b"\"v2\"").unwrap())
+            }
+        }
+        let local = b"mixed-port: 1234\n";
+        for lose_reply in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("device.yaml");
+            let sidecar = beside(&file, ".sync.json");
+            let mut config = settings();
+            config.provider = "s3".into();
+            let newer = serde_json::to_vec(&State {
+                settings: config.clone(),
+                etag_hex: hex::encode(b"\"v3\""),
+                local_sha256: hash(local),
+            }).unwrap();
+            std::fs::write(&file, local).unwrap();
+            let remote = SaveBaseline { path: &sidecar, state: &newer, lose_reply, sent: Cell::new(None) };
+            assert_eq!(sync(&remote, &file, config, b"pw", Action::Push).unwrap(), Status::Conflict);
+            assert_eq!(std::fs::read(&sidecar).unwrap(), newer);
+            assert_eq!(std::fs::read(&file).unwrap(), local);
+            assert_eq!(std::fs::read(dir.path().join("device.remote-v2.yaml")).unwrap(), local);
         }
     }
 
