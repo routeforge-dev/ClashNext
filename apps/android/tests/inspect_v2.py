@@ -459,7 +459,7 @@ def main():
     fixture.publish(profile, 0)
     fixture.publish('mode: global\nallow-lan: true\n' + profile, 1)
     notes = adb('logcat', '-d', '-s', 'ClashNextVPN:I').splitlines()
-    for marker in ('private requests:', 'request reasons:', 'subscription recovery:', 'session probes:',
+    for marker in ('private requests:', 'request reasons:', 'subscription recovery:', 'profile sync review:', 'session probes:',
                    'mode rejection:', 'lossy conversion:', 'lossy startup:', 'runtime overrides:', 'LAN access:',
                    'VPN route requirements:', 'VPN preflight:', 'local certificate:',
                    'cron grants:', 'rule plans:', 'module library:', 'module remote:', 'module rewrite:', 'session rewrite:'):
@@ -488,8 +488,24 @@ def main():
     click('跟随系统')
     click('返回配置')
     exercise_settings_replacement()
+    click('从加密备份恢复', scroll=True)
+    app('HTTPS 文件地址')
+    click('S3')
+    app('路径式寻址', scroll=True)
+    click('关闭同步', scroll=True)
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
+    click('加密同步', scroll=True)
+    app('HTTPS 文件地址')
+    fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                             n.get('class') == 'android.widget.EditText' and n.get('password') == 'true',
+                             'masked sync account'))
+    adb('shell', 'input', 'text', 'syncsentinel')
+    if any('syncsentinel' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Sync credential rendered as cleartext')
+    click('关闭同步', scroll=True)
+    app('节点 1 · 策略组 2 · 规则 3')
+    print('profile sync UI: empty restore, S3 addressing, masked WebDAV credentials and cancellation verified', flush=True)
     for dark in (False, True):
         adb('shell', 'cmd', 'uimode', 'night', 'yes' if dark else 'no')
         app('本地配置')

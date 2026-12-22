@@ -187,8 +187,12 @@ internal object Tunnel {
     val state = MutableStateFlow(VpnState())
     @Volatile var session: Session? = null
         private set
+    // Returning to Offline does not make a pre-connection review valid again.
+    @Volatile var generation = 0L
+        private set
     @Synchronized fun begin(profile: Profile, local: Boolean = false): Session? {
         if (session != null) return null
+        generation++
         return Session(profile, local).also { session = it; state.value = VpnState(Phase.Starting) }
     }
     @Synchronized fun stop(s: Session) {

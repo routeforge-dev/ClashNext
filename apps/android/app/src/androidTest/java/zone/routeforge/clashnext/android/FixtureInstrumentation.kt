@@ -1454,6 +1454,7 @@ class FixtureInstrumentation : Instrumentation() {
                 exerciseDns()
                 exerciseSelections()
                 exerciseSubscriptions()
+                exerciseProfileSync()
                 exerciseSessionProbes()
                 exerciseFields()
                 val old = Profile(0, payload.copyOf(), org.json.JSONObject())
@@ -1527,7 +1528,7 @@ class FixtureInstrumentation : Instrumentation() {
             }
             finish(Activity.RESULT_OK, Bundle().apply { putString("fixture", "published") })
         } catch (e: Exception) {
-            val frame = e.stackTrace.firstOrNull { it.fileName == "FixtureInstrumentation.kt" || it.fileName == "SubscriptionInstrumentation.kt" }
+            val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt", "SyncInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
             })
