@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
@@ -11,6 +11,7 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
+import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
@@ -402,6 +403,250 @@ const sourceA = selectionScope('document', 'file://picker/a', sourceHash);
 const sourceB = selectionScope('document', 'file://picker/b', sourceHash);
 const decodePins = data => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 const selections = (scope, data = bytes('{}')) => new Selections(scope, data, decodePins);
+
+// The platform boundary runs against real private directories. Each transfer supplies
+// only the file effects of an authenticated FFI reply; transport is exercised by cn-sync.
+function syncDevice(t) {
+  const files = mkdtempSync(join(tmpdir(), 'clashnext-sync-'));
+  t.after(() => rmSync(files, { force: true, recursive: true }));
+  const cache = join(files, 'cache');
+  mkdirSync(cache);
+  let id = 0;
+  const io = {
+    exists: existsSync, digest, text: decodePins, create: mkdirSync,
+    unique: () => String(++id).padStart(36, '0'),
+    directory: path => assert.ok(lstatSync(path).isDirectory()),
+    read(path, limit) {
+      const data = readFileSync(path);
+      assert.ok(data.length > 0 && data.length <= limit);
+      return Uint8Array.from(data).buffer;
+    },
+    replace(path, data) {
+      writeFileSync(path + '.new', typeof data === 'string' ? data : new Uint8Array(data));
+      renameSync(path + '.new', path);
+    },
+    discard: path => rmSync(path, { recursive: true }),
+    locked(root, write) {
+      mkdirSync(root, { recursive: true });
+      const lock = join(root, 'sync.lock');
+      mkdirSync(lock);
+      try { write(); } finally { rmSync(lock, { recursive: true }); }
+    }
+  };
+  const slot = (name = 'work') => new SyncSlot(io, files, cache, name);
+  const file = (suffix = '') => join(slot().directory(), 'profile.yaml' + suffix);
+  const edit = data => slot().edit(dir => io.replace(join(dir, 'profile.yaml'), data));
+  const state = () => readFileSync(file('.sync.json'), 'utf8');
+  const yaml = () => readFileSync(file(), 'utf8');
+  return { files, cache, io, slot, file, edit, state, yaml };
+}
+
+function syncReply(data, tag, provider = 'webdav') {
+  const sidecar = JSON.stringify({ settings: { provider, enabled: true, credential_ref: 'native:session',
+    path: 'https://vault.example/bucket/work' }, etag_hex: Buffer.from(`"${tag}"`).toString('hex'), local_sha256: digest(data) });
+  return async (dir, action) => {
+    const path = join(dir, 'profile.yaml');
+    if (action === 'status') return 'remote_changed';
+    if (action === 'push') assert.equal(readFileSync(path, 'utf8'), decodePins(data));
+    else {
+      assert.equal(action, 'pull');
+      writeFileSync(path, new Uint8Array(data));
+    }
+    writeFileSync(path + '.sync.json', sidecar);
+    return action === 'push' ? 'pushed' : 'pulled';
+  };
+}
+
+async function adoptSync(device, reply) {
+  const operation = device.slot();
+  const review = await operation.begin('pull', reply, offline);
+  await operation.confirm(review, reply, offline);
+}
+
+test('CN36-HARMONYOS WebDAV and S3: two independent devices, cancel, confirm and offline undo retain the remote baseline', async t => {
+  for (const provider of ['webdav', 's3']) {
+    const a = syncDevice(t);
+    const b = syncDevice(t);
+    const first = syncReply(base, 'v1', provider);
+    const second = syncReply(next, 'v2', provider);
+    a.edit(base);
+    writeFileSync(join(a.slot().directory(), 'last-applied.yaml'), 'local-only');
+    writeFileSync(join(a.files, 'dns-settings.json'), 'private preference');
+    writeFileSync(join(a.cache, 'vpn-runtime.yaml'), 'composed runtime');
+    const pushed = await a.slot().begin('push', async (dir, action) => {
+      assert.equal(action, 'push');
+      assert.deepEqual(readdirSync(dir), ['profile.yaml']);
+      return first(dir, action);
+    }, offline);
+    assert.equal(pushed.status, 'pushed');
+    const cancelled = b.slot();
+    const preview = await cancelled.begin('pull', first, offline);
+    assert.deepEqual(preview.candidate, base);
+    assert.equal(existsSync(b.file()), false);
+    assert.deepEqual(readdirSync(b.cache), []);
+    cancelled.cancel();
+    await assert.rejects(cancelled.confirm(preview, unexpected, offline), /expired/);
+    assert.equal(existsSync(b.file('.sync.json')), false);
+    await adoptSync(b, first);
+    assert.equal(b.state(), a.state());
+    const original = b.state();
+    a.edit(next);
+    await a.slot().begin('push', second, offline);
+    assert.equal(b.state(), original);
+    const pending = b.slot();
+    const changed = await pending.begin('pull', second, offline);
+    assert.deepEqual(changed.local, base);
+    assert.deepEqual(changed.candidate, next);
+    assert.equal(b.yaml(), decodePins(base));
+    assert.equal(b.state(), original);
+    await pending.confirm(changed, second, offline);
+    await assert.rejects(pending.confirm(changed, unexpected, offline), /expired/);
+    assert.equal(b.yaml(), decodePins(next));
+    assert.equal(b.state(), a.state());
+    const undo = b.slot();
+    const previous = await undo.begin('undo', unexpected, offline);
+    assert.deepEqual(previous.candidate, base);
+    await undo.confirm(previous, unexpected, offline);
+    assert.equal(b.yaml(), decodePins(base));
+    assert.equal(b.state(), a.state());
+    assert.equal(a.yaml(), decodePins(next));
+    const status = await b.slot().begin('pull', async (dir, action) => {
+      assert.equal(action, 'status');
+      const saved = JSON.parse(readFileSync(join(dir, 'profile.yaml.sync.json'), 'utf8'));
+      assert.equal(saved.local_sha256, digest(next));
+      assert.equal(readFileSync(join(dir, 'profile.yaml'), 'utf8'), decodePins(base));
+      return 'local_changed';
+    }, offline);
+    assert.equal(status.status, 'local_changed');
+    await assert.rejects(b.slot().begin('undo', unexpected, offline), /edited/);
+  }
+});
+
+test('CN36-HARMONYOS conflict: empty-slot comparison is read-only, no force push, retry starts with a fresh snapshot', async t => {
+  const d = syncDevice(t);
+  await adoptSync(d, syncReply(base, 'v1'));
+  const original = d.state();
+  d.edit(next);
+  const conflict = await d.slot().begin('push', async (dir, action) => {
+    assert.equal(action, 'push');
+    assert.deepEqual(readdirSync(dir).sort(), ['profile.yaml', 'profile.yaml.sync.json']);
+    writeFileSync(join(dir, 'profile.remote-v2.yaml'), 'plaintext conflict');
+    return 'conflict';
+  }, offline);
+  assert.equal(conflict.status, 'conflict');
+  assert.deepEqual(readdirSync(d.cache), []);
+  const rejected = await d.slot().begin('pull', async (_dir, action) => {
+    assert.equal(action, 'status');
+    return 'conflict';
+  }, offline);
+  assert.equal(rejected.status, 'conflict');
+  const fail = await d.slot().begin('compare', async dir => {
+    writeFileSync(join(dir, 'profile.yaml'), 'partial');
+    return syncStatus('{"error":"private-token"}');
+  }, offline);
+  assert.deepEqual(fail, { status: 'failed' });
+  const op = d.slot();
+  const separate = await op.begin('compare', async (dir, action) => {
+    assert.equal(action, 'pull');
+    assert.deepEqual(readdirSync(dir), []);
+    return syncReply(feedTwo, 'v2')(dir, action);
+  }, offline);
+  assert.deepEqual(separate.local, next);
+  assert.deepEqual(separate.candidate, feedTwo);
+  await assert.rejects(op.confirm(separate, unexpected, offline), /expired/);
+  assert.equal(d.state(), original);
+  assert.equal(d.yaml(), decodePins(next));
+  assert.deepEqual(readdirSync(d.cache), []);
+});
+
+test('CN36-HARMONYOS stale confirmations: session, local YAML, sidecar, ETag and remote content are all bound', async t => {
+  for (const changed of ['session', 'yaml', 'sidecar', 'etag', 'content', 'candidate', 'cancel', 'network']) {
+    const d = syncDevice(t);
+    await adoptSync(d, syncReply(base, 'v1'));
+    const op = d.slot();
+    const second = syncReply(next, 'v2');
+    const review = await op.begin('pull', second, offline);
+    if (changed === 'yaml') d.edit(feedOne);
+    if (changed === 'candidate') new Uint8Array(review.candidate).fill(0);
+    if (changed === 'sidecar') writeFileSync(d.file('.sync.json'), 'changed');
+    const before = [d.yaml(), d.state()];
+    const recheck = async (dir, action) => {
+      if (changed === 'cancel') op.cancel();
+      if (changed === 'network') return 'failed';
+      return syncReply(changed === 'content' ? feedThree : next, changed === 'etag' ? 'v3' : 'v2')(dir, action);
+    };
+    await assert.rejects(op.confirm(review, recheck, () => changed !== 'session'), /stale|remote changed/);
+    await assert.rejects(op.confirm(review, unexpected, offline), /expired/);
+    assert.deepEqual([d.yaml(), d.state()], before);
+    assert.deepEqual(readdirSync(d.cache), []);
+  }
+});
+
+test('CN36-HARMONYOS first upload and pull cannot overwrite a baseline created during the request', async t => {
+  for (const action of ['push', 'pull']) {
+    const d = syncDevice(t);
+    if (action === 'push') d.edit(base);
+    const raced = async (dir, verb) => {
+      const status = await syncReply(base, 'v1')(dir, verb);
+      if (verb !== 'status') {
+        if (verb === 'pull') d.edit(next);
+        writeFileSync(d.file('.sync.json'), 'new local baseline');
+      }
+      return status;
+    };
+    await assert.rejects(d.slot().begin(action, raced, offline), /stale slot/);
+    assert.equal(d.yaml(), decodePins(action === 'push' ? base : next));
+    assert.equal(d.state(), 'new local baseline');
+    assert.deepEqual(readdirSync(d.cache), []);
+  }
+});
+
+test('CN36-HARMONYOS local publication failure and racing push preserve the last usable undo pair', async t => {
+  const d = syncDevice(t);
+  await adoptSync(d, syncReply(base, 'v1'));
+  await adoptSync(d, syncReply(next, 'v2'));
+  const before = d.state();
+  const replace = d.io.replace;
+  for (const failure of ['/profile.yaml.sync.json', '/profile.yaml.bak', '/current']) {
+    const op = d.slot();
+    const third = syncReply(feedTwo, 'v3');
+    const review = await op.begin('pull', third, offline);
+    d.io.replace = (path, data) => {
+      if (!path.startsWith(d.cache) && path.endsWith(failure)) throw new Error('disk full');
+      replace(path, data);
+    };
+    await assert.rejects(op.confirm(review, third, offline), /disk full/);
+    d.io.replace = replace;
+    assert.equal(d.yaml(), decodePins(next));
+    assert.equal(d.state(), before);
+    assert.deepEqual((await d.slot().begin('undo', unexpected, offline)).candidate, base);
+  }
+  const undo = d.slot();
+  const review = await undo.begin('undo', unexpected, offline);
+  writeFileSync(d.file('.bak'), 'unreviewed');
+  await assert.rejects(undo.confirm(review, unexpected, offline), /edited/);
+  assert.equal(d.yaml(), decodePins(next));
+  await assert.rejects(d.slot().begin('push', async (dir, action) => {
+    const result = await syncReply(next, 'v4')(dir, action);
+    d.edit(feedThree);
+    return result;
+  }, offline), /stale slot/);
+  assert.equal(d.yaml(), decodePins(feedThree));
+  assert.equal(d.state(), before);
+});
+
+test('CN36-HARMONYOS privacy: diff reports same-count edits without names or raw provider errors', () => {
+  const report = JSON.parse(compare());
+  report.rules = { old_count: 2, new_count: 2, equal: false, added_lines: ['private-token'] };
+  report.nodes = { added: [], removed: [], changed: [{ name: 'private-token' }] };
+  report.groups = { added: [{ name: 'private-token' }], removed: [], changed: [] };
+  const summary = SourceEdit.describe(JSON.stringify(report));
+  assert.match(summary, /内容改变/);
+  assert.match(summary, /节点：新增 0 .*修改 1/);
+  assert.doesNotMatch(summary, /private-token/);
+  assert.equal(syncStatus('{"status":"private-token"}'), 'failed');
+  assert.equal(syncStatus('{"error":"private-token","status":"pulled"}'), 'failed');
+});
 
 const feedUrl = 'https://feed.example:443/private-subscription?token=private-secret';
 const feedOne = bytes("mode: rule\nproxy-groups:\n  - {name: Main, type: select, proxies: [REJECT, DIRECT]}\nrules: ['MATCH,Main']\n");

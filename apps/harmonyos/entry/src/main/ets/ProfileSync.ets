@@ -1,7 +1,8 @@
 import fs from '@ohos.file.fs';
 import util from '@ohos.util';
 import core from 'libclashnext.so';
-import { encodeText, moduleProfile } from './Profile';
+import { decodeText, encodeText, moduleProfile, readProfile, replaceFile, revisionOf } from './Profile';
+import { SyncFiles, syncStatus } from './SyncSlot';
 import { reviewRewrites } from './SourceEdit';
 
 @Concurrent
@@ -46,30 +47,52 @@ export interface SyncRequest {
   path_style: boolean;
 }
 
-interface SyncResult {
-  status?: string;
-  error?: string;
+export class PrivateSyncFiles implements SyncFiles {
+  exists(path: string): boolean { return fs.accessSync(path); }
+
+  directory(path: string): void {
+    if (!fs.lstatSync(path).isDirectory()) throw new Error('invalid directory');
+  }
+
+  create(path: string): void { fs.mkdirSync(path); }
+
+  discard(path: string): void {
+    // Only generated private directories, never a slot root or an imported path.
+    try { fs.rmdirSync(path); } catch { /* Cleanup cannot undo a published generation. */ }
+  }
+
+  replace(path: string, data: ArrayBuffer | string): void { replaceFile(path, data); }
+
+  read(path: string, limit: number): ArrayBuffer {
+    if (!fs.lstatSync(path).isFile()) throw new Error('invalid copy');
+    return readProfile(path, limit);
+  }
+
+  text(data: ArrayBuffer): string { return decodeText(data); }
+  digest(data: ArrayBuffer): string { return revisionOf(data); }
+  unique(): string { return util.generateRandomUUID(); }
+
+  locked(root: string, write: () => void): void {
+    if (!fs.accessSync(root)) fs.mkdirSync(root);
+    this.directory(root);
+    const lock = fs.openSync(root + '/sync.lock', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+    try {
+      lock.tryLock(true);
+      write();
+    } finally {
+      fs.closeSync(lock);
+    }
+  }
 }
 
 @Concurrent
-export function syncWorker(dir: string, request: string): string {
-  const req = JSON.parse(request) as SyncRequest;
-  if (!fs.accessSync(dir)) fs.mkdirSync(dir);
-  if (!fs.lstatSync(dir).isDirectory()) return 'failed';
-  // Pull may replace a local-only edit. Refuse that case before calling it.
-  const actions: string[] = req.action === 'pull' ? ['status', 'pull'] : [req.action];
-  let status = 'failed';
-  for (const action of actions) {
-    req.action = action;
-    const bytes = new util.TextEncoder().encodeInto(JSON.stringify(req));
-    try {
-      const reply = JSON.parse(core.syncProfile(dir, bytes.buffer)) as SyncResult;
-      if (reply.error) return reply.error === 'busy' ? 'busy' : 'failed';
-      status = reply.status ?? 'failed';
-      if (status !== 'remote_changed' && status !== 'unchanged') break;
-    } finally {
-      bytes.fill(0);
-    }
+export function syncWorker(dir: string, request: ArrayBuffer): string {
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return 'failed';
+    return syncStatus(core.syncProfile(dir, request));
+  } catch {
+    return 'failed';
+  } finally {
+    new Uint8Array(request).fill(0);
   }
-  return status;
 }
