@@ -36,6 +36,24 @@ static napi_value inspect(napi_env env, napi_callback_info info) {
     return owned_json(env, cn_profile_inspect_json(CN_FORMAT_CLASH, bytes, length, NULL, 0));
 }
 
+// Validate restored pins against the exact Clash runtime without a listener, DNS or TUN.
+static napi_value selection_preview(napi_env env, napi_callback_info info) {
+    napi_value args[3];
+    size_t count = 3, length, selections_len;
+    void *bytes, *selections;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 2 ||
+        !profile_arg(env, args[0], &bytes, &length) ||
+        !profile_arg(env, args[1], &selections, &selections_len) || selections_len > 65536) {
+        return error(env, "Invalid selection preview");
+    }
+    CNRuntimeHandle *runtime = cn_runtime_open_with_selections(CN_FORMAT_CLASH, bytes, length,
+        NULL, 0, 0, 0, NULL, selections, selections_len);
+    if (!runtime) return error(env, "Selection preview failed");
+    char *json = cn_runtime_snapshot_json(runtime);
+    cn_runtime_close(&runtime);
+    return owned_json(env, json);
+}
+
 static napi_value profile_report(napi_env env, napi_callback_info info, bool include_profile) {
     napi_value args[3];
     size_t count = 3, length, settings_len;
@@ -238,6 +256,18 @@ static napi_value set_request_capture(napi_env env, napi_callback_info info) {
     return napi_get_boolean(env, ok, &result) == napi_ok ? result : NULL;
 }
 
+static napi_value set_health_probes(napi_env env, napi_callback_info info) {
+    napi_value args[2], result;
+    size_t count = 2;
+    bool enabled;
+    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
+        napi_get_value_bool(env, args[0], &enabled) != napi_ok)
+        return error(env, "Expected a session health switch");
+    CNTunHandle handle = pump_running_handle();
+    bool ok = handle && cn_tun_set_health_probes(handle, enabled ? 1u : 0u) == 0;
+    return napi_get_boolean(env, ok, &result) == napi_ok ? result : NULL;
+}
+
 static char *name_arg(napi_env env, napi_value value, size_t *length) {
     if (napi_get_value_string_utf8(env, value, NULL, 0, length) != napi_ok ||
         !*length || *length > CN_MAX_PROFILE_BYTES) return NULL;
@@ -337,6 +367,7 @@ static napi_value stop(napi_env env, napi_callback_info info) {
 static napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         { .utf8name = "inspect", .method = inspect },
+        { .utf8name = "selectionPreview", .method = selection_preview },
         { .utf8name = "runtimeProfile", .method = runtime_profile },
         { .utf8name = "settingsProfile", .method = settings_profile },
         { .utf8name = "diff", .method = diff },
@@ -353,6 +384,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "start", .method = start },
         { .utf8name = "snapshot", .method = snapshot },
         { .utf8name = "setRequestCapture", .method = set_request_capture },
+        { .utf8name = "setHealthProbes", .method = set_health_probes },
         { .utf8name = "selectGroup", .method = select_group },
         { .utf8name = "traceConnection", .method = trace_connection },
         { .utf8name = "dnsQuery", .method = dns_query },

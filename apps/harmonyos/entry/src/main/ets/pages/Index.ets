@@ -2,7 +2,7 @@ import common from '@ohos.app.ability.common';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, Snapshot, View } from '../Live';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
@@ -19,6 +19,9 @@ import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSam
 import taskpool from '@ohos.taskpool';
 import { certificateWorker, remoteModuleWorker, rewriteWorker, SyncRequest, syncWorker } from '../ProfileSync';
 import { CertificateView, LocalCertificate } from '../LocalCertificate';
+import { PROBE_NOTICE, ProbeConsent, START_PROBES, STOP_PROBES } from '../HealthProbes';
+import { SubscriptionRow, Subscriptions } from '../Subscriptions';
+import { PrivateSubscriptions, SubscriptionDownload } from '../SubscriptionIO';
 
 interface Counts {
   rules: number;
@@ -197,7 +200,7 @@ struct Index {
   @State syncSecret: string = '';
   @State vaultPassword: string = '';
   private session?: ProfileSession;
-  private sourceScope: string = '';
+  @State sourceScope: string = '';
   @State showModules: boolean = false;
   @State moduleList: ModuleList | null = null;
   @State modulePreview: ModuleList | null = null;
@@ -213,7 +216,7 @@ struct Index {
   @State rewrite: RewriteReview = new RewriteReview();
   @State hasCandidate: boolean = false;
   private moduleReview: ModuleReview | null = null;
-  private sourceRevision: string = '';
+  @State sourceRevision: string = '';
   private launchId: string = '';
   @State selections: Selections | null = null;
   @State selectionMessage: string = '';
@@ -240,6 +243,7 @@ struct Index {
   private vpnDeadline: number = 0;
   @State view: View | null = null;
   @State requests: RequestInspector = new RequestInspector();
+  @State probes: ProbeConsent = new ProbeConsent();
   @State query: string = '';
   @State sortRtt: boolean = false;
   @State pending: string = '';
@@ -249,6 +253,13 @@ struct Index {
   private timer: number = -1;
   private profile?: ArrayBuffer;
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+  private subscriptions?: Subscriptions;
+  private download: SubscriptionDownload = new SubscriptionDownload();
+  private subscriptionEpoch: number = 0;
+  @State feeds: SubscriptionRow[] = [];
+  @State refreshingFeed: boolean = false;
+  @State subscriptionInput: string = '';
+  @State subscriptionMessage: string = '';
 
   aboutToAppear(): void {
     this.discardRequestReply();
@@ -262,6 +273,12 @@ struct Index {
       }
     } catch (_) {
       this.feedback = '无法读取上次保存的配置，请重新导入。';
+    }
+    try {
+      this.subscriptions = new Subscriptions(new PrivateSubscriptions(this.context.filesDir, this.context.cacheDir));
+      this.syncFeeds();
+    } catch {
+      this.subscriptionMessage = '订阅索引不可读，已停止更新，未覆盖本地数据。';
     }
     this.openCard();
     this.refresh();
@@ -277,10 +294,19 @@ struct Index {
     this.refresh();
     if (!this.showTools) this.loadPreferences();
     clearInterval(this.timer);
-    this.timer = setInterval(() => this.refresh(), 1500);
+    this.subscriptions?.foreground(true);
+    this.timer = setInterval(() => {
+      this.refresh();
+      const book = this.subscriptions;
+      if (!book) return;
+      if (this.view && this.boundToLive() && book.observed(this.sourceScope, this.sourceRevision)) this.syncFeeds();
+      const due = book.due(Date.now());
+      if (due && !this.busy) this.refreshFeed(due, true);
+    }, 1500);
   }
 
   onPageHide(): void {
+    this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
     this.clearCredentials();
@@ -289,11 +315,165 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.hideSubscriptions();
     this.clearRequests();
     this.resetCertificate();
     this.clearCredentials();
     this.clearModuleInput();
     clearInterval(this.timer);
+  }
+
+  private hideSubscriptions(): void {
+    this.probes.cancel();
+    this.subscriptionEpoch++;
+    this.subscriptionInput = '';
+    this.subscriptionMessage = '';
+    this.subscriptions?.foreground(false);
+    this.download.cancel();
+    this.syncFeeds();
+  }
+
+  private syncFeeds(): void {
+    this.feeds = this.subscriptions?.rows() ?? [];
+    this.refreshingFeed = this.subscriptions?.busy() ?? false;
+  }
+
+  private addFeed(): void {
+    const book = this.subscriptions;
+    if (!book) return;
+    try {
+      book.add(hashText('subscription:' + util.generateRandomUUID()), this.subscriptionInput);
+      this.subscriptionEpoch++;
+      this.subscriptionMessage = '已添加。请刷新并审阅下载内容。';
+      this.syncFeeds();
+    } catch {
+      this.subscriptionMessage = '未添加。请检查 HTTPS 地址、订阅数量和本机存储。';
+    } finally {
+      this.subscriptionInput = '';
+    }
+  }
+
+  private async refreshFeed(scope: string, automatic: boolean): Promise<void> {
+    const book = this.subscriptions;
+    if (!book) return;
+    if (!automatic) this.subscriptionMessage = '';
+    const result = book.refresh(scope, Date.now(), automatic,
+      (address: string): Promise<ArrayBuffer> => this.download.fetch(address),
+      (data: ArrayBuffer): void => { this.inspect(data); });
+    this.syncFeeds();
+    await result;
+    this.syncFeeds();
+  }
+
+  private removeFeed(scope: string): void {
+    const book = this.subscriptions;
+    if (!book) return;
+    const epoch = this.subscriptionEpoch;
+    AlertDialog.show({
+      title: `移除订阅 ${scope.slice(0, 8)}？`,
+      message: '删除地址、待审阅内容和订阅历史。已导入的配置、手选策略和当前连接保持不变。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '确认移除', action: () => {
+        if (epoch !== this.subscriptionEpoch) return;
+        try {
+          if (book.busy(scope)) this.download.cancel();
+          book.remove(scope);
+          this.subscriptionEpoch++;
+          this.subscriptionMessage = '已移除订阅。';
+        } catch {
+          this.subscriptionMessage = '移除未确认，请检查安全存储后重试。';
+        }
+        this.syncFeeds();
+      } }
+    });
+  }
+
+  private reviewFeed(scope: string, revision: string, candidate: boolean): void {
+    const book = this.subscriptions;
+    const current = this.session;
+    if (!book || this.editing || !this.offline()) {
+      this.subscriptionMessage = '请先断开 VPN，再审阅和导入。';
+      return;
+    }
+    try {
+      const review = book.begin(scope, revision, candidate);
+      try {
+        const data = review.data;
+        const counts = this.inspect(data);
+        const runtime = this.runtime(data, this.readDns());
+        const saved = readSelections(this.context.filesDir, scope);
+        const snapshot = JSON.parse(core.selectionPreview(runtime.bytes, saved.launch())) as Snapshot;
+        if (snapshot.origin !== 'live_runtime' || snapshot.status !== 'ok' || !snapshot.groups ||
+            snapshot.takeover.tun_active !== false || snapshot.mode !== runtime.routing) throw new Error('invalid');
+        saved.verify(snapshot.groups);
+        const summary = current ? SourceEdit.describe(core.diff(current.data, data)) + '\n' : '';
+        const runtimeRevision = revisionOf(runtime.bytes);
+        AlertDialog.show({
+          title: `导入订阅 ${scope.slice(0, 8)}？`,
+          message: summary + `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点\n` +
+            `下次连接模式：${this.routingLabel(runtime.routing)}，恢复 ${saved.names.length} 个手选策略。` +
+            (saved.names.length ? '' : '默认成员可能直连。') + '\n' +
+            (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') + `SHA-256：${revision}\n` + PLAINTEXT,
+          cancel: () => book.cancel(review),
+          primaryButton: { value: '取消', action: () => book.cancel(review) },
+          secondaryButton: { value: '确认导入', action: () => {
+            try {
+              book.confirm(review, (): void => {
+                if (this.editing || current !== this.session || !this.offline() ||
+                    !saved.matches(readSelections(this.context.filesDir, scope))) throw new Error('changed');
+                if (current && !current.sample && !sameBytes(current.data, this.currentSource())) throw new Error('changed');
+                const next = this.runtime(data, this.readDns());
+                if (revisionOf(next.bytes) !== runtimeRevision || next.mtu !== runtime.mtu || next.routing !== runtime.routing ||
+                    next.vpnBlock !== runtime.vpnBlock || !this.offline()) throw new Error('changed');
+              });
+              this.publish(new ProfileSession(data, false), counts, scope);
+              this.subscriptionMessage = '已导入。请在首页手动连接，仍需系统授权。';
+            } catch {
+              this.subscriptionMessage = '未确认导入，请检查版本、策略和 VPN 状态后重新审阅。';
+            }
+            this.syncFeeds();
+          } }
+        });
+      } catch {
+        book.cancel(review, true);
+        this.syncFeeds();
+        this.subscriptionMessage = '配置或手选策略无法恢复。可打开旧版，或确认清除该来源的策略后重新审阅。';
+      }
+    } catch {
+      this.subscriptionMessage = '版本已变化或副本不可读，请刷新后重新审阅。';
+    }
+  }
+
+  private resetFeedSelections(scope: string): void {
+    const epoch = this.subscriptionEpoch;
+    const current = (): boolean => epoch === this.subscriptionEpoch && !this.editing && this.offline();
+    try {
+      if (!current()) throw new Error('online');
+      const original = readSelections(this.context.filesDir, scope);
+      if (original.valid && !original.names.length) {
+        this.subscriptionMessage = '该来源没有已保存的手选策略。';
+        return;
+      }
+      const next = new Selections(scope, encodeText('{}'), decodeText);
+      AlertDialog.show({
+        title: `清除订阅 ${scope.slice(0, 8)} 的手选策略？`,
+        message: '仅清除此来源的选择。重新审阅或下次连接将使用配置默认成员，可能直连。不会自动导入或连接。',
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: { value: '确认清除', action: () => {
+          try {
+            saveSelections(this.context.filesDir, original, next, current, (): void => {
+              if (scope === this.sourceScope) this.selections = null;
+            });
+            if (scope === this.sourceScope) this.loadSelections();
+            this.subscriptionMessage = '已清除，请重新审阅。连接后可在策略页重新选择。';
+          } catch {
+            this.subscriptionMessage = '清除未确认，请重新读取策略。';
+          }
+        } }
+      });
+    } catch {
+      this.subscriptionMessage = '请先断开 VPN，并检查策略存储。';
+    }
   }
 
   private inspect(data: ArrayBuffer): Counts {
@@ -1226,6 +1406,7 @@ struct Index {
   }
 
   private resetCommands(): void {
+    this.probes.completed(false);
     this.pending = '';
     this.reply = '';
     this.inspecting = 0;
@@ -1274,6 +1455,28 @@ struct Index {
     }
   }
 
+  private changeProbes(): void {
+    const shown = this.view;
+    this.refresh();
+    if (!shown || this.view?.session !== shown.session || this.pending || this.vpnAction) return;
+    if (shown.healthProbes === true && this.probes.enabled === true) {
+      this.submit(shown.session, STOP_PROBES);
+      return;
+    }
+    if (shown.healthProbes !== false) return;
+    const review = this.probes.begin();
+    if (!review) return;
+    AlertDialog.show({
+      title: '仅本次 VPN 连接开启定期测速？', message: PROBE_NOTICE,
+      cancel: () => this.probes.cancel(),
+      primaryButton: { value: '取消', action: () => this.probes.cancel() },
+      secondaryButton: { value: '信任并仅本次开启', action: () => {
+        this.refresh();
+        if (this.probes.confirm(review) && !this.pending && !this.vpnAction) this.submit(review.session, START_PROBES);
+      } }
+    });
+  }
+
   private reviewCapture(): void {
     this.refresh();
     if (this.pending || this.vpnAction) return;
@@ -1298,11 +1501,14 @@ struct Index {
       if (!fresh(view.sampled, Date.now())) throw new Error('Expired snapshot');
       if (this.view?.session !== view.session) this.resetCommands();
       const revoke = this.requests.observe(view.session, view.requestCapture);
+      this.probes.observe(view.session, view.healthProbes, view.groups.some((g: Group): boolean =>
+        g.kind === 'url-test' || g.kind === 'fallback' || g.kind === 'load-balance' || g.kind === 'smart-ewma'));
       // DNS may span two 3 s heartbeats plus the resolver's 5 s timeout.
       const expired = Date.now() - this.issued > (this.dnsPending ? 2 * MAX_AGE : MAX_AGE);
       if (this.pending && (view.replyId === this.pending || expired)) {
         const message = view.replyId === this.pending ? view.reply : '请求超时，请重试。';
         if (this.requests.pending) this.requests.completed(view.replyId === this.pending && view.reply === '');
+        else if (this.probes.pending) this.probes.completed(view.replyId === this.pending && view.reply === '');
         else if (this.dnsPending) this.dnsReply = message;
         else this.reply = message;
         this.dnsPending = false;
@@ -1316,6 +1522,7 @@ struct Index {
     } catch (_) {
       if (this.view) this.clearRequests();
       this.requests.observe('');
+      this.probes.observe('');
       this.view = null;
       this.resetCommands();
     }
@@ -1356,6 +1563,8 @@ struct Index {
   private submit(session: string, op: string, group: string = '', member: string = '', connection: number = 0,
     dns?: DnsRequest): void {
     const capture = op === START_CAPTURE || op === STOP_CAPTURE;
+    const probes = op === START_PROBES || op === STOP_PROBES;
+    if (probes) this.probes.submitted(op);
     if (capture) {
       if (this.pending) this.resetCommands();
       this.requests.submitted(op);
@@ -1370,9 +1579,10 @@ struct Index {
       this.issued = cmd.issued;
       this.dnsPending = !!dns;
       if (dns) this.dnsReply = '';
-      else if (!capture) this.reply = '等待扩展响应…';
+      else if (!capture && !probes) this.reply = '等待扩展响应…';
     } catch (_) {
       if (capture) this.requests.completed(false);
+      else if (probes) this.probes.completed(false);
       else if (dns) this.dnsReply = '无法提交 DNS 查询。';
       else this.reply = '无法提交请求。';
     }
@@ -1577,7 +1787,7 @@ struct Index {
     Row({ space: 8 }) {
       EfAction({ label: this.profileCounts ? `节点 / ${this.profileCounts.nodes}` : '导入配置',
         onPress: () => { this.active = 3; } }).layoutWeight(1)
-      EfAction({ label: '订阅 / 未采样', actionEnabled: false }).layoutWeight(1)
+      EfAction({ label: `订阅 / ${this.feeds.length}`, onPress: () => { this.active = 3; } }).layoutWeight(1)
     }.width('100%')
   }
 
@@ -2085,13 +2295,110 @@ struct Index {
   }
 
   @Builder
+  feedControls(row: SubscriptionRow) {
+    if (row.selected) {
+      Row({ space: 8 }) {
+        EfAction({ label: '刷新 / 重试', actionEnabled: !this.refreshingFeed,
+          onPress: () => { this.refreshFeed(row.scope, false); } }).layoutWeight(1)
+        EfAction({ label: row.automatic ? '停止自动更新' : '开启自动更新', selected: row.automatic,
+          onPress: () => {
+            try {
+              this.subscriptions?.toggle(row.scope);
+              this.syncFeeds();
+              this.subscriptionMessage = '';
+            } catch {
+              this.subscriptionMessage = '自动更新设置未保存。';
+            }
+          } }).layoutWeight(1)
+      }.width('100%')
+      if (row.candidate) {
+        EfAction({ label: `审阅候选 / ${row.candidate.slice(0, 10)}`, primary: true,
+          actionEnabled: !this.busy && !this.view && !this.vpnAction && !this.refreshingFeed,
+          onPress: () => this.reviewFeed(row.scope, row.candidate, true) })
+      }
+      if (row.confirmed) {
+        EfAction({ label: `打开已确认版 / ${row.confirmed.slice(0, 10)}` + (row.confirmed === row.good ? ' · 已验证' : ''),
+          actionEnabled: !this.busy && !this.view && !this.vpnAction && !this.refreshingFeed,
+          onPress: () => this.reviewFeed(row.scope, row.confirmed, false) })
+      }
+      if (row.good && row.good !== row.confirmed) {
+        EfAction({ label: `回退到上次连接版 / ${row.good.slice(0, 10)}`,
+          actionEnabled: !this.busy && !this.view && !this.vpnAction && !this.refreshingFeed,
+          onPress: () => this.reviewFeed(row.scope, row.good, false) })
+      }
+      if (row.previous && row.previous !== row.good) {
+        EfAction({ label: `回退到上一版 / ${row.previous.slice(0, 10)}`,
+          actionEnabled: !this.busy && !this.view && !this.vpnAction && !this.refreshingFeed,
+          onPress: () => this.reviewFeed(row.scope, row.previous, false) })
+      }
+      Row({ space: 8 }) {
+        EfAction({ label: '清除手选策略', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          onPress: () => this.resetFeedSelections(row.scope) }).layoutWeight(1)
+        EfAction({ label: '移除订阅', onPress: () => this.removeFeed(row.scope) }).layoutWeight(1)
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  probePanel() {
+    Column({ space: 10 }) {
+      SectionTitle({ title: '定期测速', label: 'VPN HEALTH' })
+      if (this.probes.enabled === undefined) {
+        Detail({ value: this.view ? '当前版本不支持定期测速。' : '默认关闭。连接 VPN 后可为本次连接授权。' })
+      } else if (!this.probes.enabled && !this.probes.eligible) {
+        Detail({ value: '未开启。当前连接没有可测自动组。' })
+      } else {
+        Detail({ value: PROBE_NOTICE })
+        EfAction({ label: this.probes.enabled ? '停止本次测速' : '仅本次连接开启测速', selected: this.probes.enabled === true,
+          actionEnabled: !this.pending && !this.vpnAction && !this.busy, onPress: () => this.changeProbes() })
+      }
+      if (this.probes.message) { Detail({ value: this.probes.message }) }
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
+  subscriptionPanel() {
+    Column({ space: 12 }) {
+      SectionTitle({ title: 'Clash 订阅', label: 'SUBSCRIPTIONS' })
+      Detail({ value: '最多 8 个 HTTPS 域名地址，限 443 端口，最多 8192 个 ASCII 字符。可含查询参数，不支持用户信息、片段或跳转。' })
+      TextInput({ text: this.subscriptionInput, placeholder: 'HTTPS 订阅地址' }).fieldStyle()
+        .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
+        .privacySensitive(true).accessibilityText('HTTPS 订阅地址')
+        .onChange((text: string) => { this.subscriptionInput = text; })
+      EfAction({ label: '添加订阅', actionEnabled: !!this.subscriptionInput && !!this.subscriptions,
+        onPress: () => this.addFeed() })
+      Detail({ value: '地址仅存本机安全存储，不可用时该订阅仅保留到转入后台。自动更新默认关闭，开启后仅在前台每小时检查一次，使用应用自身网络，不经过本应用 VPN。只下载校验，不自动导入。' })
+      if (this.feeds.length) {
+        Detail({ value: '切换来源不会切换连接。请断开 VPN 后审阅并确认导入。待审阅内容仅在内存中保留。' })
+      }
+      if (this.subscriptionMessage) { Detail({ value: this.subscriptionMessage }) }
+      ForEach(this.feeds, (row: SubscriptionRow) => {
+        EfAction({ label: `订阅 ${row.scope.slice(0, 8)} / ${row.automatic ? '自动' : '手动'}`, selected: row.selected,
+          onPress: () => {
+            this.subscriptions?.select(row.scope);
+            this.subscriptionEpoch++;
+            this.subscriptionMessage = '';
+            this.syncFeeds();
+          } })
+        Detail({ value: (row.secure ? '本机安全存储' : '仅本次前台会话') + ' · ' + row.health })
+        this.feedControls(row)
+      }, (row: SubscriptionRow): string => JSON.stringify(row))
+    }.alignItems(HorizontalAlign.Start).panel()
+  }
+
+  @Builder
   profilePage() {
-    Column() {
+    Column({ space: 12 }) {
+      this.subscriptionPanel()
+      this.probePanel()
       Column({ space: 12 }) {
         SectionTitle({ title: '本地 Clash YAML', label: 'LOCAL CLASH YAML' })
         EfAction({ label: '工具与设置', onPress: () => this.openTools() })
         if (this.imported) {
           Detail({ value: this.summary })
+          if (this.feeds.some((row: SubscriptionRow): boolean => row.scope === this.sourceScope)) {
+            Detail({ value: `当前导入来源 / 订阅 ${this.sourceScope.slice(0, 8)} · ${this.sourceRevision.slice(0, 10)}` })
+          }
           if (this.applyState()) { Detail({ value: this.applyState() }) }
           if (this.managed) {
             Detail({ value: (this.openedSlot.startsWith('@') ? '模块候选副本' : this.openedSlot ?
@@ -2670,6 +2977,7 @@ struct Index {
         .barBackgroundColor($r('app.color.surface')).divider({ strokeWidth: 1, color: $r('app.color.edge') })
         .onChange((index: number) => {
           this.active = index;
+          if (index !== 3) this.subscriptionInput = '';
           if (index !== 2) this.clearRequests();
           this.showTools = false;
           this.resetCertificate();
