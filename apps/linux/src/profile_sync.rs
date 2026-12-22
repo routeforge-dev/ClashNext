@@ -1,129 +1,398 @@
-use super::{action, caption, heading, input, panel, Appearance, Message, Tone};
-use iced::{widget::{column, row}, Element};
+//! Manual encrypted sync. Workers may contact the vault and prepare a private
+//! snapshot, but only the window can publish it and switch the detached runtime.
+#[path = "sync_store.rs"]
+mod store;
+#[cfg(test)]
+#[path = "sync_tests.rs"]
+mod tests;
+
+use super::{compare_source, dns, feeds, Dashboard, Draft, Message, Page, Pins, ProxyRuntime, Review, Scope, Source};
+use cn_sync::{
+    backend::{webpki_roots, Etag, RemoteVault, S3Client, SyncError, WebDavAuth, WebDavClient},
+    profile::{sync, Action, Settings, Status},
+};
+use iced::Task;
 use sha2::{Digest, Sha256};
-use std::{fmt, fs, io::Write, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::PathBuf, sync::Arc, time::Duration};
+use std::{fmt, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc}};
+use store::{Snapshot, Store, PROFILE};
+use zeroize::Zeroize;
+
+const STALE: &str = "来源、会话或同步副本已变化。请重新载入并审阅，未更新本机基线。";
+const INVALID: &str = "请选择有明确路由规则的 Clash YAML（最多 8 MiB），不能含内联凭据。";
+const ADDRESS: &str = "请核对 HTTPS 目标和账户。地址不能含认证信息、查询或片段。";
+const AUTH: &str = "无法认证，请核对账户、存储密钥和独立加密口令。";
+const NETWORK: &str = "连接失败，未更新本机基线。推送可能已送达，请先检查状态再重试。";
+const FAILED: &str = "无法确认同步结果，请检查权限、配置和目标后重试。";
+const CONFLICT: &str = "版本冲突，未覆盖。可对照远端；请另存本地编辑，不会自动合并或强推。";
+const NO_COPY: &str = "此目标尚无对应的已确认副本。请核对目标或先拉取并确认。";
 
 #[derive(Clone)]
 pub(super) struct Field(pub String);
 
 impl fmt::Debug for Field {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[redacted]")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[redacted]") }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation { Inspect, Push, Pull, Compare, Reopen, Undo }
+
+impl Operation {
+    fn offline(self) -> bool { matches!(self, Self::Reopen | Self::Undo) }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Inspect => "检查状态", Self::Push => "推送当前原文", Self::Pull => "拉取并审阅",
+            Self::Compare => "只读对照远端", Self::Reopen => "审阅本机副本", Self::Undo => "审阅离线回退",
+        }
     }
+}
+
+#[derive(Clone, Default)]
+struct Fields {
+    values: [String; 8],
+    s3: bool,
+    path_style: bool,
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) { self.values.zeroize(); }
+}
+
+struct Target {
+    id: String,
+    label: String,
+    settings: Settings,
+}
+
+impl Fields {
+    fn clear_auth(&mut self) {
+        for index in [1, 5, 6, 7] { self.values[index].zeroize(); }
+    }
+
+    fn change(&mut self, index: usize, value: String) {
+        // Never silently carry a credential over to a different host/account.
+        if index < 5 { self.values[5..].iter_mut().for_each(Zeroize::zeroize); }
+        self.values[index].zeroize();
+        self.values[index] = value;
+    }
+
+    fn target(&self) -> Result<Target, &'static str> {
+        let [url, user, region, bucket, key, ..] = &self.values;
+        let (url, user, region, bucket, key) = (url.trim(), user.trim(), region.trim(), bucket.trim(), key.trim());
+        if self.values.iter().any(|v| v.len() > 8192 || v.chars().any(char::is_control))
+            || url.contains(['@', '?', '#', '\\']) || url.chars().any(char::is_whitespace)
+            || (!url.is_empty() && (!url.starts_with("https://") || url.starts_with("https:///")
+                || reqwest::Url::parse(url).map_err(|_| ADDRESS)?.host().is_none())) { return Err(ADDRESS); }
+        // Retain the destination IDs and opaque Settings written by the former
+        // CLI adapter. The references are identifiers, not credential values.
+        let mut args = vec![if self.s3 { "s3" } else { "webdav" }];
+        let (path, credential_ref, label) = if self.s3 {
+            if region.is_empty() || bucket.is_empty() || key.is_empty() || key.contains(['?', '#', '\\'])
+                || !region.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || !bucket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
+                return Err(ADDRESS);
+            }
+            args.extend(["--region", region, "--bucket", bucket, "--key", key]);
+            if !url.is_empty() { args.extend(["--endpoint", url]); }
+            if self.path_style { args.push("--path-style"); }
+            let origin = if url.is_empty() { format!("https://s3.{region}.amazonaws.com") } else { url.to_owned() };
+            let path = format!("{origin}/{bucket}/{key}");
+            let label = format!("S3 · {region} · {path}");
+            (path, "env:AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY", label)
+        } else {
+            if url.is_empty() || user.is_empty() || user.contains(':') { return Err(ADDRESS); }
+            args.extend(["--target", url, "--username", user]);
+            (url.to_owned(), "env:CN_WEBDAV_PASSWORD", format!("WebDAV · {url}"))
+        };
+        let mut hash = Sha256::new();
+        for (i, part) in args.iter().enumerate() {
+            if i > 0 { hash.update([0]); }
+            hash.update(part.as_bytes());
+        }
+        Ok(Target { id: format!("{:x}", hash.finalize()), label,
+            settings: Settings { provider: args[0].into(), path, enabled: true, credential_ref: credential_ref.into() } })
+    }
+
+    fn connect(&self) -> Result<Box<dyn RemoteVault>, &'static str> {
+        let [url, user, region, bucket, key, id, secret, password] = &self.values;
+        if secret.is_empty() || !(1..=cn_sync::MAX_PASSWORD_LEN).contains(&password.len()) { return Err(AUTH); }
+        if self.s3 {
+            let region = region.trim();
+            let origin = if url.trim().is_empty() { format!("https://s3.{region}.amazonaws.com") } else { url.trim().to_owned() };
+            let client = S3Client::with_roots(&origin, region, bucket.trim(), key.trim(), self.path_style,
+                id.clone(), secret.clone(), webpki_roots()).map_err(|_| ADDRESS)?;
+            Ok(Box::new(client))
+        } else {
+            let auth = WebDavAuth::basic(user.trim(), secret).map_err(|_| AUTH)?;
+            Ok(Box::new(WebDavClient::new(url.trim(), Some(auth)).map_err(|_| ADDRESS)?))
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    source: Source,
+    builtin: bool,
+    pins: Pins,
+    runtime: Arc<ProxyRuntime>,
+    generation: u64,
+    settings: dns::Settings,
+    settings_path: PathBuf,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Session {
+    fn matches(&self, source: &Source, runtime: &Arc<ProxyRuntime>, pins: &Pins, settings: &dns::Settings) -> bool {
+        self.source.0 == source.0 && Arc::ptr_eq(&self.source.1, &source.1) && Arc::ptr_eq(&self.runtime, runtime)
+            && self.generation == runtime.policy_generation() && self.pins.scope == pins.scope && &self.settings == settings
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        if self.cancelled.load(Ordering::Acquire) { return Err(STALE); }
+        self.pins.scope.check_source(&self.source.1)?;
+        self.pins.check_current()?;
+        if self.runtime.policy_generation() != self.generation || dns::Settings::read(&self.settings_path)? != self.settings {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+}
+
+struct Transaction {
+    session: Session,
+    store: Store,
+    before: Snapshot,
+    op: Operation,
+    target: Target,
+}
+
+// The core checks the scratch file for races. Also check the actual source
+// and baseline after GET, immediately before authorizing a conditional PUT.
+struct Checked<'a>(&'a dyn RemoteVault, &'a Transaction);
+
+impl RemoteVault for Checked<'_> {
+    fn get(&self) -> Result<Option<(Vec<u8>, Etag)>, SyncError> { self.0.get() }
+    fn put(&self, bytes: &[u8], expected: Option<Etag>) -> Result<Etag, SyncError> {
+        self.1.check().map_err(|_| SyncError::InvalidState)?;
+        self.0.put(bytes, expected)
+    }
+}
+
+pub(super) struct Candidate {
+    tx: Transaction,
+    next: Snapshot,
+}
+
+pub(super) enum Outcome {
+    Note(&'static str),
+    StagedPush(Arc<Candidate>, Arc<tempfile::TempDir>),
+    Preview(Arc<Candidate>, Review, String),
+}
+
+fn failure(error: SyncError) -> &'static str {
+    match error {
+        SyncError::Conflict => CONFLICT,
+        SyncError::Unauthorized | SyncError::HttpStatus(401 | 403) | SyncError::Vault(_) => AUTH,
+        SyncError::Io | SyncError::HttpStatus(408 | 429 | 500..=599) => NETWORK,
+        SyncError::InvalidState => STALE,
+        SyncError::InvalidProfile => INVALID,
+        SyncError::NotFound => "远端没有可拉取的对象，请核对目标。",
+        SyncError::Unversioned => "远端没有可靠的版本标记，已停止同步。",
+        _ => FAILED,
+    }
+}
+
+impl Transaction {
+    fn open(session: Session, target: Target, op: Operation) -> Result<Self, &'static str> {
+        let root = session.settings_path.parent().ok_or(FAILED)?;
+        let store = Store::open(root, &target.id)?;
+        let before = store.snapshot()?;
+        if session.source.0 != "clash" || (session.builtin && op == Operation::Push) { return Err(INVALID); }
+        if matches!(op, Operation::Push | Operation::Pull) {
+            feeds::explicit_rules(&session.source.1).map_err(|_| INVALID)?;
+        }
+        if session.pins.scope == store.scope && before.current.as_ref() != Some(&session.source.1) { return Err(STALE); }
+        session.check()?;
+        Ok(Self { session, store, before, op, target })
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        self.session.check()?;
+        if self.store.snapshot()? != self.before { return Err(STALE); }
+        Ok(())
+    }
+
+    fn offline(self) -> Result<Outcome, &'static str> {
+        let baseline = self.before.baseline.clone().ok_or(NO_COPY)?;
+        let next = match self.op {
+            Operation::Reopen => self.before.clone(),
+            Operation::Undo => {
+                let previous = self.before.previous.clone().ok_or(NO_COPY)?;
+                self.before.next(previous, baseline, self.before.current.clone())
+            }
+            _ => return Err(FAILED),
+        };
+        Candidate { tx: self, next }.preview()
+    }
+
+    fn transfer(self, remote: &dyn RemoteVault, password: &[u8]) -> Result<Outcome, &'static str> {
+        let selected = if self.session.builtin { self.before.current.as_ref() } else { Some(&self.session.source.1) };
+        let action = match self.op {
+            Operation::Push => Action::Push,
+            Operation::Pull | Operation::Compare => Action::Pull,
+            Operation::Inspect => Action::Inspect,
+            _ => return Err(FAILED),
+        };
+        // Only a read-only comparison may ignore the local baseline. It can
+        // neither promote a reused ETag nor issue a write.
+        let scratch = if self.op == Operation::Compare { self.store.scratch(None, None)? }
+            else { self.store.scratch(selected, self.before.baseline.as_ref())? };
+        let result = sync(&Checked(remote, &self), &scratch.path().join(PROFILE), self.target.settings.clone(),
+            password, action).map_err(failure)?;
+        self.check()?;
+        match result {
+            Status::Conflict => return Ok(Outcome::Note(CONFLICT)),
+            Status::LocalChanged => return Ok(Outcome::Note("本地有更改，远端未变。")),
+            Status::RemoteChanged => return Ok(Outcome::Note("远端有更改，请拉取并审阅。")),
+            Status::Unchanged if self.op == Operation::Inspect => return Ok(Outcome::Note("本地与远端无差异。")),
+            Status::Pushed | Status::Unchanged | Status::Pulled => (),
+        }
+        let (bytes, state) = Store::candidate(&scratch)?;
+        if self.op == Operation::Push && bytes != self.session.source.1 { return Err(STALE); }
+        let prior = if self.op == Operation::Push || bytes == self.session.source.1 { self.before.current.clone() }
+            else { Some(selected.unwrap_or(&self.session.source.1).clone()) };
+        let next = self.before.next(bytes, state, prior);
+        if self.op == Operation::Push {
+            let stage = Arc::new(self.store.prepare(&next)?);
+            return Ok(Outcome::StagedPush(Arc::new(Candidate { tx: self, next }), stage));
+        }
+        Candidate { tx: self, next }.preview()
+    }
+}
+
+impl Candidate {
+    fn preview(self) -> Result<Outcome, &'static str> {
+        let bytes = self.next.current.clone().ok_or(NO_COPY)?;
+        feeds::explicit_rules(&bytes).map_err(|_| INVALID)?;
+        let session = &self.tx.session;
+        let (config, ir) = session.settings.compose("clash", &bytes)?;
+        let pins = Pins::review(self.tx.store.scope.clone(), &ir)?;
+        let (source, diff) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
+        let mut report = format!("{} · 端口 {} · {}\n{}\n当前会话 SHA256 {:x}\n候选 SHA256 {:x}\n{diff}",
+            cn_client::routing_mode_slug(ir.mode), config.port, config.readback["allow-lan"], config.summary,
+            Sha256::digest(&*session.source.1), Sha256::digest(&*source.1));
+        if session.builtin {
+            if let Some(local) = self.tx.before.current.as_ref().filter(|v| *v != &session.source.1) {
+                let (_, saved_diff) = compare_source(&("clash", local.clone()), "clash", source.1.clone(), String::new())
+                    .map_err(|_| INVALID)?;
+                report.push_str(&format!("\n本机副本 SHA256 {:x} → 候选\n{saved_diff}", Sha256::digest(&**local)));
+            }
+        }
+        Ok(Outcome::Preview(Arc::new(self), Review { source, pins, pending_save: false }, report))
+    }
+
+    fn authorize(&self, review: &Review) -> Result<(), &'static str> {
+        if !matches!(self.tx.op, Operation::Pull | Operation::Undo | Operation::Reopen)
+            || review.pins.scope != self.tx.store.scope || review.source.0 != "clash"
+            || !Arc::ptr_eq(&review.source.1, self.next.current.as_ref().ok_or(STALE)?) { return Err(STALE); }
+        review.pins.check_current()
+    }
+
+    fn prepare(&self, review: &Review) -> Result<Prepared, &'static str> {
+        self.authorize(review)?;
+        self.tx.check()?;
+        let session = &self.tx.session;
+        let (config, ir) = session.settings.compose("clash", &review.source.1)?;
+        let choices = review.pins.for_review(&session.pins, &session.runtime, &ir)?;
+        let runtime = dns::local_runtime(&ir)?;
+        dns::Settings::restore_pins(&runtime, &choices)?;
+        if runtime.routing_mode() != ir.mode || runtime.manual_selections() != choices { return Err(FAILED); }
+        let stage = if self.tx.op == Operation::Reopen { None } else { Some(self.tx.store.prepare(&self.next)?) };
+        Ok(Prepared { replacement: dns::Replacement { runtime, config, settings: session.settings.clone() }, stage })
+    }
+
+    fn commit(&self, review: &Review, prepared: &Prepared) -> Result<(), &'static str> {
+        self.authorize(review)?;
+        if self.tx.op == Operation::Reopen { return self.tx.check(); }
+        self.tx.store.publish(&self.tx.before, &self.next, prepared.stage.as_ref().ok_or(STALE)?, || {
+            self.tx.session.check()?;
+            review.pins.check_current()
+        })
+    }
+}
+
+pub(super) struct Prepared {
+    replacement: dns::Replacement,
+    stage: Option<tempfile::TempDir>,
+}
+
+#[derive(Clone)]
+pub(super) enum Event {
+    Input(usize, Field), Provider(bool), PathStyle(bool), Clear,
+    Start(Operation), Retry,
+    Finished(Arc<()>, Result<Arc<Outcome>, &'static str>),
+    Confirm(Arc<()>), Prepared(Arc<()>, Result<Arc<Prepared>, &'static str>),
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("ProfileSync") }
 }
 
 #[derive(Default)]
 pub(super) struct Form {
-    pub fields: [String; 8],
-    pub s3: bool,
-    pub path_style: bool,
-    pub note: &'static str,
+    fields: Fields,
+    builtin: bool,
+    generated: bool,
+    note: &'static str,
+    retry: Option<Operation>,
+    pending: Option<(Arc<()>, Operation)>,
+    cancelled: Arc<AtomicBool>,
+    review: Option<(Arc<()>, Arc<Candidate>)>,
 }
-
-type Outcome = (&'static str, Option<PathBuf>);
 
 impl Form {
-    pub fn view(&self, ready: bool, yaml: bool) -> Element<'_, Message> {
-        let field = |index: usize, label: &'static str| {
-            column![caption(label), input(label, &self.fields[index]).secure(index >= 5)
-                .on_input(move |v| Message::SyncField(index, Field(v)))]
-        };
-        let provider = |s3| action(if s3 { "S3" } else { "WebDAV" },
-            if self.s3 == s3 { Tone::Primary } else { Tone::Panel },
-            (self.s3 != s3).then_some(Message::SyncProvider(s3)));
-        let mut content = column![
-            heading("PROFILE SYNC", "手动同步", 20),
-            caption("仅 Clash YAML · 本机私有副本为明文，远端加密。断开后可同步。"),
-            row![provider(false), provider(true)].spacing(8),
-            field(0, if self.s3 { "HTTPS 端点（可留空）" } else { "HTTPS 对象地址" }),
-        ];
-        if self.s3 {
-            content = content.push(row![field(2, "区域"), field(3, "存储桶")].spacing(8))
-                .push(field(4, "对象键"))
-                .push(action(if self.path_style { "路径式寻址 · 开" } else { "路径式寻址 · 关" },
-                    Tone::Panel, Some(Message::PathStyle(!self.path_style))))
-                .push(field(5, "Access Key ID"));
-        } else {
-            content = content.push(field(1, "WebDAV 用户名"));
-        }
-        panel(content.push(field(6, if self.s3 { "Secret Access Key" } else { "WebDAV 密码" }))
-            .push(field(7, "同步加密口令"))
-            .push(row![
-                action("副本状态", Tone::Panel, ready.then_some(Message::Sync("status"))),
-                action("推送当前配置", Tone::Panel, (ready && yaml).then_some(Message::Sync("push"))),
-                action("拉取并审阅", Tone::Panel, ready.then_some(Message::Sync("pull"))),
-            ].spacing(8)).push(caption(self.note)))
+    pub fn new(builtin: bool) -> Self { Self { builtin, ..Self::default() } }
+    pub fn reviewing(&self) -> bool { self.review.is_some() }
+    pub fn cancel_review(&mut self) {
+        if self.review.take().is_some() { self.note = "已取消，保留本地和原同步基线。"; }
     }
-
-    pub fn take_request(&mut self) -> Self {
-        self.note = "正在同步…";
-        let fields = std::array::from_fn(|i| if i < 5 {
-            self.fields[i].trim().to_owned()
-        } else {
-            std::mem::take(&mut self.fields[i])
-        });
-        Self { fields, s3: self.s3, path_style: self.path_style, note: "" }
+    pub fn applied(&mut self, draft: Option<&Draft>) {
+        self.builtin = false;
+        self.generated = matches!(draft, Some(Draft::Modules(_))) || (draft.is_some() && self.generated);
+        self.retry = None;
+        self.note = "";
     }
-
-    pub async fn run(self, op: &'static str, source: Option<Arc<Vec<u8>>>) -> Outcome {
-        self.execute(op, source).await.unwrap_or(("同步失败，请检查同目录 cn、权限、凭据及配置。", None))
+    fn reviewed(&self, nonce: &Arc<()>, review: &Review) -> Result<Arc<Candidate>, &'static str> {
+        let (token, candidate) = self.review.as_ref().ok_or(STALE)?;
+        if !Arc::ptr_eq(token, nonce) { return Err(STALE); }
+        candidate.authorize(review)?;
+        Ok(candidate.clone())
     }
-
-    async fn execute(self, op: &str, source: Option<Arc<Vec<u8>>>) -> Option<Outcome> {
-        let [url, user, region, bucket, key, id, secret, password] = &self.fields;
-        let bad_url = !url.is_empty() && (!url.starts_with("https://") || url.contains(['@', '?', '#', '\\']));
-        if bad_url || secret.is_empty() || password.is_empty()
-            || (self.s3 && (region.is_empty() || bucket.is_empty() || key.is_empty() || id.is_empty()))
-            || (!self.s3 && (url.is_empty() || user.is_empty() || user.contains(':')))
-        {
-            return Some(("请填写凭据和目标，地址不能含认证信息、查询或片段。", None));
+    fn finish(&mut self, nonce: &Arc<()>, result: Result<Arc<Outcome>, &'static str>) -> Option<Arc<Outcome>> {
+        let (token, op) = self.pending.as_ref()?;
+        if !Arc::ptr_eq(token, nonce) { return None; }
+        self.retry = matches!(result, Err(NETWORK)).then_some(*op);
+        self.pending = None;
+        match result {
+            Err(note) => { self.note = note; None }
+            Ok(reply) => Some(reply),
         }
-        let mut args = vec![if self.s3 { "s3" } else { "webdav" }];
-        if self.s3 {
-            args.extend(["--region", region, "--bucket", bucket, "--key", key]);
-            if !url.is_empty() { args.extend(["--endpoint", url]); }
-            if self.path_style { args.push("--path-style"); }
-        } else {
-            args.extend(["--target", url, "--username", user]);
-        }
-        let mut cmd = tokio::process::Command::new(std::env::current_exe().ok()?.with_file_name("cn"));
-        cmd.kill_on_drop(true).env_clear().env("CN_SYNC_PASSWORD", password);
-        if self.s3 {
-            cmd.env("AWS_ACCESS_KEY_ID", id).env("AWS_SECRET_ACCESS_KEY", secret);
-        } else {
-            cmd.env("CN_WEBDAV_PASSWORD", secret);
-        }
-        let hash = Sha256::digest(args.join("\0").as_bytes());
-        let dir = Appearance::path()?.with_file_name("sync").join(format!("{hash:x}"));
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
-        let meta = dir.symlink_metadata().ok()?;
-        if !dir.is_absolute() || !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
-            return None;
-        }
-        let path = dir.join("profile.yaml");
-        if let Some(bytes) = source {
-            let mut tmp = tempfile::NamedTempFile::new_in(&dir).ok()?;
-            tmp.write_all(bytes.as_slice()).ok()?;
-            tmp.persist(&path).ok()?;
-        }
-        cmd.args(["sync", args[0], op]).args(&args[1..]).arg("--profile").arg(&path);
-        let output = tokio::time::timeout(Duration::from_secs(60), cmd.output()).await.ok()?.ok()?;
-        if !output.status.success() {
-            let error = String::from_utf8_lossy(&output.stderr);
-            return (error.contains("sync conflict:") || error.contains("vault revision conflict"))
-                .then_some(("同步冲突，保留本地版本。远端冲突副本（如有）在私有目录 profile.remote-*.yaml。", None));
-        }
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-        let note = match result.get("status")?.as_str()? {
-            "unchanged" if op == "pull" => return Some(("副本已是最新，请审阅后应用。", Some(path))),
-            "unchanged" => "无变更",
-            "local_changed" => "私有副本已变更",
-            "remote_changed" => "远端已变更",
-            "conflict" => "双方有冲突，未覆盖。",
-            "pushed" => "已加密推送",
-            "pulled" if op == "pull" => return Some(("已拉取，待审阅配置差异。尚未应用。", Some(path))),
-            _ => return None,
-        };
-        Some((note, None))
     }
 }
+
+async fn run(session: Session, fields: Fields, op: Operation) -> Result<Arc<Outcome>, &'static str> {
+    // RemoteVault builds a private runtime, including for retries. A Tokio
+    // blocking task still has an entered runtime, so use a plain worker.
+    let (send, recv) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let run = || {
+            let tx = Transaction::open(session, fields.target()?, op)?;
+            if op.offline() { return tx.offline(); }
+            tx.transfer(&*fields.connect()?, fields.values[7].as_bytes())
+        };
+        let _ = send.send(run().map(Arc::new));
+    }).map_err(|_| FAILED)?;
+    recv.await.map_err(|_| FAILED)?
+}
+
+#[path = "sync_ui.rs"]
+mod ui;
