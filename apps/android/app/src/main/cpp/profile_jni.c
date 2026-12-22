@@ -257,6 +257,10 @@ JNIEXPORT jbyteArray JNICALL METHOD(snapshot)(JNIEnv *env, jobject self, jlong h
 JNIEXPORT jbyteArray JNICALL METHOD(observed)(JNIEnv *env, jobject self, jlong h, jlong id) {
     return id > 0 ? result(env, cn_tun_trace_json(h, NULL, 0, 0, id)) : NULL;
 }
+JNIEXPORT jint JNICALL METHOD(healthProbes)(JNIEnv *env, jobject self, jlong h, jboolean local, jboolean enabled) {
+    return local ? (jint)cn_runtime_set_health_probes((CNRuntimeHandle *)(intptr_t)h, enabled ? 1u : 0u)
+                 : cn_tun_set_health_probes((CNTunHandle)h, enabled ? 1u : 0u);
+}
 JNIEXPORT jint JNICALL METHOD(setRequestCapture)(JNIEnv *env, jobject self, jlong h, jboolean enabled) {
     return cn_tun_set_request_capture((CNTunHandle)h, enabled ? 1u : 0u);
 }
@@ -301,6 +305,18 @@ JNIEXPORT jbyteArray JNICALL METHOD(localRewrite)(JNIEnv *env, jobject self, jlo
     release(env, dir);
     release(env, op);
     return result(env, json);
+}
+// Validate the composed profile and every pin before accepting a subscription. A NULL
+// bound_port instructs the core not to bind a listener. No TUN or Android grant is used.
+JNIEXPORT jboolean JNICALL METHOD(validateSubscription)(JNIEnv *env, jobject self, jint format,
+                                                        jbyteArray profile, jboolean dns, jbyteArray selections) {
+    Bytes bytes = borrow(env, profile, CN_MAX_PROFILE_BYTES);
+    Bytes saved = bytes.ptr ? borrow(env, selections, 65536) : (Bytes){0};
+    CNRuntimeHandle *handle = bytes.ptr && (!selections || saved.ptr) ? cn_runtime_open_with_selections(
+        format, bytes.ptr, bytes.len, NULL, 0, dns, 0, NULL, saved.ptr, saved.len) : NULL;
+    release(env, saved);
+    release(env, bytes);
+    return handle && cn_runtime_close(&handle) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 JNIEXPORT jlong JNICALL METHOD(localOpen)(JNIEnv *env, jobject self, jint format, jbyteArray profile,
                                           jboolean dnsEnabled, jint listenPort, jbyteArray selections) {

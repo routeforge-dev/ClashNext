@@ -80,6 +80,15 @@ class MainActivity : ComponentActivity() {
         if (intent.action == OPEN_ROUTING) routingRequested = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        inspector.subscriptions.resume()
+    }
+
+    override fun onPause() {
+        inspector.subscriptions.pause()
+        super.onPause()
+    }
     override fun onStop() {
         if (!isChangingConfigurations) inspector.stopLocal()
         super.onStop()
@@ -344,6 +353,9 @@ private val Phase.label: String get() = when (this) {
     inspector.selectionPreview?.let { SelectionConfirmation(it, inspector) }
     androidx.activity.compose.BackHandler(enabled = page == Page.More) { page = Page.Profile }
     val session = Tunnel.session
+    LaunchedEffect(session, vpn.phase) {
+        if (session != null && vpn.phase == Phase.Live) inspector.subscriptions.connected(session)
+    }
     val command: (Command) -> Unit = { session?.commands?.offer(it) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -373,10 +385,14 @@ private val Phase.label: String get() = when (this) {
                             Connections(vpn, command)
                         }
                         Page.Profile -> Panel("本地配置", "LOCAL PROFILE") {
-                            Action("工具与设置") { page = Page.More }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Action("工具与设置", Modifier.weight(1f)) { page = Page.More }
+                                SubscriptionEntry(inspector, vpn, Modifier.weight(1f))
+                            }
                             Text(inspector.feedback)
                             inspector.profile?.let { profile ->
-                                Text(listOf("Clash YAML", "Surge conf", "sing-box JSON")[profile.format])
+                                Text(profileFormats[profile.format])
+                                inspector.subscriptions.sources.find { it.id == profile.sourceId }?.let { Reading("当前来源 / ${it.title}") }
                                 Reading("节点 ${profile.counts.field("nodes")} · 策略组 ${profile.counts.field("groups")} · 规则 ${profile.counts.field("rules")}")
                                 if (session != null && session.local && vpn.phase == Phase.Live && !session.stopping &&
                                     session.profile === profile && profile.format == 0 && !profile.sampleOnly && profile.sourceId != null) {
@@ -965,7 +981,9 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Action(if (profile == null) "导入配置" else "节点 / ${profile.countValue("nodes") ?: "未采样"}",
                     Modifier.weight(1f), onClick = openProfile)
-                Action("订阅 / 未采样", Modifier.weight(1f), enabled = false, onClick = {})
+                val subscriptions = inspector.subscriptions
+                Action("订阅 / ${if (subscriptions.ready) subscriptions.sources.size.toString() else "未读取"}",
+                    Modifier.weight(1f), onClick = openProfile)
             }
             HorizontalDivider(color = colors.outlineVariant)
             val mode = if (snapshot == null) "未运行" else vpn.liveMode ?: "未采样"
@@ -1537,7 +1555,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     }
 }
 
-@Composable private fun Diff(d: JSONObject) {
+@Composable internal fun Diff(d: JSONObject) {
     SectionTitle("导入前差异预览", "IMPORT DIFF")
     Reading("模式 ${d.field("old_mode")} → ${d.field("new_mode")}")
     for (change in settingChanges(d)) Reading(change)

@@ -77,7 +77,7 @@ private fun decodeMembers(data: ByteArray): Map<String, String> = buildMap {
     }
 }
 
-private fun File.privateInput(): java.io.FileInputStream? {
+internal fun File.privateInput(): java.io.FileInputStream? {
     val fd = try { Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0) }
     catch (error: ErrnoException) {
         if (error.errno == OsConstants.ENOENT) return null
@@ -93,7 +93,7 @@ private fun File.privateInput(): java.io.FileInputStream? {
     }
 }
 
-private fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) {
+internal fun File.replacePrivate(data: ByteArray, validate: () -> Unit = {}) {
     val temp = File.createTempFile("runtime-", ".tmp", parentFile)
     try {
         temp.outputStream().use { out ->

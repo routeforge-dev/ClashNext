@@ -38,6 +38,7 @@ internal class RequestRecord(
     val download: Long,
     val rule: String?,
     val chain: String?,
+    val reason: String?,
 ) {
     val kind = when {
         status == null -> RequestStatus.Unknown
@@ -74,6 +75,28 @@ private fun JSONObject.counter(key: String): Long? = when (val value = opt(key))
     else -> null
 }
 
+private fun requestReason(status: Int?, failure: Any?): String? = when (status) {
+    400 -> "请求无效"
+    401 -> "需要认证"
+    403 -> "拒绝访问"
+    404 -> "未找到"
+    429 -> "请求过多"
+    500 -> "服务端错误"
+    502 -> "网关错误"
+    503 -> "服务暂不可用"
+    504 -> "网关超时"
+    null -> when (failure) {
+        "upstream_reset" -> "上游连接重置"
+        "upstream_timeout" -> "上游连接超时"
+        "upstream_io" -> "上游传输错误"
+        else -> null
+    }
+    else -> when (status) {
+        in 400..499 -> "客户端请求错误"
+        in 500..599 -> "服务端错误"
+        else -> null
+    }
+}
 internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     if (rows == null || rows.length() == 0) return emptyList()
     return buildList {
@@ -84,11 +107,12 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
                 "https" -> RequestProtocol.HTTPS
                 else -> continue
             }
+            val status = row.counter("status")?.takeIf { it in 100L..999L }?.toInt()
             add(RequestRecord(row.counter("seq") ?: continue, row.counter("connection_id") ?: continue, protocol,
-                (row.opt("method") as? String)?.takeIf(methods::contains),
-                row.counter("status")?.takeIf { it in 100L..999L }?.toInt(),
+                (row.opt("method") as? String)?.takeIf(methods::contains), status,
                 row.counter("upload") ?: continue, row.counter("download") ?: continue,
-                (row.opt("rule") as? String)?.takeIf(ruleLabel::matches), row.optJSONArray("chains")?.policyChain()))
+                (row.opt("rule") as? String)?.takeIf(ruleLabel::matches), row.optJSONArray("chains")?.policyChain(),
+                requestReason(status, if (row.isNull("status")) row.opt("failure") else null)))
         }
     }
 }
@@ -167,6 +191,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Panel("请求详情 / 连接 #${detail.connection}", "REQUEST DETAILS") {
                 Text(detail.summary)
+                detail.reason?.let { Reading("原因 / $it") }
                 Reading("连接上传 ${detail.upload} B / 下载 ${detail.download} B")
                 Reading("规则 / ${detail.rule ?: "未观测"}")
                 Reading("策略链（叶子在前） / ${detail.chain ?: "未观测"}")
