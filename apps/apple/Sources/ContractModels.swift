@@ -160,6 +160,7 @@ struct RuntimeCapabilities: Codable, Sendable, Equatable {
     }
     let takeover: Takeover
     let requests, modules, rewrite, scripts, mitm, subscriptions, traffic_history, path_probe: Bool
+    let health_probes: Bool?
 }
 
 struct TakeoverSnapshotV2: Codable, Sendable, Equatable {
@@ -280,12 +281,13 @@ struct RequestSummaryV2: Decodable, Sendable, Equatable, Identifiable {
         case observed = "已观测", error = "HTTP 错误", unknown = "未观测"
     }
     private enum CodingKeys: String, CodingKey {
-        case seq, unix_ms, connection_id, scheme = "protocol", method, status, upload, download, rule, chains
+        case seq, unix_ms, connection_id, scheme = "protocol", method, status, failure, upload, download, rule, chains
     }
     let seq, unix_ms, connection_id, upload, download: UInt64
     let scheme: Scheme
     let method: String?
     let status: UInt16?
+    let failureReason: String?
     let rule: String?
     let chains: [String]
 
@@ -313,6 +315,30 @@ struct RequestSummaryV2: Decodable, Sendable, Equatable, Identifiable {
         default: method = nil
         }
         status = try data.decodeIfPresent(UInt16.self, forKey: .status)
+        if let status {
+            failureReason = switch status {
+            case 400: "请求无效"
+            case 401: "需要认证"
+            case 403: "拒绝访问"
+            case 404: "未找到"
+            case 429: "请求过多"
+            case 500: "服务端错误"
+            case 502: "网关错误"
+            case 503: "服务暂不可用"
+            case 504: "网关超时"
+            case 400...499: "客户端请求错误"
+            case 500...599: "服务端错误"
+            default: nil
+            }
+        } else {
+            // An absent status is not an error. Only retain a known transport category.
+            failureReason = switch try? data.decode(String.self, forKey: .failure) {
+            case "upstream_reset": "上游连接重置"
+            case "upstream_timeout": "上游连接超时"
+            case "upstream_io": "上游传输错误"
+            default: nil
+            }
+        }
         let label = try data.decode(String.self, forKey: .rule)
         rule = Self.safeRule(label) ? label : nil
         let path = try data.decode([String].self, forKey: .chains)
@@ -370,6 +396,7 @@ struct RuntimeSnapshotV2: Decodable, Sendable, Equatable {
     var requests: [RequestSummaryV2]?
     let events: [RuntimeEventV2]
     var captureTicket: UUID?
+    var healthTicket: UUID?
 
     var captureEnabled: Bool? {
         guard captureTicket != nil, schema_version == 3, routingMode != nil else { return nil }

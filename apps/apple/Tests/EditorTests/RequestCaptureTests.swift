@@ -33,6 +33,7 @@ final class RequestCaptureTests: XCTestCase {
         XCTAssertEqual(row.method, "GET")
         XCTAssertEqual(row.scheme, .http)
         XCTAssertEqual(row.status, 404)
+        XCTAssertEqual(row.failureReason, "未找到")
         XCTAssertEqual(row.outcome, .error)
         XCTAssertGreaterThan(row.connection_id, 0)
         XCTAssertGreaterThan(row.upload, 0)
@@ -126,12 +127,37 @@ final class RequestCaptureTests: XCTestCase {
         XCTAssertTrue(rows[3].chains.isEmpty)
         XCTAssertEqual(rows[1].chains, ["NODE-0123abcd", "GROUP-abcdef09"])
         XCTAssertEqual(rows[1].statusLabel, "400 · HTTP 错误")
+        XCTAssertEqual(rows[1].failureReason, "请求无效")
+        XCTAssertNil(rows[0].failureReason)
+        XCTAssertNil(rows[2].failureReason)
         XCTAssertEqual(rows[2].statusLabel, "未观测")
         XCTAssertEqual(RequestFilter(outcome: .observed).recent(rows).map(\.id), [1])
         XCTAssertEqual(RequestFilter(outcome: .unknown).recent(rows).map(\.id), [4, 3])
         XCTAssertEqual(RequestFilter(scheme: .http, outcome: .error).recent(rows).map(\.id), [2])
         XCTAssertEqual(RequestFilter(scheme: .https, outcome: .unknown).recent(rows).map(\.id), [3])
         XCTAssertTrue(RequestFilter(scheme: .https, outcome: .error).recent(rows).isEmpty)
+    }
+
+    func testFailureDetailsRequireWhitelistedTransportCodeAndRespectHTTPStatus() throws {
+        func request(_ failure: String, status: UInt16? = nil) throws -> RequestSummaryV2 {
+            var fields: [String: Any] = ["seq": 1, "unix_ms": 1, "connection_id": 10, "protocol": "http",
+                                         "upload": 2, "download": 0, "rule": "DIRECT", "chains": [], "failure": failure]
+            fields["status"] = status
+            return try JSONDecoder().decode(RequestSummaryV2.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let unknown = try request("upstream_reset:private-test.invalid")
+        XCTAssertNil(unknown.failureReason)
+        XCTAssertFalse(String(reflecting: unknown).contains("private-test"))
+        let reset = try request("upstream_reset")
+        XCTAssertEqual(reset.failureReason, "上游连接重置")
+        XCTAssertEqual(RequestFilter(outcome: .unknown).recent([reset]), [reset])
+        XCTAssertTrue(RequestFilter(outcome: .error).recent([reset]).isEmpty)
+        XCTAssertEqual(try request("upstream_timeout").failureReason, "上游连接超时")
+        XCTAssertEqual(try request("upstream_io").failureReason, "上游传输错误")
+        XCTAssertNil(try request("upstream_io", status: 200).failureReason)
+        XCTAssertEqual(try request("upstream_io", status: 504).failureReason, "网关超时")
+        XCTAssertEqual(try request("", status: 418).failureReason, "客户端请求错误")
+        XCTAssertEqual(try request("", status: 501).failureReason, "服务端错误")
     }
 
     private static let response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

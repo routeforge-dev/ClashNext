@@ -1186,6 +1186,7 @@ struct ProfileControlPlaneView: View {
     @State private var saveSession: UUID?
     @State private var confirmSave = false
     @State private var modulesOpen = false
+    @State private var subscriptionsOpen = false
 
     var body: some View {
         InstrumentPlane {
@@ -1226,6 +1227,12 @@ struct ProfileControlPlaneView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(!store.canImportProfile)
                 .accessibilityIdentifier("load-sample-profile")
+
+                Button { subscriptionsOpen = true } label: {
+                    Label("配置订阅 / \(store.subscriptions.sources.count)", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(InstrumentButtonStyle())
+                .accessibilityIdentifier("profile-subscriptions")
             }
             if store.currentProfile != nil && store.offlineForEditing && store.pendingReplacementProfile == nil {
                 Button {
@@ -1274,6 +1281,7 @@ struct ProfileControlPlaneView: View {
             }
         }
         .sheet(isPresented: $modulesOpen) { LocalModuleEditor(store: store).id(store.sessionRevision) }
+        .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
     }
 }
 

@@ -32,6 +32,7 @@ enum LocalRewrite {
 actor LocalRuntimeDriver {
     private var handleAddr: UInt = 0
     private var captureTicket = UUID()
+    private var healthTicket = UUID()
     // Captured with this listener's source, never the synthesized runtime YAML or the UI's next selection.
     private var rewriteLibrary: LocalModules?
 
@@ -73,6 +74,7 @@ actor LocalRuntimeDriver {
         guard let opened else { return nil }
         handleAddr = UInt(bitPattern: opened)
         captureTicket = UUID()
+        healthTicket = UUID()
         guard port != 0, requestedPort == 0 || port == requestedPort else {
             close()
             return nil
@@ -100,6 +102,7 @@ actor LocalRuntimeDriver {
         guard rc == 0 else { return false }
         rewriteLibrary = modules
         captureTicket = UUID()
+        healthTicket = UUID()
         return true
     }
 
@@ -185,6 +188,25 @@ actor LocalRuntimeDriver {
         _ = cn_runtime_set_request_capture(handle, 0)
     }
 
+    func setHealthProbes(_ enabled: Bool, ticket: UUID) -> (accepted: Bool, live: RuntimeSnapshotV2?) {
+        guard healthTicket == ticket, let handle = OpaquePointer(bitPattern: handleAddr) else { return (false, nil) }
+        healthTicket = UUID()
+        let accepted = cn_runtime_set_health_probes(handle, enabled ? 1 : 0) == 0
+        let live = snapshot()
+        if enabled && (!accepted || live?.capabilities?.health_probes != true) {
+            // Never leave an unconfirmed outbound probe grant in place.
+            _ = cn_runtime_set_health_probes(handle, 0)
+            return (false, snapshot())
+        }
+        return (accepted, live)
+    }
+
+    func endHealthProbes() {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return }
+        healthTicket = UUID()
+        _ = cn_runtime_set_health_probes(handle, 0)
+    }
+
     func snapshot() -> RuntimeSnapshotV2? {
         guard let handle = OpaquePointer(bitPattern: handleAddr),
               let raw = cn_runtime_snapshot_json(handle) else {
@@ -194,6 +216,7 @@ actor LocalRuntimeDriver {
         let data = Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none)
         var live = try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: data)
         live?.captureTicket = captureTicket
+        live?.healthTicket = healthTicket
         return live
     }
 
@@ -481,6 +504,7 @@ final class ClashNextStore {
     private static let sourceLimit = 256 * 1024
 
     private let managedCopy: ManagedClashCopy
+    let subscriptions: ProfileSubscriptions
     // Re-render against the unmodified input, never a previous render of the same collection.
     private var moduleBase: Data?
     private var pendingModule: (library: LocalModules, review: LocalModules.Review)?
@@ -633,10 +657,13 @@ final class ClashNextStore {
     private(set) var nextConnectionMode: RoutingModeOption?
     var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover && !changingCapture }
 
-    init(managedRoot: URL? = nil, preferencesFile: URL? = nil, defaults: UserDefaults = .standard) {
+    init(managedRoot: URL? = nil, preferencesFile: URL? = nil, defaults: UserDefaults = .standard,
+         subscriptions: ProfileSubscriptions? = nil) {
         self.defaults = defaults
         takeoverMethod = TakeoverMethod(rawValue: defaults.string(forKey: "client.takeover") ?? "") ?? .localPort
-        managedCopy = ManagedClashCopy(root: managedRoot)
+        let copy = ManagedClashCopy(root: managedRoot)
+        managedCopy = copy
+        self.subscriptions = subscriptions ?? ProfileSubscriptions.host(copy: copy)
         preferences = (preferencesFile ?? (try? RuntimePreferences.appFile())).map { RuntimePreferences(file: $0) }
         if let preferences, let saved = try? preferences.load() {
             savedSettings = saved
@@ -1103,6 +1130,37 @@ final class ClashNextStore {
     @ObservationIgnored private var pollSequence: UInt64 = 0
     private(set) var changingCapture = false
     private(set) var captureFeedback: String?
+    private(set) var probeFeedback: String?
+
+    var localHealthProbes: Bool? {
+        guard isLocalRuntimeRunning, takeoverMethod != .tun,
+              vpnStatus == nil || vpnStatus == .disconnected || vpnStatus == .invalid,
+              let snapshot, snapshot.healthTicket != nil, snapshot.routingMode != nil,
+              snapshot.takeover.proxy_listening, snapshot.takeover.listen_addr == "127.0.0.1:\(localProxyPort)" else { return nil }
+        return snapshot.capabilities?.health_probes
+    }
+
+    var canChangeProbes: Bool {
+        canQueryDNS && !changingCapture && localHealthProbes != nil && (profileReadyToStart || localHealthProbes == true)
+    }
+
+    func setHealthProbes(_ enabled: Bool, ticket: UUID) async {
+        guard canChangeProbes, snapshot?.healthTicket == ticket, localHealthProbes == !enabled,
+              !enabled || !Task.isCancelled else { return }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        probeFeedback = nil
+        snapshotRevision &+= 1
+        let revision = snapshotRevision
+        let result = await localDriver.setHealthProbes(enabled, ticket: ticket)
+        guard revision == snapshotRevision, isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
+        snapshotRevision &+= 1
+        snapshot = result.live
+        if !result.accepted || localHealthProbes != enabled {
+            probeFeedback = enabled ? "未能确认开启。请检查本次连接是否有可测速的自动组。" : "未能确认停止，请重试或断开连接。"
+            if result.live == nil { await refreshLiveSnapshot() }
+        }
+    }
 
     var canChangeCapture: Bool {
         !changingCapture && canQueryDNS && snapshot?.captureEnabled != nil
@@ -1346,6 +1404,7 @@ final class ClashNextStore {
         dnsLookup.invalidate()
         changingCapture = false
         captureFeedback = nil
+        probeFeedback = nil
         captureObserver = UUID()
         snapshotRevision &+= 1
         snapshot = nil
@@ -1374,6 +1433,87 @@ final class ClashNextStore {
             pollTask = nil
             snapshot = nil
         }
+    }
+
+    // MARK: - HTTPS subscriptions
+
+    var canReviewSubscription: Bool {
+        canOpenManaged && !changingTakeover && !changingCapture && !isSystemTunnelConnected
+    }
+
+    func subscriptionInSession(_ source: SubscriptionSource) -> Bool {
+        currentSourceID == source.selectionID && currentProfile?.report.profile_id == source.confirmed?.digest
+    }
+
+    func subscriptionInTunnel(_ source: SubscriptionSource) -> Bool {
+        let proto = installedTunnelManager?.protocolConfiguration as? NETunnelProviderProtocol
+        return isSystemTunnelConnected && installedSelectionSourceID == source.selectionID
+            && source.confirmed != nil && proto?.providerConfiguration?["profileID"] as? String == source.confirmed?.digest
+    }
+
+    private var subscriptionOffline: Bool {
+        offlineForEditing && !savingOnDemand && !changingTakeover && !changingCapture && !isSystemTunnelConnected
+    }
+
+    func reviewSubscription(_ choice: ProfileSubscriptions.Choice) async throws -> SubscriptionReview {
+        guard canReviewSubscription, subscriptions.current(choice), let preferences else { throw SubscriptionProblem.stale }
+        let session = sessionRevision, method = takeoverMethod, temporary = nextConnectionMode, base = currentProfile
+        let connectionRevision = snapshotRevision
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        let review = try await Task.detached(priority: .userInitiated) {
+            try SubscriptionReview.prepare(choice, session: session, connectionRevision: connectionRevision, base: base, method: method,
+                                           temporaryMode: temporary, preferences: preferences)
+        }.value
+        guard !Task.isCancelled, subscriptionOffline, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
+        return review
+    }
+
+    private func subscriptionMatches(_ review: SubscriptionReview) -> Bool {
+        subscriptions.current(review.choice) && review.session == sessionRevision
+            && review.connectionRevision == snapshotRevision
+            && review.method == takeoverMethod && review.temporaryMode == nextConnectionMode
+    }
+
+    func resetSubscriptionSelections(_ review: SubscriptionReview) async throws {
+        guard review.requiresSelectionReset, canReviewSubscription, subscriptionMatches(review),
+              !Task.isCancelled, let preferences else { throw SubscriptionProblem.stale }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        let record = try await Task.detached(priority: .userInitiated) {
+            try PolicySelections(preferences: preferences, sourceID: review.choice.source.selectionID)
+                .save([:], replacing: review.selections)
+        }.value
+        if record.sourceID == selectionSourceID { displaySelections(record) }
+    }
+
+    func confirmSubscription(_ review: SubscriptionReview) async throws {
+        guard !review.requiresSelectionReset, canReviewSubscription, subscriptionMatches(review),
+              !Task.isCancelled, let preferences else { throw SubscriptionProblem.stale }
+        isCheckingProfile = true
+        defer { isCheckingProfile = false }
+        let staged = try await Task.detached(priority: .userInitiated) {
+            try review.stage(preferences: preferences)
+        }.value
+        let choice = review.choice
+        do {
+            guard !Task.isCancelled, subscriptionOffline, subscriptionMatches(review) else { throw SubscriptionProblem.stale }
+            // No suspension from the final ticket/connection check through the index and session swap.
+            try subscriptions.publish(choice, staged: staged)
+        } catch RuntimePreferences.Failure.unconfirmed {
+            // A rename may have completed before readback failed. Do not delete a possibly indexed file.
+            throw SubscriptionProblem.storage
+        } catch {
+            if let staged { try? choice.archive.delete(staged, source: choice.source.id) }
+            throw error
+        }
+        lastProfileDiff = review.diff
+        syncIdentity = "subscription:" + choice.source.id.uuidString
+        installProfile(review.profile, sourceID: choice.source.selectionID, managedRevision: nil,
+                       derivedSample: false, saved: review.selections)
+        errorBanner = nil
+        statusBanner = "已离线应用\(choice.source.title)，未更改系统隧道。"
+        await runTrace()
     }
 
     // MARK: - Profile Import, Sample Subscription & Diff Preview
@@ -1628,6 +1768,15 @@ final class ClashNextStore {
                 errorBanner = "无法确认新配置的策略组选择，请检查后重连。"
             }
         }
+        installProfile(profile, sourceID: sourceID, managedRevision: managedRevision,
+                       derivedSample: derivedSample, saved: saved)
+        await runTrace()
+        return true
+    }
+
+    private func installProfile(_ profile: InspectedProfile, sourceID: String, managedRevision: String?,
+                                derivedSample: Bool, saved: PolicySelections.Snapshot?) {
+        let previousCnrb = currentProfile?.compiledCnrbPath
         dnsLookup.invalidate()
         syncReview = nil
         syncMessage = nil
@@ -1641,8 +1790,6 @@ final class ClashNextStore {
         if let previousCnrb, previousCnrb != profile.compiledCnrbPath {
             try? FileManager.default.removeItem(atPath: previousCnrb)
         }
-        await runTrace()
-        return true
     }
 
     private func makeCnrbFileURL(label: String) -> URL {
@@ -2206,6 +2353,9 @@ final class ClashNextStore {
         tunnelConnectedDate = connectedDate
         if vpnStatus != previousStatus {
             tunnelLoaded = nil
+            if isLocalRuntimeRunning && (vpnStatus == .connecting || vpnStatus == .reasserting || isSystemTunnelConnected) {
+                Task { await localDriver.endHealthProbes() }
+            }
             if previousStatus == .connected || isSystemTunnelConnected {
                 resetModeSession()
                 if isSystemTunnelConnected && isLocalRuntimeRunning {
