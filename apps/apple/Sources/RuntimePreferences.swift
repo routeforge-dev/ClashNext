@@ -412,7 +412,27 @@ struct RuntimePreferences: Sendable {
         }
     }
 
-    fileprivate func replace(_ data: Data, expected: Contents, readBack: () throws -> Contents) throws -> Data {
+    // Earlier sync records used the default file mode inside a 0700 directory.
+    func syncBaseline() throws -> Data? {
+        switch try readFile() {
+        case .missing: return nil
+        case .bytes(let data): return data
+        case .damaged: throw Failure.invalid
+        }
+    }
+
+    func publishSyncBaseline(_ data: Data, previous: Data?, validate: () throws -> Void) throws {
+        guard !data.isEmpty, data.count <= 65536 else { throw Failure.invalid }
+        // The caller installs the validated session synchronously after rename. Nothing
+        // may throw after that commit point, not even an inconclusive readback.
+        _ = try replace(data, expected: previous.map(Contents.bytes) ?? .missing, verifyReadback: false) {
+            try validate()
+            return try readFile()
+        }
+    }
+
+    fileprivate func replace(_ data: Data, expected: Contents, verifyReadback: Bool = true,
+                             readBack: () throws -> Contents) throws -> Data {
         guard isLocal else { throw Failure.invalid }
         var directory = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -440,7 +460,9 @@ struct RuntimePreferences: Sendable {
         try output.write(contentsOf: data)
         try output.synchronize()
         try output.close()
+        if !verifyReadback { guard try readBack() == expected else { throw Failure.conflict } }
         guard Darwin.rename(temporary.path, file.path) == 0 else { throw Failure.invalid }
+        if !verifyReadback { return data }
         guard case let .bytes(confirmed)? = try? readBack(), confirmed == data else { throw Failure.unconfirmed }
         return confirmed
     }
