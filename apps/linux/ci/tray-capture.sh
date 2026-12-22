@@ -493,7 +493,10 @@ click_label 移除订阅
 # The first glyph of 取消移除 may merge into the button border. The suffix
 # identifies the same control; verify the adjacent destructive action on disk.
 click_label 消移除 0 96 确认移除
-expect_text 已移除
+# OCR joins the start of the receipt to the adjacent navigation button.
+# Verify its session outcome, the missing row and the actual cache removal.
+expect_text 会话未变
+[[ $text != *刷新订阅* && $text != *审阅已确认版* ]]
 test ! -e "$cache"
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"
 cmp "$managed/last-applied.yaml" "$work/before-modules.yaml"
