@@ -31,6 +31,7 @@ enum LocalRewrite {
 
 actor LocalRuntimeDriver {
     private var handleAddr: UInt = 0
+    private var captureTicket = UUID()
     // Captured with this listener's source, never the synthesized runtime YAML or the UI's next selection.
     private var rewriteLibrary: LocalModules?
 
@@ -71,6 +72,7 @@ actor LocalRuntimeDriver {
         }
         guard let opened else { return nil }
         handleAddr = UInt(bitPattern: opened)
+        captureTicket = UUID()
         guard port != 0, requestedPort == 0 || port == requestedPort else {
             close()
             return nil
@@ -97,6 +99,7 @@ actor LocalRuntimeDriver {
         }
         guard rc == 0 else { return false }
         rewriteLibrary = modules
+        captureTicket = UUID()
         return true
     }
 
@@ -168,14 +171,30 @@ actor LocalRuntimeDriver {
         return rc == 0
     }
 
+    // Check and consume the ticket on the same actor turn as the FFI call.
+    func setRequestCapture(_ enabled: Bool, ticket: UUID) -> RuntimeSnapshotV2? {
+        guard ticket == captureTicket, let handle = OpaquePointer(bitPattern: handleAddr),
+              cn_runtime_set_request_capture(handle, enabled ? 1 : 0) == 0 else { return nil }
+        captureTicket = UUID()
+        return snapshot()
+    }
+
+    func endRequestCapture() {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return }
+        captureTicket = UUID()
+        _ = cn_runtime_set_request_capture(handle, 0)
+    }
+
     func snapshot() -> RuntimeSnapshotV2? {
         guard let handle = OpaquePointer(bitPattern: handleAddr),
               let raw = cn_runtime_snapshot_json(handle) else {
             return nil
         }
         defer { cn_json_free(raw) }
-        let data = Data(bytes: raw, count: strlen(raw))
-        return try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: data)
+        let data = Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none)
+        var live = try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: data)
+        live?.captureTicket = captureTicket
+        return live
     }
 
     func trace(target: String, port: UInt16, udp: Bool, connectionID: UInt64) -> RouteTraceV2? {
@@ -612,7 +631,7 @@ final class ClashNextStore {
         }
     }
     private(set) var nextConnectionMode: RoutingModeOption?
-    var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover }
+    var canEditMode: Bool { profileReadyToStart && !isLocalRuntimeBusy && !isTunnelBusy && !changingTakeover && !changingCapture }
 
     init(managedRoot: URL? = nil, preferencesFile: URL? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -1080,6 +1099,38 @@ final class ClashNextStore {
     }
     private(set) var snapshot: RuntimeSnapshotV2?
     private(set) var lastMemoryTrimSummary: String?
+    @ObservationIgnored private var captureObserver = UUID()
+    @ObservationIgnored private var pollSequence: UInt64 = 0
+    private(set) var changingCapture = false
+    private(set) var captureFeedback: String?
+
+    var canChangeCapture: Bool {
+        !changingCapture && canQueryDNS && snapshot?.captureEnabled != nil
+    }
+
+    func setRequestCapture(_ enabled: Bool, ticket: UUID) async {
+        guard canChangeCapture, snapshot?.captureTicket == ticket, snapshot?.captureEnabled == !enabled,
+              !enabled || !Task.isCancelled else { return }
+        changingCapture = true
+        captureFeedback = nil
+        snapshotRevision &+= 1
+        let revision = snapshotRevision
+        let tunnel = isSystemTunnelConnected
+        snapshot?.requests = nil
+        let live: RuntimeSnapshotV2?
+        if tunnel {
+            live = await tunnelSnapshot(TunnelRequestCapture.message(observer: captureObserver, ticket: ticket, enabled: enabled))
+        } else {
+            live = await localDriver.setRequestCapture(enabled, ticket: ticket)
+        }
+        guard revision == snapshotRevision, tunnel == isSystemTunnelConnected else { return }
+        changingCapture = false
+        snapshot = live
+        if live?.captureEnabled != enabled {
+            captureFeedback = enabled ? "未能确认开启，请核对当前连接后重试。" : "未能确认停止，请重试或断开连接。"
+            if live == nil { await refreshLiveSnapshot() }
+        }
+    }
 
     let dnsLookup = DNSLookup()
     @ObservationIgnored private var tunnelConnectedDate: Date?
@@ -1293,6 +1344,9 @@ final class ClashNextStore {
 
     private func resetModeSession() {
         dnsLookup.invalidate()
+        changingCapture = false
+        captureFeedback = nil
+        captureObserver = UUID()
         snapshotRevision &+= 1
         snapshot = nil
         if selectionRecord?.choices != nil { selectionFeedback = "" }
@@ -1817,7 +1871,10 @@ final class ClashNextStore {
 
     func stopLocalRuntime() async {
         guard !isLocalRuntimeBusy else { return }
-        if !isSystemTunnelConnected { dnsLookup.invalidate() }
+        if !isSystemTunnelConnected {
+            resetModeSession()
+            await localDriver.endRequestCapture()
+        }
         statusBanner = nil
         #if os(macOS) && CN_MACOS_DIRECT
         // Restore the system proxy before the port closes; on failure keep the port open
@@ -1873,6 +1930,7 @@ final class ClashNextStore {
 
     private func applyRoutingMode(_ mode: RoutingModeOption) async -> Bool {
         dnsLookup.invalidate()
+        let revision = snapshotRevision
         let local = isLocalRuntimeRunning, tunnel = isSystemTunnelConnected
         var confirmed = true
         var live: RuntimeSnapshotV2?
@@ -1882,11 +1940,10 @@ final class ClashNextStore {
             confirmed = accepted && live?.routingMode == mode
         }
         if tunnel {
-            let data = await sendTunnelIPC(["op": "set_mode", "mode": mode.rawValue])
-            live = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+            live = await tunnelSnapshot(["op": "set_mode", "mode": mode.rawValue])
             confirmed = confirmed && live?.routingMode == mode
         }
-        guard local == isLocalRuntimeRunning, tunnel == isSystemTunnelConnected else { return false }
+        guard revision == snapshotRevision, local == isLocalRuntimeRunning, tunnel == isSystemTunnelConnected else { return false }
         snapshotRevision &+= 1
         snapshot = live
         if lastTrace != nil { await runTrace() }
@@ -1953,8 +2010,7 @@ final class ClashNextStore {
         let tunnel = isSystemTunnelConnected
         let live: RuntimeSnapshotV2?
         if tunnel {
-            let data = await sendTunnelIPC(["op": "select_group", "group": group, "member": member])
-            live = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+            live = await tunnelSnapshot(["op": "select_group", "group": group, "member": member])
         } else if await localDriver.selectGroup(group: group, member: member) {
             live = await localDriver.snapshot()
         } else { live = nil }
@@ -2102,16 +2158,28 @@ final class ClashNextStore {
         await refreshLiveSnapshot()
     }
 
+    private func tunnelSnapshot(_ operation: [String: Any]) async -> RuntimeSnapshotV2? {
+        var message = operation
+        message["observer"] = captureObserver.uuidString
+        guard let data = await sendTunnelIPC(message),
+              installedTunnelManager?.connection.connectedDate == tunnelConnectedDate else { return nil }
+        return RuntimeSnapshotV2.tunnelReply(data)
+    }
+
     func refreshLiveSnapshot() async {
+        guard !changingCapture else { return }
         let revision = snapshotRevision
+        pollSequence &+= 1
+        let sequence = pollSequence
         if isSystemTunnelConnected {
-            let data = await sendTunnelIPC(["op": "snapshot"])
-            guard revision == snapshotRevision, isSystemTunnelConnected else { return }
-            snapshot = data.flatMap { try? JSONDecoder().decode(RuntimeSnapshotV2.self, from: $0) }
+            let live = await tunnelSnapshot(["op": "snapshot"])
+            guard revision == snapshotRevision, sequence == pollSequence, isSystemTunnelConnected else { return }
+            snapshot = live
             await readTunnelSettings()
         } else if isLocalRuntimeRunning {
             let live = await localDriver.snapshot()
-            guard revision == snapshotRevision, isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
+            guard revision == snapshotRevision, sequence == pollSequence,
+                  isLocalRuntimeRunning, !isSystemTunnelConnected else { return }
             snapshot = live
         }
     }
@@ -2140,6 +2208,9 @@ final class ClashNextStore {
             tunnelLoaded = nil
             if previousStatus == .connected || isSystemTunnelConnected {
                 resetModeSession()
+                if isSystemTunnelConnected && isLocalRuntimeRunning {
+                    Task { await localDriver.endRequestCapture() }
+                }
             }
             TunnelControl.reloadSurfaces()
         }
@@ -2377,7 +2448,7 @@ final class ClashNextStore {
     @discardableResult
     func stopSystemTunnel() async -> Bool {
         guard canStopSystemTunnel else { return false }
-        dnsLookup.invalidate()
+        resetModeSession()
         savingOnDemand = true
         defer { savingOnDemand = false }
         do {
