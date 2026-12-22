@@ -63,6 +63,20 @@ impl Scope {
         Ok(Self { label, source, path: Some(path) })
     }
 
+    // HTTPS subscriptions are immutable snapshots, not editable source files.
+    // Their address digest is stable across updates and independent of sync targets.
+    pub(crate) fn feed(dir: &Path, id: &[u8; 32]) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"https-subscription\0");
+        hash.update(id);
+        let key = format!("{:x}", hash.finalize());
+        Self {
+            label: format!("HTTPS 订阅 / {}", &key[..8]),
+            source: None,
+            path: Some(dir.join(format!("selection-{key}.json"))),
+        }
+    }
+
     pub fn read_source(&self) -> Result<Vec<u8>, &'static str> {
         profile::read(self.source.as_deref().ok_or(UNAVAILABLE)?)
     }

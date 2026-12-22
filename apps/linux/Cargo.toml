@@ -19,10 +19,15 @@ cn-dataplane = { path = "../../crates/cn-dataplane", features = ["module-library
 cn-ir = { path = "../../crates/cn-ir" }
 cn-rules = { path = "../../crates/cn-rules" }
 iced = { version = "=0.13.1", default-features = false, features = ["advanced", "tiny-skia", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+serde_yaml = "0.9"
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "=3.15.0"
 tokio = { version = "1.40", features = ["rt-multi-thread", "process", "time", "signal"] }
+
+[dev-dependencies]
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 
 # Cargo only honors patches in the active workspace root. Match ../../Cargo.toml.
 [patch.crates-io]

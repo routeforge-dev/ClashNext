@@ -469,6 +469,34 @@ cmp "$managed/profile.yaml" "$work/before-modules.yaml"
 cmp "$managed/last-applied.yaml" "$work/before-modules.yaml"
 echo 'LXQt module library: disabled import, reviewed enable, render and discard left both files unchanged.'
 
+# Re-entering an address must work offline. Seed its private history without
+# making any network request or enabling automatic refresh.
+feeds="$work/managed-config/clashnext/subscriptions"
+mkdir -m 700 -p "$feeds"
+address='https://offline.test/p'
+cache="$feeds/$(printf %s "$address" | sha256sum | cut -d' ' -f1).json"
+jq -n --rawfile yaml default.yaml --arg hash "$(sha256sum default.yaml | cut -d' ' -f1)" \
+  '[[$hash,$yaml],null]' > "$cache"
+chmod 600 "$cache"
+click_label 管理订阅
+expect_text SUBSCRIPTIONS 添加订阅
+click_label 添加订阅 0 -150 地址
+xdotool type --delay 35 "$address"
+xdotool key Return
+expect_text 刷新订阅 审阅已确认版
+[[ $text != *offline.test* ]]
+click_label 审阅已确认版
+expect_text SHA256 保留当前配置 CNRB
+click_label 保留当前配置 0 106 确认切换
+expect_text 当前配置 已确认切换
+click_label 移除订阅
+click_label 取消移除 0 96 确认移除
+expect_text 已移除
+test ! -e "$cache"
+cmp "$managed/profile.yaml" "$work/before-modules.yaml"
+cmp "$managed/last-applied.yaml" "$work/before-modules.yaml"
+echo 'Linux subscription UI: offline restore, disconnected switch and removal preserved the managed checkpoint.'
+
 # An inherited LAN request must open settings, not a substitute listener. The
 # same process reopens the original profile only after the second decision.
 kill "$app"
