@@ -12,10 +12,14 @@ use iced::{Element, Font, Length, Size, Task};
 mod ui;
 #[path = "profile_sync.rs"]
 mod sync;
+#[path = "feeds.rs"]
+mod feeds;
 #[path = "local_certificate.rs"]
 mod certificate;
 #[path = "requests.rs"]
 mod requests;
+#[path = "health.rs"]
+mod health;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{action, caption, empty, figure, heading, input, panel, record, title, Tone, CJK};
 
@@ -537,6 +541,8 @@ fn dns_private(key: &str) -> bool {
 enum Message {
     Certificate(certificate::Event),
     Requests(requests::Event),
+    Feeds(feeds::Event),
+    Health(health::Event),
     SwitchOverrides,
     PreviewOverride,
     OverridePreviewed(Result<String, &'static str>),
@@ -778,6 +784,8 @@ struct Dashboard {
     pending_selection: Option<(String, String)>,
     preview: Option<Review>,
     sync: sync::Form,
+    feeds: feeds::State,
+    health: health::State,
     certificate: certificate::Manager,
     managed: Option<profile::Managed>,
     draft: Option<Draft>,
@@ -861,6 +869,8 @@ pub fn run(
                 pending_selection: None,
                 preview: None,
                 sync: sync::Form::default(),
+                feeds: feeds::State::default(),
+                health: health::State::default(),
                 certificate: certificate::Manager::default(),
                 draft: None,
                 rewrite: SessionRewrite::default(),
@@ -1043,7 +1053,10 @@ impl Dashboard {
                 }
             }
         } else {
-            if self.sample.takeover.proxy_listening && !self.listener_running() { self.expire_requests(); }
+            if self.sample.takeover.proxy_listening && !self.listener_running() {
+                self.health.reset();
+                self.expire_requests();
+            }
             self.publish_takeover();
         }
         self.ticks = (self.ticks + 1) % 10;
@@ -1115,6 +1128,7 @@ impl Dashboard {
                 jobs.push(self.update(action));
             }
         }
+        if let Some(task) = self.refresh_due_feed() { jobs.push(task); }
         Task::batch(jobs)
     }
     fn listener_label(&self) -> String {
@@ -1358,6 +1372,7 @@ impl Dashboard {
                 if self.page != page {
                     if self.page == Page::Settings { self.certificate.leave(); }
                     if self.page == Page::Connections { self.requests.leave(); }
+                    if self.page == Page::Profile { self.feeds.leave(); self.health.reset(); }
                     self.rewrite.review = None;
                     if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
                     if page == Page::Profile && !self.reading { self.refresh_session(); }
@@ -1372,6 +1387,8 @@ impl Dashboard {
             }
             Message::Certificate(event) => return self.certificate.update(event, self.page == Page::Settings),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
+            Message::Feeds(event) => return self.feed_event(event),
+            Message::Health(event) => self.health_event(event),
             Message::DnsName(name) if !self.query.pending => {
                 self.query.name = name;
                 self.query.invalidate();
@@ -1521,6 +1538,10 @@ impl Dashboard {
                 self.stop_tun();
                 if self.proxy_on { self.drop_system_proxy(); }
             }
+            Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.sample.capabilities.health_probes => {
+                self.tun_confirm = false;
+                self.proxy_note = "请先在配置 → 管理订阅中停止本地端口的定期测速。".into();
+            }
             Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.config.tun_blocker.is_some() => {
                 self.tun_confirm = false;
                 self.proxy_note = self.config.tun_blocker.unwrap().into();
@@ -1560,6 +1581,7 @@ impl Dashboard {
                 }
             }
             Message::Listener(enable) if self.can_start() || (!enable && self.listener_running()) => {
+                self.health.reset();
                 if !enable { self.stop_tun(); self.proxy_confirm = false; }
                 if !enable && self.proxy_on {
                     // Never leave the desktop pointing at a closed port.
@@ -2017,7 +2039,7 @@ impl Dashboard {
                     }
                 }
             }
-            Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() => {
+            Message::BeginEdit if !self.reading && self.offline() && self.draft.is_none() && !self.feeds.active(&self.pins) => {
                 self.preview = None;
                 self.profile_report.clear();
                 let (_, bytes) = self.edit_base();
@@ -2116,6 +2138,7 @@ impl Dashboard {
                 }
             }
             Message::DiscardEdit if !self.reading && (self.draft.is_some() || self.preview.is_some()) => {
+                self.feeds.cancel_review();
                 self.pin_confirm = None;
                 self.pin_note = "";
                 self.draft = None;
@@ -2254,7 +2277,7 @@ impl Dashboard {
                     Err(e) => e,
                 };
             }
-            Message::Apply if !self.reading && self.pin_confirm.is_none() => {
+            Message::Apply if !self.reading && self.pin_confirm.is_none() && !self.feeds.open => {
                 if self.draft.is_some() && !self.offline() {
                     self.preview = None;
                     self.profile_report = "请断开连接并重新比较。".into();
@@ -2321,6 +2344,7 @@ impl Dashboard {
                             }
                         };
                         self.query.invalidate();
+                        self.health.reset();
                         self.source = source;
                         self.pins = pins;
                         self.refresh_session();
@@ -3203,6 +3227,7 @@ impl Dashboard {
     }
 
     fn profile(&self) -> Column<'_, Message> {
+        if self.feeds.open { return self.feed_page(); }
         let scope = if self.managed.is_some() { "托管配置" } else { "仅本次会话" };
         if let Some(Draft::Rules(draft)) = &self.draft { return self.rule_editor(draft, scope); }
         if let Some(Draft::Modules(draft)) = &self.draft { return self.module_editor(draft, scope); }
@@ -3276,11 +3301,15 @@ impl Dashboard {
         column![
             panel(column![
                 heading("LOCAL PROFILE", "本地配置", 20),
-                action(
-                    if !self.offline() { "断开后可编辑" } else if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" },
-                    Tone::Panel,
-                    (choose && self.offline()).then_some(Message::OpenEditor(Editor::Source)),
-                ),
+                row![
+                    action(
+                        if self.feeds.active(&self.pins) { "订阅原文受保护" } else if !self.offline() { "断开后可编辑" }
+                            else if self.managed.is_some() { "编辑托管配置" } else { "编辑本次配置副本" },
+                        Tone::Panel,
+                        (choose && self.offline() && !self.feeds.active(&self.pins)).then_some(Message::OpenEditor(Editor::Source)),
+                    ),
+                    action("管理订阅", Tone::Panel, choose.then_some(Message::Feeds(feeds::Event::Open))),
+                ].spacing(8),
                 column![].push_maybe((self.source.0 == "clash").then(|| {
                     let ready = choose && self.offline();
                     column![row![action("选择配置字段", Tone::Panel, ready.then_some(Message::OpenEditor(Editor::Fields))),
@@ -3978,6 +4007,11 @@ fn subscriptions() -> iced::Subscription<Message> {
     iced::Subscription::batch([
         iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         iced::window::close_requests().map(|_| Message::Quit),
+        iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(iced::window::Event::Focused) => Some(Message::Feeds(feeds::Event::Focus(true))),
+            iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Feeds(feeds::Event::Focus(false))),
+            _ => None,
+        }),
         iced::keyboard::on_key_press(|key, modifiers| match key {
             Key::Named(Named::Tab) => Some(Message::Focus(modifiers.shift())),
             Key::Character(key) if modifiers.alt() => key
