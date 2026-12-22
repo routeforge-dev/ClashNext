@@ -854,6 +854,7 @@ impl ProxyRuntime {
             self.policy
                 .store(Arc::new(CompiledPolicy::new(rules, outbounds)));
             self.policy_generation.fetch_add(1, Ordering::Release);
+            self.telemetry.clear_requests();
             self.telemetry.record_event(
                 RuntimeEventKind::ProfileReloaded,
                 "profile",
@@ -4261,6 +4262,32 @@ rules:
 mod manual_reload_tests {
     use super::*;
     use cn_ir::clash::import_clash_yaml;
+
+    #[tokio::test]
+    async fn request_history_changes_only_on_successful_profile_commit() {
+        use tokio::io::AsyncReadExt;
+        let profile = import_clash_yaml("rules: ['MATCH,REJECT']").unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        runtime.set_request_log_enabled(true);
+        let old = runtime.telemetry().enter_session();
+        let head = &b"GET /old HTTP/1.1\r\nHost: previous.test\r\n\r\n"[..];
+        let status = || Arc::new(std::sync::atomic::AtomicU16::new(0));
+        let mut out = Vec::new();
+        old.request_tap(head, status()).read_to_end(&mut out).await.unwrap();
+        let mut invalid = profile.clone();
+        invalid.allow_lan = true;
+        assert!(runtime.reload_subscription(&invalid, None, Default::default()).is_err());
+        assert_eq!(runtime.snapshot_v2(false)["requests"][0]["url"], "http://previous.test/old");
+        runtime.reload_subscription(&profile, None, Default::default()).unwrap();
+        old.request_tap(head, status()).read_to_end(&mut out).await.unwrap();
+        let snapshot = runtime.snapshot_v2(false);
+        assert_eq!(snapshot["capabilities"]["requests"], true);
+        assert!(snapshot.get("requests").is_none());
+        runtime.telemetry().enter_session().request_tap(head, status()).read_to_end(&mut out).await.unwrap();
+        assert_eq!(runtime.telemetry().requests_snapshot().len(), 1);
+        runtime.reload_profile(&profile).unwrap();
+        assert!(runtime.telemetry().requests_snapshot().is_empty());
+    }
 
     #[test]
     fn removing_a_pinned_default_does_not_fall_back_to_direct() {

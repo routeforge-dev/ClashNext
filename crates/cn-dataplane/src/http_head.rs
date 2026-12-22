@@ -268,7 +268,7 @@ pub async fn peek_request<S: AsyncRead + Unpin>(
 /// sees. It only copies up to [`MAX_HTTP_HEAD_BYTES`] for inspection; bytes are untouched.
 pub(crate) struct RequestTap<S> {
     inner: S,
-    sink: Option<Arc<Telemetry>>,
+    sink: Option<(Arc<Telemetry>, u64)>,
     connection_id: u64,
     seen: Vec<u8>,
     status: Arc<AtomicU16>,
@@ -277,7 +277,7 @@ pub(crate) struct RequestTap<S> {
 impl<S> RequestTap<S> {
     pub(crate) fn new(
         inner: S,
-        sink: Option<Arc<Telemetry>>,
+        sink: Option<(Arc<Telemetry>, u64)>,
         connection_id: u64,
         status: Arc<AtomicU16>,
     ) -> Self {
@@ -291,6 +291,12 @@ impl<S> RequestTap<S> {
     }
 
     fn observe(&mut self, bytes: &[u8]) {
+        let Some((sink, epoch)) = &self.sink else { return; };
+        if !sink.accepts_requests(*epoch) {
+            self.sink = None;
+            self.seen = Vec::new();
+            return;
+        }
         let room = MAX_HTTP_HEAD_BYTES.saturating_sub(self.seen.len());
         self.seen.extend_from_slice(&bytes[..bytes.len().min(room)]);
         let ctx = match classify_prefix(&self.seen) {
@@ -298,9 +304,8 @@ impl<S> RequestTap<S> {
             None if self.seen.len() >= MAX_HTTP_HEAD_BYTES => RequestContext::default(),
             None => return,
         };
-        if let Some(sink) = self.sink.take() {
-            sink.record_request(self.connection_id, &ctx, Arc::clone(&self.status));
-        }
+        sink.record_request(*epoch, self.connection_id, &ctx, Arc::clone(&self.status));
+        self.sink = None;
         self.seen = Vec::new();
     }
 }
@@ -319,8 +324,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for RequestTap<S> {
                 if fresh.is_empty() {
                     self.sink = None;
                 } else {
-                    let fresh = fresh.to_vec();
-                    self.observe(&fresh);
+                    self.observe(fresh);
                 }
             }
         }
@@ -596,7 +600,8 @@ mod tests {
             }
         });
         let status = Arc::new(AtomicU16::new(0));
-        let mut tap = RequestTap::new(b, Some(Arc::clone(&telemetry)), 7, status);
+        let session = telemetry.enter_session();
+        let mut tap = session.request_tap(b, status);
         let mut out = Vec::new();
         tap.read_to_end(&mut out).await.unwrap();
         writer.await.unwrap();
@@ -605,7 +610,38 @@ mod tests {
         assert_eq!(logged.len(), 1);
         assert_eq!(logged[0].method.as_deref(), Some("GET"));
         assert_eq!(logged[0].url, "http://api.test:8080/v1/x");
-        assert_eq!(logged[0].connection_id, 7);
+        assert_eq!(logged[0].connection_id, session.id());
+    }
+
+    #[tokio::test]
+    async fn request_consent_does_not_follow_old_or_partially_read_streams() {
+        let telemetry = Arc::new(Telemetry::new());
+        let unobserved = telemetry.enter_session();
+        telemetry.set_request_log_enabled(true);
+        let session = telemetry.enter_session();
+        let status = || Arc::new(AtomicU16::new(0));
+        let mut out = Vec::new();
+        unobserved.request_tap(REQ, status()).read_to_end(&mut out).await.unwrap();
+        assert!(telemetry.requests_snapshot().is_empty());
+        session.request_tap(REQ, status()).read_to_end(&mut out).await.unwrap();
+        telemetry.set_request_log_enabled(true);
+        assert_eq!(telemetry.requests_snapshot()[0].url, "http://api.test:8080/v1/x");
+        let mut partial = session.request_tap(REQ, status());
+        let mut first = [0; 9];
+        partial.read_exact(&mut first).await.unwrap();
+        telemetry.set_request_log_enabled(false);
+        assert!(telemetry.requests_snapshot().is_empty());
+        telemetry.set_request_log_enabled(true);
+        let mut replay = first.to_vec();
+        partial.read_to_end(&mut replay).await.unwrap();
+        assert_eq!(replay, REQ);
+        session.request_tap(REQ, status()).read_to_end(&mut out).await.unwrap();
+        assert!(telemetry.requests_snapshot().is_empty());
+        let current = telemetry.enter_session();
+        current.request_tap(REQ, status()).read_to_end(&mut out).await.unwrap();
+        let log = telemetry.requests_snapshot();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].connection_id, current.id());
     }
 
     #[tokio::test]
