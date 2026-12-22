@@ -283,6 +283,65 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testSubscriptionAddressPrivacySwitchRemovalAndProbeConsent() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--temporary-subscriptions-test", "--load-sample", "--start-local-runtime", "-client.takeover", "localPort"]
+        app.launch()
+        try selectTab("配置", in: app)
+        try tapEnabled("profile-subscriptions", in: app)
+        try tapEnabled("session-probes-start", in: app)
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        XCTAssertTrue(alert.buttons["仅本次开启"].exists)
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["session-probes-stop"].exists)
+        let field = app.secureTextFields["subscription-address"].firstMatch
+        let selected = app.staticTexts["subscription-selected"].firstMatch
+        @MainActor func enter(_ text: String) throws {
+            try tapEnabled("subscriptions-new", in: app)
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText(text)
+            try tapEnabled("subscription-add", in: app)
+        }
+        try enter("http://one.invalid/path")
+        let notice = app.staticTexts["subscriptions-notice"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(notice.label.contains("HTTPS"))
+        XCTAssertFalse(app.buttons["subscription-add"].firstMatch.isEnabled)
+        try tapEnabled("subscription-cancel", in: app)
+        try enter("https://one.invalid/path")
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        let first = selected.label
+        let storage = app.staticTexts["subscription-storage"].firstMatch
+        XCTAssertTrue(storage.label.contains("仅限本次前台"))
+        XCTAssertTrue(app.buttons["subscription-refresh"].firstMatch.isEnabled)
+        try enter("https://two.invalid/path")
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        let second = selected.label
+        XCTAssertNotEqual(first, second)
+        let sources = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subscription-source-'"))
+        XCTAssertEqual(sources.count, 2)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '.invalid/path'")).count, 0)
+        let original = sources.matching(NSPredicate(format: "label == %@", first)).firstMatch
+        original.tap()
+        XCTAssertEqual(selected.label, first)
+        XCTAssertTrue(original.isSelected)
+        try tapEnabled("subscription-remove", in: app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons["确认移除"].tap()
+        XCTAssertTrue(original.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(selected.label, second)
+        XCTAssertEqual(sources.count, 1)
+        XCTAssertFalse(app.buttons["subscription-confirm"].exists)
+        try tapEnabled("subscriptions-close", in: app)
+        XCTAssertTrue(app.staticTexts["profile-counts-summary"].firstMatch.waitForExistence(timeout: 10))
+        print("CN_APPLE_SUBSCRIPTIONS_UI_OK")
+    }
+
+    @MainActor
     func testRemoteModuleRejectsHTTPAndClearsAddressOnCancel() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

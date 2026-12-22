@@ -96,7 +96,7 @@ struct CompactPhoneInstrumentView: View {
             shortcut("规则", live.map { Int($0.rule_count) } ?? profile?.rules, tab: 3)
             shortcut("今日 DNS", nil, tab: nil)
             shortcut("节点", profile?.nodes, tab: 3)
-            shortcut("订阅", nil, tab: nil)
+            shortcut("订阅", store.subscriptions.sources.count, tab: 3)
         }
     }
 
