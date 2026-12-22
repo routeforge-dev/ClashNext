@@ -2052,6 +2052,17 @@ pub(crate) fn run_requests(args: RequestsArgs) -> Result<Option<Value>, String> 
                 truncate_cell(r["rule"].as_str().unwrap_or(""), 18),
                 chain,
             ));
+            if r["status"].is_null() {
+                let reason = match r["failure"].as_str() {
+                    Some("upstream_reset") => Some("upstream connection reset"),
+                    Some("upstream_timeout") => Some("upstream timed out"),
+                    Some("upstream_io") => Some("upstream I/O error"),
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    buf.push_str(&format!("           Failure: {reason}\n"));
+                }
+            }
             if let Some(ua) = r["user_agent"].as_str() {
                 buf.push_str(&format!("           UA: {}\n", truncate_cell(ua, 96)));
             }

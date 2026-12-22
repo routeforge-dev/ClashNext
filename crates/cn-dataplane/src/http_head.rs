@@ -350,10 +350,30 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for RequestTap<S> {
     }
 }
 
-/// Passes upstream bytes through unchanged while recording the HTTP response status code.
+// A single atomic holds the first terminal observation. These values cannot
+// collide with a three-digit status and never appear as HTTP codes on the wire.
+const RESET: u16 = 1;
+const TIMEOUT: u16 = 2;
+const IO_ERROR: u16 = 3;
+
+pub(crate) fn response_outcome(value: u16, protocol: &str) -> (Option<u16>, Option<&'static str>) {
+    match value {
+        RESET => (None, Some("upstream_reset")),
+        TIMEOUT => (None, Some("upstream_timeout")),
+        IO_ERROR => (None, Some("upstream_io")),
+        101 | 200..=599 if protocol == "http" => (Some(value), None),
+        _ => (None, None),
+    }
+}
+
+/// Read-only first-response tap. Keep only the status prefix and a rolling
+/// delimiter for informational responses, never a header block or body.
 pub(crate) struct StatusTap<S> {
     inner: S,
-    seen: Vec<u8>,
+    prefix: [u8; 13],
+    used: usize,
+    interim: Option<u32>,
+    inspected: usize,
     done: bool,
     status: Arc<AtomicU16>,
 }
@@ -362,28 +382,66 @@ impl<S> StatusTap<S> {
     pub(crate) fn new(inner: S, status: Arc<AtomicU16>) -> Self {
         Self {
             inner,
-            seen: Vec::with_capacity(16),
+            prefix: [0; 13],
+            used: 0,
+            interim: None,
+            inspected: 0,
             done: false,
             status,
         }
     }
 
     fn observe(&mut self, bytes: &[u8]) {
-        let need = 12usize.saturating_sub(self.seen.len());
-        self.seen.extend_from_slice(&bytes[..bytes.len().min(need)]);
-        if self.seen.len() < 12 {
-            return;
+        for &byte in bytes {
+            if self.inspected == MAX_HTTP_HEAD_BYTES {
+                self.done = true;
+                break;
+            }
+            self.inspected += 1;
+            if let Some(tail) = self.interim.as_mut() {
+                *tail = (*tail << 8) | u32::from(byte);
+                if *tail == u32::from_be_bytes(*b"\r\n\r\n") {
+                    self.interim = None;
+                    self.used = 0;
+                }
+                continue;
+            }
+            self.prefix[self.used] = byte;
+            self.used += 1;
+            if self.used != self.prefix.len() {
+                continue;
+            }
+            let p = &self.prefix;
+            if !p.starts_with(b"HTTP/1.") || !matches!(p[7], b'0' | b'1') || p[8] != b' '
+                || !p[9..12].iter().all(u8::is_ascii_digit) || !matches!(byte, b' ' | b'\r')
+            {
+                self.done = true;
+                break;
+            }
+            let code = u16::from(p[9] - b'0') * 100 + u16::from(p[10] - b'0') * 10 + u16::from(p[11] - b'0');
+            if (100..200).contains(&code) && code != 101 {
+                self.interim = Some(u32::from(byte));
+                continue;
+            }
+            if (200..=599).contains(&code) || code == 101 {
+                self.status.store(code, Ordering::Relaxed);
+            }
+            self.done = true;
+            break;
         }
+    }
+
+    fn track<T>(&mut self, result: &Poll<io::Result<T>>) {
+        if self.done { return; }
+        let Poll::Ready(Err(error)) = result else { return; };
+        let kind = match error.kind() {
+            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => RESET,
+            io::ErrorKind::TimedOut => TIMEOUT,
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => return,
+            _ => IO_ERROR,
+        };
+        self.status.store(kind, Ordering::Relaxed);
         self.done = true;
-        if let Some(code) = std::str::from_utf8(&self.seen)
-            .ok()
-            .filter(|s| s.starts_with("HTTP/1.") && s.as_bytes().get(8) == Some(&b' '))
-            .and_then(|s| s.get(9..12))
-            .and_then(|c| c.parse::<u16>().ok())
-            .filter(|c| (100..=999).contains(c))
-        {
-            self.status.store(code, Ordering::Relaxed);
-        }
     }
 }
 
@@ -395,13 +453,10 @@ impl<S: AsyncRead + Unpin> AsyncRead for StatusTap<S> {
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
         let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if !self.done {
-            if let Poll::Ready(Ok(())) = &poll {
-                let fresh = buf.filled()[before..].to_vec();
-                if !fresh.is_empty() {
-                    self.observe(&fresh);
-                }
-            }
+        if !self.done && matches!(poll, Poll::Ready(Ok(()))) {
+            self.observe(&buf.filled()[before..]);
+        } else {
+            self.track(&poll);
         }
         poll
     }
@@ -413,11 +468,15 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for StatusTap<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        let poll = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.track(&poll);
+        poll
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let poll = Pin::new(&mut self.inner).poll_flush(cx);
+        self.track(&poll);
+        poll
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -642,6 +701,63 @@ mod tests {
         let log = telemetry.requests_snapshot();
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].connection_id, current.id());
+    }
+
+    #[tokio::test]
+    async fn interim_heads_never_hide_final_errors_or_turn_eof_into_a_failure() {
+        let interim = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: private\r\n\r\n";
+        for (suffix, expected) in [
+            ("HTTP/1.1 503 Unavailable\r\n\r\n", Some(503)),
+            ("HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 404\r\n", Some(101)),
+            ("HTTP/1.1 4000 invalid\r\n", None),
+            ("HTTP/1.1 +40 invalid\r\n", None),
+            ("", None),
+        ] {
+            let bytes = [interim.as_slice(), suffix.as_bytes()].concat();
+            let status = Arc::new(AtomicU16::new(0));
+            let mut tap = StatusTap::new(bytes.as_slice(), Arc::clone(&status));
+            let mut copy = Vec::new();
+            let mut byte = [0];
+            while tap.read(&mut byte).await.unwrap() != 0 {
+                copy.push(byte[0]);
+            }
+            assert_eq!(bytes, copy);
+            assert_eq!(response_outcome(status.load(Ordering::Relaxed), "http"), (expected, None));
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_errors_are_redacted_and_do_not_overwrite_a_final_status() {
+        let telemetry = Arc::new(Telemetry::new());
+        telemetry.configure_requests(true, true);
+        for (kind, expected) in [
+            (io::ErrorKind::TimedOut, "upstream_timeout"),
+            (io::ErrorKind::ConnectionReset, "upstream_reset"),
+            (io::ErrorKind::BrokenPipe, "upstream_io"),
+        ] {
+            let status = Arc::new(AtomicU16::new(0));
+            let guard = telemetry.enter_session();
+            guard.request_tap(REQ, Arc::clone(&status)).read_to_end(&mut Vec::new()).await.unwrap();
+            let mut tap = StatusTap::new((), status);
+            tap.track(&Poll::Ready(Err::<(), _>(io::Error::new(kind, "private-diagnostic"))));
+            let sample = telemetry.requests_snapshot().pop().unwrap();
+            assert_eq!(sample.status, None);
+            assert_eq!(sample.failure.as_deref(), Some(expected));
+            assert!(!serde_json::to_string(&sample).unwrap().contains("private-diagnostic"));
+        }
+        let (socket, peer) = tokio::io::duplex(1);
+        drop(peer);
+        let status = Arc::new(AtomicU16::new(0));
+        let mut tap = StatusTap::new(socket, Arc::clone(&status));
+        use tokio::io::AsyncWriteExt;
+        assert!(tap.write_all(b"GET").await.is_err());
+        assert_eq!(response_outcome(status.load(Ordering::Relaxed), "http"), (None, Some("upstream_io")));
+        let status = Arc::new(AtomicU16::new(0));
+        let mut tap = StatusTap::new((), Arc::clone(&status));
+        tap.observe(b"HTTP/1.1 404 Not Found\r\n");
+        tap.track(&Poll::Ready(Err::<(), _>(io::ErrorKind::ConnectionReset.into())));
+        assert_eq!(response_outcome(status.load(Ordering::Relaxed), "http"), (Some(404), None));
+        assert_eq!(response_outcome(status.load(Ordering::Relaxed), "https"), (None, None));
     }
 
     #[tokio::test]

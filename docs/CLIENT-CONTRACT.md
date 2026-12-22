@@ -407,6 +407,14 @@ Returned by `ProxyRuntime::snapshot_v2(tun_active)`, `GET /v2/snapshot`, `--cont
 - `events`: bounded ring (max 128) of `{ "seq", "unix_ms", "kind", "subject", "detail" }` (`mode_changed`, `group_selected`, `profile_reloaded`, `rules_updated`, `node_failure`, `probe_completed`, `dns_error`, `memory_warning`) with credentials, UUIDs, PSKs, and bearer tokens stripped.
 - `requests`: present only when `capabilities.requests` is true. A bounded ring (default 256, oldest evicted first, oldest listed first) of `{ "seq", "unix_ms", "connection_id", "protocol" (`http`/`https`), "method", "url", "user_agent", "rule", "rule_kind", "chains", "node", "status", "upload", "download" }`. HTTPS entries record only the SNI host as `url` and have no method or User-Agent. HTTP URLs drop userinfo, query strings and fragments before storage. URL rules still see query strings. `status` is the observed HTTP response code or null; `upload`/`download` are the carrying connection's counters. v2 readers ignore this field.
 
+Only a final HTTP/1.x response (including a 101 upgrade) supplies `status`.
+Informational responses such as 100 and 103 are skipped. Before a final response,
+an observed upstream transport error may supply `failure`: `upstream_reset`,
+`upstream_timeout` or `upstream_io`. No raw cause is returned. Ignore unknown
+codes. A missing status alone does not imply failure: waiting, clean EOF and
+encrypted data need not produce either field. `--unanswered` still means no
+observed status, including records with a transport error.
+
 Disabling request observation clears its history. Re-enabling it only records
 connections created after the new grant. A successful profile reload or subscription
 switch clears the ring and excludes older connections, even if their first request

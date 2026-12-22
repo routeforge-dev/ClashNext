@@ -328,7 +328,7 @@ struct RequestEntry {
 
 impl RequestEntry {
     fn snapshot(&self) -> RequestSnapshotV2 {
-        let status = self.status.load(Ordering::Relaxed);
+        let (status, failure) = crate::http_head::response_outcome(self.status.load(Ordering::Relaxed), &self.protocol);
         RequestSnapshotV2 {
             seq: self.seq,
             unix_ms: self.unix_ms,
@@ -341,7 +341,8 @@ impl RequestEntry {
             rule_kind: self.rule_kind.clone(),
             node: self.chains.first().cloned(),
             chains: self.chains.clone(),
-            status: (status != 0).then_some(status),
+            status,
+            failure: failure.map(str::to_owned),
             upload: self.upload.load(Ordering::Relaxed),
             download: self.download.load(Ordering::Relaxed),
         }
