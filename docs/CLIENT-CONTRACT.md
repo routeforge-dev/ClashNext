@@ -371,7 +371,7 @@ Readers support one previous version (`RUNTIME_CONTRACT_MIN_SUPPORTED = 2`). For
 | `capabilities.takeover.system_proxy` | bool | Host explicitly supports OS proxy integration and a listener is bound. Default false. |
 | `capabilities.takeover.local_port` | bool | A mixed listener is bound, including loopback `cn proxy`, Windows and Linux listener sessions. |
 | `capabilities.traffic_history` | bool | Live snapshots include the 60-sample `traffic.history` ring, even before the first sample. No persistence implied. |
-| `capabilities.requests` | bool | The runtime keeps the request log (`ProxyRuntime::set_request_log_enabled`). True for the desktop engine (`cn proxy serve`); false on FFI/mobile hosts. `cn requests --http-error` selects observed codes >= 400. `--unanswered` selects missing status, including pending requests, not necessarily failed connections. `--failed` includes both. |
+| `capabilities.requests` | bool | Request observation is active. `cn proxy serve` keeps the existing CLI log unless `--private-request-control` is selected. Native sessions start with observation off. `cn requests --http-error` selects observed codes >= 400. `--unanswered` selects missing status, including pending requests, not necessarily failed connections. `--failed` includes both. |
 | `capabilities.rewrite` | bool | True only while a nonempty Mixed rewrite plan is active. Order: Map Local → URL rewrite → request headers → policy routing → response headers → bounded response body/JSON rewrite (<= 1 MiB). Offline reviews and paused plans do not qualify. Only the separate, explicitly authorized CLI MITM path can rewrite HTTPS after upstream verification. |
 | `capabilities.path_probe` | bool | The host enabled path probing (`ProxyRuntime::set_path_probe_enabled`) and this build has a backend (`cn_dataplane::path_probe::supported()`: Linux non-OHOS, macOS). True for `cn proxy serve` on those systems; false on FFI/mobile hosts and Windows. A probe may still fail at runtime (sandboxed sockets); the reason is returned to the caller and nothing is cached. Node latency probes do not imply path probing. |
 | `capabilities.mitm` | bool | True only when `cn proxy serve` is explicitly started with `--mitm-ca-dir DIR` (initialized via `cn mitm init`, owner-only private key, not revoked) and one or more authorized `--mitm-host` patterns (never bare `*`), and MITM is currently enabled (`GET`/`PUT /v2/mitm`). Upstream TLS certificates are always verified against the runtime root store; untrusted upstream certs fail closed. |
@@ -411,6 +411,21 @@ Disabling request observation clears its history. Re-enabling it only records
 connections created after the new grant. A successful profile reload or subscription
 switch clears the ring and excludes older connections, even if their first request
 was still arriving. Failed changes preserve the previous view and active connections.
+
+For local, private summaries only, use `cn_runtime_set_request_capture` or
+`cn_tun_set_request_capture` (1 to opt in, 0 to stop, return 0 for success).
+Desktop hosts using the CLI may start with `--private-request-control` and an
+explicit `--http-controller` and `--controller-secret`, then send authenticated
+`PATCH /v2/request-capture` with `{"enabled":true}` or `{"enabled":false}`.
+Without the host grant the operation returns 403. Read back `capabilities.requests`.
+Consent expires on successful reload, subscription replacement or session end.
+
+Private capture retains up to 64 summaries in memory. URL is empty, User-Agent
+is absent or null, and unrecognized HTTP methods are omitted. The rule is a
+built-in label or kind and index. Chains use `DIRECT`, `REJECT`, or session-local
+`NODE-` and `GROUP-` pseudonyms. No request body, headers, host or path are kept
+in this ring. These are summaries of forwarded streams, not a log of denied
+connections. Do not persist them or include them in shared diagnostics.
 
 ### 5.2 Hop-by-Hop Route Trace (`RouteTraceV2`)
 

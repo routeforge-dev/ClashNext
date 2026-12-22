@@ -277,6 +277,17 @@ pub unsafe extern "C" fn cn_runtime_get_mode(
     .unwrap_or(2)
 }
 
+/// # Safety
+/// Keep this handle live until the operation returns. Enabling requires local opt-in.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_set_request_capture(handle: *const CNRuntimeHandle, enabled: u32) -> u32 {
+    if handle.is_null() || enabled > 1 { return 1; }
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { &*handle }.proxy_runtime.set_private_request_capture(enabled == 1);
+        0
+    })).unwrap_or(2)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn cn_runtime_set_mode(handle: *const CNRuntimeHandle, mode: u32) -> u32 {
     if handle.is_null() {
@@ -367,6 +378,32 @@ pub unsafe extern "C" fn cn_runtime_rewrite_json(
         let runtime = unsafe { &(*handle).proxy_runtime };
         Some(runtime.local_rewrite(dir, profile, op))
     }))
+}
+
+#[test]
+fn private_capture_abi_requires_a_live_handle_and_resets_on_reload() {
+    let profile = b"rules: ['MATCH,REJECT']";
+    let mut port = 0;
+    unsafe {
+        let mut h = cn_runtime_open(0, profile.as_ptr(), profile.len(), ptr::null(), 0, 0, 0, &mut port);
+        assert!(!h.is_null());
+        let enabled = || {
+            let raw = cn_runtime_snapshot_json(h);
+            assert!(!raw.is_null());
+            let doc: serde_json::Value = serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()).unwrap();
+            crate::cn_json_free(raw);
+            doc["capabilities"]["requests"].as_bool().unwrap()
+        };
+        assert!(!enabled());
+        assert_ne!(cn_runtime_set_request_capture(h, 2), 0);
+        assert!(!enabled());
+        assert_eq!(cn_runtime_set_request_capture(h, 1), 0);
+        assert!(enabled());
+        assert_eq!(cn_runtime_reload(h, 0, profile.as_ptr(), profile.len(), ptr::null(), 0), 0);
+        assert!(!enabled());
+        cn_runtime_close(&mut h);
+        assert_ne!(cn_runtime_set_request_capture(h, 1), 0);
+    }
 }
 
 #[test]

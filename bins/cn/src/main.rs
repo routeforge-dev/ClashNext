@@ -521,6 +521,9 @@ struct Proxy {
     /// Allow authenticated pause/resume of the locally supplied HTTP plan for this session only.
     #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "mitm_ca_dir")]
     allow_rewrite_control: bool,
+    /// Start with request observation off. Permit authenticated, metadata-only session capture.
+    #[arg(long, requires_all = ["controller_secret", "http_controller"], conflicts_with = "control")]
+    private_request_control: bool,
     /// Use this private module collection for one reviewed local HTTP session.
     #[arg(long, requires = "rewrite_library_revision", conflicts_with_all = ["rewrite_modules", "map_local_dir", "mitm_ca_dir", "refresh_providers"])]
     rewrite_library_dir: Option<PathBuf>,
@@ -1503,8 +1506,9 @@ fn run() -> Result<Option<Value>, String> {
                             runtime.set_mitm_authority(Some(Arc::clone(&authority)));
                             tokio::spawn(authority.watch_revocation());
                         }
-                        // The desktop engine keeps the bounded request log (`cn requests`).
-                        runtime.set_request_log_enabled(true);
+                        if !args.private_request_control {
+                            runtime.set_request_log_enabled(true);
+                        }
                         // Desktop hosts own the probe sockets; true only where a backend exists.
                         runtime.set_path_probe_enabled(true);
                         if let Some(path) = &args.asn_table {
@@ -1580,6 +1584,7 @@ fn run() -> Result<Option<Value>, String> {
                                     ControllerConfig {
                                         secret: effective_secret,
                                         allow_rewrite_control: args.allow_rewrite_control,
+                                        private_request_control: args.private_request_control,
                                         selection_store,
                                         default_profile_path: Some(args.profile.clone()),
                                         default_format: default_fmt_str,
