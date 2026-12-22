@@ -126,17 +126,17 @@ internal fun subscriptionVersion(source: SubscriptionSource, bytes: ByteArray): 
     return SubscriptionVersion(Profile(source.format, bytes, counts, sourceId = source.id), info.getString("profile_id"))
 }
 
+internal fun File.bounded(limit: Int): ByteArray? = privateInput()?.use { stream ->
+    val size = stream.channel.size()
+    require(size in 1L..limit.toLong())
+    ByteArray(size.toInt()).also { DataInputStream(stream).readFully(it); check(stream.read() == -1) }
+}
+
 /** Immutable, source-scoped profile files. Only the atomic, read-back index publishes a version. */
 internal class SubscriptionFiles(root: File) {
     private val directory = File(root, "subscriptions")
     private val index = File(directory, "index.json")
     private companion object { val lock = Any() }
-
-    private fun File.bounded(limit: Int): ByteArray? = privateInput()?.use { stream ->
-        val size = stream.channel.size()
-        require(size in 1L..limit.toLong())
-        ByteArray(size.toInt()).also { DataInputStream(stream).readFully(it); check(stream.read() == -1) }
-    }
 
     private fun rows(bytes: ByteArray?): List<SubscriptionSource> {
         if (bytes == null) return emptyList()

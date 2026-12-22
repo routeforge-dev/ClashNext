@@ -1,0 +1,150 @@
+package zone.routeforge.clashnext.android
+
+import android.net.Uri
+import android.system.Os
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class SyncOperation(val wire: String, val title: String) {
+    Status("status", "检查状态"), Pull("pull", "拉取"), Push("push", "推送"), Compare("pull", "对照远端")
+}
+
+// One dialog = one authorization. The credentials live only in the non-saveable form.
+internal class SyncSession(val original: Profile?, val local: Boolean, val generation: Long,
+                           val recovery: SyncRecovery? = null) {
+    var message by mutableStateOf("")
+    var retry by mutableStateOf<SyncOperation?>(null)
+    var conflict by mutableStateOf<SyncBaseline?>(null)
+    var review by mutableStateOf<SyncReview?>(null)
+}
+
+internal class SyncRecovery(val previous: Profile, val baseline: SyncBaseline)
+internal class SyncReview(val candidate: Profile, val revision: String, val originalRevision: String?,
+                          val source: String, val diff: JSONObject?, val baseline: SyncBaseline,
+                          val settings: SettingsSnapshot?, val choices: SelectionSnapshot?, val mode: String?) {
+    val readOnly get() = mode == null
+}
+
+internal fun syncRevision(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
+    .joinToString("") { "%02x".format(it) }
+
+private const val SIDECAR = "profile.yaml.sync.json"
+private const val STATE_LIMIT = 65536
+
+/** The sidecar is the core's opaque local checkpoint. Never send it to another installation
+ * or replace it with an older checkpoint on undo. A null prior version means create-only. */
+internal class SyncBaseline(private val file: File, private val before: ByteArray?, private val after: ByteArray? = null) {
+    fun sameTarget(other: SyncBaseline) = file == other.file && before.contentEquals(other.before)
+
+    fun checkCurrent() {
+        val dir = checkNotNull(file.parentFile)
+        if (!dir.isDirectory || dir.canonicalFile != dir || !before.contentEquals(file.bounded(STATE_LIMIT)))
+            throw SettingsConflict()
+    }
+
+    fun advancing(data: ByteArray) = SyncBaseline(file, before, data)
+    fun accepted() = SyncBaseline(file, checkNotNull(after))
+
+    // Prepare and fsync off the UI thread. Only the final CAS/rename and non-suspending
+    // model update share the main thread and Tunnel.begin's monitor. No cancellation gap
+    // between publishing a revision and selecting exactly the reviewed profile.
+    suspend fun publish(checkFiles: () -> Unit, checkSession: () -> Unit, accept: () -> Unit) {
+        val pending = after?.takeUnless { it.contentEquals(before) }?.let {
+            checkCurrent()
+            File(file.parentFile, "pending-${UUID.randomUUID()}").apply { replacePrivate(it) }
+        }
+        try {
+            checkFiles()
+            withContext(Dispatchers.Main.immediate) {
+                synchronized(Tunnel) {
+                    ensureActive()
+                    checkSession()
+                    checkCurrent()
+                    if (pending != null) Os.rename(pending.path, file.path)
+                    accept()
+                }
+            }
+        } finally { pending?.delete() }
+    }
+}
+
+internal class SyncResult(val status: String, val baseline: SyncBaseline, val originalRevision: String?,
+                          val candidate: Profile? = null, val revision: String? = null, val source: String = "")
+
+/** JNI sees a new private directory for each request, never the managed profile or runtime store. */
+internal class ProfileSync(private val root: File,
+                           private val exchange: (ByteArray, ByteArray) -> ByteArray? = { dir, data -> NativeProfile.syncProfile(dir, data) }) {
+    fun run(session: SyncSession, op: SyncOperation, request: JSONObject): SyncResult {
+        val old = session.original
+        require(session.recovery == null && (old != null || op == SyncOperation.Pull))
+        require(old == null || (old.format == 0 && !old.sampleOnly && old.moduleBase == null))
+        // Keep the existing per-destination directory, without persisting account names.
+        val identity = JSONArray(listOf("provider", "endpoint", "username", "region", "bucket", "key", "path_style")
+            .map { request.optString(it) }).toString()
+        val id = sourceDigest("", identity)
+        val dir = File(root.canonicalFile, "sync-$id")
+        if (!dir.exists()) check(dir.mkdir())
+        require(dir.isDirectory && dir.canonicalFile == dir)
+        val file = File(dir, SIDECAR)
+        val previous = file.bounded(STATE_LIMIT)
+        val baseline = SyncBaseline(file, previous)
+        val compare = op == SyncOperation.Compare
+        if (compare && session.conflict?.sameTarget(baseline) != true) throw SettingsConflict()
+        val originalRevision = old?.let { syncRevision(it.bytes) }
+        val stage = File(dir, UUID.randomUUID().toString())
+        check(stage.mkdir())
+        try {
+            val yaml = File(stage, "profile.yaml")
+            val state = File(stage, SIDECAR)
+            // Divergent first-use files must reach the core as two files, not an empty
+            // destination. Only an explicit read-only conflict comparison omits both.
+            if (!compare) {
+                if (previous != null) state.writeBytes(previous)
+                if (old != null) yaml.writeBytes(old.bytes)
+            }
+            val input = request.put("action", op.wire).toString().encodeToByteArray(throwOnInvalidSequence = true)
+            val output = try { exchange(stage.path.encodeToByteArray(), input) } finally { input.fill(0) }
+            val reply = JSONObject(checkNotNull(output).decodeToString(throwOnInvalidSequence = true))
+            val status = reply.getString("status")
+            baseline.checkCurrent()
+            if (status == "conflict" || op == SyncOperation.Status) {
+                require(status in setOf("conflict", "unchanged", "local_changed", "remote_changed"))
+                return SyncResult(status, baseline, originalRevision)
+            }
+            val push = op == SyncOperation.Push
+            require(if (push) status == "pushed" || status == "unchanged" else status == "pulled")
+            val next = checkNotNull(state.bounded(STATE_LIMIT))
+            val bytes = if (push) checkNotNull(old).bytes else checkNotNull(yaml.bounded(LIMIT))
+            val info = if (push) null else NativeProfile.inspect(0, bytes).contract(1, "offline_profile")
+            val revision = info?.getString("profile_id") ?: checkNotNull(originalRevision)
+            val record = JSONObject(next.decodeToString(throwOnInvalidSequence = true))
+            val settings = record.getJSONObject("settings")
+            val provider = request.getString("provider")
+            val endpoint = request.getString("endpoint")
+            val target = if (provider == "s3")
+                "${endpoint.trimEnd('/')}/${request.getString("bucket")}/${request.getString("key")}" else endpoint
+            require(settings.getString("provider") == provider && settings.getString("path") == target &&
+                settings.getBoolean("enabled") && settings.getString("credential_ref") == "native:session" &&
+                record.getString("local_sha256") == revision && record.getString("etag_hex").isNotEmpty())
+            val change = if (compare) baseline else baseline.advancing(next)
+            if (push) return SyncResult(status, change, originalRevision)
+            val candidate = Profile(0, bytes, checkNotNull(info).getJSONObject("counts"), managedRevision = old?.managedRevision,
+                sourceId = id, managedSourceId = old?.managedSourceId)
+            val label = if (provider == "s3") "S3" else "WebDAV"
+            val source = "$label / ${checkNotNull(Uri.parse(endpoint).host)} / 目标 ${id.take(12)}"
+            return SyncResult(status, change, originalRevision, candidate, revision, source)
+        } finally {
+            // Includes the core's plaintext .bak and conflict copies. Never retain them for retry.
+            check(stage.deleteRecursively())
+        }
+    }
+}
