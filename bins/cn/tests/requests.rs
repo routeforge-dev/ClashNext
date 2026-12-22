@@ -55,7 +55,7 @@ fn spawn_origin() -> SocketAddr {
                 }
                 if buf.starts_with(b"GET /unanswered ") { return; }
                 if buf.starts_with(b"GET /unavailable ") {
-                    let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     return;
                 }
                 let _ = s.write_all(
@@ -230,7 +230,7 @@ rules:
 
     let unavailable = format!("http://{origin}/unavailable");
     let unanswered = format!("http://{origin}/unanswered");
-    assert!(proxy_get(proxy, &unavailable, "curl/8").starts_with("HTTP/1.1 503"));
+    assert!(proxy_get(proxy, &unavailable, "curl/8").starts_with("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 503"));
     proxy_get(proxy, &unanswered, "curl/8");
     let select = |flag: &str| -> Value {
         serde_json::from_slice(&run_cn(&["requests", "--control", &control, "--json", flag]).stdout).unwrap()
@@ -242,6 +242,7 @@ rules:
     let unknown = select("--unanswered");
     assert_eq!(unknown["matched"], 1);
     assert_eq!(unknown["requests"][0]["url"], unanswered);
+    assert!(unknown["requests"][0].get("failure").is_none());
     assert_eq!(select("--failed")["matched"], 2);
     for incompatible in [&["--http-error"][..], &["--status", "503"][..]] {
         let output = Command::new(env!("CARGO_BIN_EXE_cn"))

@@ -260,6 +260,9 @@ pub struct RequestSnapshotV2 {
     pub node: Option<String>,
     #[serde(default)]
     pub status: Option<u16>,
+    /// An observed upstream transport error before a response, never a raw diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     #[serde(default)]
     pub upload: u64,
     #[serde(default)]
@@ -1383,6 +1386,8 @@ mod tests {
         let snap: RuntimeSnapshotV2 = serde_json::from_value(doc).unwrap();
         assert!(snap.capabilities.requests);
         let req = &snap.requests[0];
+        assert!(req.failure.is_none());
+        assert!(json!(req).get("failure").is_none());
         assert_eq!(
             (req.method.as_deref(), req.status, req.upload),
             (None, None, 0)
