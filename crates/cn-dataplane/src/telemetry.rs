@@ -377,7 +377,8 @@ pub struct Telemetry {
     connections: RwLock<BTreeMap<u64, Arc<LiveConnection>>>,
     traffic_ring: Mutex<TrafficRingState>,
     events: Mutex<VecDeque<RuntimeEvent>>,
-    request_log_enabled: AtomicBool,
+    // Odd epochs accept requests. Each connection keeps its original epoch.
+    request_epoch: AtomicU64,
     request_log_capacity: AtomicUsize,
     next_request_seq: AtomicU64,
     requests: Mutex<VecDeque<RequestEntry>>,
@@ -539,6 +540,7 @@ impl Telemetry {
     }
 
     pub(crate) fn enter_session(self: &Arc<Self>) -> SessionGuard {
+        let request_epoch = self.request_epoch.load(Ordering::Acquire);
         let id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         self.total_connections.fetch_add(1, Ordering::Relaxed);
         self.active_connections.fetch_add(1, Ordering::Relaxed);
@@ -570,6 +572,7 @@ impl Telemetry {
         };
 
         SessionGuard {
+            request_epoch,
             src_ip: None,
             in_port: None,
             id,
@@ -622,20 +625,34 @@ impl Telemetry {
         self.events.lock().iter().cloned().collect()
     }
 
-    /// Hosts opt in to the request log; it is off by default.
+    /// New grants never inherit history or connections from an earlier grant.
     pub fn set_request_log_enabled(&self, enabled: bool) {
-        self.request_log_enabled.store(enabled, Ordering::Relaxed);
+        let mut ring = self.requests.lock();
+        if self.request_log_enabled() != enabled {
+            self.request_epoch.fetch_add(1, Ordering::Release);
+            ring.clear();
+        }
     }
 
     pub fn request_log_enabled(&self) -> bool {
-        self.request_log_enabled.load(Ordering::Relaxed)
+        self.request_epoch.load(Ordering::Acquire) & 1 != 0
+    }
+
+    pub(crate) fn accepts_requests(&self, epoch: u64) -> bool {
+        epoch & 1 != 0 && self.request_epoch.load(Ordering::Acquire) == epoch
+    }
+
+    pub(crate) fn clear_requests(&self) {
+        let mut ring = self.requests.lock();
+        self.request_epoch.fetch_add(2, Ordering::Release);
+        ring.clear();
     }
 
     /// Resizes the request ring (minimum 1), evicting the oldest entries if needed.
     pub fn set_request_log_capacity(&self, capacity: usize) {
         let capacity = capacity.max(1);
-        self.request_log_capacity.store(capacity, Ordering::Relaxed);
         let mut ring = self.requests.lock();
+        self.request_log_capacity.store(capacity, Ordering::Relaxed);
         while ring.len() > capacity {
             ring.pop_front();
         }
@@ -645,11 +662,12 @@ impl Telemetry {
     /// route already stored for that session.
     pub(crate) fn record_request(
         &self,
+        epoch: u64,
         connection_id: u64,
         ctx: &RequestContext,
         status: Arc<AtomicU16>,
     ) {
-        if !self.request_log_enabled() {
+        if !self.accepts_requests(epoch) {
             return;
         }
         let Some(protocol) = ctx.protocol else {
@@ -687,13 +705,17 @@ impl Telemetry {
                 Arc::new(AtomicU64::new(0)),
             ),
         };
+        let url = ctx.log_url(&authority);
+        let mut ring = self.requests.lock();
+        // Parsing and route lookup may have spanned a reset. Serialize the final check with clearing.
+        if !self.accepts_requests(epoch) { return; }
         let entry = RequestEntry {
             seq: self.next_request_seq.fetch_add(1, Ordering::Relaxed),
             unix_ms: now_unix_ms(),
             connection_id,
             protocol: protocol.to_owned(),
             method: ctx.method.clone(),
-            url: ctx.log_url(&authority),
+            url,
             user_agent: ctx.user_agent.clone(),
             rule,
             rule_kind,
@@ -703,7 +725,6 @@ impl Telemetry {
             download,
         };
         let capacity = self.request_log_capacity.load(Ordering::Relaxed).max(1);
-        let mut ring = self.requests.lock();
         while ring.len() >= capacity {
             ring.pop_front();
         }
@@ -1006,6 +1027,7 @@ impl Drop for NodeLease {
 }
 
 pub(crate) struct SessionGuard {
+    request_epoch: u64,
     pub(crate) src_ip: Option<std::net::IpAddr>,
     pub(crate) in_port: Option<u16>,
     id: u64,
@@ -1094,8 +1116,8 @@ impl SessionGuard {
         crate::http_head::RequestTap::new(
             stream,
             self.telemetry
-                .request_log_enabled()
-                .then(|| Arc::clone(&self.telemetry)),
+                .accepts_requests(self.request_epoch)
+                .then(|| (Arc::clone(&self.telemetry), self.request_epoch)),
             self.id,
             status,
         )
@@ -1193,6 +1215,12 @@ mod tests {
     #[test]
     fn request_log_is_opt_in_bounded_and_evicts_the_oldest_entry() {
         let telemetry = Arc::new(Telemetry::new());
+        let tls = RequestContext::tls(Some("secure.test".into()));
+        let status = || Arc::new(AtomicU16::new(0));
+        let disabled = telemetry.enter_session();
+        telemetry.record_request(disabled.request_epoch, disabled.id(), &tls, status());
+        assert!(telemetry.requests_snapshot().is_empty(), "disabled by default");
+        telemetry.set_request_log_enabled(true);
         let guard = telemetry.enter_session();
         guard.set_route_metadata_v2(
             "tcp",
@@ -1207,17 +1235,8 @@ mod tests {
             Vec::new(),
             vec!["edge-a".into(), "Proxy".into()],
         );
-        let tls = RequestContext::tls(Some("secure.test".into()));
-        let status = || Arc::new(AtomicU16::new(0));
-        telemetry.record_request(guard.id(), &tls, status());
-        assert!(
-            telemetry.requests_snapshot().is_empty(),
-            "disabled by default"
-        );
-
-        telemetry.set_request_log_enabled(true);
         for _ in 0..DEFAULT_REQUEST_LOG_CAPACITY + 1 {
-            telemetry.record_request(guard.id(), &tls, status());
+            telemetry.record_request(guard.request_epoch, guard.id(), &tls, status());
         }
         let ring = telemetry.requests_snapshot();
         assert_eq!(ring.len(), DEFAULT_REQUEST_LOG_CAPACITY);
@@ -1232,7 +1251,7 @@ mod tests {
         assert_eq!(last.chains, ["edge-a", "Proxy"]);
         assert_eq!(last.status, None);
 
-        telemetry.record_request(guard.id(), &RequestContext::default(), status());
+        telemetry.record_request(guard.request_epoch, guard.id(), &RequestContext::default(), status());
         assert_eq!(telemetry.requests_snapshot().last().unwrap().seq, 257);
         telemetry.set_request_log_capacity(2);
         assert_eq!(telemetry.requests_snapshot().len(), 2);
