@@ -490,7 +490,9 @@ expect_text SHA256 保留当前配置 CNRB
 click_label 保留当前配置 0 106 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅
-click_label 取消移除 0 96 确认移除
+# The first glyph of 取消移除 may merge into the button border. The suffix
+# identifies the same control; verify the adjacent destructive action on disk.
+click_label 消移除 0 96 确认移除
 expect_text 已移除
 test ! -e "$cache"
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"
