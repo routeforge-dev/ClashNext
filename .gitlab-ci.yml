@@ -59,12 +59,18 @@ client:android:
       set -euo pipefail
       # The Linux image shares Gradle wrapper distributions but has no system Gradle.
       home=${GRADLE_USER_HOME:-$HOME/.gradle}
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      # Reuse dependency artifacts and mirror settings, never another job's Kotlin DSL state.
+      export GRADLE_USER_HOME="$tmp/gradle-home" GRADLE_RO_DEP_CACHE="$home/caches"
+      mkdir -p "$GRADLE_USER_HOME"
+      for file in gradle.properties init.gradle init.gradle.kts init.d; do
+        if [[ -e $home/$file ]]; then ln -s "$home/$file" "$GRADLE_USER_HOME/$file"; fi
+      done
       for gradle in "$home"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/bin/gradle; do
         if [[ -x $gradle ]]; then break; fi
       done
       if [[ ! -x $gradle ]]; then
-        tmp=$(mktemp -d)
-        trap 'rm -rf "$tmp"' EXIT
         curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
           -o "$tmp/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip
         echo "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  $tmp/gradle.zip" | sha256sum -c -
@@ -110,6 +116,9 @@ rust:macos:
 rust:windows:
   tags: [windows]
   rules: *protected
+  cache:
+    key: strawberry-perl-5.42.3.1-x64
+    paths: [.ci-cache/strawberry.zip]
   script:
     - |
       $ErrorActionPreference = 'Stop'
@@ -121,14 +130,20 @@ rust:windows:
         if (-not $perl -or (& $perl.Source -e 'print $^O') -ne 'MSWin32') {
           $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
           New-Item -ItemType Directory -Path $tmp | Out-Null
-          $archive = Join-Path $tmp 'strawberry.zip'
-          $url = 'https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54231_64bit/strawberry-perl-5.42.3.1-64bit-portable.zip'
-          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 300 -o $archive $url
+          $archive = Join-Path $env:CI_PROJECT_DIR '.ci-cache\strawberry.zip'
+          $hash = '6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690'
+          if (-not (Test-Path $archive)) {
+            $url = 'https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54231_64bit/strawberry-perl-5.42.3.1-64bit-portable.zip'
+            curl.exe -fsSL --proto '=https' --proto-redir '=https' --create-dirs --connect-timeout 15 --max-time 900 -o $archive $url
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          if ((Get-FileHash $archive).Hash -ne $hash) { throw 'Strawberry Perl checksum mismatch' }
+          tar.exe -xf $archive -C $tmp
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $archive).Hash -ne '6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690') { throw 'Strawberry Perl checksum mismatch' }
-          tar.exe -xf $archive -C $tmp perl
+          $env:Path = "$tmp\perl\bin;$env:Path;$tmp\c\bin"
+          $env:PERL5LIB = "$tmp\perl\lib;$tmp\perl\vendor\lib"
+          perl.exe -Mre -MFile::Spec -e 'print $^O'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:Path = "$tmp\perl\bin;$env:Path"
         }
         cargo +stable build -p cn --bin cn
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
