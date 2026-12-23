@@ -19,16 +19,32 @@ public sealed partial class MainWindow
     private bool themeReady;
     private int navigationColumns;
 
-    private void ResizeNavigation(object sender, SizeChangedEventArgs e)
+    private void ResizeSurface(object sender, SizeChangedEventArgs e)
     {
-        if (Nav == null || Rail == null) return;
-        bool wide = e.NewSize.Width >= 880;
-        int columns = wide ? 1 : e.NewSize.Width < 640 ? 3 : 6;
-        if (columns == navigationColumns) return;
-        navigationColumns = columns;
+        // Only the host determines available width. Never change tracks from a child's
+        // SizeChanged: wrapping, filtering and collapsing pages all change its desired size.
+        double width = e.NewSize.Width;
+        if (width == e.PreviousSize.Width) return;
+        bool wide = width >= 880;
+        int railWidth = wide ? 184 : 0;
+        int columns = wide ? 1 : width < 640 ? 3 : 6;
+        if (columns != navigationColumns)
+        {
+            navigationColumns = columns;
+            RailTrack.Width = new GridLength(railWidth);
+            ResizeNavigation(columns);
+        }
+        bool narrow = width - railWidth < 900;
+        if (Grid.GetColumn(TakeoverCard) == (narrow ? 0 : 1)) return;
+        ResizeHome(narrow);
+        ResizeObservations(narrow);
+    }
+
+    private void ResizeNavigation(int columns)
+    {
+        bool wide = columns == 1;
         Grid.SetRow(Rail, wide ? 2 : 1);
         Grid.SetColumnSpan(Rail, wide ? 1 : 2);
-        Rail.Width = wide ? 184 : double.NaN;
         int[] railRows = [1, 4, 2, 6, 8, 9];
         Nav.RowDefinitions.Clear();
         for (int i = 0; i < (wide ? 10 : 6 / columns); i++)
@@ -46,9 +62,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ResizeHome(object sender, SizeChangedEventArgs e)
+    private void ResizeHome(bool narrow)
     {
-        bool narrow = e.NewSize.Width < 560;
         RightTrack.Width = narrow ? new GridLength(0) : new GridLength(2, GridUnitType.Star);
         HomeGrid.ColumnSpacing = narrow ? 0 : 12;
         while (HomeGrid.RowDefinitions.Count < (narrow ? 4 : 2))

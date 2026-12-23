@@ -169,16 +169,28 @@ public sealed partial class MainWindow
         if (!requests) PaintSessions();
     }
 
-    private void ResizeRequests(object sender, SizeChangedEventArgs e)
+    private void ResizeObservations(bool narrow)
     {
-        bool narrow = e.NewSize.Width < 570;
-        // A wrapped reason or changing counters can resize the row. Only a
-        // width breakpoint change requires laying out the columns again.
-        if (Grid.GetRow(RequestDetail) == (narrow ? 1 : 0)) return;
         RequestTrack.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         RequestGrid.ColumnSpacing = narrow ? 0 : 16;
+        RequestGrid.RowSpacing = narrow ? 8 : 0;
         Grid.SetColumn(RequestDetail, narrow ? 0 : 1);
         Grid.SetRow(RequestDetail, narrow ? 1 : 0);
+        SessionTrack.Width = narrow ? new GridLength(0) : new GridLength(2, GridUnitType.Star);
+        SessionPane.ColumnSpacing = narrow ? 0 : 12;
+        SessionPane.RowSpacing = narrow ? 12 : 0;
+        Grid.SetColumn(SessionDetail, narrow ? 0 : 1);
+        Grid.SetRow(SessionDetail, narrow ? 1 : 0);
+
+        // In a single column the page owns scrolling, including keyboard navigation.
+        void SetViewport(ListView list, double limit)
+        {
+            list.MaxHeight = narrow ? double.PositiveInfinity : limit;
+            ScrollViewer.SetVerticalScrollMode(list, narrow ? ScrollMode.Disabled : ScrollMode.Enabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(list, narrow ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+        }
+        SetViewport(RequestRows, 330);
+        SetViewport(Sessions, 540);
     }
 
     private void FilterRequests(object sender, SelectionChangedEventArgs e)

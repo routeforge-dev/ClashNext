@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="ClashNext.Instrument.MainWindow" Title="ClashNext">
-  <Grid x:Name="Surface" Background="{ThemeResource CanvasBrush}" SizeChanged="ResizeNavigation" Language="zh-CN">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Grid x:Name="Surface" Background="{ThemeResource CanvasBrush}" SizeChanged="ResizeSurface" Language="zh-CN">
+    <Grid.ColumnDefinitions><ColumnDefinition x:Name="RailTrack" Width="0"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <StackPanel Grid.ColumnSpan="2" Background="{ThemeResource CommandBrush}" Padding="20,12" Spacing="8">
       <Grid ColumnSpacing="12">
@@ -36,7 +36,7 @@
           <TextBlock x:Name="HomeSubtitle" Text="本地核心监听、系统接管与实时链路状态总览" Style="{StaticResource Caption}"/>
           <TextBlock x:Name="Notice" Style="{StaticResource Caption}" Foreground="{ThemeResource InkBrush}" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
-        <StackPanel x:Name="Home" Spacing="12" SizeChanged="ResizeHome">
+        <StackPanel x:Name="Home" Spacing="12">
           <Border Style="{StaticResource Module}">
             <StackPanel Spacing="9">
               <Grid ColumnSpacing="10">
@@ -172,10 +172,14 @@
                     </ComboBox>
                   </Grid>
                   <TextBlock x:Name="RequestCount" Style="{StaticResource Caption}"/>
-                  <Grid x:Name="RequestGrid" ColumnSpacing="16" RowSpacing="8" SizeChanged="ResizeRequests">
+                  <Grid x:Name="RequestGrid" ColumnSpacing="16">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RequestTrack" Width="*"/></Grid.ColumnDefinitions>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <ListView x:Name="RequestRows" MaxHeight="330" SelectionChanged="InspectRequest" ItemContainerStyle="{StaticResource SessionRow}" AutomationProperties.Name="最近请求，最新在前">
+                      <!-- At most 64 summaries. Measure the wrapped rows themselves, not a virtualized
+                           extent that changes as filtering and selection replace the visible rows. -->
+                      <ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel>
+                      <ListView.ItemContainerTransitions><TransitionCollection/></ListView.ItemContainerTransitions>
                       <ListView.ItemTemplate><DataTemplate>
                         <Border Style="{StaticResource Record}"><TextBlock Text="{Binding Label}" TextWrapping="Wrap"/></Border>
                       </DataTemplate></ListView.ItemTemplate>
@@ -189,8 +193,9 @@
             <Grid x:Name="SessionPane" ColumnSpacing="12">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="3*"/>
-                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition x:Name="SessionTrack" Width="2*"/>
               </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <Border Style="{StaticResource Module}">
                 <StackPanel Spacing="8">
                   <TextBlock Text="// ACTIVE SESSIONS" Style="{StaticResource Eyebrow}"/>
@@ -203,7 +208,7 @@
                   <TextBlock x:Name="SessionHint" Style="{StaticResource Caption}"/>
                 </StackPanel>
               </Border>
-              <Border Grid.Column="1" Style="{StaticResource Module}">
+              <Border x:Name="SessionDetail" Grid.Column="1" Style="{StaticResource Module}">
                 <StackPanel Spacing="10">
                   <TextBlock Text="// ROUTE DETAILS" Style="{StaticResource Eyebrow}"/>
                   <TextBlock Text="路由详情" Style="{StaticResource Section}"/>

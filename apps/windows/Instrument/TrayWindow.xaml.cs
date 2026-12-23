@@ -11,6 +11,8 @@ namespace ClashNext.Instrument;
 public sealed partial class TrayWindow : Window
 {
     private readonly MainWindow owner;
+    private string? displayedMode, displayedGroup;
+    private (string Key, string Label)[] displayedMembers = [];
     internal FrameworkElement Root => Surface;
     internal TrayWindow(MainWindow owner)
     {
@@ -51,15 +53,28 @@ public sealed partial class TrayWindow : Window
         foreach (Button button in ModeButtons.Children.OfType<Button>())
         {
             var current = (string)button.Tag == mode;
-            button.Style = (Style)Application.Current.Resources[current ? "PrimaryButton" : "CutButton"];
             button.IsEnabled = enabled;
+            if (mode == displayedMode) continue;
+            button.Style = (Style)Application.Current.Resources[current ? "PrimaryButton" : "CutButton"];
             button.Content = (current ? "✓ " : "") + ((string)button.Tag switch { "rule" => "规则", "global" => "全局", _ => "直连" });
         }
+        displayedMode = mode;
+        // Refresh also runs while this window is hidden. Don't tear down a measured
+        // Expander (or its focused button) when only the live counters changed.
+        if (displayedGroup == group && displayedMembers.SequenceEqual(members))
+        {
+            foreach (Button button in Choices.Children) button.IsEnabled = enabled;
+            return;
+        }
+        displayedGroup = group;
+        displayedMembers = members;
         Choices.Children.Clear();
         if (group == null) return;
-        foreach (var member in members.Take(8))
+        foreach (var member in members)
         {
-            var button = new Button { Content = member.Label, IsEnabled = enabled, Style = (Style)Application.Current.Resources["CutButton"] };
+            // The periodic snapshot temporarily disables actions while the controller is busy.
+            var button = new Button { Content = member.Label, IsEnabled = enabled, AllowFocusWhenDisabled = true,
+                Style = (Style)Application.Current.Resources["CutButton"] };
             button.Click += async (_, _) => await owner.TrayMember(group, member.Key);
             Choices.Children.Add(button);
         }

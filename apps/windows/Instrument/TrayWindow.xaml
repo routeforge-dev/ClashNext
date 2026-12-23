@@ -30,7 +30,7 @@
           </StackPanel>
           <Button x:Name="TunButton" Style="{StaticResource CutButton}" Click="TunToggle" IsEnabled="False"/>
           <Border BorderBrush="{ThemeResource LineBrush}" BorderThickness="0,1,0,0"/>
-          <Expander Header="切换当前组成员" HorizontalAlignment="Stretch" CornerRadius="0">
+          <Expander x:Name="MemberExpander" Header="切换当前组成员" HorizontalAlignment="Stretch" CornerRadius="0">
             <StackPanel x:Name="Choices" Spacing="4"/>
           </Expander>
           <Expander Header="打开页面" HorizontalAlignment="Stretch" CornerRadius="0">

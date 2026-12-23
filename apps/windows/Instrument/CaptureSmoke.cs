@@ -76,6 +76,7 @@ public sealed partial class MainWindow
                 await Capture(Surface, "console", theme, commit, output);
                 tray.ShowAtTray();
                 await Capture(tray.Root, "flyout", theme, commit, output);
+                await ExerciseTrayRefresh(theme);
                 tray.AppWindow.Hide();
                 AppWindow.Resize(new global::Windows.Graphics.SizeInt32(500, 720));
                 for (int i = 0; i < 30 && Grid.GetRow(ExitCard) != 3; i++) await Task.Delay(100);
@@ -473,6 +474,7 @@ public sealed partial class MainWindow
         Console.WriteLine($"request-reasons/{theme}: HTTP 400/404, transport allowlist, redaction and unobserved filters passed");
         RequestRows.SelectedIndex = 1;
         await Capture(Surface, "requests", theme, commit, output);
+        Console.WriteLine($"request-layout/{theme}: selected HTTP error captured");
         ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 1;
         await ChangeCapture(Unexpected);
         RequireCleared();
@@ -491,6 +493,7 @@ public sealed partial class MainWindow
         await ChangeCapture(Yes);
         await Exchange(200);
         await Refresh();
+        await ExerciseRequestLayout(theme);
         OpenPage(0);
         await StopConnection();
         RequireCleared();
@@ -506,6 +509,58 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Late confirmation applied to another child");
         await StopConnection();
         Console.WriteLine($"private-requests/{theme}: consent, 399/400, HTTPS, unanswered, anonymized details, stop and stale confirmation passed");
+    }
+
+    private async Task ExerciseRequestLayout(string theme)
+    {
+        var original = AppWindow.ClientSize;
+        double scale = Surface.XamlRoot.RasterizationScale;
+        async Task Resize(int pixels)
+        {
+            AppWindow.ResizeClient(new global::Windows.Graphics.SizeInt32(pixels, original.Height));
+            for (int i = 0; i < 30 && Math.Abs(Surface.ActualWidth * scale - pixels) > 0.5; i++) await Task.Delay(50);
+            Surface.UpdateLayout();
+            if (Math.Abs(Surface.ActualWidth * scale - pixels) > 0.5)
+                throw new InvalidDataException($"Request viewport did not reach {pixels} physical pixels");
+        }
+
+        // Cross the 900 DIP content boundary in both directions with a real HTTP summary.
+        // Keep the initial capture and the immediate stop/re-authorize sequence above intact.
+        foreach (int width in new[] { 1440, 1280, 1180, 1084, 1083, 1024, 900, 500, 1084 })
+        {
+            await Resize((int)Math.Ceiling(width * scale));
+            ProtocolFilter.SelectedIndex = 2;
+            Surface.UpdateLayout();
+            if (RequestRows.Items.Count != 0 || RequestDetail.Text != "")
+                throw new InvalidDataException("Empty HTTPS filter retained an HTTP detail");
+            ProtocolFilter.SelectedIndex = 0;
+            Surface.UpdateLayout();
+            var detail = RequestDetail.TransformToVisual(RequestRows).TransformPoint(default);
+            bool split = width >= 1084; // 184 DIP rail plus 900 DIP content
+            if (RequestRows.SelectedItem is not RequestSummary { Protocol: "HTTP" } row || RequestDetail.Text != row.Details ||
+                RequestRows.ActualWidth <= 0 || RequestRows.ActualHeight <= 0 || RequestDetail.ActualWidth <= 0 ||
+                (split ? detail.X < RequestRows.ActualWidth : detail.Y < RequestRows.ActualHeight))
+                throw new InvalidDataException($"Request selection or layout lost at {width} DIP");
+        }
+        await Resize(original.Width);
+        Console.WriteLine($"request-layout/{theme}: live filter, selection and list/detail bounds across 900 DIP passed");
+    }
+
+    private async Task ExerciseTrayRefresh(string theme)
+    {
+        var expander = (Expander)tray.Root.FindName("MemberExpander");
+        expander.IsExpanded = true;
+        var choices = (StackPanel)expander.Content;
+        if (choices.Children.FirstOrDefault() is not Button member) throw new InvalidDataException("No tray member for live group");
+        for (int i = 0; i < 30 && (!member.IsLoaded || member.ActualWidth <= 0); i++) await Task.Delay(50);
+        if (!member.Focus(FocusState.Keyboard)) throw new InvalidDataException("Tray member not keyboard accessible");
+        var previous = sample;
+        await Action(Refresh, false);
+        tray.Root.UpdateLayout();
+        if (sample == null || ReferenceEquals(previous, sample) || !member.IsLoaded || member.FocusState == FocusState.Unfocused || !member.IsEnabled)
+            throw new InvalidDataException("Live refresh lost focused tray member");
+        expander.IsExpanded = false;
+        Console.WriteLine($"tray-layout/{theme}: expanded member retained keyboard focus across live refresh");
     }
 
     private async Task ExerciseManagedSelections()

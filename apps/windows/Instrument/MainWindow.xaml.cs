@@ -470,7 +470,7 @@ public sealed partial class MainWindow : Window
             button.IsEnabled = ApplyMode.IsEnabled && (string)button.Tag != (string?)sample?["mode"];
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];
-        tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
+        tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Take(8).Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
         tray.Update($"{identity}\n{Status.Text}\n{ModeReading.Text}\n{group?.Label ?? "—"} → {Alias(member, "Node")}\n{Traffic.Text}\n{Integration.Text}", live, live ? scope : state, busy, profilePath != null && !DnsDirty && !dnsUnreadable);
     }
     private string SavedModeLabel => hadRuntime
