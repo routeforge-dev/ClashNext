@@ -8,6 +8,8 @@ import { CaptureCapabilities, CaptureSnapshot, captureState } from './RequestCap
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
 export const COMMAND = '/vpn-command.json';
+export const TUN_V4 = '192.0.2.2';
+export const TUN_V6 = '2001:2:0:1::2';
 
 export interface Command {
   session: string;
@@ -19,7 +21,10 @@ export interface Command {
   connection: number;
   dns?: DnsRequest;
 }
-export interface Member { name: string; protocol: string; probe: number | null; handshake: number | null; ewma: number | null }
+export interface Member {
+  name: string; protocol: string; probe: number | null; handshake: number | null; ewma: number | null;
+  exit?: string;
+}
 export interface Group { name: string; kind: string; now: string; members: Member[] }
 export interface Connection {
   id: number; host: string; destination_ip: string | null; destination_port: number; network: string;
@@ -33,6 +38,7 @@ export interface View extends LiveReadback, VpnPublication {
   requestCapture?: boolean;
   healthProbes?: boolean;
   groups: Group[]; connections: ConnectionRow[];
+  startedAt?: number; nodeCount?: number; ungrouped?: Member[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
 }
@@ -63,19 +69,31 @@ export interface Snapshot extends CaptureSnapshot {
   nodes: Record<string, RawNode>; connections: Connection[];
 }
 
+function exitLabel(obs: Exit): string {
+  return `${obs.exit_ip} · ${obs.asn ?? 'ASN 未知'} · ${new Date(obs.observed_unix_ms).toISOString()}`;
+}
+
+function memberReading(name: string, node?: RawNode): Member {
+  const reading: Member = { name: name, protocol: node?.protocol ?? '', probe: node?.probe_rtt_ms ?? null,
+    handshake: node?.handshake_rtt_ms ?? null, ewma: node?.ewma_rtt_ms ?? null };
+  if (node?.exit_observation) reading.exit = exitLabel(node.exit_observation);
+  return reading;
+}
+
 export function project(s: Snapshot, session: string, replyId: string, reply: string): View {
+  const nodes = new Set<string>(Object.keys(s.nodes));
+  const nodeCount = nodes.size;
   const groups = s.group_order.map((name: string): Group => {
     const g = s.groups[name];
     const members = g.all.map((member: string): Member => {
-      const node = s.nodes[member];
-      return { name: member, protocol: node?.protocol ?? '', probe: node?.probe_rtt_ms ?? null,
-        handshake: node?.handshake_rtt_ms ?? null, ewma: node?.ewma_rtt_ms ?? null };
+      nodes.delete(member);
+      return memberReading(member, s.nodes[member]);
     });
     return { name: g.name, kind: g.kind, now: g.now, members: members };
   });
   const connections = s.connections.map((c: Connection): ConnectionRow => {
     const obs = s.nodes[c.chains[0]]?.exit_observation;
-    const exit = obs ? `${obs.exit_ip} · ${obs.asn ?? 'ASN 未知'} · ${new Date(obs.observed_unix_ms).toISOString()}` : '暂无观测';
+    const exit = obs ? exitLabel(obs) : '暂无观测';
     return { id: c.id, host: c.host, destination_ip: c.destination_ip, destination_port: c.destination_port,
       network: c.network, rule: c.rule, chains: c.chains, upload: c.upload, download: c.download, exit: exit };
   });
@@ -85,6 +103,12 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   const values: number[] = [s.counts.direct_connections ?? -1, s.counts.proxied_connections ?? -1,
     s.counts.rejected_connections ?? -1];
   if (classifiedTotal(values) > 0) view.classified = values;
+  view.nodeCount = nodeCount;
+  if (nodes.size) {
+    const ungrouped: Member[] = [];
+    nodes.forEach((name: string) => { ungrouped.push(memberReading(name, s.nodes[name])); });
+    view.ungrouped = ungrouped;
+  }
   view.requestCapture = captureState(s);
   view.healthProbes = probeState(s.schema_version, s.capabilities);
   return view;

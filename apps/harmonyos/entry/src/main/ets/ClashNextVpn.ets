@@ -10,7 +10,7 @@ import { queryDns } from './DnsQuery';
 import fs from '@ohos.file.fs';
 import { CardPublisher } from './form/CardPublisher';
 import util from '@ohos.util';
-import { COMMAND, Command, LIVE, Snapshot, describeRoute, project } from './Live';
+import { COMMAND, Command, LIVE, Snapshot, TUN_V4, TUN_V6, describeRoute, project } from './Live';
 import { fresh, releasePhase, VpnPublication } from './ConnectionState';
 import { READ_CAPTURE, REQUEST_REPLY, requestReply, START_CAPTURE, STOP_CAPTURE } from './RequestCapture';
 import { START_PROBES, STOP_PROBES } from './HealthProbes';
@@ -32,6 +32,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private sourceRevision: string = '';
   private runtimeRevision: string = '';
   private mtu: number = 0;
+  private startedAt: number = 0;
   private cards: CardPublisher = new CardPublisher();
   private setup?: Promise<void>;
 
@@ -93,8 +94,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       this.connection = vpnExtension.createVpnConnection(this.context);
       const config: vpnExtension.VpnConfig = {
         addresses: [
-          { address: { address: '192.0.2.2', family: 1 }, prefixLength: 24 },
-          { address: { address: '2001:2:0:1::2', family: 2 }, prefixLength: 64 }
+          { address: { address: TUN_V4, family: 1 }, prefixLength: 24 },
+          { address: { address: TUN_V6, family: 2 }, prefixLength: 64 }
         ],
         routes: [
           { interface: 'tun0', destination: { address: { address: '0.0.0.0', family: 1 }, prefixLength: 0 },
@@ -111,6 +112,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
         return; // onDestroy waits for create before releasing the connection.
       }
       core.start(fd);
+      this.startedAt = Date.now();
       this.sample();
       this.timer = setInterval(() => {
         try {
@@ -219,6 +221,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     view.sourceRevision = this.sourceRevision;
     view.runtimeRevision = this.runtimeRevision;
     view.mtu = this.mtu;
+    view.startedAt = this.startedAt;
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     if (this.requestRead) {
       const reply = requestReply(result, this.session, this.requestRead, view.sampled);

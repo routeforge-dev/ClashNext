@@ -5,7 +5,7 @@ import { replaceFile } from '../Profile';
 import { FRAME, updateAll } from './CardStore';
 
 // Rates come only from two valid byte counters of the same VPN session.
-function speed(before: number | undefined, after: number | undefined, ms: number): string {
+export function speed(before: number | undefined, after: number | undefined, ms: number): string {
   if (before === undefined || after === undefined || !Number.isSafeInteger(before) ||
     !Number.isSafeInteger(after) || before < 0 || after < before || ms <= 0) return EMPTY;
   const bps = (after - before) * 1000 / ms;
