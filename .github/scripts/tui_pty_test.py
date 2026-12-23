@@ -160,7 +160,10 @@ class PosixPtySession:
         import termios
 
         winsz = struct.pack("HHHH", rows, cols, 0, 0)
-        fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsz)
+        with self._lock:
+            fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsz)
+            # Ratatui repaints on resize. Never replay wide rows into a narrower grid.
+            self._buf.clear()
 
     def wait_exit(self, timeout: float = TIMEOUT) -> int:
         rc = self.proc.wait(timeout=timeout)
@@ -346,6 +349,10 @@ class WindowsConPtySession:
         ResizePseudoConsole = self._k32.ResizePseudoConsole
         ResizePseudoConsole.argtypes = [ctypes.c_void_p, self._COORD]
         ResizePseudoConsole.restype = ctypes.c_long
+        # Do not hold the pump lock during ResizePseudoConsole: it can write to the pipe.
+        # Start a fresh transcript before the resize-induced repaint, as on POSIX.
+        with self._lock:
+            self._buf.clear()
         hr = ResizePseudoConsole(self._hpc, self._COORD(cols, rows))
         assert hr == 0, f"ResizePseudoConsole failed: 0x{hr & 0xffffffff:08x}"
 
@@ -382,7 +389,11 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
     while True:
         screen = pyte.Screen(cols, rows)
         pyte.Stream(screen).feed(session.output_text())
-        visible = "\n".join(screen.display)
+        # A partial ConPTY repaint may leave an orphaned wide-character continuation.
+        # Use terminal cells directly: empty continuation cells occupy no extra text.
+        visible = "\n".join(
+            "".join(screen.buffer[y][x].data for x in range(cols)) for y in range(rows)
+        )
         if marker in visible:
             if marker == "[OBSERVED live_runtime]":
                 print(f"{sys.platform} route inspector ({cols}x{rows})", flush=True)

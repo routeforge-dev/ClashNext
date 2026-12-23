@@ -108,20 +108,23 @@ jobs:
           codesign --force --sign - "$installed"
           mkdir -p "$RUNNER_TEMP/macos-screens"
           for theme in Light Dark; do
+            case "$theme" in Light) appearance=浅色;; Dark) appearance=深色;; esac
             for page in home policy connections profiles advanced settings scripts; do
               log="$RUNNER_TEMP/macos-screens/$page-$theme.log"
-              "$installed/Contents/MacOS/ClashNext-macOS" -AppleInterfaceStyle "$theme" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
+              "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
               trap 'kill "$pid" 2>/dev/null || true' EXIT
               window=$(swift .github/scripts/app-window.swift "$pid")
-              if [[ "$page" == scripts ]]; then
-                for attempt in {1..60}; do
-                  if grep -Fxq CN_SCRIPT_PANEL_READY "$log"; then break; fi
-                  kill -0 "$pid" 2>/dev/null || break
-                  sleep .25
-                done
-                grep -Fxq CN_SCRIPT_PANEL_READY "$log" || { cat "$log"; exit 1; }
-                sleep .35
-              fi
+              ready() {
+                grep -Fxq "CN_REVIEW_READY $theme" "$log" &&
+                  { [[ "$page" != scripts ]] || grep -Fxq CN_SCRIPT_PANEL_READY "$log"; }
+              }
+              for attempt in {1..60}; do
+                if ready; then break; fi
+                kill -0 "$pid" 2>/dev/null || break
+                sleep .25
+              done
+              ready || { echo "::error::No confirmed runtime and $theme appearance for $page"; exit 1; }
+              sleep .35
               rm -f "$log"
               screencapture -x -o -l "$window" "$RUNNER_TEMP/macos-screens/$page-$theme.png"
               test -s "$RUNNER_TEMP/macos-screens/$page-$theme.png"

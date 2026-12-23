@@ -513,22 +513,23 @@ public sealed partial class MainWindow
 
     private async Task ExerciseRequestLayout(string theme)
     {
-        var original = AppWindow.ClientSize;
-        double scale = Surface.XamlRoot.RasterizationScale;
-        async Task Resize(int pixels)
+        // The hosted desktop caps the physical window at its display bounds. Exercise
+        // the real XAML layout in DIPs, independently of display size and DPI scaling.
+        var original = Surface.Width;
+        async Task Resize(double width)
         {
-            AppWindow.ResizeClient(new global::Windows.Graphics.SizeInt32(pixels, original.Height));
-            for (int i = 0; i < 30 && Math.Abs(Surface.ActualWidth * scale - pixels) > 0.5; i++) await Task.Delay(50);
+            Surface.Width = width;
             Surface.UpdateLayout();
-            if (Math.Abs(Surface.ActualWidth * scale - pixels) > 0.5)
-                throw new InvalidDataException($"Request viewport did not reach {pixels} physical pixels");
+            for (int i = 0; i < 30 && Math.Abs(Surface.ActualWidth - width) > 0.5; i++) await Task.Delay(50);
+            if (Math.Abs(Surface.ActualWidth - width) > 0.5)
+                throw new InvalidDataException($"Requested {width} DIP but laid out {Surface.ActualWidth} DIP");
         }
 
         // Cross the 900 DIP content boundary in both directions with a real HTTP summary.
         // Keep the initial capture and the immediate stop/re-authorize sequence above intact.
         foreach (int width in new[] { 1440, 1280, 1180, 1084, 1083, 1024, 900, 500, 1084 })
         {
-            await Resize((int)Math.Ceiling(width * scale));
+            await Resize(width);
             ProtocolFilter.SelectedIndex = 2;
             Surface.UpdateLayout();
             if (RequestRows.Items.Count != 0 || RequestDetail.Text != "")
@@ -542,7 +543,8 @@ public sealed partial class MainWindow
                 (split ? detail.X < RequestRows.ActualWidth : detail.Y < RequestRows.ActualHeight))
                 throw new InvalidDataException($"Request selection or layout lost at {width} DIP");
         }
-        await Resize(original.Width);
+        Surface.Width = original;
+        Surface.UpdateLayout();
         Console.WriteLine($"request-layout/{theme}: live filter, selection and list/detail bounds across 900 DIP passed");
     }
 

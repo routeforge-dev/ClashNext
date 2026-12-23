@@ -82,6 +82,14 @@ struct ClashNextRootView: View {
             #endif
             await store.bootstrapIfNeeded()
         }
+        #if os(macOS) && DEBUG
+        .onChange(of: store.connectionPhase == .on && store.snapshot?.takeover.proxy_listening == true ? colorScheme : nil, initial: true) { _, scheme in
+            if let scheme, ProcessInfo.processInfo.arguments.contains("--review-page") {
+                let theme = scheme == .dark ? "Dark" : "Light"
+                FileHandle.standardOutput.write(Data("CN_REVIEW_READY \(theme)\n".utf8))
+            }
+        }
+        #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await store.refreshTunnelPreferences() }
