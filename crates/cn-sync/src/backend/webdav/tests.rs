@@ -83,6 +83,54 @@ async fn first_write_and_conflicting_update_use_distinct_preconditions() {
 }
 
 #[tokio::test]
+async fn weak_post_put_readback_needs_matching_ciphertext_and_a_fresh_strong_tag() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = local_client(&listener).await;
+    let uploaded = encrypt(b"ours", b"test password").unwrap();
+    let other = encrypt(b"theirs", b"test password").unwrap();
+    let saved = uploaded.clone();
+    let server = tokio::spawn(async move {
+        for (tag, body) in [
+            ("\"new\"", &saved),
+            ("\"different\"", &other),
+            ("W/\"still-weak\"", &saved),
+        ] {
+            for (method, status, header, bytes) in [
+                ("PUT", "201 Created", String::new(), &[][..]),
+                ("GET", "200 OK", "ETag: W/\"new\"\r\n".into(), saved.as_slice()),
+                ("GET", "200 OK", format!("ETag: {tag}\r\n"), body.as_slice()),
+            ] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(socket.read_line(&mut head).await.unwrap(), 0);
+                }
+                assert_eq!(head.split_whitespace().next(), Some(method));
+                if method == "PUT" {
+                    assert!(head.contains("If-None-Match: *\r\n"));
+                    let mut received = vec![0; saved.len()];
+                    socket.read_exact(&mut received).await.unwrap();
+                    assert_eq!(received, saved);
+                }
+                let mut response = format!(
+                    "HTTP/1.1 {status}\r\n{header}Content-Length: {}\r\n\r\n",
+                    bytes.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(bytes);
+                socket.get_mut().write_all(&response).await.unwrap();
+            }
+        }
+    });
+    let send = || client.put_vault(&uploaded, WebDavWrite::Create);
+    assert_eq!(send().await.unwrap().as_bytes(), b"\"new\"");
+    assert!(matches!(send().await, Err(SyncError::Conflict)));
+    assert!(matches!(send().await, Err(SyncError::Unversioned)));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn authenticated_download_requires_one_strong_revision() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = local_client(&listener).await;
