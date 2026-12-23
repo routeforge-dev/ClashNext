@@ -28,7 +28,7 @@ export function unsubscribe(filesDir: string, id: string): void {
   }
 }
 
-export function readCard(cacheDir: string): formBindingData.FormBindingData {
+export function readCard(cacheDir: string, wide?: boolean): formBindingData.FormBindingData {
   const path = cacheDir + FRAME;
   let saved: CardFrame | null = null;
   let readFailed = false;
@@ -37,7 +37,9 @@ export function readCard(cacheDir: string): formBindingData.FormBindingData {
   } catch (_) {
     readFailed = true;
   }
-  return formBindingData.createFormBindingData(JSON.stringify(cardDisplay(saved, Date.now(), readFailed)));
+  const display = cardDisplay(saved, Date.now(), readFailed);
+  if (wide !== undefined) display.wide = wide;
+  return formBindingData.createFormBindingData(JSON.stringify(display));
 }
 
 async function deliver(id: string, data: formBindingData.FormBindingData): Promise<void> {

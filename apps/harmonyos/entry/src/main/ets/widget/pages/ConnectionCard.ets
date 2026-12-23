@@ -16,7 +16,7 @@ struct ConnectionCard {
   @LocalStorageProp('stamp') stamp: string = '点此刷新';
   @LocalStorageProp('checked') checked: number = 0;
   @LocalStorageProp('validUntil') validUntil: number = 0;
-  @State wide: boolean = false;
+  @LocalStorageProp('wide') wide: boolean = false;
   @State expired: number = 0;
   @State requested: number = 0;
   @State priorCheck: number = 0;
@@ -193,6 +193,5 @@ struct ConnectionCard {
           .onTimer(() => this.tick())
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
-      .onAreaChange((_old: Area, area: Area) => { this.wide = Number(area.width) >= 272; })
   }
 }

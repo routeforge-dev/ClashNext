@@ -5,6 +5,17 @@ use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 use iced::widget::canvas::{Canvas, Frame, Geometry, Path, Program, Stroke};
 use std::f32::consts::TAU;
 
+// iced_tiny_skia 0.13.0 compares group clips with screen-space damage but
+// receives canvas-local clips. Off-origin icons and whole dial layers vanish
+// on repaint. Let the enclosing scroll layer clip our bounded paths instead.
+fn finish(frame: Frame) -> Vec<Geometry> {
+    let mut geometry = frame.into_geometry();
+    if let iced_tiny_skia::Geometry::Live { clip_bounds, .. } = &mut geometry {
+        *clip_bounds = Rectangle::INFINITE;
+    }
+    vec![geometry]
+}
+
 struct Icon(Page, bool);
 
 pub(super) fn icon(page: Page, selected: bool, size: u16) -> Element<'static, Message> {
@@ -47,13 +58,13 @@ impl Program<Message> for Icon {
                 for &(x,y) in &line[1..] { builder.line_to(point(x,y)); }
             }
         });
-        let stroke = Stroke::default().with_width(1.7 * scale).with_color(ink);
+        let stroke = Stroke::default().with_width(1.8 * scale).with_color(ink);
         frame.stroke(&path, stroke.clone());
         if matches!(self.0, Page::Dns | Page::Advanced) {
             let radius = if self.0 == Page::Dns { 10.0 } else { 7.0 };
             frame.stroke(&Path::circle(point(12,12), radius * scale), stroke);
         }
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 
@@ -152,15 +163,23 @@ impl Program<Message> for Ring<'_> {
         let width = if self.queries { 6.0 } else { 15.0 };
         let mut selected = None;
         if self.segments.is_empty() {
-            // The empty track in preview.css is dashed, not an allocation.
+            // A 3:5 dash at R=76 is shorter than the hub's 15-unit stroke.
+            // Fill the actual dash area; do not rely on the backend stroker
+            // keeping hundreds of disconnected subpaths shorter than a cap.
             let track = Path::new(|b| {
+                let outer = 76.0 + width / 2.0;
+                let inner = 76.0 - width / 2.0;
                 for i in 0..60 {
                     let start = i as f32 / 60.0;
-                    b.move_to(at(start, 76.0));
-                    b.line_to(at(start + 0.00625, 76.0));
+                    let end = start + 0.00625;
+                    b.move_to(at(start, inner));
+                    b.line_to(at(start, outer));
+                    b.line_to(at(end, outer));
+                    b.line_to(at(end, inner));
+                    b.close();
                 }
             });
-            frame.stroke(&track, stroke(p.rule, width));
+            frame.fill(&track, p.rule);
         } else {
             frame.stroke(&Path::circle(c, 76.0 * scale), stroke(p.rule, width));
             let hover = cursor.position_in(bounds).and_then(|pt| {
@@ -201,7 +220,7 @@ impl Program<Message> for Ring<'_> {
             }
         }
         readout(&mut frame, p.ink, &self.idle, selected, self.queries);
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 
@@ -262,7 +281,7 @@ impl Program<Message> for PolicyWheel<'_> {
             start += slice.share;
         }
         readout(&mut frame, p.ink, &self.1, selected, false);
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 
@@ -281,7 +300,7 @@ impl Program<Message> for Meter {
         let background = self.rest.map_or(p.chip, |i| p.data[i]);
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), background);
         frame.fill_rectangle(Point::ORIGIN, iced::Size::new(bounds.width * self.share, bounds.height), p.data[self.slot]);
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 
@@ -322,7 +341,7 @@ impl Program<Message> for Bar {
             });
             frame.stroke(&edge, Stroke::default().with_color(p.rule).with_width(1.0));
         }
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 
@@ -345,7 +364,7 @@ impl Program<Message> for Ticks {
             }
         });
         frame.stroke(&path, Stroke::default().with_width(1.0).with_color(ui::palette(theme).quiet));
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 
@@ -365,7 +384,7 @@ impl Program<Message> for Hatch {
         });
         frame.stroke(&stripes, Stroke::default().with_width(1.3).with_color(Color { a: 0.22, ..ink }));
         frame.fill_rectangle(Point::ORIGIN, iced::Size::new(14.0, bounds.height), ink);
-        vec![frame.into_geometry()]
+        finish(frame)
     }
 }
 

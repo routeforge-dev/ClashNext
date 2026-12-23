@@ -4,13 +4,13 @@
     <shortcut android:shortcutId="connection" android:shortcutShortLabel="@string/connection_shortcut"
         android:icon="@mipmap/ic_launcher">
         <intent android:action="zone.routeforge.clashnext.android.OPEN_CONNECTION"
-            android:targetPackage="@string/shortcut_package"
+            android:targetPackage="zone.routeforge.clashnext.android"
             android:targetClass="zone.routeforge.clashnext.android.ConnectionWidgetActivity" />
     </shortcut>
     <shortcut android:shortcutId="routing" android:shortcutShortLabel="@string/routing_shortcut"
         android:icon="@drawable/ic_routing_shortcut">
         <intent android:action="android.service.quicksettings.action.QS_TILE_PREFERENCES"
-            android:targetPackage="@string/shortcut_package"
+            android:targetPackage="zone.routeforge.clashnext.android"
             android:targetClass="zone.routeforge.clashnext.android.ConnectionWidgetActivity" />
     </shortcut>
 </shortcuts>

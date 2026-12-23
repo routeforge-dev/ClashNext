@@ -74,7 +74,7 @@ pub(super) fn top() -> Task<Message> {
 }
 
 fn display(value: impl Into<String>, size: u16) -> iced::widget::Text<'static> {
-    text(value.into()).font(ui::DISPLAY).size(size)
+    text(value.into()).font(ui::DISPLAY).size(size).shaping(text::Shaping::Advanced)
 }
 
 fn jump(page: Page) -> Option<Message> { Some(Message::Page(page)) }

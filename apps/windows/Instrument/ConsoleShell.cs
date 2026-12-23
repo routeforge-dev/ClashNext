@@ -303,7 +303,7 @@ public sealed partial class MainWindow
         SettingsPage.Visibility = Show(currentPage is "settings" or "mitm");
         PageHeading.Visibility = Show(currentPage != "overview");
         Heading.Text = page.Title;
-        PageLabel.Text = "// " + page.English;
+        PageLabel.Text = page.English;
         if (currentPage is not ("settings" or "mitm")) ResetCertificateReview();
         if (currentPage is "policies" or "settings") ReopenDns();
         foreach (Button tool in DockTools.Children)

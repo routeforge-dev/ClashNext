@@ -38,7 +38,7 @@ public sealed partial class MainWindow
                 hits.Add(new RuleReading(group.Key, (ulong)group.Count(), "", ""));
         }
         hits.Sort((a, b) => a.Index.CompareTo(b.Index));
-        RuleBasis.Text = sampled ? $"当前规则集命中 {hits.Sum(h => (decimal)h.Count):N0} 次 │ 编号为内核比对顺序，从 0 开始。" :
+        RuleBasis.Text = sampled ? $"当前规则集命中 {hits.Sum(h => (decimal)h.Count):N0} 次 │ 编号即规则比对顺序，从 1 开始。" :
             hits.Count == 0 ? "规则命中未采样" : "规则命中未采样，仅列出当前活动连接。";
         bool wide = splitContent && currentPage == "rules";
         RuleRankings.Visibility = Show(sampled && hits.Count > 0);
@@ -47,7 +47,7 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(RulePolicySummary, wide ? 1 : 2);
         Grid.SetColumnSpan(RuleTop, wide ? 1 : 2);
         var top = sampled ? hits.OrderByDescending(h => h.Count).Take(6).ToArray() : [];
-        PaintLeaders(RuleTopBars, top.Select(h => new Share($"No.{h.Index:D2}　{h.Kind}", h.Count, PolicyColor(h.Target))).ToArray(), true);
+        PaintLeaders(RuleTopBars, top.Select(h => new Share($"No.{h.Index + 1:D2}　{h.Kind}", h.Count, PolicyColor(h.Target))).ToArray(), true);
         var groups = hits.GroupBy(h => h.Target).Select(g => new Share(TargetName(g.Key), g.Sum(h => (decimal)h.Count), PolicyColor(g.Key)))
             .OrderByDescending(g => g.Value).ToArray();
         PaintLeaders(RulePolicyBars, groups, true);
@@ -74,7 +74,7 @@ public sealed partial class MainWindow
             entry.Tag = hit.Index;
             entry.BorderThickness = new Thickness(4, 0, 0, 0);
             entry.BorderBrush = SeriesBrush(PolicyColor(hit.Target));
-            string rule = $"No.{hit.Index:D2}　{hit.Kind}" + (hit.Target.Length > 0 ? $" › {TargetName(hit.Target)}" : "");
+            string rule = $"No.{hit.Index + 1:D2}　{hit.Kind}" + (hit.Target.Length > 0 ? $" › {TargetName(hit.Target)}" : "");
             string count = sampled ? $"命中 {hit.Count:N0} 次" : $"{hit.Count:N0} 个活动连接";
             ((TextBlock)entry.Content).Text = $"{rule}\n{count}　　 查看请求";
             AutomationProperties.SetName(entry, $"{rule}，{count}，查看请求");
@@ -114,7 +114,7 @@ public sealed partial class MainWindow
     {
         if (sessionRule == null) return;
         string window = RequestTab.IsChecked == true ? "本次授权 / 最近 64 条" : "当前活动连接";
-        ClearRule.Content = $"规则 #{sessionRule} │ {window} ×";
+        ClearRule.Content = $"规则 No.{sessionRule + 1:D2} │ {window} ×";
         ClearRule.Visibility = Visibility.Visible;
     }
 }

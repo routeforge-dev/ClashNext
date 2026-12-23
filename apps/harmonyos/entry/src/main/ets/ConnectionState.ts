@@ -80,6 +80,7 @@ function rateLabel(value: string): string {
 }
 
 class CardDisplay extends CardFrame {
+  wide?: boolean;
   groupCount: string = EMPTY;
   activeCount: string = EMPTY;
   ruleCount: string = EMPTY;

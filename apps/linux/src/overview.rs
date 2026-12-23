@@ -17,7 +17,7 @@ fn wordmark() -> Element<'static, Message> {
 
 fn rate(label: &'static str, value: Option<u64>) -> Element<'static, Message> {
     let val: Element<'static, Message> = match value {
-        Some(n) => display(format!("{}/s", bytes(n)), 19).into(),
+        Some(n) => display(format!("{:.2} MB/s", n as f64 / 1e6), 16).color(ui::COMMAND_INK).into(),
         None => title("未采样", 14).into(),
     };
     container(row![text(label).size(12), container(val).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(5).align_y(Center))
@@ -41,7 +41,7 @@ fn metric(value: usize, label: &'static str) -> Column<'static, Message> {
 impl Dashboard {
     fn bank(&self, east: bool) -> Element<'static, Message> {
         let s = &self.sample;
-        let narrow = !self.wide();
+        let narrow = self.main_width() <= 940.0;
         let compact = self.main_width() < 1100.0;
         let entries = if east {
             let tested = s.nodes.values().any(|n| n.probe_rtt_ms.is_some() || n.last_sample_unix_ms.is_some());
@@ -124,7 +124,7 @@ impl Dashboard {
         };
         let can_press = !self.starting && state != "正在连接" && (running || self.can_start());
         let command = if running { Message::ReviewDisconnect } else { Message::Listener(true) };
-        let button = ui::press(title(label, 20), Tone::Switch(running), can_press.then_some(command), Length::Fixed(240.0), 52);
+        let button = ui::press(title(label, 20), Tone::Switch, can_press.then_some(command), Length::Fixed(240.0), 52);
         let mut controls = column![button, text(format!("{state} │ {} │ {}", self.takeover_scope(), self.listener_label())).size(13)]
             .align_x(Center).spacing(5);
         if self.takeover_scope() == "仅本地端口" {
@@ -140,7 +140,7 @@ impl Dashboard {
     pub(super) fn overview(&self) -> Column<'_, Message> {
         let t = &self.sample.traffic;
         let compact = self.main_width() < 1100.0;
-        let wide = self.wide();
+        let wide = self.main_width() > 940.0;
         let diameter = if compact { 368.0 } else { ((self.main_width() - 72.0) * 0.40).min(480.0) };
         let (ring, key) = self.exits(diameter);
         let sampled = !t.history.is_empty();

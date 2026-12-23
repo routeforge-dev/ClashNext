@@ -84,7 +84,9 @@ public sealed partial class MainWindow
                 draft.AppendLine($"  - {{name: '{RegionName(KnownClaims[i])} {i + 1}', {options}, server: 127.0.0.1, port: {((IPEndPoint)origins[i].LocalEndpoint).Port}}}");
             }
             draft.AppendLine("proxy-groups:");
-            foreach (string policy in policies) draft.AppendLine($"  - {{name: '{policy}', type: select, proxies: [DIRECT, REJECT]}}");
+            // Rule mode compiles only reachable nodes. Keep the transfers on DIRECT.
+            for (int i = 0; i < policies.Length; i++)
+                draft.AppendLine($"  - {{name: '{policies[i]}', type: select, proxies: [DIRECT, REJECT, '{RegionName(KnownClaims[i])} {i + 1}']}}");
             draft.AppendLine("rules:");
             for (int i = 0; i < origins.Length; i++)
                 draft.AppendLine($"  - 'DST-PORT,{((IPEndPoint)origins[i].LocalEndpoint).Port},{policies[i]}'");

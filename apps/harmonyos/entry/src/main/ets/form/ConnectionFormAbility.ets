@@ -12,7 +12,10 @@ export default class ConnectionFormAbility extends FormExtensionAbility {
     if (typeof id === 'string') {
       subscribe(this.context.filesDir, id);
     }
-    return readCard(this.context.cacheDir);
+    // A form cannot use onAreaChange. Only the initial binding sets this
+    // instance's layout; later shared status updates leave it intact.
+    const dimension = want.parameters?.[formInfo.FormParam.DIMENSION_KEY];
+    return readCard(this.context.cacheDir, Number(dimension) === formInfo.FormDimension.Dimension_2_4);
   }
 
   onCastToNormalForm(formId: string): void {

@@ -233,7 +233,7 @@ pub(super) enum Tone {
     Destination(bool),
     Bank(bool),
     Node { selected: bool, tint: Option<usize> },
-    Switch(bool),
+    Switch,
     Dock(bool),
     Tool(bool),
     Flat,
@@ -247,8 +247,7 @@ impl Tone {
             Self::Node { tint, .. } => (tint.map_or(p.panel, |slot| mix(p.panel, p.data[slot], 0.24)), p.ink, p.ink),
             Self::Tool(false) | Self::Dock(false) => (p.command, COMMAND_INK, COMMAND_INK),
             Self::Dock(true) => (COMMAND_INK, p.command, p.command),
-            Self::Switch(true) => (p.paper, p.ink, p.ink),
-            Self::Destination(true) | Self::Tool(true) | Self::Switch(false) | Self::Primary if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
+            Self::Destination(true) | Self::Tool(true) | Self::Switch | Self::Primary if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
             Self::PanelChoice(true) if enabled => (p.ink, p.paper, p.ink),
             _ => (p.chip, if enabled { p.ink } else { p.quiet }, p.ink),
         }
@@ -337,7 +336,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             Tone::Bank(_) => 19.0,
             Tone::Destination(_) | Tone::Dock(_) => 10.0,
             Tone::Tool(_) | Tone::Flat | Tone::Node { .. } => 6.0,
-            Tone::Switch(_) => 46.0,
+            Tone::Switch => 46.0,
             Tone::Panel | Tone::Primary => 23.0,
             _ => 14.0,
         };
@@ -357,7 +356,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         );
         let top = (size.height - child.size().height) / 2.0;
         let left = match self.tone {
-            Tone::Switch(_) => size.width - child.size().width - inset,
+            Tone::Switch => size.width - child.size().width - inset,
             Tone::Panel | Tone::Primary => 16.0,
             _ => inset,
         };
@@ -426,7 +425,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                 plate(renderer, Rectangle { x: x-7.0, y: y-7.0, width: 14.0, height: 14.0 }, fill, 7.0, text_color, 1.5);
                 plate(renderer, Rectangle { x: x-3.0, y: y-3.0, width: 6.0, height: 6.0 }, text_color, 3.0, text_color, 0.0);
             }
-            Tone::Switch(_) => {
+            Tone::Switch => {
                 plate(renderer, bounds, fill, 28.0, focus, if focused { 4.0 } else { 1.6 });
                 let y = bounds.center_y();
                 let x = bounds.x + bounds.width - 23.0;
