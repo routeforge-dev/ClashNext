@@ -18,6 +18,161 @@ import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/sr
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
+import { DnsMatrix, TrafficChart, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
+  pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
+  policyColor, protocolColor, regionColor, routeSeries, dataPaint } from '../entry/src/main/ets/DailyStats.ts';
+
+const startOfSample = new Date(2026, 11, 23, 8, 20).getTime();
+const sampledAt = new Date(2026, 11, 23, 10, 30).getTime();
+const dailyCounters = {
+  date: '2026-12-23', from_unix_ms: startOfSample, uploaded: 20, downloaded: 80,
+  hourly: Array.from({ length: 24 }, (_, h) => ({ uploaded: h === 8 ? 20 : 0, downloaded: h === 10 ? 80 : 0 })),
+  days: [{ date: '2026-12-17', uploaded: 1, downloaded: 2 }, { date: '2026-12-23', uploaded: 20, downloaded: 80 }],
+  routes: [
+    { policy: '视频', node: '新加坡 04', country_code: 'hk', uploaded: 10, downloaded: 40 },
+    { policy: '视频', node: '日本 01', country_code: null, uploaded: 5, downloaded: 10 },
+    { policy: '自动', node: '新加坡 04', country_code: 'HK', uploaded: 5, downloaded: 10 },
+    { policy: null, node: 'DIRECT', country_code: null, uploaded: 0, downloaded: 10 }
+  ]
+};
+
+test('history warnings distinguish session-only startup from a later failed save and clear on recovery', () => {
+  assert.match(historyNotice(false, dailyCounters), /仅统计本次会话/);
+  assert.match(historyNotice(true, { ...dailyCounters, persisted: false }), /未保存/);
+  assert.equal(historyNotice(true, { ...dailyCounters, persisted: true }), '');
+  assert.equal(historyNotice(true, dailyCounters), '');
+});
+
+test('traffic shares use the day, merge repeated routes and never guess an exit from the node or DIRECT', () => {
+  const policy = trafficRing('policy', dailyCounters, sampledAt);
+  assert.match(policy.legend(), /08:20:00–10:30:00.*分母 100 B/);
+  assert.deepEqual(policy.segments.map(s => [s.key, s.share]), [['视频', '65.0%'], ['', '20.0%'], ['自动', '15.0%']]);
+  assert.equal(policy.segments.at(-1).end, 360);
+  assert.deepEqual(trafficRing('exit', dailyCounters, sampledAt).segments.map(s => [s.label, s.value]),
+    [['香港', 65], ['出口未确认', 35]]);
+  assert.equal(trafficRing('node', dailyCounters, sampledAt).segments.find(s => s.key === '新加坡 04').value, 65);
+  assert.equal(trafficRing('policy').total, undefined);
+  const zero = trafficRing('policy', { ...dailyCounters, uploaded: 0, downloaded: 0, routes: [] }, sampledAt);
+  assert.equal(zero.total, 0);
+  assert.deepEqual(zero.segments, []);
+});
+
+test('a populated snapshot keeps policy, protocol, path, exit and DNS colors distinct in both themes', () => {
+  const policies = ['流媒体', '节点选择', 'DIRECT', 'Apple', 'AI 服务', '漏网之鱼', '自动选择'];
+  const regions = ['TW', 'US', null, 'KR', 'HK', 'JP', 'SG'];
+  const daily = { ...dailyCounters, uploaded: 7, downloaded: 28,
+    routes: policies.map((policy, i) => ({ policy, country_code: regions[i], node: `节点 ${i}`, uploaded: 1, downloaded: i + 1 })) };
+  const policy = trafficRing('policy', daily, sampledAt);
+  const exits = trafficRing('exit', daily, sampledAt);
+  const hits = rulePolicies(hitRanking(Object.fromEntries(policies.map((_, i) => [i, 7 - i]))), policies);
+  assert.deepEqual(policy.segments.map(s => s.color), ['violet', 'orange', 'magenta', 'slate', 'sand', 'steel', 'teal']);
+  assert.deepEqual(exits.segments.map(s => s.color), ['mint', 'violet', 'orange', 'magenta', 'slate', 'steel', 'teal']);
+  for (const segment of policy.segments) {
+    assert.equal(hits.segments.find(s => s.key === segment.key).color, segment.color);
+    assert.equal(routeSeries(['叶节点', '中转', segment.key]), segment.color);
+  }
+  assert.equal(routeSeries(['REJECT', '流媒体']), 'slate');
+  assert.equal(policyColor('REJECT'), 'slate');
+  assert.deepEqual(['ss', 'trojan', 'vless', 'hysteria2', 'unknown'].map(protocolColor),
+    ['teal', 'steel', 'violet', 'orange', 'slate']);
+  assert.deepEqual(['metro', 'backbone', 'premium', 'international', 'entry', 'exit'].map(pathColor),
+    ['sand', 'steel', 'teal', 'violet', 'ink', 'orange']);
+  assert.equal(regionColor(claimedRegion('新加坡 04')), 'mint');
+  assert.equal(mapColor('JP', '已核验', true), 'orange');
+  assert.equal(mapColor('JP', '已过期', false), 'violet');
+  assert.equal(mapColor('JP', '核验失败', false), 'slate');
+  const matrix = new DnsMatrix({ proxy: { fake_ip: 12, cache: 4, blocked: 1, failed: 2 }, direct: { upstream: 2, local: 3 },
+    tailnet: { cache: 3 } }, sampledAt);
+  assert.deepEqual(matrix.ring.segments.map(s => s.color), ['magenta', 'teal', 'sand', 'steel', 'slate', 'orange']);
+  assert.deepEqual(DNS_ROUTES.map(route => route.color), ['magenta', 'sand', 'mint']);
+  const tones = new Set([...policy.segments, ...exits.segments, ...matrix.ring.segments].map(s => s.color));
+  const order = ['teal', 'magenta', 'orange', 'steel', 'mint', 'violet', 'sand', 'slate'];
+  assert.deepEqual(tones, new Set(order));
+  for (const theme of ['base', 'dark']) {
+    const url = new URL(`../entry/src/main/resources/${theme}/element/color.json`, import.meta.url);
+    const colors = Object.fromEntries(JSON.parse(readFileSync(url, 'utf8')).color.map(c => [c.name, c.value]));
+    const painted = order.map(tone => dataPaint(tone, colors));
+    assert.equal(new Set([...tones].map(tone => dataPaint(tone, colors))).size, 8);
+    assert.deepEqual(painted, theme === 'base' ?
+      ['#1A9A9F', '#D2367A', '#D9701A', '#3E7BFA', '#2E9E68', '#8457F0', '#A88540', '#6E7A88'] :
+      ['#2EC4C9', '#E64A8C', '#FF8A2A', '#5A8CFF', '#5BD69A', '#9B6BFF', '#C9A86A', '#7D8A99']);
+  }
+});
+
+test('line mix only marks a silent tail interrupted and keeps subscription labels separate', () => {
+  const paths = {
+    a: { verdict: { kind: 'optimized' }, silent_hops: 1, silent_tail_from: null },
+    b: { verdict: { kind: 'ordinary' }, silent_tail_from: 5 },
+    c: { verdict: { kind: 'subscription' }, silent_tail_from: null }
+  };
+  assert.deepEqual(lineMix(paths, 5).map(row => [row.label, row.color, row.count]), [
+    ['优化线路', 'teal', 1], ['订阅标注', 'violet', 1], ['探测中断', 'orange', 1], ['未探测', 'slate', 2]
+  ]);
+});
+
+test('hourly coverage distinguishes real zeros from gaps and a sparse week stays sparse', () => {
+  const hours = new TrafficChart(dailyCounters, sampledAt, false);
+  assert.equal(hours.bars[7].detail, '未采样');
+  assert.equal(hours.bars[8].covered, true);
+  assert.match(hours.bars[9].detail, /^0 B/);
+  assert.equal(hours.bars[10].current, true);
+  assert.equal(hours.bars[11].detail, '还没到');
+  assert.match(hours.caption, /10 时.*80 B/);
+  const week = new TrafficChart(dailyCounters, sampledAt, true);
+  assert.deepEqual(week.bars.map(b => [b.label, b.value]), [['12-17', 3], ['12-23', 100]]);
+  assert.match(week.caption, /103 B/);
+});
+
+test('DNS counts each final result once and keeps missing cells, cache zeros and static hosts separate', () => {
+  const matrix = new DnsMatrix({ proxy: { cache: 0, fake_ip: 3, failed: 2 }, direct: { cache: 3, local: 1 },
+    tailnet: { upstream: 1 } }, sampledAt);
+  assert.deepEqual(matrix.routes, [5, 4, 1]);
+  assert.deepEqual(matrix.rows.find(row => row.label === '缓存').cells, [0, 3, undefined]);
+  assert.equal(matrix.rows.find(row => row.label === '规则拦截').total, undefined);
+  assert.equal(matrix.ring.total, 10);
+  assert.equal(matrix.cacheRate, '30.0%');
+  assert.equal(matrix.ring.segments.find(s => s.key === 'local').share, '10.0%');
+  assert.equal(new DnsMatrix().ring.total, undefined);
+  const quiet = new DnsMatrix({ direct: { cache: 0 } }, sampledAt);
+  assert.equal(quiet.ring.total, 0);
+  assert.deepEqual(quiet.ring.segments, []);
+  assert.equal(quiet.cacheRate, '未采样');
+});
+
+test('rule drill uses the recorded index, including zero, without restoring stripped request fields', () => {
+  assert.deepEqual(hitRanking({ 3: 0, 12: 9, 0: 9, 1: 2 }).map(hit => ruleNumber(hit.index)), ['No.01', 'No.13', 'No.02']);
+  assert.equal(matchesRule(0, 'DIRECT', 0), true);
+  assert.equal(matchesRule(0, 'MATCH[0]', 1), false);
+  assert.equal(matchesRule(1, 'DOMAIN[10]'), false);
+  assert.equal(matchesRule(1, 'DOMAIN[1]'), true);
+  assert.equal(matchesRule(1, 'GLOBAL'), false);
+  assert.equal(matchesRule(-1, ''), true);
+  const policies = rulePolicies(hitRanking({ 0: 9, 1: 1, 2: 2 }), { 0: 'A', 2: 'A' });
+  assert.deepEqual(policies.segments.map(s => [s.label, s.value]), [['A', 11], ['策略未确认', 1]]);
+});
+
+test('health marks measured zero, expiry and newer failures distinctly; ambiguous names cannot imply a mismatch', () => {
+  const observation = { observed_unix_ms: sampledAt };
+  assert.equal(exitState(observation, null, sampledAt), '已核验');
+  assert.equal(exitState(observation, null, sampledAt + 86400000), '已过期');
+  assert.equal(exitState(null, sampledAt, sampledAt), '核验失败');
+  assert.equal(exitState(null, null, sampledAt), '未核验');
+  assert.equal(claimedRegion('新加坡 04'), 'SG');
+  assert.equal(claimedRegion('新加坡 → 香港'), '');
+  assert.equal(successRate(null), '未采样');
+  assert.equal(successRate(0), '0.0%');
+  assert.equal(successRate(975000), '97.5%');
+  assert.equal(pathLabel(undefined), '未探测');
+  assert.match(pathLabel({ hops: 4, segments: [{ asn: 4134 }], verdict: { kind: 'subscription', label: 'IEPL' } }),
+    /4 跳.*AS4134.*订阅标注 IEPL/);
+});
+
+test('an unrelated runtime capability never adds an enhancement tab', () => {
+  const disabled = { modules: false, rewrite: false, scripts: false, mitm: false, requests: true };
+  assert.equal(hasEnhancements(undefined), false);
+  assert.equal(hasEnhancements(disabled), false);
+  for (const flag of ['modules', 'rewrite', 'scripts', 'mitm']) assert.equal(hasEnhancements({ ...disabled, [flag]: true }), true);
+});
 
 test('the service card never extends a sample on refresh or carries rates into failure and expiry', () => {
   const sampled = 100000;

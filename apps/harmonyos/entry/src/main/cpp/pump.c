@@ -83,6 +83,13 @@ done:
     return started;
 }
 
+uint64_t pump_prepared_handle(void) {
+    pthread_mutex_lock(&lifecycle);
+    CNTunHandle handle = tunnel < 0 ? session : 0;
+    pthread_mutex_unlock(&lifecycle);
+    return handle;
+}
+
 // Capture the numeric ID before queuing work. Rust retains the matching session
 // during the call, or rejects a closed ID; a restart cannot retarget the query.
 uint64_t pump_running_handle(void) {

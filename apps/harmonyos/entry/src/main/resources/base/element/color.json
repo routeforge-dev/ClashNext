@@ -12,6 +12,7 @@
     { "name": "request_series", "value": "#1A9A9F" },
     { "name": "dns_series", "value": "#D2367A" },
     { "name": "node_series", "value": "#D9701A" },
+    { "name": "mint_series", "value": "#2E9E68" },
     { "name": "subscription_series", "value": "#8457F0" },
     { "name": "direct_series", "value": "#A88540" },
     { "name": "proxy_series", "value": "#3E7BFA" },

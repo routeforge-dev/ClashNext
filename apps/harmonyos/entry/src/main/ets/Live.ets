@@ -4,6 +4,8 @@ import { probeState } from './HealthProbes';
 import { LiveReadback } from './DnsSettings';
 import { SelectedGroup } from './SourceEdit';
 import { CaptureCapabilities, CaptureSnapshot, captureState } from './RequestCapture';
+import { DailyTraffic, DnsToday, Enhancements, ExitObservation, FakePool, PathSummary, claimedRegion, country,
+  exitState, region } from './DailyStats';
 
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
@@ -23,14 +25,17 @@ export interface Command {
 }
 export interface Member {
   name: string; protocol: string; probe: number | null; handshake: number | null; ewma: number | null;
-  exit?: string;
+  exit?: string; verified?: string; claimed?: string; measured?: string; mismatch?: boolean; timeout?: boolean;
+  success?: number; disconnects?: number; samples?: number; active?: number;
 }
 export interface Group { name: string; kind: string; now: string; members: Member[] }
 export interface Connection {
   id: number; host: string; destination_ip: string | null; destination_port: number; network: string;
-  rule: string; chains: string[]; upload: number; download: number;
+  rule: string; rule_index?: number | null; chains: string[]; upload: number; download: number;
+  started_unix_ms?: number; selected_node?: string | null; fallback_reason?: string | null;
 }
-export interface ConnectionRow extends Connection { exit: string }
+interface RuntimeConnection extends Connection { exit_observation?: ExitObservation | null }
+export interface ConnectionRow extends Connection { exit: string; measured?: string }
 export interface View extends LiveReadback, VpnPublication {
   selectionScope?: string;
   sourceRevision?: string;
@@ -40,18 +45,29 @@ export interface View extends LiveReadback, VpnPublication {
   groups: Group[]; connections: ConnectionRow[];
   startedAt?: number; nodeCount?: number; ungrouped?: Member[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
+  daily?: DailyTraffic; history?: boolean; dns_today?: DnsToday; fakePool?: FakePool;
+  historyNote?: string;
+  rule_hits?: Record<string, number>; enhancements?: Enhancements; paths?: Record<string, PathSummary>;
+  dns_cache_entries?: number; rule_kinds?: Record<string, string>; rule_targets?: Record<string, string>;
+  verifiedCount?: number; mismatchCount?: number;
   replyId: string; reply: string;
 }
-interface Exit { exit_ip: string; asn: string | null; observed_unix_ms: number }
-interface RawNode { exit_observation: Exit | null; protocol: string; probe_rtt_ms: number | null; handshake_rtt_ms: number | null; ewma_rtt_ms: number | null }
-interface Takeover { tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[] }
+interface RawNode {
+  exit_observation: ExitObservation | null; protocol: string; probe_rtt_ms: number | null;
+  handshake_rtt_ms: number | null; ewma_rtt_ms: number | null; path?: PathSummary;
+  success_ewma_ppm?: number | null; disconnect_count?: number | null; exit_failed_unix_ms?: number | null;
+  success_count: number; failure_count: number; active_connections: number; last_error: string | null;
+}
+interface Takeover {
+  tun_active: boolean; dns_enabled: boolean; mode?: string; available?: string[]; fake_ip_pool?: FakePool | null;
+}
 interface TakeoverCapabilities { tun: boolean; system_proxy: boolean; local_port: boolean }
 export interface RuntimeCapabilities extends CaptureCapabilities {
   health_probes?: boolean;
   takeover: TakeoverCapabilities; modules: boolean; rewrite: boolean;
   scripts: boolean; mitm: boolean; subscriptions: boolean; traffic_history: boolean; path_probe: boolean;
 }
-interface Traffic { bytes_uploaded: number; bytes_downloaded: number }
+interface Traffic { bytes_uploaded: number; bytes_downloaded: number; daily?: DailyTraffic | null }
 interface Counts {
   active_connections: number;
   direct_connections?: number; proxied_connections?: number; rejected_connections?: number;
@@ -66,36 +82,67 @@ export interface Snapshot extends CaptureSnapshot {
   origin: string; status: string; takeover: Takeover; sampled_unix_ms: number;
   capabilities?: RuntimeCapabilities;
   rule_count: number; traffic: Traffic; counts: Counts; mode: string; groups: Record<string, SelectedGroup>; group_order: string[];
-  nodes: Record<string, RawNode>; connections: Connection[];
+  nodes: Record<string, RawNode>; connections: RuntimeConnection[];
+  dns_today?: DnsToday | null; rule_hits?: Record<string, number>;
+  dns_cache_entries?: number | null; rule_kinds?: Record<string, string>; rule_targets?: Record<string, string>;
 }
 
-function exitLabel(obs: Exit): string {
-  return `${obs.exit_ip} · ${obs.asn ?? 'ASN 未知'} · ${new Date(obs.observed_unix_ms).toISOString()}`;
+function exitLabel(obs: ExitObservation): string {
+  return `${region(country(obs.country_code))} │ ${obs.exit_ip} │ ${obs.asn ?? 'ASN 未知'} │ ${new Date(obs.observed_unix_ms).toISOString()}`;
 }
 
-function memberReading(name: string, node?: RawNode): Member {
+function memberReading(name: string, sampled: number, node?: RawNode): Member {
   const reading: Member = { name: name, protocol: node?.protocol ?? '', probe: node?.probe_rtt_ms ?? null,
     handshake: node?.handshake_rtt_ms ?? null, ewma: node?.ewma_rtt_ms ?? null };
-  if (node?.exit_observation) reading.exit = exitLabel(node.exit_observation);
+  if (!node) return reading;
+  reading.success = node.success_ewma_ppm ?? undefined;
+  reading.disconnects = node.disconnect_count ?? undefined;
+  reading.active = node.active_connections;
+  reading.samples = node.success_count + node.failure_count || undefined;
+  reading.timeout = node.last_error === 'timed_out';
+  reading.claimed = claimedRegion(name);
+  const obs = node.exit_observation;
+  reading.verified = exitState(obs, node.exit_failed_unix_ms, sampled);
+  if (obs && (reading.verified === '已核验' || reading.verified === '已过期')) {
+    const code = country(obs.country_code);
+    reading.measured = code;
+    reading.mismatch = !!code && !!reading.claimed && reading.claimed !== code;
+    reading.exit = exitLabel(obs);
+  } else if (reading.verified === '核验失败' && node.exit_failed_unix_ms !== undefined && node.exit_failed_unix_ms !== null) {
+    reading.exit = new Date(node.exit_failed_unix_ms).toISOString();
+  }
   return reading;
 }
 
 export function project(s: Snapshot, session: string, replyId: string, reply: string): View {
   const nodes = new Set<string>(Object.keys(s.nodes));
   const nodeCount = nodes.size;
+  const readings = new Map<string, Member>();
+  const paths: Record<string, PathSummary> = {};
+  let verified = 0;
+  let mismatched = 0;
+  nodes.forEach((name: string) => {
+    const node = s.nodes[name];
+    const member = memberReading(name, s.sampled_unix_ms, node);
+    readings.set(name, member);
+    if (member.verified === '已核验') verified++;
+    if (member.mismatch) mismatched++;
+    if (s.capabilities?.path_probe && node.path) paths['node:' + name] = node.path;
+  });
   const groups = s.group_order.map((name: string): Group => {
     const g = s.groups[name];
     const members = g.all.map((member: string): Member => {
       nodes.delete(member);
-      return memberReading(member, s.nodes[member]);
+      return readings.get(member) ?? memberReading(member, s.sampled_unix_ms);
     });
     return { name: g.name, kind: g.kind, now: g.now, members: members };
   });
-  const connections = s.connections.map((c: Connection): ConnectionRow => {
-    const obs = s.nodes[c.chains[0]]?.exit_observation;
-    const exit = obs ? exitLabel(obs) : '暂无观测';
+  // Request-time values only. A later group selection or node probe cannot change an open connection's history.
+  const connections = s.connections.map((c: RuntimeConnection): ConnectionRow => {
     return { id: c.id, host: c.host, destination_ip: c.destination_ip, destination_port: c.destination_port,
-      network: c.network, rule: c.rule, chains: c.chains, upload: c.upload, download: c.download, exit: exit };
+      network: c.network, rule: c.rule, rule_index: c.rule_index, chains: c.chains, upload: c.upload, download: c.download,
+      started_unix_ms: c.started_unix_ms, selected_node: c.selected_node, fallback_reason: c.fallback_reason,
+      measured: country(c.exit_observation?.country_code), exit: c.exit_observation ? exitLabel(c.exit_observation) : '未采样' };
   });
   const view: View = { session: session, sampled: s.sampled_unix_ms, phase: '已连接', mode: s.mode, groups: groups,
     connections: connections, active: s.counts.active_connections, rules: s.rule_count,
@@ -104,9 +151,29 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
     s.counts.rejected_connections ?? -1];
   if (classifiedTotal(values) > 0) view.classified = values;
   view.nodeCount = nodeCount;
+  view.verifiedCount = verified;
+  view.mismatchCount = mismatched;
+  view.fakePool = s.takeover.fake_ip_pool ?? undefined;
+  if (s.schema_version === 3) {
+    view.daily = s.traffic.daily ?? undefined;
+    view.dns_today = s.dns_today ?? undefined;
+    view.rule_hits = s.rule_hits;
+    view.dns_cache_entries = s.dns_cache_entries ?? undefined;
+    view.rule_kinds = s.rule_kinds;
+    view.rule_targets = s.rule_targets;
+    const caps = s.capabilities;
+    if (caps) {
+      view.history = caps.traffic_history;
+      view.enhancements = { modules: caps.modules, rewrite: caps.rewrite, scripts: caps.scripts, mitm: caps.mitm };
+      if (caps.path_probe) view.paths = paths;
+    }
+  }
   if (nodes.size) {
     const ungrouped: Member[] = [];
-    nodes.forEach((name: string) => { ungrouped.push(memberReading(name, s.nodes[name])); });
+    nodes.forEach((name: string) => {
+      const member = readings.get(name);
+      if (member) ungrouped.push(member);
+    });
     view.ungrouped = ungrouped;
   }
   view.requestCapture = captureState(s);

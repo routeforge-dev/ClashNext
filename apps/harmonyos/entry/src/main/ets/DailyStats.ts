@@ -1,0 +1,370 @@
+// Wire fields are optional on the previous runtime. In particular, no daily sample is
+// different from a measured day with no bytes, and no DNS cell is different from zero.
+export interface BytePair { uploaded: number; downloaded: number }
+export interface Day extends BytePair { date: string }
+export interface RouteBytes extends BytePair {
+  policy: string | null; node: string | null; country_code: string | null;
+}
+export interface DailyTraffic extends Day {
+  from_unix_ms: number; hourly: BytePair[]; days: Day[]; routes: RouteBytes[]; persisted?: boolean;
+}
+export function historyNotice(bound: boolean, daily?: DailyTraffic): string {
+  if (!bound) return '流量历史不可用，仅统计本次会话。';
+  return daily?.persisted === false ? '最新流量统计未保存，断开后可能丢失。' : '';
+}
+export type DnsToday = Record<string, Record<string, number>>;
+export interface FakePool { ipv4_used: number; ipv4_capacity: number; ipv6_used: number; ipv6_capacity: number }
+export interface ExitObservation { exit_ip: string; country_code: string | null; asn: string | null; observed_unix_ms: number }
+export interface PathHop { ttl: number; addr: string | null; asn: number | null; name: string | null; class: string; rtt_ms: number | null }
+export interface PathSpan { asn: number; hops: number; class: string; first_ttl: number }
+interface Verdict { kind: string; label?: string }
+export interface PathSummary {
+  hops: number; segments: PathSpan[]; details: PathHop[]; silent_tail_from: number | null; silent_hops: number;
+  verdict: Verdict; observed_verdict: Verdict;
+}
+
+const REGIONS: Record<string, string> = { 'HK': '香港', 'JP': '日本', 'SG': '新加坡', 'TW': '台湾', 'US': '美国',
+  'KR': '韩国', 'CN': '中国大陆', 'DE': '德国', 'GB': '英国' };
+const REGION_COLORS: Record<string, string> = { 'HK': 'orange', 'JP': 'violet', 'SG': 'mint', 'TW': 'teal', 'US': 'steel', 'KR': 'magenta' };
+const POLICY_COLORS: Record<string, string> = { '流媒体': 'teal', '节点选择': 'steel', '直连': 'sand', 'DIRECT': 'sand',
+  'Apple': 'slate', 'AI 服务': 'magenta', 'AI': 'magenta', '漏网之鱼': 'orange', '自动选择': 'violet',
+  'REJECT': 'slate', 'REJECT-DROP': 'slate', '代理': 'steel', 'PROXY': 'steel' };
+const PALETTE = ['teal', 'steel', 'violet', 'orange', 'mint', 'sand', 'magenta'];
+
+// Resolve semantic series to the same named slots for ArkUI resources and decoded palettes.
+export interface ProductPalette<T> {
+  request_series: T; dns_series: T; node_series: T; proxy_series: T;
+  mint_series: T; subscription_series: T; direct_series: T; reject_series: T; ink: T;
+}
+
+export function dataPaint<T>(color: string, palette: ProductPalette<T>): T {
+  switch (color) {
+    case 'teal': return palette.request_series;
+    case 'magenta': return palette.dns_series;
+    case 'orange': return palette.node_series;
+    case 'steel': return palette.proxy_series;
+    case 'mint': return palette.mint_series;
+    case 'violet': return palette.subscription_series;
+    case 'sand': return palette.direct_series;
+    case 'ink': return palette.ink;
+    default: return palette.reject_series;
+  }
+}
+
+export function country(code?: string | null): string {
+  return code && /^[A-Za-z]{2}$/.test(code) ? code.toUpperCase() : '';
+}
+
+export function region(code: string): string {
+  return code ? REGIONS[code] ?? code : '出口未确认';
+}
+
+export function regionColor(code: string): string {
+  return REGION_COLORS[code] ?? 'slate';
+}
+
+// The declared region can label a node's series, never a measured exit or traffic key.
+export function claimedRegion(name: string): string {
+  let found = '';
+  const tokens = name.toUpperCase().split(/[^A-Z]+/);
+  for (const code of Object.keys(REGIONS)) {
+    if (!name.includes(REGIONS[code]) && !tokens.includes(code)) continue;
+    if (found) return '';
+    found = code;
+  }
+  return found;
+}
+
+export function exitState(observation: ExitObservation | null, failed: number | null | undefined, at: number): string {
+  if (failed !== undefined && failed !== null && failed <= at && (!observation || failed >= observation.observed_unix_ms)) return '核验失败';
+  if (!observation || observation.observed_unix_ms > at) return '未核验';
+  return at - observation.observed_unix_ms >= 86400000 ? '已过期' : '已核验';
+}
+
+export function successRate(ppm?: number | null): string {
+  if (ppm === undefined || ppm === null || !Number.isInteger(ppm) || ppm < 0 || ppm > 1000000) return '未采样';
+  if (ppm > 0 && ppm < 1000) return '<0.1%';
+  if (ppm > 999000 && ppm < 1000000) return '>99.9%';
+  return (ppm / 10000).toFixed(1) + '%';
+}
+
+export function pathLabel(path?: PathSummary): string {
+  if (!path) return '未探测';
+  const verdict = path.verdict;
+  const kind = verdict.kind === 'subscription' ? '订阅标注' : verdict.kind === 'optimized' ? '优化线路' :
+    verdict.kind === 'ordinary' ? '普通线路' : '线路未知';
+  const hops = path.segments.map((s: PathSpan): string => `AS${s.asn}`).join(' › ');
+  return `${path.hops} 跳 │ ${hops || 'ASN 未识别'} │ ${kind} ${verdict.label ?? ''}`;
+}
+
+export function clock(ms: number): string {
+  return new Date(ms).toTimeString().slice(0, 8);
+}
+
+export function localDate(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function bytesLabel(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1048576) return `${(value / 1024).toFixed(2)} KiB`;
+  if (value < 1073741824) return `${(value / 1048576).toFixed(2)} MiB`;
+  return `${(value / 1073741824).toFixed(2)} GiB`;
+}
+
+export function byteTotal(pair: BytePair): number {
+  return pair.uploaded + pair.downloaded;
+}
+
+export function byteSummary(pair: BytePair): string {
+  return `↑ ${bytesLabel(pair.uploaded)}　↓ ${bytesLabel(pair.downloaded)}`;
+}
+
+export interface Slice {
+  key: string; label: string; color: string; value: number; start: number; end: number; share: string;
+}
+
+export class Ring {
+  title: string;
+  total?: number;
+  window: string;
+  basis: string;
+  segments: Slice[] = [];
+  queries: boolean;
+  private sum: number = 0;
+
+  constructor(title: string, total?: number, window: string = '', queries: boolean = false) {
+    this.title = title;
+    this.total = total;
+    this.window = window;
+    this.queries = queries;
+    this.basis = queries ? '按最终结果计，每次查询只计一次' : '按字节计，上传加下载';
+  }
+
+  add(key: string, label: string, value: number, color: string): void {
+    if (!this.total || !value) return;
+    const start = this.sum * 360 / this.total;
+    this.sum += value;
+    const pct = value * 100 / this.total;
+    this.segments.push({ key: key, label: label, value: value, color: color,
+      start: start, end: this.sum * 360 / this.total, share: pct < 0.1 ? '<0.1%' : `${pct.toFixed(1)}%` });
+  }
+
+  amount(value?: number): string {
+    if (value === undefined) return '未采样';
+    return this.queries ? `${value} 次` : bytesLabel(value);
+  }
+
+  legend(): string {
+    if (this.total === undefined) return `${this.title} / 未采样`;
+    const unit = this.queries ? '次' : 'B';
+    return `${this.window} │ 分母 ${this.total} ${unit} │ ${this.basis}`;
+  }
+}
+
+export function policyColor(key: string): string {
+  if (!key) return 'slate';
+  const color = POLICY_COLORS[key];
+  if (typeof color === 'string') return color;
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (31 * hash + key.charCodeAt(i)) >>> 0;
+  return PALETTE[hash % PALETTE.length];
+}
+
+export function routeSeries(chains: string[]): string {
+  if (!chains.length || chains[0] === 'REJECT' || chains[0] === 'REJECT-DROP') return 'slate';
+  // Both live and anonymized chains are leaf first. Do not re-resolve the policy.
+  if (chains.length > 1) return policyColor(chains[chains.length - 1]);
+  return chains[0] === 'DIRECT' ? 'sand' : 'steel';
+}
+
+export function protocolColor(protocol: string): string {
+  switch (protocol.toLowerCase()) {
+    case 'ss': case 'shadowsocks': case 'shadowsocks 2022': return 'teal';
+    case 'trojan': return 'steel';
+    case 'vless': case 'vless reality': return 'violet';
+    case 'hysteria2': return 'orange';
+    default: return 'slate';
+  }
+}
+
+export function pathColor(kind: string): string {
+  switch (kind) {
+    case 'metro': return 'sand';
+    case 'backbone': return 'steel';
+    case 'premium': return 'teal';
+    case 'international': return 'violet';
+    case 'entry': return 'ink';
+    case 'exit': return 'orange';
+    default: return 'slate';
+  }
+}
+
+export interface SeriesCount { label: string; color: string; count: number }
+
+export function lineMix(paths: Record<string, PathSummary>, nodeCount: number): SeriesCount[] {
+  const rows: SeriesCount[] = [
+    { label: '优化线路', color: 'teal', count: 0 }, { label: '普通线路', color: 'steel', count: 0 },
+    { label: '订阅标注', color: 'violet', count: 0 }, { label: '探测中断', color: 'orange', count: 0 },
+    { label: '线路未知', color: 'slate', count: 0 }, { label: '未探测', color: 'slate', count: nodeCount }
+  ];
+  for (const key of Object.keys(paths)) {
+    const path = paths[key];
+    const kind = path.verdict.kind;
+    const index = path.silent_tail_from !== null ? 3 : kind === 'optimized' ? 0 : kind === 'ordinary' ? 1 :
+      kind === 'subscription' ? 2 : 4;
+    rows[index].count++;
+    rows[5].count--;
+  }
+  return rows.filter((row: SeriesCount): boolean => row.count > 0);
+}
+
+export function nodeColor(name: string): string {
+  return name === 'DIRECT' ? 'sand' : regionColor(claimedRegion(name));
+}
+
+export function mapColor(code: string, state: string, mismatch: boolean): string {
+  if (state !== '已核验' && state !== '已过期') return 'slate';
+  return mismatch ? 'orange' : regionColor(code);
+}
+
+export function trafficRing(kind: string, daily?: DailyTraffic, sampled: number = 0): Ring {
+  const title = kind === 'exit' ? '实测出口' : kind === 'node' ? '实际节点' : '流量';
+  if (!daily) return new Ring(title);
+  const total = byteTotal(daily);
+  const ring = new Ring(title, total, `${daily.date} ${clock(daily.from_unix_ms)}–${clock(sampled)}`);
+  if (kind === 'exit') ring.basis += '；没有实测地区的流量计入出口未确认';
+  if (!total) return ring;
+  const grouped = new Map<string, number>();
+  let mapped = 0;
+  for (const row of daily.routes) {
+    const key = kind === 'exit' ? country(row.country_code) : kind === 'node' ? row.node ?? '' : row.policy ?? '';
+    const value = byteTotal(row);
+    grouped.set(key, (grouped.get(key) ?? 0) + value);
+    mapped += value;
+  }
+  // The denominator is always the day's counter, never the sum of the visible routes.
+  if (mapped < total) grouped.set('', (grouped.get('') ?? 0) + total - mapped);
+  const keys: string[] = [];
+  grouped.forEach((_value: number, key: string) => { keys.push(key); });
+  keys.sort((a: string, b: string): number => (grouped.get(b) ?? 0) - (grouped.get(a) ?? 0));
+  for (const key of keys) {
+    ring.add(key, kind === 'exit' ? region(key) : key || '其他 / 未确认', grouped.get(key) ?? 0,
+      kind === 'exit' ? regionColor(key) : kind === 'node' ? nodeColor(key) : policyColor(key));
+  }
+  return ring;
+}
+
+export interface Bar { label: string; value: number; detail: string; current: boolean; covered: boolean }
+export class TrafficChart {
+  bars: Bar[] = [];
+  peak: number = 0;
+  caption: string = '';
+
+  constructor(daily: DailyTraffic, sampled: number, week: boolean) {
+    let sum = 0;
+    const from = new Date(daily.from_unix_ms).getHours();
+    const now = new Date(sampled).getHours();
+    const rows = week ? daily.days : daily.hourly;
+    let peakAt = '';
+    for (let i = 0; i < rows.length; i++) {
+      const pair = rows[i];
+      const value = byteTotal(pair);
+      const label = week ? daily.days[i].date.slice(5) : String(i).padStart(2, '0');
+      const covered = week || (i >= from && i <= now) || value > 0;
+      const detail = covered ? `${bytesLabel(value)} │ ${byteSummary(pair)}` : i > now ? '还没到' : '未采样';
+      this.bars.push({ label: label, detail: detail, covered: covered, value: value,
+        current: week ? daily.days[i].date === daily.date : i === now });
+      sum += value;
+      if (value > this.peak) {
+        this.peak = value;
+        peakAt = label;
+      }
+    }
+    if (week) this.caption = rows.length ? `已有 ${rows.length} 天 │ 合计 ${bytesLabel(sum)}` : '未采样';
+    else this.caption = this.peak ? `最高 ${peakAt} 时 │ ${bytesLabel(this.peak)}` : '覆盖时段内暂无流量';
+  }
+}
+
+export interface DnsRoute { key: string; label: string; color: string }
+export const DNS_ROUTES: DnsRoute[] = [
+  { key: 'proxy', label: '代理', color: 'magenta' },
+  { key: 'direct', label: '直连', color: 'sand' },
+  { key: 'tailnet', label: 'Tailnet', color: 'mint' }
+];
+const DNS_KEYS = ['fake_ip', 'cache', 'upstream', 'local', 'blocked', 'failed'];
+const DNS_LABELS = ['Fake IP', '缓存', '上游', '本地', '规则拦截', '失败'];
+const DNS_COLORS = ['magenta', 'teal', 'sand', 'steel', 'slate', 'orange'];
+export interface ResultRow { label: string; color: string; cells: (number | undefined)[]; total?: number }
+export class DnsMatrix {
+  rows: ResultRow[] = [];
+  routes: (number | undefined)[] = [];
+  ring: Ring = new Ring('DNS 查询');
+  cacheRate: string = '未采样';
+
+  constructor(today?: DnsToday, sampled: number = 0) {
+    if (!today) return;
+    let sum = 0;
+    for (let i = 0; i < DNS_KEYS.length; i++) {
+      const row: ResultRow = { label: DNS_LABELS[i], color: DNS_COLORS[i], cells: [] };
+      for (let j = 0; j < DNS_ROUTES.length; j++) {
+        const value = today[DNS_ROUTES[j].key]?.[DNS_KEYS[i]];
+        row.cells.push(value);
+        if (value === undefined) continue;
+        row.total = (row.total ?? 0) + value;
+        this.routes[j] = (this.routes[j] ?? 0) + value;
+        sum += value;
+      }
+      this.rows.push(row);
+    }
+    this.ring = new Ring('DNS 查询', sum, `今日截至 ${clock(sampled)}`, true);
+    this.rows.forEach((row: ResultRow, i: number) => {
+      this.ring.add(DNS_KEYS[i], row.label, row.total ?? 0, row.color);
+      if (sum && DNS_KEYS[i] === 'cache' && row.total !== undefined) this.cacheRate = `${(100 * row.total / sum).toFixed(1)}%`;
+    });
+  }
+}
+
+// Rules use zero-based runtime indices. Only the display number is one-based.
+export function ruleNumber(index: number): string {
+  return 'No.' + String(index + 1).padStart(2, '0');
+}
+
+export function matchesRule(index: number, rule: string, recorded?: number | null): boolean {
+  if (index < 0) return true;
+  if (recorded !== undefined && recorded !== null) return index === recorded;
+  const match = /^[A-Z0-9-]+\[([0-9]+)\]$/.exec(rule);
+  return match !== null && Number(match[1]) === index;
+}
+
+export interface RuleHit { index: number; hits: number }
+export function hitRanking(counts: Record<string, number>): RuleHit[] {
+  const result: RuleHit[] = [];
+  for (const key of Object.keys(counts)) {
+    if (counts[key] > 0) result.push({ index: Number(key), hits: counts[key] });
+  }
+  return result.sort((a: RuleHit, b: RuleHit): number => b.hits - a.hits || a.index - b.index);
+}
+
+export function rulePolicies(rows: RuleHit[], targets: Record<string, string>): Ring {
+  const grouped = new Map<string, number>();
+  let total = 0;
+  for (const row of rows) {
+    const key = targets[String(row.index)] ?? '';
+    grouped.set(key, (grouped.get(key) ?? 0) + row.hits);
+    total += row.hits;
+  }
+  const ring = new Ring('按策略', total, '本次规则集', true);
+  ring.basis = '按规则命中次数计';
+  grouped.forEach((hits: number, target: string) => {
+    ring.add(target, target || '策略未确认', hits, policyColor(target));
+  });
+  ring.segments.sort((a: Slice, b: Slice): number => b.value - a.value);
+  return ring;
+}
+
+export interface Enhancements { modules: boolean; rewrite: boolean; scripts: boolean; mitm: boolean }
+export function hasEnhancements(caps?: Enhancements): boolean {
+  return !!caps && (caps.modules === true || caps.rewrite === true || caps.scripts === true || caps.mitm === true);
+}

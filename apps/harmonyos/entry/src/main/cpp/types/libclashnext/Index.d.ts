@@ -22,6 +22,8 @@ export const sample: () => string;
 export const trace: (profile: ArrayBuffer, host: string) => string;
 /** UTF-8 group/member JSON, including {} for an unpinned launch. */
 export const prepare: (profile: ArrayBuffer, selections: ArrayBuffer, mtu: number) => void;
+/** Taskpool only, between prepare and start. Failure leaves the TUN usable. */
+export const bindHistory: (directory: string) => boolean;
 export const start: (tunFd: number) => void;
 export const snapshot: () => string;
 /** Live TUN only. Acceptance is not state; read capabilities.requests from the next snapshot. */
@@ -33,3 +35,5 @@ export const selectGroup: (group: string, member: string) => boolean;
 export const traceConnection: (id: number) => string;
 /** Live TUN only. Asynchronous A (1), AAAA (28) or existing Fake-IP mapping (12). */
 export const dnsQuery: (name: string, kind: number) => Promise<string>;
+/** Only upstream answers in the running session; preserve Fake-IP bindings. */
+export const clearDnsCache: () => boolean;

@@ -8,12 +8,20 @@ import { checkedMtu, checkedRouting, stagedVpnBlock } from './DnsSettings';
 import { queryDns } from './DnsQuery';
 
 import fs from '@ohos.file.fs';
+import taskpool from '@ohos.taskpool';
+import { historyNotice } from './DailyStats';
 import { CardPublisher } from './form/CardPublisher';
 import util from '@ohos.util';
 import { COMMAND, Command, LIVE, Snapshot, TUN_V4, TUN_V6, describeRoute, project } from './Live';
 import { fresh, releasePhase, VpnPublication } from './ConnectionState';
 import { READ_CAPTURE, REQUEST_REPLY, requestReply, START_CAPTURE, STOP_CAPTURE } from './RequestCapture';
 import { START_PROBES, STOP_PROBES } from './HealthProbes';
+
+@Concurrent
+function historyWorker(filesDir: string): boolean {
+  if (!fs.lstatSync(filesDir).isDirectory()) return false;
+  return core.bindHistory(filesDir + '/traffic-history');
+}
 
 export default class ClashNextVpn extends VpnExtensionAbility {
   private session: string = util.generateRandomUUID();
@@ -27,6 +35,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
   private closing: boolean = false;
   private timer: number = -1;
   private prepared: boolean = false;
+  private historyBound: boolean = false;
   private expectedRouting: string = '';
   private selectionScope: string = '';
   private sourceRevision: string = '';
@@ -88,6 +97,13 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       checkedMtu(this.mtu);
       core.prepare(profile, selections, this.mtu);
       this.prepared = true;
+      try {
+        const task = new taskpool.Task(historyWorker, this.context.filesDir);
+        this.historyBound = await taskpool.execute(task) as boolean;
+      } catch (_) {
+        this.historyBound = false;
+      }
+      if (this.closing) return;
       // The digest verified above identifies the bytes this session now runs.
       this.runtimeRevision = expected;
       saved.verify(this.checkedSnapshot().groups);
@@ -187,6 +203,8 @@ export default class ClashNextVpn extends VpnExtensionAbility {
         }
       } else if (cmd.op === 'trace') {
         reply = describeRoute(core.traceConnection(cmd.connection), cmd.connection);
+      } else if (cmd.op === 'dns-clear') {
+        reply = core.clearDnsCache() ? '已清空 DNS 上游缓存。Fake IP 映射和已有连接不变。' : '清空 DNS 缓存失败，请刷新后重试。';
       } else if (cmd.op === 'dns' && cmd.dns) {
         reply = await queryDns(cmd.dns, (name: string, kind: number): Promise<string> => core.dnsQuery(name, kind));
       } else {
@@ -222,6 +240,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
     view.runtimeRevision = this.runtimeRevision;
     view.mtu = this.mtu;
     view.startedAt = this.startedAt;
+    view.historyNote = historyNotice(this.historyBound, view.daily);
     replaceFile(this.context.cacheDir + LIVE, JSON.stringify(view));
     if (this.requestRead) {
       const reply = requestReply(result, this.session, this.requestRead, view.sampled);
