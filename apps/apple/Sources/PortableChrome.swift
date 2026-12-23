@@ -149,12 +149,58 @@ struct PortablePillStyle: ButtonStyle {
         .frame(minHeight: small ? 36 : 44)
         .background {
             if primary { PortablePlate(shape: Capsule()) }
-            else { Capsule().fill(Color(red: 66/255, green: 69/255, blue: 77/255)) }
+            else {
+                Capsule().fill(Color(red: 66/255, green: 69/255, blue: 77/255))
+                    .overlay(alignment: .trailing) { PortableHatch().frame(width: 38).opacity(0.5) }
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.78), lineWidth: 1))
+            }
         }
         .overlay { if focused { Capsule().strokeBorder(.primary, lineWidth: 2).padding(-3) } }
         .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.52)
         .frame(minHeight: 44).contentShape(Rectangle())
         .animation(reduceMotion ? nil : InstrumentLayout.press, value: configuration.isPressed)
+    }
+}
+
+struct PortableDisconnectConfirmation: View {
+    let confirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        ZStack {
+            Color(red: 9/255, green: 10/255, blue: 16/255).opacity(0.72).ignoresSafeArea()
+            ViewThatFits(in: .vertical) {
+                band(layout)
+                ScrollView { band(layout) }
+            }
+        }
+        .presentationBackground(.clear)
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private func band(_ layout: AnyLayout) -> some View {
+        VStack(spacing: 12) {
+            Text("断开后，流量不再经过 ClashNext。").font(.headline).foregroundStyle(InstrumentPalette.onSignal)
+                .accessibilityAddTraits(.isHeader)
+            Text("是否断开连接？").font(.subheadline).foregroundStyle(Color(white: 0.33))
+            layout {
+                Button("取消") { dismiss() }.buttonStyle(PortablePillStyle(expands: true))
+                    .keyboardShortcut(.cancelAction)
+                Button("断开连接") { dismiss(); confirm() }.buttonStyle(PortablePillStyle(primary: true, expands: true))
+                    .accessibilityIdentifier("confirm-disconnect")
+            }.frame(maxWidth: 412)
+        }
+        .multilineTextAlignment(.center).padding(.top, 40).padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        .background {
+            Color(white: 250/255).overlay(alignment: .leading) {
+                Text("CN").font(InstrumentPalette.saira(112, weight: 900)).italic().foregroundStyle(.black.opacity(0.05))
+                    .padding(.leading, 8).accessibilityHidden(true)
+            }.clipped().padding(.bottom, 18)
+        }.padding(.vertical, 12)
     }
 }
 

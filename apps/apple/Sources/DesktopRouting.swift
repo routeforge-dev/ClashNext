@@ -171,9 +171,10 @@ extension RuntimeNodeSnapshotV2 {
     var routingTimeout: Bool { last_error == "timed_out" }
     var routingRTT: String { probe_rtt_ms.map { "\($0) ms" } ?? "未采样" }
     var routingSuccess: Double? {
-        let attempts = Double(success_count) + Double(failure_count)
-        return attempts > 0 ? Double(success_count) / attempts : nil
+        guard let ppm = success_ewma_ppm, ppm <= 1_000_000 else { return nil }
+        return Double(ppm) / 1_000_000
     }
+    var routingDisconnects: String { disconnect_count.map { "\($0) 次" } ?? "未采样" }
     var routingProtocolColor: String {
         switch protocolName.lowercased() {
         case "ss", "ss2022", "shadowsocks", "shadowsocks-2022": "teal"
@@ -237,7 +238,7 @@ struct RoutingSuccess: View {
                                      with: .color(palette.inkSecondary))
                     }
                 }.frame(width: 40, height: 8).accessibilityHidden(true)
-                Text(ratio, format: .percent.precision(.fractionLength(0...1)))
+                Text(ratio, format: .percent.precision(.fractionLength(0...4)))
                     .font(InstrumentPalette.saira(12, width: 112)).monospacedDigit()
                     .padding(.horizontal, 3)
                     .foregroundStyle(ratio < 0.6 ? InstrumentPalette.onSignal : palette.inkPrimary)
@@ -266,8 +267,6 @@ struct RoutingProtocol: View {
     }
 }
 
-// v2 exposes an EWMA of latency, not an EWMA of success or a count of
-// dropped connections. The cumulative success ratio is a separate field.
 @MainActor
 struct RoutingColumns: View {
     let actionWidth: CGFloat
@@ -277,8 +276,9 @@ struct RoutingColumns: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         HStack(spacing: 10) {
             Text("节点").frame(maxWidth: .infinity, alignment: .leading)
-            Text("握手 / 端到端").frame(width: 108, alignment: .trailing)
-            Text("成功率 / EWMA 延迟").frame(width: 118, alignment: .leading)
+            Text("握手 RTT\n端到端 RTT").multilineTextAlignment(.trailing).frame(width: 84, alignment: .trailing)
+            Text("成功率 EWMA").frame(width: 118, alignment: .leading)
+            Text("掉线次数").frame(width: 66, alignment: .trailing)
             Text("观测出口").frame(maxWidth: .infinity, alignment: .leading)
             if actionWidth > 0 { Text("操作").frame(width: actionWidth, alignment: .trailing) }
         }
@@ -309,8 +309,10 @@ struct RoutingRow<Actions: View>: View {
                 VStack(alignment: .leading, spacing: 8) {
                     title
                     if let node {
-                        LabeledContent("握手 / 端到端") { rtt(node) }
-                        LabeledContent("成功率 / EWMA 延迟") { stats(node) }
+                        LabeledContent("握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                        LabeledContent("端到端 RTT", value: node.routingRTT)
+                        LabeledContent("成功率 EWMA") { RoutingSuccess(node: node) }
+                        LabeledContent("掉线次数", value: node.routingDisconnects)
                         LabeledContent("观测出口") { RoutingExit(node: node, sampledAt: sampledAt) }
                     }
                     actions()
@@ -319,9 +321,12 @@ struct RoutingRow<Actions: View>: View {
                 HStack(spacing: 10) {
                     title.frame(maxWidth: .infinity, alignment: .leading)
                     Group { if let node { rtt(node) } else { Text("—") } }
-                        .frame(width: 108, alignment: .trailing)
-                    Group { if let node { stats(node) } else { Text("—") } }
+                        .frame(width: 84, alignment: .trailing)
+                    Group { if let node { RoutingSuccess(node: node) } else { Text("—") } }
                         .frame(width: 118, alignment: .leading)
+                    Text(node?.routingDisconnects ?? "—").font(.caption.monospacedDigit())
+                        .multilineTextAlignment(.trailing).frame(width: 66, alignment: .trailing)
+                        .accessibilityLabel("掉线次数 \(node?.routingDisconnects ?? "—")")
                     Group { if let node { RoutingExit(node: node, sampledAt: sampledAt) } else { Text("—") } }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if actionWidth > 0 { actions().frame(width: actionWidth, alignment: .trailing) }
@@ -346,17 +351,11 @@ struct RoutingRow<Actions: View>: View {
     }
 
     private func rtt(_ node: RuntimeNodeSnapshotV2) -> some View {
-        Text("\(node.handshake_rtt_ms.map { String($0) } ?? "—") / \(node.routingRTT)")
+        let handshake = node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样"
+        return Text("\(handshake)\n\(node.routingRTT)")
             .font(InstrumentPalette.saira(13, weight: 600, width: 112)).monospacedDigit()
             .multilineTextAlignment(.trailing)
-            .accessibilityLabel("握手 RTT \(InstrumentFormat.rtt(node.handshake_rtt_ms))，端到端 RTT \(node.routingRTT)")
-    }
-
-    private func stats(_ node: RuntimeNodeSnapshotV2) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            RoutingSuccess(node: node)
-            Text(node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        }
+            .accessibilityLabel("握手 RTT \(handshake)，端到端 RTT \(node.routingRTT)")
     }
 }
 
@@ -416,7 +415,7 @@ struct DesktopPolicies: View {
 
     private func members(_ snapshot: RuntimeSnapshotV2, group: GroupSnapshotV2, viewport: RoutingViewport) -> some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
-        let compact = typeSize.isAccessibilitySize || (!viewport.wide && viewport.width < 650)
+        let compact = typeSize.isAccessibilitySize || viewport.width - (viewport.wide ? 241 : 0) < 690
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = needle.isEmpty ? group.all : group.all.filter { member in
             member.localizedCaseInsensitiveContains(needle) || snapshot.routingLeaf(member).map { leaf in
@@ -450,7 +449,7 @@ struct DesktopPolicies: View {
                         }
                     }
                 }
-                Text("握手 RTT 是建立连接的往返时间，端到端 RTT 来自经节点访问测试地址。成功率按成功和失败次数计算；EWMA 是加权延迟，不是成功率。")
+                Text("握手 RTT 是建立连接的往返时间，端到端 RTT 来自经节点访问测试地址。EWMA 是真实连接的加权成功率，近期权重更高，低于 60% 时标出。掉线次数单独统计。")
                     .font(.caption).foregroundStyle(palette.inkSecondary).padding(.vertical, 12)
             } header: {
                 VStack(alignment: .leading, spacing: 8) {
@@ -479,6 +478,7 @@ struct DesktopPolicies: View {
 @MainActor
 struct DesktopSpeed: View {
     let store: ClashNextStore
+    @State private var detail: RoutingNodeSelection?
     @State private var query = ""
     @State private var sortByRTT = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -498,7 +498,7 @@ struct DesktopSpeed: View {
                 } else {
                     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
                     let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { targets.contains($0.name) && $0.routingMatches(needle) }
-                    let compact = viewport.width < 580 || typeSize.isAccessibilitySize
+                    let compact = viewport.width < 670 || typeSize.isAccessibilitySize
                     InstrumentPlane {
                         HStack {
                             Text("自动组节点").font(.headline)
@@ -509,16 +509,22 @@ struct DesktopSpeed: View {
                             .font(.caption).foregroundStyle(.secondary)
                         RoutingSearch(title: "搜索节点名、地区或协议", text: $query)
                         Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
-                        if !compact { RoutingColumns(actionWidth: 0) }
+                        if !compact { RoutingColumns(actionWidth: 84) }
                         if nodes.isEmpty { InstrumentEmpty(message: "没有符合条件的节点。") }
                         LazyVStack(spacing: 0) {
                             ForEach(nodes) { node in
-                                RoutingRow(name: node.name, node: node, sampledAt: snapshot.sampled_unix_ms, compact: compact) { EmptyView() }
+                                RoutingRow(name: node.name, node: node, sampledAt: snapshot.sampled_unix_ms,
+                                           compact: compact, actionWidth: 84) {
+                                    Button("节点详情") { detail = RoutingNodeSelection(name: node.name) }
+                                        .buttonStyle(InstrumentButtonStyle(horizontalPadding: 7))
+                                        .accessibilityLabel("\(node.name) 详情和网络路径")
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        .sheet(item: $detail) { RoutingNodeDetail(store: store, name: $0.name) }
     }
 }

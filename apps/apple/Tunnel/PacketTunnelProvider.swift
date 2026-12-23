@@ -282,6 +282,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         // Only this start's explicit option may override the composed profile, never an old VPN preference.
         tunHandle = openedHandle
+        TrafficDirectory.bind { cn_tun_history_dir(openedHandle, $0, $1) }
         let temporaryMode = options?["temporaryMode"] as? String
         if let temporaryMode {
             let requested: UInt32
@@ -480,6 +481,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             defer { cn_json_free(owned) }
             return Data(bytes: owned, count: strlen(owned))
+
+        case "clear_dns_cache":
+            return Self.jsonBytes(["status": cn_tun_clear_dns_cache(handle) == 0 ? "ok" : "error"])
 
         case "memory_warning":
             let rc = cn_tun_memory_warning(handle)

@@ -8,7 +8,11 @@ final class ActiveTrafficTests: XCTestCase {
           "schema_version":3,"origin":"live_runtime","status":"ok","sampled_unix_ms":101,
           "mode":"rule","engine":"native","rule_count":1,
           "takeover":{"proxy_listening":true,"tun_active":false,"network_scope":"local","dns_enabled":false,"sniff_enabled":false},
-          "traffic":{"up_bps":0,"down_bps":0,"bytes_uploaded":2000,"bytes_downloaded":10000,"history":[]},
+          "traffic":{"up_bps":0,"down_bps":0,"bytes_uploaded":2000,"bytes_downloaded":10000,"history":[],
+            "daily":{"date":"2026-01-01","from_unix_ms":1,"hourly":[],"days":[],"uploaded":25,"downloaded":25,
+              "routes":[{"node":"日本","policy":"P","country_code":"SG","uploaded":10,"downloaded":20},
+                        {"node":"香港","policy":"P","uploaded":10,"downloaded":0},
+                        {"node":"已关闭","policy":"P","country_code":"SG","uploaded":5,"downloaded":5}]}},
           "counts":{"active_connections":3,"total_connections":10,"direct_connections":3,"proxied_connections":7,"rejected_connections":0},
           "groups":{"P":{"name":"P","kind":"select","now":"香港","all":["日本","香港"]}},"group_order":["P"],
           "nodes":{
@@ -23,13 +27,13 @@ final class ActiveTrafficTests: XCTestCase {
           ],"events":[]
         }
         """#.utf8))
-        let metrics = ActiveTraffic(snapshot)
+        let metrics = DailyBreakdown(snapshot)
         XCTAssertEqual(metrics.exits.map(\.id), ["SG", "出口未确认"])
-        XCTAssertEqual(metrics.exits.map(\.share), [0.75, 0.25])
+        XCTAssertEqual(metrics.exits.map(\.share), [0.8, 0.2])
         XCTAssertEqual(metrics.policies.map(\.id), ["P"])
-        XCTAssertEqual(metrics.policies.first?.bytes, 40)
+        XCTAssertEqual(metrics.policies.first?.bytes, 50)
         XCTAssertEqual(metrics.tcp, 2)
         XCTAssertEqual(metrics.udp, 1)
-        XCTAssertTrue(ActiveTraffic(nil).exits.isEmpty)
+        XCTAssertTrue(DailyBreakdown(nil).exits.isEmpty)
     }
 }

@@ -1,15 +1,15 @@
 import SwiftUI
 
-// app.js ringSpec: charge both directions, never infer an exit from a node name.
-// v3 supplies per-connection totals for live connections, not a daily ledger.
-struct ActiveTraffic {
+// app.js ringSpec: sum measured daily buckets, never reassign bytes when a
+// node changes its exit or a connection disappears from the live table.
+struct DailyBreakdown {
     struct Slice: Identifiable {
         let id: String
         let bytes: Double
         let share: Double
         let start: Double
         var percent: String { String(format: "%.1f%%", share * 100) }
-        var amount: String { ActiveTraffic.amount(bytes) }
+        var amount: String { DailyBreakdown.amount(bytes) }
     }
     let exits: [Slice]
     let policies: [Slice]
@@ -34,13 +34,13 @@ struct ActiveTraffic {
             case "udp": udpCount += 1
             default: break
             }
-            let bytes = Double(c.upload) + Double(c.download)
+        }
+        for bucket in snapshot?.traffic.daily?.routes ?? [] {
+            let bytes = Double(bucket.uploaded) + Double(bucket.downloaded)
             guard bytes > 0 else { continue }
-            // set_route_metadata_v2 stores [actual outbound, rule target?].
-            let node = c.chains.first ?? "未采样"
-            let policy = c.chains.last ?? "未采样"
-            let code = snapshot?.nodes[node]?.routingCountry
-            let region = code.flatMap { $0.isEmpty ? nil : $0 } ?? Self.unknown
+            let node = bucket.node ?? "其他"
+            let policy = bucket.policy ?? "其他"
+            let region = bucket.country_code ?? Self.unknown
             regions[region, default: 0] += bytes
             routes[policy, default: 0] += bytes
             usage[node, default: 0] += bytes
@@ -61,15 +61,7 @@ struct ActiveTraffic {
 
     static func color(_ key: String, region: Bool) -> String {
         if region { return RoutingRegion.series(key) }
-        switch key {
-        case "节点选择": return "steel"
-        case "流媒体": return "teal"
-        case "自动选择": return "violet"
-        case "AI 服务": return "magenta"
-        case "DIRECT", "直连": return "sand"
-        case "漏网之鱼": return "orange"
-        default: return "slate"
-        }
+        return RoutingSwatch.policy(key)
     }
 }
 
@@ -87,13 +79,13 @@ private struct DialArc: Shape {
 }
 
 struct DesktopExitRing: View {
-    let metrics: ActiveTraffic
+    let metrics: DailyBreakdown
     let nodeCount: Int
     @Binding var highlighted: String?
     @Environment(\.colorScheme) private var scheme
     @FocusState private var focus: String?
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
-    private var selected: ActiveTraffic.Slice? { metrics.exits.first { $0.id == (focus ?? highlighted) } }
+    private var selected: DailyBreakdown.Slice? { metrics.exits.first { $0.id == (focus ?? highlighted) } }
 
     var body: some View {
         GeometryReader { frame in
@@ -106,7 +98,7 @@ struct DesktopExitRing: View {
                 center(scale).frame(width: 115 * scale).minimumScaleFactor(0.55).lineLimit(1)
             }
         }.aspectRatio(1, contentMode: .fit).accessibilityElement(children: .contain)
-            .accessibilityLabel("当前活动连接按实测出口地区，按上传与下载字节之和统计")
+            .accessibilityLabel("今日流量按实测出口地区，按上传与下载字节之和统计")
     }
 
     // drawRing: 200-unit viewBox, R=76; desk-v4 overrides the 6-unit track to 15.
@@ -129,13 +121,13 @@ struct DesktopExitRing: View {
         }.accessibilityHidden(true)
     }
 
-    @ViewBuilder private func segment(_ slice: ActiveTraffic.Slice, scale: CGFloat) -> some View {
+    @ViewBuilder private func segment(_ slice: DailyBreakdown.Slice, scale: CGFloat) -> some View {
         let a = 360 * slice.start + 1.1, b = 360 * (slice.start + slice.share) - 1.1
         if b > a {
             let arc = DialArc(radius: 0.38, start: a, end: b).stroke(style: StrokeStyle(lineWidth: 15 * scale))
-            arc.fill(palette.series(ActiveTraffic.color(slice.id, region: true)))
+            arc.fill(palette.series(DailyBreakdown.color(slice.id, region: true)))
                 .overlay {
-                    if slice.id == ActiveTraffic.unknown {
+                    if slice.id == DailyBreakdown.unknown {
                         Canvas { ctx, size in
                             var p = Path()
                             for x in stride(from: -size.width, to: size.width, by: 5 * scale) {
@@ -166,12 +158,12 @@ struct DesktopExitRing: View {
                 Text("占 " + selected.percent).font(InstrumentPalette.saira(10 * scale))
             } else if metrics.total > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
-                    Text(String(metrics.exits.lazy.filter { $0.id != ActiveTraffic.unknown }.count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
+                    Text(String(metrics.exits.lazy.filter { $0.id != DailyBreakdown.unknown }.count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
                     Text("个地区").font(.system(size: 11 * scale, weight: .bold))
                 }
                 Text("已核验 \(metrics.verified) / \(nodeCount)").font(.system(size: 10 * scale))
             } else {
-                Text("活动流量未采样").font(.system(size: 10 * scale))
+                Text("今日暂无流量").font(.system(size: 10 * scale))
             }
         }.accessibilityElement(children: .combine)
     }
@@ -181,15 +173,38 @@ struct DesktopTraffic: View {
     let store: ClashNextStore
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let metrics = ActiveTraffic(store.snapshot)
-        InstrumentPlane {
-            DesktopPolicyDistribution(metrics: metrics) { store.selectedSection = .policies }
-        }
+        let metrics = DailyBreakdown(store.snapshot)
+        if let daily = store.snapshot?.traffic.daily {
+            DailyBars(daily: daily)
+            RoutingPage { viewport in
+                RoutingPair(viewport: viewport, titles: ("按策略", "按出口")) {
+                    InstrumentPlane {
+                        DesktopPolicyDistribution(metrics: metrics) { store.selectedSection = .policies }
+                    }
+                } second: {
+                    InstrumentPlane {
+                        Text("按出口 │ 来自策略").font(.headline)
+                        ForEach(Array(daily.routes.enumerated()), id: \.offset) { _, route in
+                            InstrumentRule()
+                            HStack {
+                                Rectangle().fill(InstrumentPalette(isDark: scheme == .dark).series(RoutingRegion.series(route.country_code))).frame(width: 10, height: 10)
+                                VStack(alignment: .leading) {
+                                    Text(route.node ?? "其他").bold()
+                                    Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(.caption)
+                                }
+                                Spacer(); RoutingSwatch(name: route.policy ?? "其他")
+                                Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            }
+        } else { InstrumentEmpty(message: "等待今日流量采样。") }
     }
 }
 
 struct DesktopPolicyDistribution: View {
-    let metrics: ActiveTraffic
+    let metrics: DailyBreakdown
     let open: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var highlight: String?
@@ -197,16 +212,16 @@ struct DesktopPolicyDistribution: View {
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     var body: some View {
         Text("按策略").font(.headline)
-        Text("当前活动连接 │ 上传 + 下载，按字节统计").font(.caption).foregroundStyle(palette.inkSecondary)
+        Text("今日 │ 上传 + 下载，按字节统计，含已结束连接").font(.caption).foregroundStyle(palette.inkSecondary)
         if metrics.policies.isEmpty {
-            InstrumentEmpty(message: "活动连接产生流量后，这里会显示策略和节点占比。")
+            InstrumentEmpty(message: "今天产生流量后，这里会显示策略和节点占比。")
         } else {
             if metrics.policies.count <= 12 { dial }
             ForEach(metrics.policies) { slice in
                 InstrumentRule()
                 Button(action: open) {
                     HStack {
-                        Rectangle().fill(palette.series(ActiveTraffic.color(slice.id, region: false))).frame(width: 10, height: 10)
+                        Rectangle().fill(palette.series(DailyBreakdown.color(slice.id, region: false))).frame(width: 10, height: 10)
                         Text(slice.id); Spacer(); Text(slice.amount).bold(); Text(slice.percent)
                     }.monospacedDigit().padding(.vertical, 6).contentShape(Rectangle())
                 }.buttonStyle(.plain).focused($focused, equals: slice.id)
@@ -216,7 +231,8 @@ struct DesktopPolicyDistribution: View {
             ForEach(metrics.nodes.prefix(5)) { node in
                 HStack {
                     Text(node.id).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    ProgressView(value: node.share, total: metrics.nodes.first?.share ?? 1).tint(palette.proxySeries)
+                    ProgressView(value: node.share, total: metrics.nodes.first?.share ?? 1)
+                        .tint(palette.series(node.id == "DIRECT" ? "sand" : RoutingRegion.series(RoutingRegion.claim(node.id))))
                     Text(node.amount).monospacedDigit()
                 }.accessibilityElement(children: .ignore).accessibilityLabel("\(node.id) \(node.amount)，占 \(node.percent)")
             }
@@ -235,7 +251,7 @@ struct DesktopPolicyDistribution: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     let mid = Double(index) * step
                     let a = mid - step / 2 + 1.6, b = mid + step / 2 - 1.6
-                    let color = palette.series(ActiveTraffic.color(item.id, region: false))
+                    let color = palette.series(DailyBreakdown.color(item.id, region: false))
                     DialArc(radius: 197 / 600, start: item.start * 360 + 0.8, end: (item.start + item.share) * 360 - 0.8).stroke(color, lineWidth: 9 * k)
                     let plate = DialArc(radius: 258 / 600, start: a, end: b).stroke(style: StrokeStyle(lineWidth: 60 * k))
                     plate.fill(current?.id == item.id ? palette.signal : palette.plane)
@@ -247,8 +263,8 @@ struct DesktopPolicyDistribution: View {
                         .offset(x: 258 * k * sin(mid * .pi / 180), y: -258 * k * cos(mid * .pi / 180)).allowsHitTesting(false)
                 }
                 VStack {
-                    Text(current?.id ?? "活动流量").font(.caption.bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
-                    Text(current?.amount ?? ActiveTraffic.amount(metrics.total)).font(InstrumentPalette.saira(36 * k, weight: 800))
+                    Text(current?.id ?? "今日流量").font(.caption.bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
+                    Text(current?.amount ?? DailyBreakdown.amount(metrics.total)).font(InstrumentPalette.saira(36 * k, weight: 800))
                     Text(current?.percent ?? "\(items.count) 个策略").font(.caption)
                 }.frame(width: 260 * k).lineLimit(1).minimumScaleFactor(0.6)
             }

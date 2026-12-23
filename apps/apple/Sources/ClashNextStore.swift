@@ -74,6 +74,7 @@ actor LocalRuntimeDriver {
         }
         guard let opened else { return nil }
         handleAddr = UInt(bitPattern: opened)
+        TrafficDirectory.bind { cn_runtime_history_dir(opened, $0, $1) }
         captureTicket = UUID()
         healthTicket = UUID()
         guard port != 0, requestedPort == 0 || port == requestedPort else {
@@ -239,6 +240,11 @@ actor LocalRuntimeDriver {
     func queryDNS(_ query: DNSQuery) -> Data? {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return nil }
         return query.local(handle)
+    }
+
+    func clearDNSCache() -> Bool {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
+        return cn_runtime_clear_dns_cache(handle) == 0
     }
 
     func trimMemory() -> Int? {
@@ -1284,6 +1290,22 @@ final class ClashNextStore {
             && (isSystemTunnelConnected || isLocalRuntimeRunning)
     }
 
+    func clearDNSCache() async -> Bool {
+        guard canQueryDNS, snapshot?.dns_cache_entries != nil else { return false }
+        let revision = snapshotRevision
+        let success: Bool
+        if isSystemTunnelConnected {
+            guard let data = await sendTunnelIPC(["op": "clear_dns_cache"]),
+                  let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            success = reply["status"] as? String == "ok"
+        } else {
+            success = await localDriver.clearDNSCache()
+        }
+        guard success, revision == snapshotRevision else { return false }
+        await refreshLiveSnapshot()
+        return revision == snapshotRevision
+    }
+
     func runDNSQuery() async {
         guard canQueryDNS else { return }
         await dnsLookup.run { query in
@@ -1657,6 +1679,17 @@ final class ClashNextStore {
     }
 
     func importProfileFile(at url: URL) async {
+        await importProfile(sourceName: url.lastPathComponent, url: url) { try ProfileInspector.readFile(at: url) }
+    }
+
+    func importProfileBytes(_ bytes: Data, sourceName: String) async {
+        await importProfile(sourceName: sourceName, url: nil) {
+            guard bytes.count <= Int(CN_MAX_PROFILE_BYTES) else { throw ProfileInspectionError.tooLarge }
+            return (bytes, ProfileFormat.infer(from: URL(fileURLWithPath: "input"), data: bytes))
+        }
+    }
+
+    private func importProfile(sourceName: String, url: URL?, read: @escaping @Sendable () throws -> (Data, ProfileFormat)) async {
         guard canImportProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
@@ -1668,12 +1701,12 @@ final class ClashNextStore {
 
         do {
             let outcome = try await Task.detached(priority: .userInitiated) {
-                let (bytes, format) = try ProfileInspector.readFile(at: url)
+                let (bytes, format) = try read()
                 let inspected = try ProfileInspector.inspectBytes(
                     bytes,
-                    sourceName: url.lastPathComponent,
+                    sourceName: sourceName,
                     format: format,
-                    cnrbOutputURL: cnrbURL
+                    cnrbOutputURL: url == nil ? nil : cnrbURL
                 )
                 let diff: ProfileDiffV2?
                 if let existing {
@@ -1696,8 +1729,10 @@ final class ClashNextStore {
                 lastProfileDiff = diff
                 statusBanner = "Diff preview ready for \(outcome.0.sourceName). Confirm replacement to apply."
             } else {
-                let source = ProfileSync.Source.file(url, outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex)
-                guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID("file:" + source.identity)) else { return }
+                let digest = outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex
+                let source = url.map { ProfileSync.Source.file($0, digest) } ?? .session("import:" + digest)
+                let key = url == nil ? source.identity : "file:" + source.identity
+                guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID(key)) else { return }
                 syncSource = source
                 statusBanner = "Imported \(outcome.0.sourceName)."
             }
@@ -1755,6 +1790,9 @@ final class ClashNextStore {
         } else if let pendingImportURL {
             source = .file(pendingImportURL, next.report.profile_id ?? next.bytes.sha256Hex)
             sourceID = PolicySelections.sourceID("file:" + source.identity)
+        } else if !pendingSourceEdit, pendingReplacementDiff?.old_profile_id == currentProfile?.report.profile_id {
+            source = .session("import:" + (next.report.profile_id ?? next.bytes.sha256Hex))
+            sourceID = PolicySelections.sourceID(source.identity)
         } else { return }
         pendingImportURL = nil
         pendingManagedOpen = false

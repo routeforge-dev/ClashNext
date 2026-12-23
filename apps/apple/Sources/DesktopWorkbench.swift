@@ -231,7 +231,9 @@ struct DesktopWorkbenchView: View {
             ProfileControlPlaneView(store: store, onOpenProfile: onOpenProfile)
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
         case .advanced: RouteTracePlaneView(store: store)
-        case .dns: DNSDiagnosticsPlane(store: store)
+        case .dns:
+            DNSMatrix(store: store)
+            DNSDiagnosticsPlane(store: store)
         case .diagnostics:
             DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
             RuntimeSummaryCard(store: store)

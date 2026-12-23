@@ -139,7 +139,7 @@ final class InspectorTests: XCTestCase {
         try selectTab("首页", in: app)
         let classification = app.staticTexts["home-classification"].firstMatch
         XCTAssertTrue(classification.waitForExistence(timeout: 10))
-        XCTAssertEqual(classification.label, "本次连接分布 / 未采样")
+        XCTAssertEqual(classification.label, "今日策略流量 / 未采样")
         let rules = app.buttons["home-规则"].firstMatch
         tapMakingVisible(rules, in: app)
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))

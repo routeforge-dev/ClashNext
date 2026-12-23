@@ -54,7 +54,7 @@ struct DesktopOverview: View {
     private var paired: Bool { width >= 900 && !typeSize.isAccessibilitySize }
 
     var body: some View {
-        let metrics = ActiveTraffic(store.snapshot)
+        let metrics = DailyBreakdown(store.snapshot)
         VStack(spacing: 16) {
             VStack(spacing: compact ? 12 : 8) {
                 header
@@ -134,7 +134,7 @@ struct DesktopOverview: View {
             wing(.policies, "策略组", (snap?.groups.count ?? counts?.groups).map(String.init), 0)
             wing(.connections, "活动请求", snap.map { String($0.counts.active_connections) }, 1)
             wing(.rules, "规则", snap?.rule_count.formatted() ?? counts?.rules.formatted(), 2)
-            wing(.dns, "DNS 查询", nil, 3)
+            wing(.dns, "DNS 查询", snap?.dns_today.map { DNSDistribution($0).total.formatted() }, 3)
         }.frame(width: bankWidth, alignment: .trailing)
     }
 
@@ -175,7 +175,7 @@ struct DesktopOverview: View {
             .offset(x: east ? -shift : shift)
     }
 
-    private func core(_ metrics: ActiveTraffic) -> some View {
+    private func core(_ metrics: DailyBreakdown) -> some View {
         VStack(spacing: 4) {
             DesktopExitRing(metrics: metrics, nodeCount: store.snapshot?.nodes.count ?? 0, highlighted: $highlighted)
                 .frame(width: min(480, coreWidth)).padding(.bottom, -8)
@@ -193,9 +193,9 @@ struct DesktopOverview: View {
         }.frame(width: coreWidth)
     }
 
-    private func footer(_ metrics: ActiveTraffic) -> some View {
-        let traffic = store.snapshot?.traffic
-        let total = traffic.map { Double($0.bytes_uploaded) + Double($0.bytes_downloaded) }
+    private func footer(_ metrics: DailyBreakdown) -> some View {
+        let traffic = store.snapshot?.traffic.daily
+        let total = traffic.map { Double($0.uploaded) + Double($0.downloaded) }
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 16))
         return layout {
             Button { store.selectedSection = .profiles } label: {
@@ -208,13 +208,13 @@ struct DesktopOverview: View {
                 }.padding(12).background(palette.plane)
             }.frame(maxWidth: stacked ? .infinity : available * 0.3)
             VStack(spacing: 6) {
-                Text(metrics.total > 0 ? "当前活动连接 │ 上传 + 下载，按字节计；无实测地区计入出口未确认" : "当前活动连接 │ 还没有可统计的流量")
+                Text(traffic.map { "今日 \(routingDate($0.from_unix_ms)) 起 │ 分母 \(DailyBreakdown.amount(metrics.total)) │ 上传 + 下载，含已结束连接" } ?? "今日流量未采样")
                     .font(.caption).foregroundStyle(palette.inkSecondary)
                 InstrumentActionRow {
                     ForEach(metrics.exits) { item in
                         Button { highlighted = highlighted == item.id ? nil : item.id } label: {
                             HStack(spacing: 4) {
-                                Rectangle().fill(palette.series(ActiveTraffic.color(item.id, region: true))).frame(width: 10, height: 10)
+                                Rectangle().fill(palette.series(DailyBreakdown.color(item.id, region: true))).frame(width: 10, height: 10)
                                 Text(RoutingRegion.label(item.id)); Text(item.percent).bold()
                             }.font(.caption)
                         }.accessibilityLabel("\(item.id) \(item.amount) \(item.percent)")
@@ -223,7 +223,7 @@ struct DesktopOverview: View {
             }.frame(maxWidth: .infinity)
             Button { store.selectedSection = .traffic } label: {
                 HStack(spacing: 8) {
-                    Text("本次流量").font(.caption)
+                    Text("今日流量").font(.caption)
                     Text(total.map { String(format: "%.2f", $0 / 1e9) } ?? "未采样").font(InstrumentPalette.saira(22, weight: 900))
                     if total != nil { Text("GB ↗").font(.caption.bold()) }
                 }.padding(12).background(palette.plane)
@@ -264,7 +264,7 @@ struct DesktopOverview: View {
         }.font(.headline)
     }
 
-    private func activity(_ metrics: ActiveTraffic) -> some View {
+    private func activity(_ metrics: DailyBreakdown) -> some View {
         let snap = store.snapshot
         return VStack(alignment: .leading, spacing: 12) {
             heading("活动连接", "overview-controls", "全部请求", .connections)
@@ -275,7 +275,8 @@ struct DesktopOverview: View {
                 InstrumentFigure(label: "UDP", value: snap == nil ? "未采样" : String(metrics.udp), prominent: true)
             }
             Text("DNS 查询结果").bold()
-            Text(store.dnsLookup.report?.summary ?? "未采样").foregroundStyle(palette.inkSecondary)
+            if let matrix = snap?.dns_today { DNSResultLegend(values: DNSDistribution(matrix)) }
+            else { Text("未采样").foregroundStyle(palette.inkSecondary) }
         }
     }
 
@@ -284,7 +285,7 @@ struct DesktopOverview: View {
             heading("当前选择", "overview-readings", "切换", .policies)
             if let groups = store.snapshot?.orderedGroups, !groups.isEmpty {
                 ForEach(groups.prefix(3)) { group in
-                    InstrumentRule(); LabeledContent(group.name, value: group.now)
+                    InstrumentRule(); LabeledContent { Text(group.now) } label: { RoutingSwatch(name: group.name) }
                 }
             } else { InstrumentEmpty(message: "连接后显示当前策略组选择。") }
             Text("MODE: \(store.activeMode?.upperLabel ?? "—")").accessibilityIdentifier("active-mode-readout")
@@ -306,6 +307,8 @@ struct DesktopOverview: View {
                 Spacer()
                 Button("详情") { store.connectionSearch = c.host.isEmpty ? (c.destination_ip ?? "") : c.host; store.selectedSection = .connections }
                     .buttonStyle(SignalPill(primary: false))
+            }.overlay(alignment: .bottomLeading) {
+                palette.series(RoutingSwatch.policy(c.chains.last ?? "")).frame(width: 40, height: 2).offset(y: 4)
             }
         }
     }

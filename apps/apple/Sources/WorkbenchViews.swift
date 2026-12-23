@@ -1573,9 +1573,10 @@ struct LiveConnectionsPlaneView: View {
                 LabeledContent("协议", value: conn.network.uppercased())
                 LabeledContent("规则", value: conn.rule)
                 Text(conn.chains.reversed().joined(separator: " › ")).foregroundStyle(.secondary)
-                LabeledContent("策略目标", value: conn.chains.last ?? "未采样")
+                LabeledContent("选中节点", value: conn.selected_node ?? "未采样")
                 LabeledContent("实际出站", value: conn.chains.first ?? "未采样")
-                let observation = conn.chains.first.flatMap { store.snapshot?.nodes[$0]?.exit_observation }
+                if let reason = conn.fallback_reason { LabeledContent("回退原因", value: reason == "candidate_failed" ? "首选节点不可用" : reason) }
+                let observation = conn.exit_observation
                 LabeledContent("节点观测出口", value: observation?.exit_ip ?? "未观测")
                 LabeledContent("ASN", value: observation?.asn ?? "未观测")
                 Button("追踪此连接") {

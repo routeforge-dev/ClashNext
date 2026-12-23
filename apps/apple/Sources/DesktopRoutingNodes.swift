@@ -40,7 +40,9 @@ enum RoutingRegion {
 }
 
 enum RoutingVerification: String {
-    case verified = "已核验", stale = "已过期", missing = "未核验"
+    case verified = "已核验", stale = "已过期", failed = "核验失败", missing = "未核验"
+
+    fileprivate var measured: Bool { self == .verified || self == .stale }
 }
 
 extension RuntimeNodeSnapshotV2 {
@@ -51,6 +53,8 @@ extension RuntimeNodeSnapshotV2 {
     }
 
     func verification(at sampledAt: UInt64) -> RoutingVerification {
+        if let failed = exit_failed_unix_ms, failed <= sampledAt,
+           failed >= (exit_observation?.observed_unix_ms ?? 0) { return .failed }
         guard let observation = exit_observation, observation.observed_unix_ms <= sampledAt else { return .missing }
         return sampledAt - observation.observed_unix_ms >= 86_400_000 ? .stale : .verified
     }
@@ -96,7 +100,7 @@ struct RoutingExit: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         let state = node.verification(at: sampledAt)
         VStack(alignment: .leading, spacing: 4) {
-            if let observation = node.exit_observation, state != .missing {
+            if let observation = node.exit_observation, state.measured {
                 Text(verbatim: observation.exit_ip).monospacedDigit().privacySensitive()
                 HStack(spacing: 5) {
                     palette.series(RoutingRegion.series(node.routingCountry)).frame(width: 7, height: 7)
@@ -105,7 +109,10 @@ struct RoutingExit: View {
                 }.foregroundStyle(palette.inkSecondary)
                 if node.routingMismatch { RoutingFlag(title: "出口不符") }
             }
-            if state != .verified {
+            if state == .failed {
+                RoutingFlag(title: state.rawValue)
+                if let failed = node.exit_failed_unix_ms { Text(routingDate(failed)).foregroundStyle(palette.inkSecondary) }
+            } else if state != .verified {
                 Text(state.rawValue).foregroundStyle(palette.inkSecondary).padding(3)
                     .overlay(Rectangle().strokeBorder(palette.inkSecondary, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             }
@@ -127,9 +134,9 @@ private struct RoutingCell: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         let state = node.verification(at: sampledAt)
-        let mismatch = node.routingMismatch && state != .missing
+        let mismatch = node.routingMismatch && state.measured
         let fault = map && mismatch
-        let region = map ? (state == .missing ? nil : node.routingCountry) : RoutingRegion.claim(node.name)
+        let region = map ? (state.measured ? node.routingCountry : nil) : RoutingRegion.claim(node.name)
         let color = palette.series(fault ? "orange" : RoutingRegion.series(region))
         let latency = node.routingTimeout && node.probe_rtt_ms == nil ? "超时" : node.routingRTT
         let output = map ? (state == .verified ? RoutingRegion.label(region) : state.rawValue) : latency
@@ -168,8 +175,8 @@ private struct RoutingCell: View {
             }
             .overlay(alignment: .top) { color.frame(height: 6) }
             .overlay(alignment: .topLeading) {
-                if mismatch || node.routingTimeout {
-                    RoutingFlag(title: mismatch ? "出口不符" : "超时").padding(.top, 6)
+                if mismatch || node.routingTimeout || (!map && state == .failed) {
+                    RoutingFlag(title: mismatch ? "出口不符" : node.routingTimeout ? "超时" : state.rawValue).padding(.top, 6)
                 }
             }
             .overlay {
@@ -244,13 +251,15 @@ private struct RoutingReadout: View {
                 if let source = store.routingSource { LabeledContent("配置", value: source).privacySensitive() }
                 LabeledContent("握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
                 LabeledContent("端到端 RTT", value: node.routingRTT)
-                LabeledContent("成功率") { RoutingSuccess(node: node) }
+                LabeledContent("成功率 EWMA") { RoutingSuccess(node: node) }
+                LabeledContent("掉线次数", value: node.routingDisconnects)
                 LabeledContent("EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
                 LabeledContent("出口", value: node.verification(at: snapshot.sampled_unix_ms).rawValue)
-                LabeledContent("路径", value: node.path.map { "\($0.hops) 跳" } ?? "未探测")
             }.labeledContentStyle(RoutingValueStyle(palette: palette))
             RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms)
-            if let path = node.path { RoutingPathView(path: path, exit: node.exit_observation) }
+            if snapshot.capabilities?.path_probe == true, let path = node.path {
+                RoutingPathView(path: path, exit: node.exit_observation)
+            } else { LabeledContent("网络路径", value: "未探测") }
             Text("所在策略组").font(.headline)
             RoutingMembership(snapshot: snapshot, node: node)
             RoutingNodeActions(store: store, node: node, eligible: eligible, detail: $detail)
@@ -307,6 +316,7 @@ struct RoutingNodeDetail: View {
         VStack(alignment: .leading, spacing: 12) {
             ScrollView {
                 if let snapshot = store.snapshot, let node = snapshot.nodes[name] {
+                    let state = node.verification(at: snapshot.sampled_unix_ms)
                     VStack(alignment: .leading, spacing: 10) {
                         InstrumentEyebrow("NODE" + (store.routingSource.map { " / " + $0 } ?? ""))
                         Text(verbatim: "[ \(name) ]").font(.title.bold()).accessibilityAddTraits(.isHeader)
@@ -314,43 +324,46 @@ struct RoutingNodeDetail: View {
                             RoutingProtocol(node: node)
                             if node.udp { InstrumentBadge(label: "支持 UDP", tone: .neutral, showDot: false) }
                             if let claim = RoutingRegion.claim(name) { Text("名称：\(RoutingRegion.label(claim))") }
-                            if let code = node.routingCountry { Text("实测：\(RoutingRegion.label(code))") }
-                            if node.routingMismatch { RoutingFlag(title: "出口不符") }
+                            if state.measured, let code = node.routingCountry { Text("实测：\(RoutingRegion.label(code))") }
+                            if state.measured && node.routingMismatch { RoutingFlag(title: "出口不符") }
                         }.font(.caption)
                         InstrumentRule()
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 122))], alignment: .leading, spacing: 10) {
                             InstrumentFigure(label: "握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
                             InstrumentFigure(label: "端到端 RTT", value: node.routingRTT)
-                            InstrumentFigure(label: "EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("成功率").font(.caption)
+                                Text("成功率 EWMA").font(.caption)
                                 RoutingSuccess(node: node)
                             }
+                            InstrumentFigure(label: "掉线次数", value: node.routingDisconnects)
                         }
                         heading("01  主动测试")
                         LabeledContent("上次成功探测", value: snapshot.routingProbeTime(for: name))
                         if let via = node.dialer_proxy { LabeledContent("经由", value: via) }
                         heading("02  连接统计")
                         LabeledContent("活跃连接", value: String(node.active_connections))
-                        if node.routingSuccess != nil {
+                        LabeledContent("EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                        if node.success_count > 0 || node.failure_count > 0 {
                             LabeledContent("成功 / 失败", value: "\(node.success_count) / \(node.failure_count)")
                         } else { LabeledContent("成功 / 失败", value: "未采样") }
                         LabeledContent("上次采样", value: node.last_sample_unix_ms.map(routingDate) ?? "未采样")
                         heading("03  最近错误")
                         LabeledContent("类别", value: node.last_error ?? (node.last_sample_unix_ms == nil ? "未采样" : "没有"))
                         heading("04  出口核验")
-                        LabeledContent("状态", value: node.verification(at: snapshot.sampled_unix_ms).rawValue)
-                        if let observation = node.exit_observation {
+                        LabeledContent("状态", value: state.rawValue)
+                        if state.measured, let observation = node.exit_observation {
                             LabeledContent("核验时间", value: routingDate(observation.observed_unix_ms))
                             RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms)
+                        } else if state == .failed, let failed = node.exit_failed_unix_ms {
+                            LabeledContent("失败时间", value: routingDate(failed))
                         } else { Text("还没有实测出口，节点名中的地区不算实测结果。").font(.caption) }
                         heading("05  网络路径")
-                        if let path = node.path {
+                        if snapshot.capabilities?.path_probe == true, let path = node.path {
                             RoutingPathView(path: path, exit: node.exit_observation, expanded: true)
                         } else { LabeledContent("路径", value: "未探测") }
                         Text("所在策略组").font(.subheadline.bold())
                         RoutingMembership(snapshot: snapshot, node: node)
-                        Text("成功率按本次连接中的成功与失败次数计算。EWMA 是近期权重较高的延迟，连接失败不等于掉线。")
+                        Text("成功率 EWMA 取自真实连接，近期样本权重更高。建连失败不等于掉线，测速也不计入成功率。")
                             .font(.caption).foregroundStyle(palette.inkSecondary)
                         if snapshot.routingProbeMembers.contains(node.name) { RoutingProbeButton(store: store) }
                     }
@@ -387,7 +400,7 @@ struct DesktopNodes: View {
             switch self {
             case .all: true
             case .timeout: node.routingTimeout
-            case .mismatch: node.routingMismatch && node.verification(at: sampledAt) != .missing
+            case .mismatch: node.routingMismatch && node.verification(at: sampledAt).measured
             case .unverified: node.verification(at: sampledAt) != .verified
             }
         }
@@ -422,6 +435,7 @@ struct DesktopNodes: View {
         let eligible = snapshot.routingProbeMembers
         let verified = all.lazy.filter { $0.verification(at: now) == .verified }.count
         let stale = all.lazy.filter { $0.verification(at: now) == .stale }.count
+        let failed = all.lazy.filter { $0.verification(at: now) == .failed }.count
         let available = all.lazy.filter { $0.probe_rtt_ms != nil && $0.healthy }.count
         let status = all.contains { $0.probe_rtt_ms != nil } ? "\(available) 个已探测可用" : "端到端 RTT 未采样"
         Text("\(all.count) 个节点，\(status)。上次成功探测 │ \(snapshot.routingProbeTime())")
@@ -445,12 +459,12 @@ struct DesktopNodes: View {
                 .buttonStyle(InstrumentButtonStyle(treatment: .navigation, selected: choice == mode))
                 .accessibilityAddTraits(choice == mode ? .isSelected : [])
             }
-            Text("全部出口 │ 已核验 \(verified)　已过期 \(stale)　未核验 \(all.count - verified - stale)")
+            Text("全部出口 │ 已核验 \(verified)　已过期 \(stale)　核验失败 \(failed)　未核验 \(all.count - verified - stale - failed)")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         if let first = nodes.first {
             if mode == .list {
-                let compact = viewport.width < 680 || typeSize.isAccessibilitySize
+                let compact = viewport.width < 720 || typeSize.isAccessibilitySize
                 let actionWidth: CGFloat = viewport.width <= 1000 ? 122 : 254
                 LazyVStack(spacing: 0) {
                     if !compact { RoutingColumns(actionWidth: actionWidth) }

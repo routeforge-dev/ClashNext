@@ -1,28 +1,41 @@
 import Foundation
 import SwiftUI
 
-// Keep the capture window and the configuration separate. Private requests
-// contain kind[index] and pseudonymous hops, not today's lifetime counters.
+// The runtime counts hits independently of request capture. Its sparse indices
+// refer to the loaded ruleset, not to a page or a currently selected group.
 private struct RoutingHits {
-    let total: Int
-    let rules: [String: Int]
-    let policies: [String: Int]
+    struct Entry: Identifiable {
+        let index: Int?
+        let label: String
+        let policy: String?
+        let count: UInt64
+        var id: String { label }
+    }
 
-    init(_ snapshot: RuntimeSnapshotV2?) {
-        var byRule = [String: Int]()
-        var byPolicy = [String: Int]()
-        var count = 0
-        if snapshot?.captureEnabled == true, let rows = snapshot?.requests {
-            for row in rows.suffix(64) {
-                guard let rule = row.rule, rule.contains("[") else { continue }
-                byRule[rule, default: 0] += 1
-                byPolicy[row.chains.last ?? "未观测", default: 0] += 1
-                count += 1
-            }
+    let total: UInt64
+    let counts: [String: UInt64]
+    let rules: [Entry]
+    let policies: [Entry]
+
+    init?(_ snapshot: RuntimeSnapshotV2?) {
+        guard let snapshot, let counts = snapshot.rule_hits else { return nil }
+        var rules = [Entry]()
+        var policies = [String: UInt64]()
+        var total: UInt64 = 0
+        for (key, count) in counts where count > 0 {
+            guard let index = Int(key), (0..<Int(snapshot.rule_count)).contains(index) else { continue }
+            let policy = snapshot.rule_targets?[key]
+            let kind = (snapshot.rule_kinds?[key]).map { " " + $0 } ?? ""
+            let label = "No.\(RoutingRule.number(index))\(kind)"
+            rules.append(Entry(index: index, label: label, policy: policy, count: count))
+            policies[policy ?? "策略未采样", default: 0] += count
+            total += count
         }
-        rules = byRule
-        policies = byPolicy
-        total = count
+        self.counts = counts
+        self.total = total
+        self.rules = rules.sorted { $0.count == $1.count ? ($0.index ?? 0) < ($1.index ?? 0) : $0.count > $1.count }
+        self.policies = policies.map { Entry(index: nil, label: $0.key, policy: $0.key, count: $0.value) }
+            .sorted { $0.count == $1.count ? $0.label < $1.label : $0.count > $1.count }
     }
 }
 
@@ -34,8 +47,8 @@ private struct RoutingRule: Identifiable, Sendable {
     let kind: String
     let name: String
     let policy: String?
-    var label: String { "\(kind)[\(id)]" }
-    var number: String { String(format: "%02ld", id + 1) }
+    static func number(_ index: Int) -> String { String(format: "%02ld", index + 1) }
+    var number: String { Self.number(id) }
     var category: Category {
         switch kind {
         case "RULE-SET", "DOMAIN-SET": .set
@@ -80,8 +93,10 @@ private struct RoutingRulePage: Sendable {
 }
 
 private struct RoutingDrill: Identifiable {
-    let id: String
-    let ticket: UUID
+    let id: Int
+    let ticket: UUID?
+    let session: UUID
+    var label: String { "规则 No." + RoutingRule.number(id) }
 }
 
 @MainActor
@@ -90,33 +105,112 @@ private struct RoutingRequests: View {
     let drill: RoutingDrill
     @Environment(\.dismiss) private var dismiss
     @State private var scoped = true
+    @State private var grantedTicket: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            InstrumentHeading(eyebrow: "REQUESTS", title: "最近请求")
-            if let snapshot = store.snapshot, snapshot.captureEnabled == true, snapshot.captureTicket == drill.ticket {
-                let rows = snapshot.requests ?? []
-                let matches = scoped ? rows.suffix(64).filter { $0.rule == drill.id } : rows
-                if scoped {
-                    Button { scoped = false } label: {
-                        Label("\(drill.id) │ 最近 \(min(64, rows.count)) 条", systemImage: "xmark")
-                    }
-                    .buttonStyle(InstrumentButtonStyle(selected: true))
-                    .accessibilityLabel("移除规则筛选 \(drill.id)")
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if scoped && matches.isEmpty { InstrumentEmpty(message: "这条规则在最近的请求中没有命中。") }
-                        else { RecentRequests(rows: matches).id(scoped) }
-                    }.padding(4)
-                }
-            } else { InstrumentEmpty(message: "本次观测已结束，请重新选择规则。") }
+            InstrumentHeading(eyebrow: "REQUESTS", title: "请求")
+            if store.sessionRevision != drill.session {
+                InstrumentEmpty(message: "配置已变化，请重新选择规则。")
+            } else if let ticket = drill.ticket ?? grantedTicket {
+                if let snapshot = store.snapshot, snapshot.captureEnabled == true,
+                   snapshot.captureTicket == ticket, !store.changingCapture {
+                    results(snapshot, ticket: ticket)
+                } else { InstrumentEmpty(message: "本次观测已结束，请重新选择规则。") }
+            } else if let snapshot = store.snapshot, let ticket = snapshot.captureTicket,
+                      snapshot.captureEnabled == true, !store.changingCapture {
+                Button("查看命中\(drill.label) 的请求") { grantedTicket = ticket }
+                    .buttonStyle(InstrumentButtonStyle())
+            } else {
+                Text("\(drill.label) │ 开启观测后可查看活动连接和新生成的匿名请求摘要，不能找回此前的摘要。")
+                    .font(.subheadline)
+                ScrollView { RequestCapturePlane(store: store) }
+            }
             Button("完成") { dismiss() }.buttonStyle(InstrumentButtonStyle(treatment: .primary))
         }
-        .padding(20)
+        .padding(20).privacySensitive()
         #if os(macOS)
-        .frame(minWidth: 420, idealWidth: 600, minHeight: 320, idealHeight: 560)
+        .frame(minWidth: 420, idealWidth: 640, minHeight: 320, idealHeight: 620)
         #endif
+    }
+
+    private func results(_ snapshot: RuntimeSnapshotV2, ticket: UUID) -> some View {
+        let rows = snapshot.requests ?? []
+        let recent = rows.suffix(64)
+        let suffix = "[\(drill.id)]"
+        let matches = scoped ? recent.filter { $0.rule?.hasSuffix(suffix) == true } : rows
+        let reload = snapshot.events.last { $0.kind == "profile_reloaded" }?.unix_ms
+        let live = scoped ? snapshot.connections.filter { row in
+            row.rule_index == drill.id && (reload.map { row.started_unix_ms >= $0 } ?? true)
+        } : snapshot.connections
+        return VStack(alignment: .leading, spacing: 10) {
+            InstrumentActionRow {
+                if scoped {
+                    Button { scoped = false } label: {
+                        Label("\(drill.label) │ 本次观测 / 最近 \(recent.count) 条摘要", systemImage: "xmark")
+                    }
+                    .buttonStyle(InstrumentButtonStyle(selected: true))
+                    .accessibilityLabel("移除规则筛选 \(drill.label)")
+                }
+                Button("停止并清空") { Task { await store.setRequestCapture(false, ticket: ticket) } }
+                    .buttonStyle(InstrumentButtonStyle()).disabled(!store.canChangeCapture)
+                    .accessibilityIdentifier("request-capture-stop")
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text("活动连接 │ \(live.count)").font(.headline)
+                    if live.isEmpty { InstrumentEmpty(message: "当前没有符合条件的活动连接。") }
+                    ForEach(live) { row in
+                        InstrumentRule()
+                        DisclosureGroup {
+                            details(row)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: row.displayDestination).font(.subheadline.bold())
+                                Text("\(row.network.uppercased()) │ \(routingDate(row.started_unix_ms))").font(.caption)
+                            }
+                        }
+                    }
+                    InstrumentRule()
+                    Text("匿名请求摘要").font(.headline)
+                    if let first = recent.first, let last = recent.last {
+                        Text("\(routingDate(first.unix_ms)) – \(routingDate(last.unix_ms))").font(.caption.monospacedDigit())
+                    }
+                    if scoped && matches.isEmpty { InstrumentEmpty(message: "这条规则在最近的匿名请求中没有命中。") }
+                    else { RecentRequests(rows: matches).id(scoped) }
+                }.padding(4)
+            }
+        }
+    }
+
+    // Only the connection's own route is historical. Never look up today's
+    // group selections or identify anonymous summaries using connection IDs.
+    private func details(_ row: ConnectionSnapshotV2) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("连接号", value: String(row.id))
+            LabeledContent("命中规则", value: row.rule.isEmpty ? "未采样" : row.rule)
+            LabeledContent("DNS", value: row.dns_status ?? "未采样")
+            LabeledContent("请求时链路", value: row.chains.isEmpty ? "未采样" : row.chains.reversed().joined(separator: " › "))
+            LabeledContent("选中节点", value: row.selected_node ?? "未采样")
+            LabeledContent("实际出站", value: row.chains.first ?? "未采样")
+            if let reason = row.fallback_reason {
+                LabeledContent("回退原因", value: reason == "candidate_failed" ? "候选节点连接失败" : "原因未确认")
+            }
+            if let exit = row.exit_observation {
+                LabeledContent("请求时出口", value: exit.exit_ip)
+                LabeledContent("实测地区", value: RoutingRegion.label(exit.country_code?.uppercased()))
+                LabeledContent("ASN", value: exit.asn ?? "未采样")
+                LabeledContent("核验时间", value: routingDate(exit.observed_unix_ms))
+            } else { LabeledContent("请求时出口", value: "未确认") }
+            LabeledContent("上传 / 下载", value: "\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.bytes(row.download))")
+            Button("追踪此连接") {
+                dismiss()
+                Task {
+                    await store.runTrace(connectionID: row.id)
+                    store.selectedSection = .advanced
+                }
+            }.buttonStyle(InstrumentButtonStyle()).disabled(store.isTracing)
+        }.font(.subheadline.monospacedDigit())
     }
 }
 
@@ -159,8 +253,12 @@ private struct RoutingExplanation: View {
                         }
                         if trace.isLiveObserved, let leaf = trace.outbound_chain.last, let snapshot = store.snapshot,
                            let node = snapshot.nodes[leaf.node] {
-                            LabeledContent("当前路径", value: node.path?.summary ?? "未探测")
+                            LabeledContent("成功率 EWMA") { RoutingSuccess(node: node) }
+                            LabeledContent("掉线次数", value: node.routingDisconnects)
                             LabeledContent("当前观测出口") { RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms) }
+                            if snapshot.capabilities?.path_probe == true, let path = node.path {
+                                RoutingPathView(path: path, exit: node.exit_observation)
+                            } else { LabeledContent("当前路径", value: "未探测") }
                         }
                         if let action = trace.final_action { LabeledContent("结果", value: action.uppercased()) }
                     }
@@ -189,8 +287,8 @@ private struct RoutingExplanation: View {
 
 @MainActor
 private struct RoutingHitBar: View {
-    let value: Int
-    let maximum: Int
+    let value: UInt64
+    let maximum: UInt64
     let color: Color
     var height: CGFloat = 6
     @Environment(\.colorScheme) private var scheme
@@ -222,14 +320,14 @@ struct DesktopRules: View {
                 } else { InstrumentEmpty(message: "导入配置后，这里会列出规则和比对顺序。") }
                 RoutingExplanation(store: store).id(store.sessionRevision)
                 InstrumentActionRow {
-                    Text("按本次观测最近 64 条匿名请求统计，不含绕过规则的请求。")
+                    Text("命中次数从当前规则集加载时起累计。查看请求需授权，匿名摘要只保留最近 64 条。")
                         .font(.caption).foregroundStyle(palette.inkSecondary)
                     Button("请求观测…") { observing = true }.buttonStyle(InstrumentButtonStyle())
                 }
                 RoutingPair(viewport: viewport, spacing: 40, titles: ("命中最多", "按策略")) {
-                    summary(title: "命中最多", values: hits.rules, count: hits.total, byRule: true)
+                    summary(title: "命中最多", values: hits?.rules ?? [], count: hits?.total, byRule: true)
                 } second: {
-                    summary(title: "按策略", values: hits.policies, count: hits.total, byRule: false)
+                    summary(title: "按策略", values: hits?.policies ?? [], count: hits?.total, byRule: false)
                 }
                 if let profile = store.currentProfile, store.routingSource != nil {
                     RoutingRuleRecords(profile: profile, store: store, hits: hits, wide: viewport.wide, open: open)
@@ -237,14 +335,19 @@ struct DesktopRules: View {
                 } else if store.snapshot != nil {
                     InstrumentEmpty(message: "当前隧道没有匹配的本机配置。可通过域名测试或最近请求查看命中规则。")
                 }
-                if hits.rules.count > 6 {
+                if let hits, hits.rules.count > 6 {
                     DisclosureGroup("全部命中规则") {
-                        ForEach(hits.rules.keys.sorted(), id: \.self) { label in
-                            HStack {
-                                Text(verbatim: label)
-                                Spacer()
-                                Text("命中 \(hits.rules[label] ?? 0)")
-                                Button("查看请求") { open(label) }.buttonStyle(InstrumentButtonStyle())
+                        LazyVStack {
+                            ForEach(hits.rules) { entry in
+                                HStack {
+                                    Text(verbatim: entry.label)
+                                    Spacer()
+                                    Text("命中 \(entry.count)")
+                                    if let index = entry.index {
+                                        Button("查看请求") { open(index) }.buttonStyle(InstrumentButtonStyle())
+                                            .accessibilityLabel("查看命中 \(entry.label) 的请求")
+                                    }
+                                }
                             }
                         }
                     }
@@ -266,33 +369,33 @@ struct DesktopRules: View {
         }
     }
 
-    private func open(_ label: String) {
-        guard let ticket = store.snapshot?.captureTicket, store.snapshot?.captureEnabled == true else { return }
-        drill = RoutingDrill(id: label, ticket: ticket)
+    private func open(_ index: Int) {
+        guard let snapshot = store.snapshot, !store.changingCapture else { return }
+        let ticket = snapshot.captureEnabled == true ? snapshot.captureTicket : nil
+        drill = RoutingDrill(id: index, ticket: ticket, session: store.sessionRevision)
     }
 
-    private func summary(title: String, values: [String: Int], count: Int, byRule: Bool) -> some View {
+    private func summary(title: String, values: [RoutingHits.Entry], count: UInt64?, byRule: Bool) -> some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
-        let sorted = values.sorted { lhs, rhs in lhs.value == rhs.value ? lhs.key < rhs.key : lhs.value > rhs.value }
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text(count == 0 ? "未采样" : "命中 \(count) 次").font(.caption.monospacedDigit())
+                Text(count.map { "命中 \($0) 次" } ?? "未采样").font(.caption.monospacedDigit())
             }
             palette.inkPrimary.frame(height: 1)
-            if count == 0 { Text("观测到匹配规则的请求后，这里会显示统计。").font(.caption).foregroundStyle(palette.inkSecondary) }
-            ForEach(sorted.prefix(byRule ? 6 : sorted.count), id: \.key) { item in
+            if count == 0 { Text("当前规则集尚未命中。").font(.caption).foregroundStyle(palette.inkSecondary) }
+            ForEach(values.prefix(byRule ? 6 : values.count)) { item in
                 HStack(spacing: 10) {
-                    if byRule {
-                        Button { open(item.key) } label: {
-                            Text(verbatim: item.key).underline().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }.buttonStyle(.plain).accessibilityLabel("查看命中 \(item.key) 的请求")
-                    } else { RoutingSwatch(name: item.key).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading) }
-                    RoutingHitBar(value: item.value, maximum: sorted.first?.value ?? 1,
-                                  color: palette.series(RoutingSwatch.policy(item.key)))
-                    Text(String(item.value)).font(InstrumentPalette.saira(13, width: 112)).monospacedDigit()
-                }.font(.subheadline)
+                    if let index = item.index {
+                        Button { open(index) } label: {
+                            Text(verbatim: item.label).underline().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }.buttonStyle(.plain).accessibilityLabel("查看命中 \(item.label) 的请求")
+                    } else { RoutingSwatch(name: item.label).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading) }
+                    RoutingHitBar(value: item.count, maximum: values.first?.count ?? 1,
+                                  color: palette.series(RoutingSwatch.policy(item.policy ?? "")))
+                    Text(String(item.count)).font(InstrumentPalette.saira(13, width: 112)).monospacedDigit()
+                }.font(.subheadline).privacySensitive()
             }
         }
     }
@@ -302,9 +405,9 @@ struct DesktopRules: View {
 private struct RoutingRuleRecords: View {
     let profile: InspectedProfile
     let store: ClashNextStore
-    let hits: RoutingHits
+    let hits: RoutingHits?
     let wide: Bool
-    let open: (String) -> Void
+    let open: (Int) -> Void
     @State private var offset = 0
     @State private var loaded: Int?
     @State private var page: RoutingRulePage?
@@ -354,8 +457,8 @@ private struct RoutingRuleRecords: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         let paired = wide && category != .tail && !typeSize.isAccessibilitySize
         let columns = Array(repeating: GridItem(.flexible(), spacing: 40, alignment: .topLeading), count: paired ? 2 : 1)
-        let canCompare = store.snapshot.map { Int($0.rule_count) == page.total && $0.captureEnabled == true } == true
-        let maximum = hits.rules.values.max() ?? 1
+        let canCompare = store.snapshot.map { Int($0.rule_count) == page.total } == true
+        let maximum = hits?.rules.first?.count ?? 1
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
@@ -378,12 +481,12 @@ private struct RoutingRuleRecords: View {
                             if let policy = rule.policy { RoutingSwatch(name: policy).font(.subheadline.bold()) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         VStack(alignment: .trailing, spacing: 3) {
-                            if canCompare, hits.total > 0 {
-                                let count = hits.rules[rule.label] ?? 0
+                            if canCompare, let hits {
+                                let count = hits.counts[String(rule.id)] ?? 0
                                 Text("命中 \(count)").font(.caption.monospacedDigit())
                                 RoutingHitBar(value: count, maximum: maximum, color: palette.inkSecondary, height: 3).frame(width: 54)
                                 if count > 0 {
-                                    Button("查看请求") { open(rule.label) }
+                                    Button("查看请求") { open(rule.id) }
                                         .buttonStyle(InstrumentButtonStyle(horizontalPadding: 6))
                                         .accessibilityLabel("查看命中 No.\(rule.number) 的请求")
                                         .accessibilityIdentifier("drill-" + rule.number)

@@ -12,6 +12,7 @@ struct CompactPhoneInstrumentView: View {
     @State private var policyPage = PortablePolicyPage.groups
     @State private var unavailable = false
     @State private var subscriptionsOpen = false
+    @State private var requestRule: Int?
 
     private var capabilities: PortableCapabilities { PortableCapabilities(store.snapshot?.capabilities) }
     private var tab: Binding<Int> {
@@ -44,8 +45,14 @@ struct CompactPhoneInstrumentView: View {
                         PortableHome(store: store, width: min(area.size.width, InstrumentLayout.readingWidth + 32),
                                      showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true })
                     }
-                    page(1) { PortablePolicies(store: store, page: $policyPage, choose: showPolicy) }
-                    page(2) { PortableRequests(store: store) }
+                    page(1) {
+                        PortablePolicies(store: store, page: $policyPage, choose: showPolicy) { index in
+                            store.connectionSearch = ""
+                            requestRule = index
+                            store.selectedSection = .connections
+                        }
+                    }
+                    page(2) { PortableRequests(store: store, ruleIndex: $requestRule) }
                     // Keep at most five UITabBarController children so UIKit never inserts a More tab.
                     if store.selectedCompactTab == 4 {
                         page(4) { tools }
@@ -69,6 +76,8 @@ struct CompactPhoneInstrumentView: View {
             .background(palette.canvas)
         }
         .sheet(isPresented: $subscriptionsOpen) { SubscriptionPlane(store: store) }
+        .onChange(of: store.sessionRevision) { _, _ in requestRule = nil }
+        .onChange(of: store.snapshot?.captureTicket) { _, _ in requestRule = nil }
         .onChange(of: capabilities, initial: true) { _, caps in
             guard store.selectedCompactTab == 5 else { return }
             if !caps.contains(store.selectedSection) {
@@ -77,6 +86,7 @@ struct CompactPhoneInstrumentView: View {
             }
         }
         .onChange(of: store.selectedSection, initial: true) { _, section in
+            if section != .connections { requestRule = nil }
             if store.selectedCompactTab == 5 && !capabilities.contains(section) {
                 select(0)
                 unavailable = true
@@ -95,11 +105,22 @@ struct CompactPhoneInstrumentView: View {
     @ViewBuilder private var tools: some View {
         let section = store.selectedSection
         if section == .settings { settings }
-        if section == .dns { DNSDiagnosticsPlane(store: store) }
+        else {
+            PortableSegment(options: [WorkbenchSection.advanced, .speed, .diagnostics, .dns], current: section,
+                            label: { $0 == .advanced ? "追踪" : $0.rawValue },
+                            id: { "phone-tool-" + $0.rawValue }) { store.selectedSection = $0 }
+        }
+        if section == .dns {
+            DNSMatrix(store: store)
+            DNSDiagnosticsPlane(store: store)
+        }
         if section == .speed { DesktopSpeed(store: store) }
         if section == .diagnostics { DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics) }
         RouteTracePlaneView(store: store)
-        if section != .dns { DNSDiagnosticsPlane(store: store) }
+        if section != .dns {
+            DNSDiagnosticsPlane(store: store)
+            DNSMatrix(store: store)
+        }
         StatusBannersView(store: store)
         if section != .settings { settings }
         if section != .diagnostics { DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics) }

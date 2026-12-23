@@ -11,6 +11,7 @@ struct PortableHome: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
+    @State private var highlighted: String?
     @ScaledMetric(relativeTo: .footnote) private var numberSize: CGFloat = 18
 
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
@@ -18,7 +19,7 @@ struct PortableHome: View {
     private var wordSize: CGFloat { min(column / 2, width >= 414 ? 92 : (width >= 380 ? 84 : 76)) }
 
     var body: some View {
-        let readings = PortableDistribution(counts: store.snapshot?.counts, palette: palette)
+        let readings = DailyBreakdown(store.snapshot)
         VStack(alignment: .leading, spacing: 0) {
             TimelineView(.everyMinute) { context in
                 let date = context.date.formatted(.verbatim("\(year: .defaultDigits).\(month: .twoDigits).\(day: .twoDigits)", timeZone: .current, calendar: .current))
@@ -49,12 +50,23 @@ struct PortableHome: View {
         PendingDiffBannerView(store: store)
         if let session = store.localRewriteSession { LocalRewriteControl(store: store, session: session).id(session) }
         if store.currentProfile != nil || store.lastTrace != nil { routeExplanation }
-        ThroughputCard(store: store).id(WorkbenchSection.traffic)
+        VStack(alignment: .leading, spacing: 12) {
+            if let daily = store.snapshot?.traffic.daily {
+                PortableSectionTitle(en: "TRAFFIC", title: "今日流量", detail: daily.date)
+                if store.snapshot?.capabilities?.traffic_history == true { DailyBars(daily: daily) }
+                PortableTrafficDetail(readings: readings)
+            }
+            ThroughputCard(store: store)
+            if let counts = store.snapshot?.counts {
+                Text("本次连接分布 │ 直连 \(counts.direct_connections) / 代理 \(counts.proxied_connections) / 拒绝 \(counts.rejected_connections)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(palette.inkSecondary)
+            }
+        }.id(WorkbenchSection.traffic)
         TakeoverControlPlaneView(store: store)
         RuntimeSummaryCard(store: store)
     }
 
-    private func hero(_ readings: PortableDistribution) -> some View {
+    private func hero(_ readings: DailyBreakdown) -> some View {
         let large = typeSize.isAccessibilitySize
         let layout = large ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return layout {
@@ -83,7 +95,9 @@ struct PortableHome: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(spacing: -4) {
-                PortableDial(readings: readings).frame(width: min(172, large ? 172 : column), height: min(172, large ? 172 : column))
+                PortableDial(readings: readings, sampled: store.snapshot?.traffic.daily != nil,
+                             diameter: large ? 172 : min(172, column), highlighted: $highlighted)
+                    .onChange(of: store.snapshot?.traffic.daily?.date) { _, _ in highlighted = nil }
                 PortableConnection(store: store)
             }
             .frame(maxWidth: large ? .infinity : 172).frame(maxWidth: .infinity)
@@ -117,29 +131,49 @@ struct PortableHome: View {
         }.font(.footnote)
     }
 
-    private func legend(_ readings: PortableDistribution) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button { withAnimation(reduceMotion ? nil : InstrumentLayout.press) { expanded.toggle() } } label: {
+    private func legend(_ readings: DailyBreakdown) -> some View {
+        let snapshot = store.snapshot
+        let daily = snapshot?.traffic.daily
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(reduceMotion ? nil : InstrumentLayout.press) {
+                    expanded.toggle()
+                    if !expanded { highlighted = nil }
+                }
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill").font(.caption2)
-                    Text("本次连接分布")
-                    if let traffic = store.snapshot?.traffic {
-                        Text(verbatim: "↑ \(InstrumentFormat.bytes(traffic.bytes_uploaded))   ↓ \(InstrumentFormat.bytes(traffic.bytes_downloaded))")
+                    Text("今日策略流量").fontWeight(.semibold)
+                    if let daily {
+                        Text(verbatim: "↑ \(InstrumentFormat.bytes(daily.uploaded))   ↓ \(InstrumentFormat.bytes(daily.downloaded))")
                     } else { Text("未采样") }
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }.buttonStyle(PortablePress()).accessibilityValue(expanded ? "已展开" : "已收起")
+                .accessibilityIdentifier("home-policy-legend")
             if expanded {
-                if readings.total > 0 {
-                    Text("本次运行，按已分类连接次数统计，共 \(readings.total) 次。")
-                    ForEach(readings.slices, id: \.name) { slice in
-                        HStack(spacing: 8) {
-                            Rectangle().fill(slice.color).frame(width: 9, height: 9)
-                            Text("\(slice.name) / \(slice.count) / \(slice.fraction, format: .percent.precision(.fractionLength(1)))")
+                if let daily, let snapshot {
+                    Text(verbatim: "\(routingDate(daily.from_unix_ms)) – \(routingDate(snapshot.sampled_unix_ms))")
+                    if readings.total > 0 {
+                        Text("分母 \(DailyBreakdown.amount(readings.total)) │ 按字节计，上传加下载，含已结束连接。")
+                        InstrumentActionRow {
+                            ForEach(readings.policies) { slice in
+                                let selected = highlighted == slice.id
+                                Button { highlighted = selected ? nil : slice.id } label: {
+                                    HStack(spacing: 4) {
+                                        palette.series(RoutingSwatch.policy(slice.id)).frame(width: 9, height: 9)
+                                        Text(verbatim: slice.id)
+                                        Text(slice.percent).bold().foregroundStyle(palette.inkPrimary)
+                                    }
+                                    .padding(.horizontal, 4).frame(minHeight: 44)
+                                    .background(selected ? palette.recessed : .clear)
+                                }.buttonStyle(PortablePress()).accessibilityValue(slice.amount)
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
                         }
-                    }
-                } else { Text("尚未采样到已分类的连接。") }
-                Text("今日策略流量 / 未采样").padding(.bottom, 8)
+                    } else { Text("这个时段还没有流量。") }
+                    Button("查看流量明细") { store.selectedSection = .traffic }
+                        .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("home-traffic-detail")
+                } else { Text("今日策略流量 / 未采样") }
             }
         }.font(.caption.monospacedDigit()).foregroundStyle(palette.inkSecondary)
     }
@@ -154,11 +188,23 @@ struct PortableHome: View {
                 store.selectedSection = .connections
             }
             shortcut(.rules, "规则", live.map { Int($0.rule_count) } ?? counts?.rules, palette.directSeries) { showPolicy(.rules) }
-            shortcut(.dns, "今日 DNS", nil, palette.series("magenta")) { showPolicy(.dns) }
-                .disabled(!store.canQueryDNS || live?.takeover.dns_enabled != true)
+            shortcut(.dns, "今日 DNS", dnsTotal, palette.series("magenta")) { showPolicy(.dns) }
+                .disabled(live?.dns_today == nil && (!store.canQueryDNS || live?.takeover.dns_enabled != true))
             shortcut(.nodes, "节点", live?.nodes.count ?? counts?.nodes, palette.series("orange")) { showPolicy(.nodes) }
             shortcut(.subs, "订阅", store.subscriptions.loaded ? store.subscriptions.sources.count : nil, palette.series("violet"), action: subscriptions)
         }
+    }
+
+    private var dnsTotal: Int? {
+        guard let matrix = store.snapshot?.dns_today else { return nil }
+        var total = 0
+        for route in matrix.values {
+            for count in route.values {
+                guard count <= UInt64(Int.max - total) else { return nil }
+                total += Int(count)
+            }
+        }
+        return total
     }
 
     private func shortcut(_ icon: PortableIcon, _ title: String, _ count: Int?, _ color: Color,
@@ -195,19 +241,8 @@ struct PortableHome: View {
                     if group.name != "节点选择" && store.activeMode != .global {
                         Text("首个策略组").font(.caption).foregroundStyle(palette.inkSecondary)
                     }
-                    if let name = chain.last, let node = snapshot?.nodes[name] {
-                        InstrumentActionRow {
-                            Text("握手 \(node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")")
-                            Text("端到端 \(node.probe_rtt_ms.map { "\($0) ms" } ?? "未采样")")
-                            if let ratio = node.routingSuccess {
-                                Text("成功率 \(ratio, format: .percent.precision(.fractionLength(0...1)))")
-                            } else { Text("成功率 未采样") }
-                            Text("EWMA \(node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")")
-                        }.font(.caption.monospacedDigit()).foregroundStyle(palette.inkSecondary)
-                        Text("路径  未探测").font(.footnote)
-                        if let exit = node.exit_observation {
-                            Text(verbatim: "观测出口  " + [exit.country_code, exit.exit_ip, exit.asn].compactMap { $0 }.joined(separator: "  ")).font(.footnote)
-                        } else { Text("出口  未核验").font(.footnote) }
+                    if let snapshot, let name = chain.last, let node = snapshot.nodes[name] {
+                        PortableNodeMetrics(node: node, snapshot: snapshot)
                     }
                 } else {
                     Text(store.currentProfile == nil ? "还没有配置" : "当前策略未采样").font(.headline)
@@ -270,10 +305,15 @@ private struct PortableConnection: View {
         .accessibilityLabel(phase == .on ? "断开" : (store.connectionFailure == nil ? title : "重试"))
         .accessibilityValue("\(method.title)，\(phase.label)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
-        .alert("是否断开连接？", isPresented: Binding(get: { disconnect != nil }, set: { if !$0 { disconnect = nil } }), presenting: disconnect) { chosen in
-            Button("取消", role: .cancel) {}
-            Button("断开连接") { Task { await store.activateConnectionSwitch(phase: .on, method: chosen) } }
-        } message: { _ in Text("断开后，流量不再经过 ClashNext。") }
+        .fullScreenCover(isPresented: Binding(get: { disconnect != nil }, set: { if !$0 { disconnect = nil } })) {
+            if let chosen = disconnect {
+                PortableDisconnectConfirmation {
+                    Task { await store.activateConnectionSwitch(phase: .on, method: chosen) }
+                }
+            }
+        }
+        .onChange(of: phase) { _, next in if next != .on { disconnect = nil } }
+        .onChange(of: method) { _, _ in disconnect = nil }
     }
 }
 
@@ -309,44 +349,52 @@ struct PortableMode: View {
     }
 }
 
-// v2/v3 have session connection counts, not today's bytes per policy. Neither
-// the arc denominator nor the caption may use the traffic byte counters.
-private struct PortableDistribution {
-    struct Slice {
-        let name: String
-        let color: Color
-        let count: UInt64
-        let start: Double
-        let fraction: Double
-    }
-    var total: UInt64 = 0
-    var slices: [Slice] = []
+private struct PortableTrafficDetail: View {
+    let readings: DailyBreakdown
+    @Environment(\.colorScheme) private var scheme
+    private enum Dimension: String, CaseIterable { case policy = "按策略", node = "按节点", exit = "实测出口" }
+    @State private var dimension = Dimension.policy
 
-    init(counts: CountsSnapshotV2?, palette: InstrumentPalette) {
-        guard let counts else { return }
-        let values = [("直连", palette.directSeries, counts.direct_connections), ("代理", palette.proxySeries, counts.proxied_connections),
-                      ("拒绝", palette.rejectSeries, counts.rejected_connections)]
-        var sum: UInt64 = 0
-        for (_, _, count) in values {
-            guard count <= UInt64.max - sum else { return }
-            sum += count
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let rows = switch dimension {
+        case .policy: readings.policies
+        case .node: readings.nodes
+        case .exit: readings.exits
         }
-        guard sum > 0 else { return }
-        total = sum
-        var start = 0.0
-        for (name, color, count) in values {
-            let fraction = Double(count) / Double(sum)
-            slices.append(Slice(name: name, color: color, count: count, start: start, fraction: fraction))
-            start += fraction
-        }
+        PortableSegment(options: Dimension.allCases, current: dimension, label: { $0.rawValue }) { dimension = $0 }
+        if readings.total > 0 {
+            Text("今日 │ 分母 \(DailyBreakdown.amount(readings.total)) │ 上传加下载，含已结束连接")
+                .font(.caption).foregroundStyle(palette.inkSecondary)
+            LazyVStack(spacing: 0) {
+                ForEach(rows) { slice in
+                    HStack(spacing: 6) {
+                        if dimension == .policy { RoutingSwatch(name: slice.id) }
+                        else if dimension == .exit {
+                            palette.series(RoutingRegion.series(slice.id)).frame(width: 9, height: 9)
+                            Text(verbatim: RoutingRegion.label(slice.id))
+                        } else { Text(verbatim: slice.id) }
+                        Spacer(minLength: 2)
+                        Text(slice.amount)
+                        Text(slice.percent).bold().frame(minWidth: 52, alignment: .trailing)
+                    }.font(.footnote.monospacedDigit()).padding(.vertical, 8)
+                    InstrumentRule()
+                }
+            }.privacySensitive()
+        } else { Text("这个时段还没有流量。").font(.footnote) }
     }
 }
 
 private struct PortableDial: View {
-    let readings: PortableDistribution
+    let readings: DailyBreakdown
+    let sampled: Bool
+    let diameter: CGFloat
+    @Binding var highlighted: String?
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
+        let selected = readings.policies.first { $0.id == highlighted }
+        let value = selected?.amount ?? (sampled ? DailyBreakdown.amount(readings.total) : "未采样")
         ZStack {
             Canvas { context, size in
                 let scale = min(size.width, size.height) / 200
@@ -364,26 +412,46 @@ private struct PortableDial: View {
                     var path = Path(); path.move(to: point(88)); path.addLine(to: point(major ? 96 : 92))
                     context.stroke(path, with: .color(major ? palette.inkPrimary : palette.portableTick), lineWidth: major ? 1.5 : 1)
                 }
-                for slice in readings.slices where slice.fraction > 0 {
+                for slice in readings.policies where slice.share > 0 {
                     let start = 360 * slice.start - 90
-                    let arc = 360 * slice.fraction
+                    let arc = 360 * slice.share
                     let inset = min(1.1, arc / 4)
-                    var path = Path()
-                    path.addArc(center: center, radius: 76, startAngle: .degrees(start + inset), endAngle: .degrees(start + arc - inset), clockwise: false)
-                    context.stroke(path, with: .color(slice.color), lineWidth: 6)
+                    let color = palette.series(RoutingSwatch.policy(slice.id))
+                    let active = selected?.id == slice.id
+                    func segment(_ radius: CGFloat) -> Path {
+                        var path = Path()
+                        path.addArc(center: center, radius: radius, startAngle: .degrees(start + inset),
+                                    endAngle: .degrees(start + arc - inset), clockwise: false)
+                        return path
+                    }
+                    context.stroke(segment(76), with: .color(color.opacity(active || selected == nil ? 1 : 0.25)), lineWidth: 6)
+                    if active { context.stroke(segment(68), with: .color(palette.inkPrimary), lineWidth: 2) }
                 }
             }.accessibilityHidden(true)
             VStack(spacing: 2) {
-                Text("连接").font(.caption2.weight(.semibold)).foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
-                Text(verbatim: readings.total == 0 ? "未采样" : readings.total.formatted())
-                    .font(readings.total == 0 ? .headline : InstrumentPalette.saira(26, weight: 800, width: 112))
+                Text(verbatim: selected?.id ?? "流量").font(.caption2.weight(.semibold)).lineLimit(1)
+                    .foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
+                Text(verbatim: value)
+                    .font(sampled ? InstrumentPalette.saira(26, weight: 800, width: 112) : .headline)
                     .lineLimit(1).minimumScaleFactor(0.55)
-                    .accessibilityLabel(Text(verbatim: readings.total == 0 ? "本次连接分布 / 未采样" : "本次连接分布 / 已分类 \(readings.total)"))
+                    .accessibilityLabel(Text(verbatim: selected.map { "\($0.id) / \(value) / \($0.percent)" } ?? "今日策略流量 / \(value)"))
                     .accessibilityIdentifier("home-classification")
-                Text("本次，按次数").font(.caption2).foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
+                Text(selected.map { "占 \($0.percent)" } ?? "今日，按字节")
+                    .font(.caption2).foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 4)
             .frame(maxWidth: 104)
+        }
+        .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+        .onTapGesture { point in
+            let x = point.x - diameter / 2
+            let y = point.y - diameter / 2
+            guard hypot(x, y) >= diameter * 0.28 else { highlighted = nil; return }
+            let turns = atan2(Double(x), -Double(y)) / (2 * Double.pi)
+            let position = turns < 0 ? turns + 1 : turns
+            let hit = readings.policies.first { position >= $0.start && position < $0.start + $0.share }
+            highlighted = highlighted == hit?.id ? nil : hit?.id
         }
     }
 }

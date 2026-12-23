@@ -20,6 +20,8 @@ struct PortableProfiles: View {
     @Environment(\.colorScheme) private var scheme
     @State private var saveSession: UUID?
     @State private var modulesOpen = false
+    @State private var importing: PortableImportSource?
+    @State private var openSubscriptionsOnDismiss = false
 
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     private var library: ProfileSubscriptions { store.subscriptions }
@@ -70,12 +72,20 @@ struct PortableProfiles: View {
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("导入一个配置文件或订阅，就可以开始使用。").font(.subheadline)
-                    fileButton
+                    importActions
                     subscriptionButton
                     Text("支持 Clash YAML、Sing-box JSON 和 Surge 配置，最多 \(ProfileInspector.maximumSizeMiB) MiB。")
                         .font(.caption).foregroundStyle(palette.inkSecondary)
                 }.padding(16).background(palette.canvas).padding(12).background { PortableHatch() }
                     .overlay(Rectangle().strokeBorder(palette.hairline))
+                VStack(alignment: .leading, spacing: 8) {
+                    PortableEyebrow(text: "STARTER TEMPLATE / 入门模板")
+                    Text("直连与广告拦截").font(.headline)
+                    Text("不含代理节点。查看规则并确认后才会导入，不会自动连接。").font(.caption)
+                    Button("使用入门模板") { importing = .starter }
+                        .buttonStyle(PortablePillStyle(primary: true, expands: true))
+                        .disabled(!store.canImportProfile).accessibilityIdentifier("profile-import-starter")
+                }.padding(12).background(palette.plane).overlay(Rectangle().strokeBorder(palette.hairline))
                 VStack(alignment: .leading, spacing: 8) {
                     PortableEyebrow(text: "SAMPLE PROFILE / 示例配置")
                     Text("离线查看规则与策略").font(.headline)
@@ -84,6 +94,7 @@ struct PortableProfiles: View {
                 }.padding(12).background(palette.plane).overlay(Rectangle().strokeBorder(palette.hairline))
                 if !library.sources.isEmpty { subscriptionRows }
             }
+            if store.currentProfile != nil { sampleButton.buttonStyle(PortablePillStyle(small: true)) }
             InstrumentActionRow {
                 Button("重新打开托管副本") { Task { await store.openManagedCopy() } }
                     .disabled(!store.canOpenManaged).accessibilityIdentifier("open-managed-copy")
@@ -95,6 +106,14 @@ struct PortableProfiles: View {
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
         }
         .sheet(isPresented: $modulesOpen) { LocalModuleEditor(store: store).id(store.sessionRevision) }
+        .sheet(item: $importing, onDismiss: {
+            if openSubscriptionsOnDismiss {
+                openSubscriptionsOnDismiss = false
+                subscriptions()
+            }
+        }) { source in
+            PortableImport(store: store, source: source) { openSubscriptionsOnDismiss = true }
+        }
         .alert("明文保存 Clash 配置？", isPresented: Binding(get: { saveSession != nil }, set: { if !$0 { saveSession = nil } }), presenting: saveSession) { session in
             Button("取消", role: .cancel) {}
             Button(store.updatingManaged ? "确认更新" : "确认保存") { Task { await store.confirmManagedSave(session: session) } }
@@ -136,10 +155,12 @@ struct PortableProfiles: View {
     }
 
     private var importActions: some View {
-        HStack(spacing: 8) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 8)], spacing: 8) {
+            Button("扫描二维码") { importing = .qr }.accessibilityIdentifier("profile-import-qr")
+            Button("从链接导入") { importing = .link }.accessibilityIdentifier("profile-import-url")
             fileButton
-            sampleButton.buttonStyle(PortablePillStyle(expands: true))
-        }
+            Button("从剪贴板导入") { importing = .clipboard }.accessibilityIdentifier("profile-import-clipboard")
+        }.buttonStyle(PortablePillStyle(expands: true))
     }
 }
 
