@@ -451,11 +451,21 @@ expect_text() {
   echo "Missing $missing: $text" >&2
   exit 1
 }
+# Preserve screen coordinates but isolate the work area from the navigation
+# rail and use Chinese-only OCR when the mixed model reads pills as Latin.
+ocr_controls() {
+  convert "$work/page.png" -fill white -draw 'rectangle 0,0 115,699' -resize 200% png:- | \
+    tesseract stdin stdout -l chi_sim --psm 11 "$@" 2>/dev/null
+}
 # Click the visible label, including when OCR joins it with its neighbours.
 click_label() {
   local x y
   for attempt in {1..10}; do
-    ocr_window tsv > "$work/page.tsv"
+    if (( attempt % 2 )); then
+      ocr_window tsv > "$work/page.tsv"
+    else
+      ocr_controls tsv > "$work/page.tsv"
+    fi
     if read -r x y < <(awk -F '\t' -v want="$1" '
       $1 == 5 {
         key = $2 ":" $3 ":" $4 ":" $5
@@ -565,9 +575,10 @@ click_label REPLACED
 xdotool type --delay 30 draft
 replace_managed 'mixed-port: 7911' "$(tail -n +3 default.yaml)"
 cp "$managed/profile.yaml" "$work/second.yaml"
-click_label 校验并比较
+# Source editor: discard, compare and apply are adjacent, with 8 px gaps.
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
-save_reviewed
+click_label 放弃编辑 0 240 保存并应用
 expect_text 重新打开
 cp "$work/page.png" "$out/managed-conflict.png"
 cmp "$managed/profile.yaml" "$work/second.yaml"
