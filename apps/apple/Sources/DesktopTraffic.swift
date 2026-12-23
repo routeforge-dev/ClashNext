@@ -107,7 +107,8 @@ struct DesktopExitRing: View {
             ctx.scaleBy(x: scale, y: scale)
             func circle(_ r: CGFloat) -> Path { Path(ellipseIn: CGRect(x: 100 - r, y: 100 - r, width: r * 2, height: r * 2)) }
             ctx.stroke(circle(94), with: .color(palette.inkPrimary.opacity(0.48)), style: StrokeStyle(lineWidth: 4, dash: [0.4, 3.29]))
-            ctx.stroke(circle(76), with: .color(palette.hairline), lineWidth: 15)
+            ctx.stroke(circle(76), with: .color(palette.hairline),
+                       style: StrokeStyle(lineWidth: 15, dash: metrics.total > 0 ? [] : [3, 5]))
             for r: CGFloat in [88, 64] { ctx.stroke(circle(r), with: .color(palette.inkSecondary), lineWidth: 0.5) }
             ctx.translateBy(x: 100, y: 100)
             for tick in 0..<40 {

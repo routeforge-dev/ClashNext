@@ -215,7 +215,7 @@ struct DesktopWorkbenchView: View {
                         HStack(spacing: 8) {
                             page.icon(20)
                             Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium)).lineLimit(1).minimumScaleFactor(0.85)
-                        }.padding(.horizontal, 12).frame(maxWidth: compact ? nil : .infinity, minHeight: 38, alignment: .leading)
+                        }.padding(.leading, 10).padding(.trailing, 4).frame(maxWidth: compact ? nil : .infinity, minHeight: 40, alignment: .leading)
                     }.buttonStyle(DesktopRailStyle(selected: selected))
                         .accessibilityIdentifier(page == .advanced ? "更多" : (page == .connections ? "请求" : page.rawValue))
                         .accessibilityAddTraits(selected ? .isSelected : []).help(page.english)
@@ -237,8 +237,8 @@ struct DesktopWorkbenchView: View {
         case .speed: DesktopSpeed(store: store)
         case .connections: LiveConnectionsPlaneView(store: store, paneHeight: width >= 900 ? max(288, height - 176) : nil)
         case .traffic:
-            ThroughputCard(store: store)
             DesktopTraffic(store: store)
+            ThroughputCard(store: store)
         case .profiles:
             ProfileControlPlaneView(store: store, onOpenProfile: onOpenProfile)
             ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)

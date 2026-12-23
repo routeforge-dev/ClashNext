@@ -2176,7 +2176,7 @@ final class ClashNextStore {
         isLocalRuntimeRunning = true
         ensurePollingState()
         await runTrace()
-        statusBanner = "Local Mixed proxy listening on 127.0.0.1:\(port)."
+        statusBanner = "本地混合代理正在监听 127.0.0.1:\(port)。"
     }
 
     func stopLocalRuntime() async {

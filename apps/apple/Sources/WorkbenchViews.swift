@@ -406,7 +406,7 @@ struct ThroughputCard: View {
                 InstrumentFigure(label: "上传速率", value: InstrumentFormat.rate(traffic?.up_bps), prominent: true)
             }
             InstrumentRule()
-            LabeledContent("累计下载 / 上传", value: "\(InstrumentFormat.bytes(traffic?.bytes_downloaded)) / \(InstrumentFormat.bytes(traffic?.bytes_uploaded))")
+            LabeledContent("本次连接下载 / 上传", value: "\(InstrumentFormat.bytes(traffic?.bytes_downloaded)) / \(InstrumentFormat.bytes(traffic?.bytes_uploaded))")
                 .font(.caption.monospacedDigit())
             LabeledContent("活跃连接", value: store.snapshot.map { String($0.counts.active_connections) } ?? "—")
                 .font(.caption.monospacedDigit())

@@ -193,7 +193,11 @@ struct DesktopOverview: View {
 
     private var east: some View {
         let nodes = store.snapshot?.nodes.values
-        let health = nodes.map { "\($0.lazy.filter(\.healthy).count)/\($0.count)" }
+        let health = nodes.flatMap { rows -> String? in
+            let tested = rows.lazy.filter { $0.probe_rtt_ms != nil || $0.last_sample_unix_ms != nil }
+            guard !tested.isEmpty else { return nil }
+            return "\(tested.filter(\.healthy).count)/\(rows.count)"
+        }
         let alerts = nodes.map { $0.lazy.filter { !$0.healthy && $0.last_sample_unix_ms != nil }.count + (store.errorBanner == nil ? 0 : 1) }
         let mismatches = nodes.flatMap { rows -> String? in
             guard rows.contains(where: { $0.exit_observation?.country_code != nil }) else { return nil }
@@ -234,7 +238,11 @@ struct DesktopOverview: View {
             if case .failed(let reason) = store.connectionPhase { Text(reason).font(.callout).multilineTextAlignment(.center) }
             InstrumentActionRow {
                 Text(store.connectionPhase.label).bold().accessibilityIdentifier("connection-state")
-                QuickTakeoverMenu(store: store, compact: true).fixedSize()
+                QuickTakeoverMenu(store: store, compact: true)
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    #endif
+                    .tint(palette.inkPrimary).foregroundStyle(palette.inkPrimary).fixedSize()
                 if store.isLocalRuntimeRunning {
                     let endpoint = "127.0.0.1:\(store.localProxyPort)"
                     Text(endpoint).accessibilityLabel("LISTENING " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
@@ -266,8 +274,9 @@ struct DesktopOverview: View {
                         Text("今日流量")
                         if let daily = store.snapshot?.traffic.daily {
                             let total = Double(daily.uploaded) + Double(daily.downloaded)
-                            Text(String(format: "%.2f", total / 1e9)).font(InstrumentPalette.saira(24, weight: 900))
-                            Text("GB ↗")
+                            let parts = DailyBreakdown.amount(total).split(separator: " ", maxSplits: 1)
+                            Text(verbatim: String(parts[0])).font(InstrumentPalette.saira(24, weight: 900))
+                            Text(verbatim: String(parts[1]) + " ↗")
                         } else { Text("未采样") }
                     }.font(.system(size: 13, weight: .bold)).padding(.horizontal, 16).padding(.vertical, 12)
                 }.buttonStyle(HubStyle()).disabled(store.snapshot?.capabilities?.traffic_history == false)
