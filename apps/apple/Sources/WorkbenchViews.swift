@@ -1,6 +1,4 @@
-import Combine
 import Foundation
-import NetworkExtension
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -88,12 +86,6 @@ struct ClashNextRootView: View {
             if phase == .active {
                 Task { await store.refreshTunnelPreferences() }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange).receive(on: RunLoop.main)) { _ in
-            store.updateTunnelStatus()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NEVPNConfigurationChange).receive(on: RunLoop.main)) { _ in
-            Task { await store.refreshTunnelPreferences() }
         }
     }
 
@@ -494,12 +486,7 @@ struct CoreStatusCard: View {
                 Text(reason).font(.caption).foregroundStyle(palette.inkSecondary)
             }
             // One connection action shared by all takeover choices.
-            Button(Self.switchTitle(phase)) {
-                Task { await store.toggleConnection() }
-            }
-            .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-            .disabled(!store.canToggleConnection)
-            .accessibilityIdentifier(store.takeoverMethod == .localPort ? "toggle-local-runtime" : "connection-switch")
+            ConnectionSwitch(store: store)
 
             InstrumentRule()
             VStack(alignment: .leading, spacing: 5) {
@@ -671,15 +658,28 @@ private struct LocalRewriteSheet: View {
     }
 }
 
-extension CoreStatusCard {
-    static func switchTitle(_ phase: ConnectionPhase) -> String {
-        switch phase {
+@MainActor
+struct ConnectionSwitch: View {
+    let store: ClashNextStore
+
+    var body: some View {
+        let phase = store.connectionPhase
+        let method = store.takeoverMethod
+        let enabled = store.canToggleConnection
+        let title = switch phase {
         case .off: "连接"
-        case .connecting: "正在连接…"
+        case .connecting: enabled ? "取消连接" : "正在连接…"
         case .on: "断开"
         case .stopping: "正在断开…"
         case .failed: "重试"
         }
+        Button(title) {
+            Task { await store.activateConnectionSwitch(phase: phase, method: method) }
+        }
+        .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+        .disabled(!enabled)
+        .accessibilityValue("\(method.title)，\(phase.label)")
+        .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
     }
 }
 

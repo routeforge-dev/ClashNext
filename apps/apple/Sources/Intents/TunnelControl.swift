@@ -50,9 +50,24 @@ enum TunnelPhase: String, Sendable, CaseIterable {
         self == .connected || self == .connecting || self == .reasserting
     }
 
-    /// Only the app can fix this state (install/authorize/enable the VPN configuration).
-    var requiresApp: Bool {
-        self == .notConfigured || self == .disabled || self == .unavailable || self == .invalid
+    /// A timeline button must keep its displayed direction even if another surface acts first.
+    var widgetAction: TunnelAction? {
+        switch self {
+        case .disconnected: .connect
+        case .connected, .connecting, .reasserting: .disconnect
+        case .disconnecting, .notConfigured, .disabled, .unavailable, .invalid: nil
+        }
+    }
+}
+
+enum TunnelAction: Sendable {
+    case connect, disconnect
+
+    func matches(_ phase: TunnelPhase) -> Bool {
+        switch self {
+        case .connect: phase.isActive
+        case .disconnect: phase == .disconnecting || phase == .disconnected
+        }
     }
 }
 
@@ -115,6 +130,7 @@ actor TunnelControl {
         case routesUnavailable
         case preferences(String)
         case start(String)
+        case unconfirmed(TunnelPhase)
 
         /// The fix is in the app (VPN authorization / configuration), so callers must open it.
         var requiresApp: Bool {
@@ -122,7 +138,7 @@ actor TunnelControl {
             case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp,
                  .reviewRequired, .routes, .routesUnavailable:
                 true
-            case .preferences, .start:
+            case .preferences, .start, .unconfirmed:
                 false
             }
         }
@@ -149,6 +165,8 @@ actor TunnelControl {
                 "VPN 配置操作失败：\(message)"
             case .start(let message):
                 "无法启动系统隧道：\(message)"
+            case .unconfirmed(let phase):
+                "系统尚未确认切换，当前状态：\(phase.title)。请稍后查看连接状态。"
             }
         }
     }
@@ -200,8 +218,30 @@ actor TunnelControl {
         }
     }
 
-    func connect() async throws -> TunnelPhase {
+    /// Only the explicit toggle shortcut chooses its direction at execution time.
+    func performShortcut(_ request: TunnelAction?) async throws -> TunnelPhase {
+        try Task.checkCancellation()
         let manager = try await requireManager()
+        try Task.checkCancellation()
+        let current = TunnelPhase(status: manager.connection.status)
+        guard current != .invalid else { throw Failure.invalidConfiguration }
+        let action = request ?? (current.isActive ? .disconnect : .connect)
+        let observed: TunnelPhase
+        switch action {
+        case .connect:
+            guard current != .disconnecting else { throw Failure.unconfirmed(current) }
+            observed = try connect(manager)
+        case .disconnect:
+            observed = try await disconnect(manager)
+        }
+        // NetworkExtension may still expose the pre-request status on the original connection.
+        if action.matches(observed) { return observed }
+        let refreshed = await phase()
+        guard action.matches(refreshed) else { throw Failure.unconfirmed(refreshed) }
+        return refreshed
+    }
+
+    private func connect(_ manager: NETunnelProviderManager) throws -> TunnelPhase {
         let current = TunnelPhase(status: manager.connection.status)
         if current.isActive { return current }
         if current == .invalid { throw Failure.invalidConfiguration }
@@ -213,6 +253,7 @@ actor TunnelControl {
         guard current == .disconnected, manager.protocolConfiguration?.passwordReference != nil,
               let lease = ProfileLaunchLease(reviewing: false) else { throw Failure.reviewRequired }
         try checkRoutes(manager)
+        try Task.checkCancellation()
         do {
             try withExtendedLifetime(lease) { try manager.connection.startVPNTunnel() }
         } catch {
@@ -253,7 +294,12 @@ actor TunnelControl {
     }
 
     func disconnect() async throws -> TunnelPhase {
-        guard var manager = try await installedManager() else { return .notConfigured }
+        guard let manager = try await installedManager() else { return .notConfigured }
+        return try await disconnect(manager)
+    }
+
+    private func disconnect(_ installed: NETunnelProviderManager) async throws -> TunnelPhase {
+        var manager = installed
         if !TunnelOnDemand.isClear(manager) {
             manager = try await saveOnDemand(false, manager: manager)
         }
@@ -261,11 +307,6 @@ actor TunnelControl {
         guard current.isActive else { return current }
         manager.connection.stopVPNTunnel()
         return TunnelPhase(status: manager.connection.status)
-    }
-
-    func toggle() async throws -> TunnelPhase {
-        let current = await phase()
-        return current.isActive ? try await disconnect() : try await connect()
     }
 
     private func requireManager() async throws -> NETunnelProviderManager {

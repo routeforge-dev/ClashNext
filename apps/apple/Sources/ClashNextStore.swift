@@ -1,4 +1,5 @@
 import CNProfile
+import Combine
 import Foundation
 import NetworkExtension
 import Observation
@@ -1336,6 +1337,7 @@ final class ClashNextStore {
     @ObservationIgnored private let localDriver = LocalRuntimeDriver()
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var bootstrapped = false
+    @ObservationIgnored private var tunnelObservers = Set<AnyCancellable>()
     #if os(macOS) && CN_MACOS_DIRECT
     @ObservationIgnored private let proxyLease = SystemProxyLease(store: SCProxyStore())
     #endif
@@ -1451,6 +1453,16 @@ final class ClashNextStore {
     func bootstrapIfNeeded() async {
         guard !bootstrapped else { return }
         bootstrapped = true
+        // The macOS menu outlives the last workbench window. Observe once per store,
+        // including while no window is open and a widget changes the tunnel.
+        NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)
+            .sink { @Sendable [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateTunnelStatus() }
+            }.store(in: &tunnelObservers)
+        NotificationCenter.default.publisher(for: .NEVPNConfigurationChange)
+            .sink { @Sendable [weak self] _ in
+                Task { @MainActor [weak self] in await self?.refreshTunnelPreferences() }
+            }.store(in: &tunnelObservers)
         let args = ProcessInfo.processInfo.arguments
         #if os(macOS)
         if let index = args.firstIndex(of: "--review-page"), args.indices.contains(index + 1) {
@@ -1932,9 +1944,16 @@ final class ClashNextStore {
         }
     }
 
+    /// A click on a stale menu or window must not reverse another surface's change.
+    func activateConnectionSwitch(phase: ConnectionPhase, method: TakeoverMethod) async {
+        guard !Task.isCancelled, canToggleConnection, phase == connectionPhase, method == takeoverMethod else { return }
+        await toggleConnection()
+    }
+
     /// The connection action starts only the selected takeover.
     func toggleConnection() async {
         connectionFailure = nil
+        errorBanner = nil
         switch takeoverMethod {
         case .localPort:
             await toggleLocalRuntime()
@@ -2442,6 +2461,9 @@ final class ClashNextStore {
         tunnelConnectedDate = connectedDate
         if vpnStatus != previousStatus {
             tunnelLoaded = nil
+            if takeoverMethod == .tun, isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting {
+                connectionFailure = nil
+            }
             if isLocalRuntimeRunning && (vpnStatus == .connecting || vpnStatus == .reasserting || isSystemTunnelConnected) {
                 Task { await localDriver.endHealthProbes() }
             }
@@ -2471,6 +2493,7 @@ final class ClashNextStore {
     func refreshTunnelPreferences() async {
         guard let providerBundleID else {
             tunnelPreferences = .unavailable
+            updateTunnelStatus()
             return
         }
         let loaded: LoadedManagers? = await withCheckedContinuation { continuation in
@@ -2480,6 +2503,7 @@ final class ClashNextStore {
         }
         guard let loaded else {
             tunnelPreferences = .unavailable
+            updateTunnelStatus()
             return
         }
         let matches = loaded.values.filter {

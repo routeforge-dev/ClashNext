@@ -13,12 +13,10 @@ protocol TunnelControlIntent: ForegroundContinuableIntent {}
 #endif
 
 extension TunnelControlIntent {
-    func runTunnelAction(
-        _ action: @Sendable () async throws -> TunnelPhase
-    ) async throws -> TunnelPhase {
+    func runTunnelAction(_ action: TunnelAction?) async throws -> TunnelPhase {
         defer { TunnelControl.reloadSurfaces() }
         do {
-            return try await action()
+            return try await TunnelControl.shared.performShortcut(action)
         } catch let failure as TunnelControl.Failure where failure.requiresApp {
             #if CN_WIDGET_EXTENSION
             throw failure
@@ -34,7 +32,7 @@ struct ConnectIntent: TunnelControlIntent {
     static let description = IntentDescription("使用已授权的 ClashNext VPN 配置启动系统隧道。")
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let phase = try await runTunnelAction { try await TunnelControl.shared.connect() }
+        let phase = try await runTunnelAction(.connect)
         return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
     }
 }
@@ -44,7 +42,7 @@ struct DisconnectIntent: TunnelControlIntent {
     static let description = IntentDescription("停止 ClashNext 系统隧道。")
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let phase = try await runTunnelAction { try await TunnelControl.shared.disconnect() }
+        let phase = try await runTunnelAction(.disconnect)
         return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
     }
 }
@@ -54,7 +52,7 @@ struct ToggleConnectionIntent: TunnelControlIntent {
     static let description = IntentDescription("已连接时断开，未连接时连接 ClashNext 系统隧道。")
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let phase = try await runTunnelAction { try await TunnelControl.shared.toggle() }
+        let phase = try await runTunnelAction(nil)
         return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
     }
 }
@@ -81,10 +79,7 @@ struct SetConnectionIntent: SetValueIntent, TunnelControlIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        let connect = value
-        _ = try await runTunnelAction {
-            connect ? try await TunnelControl.shared.connect() : try await TunnelControl.shared.disconnect()
-        }
+        _ = try await runTunnelAction(value ? .connect : .disconnect)
         return .result()
     }
 }

@@ -250,7 +250,7 @@ struct MacRouteStatusMenu: View {
                 Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
                 Text("ClashNext").font(.headline.width(.expanded))
                 Spacer()
-                Text(phase.label).font(.caption.bold()).lineLimit(1)
+                Text(phase.label).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
             }
@@ -258,18 +258,27 @@ struct MacRouteStatusMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     InstrumentEyebrow("CONNECTION")
-                    HStack {
+                    InstrumentActionRow {
                         QuickTakeoverMenu(store: store)
-                        Spacer()
-                        Button(CoreStatusCard.switchTitle(phase)) { Task { await store.toggleConnection() } }
-                            .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                            .disabled(!store.canToggleConnection)
+                        ConnectionSwitch(store: store)
                     }
                     if case .failed(let reason) = phase { Text(reason).font(.caption) }
+                    if let error = store.errorBanner, error != store.connectionFailure {
+                        Text(error).font(.caption)
+                    }
                     Text(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
                     Text(store.systemTunnelStatusLabel).font(.caption).foregroundStyle(palette.inkSecondary)
-                    Text("↓ \(InstrumentFormat.rate(store.snapshot?.traffic.down_bps))   /   ↑ \(InstrumentFormat.rate(store.snapshot?.traffic.up_bps))")
-                        .font(.headline.monospacedDigit())
+                    if store.takeoverMethod == .tun, let notice = store.tunnelNotice,
+                       notice != store.connectionFailure, notice != store.errorBanner {
+                        Text(notice).font(.caption)
+                    }
+                    let download = store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样"
+                    let upload = store.snapshot.map { InstrumentFormat.rate($0.traffic.up_bps) } ?? "未采样"
+                    InstrumentActionRow {
+                        Text("↓ \(download)").accessibilityLabel("下载速率，\(download)")
+                        Text("↑ \(upload)").accessibilityLabel("上传速率，\(upload)")
+                    }
+                    .font(.headline.monospacedDigit())
                     InstrumentRule()
                     InstrumentEyebrow("ROUTING")
                     RoutingModeSelectorStrip(store: store)
@@ -281,6 +290,8 @@ struct MacRouteStatusMenu: View {
                         )) {
                             ForEach(group.all, id: \.self) { member in Text(member).tag(member) }
                         }.pickerStyle(.menu)
+                        .accessibilityLabel("临时切换策略组，\(group.name)")
+                        .accessibilityValue(group.now)
                         .disabled(!store.canSelectMember)
                         SaveGroupSelectionRow(store: store, group: group)
                     }
@@ -311,6 +322,7 @@ struct MacRouteStatusMenu: View {
                 }.fixedSize()
             }.padding(12)
         }.frame(width: 360).background(palette.canvas).foregroundStyle(palette.inkPrimary)
+        .task { await store.refreshTunnelPreferences() }
     }
 
     private func showWindow(_ page: WorkbenchSection? = nil) {
