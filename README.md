@@ -24,8 +24,6 @@ Runs only while the settings page is active. This GitHub Actions capture does no
 | --- | --- |
 | [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
 
-Design previews: [Light](docs/screenshots/v4-desktop-light.png) · [Dark](docs/screenshots/v4-desktop-dark.png)
-
 ## Try the CLI
 
 With a built `cn` binary, run these commands against a local profile:
@@ -82,20 +80,6 @@ Both controllers support diagnostics and group selection with live rules. Profil
 | iPhone | Android |
 | --- | --- |
 | [![ios](docs/screenshots/native-ios.png)](docs/screenshots/native-ios.png) | [![android](docs/screenshots/native-android.png)](docs/screenshots/native-android.png) |
-
-Design previews: [Light](docs/screenshots/v4-mobile-light.png) · [Dark](docs/screenshots/v4-mobile-dark.png)
-
-### TUI preview
-
-[![TUI concept with traffic, route inspection, live connections and keyboard shortcuts](docs/screenshots/tui-preview.png)](docs/screenshots/tui-preview.png)
-
-### CUI preview
-
-[![CUI concept with fuzzy search and latency readings in an interactive node picker](docs/screenshots/cui-preview.png)](docs/screenshots/cui-preview.png)
-
-### CLI preview
-
-[![CLI concept with route explanations and JSON results from YAML and CNRB rules](docs/screenshots/cli-preview.png)](docs/screenshots/cli-preview.png)
 
 ### Native client verification
 
