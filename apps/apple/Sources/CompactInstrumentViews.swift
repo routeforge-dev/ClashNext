@@ -138,12 +138,13 @@ struct CompactPhoneInstrumentView: View {
 
     private func page<Content: View>(_ index: Int, @ViewBuilder content: () -> Content) -> some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
+        let pageContent = content()
         return NavigationStack {
             VStack(spacing: 0) {
                 PortableHeader(store: store, index: index, capabilities: capabilities)
                 ScrollViewReader { scroll in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) { content() }
+                        VStack(alignment: .leading, spacing: 12) { pageContent }
                             .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, index == 0 ? 12 : 15)
@@ -184,13 +185,18 @@ struct MacRouteStatusMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
-                Text("ClashNext").font(.headline.width(.expanded))
+                Text("ClashNext").font(InstrumentPalette.saira(18, weight: 800))
                 Spacer()
                 Text(phase.label).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
             }
             .padding(14).foregroundStyle(InstrumentPalette.commandInk).background(palette.command)
+            HStack(spacing: 0) {
+                Color(red: 1, green: 0, blue: 240/255)
+                palette.signal
+                Color(red: 0, green: 1, blue: 162/255)
+            }.frame(height: 3).accessibilityHidden(true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     InstrumentEyebrow("CONNECTION")
@@ -211,10 +217,36 @@ struct MacRouteStatusMenu: View {
                     let download = store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样"
                     let upload = store.snapshot.map { InstrumentFormat.rate($0.traffic.up_bps) } ?? "未采样"
                     InstrumentActionRow {
-                        Text("↓ \(download)").accessibilityLabel("下载速率，\(download)")
-                        Text("↑ \(upload)").accessibilityLabel("上传速率，\(upload)")
+                        HStack(spacing: 5) {
+                            palette.series("steel").frame(width: 10, height: 10)
+                            Text("↑ \(upload)").accessibilityLabel("上传速率，\(upload)")
+                        }
+                        HStack(spacing: 5) {
+                            palette.series("teal").frame(width: 10, height: 10)
+                            Text("↓ \(download)").accessibilityLabel("下载速率，\(download)")
+                        }
+                    }.font(InstrumentPalette.saira(14, width: 112)).monospacedDigit()
+                    if let daily = store.snapshot?.traffic.daily {
+                        let metrics = DailyBreakdown(store.snapshot)
+                        Button { showWindow(.traffic) } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                LabeledContent("今日流量", value: DailyBreakdown.amount(metrics.total))
+                                if metrics.total > 0 {
+                                    GeometryReader { area in
+                                        HStack(spacing: 0) {
+                                            ForEach(metrics.policies) { item in
+                                                palette.series(RoutingSwatch.policy(item.id)).frame(width: area.size.width * CGFloat(item.share))
+                                            }
+                                        }
+                                    }.frame(height: 6).accessibilityHidden(true)
+                                    ForEach(metrics.policies.prefix(3)) { item in
+                                        LabeledContent { Text(item.percent) } label: { RoutingSwatch(name: item.id) }
+                                    }
+                                }
+                                Text("上传 + 下载 │ " + routingDate(daily.from_unix_ms) + " 起").foregroundStyle(palette.inkSecondary)
+                            }.font(.caption.monospacedDigit()).padding(8).background(palette.plane)
+                        }.buttonStyle(.plain).privacySensitive().accessibilityIdentifier("menu-daily-traffic")
                     }
-                    .font(.headline.monospacedDigit())
                     InstrumentRule()
                     InstrumentEyebrow("ROUTING")
                     RoutingModeSelectorStrip(store: store)
@@ -253,7 +285,7 @@ struct MacRouteStatusMenu: View {
                 Spacer()
                 Menu("打开页面") {
                     ForEach(WorkbenchSection.desktopPages(store)) { page in
-                        Button(page.rawValue) { showWindow(page) }
+                        Button { showWindow(page) } label: { Label(page.desktopTitle, image: "route-" + page.route) }
                     }
                 }.fixedSize()
             }.padding(12)

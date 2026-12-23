@@ -40,30 +40,37 @@ export function readCard(cacheDir: string): formBindingData.FormBindingData {
   return formBindingData.createFormBindingData(JSON.stringify(cardDisplay(saved, Date.now(), readFailed)));
 }
 
-export async function updateOne(cacheDir: string, id: string): Promise<void> {
-  if (!ID.test(id)) return;
+async function deliver(id: string, data: formBindingData.FormBindingData): Promise<void> {
   try {
-    await formProvider.updateForm(id, readCard(cacheDir));
+    await formProvider.updateForm(id, data);
   } catch (_) {
     // The host can throttle updates. Only onRemoveForm unsubscribes.
   }
 }
 
-let pushing: boolean = false;
-let pending: boolean = false;
+export async function updateOne(cacheDir: string, id: string): Promise<void> {
+  if (ID.test(id)) await deliver(id, readCard(cacheDir));
+}
 
-export async function updateAll(filesDir: string, cacheDir: string): Promise<void> {
-  if (pushing) {
-    pending = true;
-    return;
-  }
+let pushing: boolean = false;
+let pendingFailure: boolean | undefined;
+
+export async function updateAll(filesDir: string, cacheDir: string, failed: boolean): Promise<void> {
+  pendingFailure = failed;
+  if (pushing) return;
   pushing = true;
   try {
-    do {
-      pending = false;
-      const ids = fs.listFileSync(filesDir + DIR);
-      await Promise.all(ids.map((id: string): Promise<void> => updateOne(cacheDir, id)));
-    } while (pending);
+    // Coalesce overlapping pushes. Each batch uses one read and one expiry for
+    // both sizes. A failed replace must not re-publish a previous live frame.
+    while (pendingFailure !== undefined) {
+      const unavailable = pendingFailure;
+      pendingFailure = undefined;
+      const ids = fs.listFileSync(filesDir + DIR).filter((id: string): boolean => ID.test(id));
+      if (ids.length === 0) continue;
+      const data = unavailable ? formBindingData.createFormBindingData(JSON.stringify(cardDisplay(null, Date.now(), true))) :
+        readCard(cacheDir);
+      await Promise.all(ids.map((id: string): Promise<void> => deliver(id, data)));
+    }
   } catch (_) {
     // A device without cards has no registry directory.
   } finally {

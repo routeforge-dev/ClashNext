@@ -111,7 +111,7 @@ jobs:
             case "$theme" in Light) appearance=浅色;; Dark) appearance=深色;; esac
             for page in home policy connections traffic rules dns profiles subscriptions nodes advanced speed diag settings scripts; do
               log="$RUNNER_TEMP/macos-screens/$page-$theme.log"
-              "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
+              CN_REVIEW_LOG="$log" "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
               trap 'kill "$pid" 2>/dev/null || true' EXIT
               window=$(swift .github/scripts/app-window.swift "$pid")
               ready() {
@@ -124,20 +124,32 @@ jobs:
                 sleep .25
               done
               ready || { echo "::error::No confirmed runtime and $theme appearance for $page"; exit 1; }
+              if [[ "$page" == home ]]; then
+                for width in 1440 1280 1180 1024 900; do
+                  for attempt in {1..80}; do
+                    if grep -Fxq "CN_WIDTH $width" "$log"; then break; fi
+                    sleep .15
+                  done
+                  grep -Fxq "CN_WIDTH $width" "$log"
+                  screencapture -x -o -l "$window" "$RUNNER_TEMP/macos-screens/home-$width-$theme.png"
+                  touch "$log.$width"
+                done
+              fi
               sleep .35
-              rm -f "$log"
+              rm -f "$log" "$log".*
               screencapture -x -o -l "$window" "$RUNNER_TEMP/macos-screens/$page-$theme.png"
               test -s "$RUNNER_TEMP/macos-screens/$page-$theme.png"
               kill "$pid"
               wait "$pid" || true
               trap - EXIT
             done
+            python3 -I .github/scripts/apple-series.py "$installed/Contents/MacOS/ClashNext-macOS" "$RUNNER_TEMP/macos-screens" "$theme" "$appearance"
           done
       - uses: actions/upload-artifact@v4
-        if: env.APPLE_TARGET == 'aarch64-apple-darwin'
+        if: ${{ !cancelled() && env.APPLE_TARGET == 'aarch64-apple-darwin' }}
         with:
           name: macos-inspector
-          path: ${{ runner.temp }}/macos-screens/
+          path: ${{ runner.temp }}/macos-screens/*.png
           if-no-files-found: error
           retention-days: 7
       - name: Launch iOS app in simulator
@@ -162,7 +174,7 @@ jobs:
             xcrun simctl shutdown "$device"
           done
       - uses: actions/upload-artifact@v4
-        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim'
+        if: ${{ !cancelled() && env.APPLE_TARGET == 'aarch64-apple-ios-sim' }}
         with:
           name: ios-inspector-home
           path: ${{ runner.temp }}/screens

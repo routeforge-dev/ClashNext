@@ -1,5 +1,20 @@
 import AppIntents
 
+struct SwitchPolicyIntent: AppIntent {
+    static let title: LocalizedStringResource = "切换 ClashNext 策略"
+    static let description = IntentDescription("仅切换当前已连接的系统隧道手选组，不保存到订阅。")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+
+    @Parameter(title: "手选策略组") var group: String
+    @Parameter(title: "成员名称") var member: String
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await requestConfirmation(result: .result(dialog: "仅本次连接将「\(group)」切换到「\(member)」？"))
+        try await TunnelControl.shared.selectPolicy(group: group, member: member)
+        return .result(dialog: "已从运行中的系统隧道确认策略切换。")
+    }
+}
+
 // App targets only (not the widget extension): one AppShortcutsProvider per app.
 struct ClashNextShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
@@ -30,6 +45,12 @@ struct ClashNextShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "切换连接",
             systemImageName: "arrow.triangle.2.circlepath"
+        )
+        AppShortcut(
+            intent: SwitchPolicyIntent(),
+            phrases: ["切换 \(.applicationName) 策略"],
+            shortTitle: "切换策略",
+            systemImageName: "arrow.triangle.branch"
         )
         AppShortcut(
             intent: ConnectionStatusIntent(),

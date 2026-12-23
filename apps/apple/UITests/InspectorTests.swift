@@ -222,8 +222,10 @@ final class InspectorTests: XCTestCase {
             XCTAssertLessThan(app.frame.width, 900)
             XCTAssertFalse(readout.exists)
             XCUIDevice.shared.orientation = .landscapeLeft
-            XCTAssertTrue(readout.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["流量"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertGreaterThanOrEqual(app.frame.width, 900)
+            if app.frame.width - 116 > 1100 { XCTAssertTrue(readout.waitForExistence(timeout: 10)) }
+            else { XCTAssertFalse(readout.exists) }
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertTrue(ruleSummary.label.contains("流媒体"))
             capture("Wide-live-route-trace", app: app)

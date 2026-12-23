@@ -177,15 +177,22 @@ private enum class Transfer(val label: String, val series: Series) {
             Phase.Stopping -> Unit
         }
     }
-    if (confirming) Dialog(onDismissRequest = { confirming = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    if (confirming) DisconnectConfirmation(local, dismiss = { confirming = false }) {
+        confirming = false
+        disconnect()
+    }
+}
+
+@Composable internal fun DisconnectConfirmation(local: Boolean, dismiss: () -> Unit, disconnect: () -> Unit) {
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (local) "是否停止本地端口？" else "是否断开连接？", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             Reading(if (local) "停止后，本机代理不再监听端口。" else "断开后，流量不再经过 ClashNext。")
             Row(Modifier.widthIn(max = 412.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Pill("取消", Modifier.weight(1f)) { confirming = false }
-                Pill(label, Modifier.weight(1f), primary = true) { confirming = false; disconnect() }
+                Pill("取消", Modifier.weight(1f), onClick = dismiss)
+                Pill(if (local) "停止端口" else "断开连接", Modifier.weight(1f), primary = true, onClick = disconnect)
             }
         }
     }

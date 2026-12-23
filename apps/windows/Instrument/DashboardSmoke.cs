@@ -20,12 +20,21 @@ public sealed partial class MainWindow
     // Exercise the real WinUI command paths, including their Checked / Click handlers.
     private async Task ActivateReading(Control control)
     {
-        Surface.UpdateLayout();
+        // Dynamically generated inventory cells receive Loaded on a later
+        // dispatcher pass. A synchronous UpdateLayout cannot deliver that event.
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (!control.IsLoaded || control.ActualWidth <= 0 || control.ActualHeight <= 0)
+        {
+            Surface.UpdateLayout();
+            if (ready.IsCancellationRequested)
+                throw new InvalidDataException($"Unarranged {currentPage} control {control.Name}: loaded={control.IsLoaded}, {control.ActualWidth}×{control.ActualHeight}");
+            await Task.Delay(16);
+        }
         ScrollTo(control);
         await Task.Yield();
         Surface.UpdateLayout();
         if (!control.IsLoaded || !control.IsEnabled || control.ActualWidth <= 0 || control.ActualHeight <= 0)
-            throw new InvalidDataException($"Unavailable reading control: {control.Name}");
+            throw new InvalidDataException($"Unavailable {currentPage} control {control.Name}: loaded={control.IsLoaded}, enabled={control.IsEnabled}, {control.ActualWidth}×{control.ActualHeight}");
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Done(object sender, RoutedEventArgs e) => completed.TrySetResult();
         if (control is RadioButton radio)

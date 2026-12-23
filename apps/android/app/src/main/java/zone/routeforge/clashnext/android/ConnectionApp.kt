@@ -12,6 +12,7 @@ import android.net.VpnService
 import android.os.Bundle
 import androidx.lifecycle.ViewModelProvider
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 /** Tracks the live MainActivity so the tile and widget can reuse its in-memory profile. */
 class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
     private val widgetScope = MainScope()
+    private var widgetUpdates: Job? = null
     private var current: WeakReference<MainActivity>? = null
 
     override fun onCreate() {
@@ -28,12 +30,23 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
         widgetScope.launch {
             val manager = getSystemService(NotificationManager::class.java)
             manager?.cancel(CONNECTION_FEEDBACK_ID)
-            var sessionId: String? = null
-            Tunnel.state.map { widgetReading(it) }.distinctUntilChanged().collect { reading ->
-                val current = reading.status.sessionId
-                if (current != null && current != sessionId) manager?.cancel(CONNECTION_FEEDBACK_ID)
-                sessionId = current
-                ConnectionWidget.render(this@ConnectionApp, reading)
+            Tunnel.state.map { it.sessionId }.distinctUntilChanged().collect { session ->
+                if (session != null) manager?.cancel(CONNECTION_FEEDBACK_ID)
+            }
+        }
+        // Also restore observation after the system recreates the process without an APPWIDGET_UPDATE.
+        if (ConnectionWidget.installed(this)) watchWidgets(true)
+    }
+
+    internal fun watchWidgets(enabled: Boolean) {
+        if (!enabled) {
+            widgetUpdates?.cancel()
+            widgetUpdates = null
+        } else if (widgetUpdates == null) {
+            widgetUpdates = widgetScope.launch {
+                Tunnel.state.map(::widgetReading).distinctUntilChanged().collect { reading ->
+                    ConnectionWidget.render(this@ConnectionApp, reading)
+                }
             }
         }
     }
@@ -65,11 +78,16 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
 
 // The tile's settings action and our immutable shortcuts only navigate. No mode or consent extras.
 internal const val OPEN_ROUTING = "android.service.quicksettings.action.QS_TILE_PREFERENCES"
+internal const val OPEN_CONNECTION = "zone.routeforge.clashnext.android.OPEN_CONNECTION"
 
 internal fun mainScreen(context: Context): Intent =
     Intent.makeMainActivity(ComponentName(context, MainActivity::class.java))
+        .setAction(OPEN_CONNECTION)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
             Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+internal fun openConnection(context: Context): PendingIntent = PendingIntent.getActivity(context, 0,
+    mainScreen(context), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
 internal fun openRouting(context: Context): PendingIntent = PendingIntent.getActivity(context, 73,
     mainScreen(context).setAction(OPEN_ROUTING), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -85,7 +103,10 @@ internal suspend fun requestConnection(context: Context, expected: Phase, sessio
     when (expected) {
         Phase.Live, Phase.Starting -> Tunnel.stopFromShortcut(expected, sessionId)
         Phase.Offline -> {
+            val generation = Tunnel.generation
             val profile = (context.applicationContext as ConnectionApp).selectedProfile()
+            // Another session can start and finish while preflight is off the main thread.
+            if (Tunnel.generation != generation || Tunnel.state.value.phase != Phase.Offline) return
             if (profile == null) {
                 // Keep a more specific preflight rejection, if any.
                 if (Tunnel.state.value.note.isEmpty()) Tunnel.prompt(ConnectionPrompt.Review)

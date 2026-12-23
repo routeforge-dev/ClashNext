@@ -137,12 +137,17 @@ impl Tray {
         let (actions_tx, actions) = mpsc::channel();
         let (status, lines) = mpsc::sync_channel::<String>(1);
         thread::spawn(move || {
-            let icon = std::env::current_exe()
-                .ok()
-                .map(|path| path.with_file_name("clashnext.png"));
+            // Asset bytes precede the JSON stream. The child owns the font
+            // descriptor and standalone icon, even if the window is killed.
+            let icon = std::env::current_exe().ok()
+                .map(|path| path.with_file_name("clashnext.png")).filter(|path| path.is_file());
+            let png: &[u8] = if icon.is_some() { &[] } else { include_bytes!("../clashnext.png") };
+            let font = include_bytes!("../../android/app/src/main/res/font/saira.ttf");
             let Ok(mut child) = Command::new("/usr/bin/python3")
                 .args(["-I", "-u", "-c", include_str!("tray.py")])
-                .args(icon)
+                .arg(icon.unwrap_or_default())
+                .arg(font.len().to_string())
+                .arg(png.len().to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -152,6 +157,7 @@ impl Tray {
             let mut input = child.stdin.take().unwrap();
             let output = child.stdout.take().unwrap();
             thread::spawn(move || {
+                if input.write_all(font).and_then(|_| input.write_all(png)).is_err() { return; }
                 for line in lines {
                     if writeln!(input, "{line}").is_err() {
                         break;

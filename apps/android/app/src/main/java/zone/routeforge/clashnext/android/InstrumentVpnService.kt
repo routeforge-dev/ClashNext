@@ -3,7 +3,6 @@ package zone.routeforge.clashnext.android
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
@@ -342,28 +341,32 @@ internal object Tunnel {
 internal const val TUNNEL_CHANNEL = "tunnel"
 internal const val CONNECTION_FEEDBACK_ID = 2
 
+// Keep the standard Android notification template. SystemUI owns layout, font scale and tint.
 internal fun connectionNotice(context: Context, status: ConnectionStatus): Notification {
-    val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-    val open = PendingIntent.getActivity(context, 0, mainScreen(context), flags)
     val offline = status.phase == Phase.Offline
     val text = when {
-        status.phase == Phase.Live -> "${status.label} / ${status.summary}"
         status.failed -> "连接失败，请打开应用查看原因。"
+        status.phase == Phase.Live && status.scope == null -> status.summary
+        status.phase == Phase.Live -> "${status.label} / ${status.summary}"
         else -> status.label
     }
+    val public = Notification.Builder(context, TUNNEL_CHANNEL).setSmallIcon(R.drawable.ic_connection_tile)
+        .setContentTitle("ClashNext").setContentText("打开应用查看连接状态").build()
     val builder = Notification.Builder(context, TUNNEL_CHANNEL).setSmallIcon(R.drawable.ic_connection_tile)
-        .setContentTitle("ClashNext / 增强模式").setContentText("系统 VPN · $text")
-        .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setContentIntent(open).setOngoing(!offline).setAutoCancel(offline)
+        .setContentTitle("ClashNext").setContentText("系统 VPN · $text")
+        .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
+        .setCategory(Notification.CATEGORY_SERVICE).setShowWhen(false)
+        .setContentIntent(openConnection(context)).setOngoing(!offline).setAutoCancel(offline)
     if (!offline) {
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         builder.addAction(0, "路由模式", openRouting(context))
     }
-    if (status.phase == Phase.Starting || status.phase == Phase.Live) {
-        val action = if (status.phase == Phase.Starting) InstrumentVpnService.CANCEL else InstrumentVpnService.STOP
-        val intent = Intent(context, InstrumentVpnService::class.java).setAction(action)
-            .setIdentifier(status.sessionId)
-        builder.addAction(0, status.action, PendingIntent.getService(context, 1, intent, flags))
+    if (!offline || status.failed) {
+        connectionActionIntent(context, status)?.let { intent ->
+            val action = Notification.Action.Builder(null, status.action, connectionAction(context, intent))
+            if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true)
+            builder.addAction(action.build())
+        }
     }
     return builder.build()
 }
@@ -371,8 +374,6 @@ internal fun connectionNotice(context: Context, status: ConnectionStatus): Notif
 class InstrumentVpnService : VpnService() {
     companion object {
         const val START = "zone.routeforge.clashnext.android.START"
-        const val STOP = "zone.routeforge.clashnext.android.STOP"
-        const val CANCEL = "zone.routeforge.clashnext.android.CANCEL"
     }
     private val main = Handler(Looper.getMainLooper())
     private val notices = MainScope()
@@ -382,10 +383,6 @@ class InstrumentVpnService : VpnService() {
         val s = Tunnel.session
         if (s == null || s.local || intent == null || intent.identifier != s.id) {
             if (owner == null) stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        if (intent.action == STOP || intent.action == CANCEL) {
-            Tunnel.stopFromShortcut(if (intent.action == CANCEL) Phase.Starting else Phase.Live, intent.identifier)
             return START_NOT_STICKY
         }
         if (owner != null) return START_NOT_STICKY

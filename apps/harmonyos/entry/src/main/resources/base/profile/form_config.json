@@ -3,7 +3,7 @@
     {
       "name": "ConnectionCard",
       "displayName": "$string:app_name",
-      "description": "$string:app_name",
+      "description": "$string:connection_card_description",
       "src": "./ets/widget/pages/ConnectionCard.ets",
       "uiSyntax": "arkts",
       "window": {

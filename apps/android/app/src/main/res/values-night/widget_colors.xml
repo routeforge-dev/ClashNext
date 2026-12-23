@@ -4,4 +4,9 @@
     <color name="widget_ink">#ECEDEF</color>
     <color name="widget_quiet">#A9ADB8</color>
     <color name="widget_signal">#D6D119</color>
+    <color name="widget_panel">#1D1F27</color>
+    <color name="widget_rule">#3A3E4C</color>
+    <color name="widget_upload">#5A8CFF</color>
+    <color name="widget_download">#2EC4C9</color>
+    <color name="widget_shadow">#D9000000</color>
 </resources>

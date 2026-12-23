@@ -156,9 +156,19 @@ struct DesktopWorkbenchView: View {
                                 DesktopOverview(store: store, width: width, height: area.size.height)
                             } else {
                                 VStack(alignment: .leading, spacing: 16) {
-                                    HStack(alignment: .firstTextBaseline) {
-                                        Text(store.selectedSection.desktopTitle).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                                        Text(store.selectedSection.english).font(InstrumentPalette.saira(13)).tracking(1.4).foregroundStyle(palette.inkSecondary)
+                                    HStack(spacing: 20) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                            Text(store.selectedSection.desktopTitle).font(.system(size: min(37, max(28, width * 0.03)), weight: .heavy)).accessibilityAddTraits(.isHeader)
+                                            Text(store.selectedSection.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54).foregroundStyle(palette.inkSecondary)
+                                        }
+                                        Canvas { ctx, size in
+                                            ctx.fill(Path(CGRect(x: 0, y: 0, width: 14, height: 14)), with: .color(palette.inkPrimary))
+                                            var hatch = Path()
+                                            for x in stride(from: CGFloat(14), to: size.width, by: 9.2) {
+                                                hatch.move(to: CGPoint(x: x, y: 14)); hatch.addLine(to: CGPoint(x: x + 14, y: 0))
+                                            }
+                                            ctx.stroke(hatch, with: .color(palette.inkPrimary.opacity(0.22)), lineWidth: 1.5)
+                                        }.frame(height: 14).accessibilityHidden(true)
                                     }
                                     StatusBannersView(store: store)
                                     PendingDiffBannerView(store: store)
@@ -202,7 +212,7 @@ struct DesktopWorkbenchView: View {
                     Button { store.selectedSection = page } label: {
                         HStack(spacing: 8) {
                             page.icon(20)
-                            Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium))
+                            Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium)).lineLimit(1).minimumScaleFactor(0.85)
                         }.padding(.horizontal, 10).frame(maxWidth: compact ? nil : .infinity, minHeight: 40, alignment: .leading)
                     }.buttonStyle(DesktopRailStyle(selected: selected))
                         .accessibilityIdentifier(page == .advanced ? "更多" : (page == .connections ? "请求" : page.rawValue))
@@ -259,7 +269,7 @@ struct DesktopWorkbenchView: View {
     }
 }
 
-private struct DesktopRailStyle: ButtonStyle {
+struct DesktopRailStyle: ButtonStyle {
     let selected: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isFocused) private var focused
@@ -309,9 +319,11 @@ private struct DesktopDock: View {
             }
             if width >= 640 { Spacer(minLength: 0) }
             let traffic = store.snapshot?.traffic
-            Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
-                .font(.caption.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
-                .accessibilityIdentifier("workbench-runtime-readout")
+            if width > 1100 {
+                Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
+                    .font(.caption.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("workbench-runtime-readout")
+            }
             HStack(spacing: 0) {
                 if width > 1100 { legend("THEME / 外观") }
                 ForEach([ClientAppearance.light, .dark, .system], id: \.self) { choice in

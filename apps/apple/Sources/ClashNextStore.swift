@@ -1513,6 +1513,13 @@ final class ClashNextStore {
         }
         #endif
         await refreshTunnelPreferences()
+        #if DEBUG && os(macOS)
+        if args.contains("--review-page"), let path = ProcessInfo.processInfo.environment["CN_LOOPBACK_PROFILE"] {
+            await importProfileFile(at: URL(fileURLWithPath: path))
+            if currentProfile != nil && args.contains("--start-local-runtime") { await startLocalRuntime() }
+            return
+        }
+        #endif
         if args.contains("--load-sample") {
             await loadSampleProfile()
             if args.contains("--start-local-runtime") {

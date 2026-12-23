@@ -176,6 +176,13 @@ struct DesktopTraffic: View {
         let metrics = DailyBreakdown(store.snapshot)
         if let daily = store.snapshot?.traffic.daily {
             DailyBars(daily: daily)
+            .onChange(of: metrics.policies.count, initial: true) { _, count in
+                #if DEBUG && os(macOS)
+                if count >= 7 && ProcessInfo.processInfo.environment["CN_LOOPBACK_PROFILE"] != nil {
+                    FileHandle.standardOutput.write(Data("CN_POLICY_SERIES \(count)\n".utf8))
+                }
+                #endif
+            }
             RoutingPage { viewport in
                 RoutingPair(viewport: viewport, titles: ("按策略", "按出口")) {
                     InstrumentPlane {

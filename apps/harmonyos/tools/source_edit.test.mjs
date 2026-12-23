@@ -11,7 +11,7 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
-import { cardDisplay, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
+import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
@@ -172,6 +172,36 @@ test('an unrelated runtime capability never adds an enhancement tab', () => {
   assert.equal(hasEnhancements(undefined), false);
   assert.equal(hasEnhancements(disabled), false);
   for (const flag of ['modules', 'rewrite', 'scripts', 'mitm']) assert.equal(hasEnhancements({ ...disabled, [flag]: true }), true);
+});
+
+test('card policy uses the running mode and keeps credentials and network addresses off the desktop', () => {
+  assert.equal(cardPolicy('direct', '节点选择', 'unused'), '直连');
+  assert.equal(cardPolicy('rule', '节点选择', '自动选择'), '规则 / 节点选择→自动选择');
+  assert.equal(cardPolicy('global', '', ''), '全局');
+  assert.equal(cardPolicy('follow', '节点选择', 'unused'), '未采样');
+  for (const sensitive of ['https://private.example/key', 'alice:secret', '192.0.2.1', '2001:db8::1', 'A\n已连接']) {
+    assert.equal(cardPolicy('rule', '组', sensitive), '规则 / 组→已隐藏');
+    const legacy = { sampled: 123, phase: '已连接', policy: sensitive, up: sensitive, down: '0 B/s' };
+    const display = cardDisplay(legacy, 124);
+    assert.deepEqual([display.policy, display.up, display.down], ['已隐藏', '未采样', '0 B/s']);
+    assert.equal(JSON.stringify(display).includes(sensitive), false);
+  }
+});
+
+test('wide card restores only sampled aggregate counts and clears them on every non-live transition', () => {
+  const sample = { sampled: 100000, phase: '已连接', policy: '直连', up: '0 B/s', down: '2.5 MiB/s',
+    active: 0, rules: 52, groups: 2, nodes: 17, connections: [{ host: 'secret' }], session: 'private' };
+  const counts = data => [data.activeCount, data.ruleCount, data.groupCount, data.nodeCount];
+  const restored = cardDisplay(JSON.parse(JSON.stringify(sample)), 101000);
+  assert.deepEqual(counts(restored), ['0', '52', '2', '17']);
+  assert.doesNotMatch(JSON.stringify(restored), /secret|private/);
+  const missing = Array(4).fill('未采样');
+  assert.deepEqual(counts(cardDisplay({ ...sample, active: -1, rules: 0.5, groups: null, nodes: undefined }, 101000)), missing);
+  for (const phase of ['正在连接', '正在断开', '未连接', '连接失败', '断开失败']) {
+    assert.deepEqual(counts(cardDisplay({ ...sample, phase }, 101000)), missing);
+  }
+  assert.deepEqual(counts(cardDisplay(sample, sample.sampled + MAX_AGE + 1)), missing);
+  assert.deepEqual(counts(cardDisplay(sample, sample.sampled, true)), missing);
 });
 
 test('the service card never extends a sample on refresh or carries rates into failure and expiry', () => {

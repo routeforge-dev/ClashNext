@@ -49,9 +49,41 @@ export class CardFrame {
   policy: string = EMPTY;
   up: string = EMPTY;
   down: string = EMPTY;
+  groups?: number;
+  active?: number;
+  rules?: number;
+  nodes?: number;
+}
+
+// The desktop is visible without opening the app. Never publish a profile URL,
+// address, credential or control sequence embedded in a user-supplied label.
+function cardLabel(label: string): string {
+  if (/[\x00-\x1f\x7f\u2028-\u202e\u2066-\u2069@:=?]|[\w-]\.[\w-]|[A-Za-z0-9_-]{32,}/.test(label)) return '已隐藏';
+  if (label.length <= 96) return label;
+  return label.slice(0, 95).replace(/[\ud800-\udbff]$/, '') + '…';
+}
+
+export function cardPolicy(mode: string, group: string, selection: string): string {
+  if (mode === 'direct') return '直连';
+  if (mode !== 'rule' && mode !== 'global') return EMPTY;
+  const name = mode === 'rule' ? '规则' : '全局';
+  if (!group.trim() || !selection.trim()) return name;
+  return name + ' / ' + cardLabel(group.trim()) + '→' + cardLabel(selection.trim());
+}
+
+function countLabel(value?: number): string {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value.toString() : EMPTY;
+}
+
+function rateLabel(value: string): string {
+  return /^\d{1,16}(\.\d+)? (MiB|KiB|B)\/s$/.test(value) ? value : EMPTY;
 }
 
 class CardDisplay extends CardFrame {
+  groupCount: string = EMPTY;
+  activeCount: string = EMPTY;
+  ruleCount: string = EMPTY;
+  nodeCount: string = EMPTY;
   checked: number = 0;
   validUntil: number = 0;
   stamp: string = '点此刷新';
@@ -76,9 +108,13 @@ export function cardDisplay(saved: CardFrame | null, now: number, readFailed: bo
   }
   if (saved.phase === '已连接') {
     if (typeof saved.policy !== 'string' || typeof saved.up !== 'string' || typeof saved.down !== 'string') return data;
-    data.policy = saved.policy;
-    data.up = saved.up;
-    data.down = saved.down;
+    data.policy = cardLabel(saved.policy) || EMPTY;
+    data.up = rateLabel(saved.up);
+    data.down = rateLabel(saved.down);
+    data.groupCount = countLabel(saved.groups);
+    data.activeCount = countLabel(saved.active);
+    data.ruleCount = countLabel(saved.rules);
+    data.nodeCount = countLabel(saved.nodes);
   } else if (saved.phase !== '正在连接' && saved.phase !== '正在断开' && saved.phase !== '未连接' &&
     saved.phase !== '连接失败' && saved.phase !== '断开失败') return data;
   data.phase = saved.phase;

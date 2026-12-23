@@ -24,7 +24,7 @@ targetTemplates:
         com.apple.ApplicationGroups.iOS: { enabled: 1 }
         com.apple.NetworkExtensions.iOS: { enabled: 1 }
     type: app-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift, Sources/Intents/TunnelReadout.swift]
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -43,6 +43,8 @@ targetTemplates:
     sources:
       - Widgets/ClashNextWidgets.swift
       - Sources/Intents/TunnelControl.swift
+      - Sources/Intents/TunnelReadout.swift
+      - Fonts
       - Sources/RuntimePreferences.swift
       - Sources/Intents/ConnectionIntents.swift
     dependencies:
@@ -175,7 +177,7 @@ targets:
   io.routeforge.clashnext.direct.tunnel:
     templates: [DirectMac]
     type: system-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift, Tunnel/SystemExtension/main.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift, Sources/Intents/TunnelReadout.swift, Tunnel/SystemExtension/main.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.direct.tunnel

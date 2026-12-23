@@ -59,6 +59,16 @@ impl Page {
     }
 }
 
+// Use the rail's order and labels, never a filtered menu position as a route ID.
+pub(super) fn tray_routes() -> impl Iterator<Item = (usize, Page, &'static str, &'static str)> {
+    NAV.iter().enumerate().flat_map(|(section, pages)| {
+        pages.iter().copied().map(move |page| {
+            let (label, key) = page.label();
+            (section, page, label, key)
+        })
+    })
+}
+
 pub(super) fn top() -> Task<Message> {
     scrollable::snap_to(scrollable::Id::new("dashboard-body"), scrollable::RelativeOffset::START)
 }
@@ -248,6 +258,43 @@ fn pair_body<'a>(name: &'static str, body: Element<'a, Message>, height: f32) ->
 impl Dashboard {
     fn main_width(&self) -> f32 { self.viewport.width - f32::from(RAIL) }
     fn wide(&self) -> bool { self.main_width() >= 900.0 }
+
+    // The child gets only aggregate readings and current choices, never a
+    // connection, request, group URL, member list or per-destination history.
+    pub(super) fn tray_readings(&self) -> serde_json::Value {
+        let s = &self.sample;
+        let t = &s.traffic;
+        let sampled = !t.history.is_empty();
+        let choice = |group: &str, selected: &str| {
+            // Keep untrusted profile labels on a single, bounded GTK line.
+            let label = |value: &str| {
+                let mut chars = value.chars().filter(|&c| !c.is_control() && !matches!(c,
+                    '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+                let mut text: String = chars.by_ref().take(96).collect();
+                if chars.next().is_some() { text.push('…'); }
+                text
+            };
+            (policy_slot(group), label(group), label(selected))
+        };
+        let choices: Vec<_> = match s.mode.as_str() {
+            "direct" => vec![choice("直连", "DIRECT")],
+            "global" => s.groups.get("GLOBAL").into_iter().map(|g| choice(&g.name, &g.now)).collect(),
+            _ => s.group_order.iter().filter(|name| name.as_str() != "GLOBAL")
+                .filter_map(|name| s.groups.get(name)).take(3).map(|g| choice(&g.name, &g.now)).collect(),
+        };
+        serde_json::json!({
+            "up": sampled.then(|| bytes(t.up_bps)), "down": sampled.then(|| bytes(t.down_bps)),
+            "daily": t.daily.as_ref().map(|day| {
+                let total = daily::total(day);
+                serde_json::json!({
+                    "window": daily::window(day, s.sampled_unix_ms), "total": bytes(total),
+                    "up": bytes(day.uploaded), "down": bytes(day.downloaded),
+                    "share": (total != 0).then(|| day.uploaded as f64 / total as f64),
+                })
+            }),
+            "choices": choices,
+        })
+    }
 
     pub(super) fn available(&self, page: Page) -> bool {
         match page {

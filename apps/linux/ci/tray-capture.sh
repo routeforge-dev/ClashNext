@@ -52,14 +52,24 @@ if ! window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" 
   ps -p "$app" -o pid,stat,comm >&2 || true
   exit 1
 fi
-for attempt in {1..60}; do
-  items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
-    --method org.freedesktop.DBus.Properties.Get "$watcher" RegisteredStatusNotifierItems)
-  [[ $items == *clashnext* ]] && break
-  sleep .25
-done
-echo "$items"
-[[ $items == *clashnext* ]]
+find_tray() {
+  for attempt in {1..60}; do
+    items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
+      --method org.freedesktop.DBus.Properties.Get "$watcher" RegisteredStatusNotifierItems)
+    tray_id=$(sed -n "s|.*'\\([^']*/[^']*clashnext\\)'.*|\\1|p" <<< "$items")
+    if [[ -n $tray_id && $tray_id != "${1:-}" ]]; then
+      tray_bus=${tray_id%%/*}
+      tray_path=/${tray_id#*/}
+      menu_path=$(gdbus call --session --dest "$tray_bus" --object-path "$tray_path" \
+        --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierItem Menu | cut -d "'" -f2)
+      return
+    fi
+    sleep .25
+  done
+  echo "Missing StatusNotifierItem: $items" >&2
+  exit 1
+}
+find_tray
 # Click the desktop Settings rail entry and verify its distinctive content in pixels.
 # Default profile: 13 destinations, no active rewrite or MITM session.
 # Brand (75), four groups (129 each), separator (5) and half of Settings (20).
@@ -116,6 +126,19 @@ for attempt in {1..15}; do
 done
 [[ $text == *ROUTING* && $text == *TAKEOVER* ]]
 cp "$work/quick.png" "$out/tray-quick.png"
+# Confirm actual panel pixels, not CSS source or the system-drawn Qt menu.
+check_panel() {
+  /usr/bin/python3 - "$1" "$2" <<'PY'
+from PIL import Image
+import sys
+colors = set(Image.open(sys.argv[1]).convert('RGB').getdata())
+expected = {'light': ['f6f5f0', '33353d', 'e5df19', '3e7bfa', '1a9a9f'],
+            'dark': ['15161c', '2c2f3b', 'd6d119', '5a8cff', '2ec4c9']}
+for color in expected[sys.argv[2]]:
+    assert tuple(bytes.fromhex(color)) in colors, f'Missing {color} in {sys.argv[1]}'
+PY
+}
+check_panel "$work/quick.png" light
 # The panel focuses its last button (open window). Wrap to rule, then global.
 xdotool key --delay 160 Tab Tab space
 for attempt in {1..32}; do
@@ -128,16 +151,32 @@ sleep .4
 if xdotool search --onlyvisible --name '^ClashNext / ' >/dev/null; then exit 1; fi
 
 # Observe the menu exported by the running tray, not a separate test model.
-tray_id=$(sed -n "s|.*'\\([^']*/[^']*clashnext\\)'.*|\\1|p" <<< "$items")
-tray_bus=${tray_id%%/*}
-tray_path=/${tray_id#*/}
-menu_path=$(gdbus call --session --dest "$tray_bus" --object-path "$tray_path" \
-  --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierItem Menu | cut -d "'" -f2)
+menu_click() {
+  /usr/bin/python3 - "$tray_bus" "$menu_path" "$1" <<'PY'
+from gi.repository import Gio, GLib
+import sys
+bus, path, label = sys.argv[1:]
+connection = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(method, args):
+    return connection.call_sync(bus, path, 'com.canonical.dbusmenu', method, args,
+                                None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+def walk(node):
+    index, props, children = node
+    if props.get('label') == label and props.get('enabled', True) and props.get('visible', True):
+        yield index
+    for child in children:
+        yield from walk(child)
+_, root = call('GetLayout', GLib.Variant('(iias)', (0, -1, ['label', 'enabled', 'visible'])))
+index, = walk(root)
+call('Event', GLib.Variant('(isvu)', (index, 'clicked', GLib.Variant('i', 0), 0)))
+PY
+}
 expect_menu() {
   local layout
   for attempt in {1..48}; do
     layout=$(gdbus call --session --dest "$tray_bus" --object-path "$menu_path" \
       --method com.canonical.dbusmenu.GetLayout -- 0 -1 "['label']")
+    [[ $layout != *'Local policy'* ]] || { echo 'Private policy leaked into the system menu' >&2; exit 1; }
     if [[ $layout == *"$1"* && $layout == *"$2"* ]]; then return; fi
     sleep .25
   done
@@ -171,6 +210,19 @@ request_proxy() {
   [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
   xdotool windowmap --sync "$window" windowactivate --sync "$window"
 }
+expect_menu '已保存 / global' '已连接 / 仅本地端口 / global'
+# A page beyond the six legacy slots must restore the window to that page.
+menu_click 流量
+for attempt in {1..24}; do
+  if xdotool search --all --onlyvisible --pid "$app" --name '^ClashNext$' >/dev/null &&
+     import -window "$window" "$work/from-tray.png" &&
+     tesseract "$work/from-tray.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]' | grep -qi TRAFFIC; then
+    break
+  fi
+  sleep .25
+done
+tesseract "$work/from-tray.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]' | grep -qi TRAFFIC
+xdotool windowminimize "$window"
 request_proxy
 xdotool key Escape
 expect_menu '已取消系统代理请求' '已连接 / 仅本地端口 / global'
@@ -182,6 +234,14 @@ expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" ]]
 jq -e '.active == true and .backend == "gnome"' "$proxy_journal" >/dev/null
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'127.0.0.1'" ]]
+# A tray disconnect opens the same decision as the overview. Escape must
+# leave the listener, desktop proxy and recovery journal untouched.
+menu_click '启停窗口本地核心 / 断开连接'
+expect_menu '断开连接待确认' '已连接 / 系统代理 / global'
+[[ $(proxy_mode) == "'manual'" && -e $proxy_journal ]]
+xdotool windowactivate --sync "$window" key Escape
+expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+[[ $(proxy_mode) == "'manual'" && -e $proxy_journal ]]
 # Click the switch below the 368 px dial in the default 1160 x 760 window.
 # Cancel via Escape before committing by keyboard; the proxy must stay live.
 xdotool key alt+1
@@ -297,6 +357,59 @@ preference="$(dirname "$settings")/takeover-preference"
 [[ $(<"$preference") == system-proxy && $(stat -c %a "$preference") == 600 ]]
 expect_hosts '{}'
 echo 'LXQt runtime preview, port save, inheritance and independent system-proxy preference passed.'
+
+# Restart with the same settings and a real bind conflict. The saved system
+# proxy preference must not acquire a lease, even after a successful retry.
+kill "$app"
+wait "$app" || [[ $? == 143 ]]
+previous_tray=$tray_id
+coproc HOLD_PORT { exec /usr/bin/python3 -u -c '
+import socket, sys
+with socket.socket() as held:
+    held.bind(("127.0.0.1", 0))
+    held.listen()
+    print(held.getsockname()[1])
+    sys.stdin.readline()
+'; }
+held_pid=$HOLD_PORT_PID
+read -r port <&"${HOLD_PORT[0]}"
+"${proxy_env[@]}" "$binary" --dark --listen "127.0.0.1:$port" &
+app=$!
+find_tray "$previous_tray"
+expect_menu '连接失败 / 未接管 / global' '重试连接'
+menu_click 快捷控制
+quick=$(timeout 15 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)
+xdotool windowactivate --sync "$quick"
+for attempt in {1..15}; do
+  import -window "$quick" "$work/dark.png"
+  text=$(tesseract "$work/dark.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]')
+  [[ $text == *ROUTING* && $text == *TAKEOVER* ]] && break
+  sleep .3
+done
+[[ $text == *ROUTING* && $text == *TAKEOVER* ]]
+check_panel "$work/dark.png" dark
+cp "$work/dark.png" "$out/tray-quick-dark-error.png"
+printf '\n' >&"${HOLD_PORT[1]}"
+wait "$held_pid"
+xdotool key --delay 150 shift+Tab space
+expect_menu '已连接 / 仅本地端口 / global' '断开连接'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+/usr/bin/python3 - "$port" <<'PY'
+import socket, sys
+with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3) as client:
+    client.sendall(b'\x05\x01\x00')
+    assert client.makefile('rb').read(2) == b'\x05\x00'
+PY
+xdotool key Escape
+# A stale tray edit cannot overwrite an external writer or claim a new live
+# mode. Reload is explicit and obtains the external choice from the runtime.
+printf '%s\n' '{"ipv6":false,"mode":"rule"}' > "$settings"
+menu_click 保存直连
+expect_menu '设置版本冲突' '已连接 / 仅本地端口 / global'
+jq -e '. == {"ipv6":false,"mode":"rule"}' "$settings" >/dev/null
+menu_click 重新读取
+expect_menu '已保存 / rule' '已连接 / 仅本地端口 / rule'
+echo 'Tray route, disconnect cancellation, dark restart, listener retry and mode conflict recovery passed.'
 
 # Managed profile: both editor entries must show a file replaced outside the
 # window, and a draft opened before a second replacement must not be saved.

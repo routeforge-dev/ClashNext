@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="24" android:viewportHeight="24">
+    android:viewportWidth="102.4" android:viewportHeight="102.4">
+    <!-- tools/render-app-icons.py: mobile A, small template. SystemUI tints the alpha mask. -->
     <path android:fillType="evenOdd" android:fillColor="#FFFFFFFF"
-        android:pathData="M2,6L5,3H19L22,6V18L19,21H2Z M4,7V17H20V7L18,5H6Z M6,13H9L13,8H18V12H15V10H14L10,15H6Z" />
+        android:pathData="M21,23L32,12H72L80,20V78L69,89H21Z M27,28L35,20H67L74,27V71H27Z M43,78H58V82H43Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M32,46H39L54,32H58V29H69V44H58V42H57L42,56H32Z" />
 </vector>

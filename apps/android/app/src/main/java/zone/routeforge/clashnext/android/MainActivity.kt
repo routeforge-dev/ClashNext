@@ -71,11 +71,19 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val inspector: ProfileInspector by viewModels()
-    private var routingRequested by mutableStateOf(false)
+    private var shortcutPage by mutableStateOf<Page?>(null)
+
+    // This activity is exported. Launcher and tile intents only navigate; never consume commands or extras.
+    private fun navigateShortcut(intent: Intent) {
+        when (intent.action) {
+            OPEN_ROUTING -> shortcutPage = Page.Policy
+            OPEN_CONNECTION -> shortcutPage = Page.Home
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == OPEN_ROUTING) routingRequested = true
+        navigateShortcut(intent)
     }
 
     override fun onResume() {
@@ -115,16 +123,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null && intent.action == OPEN_ROUTING) routingRequested = true
+        if (savedInstanceState == null) navigateShortcut(intent)
         setContent {
             val navigation = rememberSaveable { mutableStateOf(Page.Home) }
             val policySection = rememberSaveable { mutableStateOf(PolicySection.Groups) }
-            LaunchedEffect(routingRequested) {
-                if (routingRequested) {
-                    policySection.value = PolicySection.Groups
-                    navigation.value = Page.Policy
-                    routingRequested = false
-                }
+            LaunchedEffect(shortcutPage) {
+                val page = shortcutPage ?: return@LaunchedEffect
+                if (page == Page.Policy) policySection.value = PolicySection.Groups
+                navigation.value = page
+                shortcutPage = null
             }
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
             var theme by remember { mutableStateOf(prefs.getString("theme", "跟随系统") ?: "跟随系统") }
@@ -170,7 +177,7 @@ class MainActivity : ComponentActivity() {
 }
 
 
-@Composable private fun EndfieldTheme(dark: Boolean, content: @Composable () -> Unit) {
+@Composable internal fun EndfieldTheme(dark: Boolean, content: @Composable () -> Unit) {
     val square = CutCornerShape(0.dp)
     val scheme = if (dark) darkColorScheme(
         background = Color(0xFF15161C), surface = Color(0xFF1D1F27), surfaceContainer = Color(0xFF1D1F27),

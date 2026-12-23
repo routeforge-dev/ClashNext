@@ -349,8 +349,14 @@ struct DesktopSettings: View {
     @AppStorage("client.menuRate") private var menuRate = false
     #endif
     var body: some View {
-        InstrumentActionRow {
-            tab(0, "接管方式", .nodes); tab(1, "外观与启动", .settings); tab(2, "更新与同步", .subscriptions)
+        HStack {
+            InstrumentActionRow {
+                tab(0, "接管方式", .nodes); tab(1, "外观与启动", .settings); tab(2, "更新", .subscriptions)
+            }
+            Spacer()
+            Button { store.selectedSection = .overview } label: {
+                Text("×").font(.title2).frame(width: 44, height: 44).overlay(Circle().strokeBorder())
+            }.buttonStyle(.plain).accessibilityLabel("关闭设置")
         }
         switch section {
         case 0:
@@ -373,8 +379,11 @@ struct DesktopSettings: View {
         }
     }
     private func tab(_ index: Int, _ label: String, _ icon: WorkbenchSection) -> some View {
-        Button { section = index } label: { HStack { icon.icon(20); Text(label) } }
-            .buttonStyle(InstrumentButtonStyle(selected: section == index))
+        Button { section = index } label: {
+            VStack(spacing: 4) { icon.icon(20); Text(label).font(.system(size: 12)) }
+                .padding(.vertical, 8).padding(.horizontal, 12)
+        }
+            .buttonStyle(DesktopRailStyle(selected: section == index))
             .accessibilityAddTraits(section == index ? .isSelected : [])
     }
 }

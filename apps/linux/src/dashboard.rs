@@ -1182,9 +1182,6 @@ impl Dashboard {
                     }, move |matches| Message::ProxyReadback(check.clone(), matches)));
                 }
             }
-            if !self.service_busy {
-                jobs.push(self.update(Message::Service(service::Action::Status)));
-            }
             if self.appearance == Appearance::System {
                 jobs.push(Task::perform(desktop::system_dark(), Message::SystemDark));
             }
@@ -1203,14 +1200,23 @@ impl Dashboard {
                 "reload-mode" => Some(Message::EditMode(ModeEdit::Reload)),
                 "undo-mode" => self.mode_undo.map(Message::EditMode),
                 "connect" => Some(Message::Listener(true)),
-                "disconnect" => Some(Message::Listener(false)),
                 "local-port" => Some(Message::LocalOnly),
-                "tun" | "system-proxy" => {
-                    jobs.push(self.update(Message::Page(Page::Status)));
+                "disconnect" | "tun" | "system-proxy" => {
                     jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
                         iced::window::minimize(id, false), iced::window::gain_focus(id),
                     ])));
-                    Some(if key == "tun" { Message::RequestTun } else { Message::RequestProxy })
+                    // A tray request can open a decision, never approve it or
+                    // replace another pending decision on a delayed click.
+                    if self.disconnect_confirm || self.proxy_confirm || self.tun_confirm {
+                        None
+                    } else {
+                        jobs.push(self.update(Message::Page(Page::Status)));
+                        Some(match key.as_str() {
+                            "disconnect" => Message::ReviewDisconnect,
+                            "tun" => Message::RequestTun,
+                            _ => Message::RequestProxy,
+                        })
+                    }
                 }
                 "start" => Some(Message::Service(service::Action::Start)),
                 "stop" => Some(Message::Service(service::Action::Stop)),
@@ -1221,39 +1227,58 @@ impl Dashboard {
                             iced::window::gain_focus(id),
                         ])
                     }));
-                    key.parse::<usize>()
-                        .ok()
-                        .and_then(|i| PAGES.get(i))
-                        .map(|p| Message::Page(p.0))
+                    key.parse::<usize>().ok().and_then(|i| PAGES.get(i)).map(|p| p.0)
+                        .or_else(|| hub::tray_routes().find(|route| route.3 == key).map(|route| route.1))
+                        .map(Message::Page)
                 }
             };
             if let Some(action) = action {
                 jobs.push(self.update(action));
             }
         }
-        // Publish after handling native commands so that a rejected request or a
-        // pending confirmation is visible without an extra tick of stale state.
-        let running = self.listener_running();
-        let note = if self.proxy_confirm { "系统代理待确认，请在主窗口确认或取消。" }
-            else if self.tun_confirm { "增强模式待确认，请在主窗口确认或取消。" }
-            else { self.proxy_note.as_str() };
-        self.tray.publish(serde_json::json!({
-            "dark": self.dark(), "running": running, "can_toggle": !self.starting && (running || self.can_start()),
-            "state": self.connection_state(), "listener": if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
-            "scope": self.takeover_scope(), "takeover_note": note, "mode": self.sample.mode,
-            "system-proxy": self.can_request_proxy(), "tun": self.can_request_tun(),
-            "local-port": self.can_return_local() && !self.proxy_confirm && !self.tun_confirm,
-            "preference": self.preference.map(desktop::Preference::label).unwrap_or("读取失败"),
-            "saved_mode": self.saved_mode(), "mode_note": self.mode_note,
-            "can_save_mode": self.can_save_mode(), "can_undo_mode": self.mode_undo.is_some(),
-            "tun_session": self.tun.is_some(),
-            "service": self.service_state, "up": self.sample.traffic.up_bps, "down": self.sample.traffic.down_bps,
-        }).to_string());
+        // A periodic status query must not consume the slot for a user command.
+        if self.ticks == 1 && !self.service_busy {
+            jobs.push(self.update(Message::Service(service::Action::Status)));
+        }
         if !self.listener_running() { self.disconnect_confirm = false; }
+        self.publish_tray();
         if !self.available(self.page) { jobs.push(self.update(Message::Page(self.page))); }
         if let Some(task) = self.refresh_due_feed() { jobs.push(task); }
         Task::batch(jobs)
     }
+    fn publish_tray(&self) {
+        let running = self.listener_running();
+        let state = self.connection_state();
+        let pending = self.disconnect_confirm || self.proxy_confirm || self.tun_confirm;
+        let note = if self.disconnect_confirm { "断开连接待确认，请在主窗口确认或取消。" }
+            else if self.proxy_confirm { "系统代理待确认，请在主窗口确认或取消。" }
+            else if self.tun_confirm { "增强模式待确认，请在主窗口确认或取消。" }
+            else { self.proxy_note.as_str() };
+        let listener = if self.file_review_pending() { "配置待审阅".to_owned() }
+            else if self.pins.blocked() { pins::INVALID.to_owned() }
+            else { self.listener_label() };
+        let pages: Vec<_> = hub::tray_routes().filter(|route| self.available(route.1))
+            .map(|(section, _, label, key)| (section, label, key)).collect();
+        let tun_available = self.tun.is_some() || tun_client::installed();
+        self.tray.publish(serde_json::json!({
+            "dark": self.dark(), "running": running, "state": state, "listener": listener,
+            "can_toggle": !pending && !self.starting && state != "正在连接" && (running || self.can_start()),
+            "scope": self.takeover_scope(), "takeover_note": note, "mode": self.sample.mode,
+            "offers_proxy": self.proxy_backend.is_supported() || self.proxy != ProxyLease::Off,
+            "offers_tun": tun_available,
+            "system-proxy": !pending && self.can_request_proxy(),
+            "tun": !pending && tun_available && self.can_request_tun(),
+            "local-port": !pending && self.can_return_local(),
+            "preference": self.preference.map(desktop::Preference::label).unwrap_or("读取失败"),
+            "saved_mode": self.saved_mode(), "mode_note": self.mode_note,
+            "can_save_mode": !pending && self.can_save_mode(), "can_undo_mode": self.mode_undo.is_some(),
+            "tun_session": self.tun.is_some(), "service": self.service_state,
+            "can_start_service": !pending && !self.service_busy && self.tun.is_none() && self.can_start(),
+            "can_stop_service": !pending && !self.service_busy,
+            "pages": pages, "readings": self.tray_readings(),
+        }).to_string());
+    }
+
     fn replace_runtime(&mut self, runtime: Arc<ProxyRuntime>) {
         self.expire_requests();
         self.runtime = runtime;
@@ -2999,7 +3024,7 @@ impl Dashboard {
                 } else {
                     record(mono(&self.trace))
                 }
-            ].push(self.trace_path()), self.viewport.height - 250.0)
+            ].push(self.trace_path())), self.viewport.height - 250.0)
     }
 
     fn draft_settings(&self) -> Element<'_, Message> {

@@ -87,6 +87,27 @@ struct ClashNextRootView: View {
             if let scheme, ProcessInfo.processInfo.arguments.contains("--review-page") {
                 let theme = scheme == .dark ? "Dark" : "Light"
                 FileHandle.standardOutput.write(Data("CN_REVIEW_READY \(theme)\n".utf8))
+                FileHandle.standardOutput.write(Data("CN_PORT \(store.localProxyPort)\n".utf8))
+                if store.selectedSection == .overview,
+                   let log = ProcessInfo.processInfo.environment["CN_REVIEW_LOG"] {
+                    Task { @MainActor in
+                        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+                        let original = window.frame
+                        defer { window.setFrame(original, display: true) }
+                        for width in [1440, 1280, 1180, 1024, 900] {
+                            let size = NSSize(width: CGFloat(width), height: 960)
+                            window.setContentSize(size)
+                            window.contentView?.layoutSubtreeIfNeeded()
+                            try await Task.sleep(for: .milliseconds(400))
+                            guard let actual = window.contentView?.bounds.width, abs(actual - size.width) < 1 else { return }
+                            FileHandle.standardOutput.write(Data("CN_WIDTH \(width)\n".utf8))
+                            for _ in 0..<100 {
+                                if FileManager.default.fileExists(atPath: "\(log).\(width)") { break }
+                                try await Task.sleep(for: .milliseconds(100))
+                            }
+                        }
+                    }
+                }
             }
         }
         #endif
@@ -338,6 +359,7 @@ private struct LocalRewriteSheet: View {
 struct ConnectionSwitch: View {
     let store: ClashNextStore
     var hub = false
+    @State private var pendingDisconnect: TakeoverMethod?
 
     var body: some View {
         let phase = store.connectionPhase
@@ -351,8 +373,15 @@ struct ConnectionSwitch: View {
         case .failed: "重试连接"
         }
         Button(title) {
-            Task { await store.activateConnectionSwitch(phase: phase, method: method) }
+            if phase == .on { pendingDisconnect = method }
+            else { Task { await store.activateConnectionSwitch(phase: phase, method: method) } }
         }
+        .confirmationDialog("是否断开连接？", isPresented: Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }), titleVisibility: .visible, presenting: pendingDisconnect) { chosen in
+            Button("断开连接") { Task { await store.activateConnectionSwitch(phase: .on, method: chosen) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("断开后，流量不再经过 ClashNext。") }
+        .onChange(of: phase) { _, value in if value != .on { pendingDisconnect = nil } }
+        .onChange(of: method) { _, _ in pendingDisconnect = nil }
         .buttonStyle(SignalPill(primary: true, hub: hub, busy: phase == .connecting || phase == .stopping))
         .disabled(!enabled)
         .accessibilityValue("\(method.title)，\(phase.label)")
@@ -2259,26 +2288,43 @@ struct TakeoverSettingsPlane: View {
     let store: ClashNextStore
     @State private var draft: TakeoverMethod?
     @State private var confirmReconnect = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let current = store.takeoverMethod
         let selected = draft ?? current
-        InstrumentPlane {
-            InstrumentHeading(eyebrow: "TAKEOVER", title: "接管方式")
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        VStack(alignment: .leading, spacing: 3) {
+            Text("接管方式 │ \(store.connectionPhase.label) · \(current.title)").font(.subheadline.bold())
+                .padding(.leading, 8).overlay(alignment: .leading) { palette.inkPrimary.frame(width: 3) }.padding(.vertical, 8)
             ForEach(TakeoverMethod.allCases) { method in
-                Button {
-                    draft = method == current ? nil : method
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(method.title + (method == current ? "（已选择）" : ""))
-                        Text(method.scope).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(InstrumentButtonStyle(selected: selected == method))
+                Button { draft = method == current ? nil : method } label: {
+                    let picked = selected == method
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 20))
+                    layout {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(method.title).font(.headline)
+                            if method == current { Text("正在使用").font(.caption.bold()).padding(3).overlay(Rectangle().strokeBorder()) }
+                            Text(method.scope).font(.subheadline).foregroundStyle(palette.inkSecondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if method != .tun, let addr = store.snapshot?.takeover.listen_addr {
+                            Text("监听地址 " + addr).monospacedDigit().font(.caption)
+                        }
+                        HStack(spacing: 8) {
+                            Image(systemName: picked ? "smallcircle.filled.circle" : "circle.fill").accessibilityHidden(true)
+                            Text(picked ? "已选" : "选择")
+                        }.fixedSize().padding(.horizontal, 20).frame(minHeight: 40)
+                            .foregroundStyle(picked ? InstrumentPalette.onSignal : InstrumentPalette.commandInk)
+                            .background(picked ? palette.signal : palette.command)
+                            .overlay { if picked { SignalContour() } }.clipShape(Capsule())
+                            .overlay { if picked { Capsule().strokeBorder(InstrumentPalette.onSignal, lineWidth: 1.5) } }
+                    }.padding(.horizontal, 20).padding(.vertical, 16).background(palette.plane).contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 .accessibilityAddTraits(selected == method ? .isSelected : [])
                 .accessibilityIdentifier("takeover-\(method.rawValue)")
             }
+            Text("切换接管方式需要保存；已连接时，保存会断开并重新连接。").font(.caption).foregroundStyle(palette.inkSecondary).padding(.vertical, 10)
             if current == .tun && draft == nil {
                 InstrumentRule()
                 #if os(macOS) && CN_MACOS_DIRECT

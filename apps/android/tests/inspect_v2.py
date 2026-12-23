@@ -41,15 +41,20 @@ def capture(name, dark, publish=True):
     raise RuntimeError(f'Missing v4 surfaces for {name}')
 
 
-def check_vpn_notification(mode):
+def check_vpn_notification(mode, *, open_home=False):
     # Inspect what SystemUI actually displays, not the submitted foreground service request.
     fixture.adb('shell', 'cmd', 'statusbar', 'expand-notifications')
     try:
-        fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
-                     all(part in fixture.label(n) for part in ('系统 VPN', '已连接', mode)),
-                     'VPN notification with live mode ' + mode)
+        notice = fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
+                              all(part in fixture.label(n) for part in ('系统 VPN', '已连接', mode)),
+                              'VPN notification with live mode ' + mode)
+        if open_home:
+            fixture.tap(notice)
     finally:
         fixture.adb('shell', 'cmd', 'statusbar', 'collapse')
+    if open_home:
+        fixture.app('便携终端')
+        fixture.app('VPN 已连接')
     print('VPN notification: SystemUI read back ' + mode, flush=True)
 
 
@@ -805,6 +810,12 @@ def main():
         app('路由策略')
 
     routing_shortcut()
+    # Exported entry points only navigate. Extras cannot restart a declined connection or change mode.
+    adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity',
+        '-a', fixture.NAMESPACE + '.OPEN_CONNECTION', '--ez', 'connect', 'true', '--es', 'mode', 'global')
+    app('便携终端')
+    app('已取消 VPN 授权')
+    routing_shortcut()
     click('直连')
     app('跟随订阅 → direct')
     click('取消')
@@ -902,7 +913,9 @@ def main():
     click('恢复继承')
     click('保存并应用')
     app('当前运行 / rule / 已生效')
-    check_vpn_notification('rule')
+    check_vpn_notification('rule', open_home=True)
+    routing_shortcut()
+    app('当前运行 / rule / 已生效')
     print('apply readback: saved mode pending until the live VPN mode matched', flush=True)
     click('直连')
     app('路由模式 · direct')
