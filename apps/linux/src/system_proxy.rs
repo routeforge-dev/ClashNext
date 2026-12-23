@@ -190,6 +190,17 @@ impl Backend {
         }
     }
 
+    fn verify(self, runner: &impl CommandRunner, expected: &Values) -> io::Result<()> {
+        if self.read(runner)? != *expected {
+            return Err(io::Error::other("桌面代理设置回读不一致"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_listener(self, runner: &impl CommandRunner, port: u16) -> io::Result<()> {
+        self.verify(runner, &self.installed(port))
+    }
+
     fn write(self, runner: &impl CommandRunner, values: &Values) -> io::Result<()> {
         for (i, value) in values.iter().enumerate() {
             match self {
@@ -264,6 +275,8 @@ struct Journal {
     installed: Values,
     /// False until every key has been written; recovery then undoes a prefix.
     active: bool,
+    // A failed restore may itself leave a mixture of old and installed values.
+    restoring: bool,
 }
 
 impl Journal {
@@ -298,6 +311,10 @@ impl Journal {
             before: values("before")?,
             installed: values("installed")?,
             active,
+            restoring: match doc.get("restoring") {
+                Some(value) => value.as_bool().ok_or_else(invalid)?,
+                None => false,
+            },
         }))
     }
 
@@ -308,6 +325,7 @@ impl Journal {
         let doc = json!({
             "version": 2,
             "active": self.active,
+            "restoring": self.restoring,
             "backend": self.backend.name(),
             "before": self.before,
             "installed": self.installed,
@@ -386,46 +404,61 @@ pub fn acquire(
         before: backend.read(runner)?,
         installed: backend.installed(port),
         active: false,
+        restoring: false,
     };
     // Journal first: a crash after this point is recoverable on next start.
     state.store(journal)?;
-    if let Err(e) = backend.write(runner, &state.installed) {
-        // Undo partial writes; keep the journal if that also fails.
-        if backend.write(runner, &state.before).is_ok() {
-            let _ = fs::remove_file(journal);
+    let result = (|| {
+        backend.write(runner, &state.installed)?;
+        if let Err(error) = backend.verify(runner, &state.installed) {
+            // Every write was attempted. A silently ignored middle key leaves
+            // a non-prefix mixture, unlike a crash partway through installation.
+            state.restoring = true;
+            state.store(journal)?;
+            return Err(error);
         }
-        return Err(e);
+        state.active = true;
+        state.store(journal)
+    })();
+    if result.is_err() {
+        // Use the same ownership checks as crash recovery, including after a
+        // successful command whose settings were not actually applied.
+        let _ = release(runner, journal);
     }
-    state.active = true;
-    state.store(journal)
+    result
 }
 
 /// Restores the recorded settings. Idempotent; also used for crash recovery.
 pub fn release(runner: &impl CommandRunner, journal: &Path) -> io::Result<Release> {
-    let Some(state) = Journal::load(journal)? else {
+    let Some(mut state) = Journal::load(journal)? else {
         return Ok(Release::Clean);
     };
     let current = state.backend.read(runner)?;
-    let outcome = if state.active {
-        if current == state.installed {
-            state.backend.write(runner, &state.before)?;
-            Release::Restored
-        } else {
-            // Changed by the user or another app during the lease: leave it.
-            Release::Skipped
+    if state.restoring {
+        if current.iter().enumerate().any(|(i, value)| {
+            value != &state.before[i] && value != &state.installed[i]
+        }) {
+            return Err(io::Error::other("恢复期间桌面代理已更改，请检查系统设置"));
         }
-    } else if state.partially_installed(&current) {
-        // Interrupted while installing: any prefix of our writes is ours to undo.
+    } else if state.active {
+        if current != state.installed {
+            // Changed by the user or another app during the lease: leave it.
+            fs::remove_file(journal)?;
+            return Ok(Release::Skipped);
+        }
+    } else if !state.partially_installed(&current) {
+        return Err(io::Error::other("启用期间桌面代理已更改，请检查系统设置"));
+    }
+    if current != state.before {
+        if !state.restoring {
+            state.restoring = true;
+            state.store(journal)?;
+        }
         state.backend.write(runner, &state.before)?;
-        Release::Restored
-    } else {
-        // A partial install mixed with an outside change: keep the journal for review.
-        return Err(io::Error::other(
-            "system proxy changed during an interrupted install; check desktop settings",
-        ));
-    };
+        state.backend.verify(runner, &state.before)?;
+    }
     fs::remove_file(journal)?;
-    Ok(outcome)
+    Ok(Release::Restored)
 }
 
 #[cfg(test)]
@@ -673,6 +706,49 @@ mod tests {
         assert!(acquire(&once, Backend::Gnome, 7890, &path).is_err());
         assert!(!path.exists());
         assert_eq!(fake.get("org.gnome.system.proxy.http.host").unwrap(), "''");
+    }
+
+    #[test]
+    fn successful_command_without_readback_neither_activates_nor_loses_recovery() {
+        struct IgnoreHttpsPort<'a>(&'a Fake);
+        impl CommandRunner for IgnoreHttpsPort<'_> {
+            fn run(&self, prog: &str, args: &[&str]) -> io::Result<String> {
+                if prog == "gsettings" && matches!(args, ["set", "org.gnome.system.proxy.https", "port", _]) {
+                    return Ok(String::new());
+                }
+                self.0.run(prog, args)
+            }
+        }
+        let (path, _guard) = journal();
+        let fake = Fake::gnome();
+        let original = fake.store.borrow().clone();
+        assert!(acquire(&IgnoreHttpsPort(&fake), Backend::Gnome, 7890, &path).is_err());
+        assert_eq!(*fake.store.borrow(), original);
+        assert!(!path.exists());
+
+        acquire(&fake, Backend::Gnome, 7890, &path).unwrap();
+        assert!(release(&IgnoreHttpsPort(&fake), &path).is_err());
+        assert!(path.exists());
+        assert_eq!(fake.get("org.gnome.system.proxy.https.port").as_deref(), Some("7890"));
+        assert_eq!(release(&fake, &path).unwrap(), Release::Restored);
+        assert_eq!(*fake.store.borrow(), original);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn interrupted_kde_restore_never_overwrites_a_new_desktop_proxy() {
+        let (path, _guard) = journal();
+        let fake = Fake::kde();
+        acquire(&fake, Backend::Kde5, 7891, &path).unwrap();
+        *fake.fail_writes_after.borrow_mut() = Some(fake.writes() + 1);
+        assert!(release(&fake, &path).is_err());
+        *fake.fail_writes_after.borrow_mut() = None;
+        fake.set("httpsProxy", "http://corp.proxy.example 443");
+        assert!(Backend::Kde5.verify_listener(&fake, 7891).is_err());
+        let before = fake.store.borrow().clone();
+        assert!(release(&fake, &path).is_err());
+        assert_eq!(*fake.store.borrow(), before);
+        assert!(path.exists());
     }
 
     #[test]

@@ -36,7 +36,14 @@ gdbus wait --session --timeout 30 "$watcher"
 settings="$work/config/clashnext/dns-overrides.json"
 mkdir -p "$(dirname "$settings")"
 printf '%s\n' '{"ipv6":false}' > "$settings"
-XDG_CONFIG_HOME="$work/config" "$binary" &
+# Keep the real GNOME proxy backend in a private keyfile, never the runner's
+# desktop. The panel itself remains LXQt and exports the native D-Bus menu.
+proxy_env=(env XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state"
+  XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile)
+proxy_journal="$work/state/clashnext/system-proxy.json"
+proxy_mode() { "${proxy_env[@]}" gsettings get org.gnome.system.proxy mode; }
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy mode "'none'"
+"${proxy_env[@]}" "$binary" &
 app=$!
 trap 'kill "$app" "$panel" "$wm" 2>/dev/null || true' EXIT
 if ! window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1); then
@@ -119,12 +126,53 @@ xdotool key Escape
 sleep .4
 if xdotool search --onlyvisible --name '^ClashNext / ' >/dev/null; then exit 1; fi
 
+# Observe the menu exported by the running tray, not a separate test model.
+tray_id=$(sed -n "s|.*'\\([^']*/[^']*clashnext\\)'.*|\\1|p" <<< "$items")
+tray_bus=${tray_id%%/*}
+tray_path=/${tray_id#*/}
+menu_path=$(gdbus call --session --dest "$tray_bus" --object-path "$tray_path" \
+  --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierItem Menu | cut -d "'" -f2)
+expect_menu() {
+  local layout
+  for attempt in {1..48}; do
+    layout=$(gdbus call --session --dest "$tray_bus" --object-path "$menu_path" \
+      --method com.canonical.dbusmenu.GetLayout -- 0 -1 "['label']")
+    if [[ $layout == *"$1"* && $layout == *"$2"* ]]; then return; fi
+    sleep .25
+  done
+  echo "Tray did not report $1 and $2" >&2
+  exit 1
+}
+request_proxy() {
+  # Use the same visible menu row. From 打开主窗口, traverse backwards via
+  # 断开 to 系统代理. The isolated desktop has no privileged TUN socket.
+  xdotool mousemove 16 18 click 3
+  sleep .4
+  xdotool mousemove --sync "$x" "$y" click 1
+  xdotool windowactivate --sync "$(timeout 15 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)"
+  xdotool key --delay 150 shift+Tab shift+Tab space
+  expect_menu '系统代理待确认' '已连接 / 仅本地端口 / global'
+  [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+  xdotool windowmap --sync "$window" windowactivate --sync "$window"
+}
+request_proxy
+xdotool key Escape
+expect_menu '已取消系统代理请求' '已连接 / 仅本地端口 / global'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+request_proxy
+# Navigation (6), disconnect, confirm. No write before that final space.
+xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab space
+expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+[[ $(proxy_mode) == "'manual'" ]]
+jq -e '.active == true and .backend == "gnome"' "$proxy_journal" >/dev/null
+[[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'127.0.0.1'" ]]
 # Disconnect through the first overview action, after the six navigation targets.
-xdotool windowmap --sync "$window" windowactivate --sync "$window"
 xdotool key alt+1
 sleep .4
 xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
-sleep 1
+expect_menu '未连接 / 未接管 / global' '已恢复原来的系统代理设置'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+echo 'LXQt tray request, keyboard cancel, GNOME readback and dashboard disconnect passed.'
 xdotool key alt+6
 sleep .4
 xdotool mousemove --window "$window" 470 350 click --repeat 3 5

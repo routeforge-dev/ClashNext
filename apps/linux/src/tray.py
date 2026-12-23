@@ -79,12 +79,15 @@ flow = reading('')
 flow.set_name('flow')
 keys = {}
 tun_session = False
+core_action = None
 
 
 def send(button, command):
     # Preserve the displayed action even if TUN disconnects before the next UI tick.
     if not tun_session and command in ('rule', 'global', 'direct'):
         command = 'save-' + command
+    if command == 'core':
+        command = core_action
     print(command, flush=True)
     if command in ('system-proxy', 'tun', 'show'):
         panel.hide()
@@ -123,6 +126,8 @@ buttons(mode_actions)
 mode_status = reading('')
 takeover_label = reading('// TAKEOVER   接管方式')
 buttons(choices)
+takeover_note = reading('')
+takeover_note.set_no_show_all(True)
 controls.pack_start(Gtk.Separator(), False, False, 1)
 buttons([('连接', 'core'), ('打开主窗口', 'show')])
 keys['core'].set_sensitive(False)
@@ -153,8 +158,14 @@ saved_status = item(saved_menu, '等待运行状态')
 saved_status.set_sensitive(False)
 takeover = Gtk.Menu()
 item(menu, '接管方式').set_submenu(takeover)
+takeover_items = {}
 for label, key in choices:
-    item(takeover, label if key == 'local-port' else label + '…', key)
+    keys[key].set_sensitive(False)
+    entry = item(takeover, label if key == 'local-port' else label + '…', key)
+    entry.set_sensitive(False)
+    takeover_items[key] = entry
+takeover_status = item(takeover, '等待运行状态')
+takeover_status.set_sensitive(False)
 pages = Gtk.Menu()
 item(menu, '打开页面').set_submenu(pages)
 for index, label in enumerate(('首页', '策略', '连接', '配置', '高级功能', '设置')):
@@ -163,7 +174,9 @@ item(menu, '显示主窗口', 'show')
 service_status = item(menu, 'systemd / …')
 service_status.set_sensitive(False)
 item(menu, '启动用户服务', 'start')
-item(menu, '启停窗口本地核心', 'core')
+core_item = item(menu, '启停窗口本地核心')
+core_item.connect('activate', send, 'core')
+core_item.set_sensitive(False)
 item(menu, '停止用户服务', 'stop')
 item(menu, '退出 ClashNext', 'quit')
 menu.show_all()
@@ -185,12 +198,16 @@ def mark(widget, name, enabled):
 
 
 def update(data):
-    global tun_session
+    global tun_session, core_action
     tun_session = data['tun_session']
+    core_action = 'disconnect' if data['running'] else 'connect'
     mark(panel, 'dark', data['dark'])
     header.set_text('// CLASHNEXT   /   ' + data['state'])
     connection.set_text(data['scope'] + '   │   ' + data['listener'])
     takeover_label.set_text('// TAKEOVER   偏好：' + data['preference'] + '（不自动启用）')
+    takeover_note.set_text(data['takeover_note'])
+    takeover_note.set_visible(bool(data['takeover_note']))
+    takeover_status.set_label(data['takeover_note'] or data['scope'])
     flow.set_text('↑ ' + rate(data['up']) + '    ↓ ' + rate(data['down']))
     status.set_label('ClashNext / ' + data['state'] + ' / ' + data['scope'] + ' / ' + data['mode'])
     service_status.set_label('systemd / ' + data['service'])
@@ -212,12 +229,17 @@ def update(data):
         selected = key == data['mode'] or label == data['scope']
         mark(keys[key], 'current', selected)
         keys[key].set_label(('✓ ' if selected else '') + label)
-    keys['core'].set_label('断开' if data['running'] else '连接')
-    keys['core'].set_sensitive(data['running'] or data['can_start'])
-    mark(keys['core'], 'current', not data['running'] and data['can_start'])
-    keys['system-proxy'].set_sensitive(data['system'] and data['running'] and data['can_start'])
-    if 'tun' in keys:
-        keys['tun'].set_sensitive(data['running'] and data['can_start'])
+    for label, key in choices:
+        entry = takeover_items[key]
+        entry.set_label(('✓ ' if label == data['scope'] else '') + label + ('' if key == 'local-port' else '…'))
+        entry.set_sensitive(data[key])
+        keys[key].set_sensitive(data[key])
+    verb = '断开' if data['running'] else '重试' if data['state'] == '连接失败' else '连接'
+    core_item.set_label('启停窗口本地核心 / ' + verb)
+    core_item.set_sensitive(data['can_toggle'])
+    keys['core'].set_label(verb)
+    keys['core'].set_sensitive(data['can_toggle'])
+    mark(keys['core'], 'current', not data['running'] and data['can_toggle'])
     return False
 
 
