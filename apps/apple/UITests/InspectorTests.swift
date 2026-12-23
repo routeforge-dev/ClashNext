@@ -219,6 +219,12 @@ final class InspectorTests: XCTestCase {
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
         XCTAssertTrue(runTrace.waitForExistence(timeout: 10))
+        XCTAssertFalse(runTrace.isEnabled)
+        XCTAssertFalse(app.staticTexts["trace-origin-badge"].firstMatch.exists)
+        let traceField = app.textFields["trace-target-field"].firstMatch
+        tapMakingVisible(traceField, in: app)
+        traceField.typeText("video.sample.example")
+        XCTAssertTrue(runTrace.isEnabled)
         tapMakingVisible(runTrace, in: app)
 
         let originBadge = app.staticTexts["trace-origin-badge"].firstMatch

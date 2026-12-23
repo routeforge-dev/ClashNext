@@ -1712,8 +1712,6 @@ struct RouteTracePlaneView: View {
     @Bindable var store: ClashNextStore
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private let presets = ["video.sample.example", "ads.sample.example", "intranet.sample.example", "192.168.1.1"]
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
@@ -1737,21 +1735,10 @@ struct RouteTracePlaneView: View {
                         Task { await store.runTrace() }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                    .disabled(store.isTracing || (store.currentProfile == nil && !store.isLocalRuntimeRunning && !store.isSystemTunnelConnected))
+                    .disabled(store.isTracing || store.traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (store.currentProfile == nil && !store.isLocalRuntimeRunning && !store.isSystemTunnelConnected))
                     .accessibilityIdentifier("run-trace-button")
                     Toggle("UDP", isOn: $store.traceIsUDP).toggleStyle(InstrumentToggleStyle())
-                }
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(presets, id: \.self) { sample in
-                            Button(sample) {
-                                store.traceTarget = sample
-                                Task { await store.runTrace() }
-                            }
-                            .buttonStyle(InstrumentButtonStyle())
-                        }
-                    }
-                    .padding(2)
                 }
             }
 

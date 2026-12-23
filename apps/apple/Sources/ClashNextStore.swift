@@ -697,7 +697,7 @@ final class ClashNextStore {
             errorBanner = nil
             statusBanner = nil
             syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已离线应用到当前会话。"
-            await runTrace()
+            lastTrace = nil
         } catch {
             syncReview = nil
             syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
@@ -1321,7 +1321,7 @@ final class ClashNextStore {
     }
 
     // Route Trace state
-    var traceTarget: String = "video.sample.example"
+    var traceTarget: String = ""
     var tracePortText: String = "443"
     var traceIsUDP: Bool = false
     private(set) var lastTrace: RouteTraceV2?
@@ -1645,7 +1645,7 @@ final class ClashNextStore {
                        derivedSample: false, saved: review.selections)
         errorBanner = nil
         statusBanner = "已离线应用\(choice.source.title)，未更改系统隧道。"
-        await runTrace()
+        lastTrace = nil
     }
 
     // MARK: - Profile Import, Sample Subscription & Diff Preview
@@ -1922,7 +1922,7 @@ final class ClashNextStore {
         }
         installProfile(profile, sourceID: sourceID, managedRevision: managedRevision,
                        derivedSample: derivedSample, saved: saved)
-        await runTrace()
+        lastTrace = nil
         return true
     }
 
@@ -2175,7 +2175,7 @@ final class ClashNextStore {
         localRewriteSession = library?.session
         isLocalRuntimeRunning = true
         ensurePollingState()
-        await runTrace()
+        lastTrace = nil
         statusBanner = "本地混合代理正在监听 127.0.0.1:\(port)。"
     }
 
@@ -2221,8 +2221,8 @@ final class ClashNextStore {
         if !isSystemTunnelConnected { resetModeSession() }
         localProxyPort = 0
         ensurePollingState()
-        await runTrace()
-        statusBanner = note ?? "Local Mixed proxy stopped."
+        lastTrace = nil
+        statusBanner = note ?? "本地混合代理已停止。"
     }
 
     // MARK: - Routing Mode, Policy Groups, Trace & Memory Trim
@@ -2257,7 +2257,7 @@ final class ClashNextStore {
         guard revision == snapshotRevision, local == isLocalRuntimeRunning, tunnel == isSystemTunnelConnected else { return false }
         snapshotRevision &+= 1
         snapshot = live
-        if lastTrace != nil { await runTrace() }
+        await refreshSubmittedTrace()
         return confirmed && activeMode == mode
     }
 
@@ -2334,7 +2334,7 @@ final class ClashNextStore {
         snapshotRevision &+= 1
         snapshot = live
         selectionFeedback = "仅本次连接生效。"
-        if lastTrace != nil { await runTrace() }
+        await refreshSubmittedTrace()
     }
 
     @discardableResult
@@ -2398,8 +2398,23 @@ final class ClashNextStore {
         return false
     }
 
+    private func refreshSubmittedTrace() async {
+        guard let input = lastTrace?.input else { return }
+        // Never submit a partially edited target or reinterpret a connection trace as a host lookup.
+        guard (input.connection_id ?? 0) == 0,
+              input.target == traceTarget.trimmingCharacters(in: .whitespacesAndNewlines),
+              input.port == UInt16(tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              input.network.lowercased() == (traceIsUDP ? "udp" : "tcp") else {
+            lastTrace = nil
+            return
+        }
+        await runTrace()
+    }
+
     func runTrace(connectionID: UInt64 = 0) async {
         let host = traceTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard connectionID != 0 || !host.isEmpty else { return }
+        lastTrace = nil
         let port = UInt16(tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 443
         let isUDP = traceIsUDP
 
@@ -2431,7 +2446,7 @@ final class ClashNextStore {
             errorBanner = "Live connection trace unavailable."
             return
         }
-        guard let profile = currentProfile, !host.isEmpty else { return }
+        guard let profile = currentProfile else { return }
         do {
             let offline = try await Task.detached(priority: .userInitiated) {
                 try ProfileInspector.traceOffline(
