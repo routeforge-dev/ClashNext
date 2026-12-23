@@ -532,13 +532,15 @@ public sealed partial class MainWindow
             await Resize(width);
             ProtocolFilter.SelectedIndex = 2;
             Surface.UpdateLayout();
-            if (RequestRows.Items.Count != 0 || RequestDetail.Text != "")
-                throw new InvalidDataException("Empty HTTPS filter retained an HTTP detail");
+            if (RequestRows.Items.Count != 0 || RequestDetail.Text != "" || RequestGrid.Visibility != Visibility.Collapsed ||
+                RequestCount.Text != "没有符合筛选条件的请求。")
+                throw new InvalidDataException($"Empty HTTPS filter retained an HTTP detail at {width} DIP");
             ProtocolFilter.SelectedIndex = 0;
             Surface.UpdateLayout();
             var detail = RequestDetail.TransformToVisual(RequestRows).TransformPoint(default);
             bool split = width >= 1084; // 184 DIP rail plus 900 DIP content
-            if (RequestRows.SelectedItem is not RequestSummary { Protocol: "HTTP" } row || RequestDetail.Text != row.Details ||
+            if (RequestGrid.Visibility != Visibility.Visible ||
+                RequestRows.SelectedItem is not RequestSummary { Protocol: "HTTP" } row || RequestDetail.Text != row.Details ||
                 RequestRows.ActualWidth <= 0 || RequestRows.ActualHeight <= 0 || RequestDetail.ActualWidth <= 0 ||
                 (split ? detail.X < RequestRows.ActualWidth : detail.Y < RequestRows.ActualHeight))
                 throw new InvalidDataException($"Request selection or layout lost at {width} DIP");

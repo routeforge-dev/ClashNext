@@ -105,6 +105,7 @@ public sealed partial class MainWindow
         requestGrant = null;
         recentRequests = [];
         RequestResults.Visibility = Visibility.Collapsed;
+        RequestGrid.Visibility = Visibility.Collapsed;
         RequestRows.SelectedItem = null;
         RequestRows.ItemsSource = null;
         RequestDetail.Text = RequestCount.Text = "";
@@ -204,10 +205,21 @@ public sealed partial class MainWindow
         var filtered = protocol == 0 && status == 0 ? recentRequests : recentRequests.Where(r => r.Matches(protocol, status)).ToArray();
         RequestCount.Text = recentRequests.Length == 0 ? "等待新连接的首条 HTTP 请求或 HTTPS 握手。" :
             filtered.Length == 0 ? "没有符合筛选条件的请求。" : $"显示 {filtered.Length} / {recentRequests.Length} 条，最新在前";
+        // Keep the filters and empty-state message visible, but never measure an empty
+        // ListView inside the page ScrollViewer while the selection is being cleared.
+        if (filtered.Length == 0)
+        {
+            RequestGrid.Visibility = Visibility.Collapsed;
+            RequestRows.SelectedItem = null;
+            RequestRows.ItemsSource = null;
+            RequestDetail.Text = "";
+            return;
+        }
         ulong? selected = (RequestRows.SelectedItem as RequestSummary)?.Seq;
         RequestRows.ItemsSource = filtered;
-        RequestRows.SelectedItem = filtered.FirstOrDefault(row => row.Seq == selected) ?? filtered.FirstOrDefault();
+        RequestRows.SelectedItem = filtered.FirstOrDefault(row => row.Seq == selected) ?? filtered[0];
         RequestDetail.Text = (RequestRows.SelectedItem as RequestSummary)?.Details ?? "";
+        RequestGrid.Visibility = Visibility.Visible;
     }
 
     private void InspectRequest(object sender, SelectionChangedEventArgs e) =>
