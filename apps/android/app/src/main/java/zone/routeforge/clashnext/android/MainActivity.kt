@@ -516,6 +516,7 @@ internal val Phase.label: String get() = when (this) {
                                 RuntimeOverrides(inspector, vpn)
                             }
                             VpnNotificationSettings()
+                            ConnectionWidgetSettings()
                             LocalCertificateSettings()
                             LocalCronPanel()
                             DnsPanel(vpn)
@@ -926,6 +927,24 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
         value
     }
     return values.takeIf { total > 0 }
+}
+
+@Composable private fun ConnectionWidgetSettings() {
+    val context = LocalContext.current
+    val manager = context.getSystemService(android.appwidget.AppWidgetManager::class.java) ?: return
+    var unsupported by remember { mutableStateOf(!manager.isRequestPinAppWidgetSupported) }
+    Panel("桌面小组件", "HOME WIDGET") {
+        Reading("显示连接状态、路由模式、出口样本和实时速率。添加后不会自动连接。")
+        if (unsupported) {
+            Reading("请长按桌面空白处，在小组件列表中选择 ClashNext。")
+        } else {
+            Action("添加到桌面") {
+                val provider = android.content.ComponentName(context, ConnectionWidget::class.java)
+                // A true return means the launcher accepted the request, not that the user pinned it.
+                unsupported = !manager.requestPinAppWidget(provider, null, null)
+            }
+        }
+    }
 }
 
 @Composable private fun VpnNotificationSettings() {

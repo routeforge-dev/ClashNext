@@ -118,6 +118,28 @@ def exercise_live_tile():
             adb('shell', 'settings', 'put', 'secure', name, "'" + previous + "'")
 
 
+def exercise_launcher_widget():
+    # Use the launcher confirmation and real RemoteViews, not a view inflated in the test process.
+    open_tools()
+    fixture.click('添加到桌面', scroll=True)
+    add = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
+                       fixture.label(n).lower() in ('add', 'add to home screen', 'add automatically'),
+                       'launcher pin confirmation')
+    fixture.tap(add)
+    evidence = Path('system-controls')
+    evidence.mkdir(exist_ok=True)
+    try:
+        home = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
+                            n.get('content-desc') == 'ClashNext，未连接，打开首页', 'offline launcher widget')
+    finally:
+        (evidence / 'widget-offline.png').write_bytes(
+            subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    fixture.tap(home)
+    fixture.app('便携终端')
+    fixture.app('VPN 已停止')
+    print('Launcher widget: pin approved, offline readback and home navigation verified', flush=True)
+
+
 def open_tools():
     fixture.click('配置')
     fixture.click('工具与设置')
@@ -710,6 +732,7 @@ def main():
         print(entry.split('ClashNextVPN: ')[-1], flush=True)
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    exercise_launcher_widget()
     exercise_subscriptions()
     open_tools()
     click('本机证书', scroll=True)
@@ -977,6 +1000,15 @@ def main():
         raise RuntimeError('Android VPN interface did not take the reviewed MTU')
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    details = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
+                           '增强模式 / direct' in n.get('content-desc', '') and
+                           '打开路由模式' in n.get('content-desc', ''), 'live VPN widget routing action')
+    Path('system-controls/widget-live.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    fixture.tap(details)
+    app('当前运行 / direct / 已生效')
+    print('Launcher widget: live direct mode and routing detail readback verified', flush=True)
     click('首页')
     # The live runtime prepends GLOBAL to the two imported groups, A and B.
     click('策略组 / 3', scroll=True)
