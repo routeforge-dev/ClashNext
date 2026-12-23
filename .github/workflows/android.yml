@@ -129,9 +129,18 @@ jobs:
           path: android-artifacts/*.png
           if-no-files-found: ignore
           retention-days: 7
+      - name: Keep DNS evidence outside the exact prerelease archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-dns-matrix
+          path: android-artifacts/dns-matrix-dark.png
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: android-inspector
-          path: android-artifacts/
+          path: |
+            android-artifacts/
+            !android-artifacts/dns-matrix-dark.png
           if-no-files-found: error
           retention-days: 7
