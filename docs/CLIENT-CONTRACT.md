@@ -203,7 +203,7 @@ When querying a precompiled `CNRB` v1 binary rule blob without raw source profil
 
 ## 3.1 Teaching Sample Profile
 
-[`profiles/sample/clashnext-sample.yaml`](../profiles/sample/clashnext-sample.yaml) is the one sample every client ships. Each section is commented with the page or setting it drives. Nodes are fictional (`*.example`, RFC 5737 addresses) and passwords are the placeholder `sample-not-a-secret`.
+Use `cn profile sample` to inspect the built-in teaching profile shared by the clients. It is not a standalone subscription file. Nodes are fictional (`*.example`, RFC 5737 addresses) and passwords are the placeholder `sample-not-a-secret`.
 
 - Rust: `cn_client::sample_profile()` and `cn_client::SAMPLE_PROFILE_NAME` (`示例配置 Sample`).
 - CLI: `cn profile sample` prints it; `cn profile sample --output FILE` saves it and refuses to replace an existing file unless `--force` is given.

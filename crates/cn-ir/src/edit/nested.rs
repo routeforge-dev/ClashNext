@@ -146,7 +146,32 @@ mod tests {
 
     #[test]
     fn sample_edits_have_one_exact_span() {
-        let sample = include_str!("../../../../profiles/sample/clashnext-sample.yaml");
+        let sample = "dns:
+  enable: true
+  enhanced-mode: fake-ip
+proxies:
+  - name: first
+    type: socks5
+    server: tokyo.sample.example
+    port: 1080
+  - name: second
+    type: socks5
+    server: 192.0.2.1
+    port: 8443
+proxy-groups:
+  - name: default
+    type: select
+    proxies:
+      - 自动选择
+      - first
+  - name: 自动选择
+    type: select
+    proxies:
+      - second
+rules:
+  - DOMAIN-SUFFIX,ads.sample.example,REJECT
+  - MATCH,default
+";
         for (key, before, after) in [
             ("dns.enable", "true", "false"),
             ("dns.enhanced-mode", "fake-ip", "redir-host"),
