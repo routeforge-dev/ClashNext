@@ -497,7 +497,7 @@ impl ProxyRuntime {
             })
         });
 
-        match timeout(timeout_dur, probe_fut).await {
+        match self.run_probe(timeout(timeout_dur, probe_fut)).await.ok_or(ProbeError::Rejected)? {
             Ok(res) => res,
             Err(_) => {
                 if let Some(leaf) = self.primary_candidate_leaf(&policy, target_name) {
@@ -729,8 +729,39 @@ mod tests {
             assert_eq!(timeout(Duration::from_secs(3), peer.read(&mut greeting)).await.unwrap().unwrap(), 0);
         }
         assert!(set(true));
+        rt.set_kill_switch(true);
+        rt.trip_kill_switch("lost interface");
+        assert!(!active());
+        assert!(!set(true));
+        rt.reset_kill_switch();
+        assert!(!active());
+        assert!(set(true));
+        rt.voluntary_disconnect();
+        assert!(!rt.kill_switch_tripped() && !active());
+        assert!(set(true));
         drop(server);
         assert!(!active());
+    }
+
+    #[tokio::test]
+    async fn fault_cancels_pending_probe_even_if_reset_precedes_the_next_poll() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/check", origin.local_addr().unwrap());
+        let profile = cn_ir::clash::import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
+        let rt = ProxyRuntime::from_profile(&profile).unwrap();
+        rt.set_kill_switch(true);
+        let pending = rt.probe_delay("DIRECT", &url, Duration::from_secs(5));
+        tokio::pin!(pending);
+        let (mut peer, _) = tokio::select! {
+            result = origin.accept() => result.unwrap(),
+            result = &mut pending => panic!("unexpected probe result: {result:?}"),
+        };
+        rt.trip_kill_switch("network lost");
+        rt.reset_kill_switch();
+        assert_eq!(pending.await, Err(ProbeError::Rejected));
+        let mut bytes = Vec::new();
+        timeout(Duration::from_secs(2), peer.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        assert!(!rt.kill_switch_tripped());
     }
 
     #[tokio::test]

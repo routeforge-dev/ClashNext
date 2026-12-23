@@ -158,11 +158,24 @@ fn kill_switch_distinguishes_voluntary_disconnect_fault_trip_and_recovery() {
     let (_, snap) = ctrl_req(ctrl, "GET", "/v2/snapshot", secret, None);
     assert_eq!(snap["takeover"]["kill_switch_tripped"], true);
 
+    // The diagnostic dial uses a separate path from the Mixed proxy. A rejected
+    // result alone is not sufficient: the destination must see no connection.
+    let sentinel = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    sentinel.set_nonblocking(true).unwrap();
+    let delay = |port: u16| ctrl_req(ctrl, "GET", &format!(
+        "/proxies/DIRECT/delay?url=http%3A%2F%2F127.0.0.1%3A{port}%2Fcheck&timeout=1000"
+    ), secret, None);
+    let (code, denied) = delay(sentinel.local_addr().unwrap().port());
+    assert_eq!(code, 502);
+    assert_eq!(denied["message"], "probe rejected by policy");
+    assert_eq!(sentinel.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+
     // 4. Explicit reset restores traffic while keeping Kill Switch armed.
     let (code, reset) = ctrl_req(ctrl, "PUT", "/v2/kill-switch", secret, Some(r#"{"action":"reset"}"#));
     assert_eq!(code, 200);
     assert_eq!(reset["enabled"], true);
     assert_eq!(reset["tripped"], false);
+    assert_eq!(delay(origin.port()).0, 200);
     assert!(proxy_get(proxy, origin).starts_with("HTTP/1.1 200 OK"));
 
     // 5. Trip again, then disarm: disarming clears the tripped state and refuses further trips.
