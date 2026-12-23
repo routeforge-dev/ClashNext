@@ -749,8 +749,13 @@ window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --nam
 xdotool windowactivate --sync "$window"
 expect_text 局域网 无法启动
 focus_action 1
-expect_text 预览
+# Read the decision itself, not the same phrase in the warning above it.
+expect_text 保存后适用于所有订阅 不修改订阅原文
 cp "$work/page.png" "$out/lan-recovery.png"
+preview=$(convert "$out/lan-recovery.png" -crop 544x24+28+156 +repage -resize 400% png:- | \
+  tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
+echo "LAN override: $preview"
+[[ $preview == *预览*仅本机*保存后* ]]
 test ! -e "$settings"
 python3 - "$port" <<'PY'
 import socket, sys
