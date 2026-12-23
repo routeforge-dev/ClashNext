@@ -68,16 +68,16 @@ pub struct WebDavEtag(Vec<u8>);
 impl WebDavEtag {
     /// Requires one nonempty, quoted strong revision, never a wildcard or list.
     pub fn from_bytes(tag: &[u8]) -> Option<Self> {
-        if !(3..=MAX_HTTP_HEADER_BYTES).contains(&tag.len())
-            || tag[0] != b'"'
-            || tag[tag.len() - 1] != b'"'
-            || !tag[1..tag.len() - 1]
+        Self::valid_opaque_tag(tag).then(|| Self(tag.to_vec()))
+    }
+
+    fn valid_opaque_tag(tag: &[u8]) -> bool {
+        (3..=MAX_HTTP_HEADER_BYTES).contains(&tag.len())
+            && tag[0] == b'"'
+            && tag[tag.len() - 1] == b'"'
+            && tag[1..tag.len() - 1]
                 .iter()
                 .all(|&b| matches!(b, 0x21 | 0x23..=0x7e | 0x80..=0xff))
-        {
-            return None;
-        }
-        Some(Self(tag.to_vec()))
     }
 
     /// Returns the original wire bytes, *not* a content digest. Keep them verbatim.
@@ -234,7 +234,7 @@ impl WebDavClient {
                 return Ok(etag);
             }
             drop(response);
-            match self.get_inner().await {
+            match self.get_inner(true).await {
                 Ok((current, etag)) if current == vault => Ok(etag),
                 Ok(_) | Err(SyncError::NotFound) => Err(SyncError::Conflict),
                 Err(err) => Err(err),
@@ -247,13 +247,20 @@ impl WebDavClient {
     /// Downloads bounded ciphertext with a valid CNS1 envelope and a strong revision.
     /// Use [`Self::pull_plaintext`] to also authenticate it with the vault password.
     pub async fn get_vault(&self) -> Result<(Vec<u8>, WebDavEtag), SyncError> {
-        timeout(SYNC_IO_TIMEOUT, self.get_inner())
+        timeout(SYNC_IO_TIMEOUT, self.get_inner(false))
             .await
             .map_err(|_| SyncError::Io)?
     }
 
-    async fn get_inner(&self) -> Result<(Vec<u8>, WebDavEtag), SyncError> {
+    async fn get_inner(&self, after_put: bool) -> Result<(Vec<u8>, WebDavEtag), SyncError> {
         let mut response = self.request(None).await?;
+        // Apache can mark a just-written file weak during its mtime resolution window.
+        // Re-read once within the original PUT deadline. Never promote a weak tag.
+        if after_put && self.signer.is_none() && response.status == 200 && response.has_weak_tag() {
+            drop(response);
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            response = self.request(None).await?;
+        }
         match response.status {
             200 => {}
             401 | 403 => return Err(SyncError::Unauthorized),
@@ -422,6 +429,14 @@ struct Response {
 }
 
 impl Response {
+    fn has_weak_tag(&self) -> bool {
+        self.header(b"etag")
+            .ok()
+            .flatten()
+            .and_then(|tag| tag.strip_prefix(b"W/"))
+            .is_some_and(WebDavEtag::valid_opaque_tag)
+    }
+
     fn revision(&self) -> Result<WebDavEtag, SyncError> {
         self.header(b"etag")
             .ok()

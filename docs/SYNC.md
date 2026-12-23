@@ -45,7 +45,10 @@ nonempty strong ETag per revision and atomically enforce conditional PUT.
 S3 signs the write condition along with the payload. A network I/O error is
 retried once with the same ciphertext and condition. If the first PUT succeeded
 but its reply was lost, an exact read-back of that ciphertext with a new strong
-ETag can confirm the write. After an unresolved error, check `status` before
+ETag can confirm the write. When WebDAV accepts a PUT without a usable tag and
+its immediate read-back returns a weak tag, the client waits one second and
+reads once more. It still requires the exact uploaded ciphertext and a strong
+revision. After an unresolved error, check `status` before
 retrying: lack of a reply does not mean the server left the object untouched.
 
 ## Data and conflicts
