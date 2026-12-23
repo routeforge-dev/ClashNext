@@ -15,95 +15,91 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow
 {
-    private static readonly string[] PageLabels = ["// OVERVIEW", "// ROUTING", "// CONNECTIONS", "// PROFILES", "// ADVANCED", "// SETTINGS"];
     private bool themeReady;
-    private int navigationColumns;
+    private bool splitContent;
+    private const double RailWidth = 116;
 
     private void ResizeSurface(object sender, SizeChangedEventArgs e)
     {
-        // Only the host determines available width. Never change tracks from a child's
-        // SizeChanged: wrapping, filtering and collapsing pages all change its desired size.
+        // Only the host determines the layout. A child's desired size changes while filtering.
         double width = e.NewSize.Width;
-        if (width == e.PreviousSize.Width) return;
-        bool wide = width >= 880;
-        // Keep status and appearance in the viewport instead of scrolling them off the right edge.
-        bool stackToolbar = width < 900;
-        QuickModeCaption.Visibility = width < 540 ? Visibility.Collapsed : Visibility.Visible;
-        Grid.SetColumnSpan(QuickActions, stackToolbar ? 2 : 1);
-        Grid.SetColumn(QuickReadings, stackToolbar ? 0 : 1);
-        Grid.SetColumnSpan(QuickReadings, stackToolbar ? 2 : 1);
-        Grid.SetRow(QuickReadings, stackToolbar ? 1 : 0);
-        int railWidth = wide ? 184 : 0;
-        int columns = wide ? 1 : width < 640 ? 3 : 6;
-        if (columns != navigationColumns)
+        bool rail = width > 720;
+        double content = width - (rail ? RailWidth : 0);
+        bool split = content >= 900;
+        splitContent = split;
+        RailTrack.Width = new GridLength(rail ? RailWidth : 0);
+        ArrangeNavigation(rail);
+        PageBody.Padding = content switch { < 580 => new Thickness(12), < 1100 => new Thickness(20), _ => new Thickness(32, 24, 32, 36) };
+        bool stack = content < 900;
+        QuickModeCaption.Visibility = ToolsCaption.Visibility = ThemeCaption.Visibility = Show(content > 1150);
+        Grid.SetColumnSpan(ActionViewport, stack ? 2 : 1);
+        Grid.SetColumn(QuickReadings, stack ? 0 : 1);
+        Grid.SetColumnSpan(QuickReadings, stack ? 2 : 1);
+        Grid.SetRow(QuickReadings, stack ? 1 : 0);
+        foreach (Button tool in DockTools.Children)
+            ((StackPanel)tool.Content).Children[1].Visibility = Show(content >= 980);
+        ArrangeHub(content);
+        double paneHeight = Math.Max(288, e.NewSize.Height - 180);
+        ArrangeCards(paneHeight);
+        ResizeObservations(!split);
+        PolicyControls.MaxHeight = split ? paneHeight : double.PositiveInfinity;
+        NodeViewport.MaxHeight = split ? paneHeight - 110 : double.PositiveInfinity;
+        ArrangePolicy();
+        if (width != e.PreviousSize.Width) PaintNodes();
+    }
+
+    private void ArrangePolicy()
+    {
+        bool inventory = currentPage == "nodes";
+        bool paired = splitContent && !inventory;
+        PolicyControls.Visibility = Show(!inventory);
+        PolicyControls.VerticalScrollMode = NodeViewport.VerticalScrollMode = splitContent ? ScrollMode.Enabled : ScrollMode.Disabled;
+        PolicyControls.VerticalScrollBarVisibility = NodeViewport.VerticalScrollBarVisibility = splitContent ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        PolicyTrack.Width = paired ? new GridLength(392) : new GridLength(1, GridUnitType.Star);
+        Grid.SetColumnSpan(PolicyControls, paired ? 1 : 2);
+        Grid.SetColumn(NodePanel, paired ? 1 : 0);
+        Grid.SetColumnSpan(NodePanel, paired ? 1 : 2);
+        Grid.SetRow(NodePanel, paired || inventory ? 0 : 1);
+        InventoryTabs.Visibility = Show(inventory);
+    }
+
+    private void ArrangeCards(double paneHeight)
+    {
+        void Pair(FrameworkElement left, FrameworkElement right, int row, bool fullPage)
         {
-            navigationColumns = columns;
-            RailTrack.Width = new GridLength(railWidth);
-            ResizeNavigation(columns);
+            bool wide = !fullPage && splitContent;
+            Grid.SetColumnSpan(left, wide ? 1 : 2);
+            Grid.SetColumnSpan(right, wide ? 1 : 2);
+            Grid.SetColumn(right, wide ? 1 : 0);
+            Grid.SetRow(left, fullPage ? 0 : row);
+            Grid.SetRow(right, fullPage ? 0 : wide ? row : row + 1);
         }
-        bool narrow = width - railWidth < 900;
-        if (Grid.GetColumn(TakeoverCard) == (narrow ? 0 : 1)) return;
-        ResizeHome(narrow);
-        ResizeObservations(narrow);
-    }
-
-    private void ResizeNavigation(int columns)
-    {
-        bool wide = columns == 1;
-        Grid.SetRow(Rail, wide ? 2 : 1);
-        Grid.SetColumnSpan(Rail, wide ? 1 : 2);
-        int[] railRows = [1, 4, 2, 6, 8, 9];
-        Nav.RowDefinitions.Clear();
-        for (int i = 0; i < (wide ? 10 : 6 / columns); i++)
-            Nav.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Nav.ColumnDefinitions.Clear();
-        for (int i = 0; i < columns; i++) Nav.ColumnDefinitions.Add(new ColumnDefinition());
-        foreach (var label in Nav.Children.OfType<TextBlock>())
-            label.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-        // Tray and automation use child indices, not the visual row order.
-        for (int i = 0; i < railRows.Length; i++)
+        Pair(ProfilePanel, SubscriptionPanel, 0, currentPage != "profiles");
+        Pair(TracePanel, DnsPanel, 0, currentPage != "advanced");
+        Pair(DoctorPanel, RulePanel, splitContent ? 1 : 2, currentPage != "advanced");
+        Pair(PolicyBytesPanel, NodeBytesPanel, 1, false);
+        PolicyByteScroll.MaxHeight = NodeByteScroll.MaxHeight = splitContent ? paneHeight - 60 : double.PositiveInfinity;
+        PolicyByteScroll.VerticalScrollMode = NodeByteScroll.VerticalScrollMode = splitContent ? ScrollMode.Enabled : ScrollMode.Disabled;
+        bool traffic = currentPage == "traffic";
+        bool paired = splitContent && !traffic;
+        RightTrack.Width = paired ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        HomeGrid.ColumnSpacing = paired ? 16 : 0;
+        int rows = traffic ? 1 : paired ? 3 : 6;
+        while (HomeGrid.RowDefinitions.Count < rows) HomeGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        while (HomeGrid.RowDefinitions.Count > rows) HomeGrid.RowDefinitions.RemoveAt(rows);
+        Grid[] cards = paired ? [ActiveCard, GroupCard, LiveCard, RateCard, TakeoverCard, ExitCard]
+                              : [ActiveCard, GroupCard, TakeoverCard, ExitCard, LiveCard, RateCard];
+        for (int i = 0; i < cards.Length; i++)
         {
-            var item = (FrameworkElement)Nav.Children[i];
-            Grid.SetColumn(item, i % columns);
-            Grid.SetRow(item, wide ? railRows[i] : i / columns);
+            var card = cards[i];
+            card.Visibility = Show(!traffic || card == RateCard);
+            Grid.SetColumn(card, paired ? i % 2 : 0);
+            Grid.SetRow(card, traffic ? 0 : paired ? i / 2 : i);
+            var body = (ScrollViewer)card.Children[1];
+            body.MaxHeight = paired ? paneHeight - 60 : double.PositiveInfinity;
+            body.VerticalScrollMode = paired ? ScrollMode.Enabled : ScrollMode.Disabled;
+            body.VerticalScrollBarVisibility = paired ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         }
-    }
-
-    private void ResizeHome(bool narrow)
-    {
-        RightTrack.Width = narrow ? new GridLength(0) : new GridLength(2, GridUnitType.Star);
-        HomeGrid.ColumnSpacing = narrow ? 0 : 12;
-        while (HomeGrid.RowDefinitions.Count < (narrow ? 4 : 2))
-            HomeGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetColumn(TakeoverCard, narrow ? 0 : 1);
-        Grid.SetRow(TakeoverCard, narrow ? 1 : 0);
-        Grid.SetRow(GroupCard, narrow ? 2 : 1);
-        Grid.SetColumn(ExitCard, narrow ? 0 : 1);
-        Grid.SetRow(ExitCard, narrow ? 3 : 1);
-        while (!narrow && HomeGrid.RowDefinitions.Count > 2) HomeGrid.RowDefinitions.RemoveAt(2);
-    }
-
-    internal void OpenPage(int index)
-    {
-        ((RadioButton)Nav.Children[index]).IsChecked = true;
-        AppWindow.Show(); Activate();
-    }
-
-    private void Jump(object sender, RoutedEventArgs e) => OpenPage(int.Parse((string)((Button)sender).Tag));
-
-    private void Navigate(object sender, RoutedEventArgs e)
-    {
-        if (SettingsPage == null || sender is not RadioButton item) return;
-        FrameworkElement[] pages = [Home, Policy, ConnectionsPage, Config, Advanced, SettingsPage];
-        int selected = int.Parse((string)item.Tag);
-        for (int i = 0; i < pages.Length; i++) pages[i].Visibility = i == selected ? Visibility.Visible : Visibility.Collapsed;
-        Heading.Text = (string)item.Content;
-        PageLabel.Text = PageLabels[selected];
-        HomeSubtitle.Visibility = Home.Visibility;
-        if (selected != 5) ResetCertificateReview();
-        Scroller.ChangeView(null, 0, null, true);
-        PaintNodes(); PaintSessions();
-        if (selected is 1 or 5) ReopenDns();
     }
 
     // Settings › 接管方式: 0 = local port only, 1 = also take over the WinINet system proxy.
@@ -148,6 +144,8 @@ public sealed partial class MainWindow
     {
         if (takeoverReady) PaintTakeover();
     }
+    private void CancelTakeover(object sender, RoutedEventArgs e) => TakeoverChoice.SelectedIndex = takeover;
+
     private void SaveTakeover(object sender, RoutedEventArgs e)
     {
         if (!TakeoverSave.IsEnabled || hadRuntime || runtime.Running || busy || quitting) return;
@@ -194,13 +192,21 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice.Text = "本次主题已应用，无法保存偏好。"; }
     }
 
-    private void ApplyTheme(int index) =>
+    private void DockThemeChanged(object sender, RoutedEventArgs e)
+    {
+        if (themeReady) ThemeChoice.SelectedIndex = int.Parse((string)((RadioButton)sender).Tag);
+    }
+
+    private void ApplyTheme(int index)
+    {
         Surface.RequestedTheme = tray.Root.RequestedTheme = index switch
         {
             1 => ElementTheme.Light,
             2 => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
+        QuickAppearance.Children.OfType<RadioButton>().Single(b => (string)b.Tag == index.ToString()).IsChecked = true;
+    }
 
     private static string EndpointObservation(JsonNode? node)
     {
@@ -212,7 +218,8 @@ public sealed partial class MainWindow
     }
     private void PaintDashboard()
     {
-        var history = sample?["traffic"]?["history"]?.AsArray().TakeLast(60).ToArray() ?? [];
+        var history = (bool?)sample?["capabilities"]?["traffic_history"] == false ? Array.Empty<JsonNode?>() :
+            sample?["traffic"]?["history"]?.AsArray().TakeLast(60).ToArray() ?? [];
         var upload = new PointCollection(); var download = new PointCollection();
         double peak = history.Select(p => Math.Max((double?)p?["up_bps"] ?? 0, (double?)p?["down_bps"] ?? 0)).DefaultIfEmpty(0).Max();
         for (int i = 0; i < history.Length; i++)
@@ -231,7 +238,7 @@ public sealed partial class MainWindow
         }
         DownloadArea.Points = area;
         ChartEmpty.Text = history.Length < 2 ? "有足够的采样后将在此显示速率。" : peak == 0 ? "当前无流量" : "";
-        CoreState.Text = runtime.Running ? "本地核心运行中" : "本地核心已停止";
+        PaintHub();
         var groups = sample?["group_order"]?.AsArray();
         string[] groupRows = groups is { Count: > 0 }
             ? groups.Take(3).Select(g => $"{Alias((string?)g, "Group")}   →   {Alias((string?)sample?["groups"]?[(string)g!]?["now"], "Node")}").ToArray()
@@ -252,25 +259,7 @@ public sealed partial class MainWindow
     private void PaintNodes()
     {
         if (NodeCards == null || Policy.Visibility != Visibility.Visible) return;
-        var nodes = GroupNodes().Select(k => (Key: k, Label: Alias(k, "Node"), Data: sample!["nodes"]![k]!))
-            .Where(n => (n.Label + " " + (string?)n.Data["protocol"]).Contains(Search.Text, StringComparison.OrdinalIgnoreCase));
-        if (Sort.IsChecked == true) nodes = nodes.OrderBy(n => (ulong?)n.Data["probe_rtt_ms"] ?? ulong.MaxValue);
-        var visible = nodes.Take(90).ToArray();
-        NodeCount.Text = sample == null ? "本地核心运行后将在此显示策略组的节点。"
-            : visible.Length == 0 ? "当前策略组没有匹配的节点。" : $"匹配 {nodes.Count()} 个节点 / 显示 {visible.Length} 个";
-        NodeCards.Children.Clear();
-        var current = Groups.SelectedItem is Choice group ? (string?)sample?["groups"]?[group.Key]?["now"] : null;
-        foreach (var (key, label, data) in visible)
-        {
-            var panel = new Grid { ColumnSpacing = 12 };
-            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-            var selection = key == current ? " / 当前" : "";
-            panel.Children.Add(new TextBlock { Text = $"{label}{selection}\n{((string?)data["protocol"] ?? "—").ToUpperInvariant()}", TextWrapping = TextWrapping.Wrap });
-            var figures = new TextBlock { Text = $"端到端 {Number(data["probe_rtt_ms"])} ms / 握手 {Number(data["handshake_rtt_ms"])} ms / EWMA {Number(data["ewma_rtt_ms"])} ms", Style = (Style)Application.Current.Resources["Reading"] };
-            Grid.SetColumn(figures, 1); panel.Children.Add(figures);
-            NodeCards.Children.Add(RecordRow(panel));
-        }
+        PaintInventory();
     }
     private static Border RecordRow(UIElement content) => new()
     {
@@ -278,7 +267,8 @@ public sealed partial class MainWindow
     };
     private async void ProbeNodes(object sender, RoutedEventArgs e) => await Action(async () =>
     {
-        var nodes = GroupNodes(); int failed = 0;
+        var nodes = currentPage == "nodes" ? AllNodeKeys().ToArray() : GroupNodes();
+        int failed = 0;
         await Parallel.ForEachAsync(nodes, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (key, _) =>
         {
             try { await runtime.Probe(key); }
@@ -297,7 +287,10 @@ public sealed partial class MainWindow
     {
         if (ConnectionsPage.Visibility != Visibility.Visible || SessionPane.Visibility != Visibility.Visible) return;
         ulong? selected = (Sessions.SelectedItem as Session)?.Id;
-        var rows = sample?["connections"]?.AsArray().OfType<JsonObject>().Select(c => new Session((ulong)c["id"]!,
+        var rows = sample?["connections"]?.AsArray().OfType<JsonObject>()
+            .Where(c => sessionRule == null || (ulong?)c["rule_index"] == sessionRule)
+            .Where(c => Host(c).Contains(SessionSearch.Text, StringComparison.OrdinalIgnoreCase))
+            .Select(c => new Session((ulong)c["id"]!,
             $"{Host(c)}:{Number(c["destination_port"])}  ·  {c["network"]}\n规则 #{Number(c["rule_index"])}   ↑ {Number(c["upload"])} B   ↓ {Number(c["download"])} B", c)).ToArray() ?? [];
         Sessions.ItemsSource = rows; Sessions.SelectedItem = rows.FirstOrDefault(r => r.Id == selected) ?? rows.FirstOrDefault();
         SessionHint.Text = rows.Length == 0 ? "有活动连接时将在此显示连接记录。" : $"{rows.Length} 个活动连接";

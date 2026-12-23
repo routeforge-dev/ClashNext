@@ -192,10 +192,26 @@ assert im.width >= 900 and im.height >= 600 and len(colors) > 40
 assert all(colors[tuple(bytes.fromhex(x))] > 5000 for x in (a, b))
 assert colors[tuple(bytes.fromhex(signal))] > 1000
 # A solid selected block can pass the palette check even if every label is missing.
-selected = im.crop((18, 94, 160, 134)).convert('L')
-other = im.crop((18, 150, 160, 490)).convert('L')
+selected = im.crop((35, 84, 94, 116)).convert('L')
+other = im.crop((35, 122, 104, 594)).convert('L')
 assert sum(selected.histogram()[:90]) > 45, 'selected navigation label missing'
-assert sum(other.histogram()[160:]) > 300, 'inactive navigation labels missing'
+light = sys.argv[2] == 'light'
+def ink(image):
+    histogram = image.convert('L').histogram()
+    return sum(histogram[:145] if light else histogram[160:])
+assert ink(other) > 300, 'inactive navigation labels missing'
+# The native overview must keep the empty dial, its label and the switch.
+# A generic page using the same palette must not pass the screenshot gate.
+cx = (im.width + 116) // 2
+diameter = 368
+cy = 50 + diameter // 2
+r = round(diameter * .44)
+assert ink(im.crop((cx-82, cy-62, cx+82, cy+62))) > 300, 'exit readout missing'
+for x,y in [(cx-r,cy), (cx+r,cy), (cx,cy-r), (cx,cy+r)]:
+    assert ink(im.crop((x-12,y-12,x+12,y+12))) > 12, 'dial orbit missing'
+sy = 50 + diameter + 6
+assert ink(im.crop((cx-120, sy, cx+120, sy+52))) > 300, 'connection switch missing'
+assert colors[tuple(bytes.fromhex('33353d' if light else '2c2f3b'))] > 12000, 'command dock missing'
 PY
     then break; fi
     if (( SECONDS >= deadline )); then

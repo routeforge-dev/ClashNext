@@ -61,17 +61,18 @@ done
 echo "$items"
 [[ $items == *clashnext* ]]
 # Click the desktop Settings rail entry and verify its distinctive content in pixels.
-# Scroll to the final destination, then scan the lower rail in steps smaller
-# than the 52px button. Confirm the destination by its content, not its color.
+# Default profile: 13 destinations, no active rewrite or MITM session.
+# Brand (75), four groups (129 each), separator (5) and half of Settings (20).
+rail=13
 xdotool windowactivate --sync "$window"
 height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
-xdotool mousemove --window "$window" 58 300 click --repeat 6 5
+y=$((75 + 4*129 + 5 + 20))
 text=''
-for ((y=height-90; y>=300; y-=24)); do
+for attempt in {1..12}; do
   xdotool mousemove --window "$window" 58 "$y" click 1
   sleep .35
   import -window "$window" "$work/settings.png"
-  text=$(convert "$work/settings.png" -crop "2000x$((height-160))+184+58" +repage -resize 150% png:- | \
+  text=$(convert "$work/settings.png" -crop "2000x$((height-60))+116+0" +repage -resize 150% png:- | \
     tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
   echo "rail y=$y: $text"
   [[ $text == *SETTINGS* && $text == *接管方式* && $text == *DNS* ]] && break
@@ -143,6 +144,21 @@ expect_menu() {
   echo "Tray did not report $1 and $2" >&2
   exit 1
 }
+focus_action() {
+  local -a keys=()
+  local i
+  for ((i=0; i<$1; i++)); do keys+=(Tab); done
+  echo "Keyboard action: $1 tabs"
+  xdotool key --delay 100 "${keys[@]}" space
+  sleep .4
+}
+after_rail() { focus_action "$((rail + $1))"; }
+# Wide overview: four west and four east metrics precede the one switch.
+# The full-width confirmation band starts with Cancel, then Disconnect.
+disconnect() {
+  after_rail 9
+  focus_action 2
+}
 request_proxy() {
   # Use the same visible menu row. From 打开主窗口, traverse backwards via
   # 断开 to 系统代理. The isolated desktop has no privileged TUN socket.
@@ -160,16 +176,27 @@ xdotool key Escape
 expect_menu '已取消系统代理请求' '已连接 / 仅本地端口 / global'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
 request_proxy
-# Navigation (6), disconnect, confirm. No write before that final space.
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab space
+# The pending takeover is pinned before the instruments. No write before Space.
+after_rail 1
 expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" ]]
 jq -e '.active == true and .backend == "gnome"' "$proxy_journal" >/dev/null
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'127.0.0.1'" ]]
-# Disconnect through the first overview action, after the six navigation targets.
+# Click the switch below the 368 px dial in the default 1160 x 760 window.
+# Cancel via Escape before committing by keyboard; the proxy must stay live.
 xdotool key alt+1
 sleep .4
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
+xdotool mousemove --window "$window" 638 450 click 1
+sleep .4
+import -window "$window" "$out/disconnect-confirm.png"
+convert "$out/disconnect-confirm.png" -resize 200% png:- | \
+  tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]' > "$work/disconnect.txt"
+grep -q '是否断开连接' "$work/disconnect.txt"
+xdotool key Escape
+sleep .4
+expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+[[ $(proxy_mode) == "'manual'" ]]
+disconnect
 expect_menu '未连接 / 未接管 / global' '已恢复原来的系统代理设置'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
 echo 'LXQt tray request, keyboard cancel, GNOME readback and dashboard disconnect passed.'
@@ -178,10 +205,7 @@ sleep .4
 xdotool mousemove --window "$window" 470 350 click --repeat 3 5
 # Navigation and theme choices precede the overrides tab, reload and Edit Hosts.
 # The editor takes focus when opened; closing it removes the focused input.
-open_hosts() {
-  xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
-  sleep .4
-}
+open_hosts() { after_rail 6; }
 expect_hosts() {
   local hosts=$1
   for attempt in {1..24}; do
@@ -204,29 +228,22 @@ xdotool type --delay 30 ',"two.test":"192.0.2.2"}'
 xdotool key Return
 expect_hosts '{"hosts":{"one.test":"192.0.2.1","two.test":"192.0.2.2"}}'
 # The next keyboard action after Edit Hosts removes just this override.
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
+after_rail 7
 expect_hosts '{}'
 
-# Routing: navigation (6), mode and preference actions (6), reload choices,
+# Routing: navigation, mode and preference actions (6), reload choices,
 # GLOBAL save/expand (2), then Local policy save/expand. Global mode enables undo.
 xdotool key alt+2
 sleep .4
 pins="$(dirname "$settings")/selection-$(printf 'builtin\0' | sha256sum | cut -d' ' -f1).json"
-focus_action() {
-  local -a keys=()
-  for ((i=0; i<$1; i++)); do keys+=(Tab); done
-  echo "Keyboard action: $1 tabs"
-  xdotool key --delay 100 "${keys[@]}" space
-  sleep .4
-}
-focus_action 17
+after_rail 11
 # Select DIRECT temporarily. Collapsing the list removes the focused member.
 focus_action 2
 test ! -e "$pins"
-focus_action 16
+after_rail 10
 test ! -e "$pins"
 # While the decision is open only the rail, Cancel and Confirm precede the list.
-focus_action 8
+after_rail 2
 for attempt in {1..24}; do
   [[ -f $pins ]] && jq -e '. == {"Local policy":"DIRECT"}' "$pins" >/dev/null && break
   sleep .25
@@ -235,9 +252,9 @@ jq -e '. == {"Local policy":"DIRECT"}' "$pins" >/dev/null
 [[ $(stat -c %a "$pins") == 600 ]]
 sleep .4
 # The offline Clear button is now enabled directly after Reload.
-focus_action 14
+after_rail 8
 test -f "$pins"
-focus_action 8
+after_rail 2
 for attempt in {1..24}; do
   [[ ! -e $pins ]] && break
   sleep .25
@@ -249,8 +266,8 @@ expect_hosts '{}'
 # through the visible native control, then use keyboard navigation as for Hosts.
 xdotool key alt+6
 sleep .5
-focus_action 10
-focus_action 12
+after_rail 4
+after_rail 6
 xdotool type --delay 50 '18173'
 xdotool key Return
 sleep 1
@@ -259,23 +276,23 @@ xdotool key Return
 expect_hosts '{"mixed-port":18173}'
 # Follow the subscription. While reviewing only navigation, appearance and the
 # decision buttons are enabled before the rest of the page.
-focus_action 13
+after_rail 7
 expect_hosts '{"mixed-port":18173}'
-focus_action 10
+after_rail 4
 expect_hosts '{}'
 # Only the alternative LAN policy is focusable, directly after the port editor.
 # Selecting it previews the change; the next decision commits just that key.
-focus_action 13
+after_rail 7
 expect_hosts '{}'
-focus_action 10
+after_rail 4
 expect_hosts '{"allow-lan":false}'
-focus_action 13
+after_rail 7
 expect_hosts '{"allow-lan":false}'
-focus_action 10
+after_rail 4
 expect_hosts '{}'
 echo 'LXQt LAN: local-only preview, save and return to subscription passed.'
 # The 10 runtime editors follow reload. Save a choice, not a system lease.
-focus_action 22
+after_rail 16
 preference="$(dirname "$settings")/takeover-preference"
 [[ $(<"$preference") == system-proxy && $(stat -c %a "$preference") == 600 ]]
 expect_hosts '{}'
@@ -344,7 +361,7 @@ click_label() {
 # Tesseract can lose the entire light-on-dark label. Anchor the primary
 # button to its adjacent panel button; the file and UI checks verify the action.
 save_reviewed() {
-  click_label 校验并比较 0 106 保存并应用
+  click_label 校验并比较 0 124 保存并应用
 }
 # State captions are next to the variable profile digest and OCR is unstable.
 # Check the actual enabled bit before and after each decision instead.
@@ -352,7 +369,7 @@ expect_review() {
   expect_text MODULES SHA256 消审阅
 }
 confirm_module() {
-  click_label 消审阅 0 96 "${1:-确认保存模块}"
+  click_label 消审阅 0 110 "${1:-确认保存模块}"
 }
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
@@ -368,7 +385,7 @@ xdotool windowactivate --sync "$window"
 cmp "$managed/last-applied.yaml" default.yaml
 xdotool key alt+1
 sleep .4
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
+disconnect
 sleep 1
 xdotool key alt+4
 sleep .4
@@ -535,12 +552,12 @@ expect_text 刷新订阅 审阅已确认版
 [[ $text != *offline.test* ]]
 click_label 审阅已确认版
 expect_text SHA256 保留当前配置 CNRB
-click_label 保留当前配置 0 106 确认切换
+click_label 保留当前配置 0 138 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅
 # The first glyph of 取消移除 may merge into the button border. The suffix
 # identifies the same control; verify the adjacent destructive action on disk.
-click_label 消移除 0 96 确认移除
+click_label 消移除 0 110 确认移除
 # OCR joins the start of the receipt to the adjacent navigation button.
 # Verify its session outcome, the missing row and the actual cache removal.
 expect_text 会话未变
@@ -586,12 +603,12 @@ PY
 # Disconnect and try to remove the only restriction on this subscription.
 xdotool key alt+1
 sleep .4
-focus_action 7
+disconnect
 sleep 1
 xdotool key alt+6
 sleep .5
-focus_action 10
-focus_action 13
+after_rail 4
+after_rail 7
 xdotool mousemove --window "$window" 470 350
 for attempt in {1..12}; do
   text=$(ocr_window | tr -d '[:space:]')

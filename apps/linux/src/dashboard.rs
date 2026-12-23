@@ -10,6 +10,8 @@ use iced::widget::{column, container, row, scrollable, text, text_editor, Column
 use iced::{Element, Font, Length, Size, Task};
 #[path = "dashboard_ui.rs"]
 mod ui;
+#[path = "hub.rs"]
+mod hub;
 #[path = "profile_sync.rs"]
 mod sync;
 #[path = "feeds.rs"]
@@ -31,6 +33,15 @@ enum Page {
     Profile,
     Advanced,
     Settings,
+    Traffic,
+    Rules,
+    Dns,
+    Rewrite,
+    Mitm,
+    Subscriptions,
+    Nodes,
+    Speed,
+    Diagnostics,
 }
 
 const PAGES: [(Page, &str, &str); 6] = [
@@ -565,6 +576,14 @@ enum Message {
     ConfirmTun,
     LocalOnly,
     Page(Page),
+    WindowSize(Size),
+    InspectConnection(u64),
+    RuleOffset(usize),
+    RuleRequests(Option<usize>),
+    ReviewDisconnect,
+    DismissFallback,
+    NodeView(hub::NodeView),
+    NodeSelect(String),
     Focus(bool),
     Tick,
     Theme(Appearance),
@@ -809,6 +828,13 @@ struct Dashboard {
     sort: bool,
     expanded_group: Option<String>,
     page: Page,
+    viewport: Size,
+    rule_offset: usize,
+    rule_filter: Option<usize>,
+    disconnect_confirm: bool,
+    fallback: bool,
+    node_view: hub::NodeView,
+    selected_node: Option<String>,
     path: String,
     path_kind: Kind,
     target: String,
@@ -848,10 +874,12 @@ pub fn run(
     config: dns::Config,
     pins: Pins,
 ) -> iced::Result {
+    let size = Size::new(1160.0, 760.0);
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
+        .font(&include_bytes!("../../android/app/src/main/res/font/saira.ttf")[..])
         .default_font(CJK)
         .window(iced::window::Settings {
-            size: Size::new(1160.0, 760.0),
+            size,
             min_size: Some(Size::new(720.0, 520.0)),
             // Close requests go through Message::Quit so the system proxy is restored first.
             exit_on_close_request: false,
@@ -903,6 +931,13 @@ pub fn run(
                 tray: desktop::Tray::start(),
                 ticks: 0,
                 page: Page::Status,
+                viewport: size,
+                rule_offset: 0,
+                rule_filter: None,
+                disconnect_confirm: false,
+                fallback: false,
+                node_view: hub::NodeView::Grid,
+                selected_node: None,
                 path: path
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default(),
@@ -1194,6 +1229,8 @@ impl Dashboard {
             "tun_session": self.tun.is_some(),
             "service": self.service_state, "up": self.sample.traffic.up_bps, "down": self.sample.traffic.down_bps,
         }).to_string());
+        if !self.listener_running() { self.disconnect_confirm = false; }
+        if !self.available(self.page) { jobs.push(self.update(Message::Page(self.page))); }
         if let Some(task) = self.refresh_due_feed() { jobs.push(task); }
         Task::batch(jobs)
     }
@@ -1440,9 +1477,39 @@ impl Dashboard {
             Message::Tick => return self.tick(),
             Message::Focus(true) => return iced::widget::focus_previous(),
             Message::Focus(false) => return iced::widget::focus_next(),
-            Message::Page(page) => {
+            Message::WindowSize(size) => self.viewport = size,
+            Message::DismissFallback => self.fallback = false,
+            Message::ReviewDisconnect if self.page == Page::Status && !self.starting && self.listener_running() => {
+                self.disconnect_confirm = true;
+            }
+            Message::NodeView(view) => self.node_view = view,
+            Message::NodeSelect(node) => self.selected_node = Some(node),
+            Message::RuleRequests(filter) => {
+                let navigate = self.update(Message::Page(Page::Connections));
+                self.requests.show_live();
+                self.rule_filter = filter;
+                return navigate;
+            }
+            Message::InspectConnection(id) => {
+                let navigate = self.update(Message::Page(Page::Connections));
+                self.requests.show_live();
+                return Task::batch([navigate, self.update(Message::Trace(Some(id)))]);
+            }
+            Message::RuleOffset(offset) => {
+                self.rule_offset = offset;
+                return hub::top();
+            }
+            Message::Page(destination) => {
+                self.disconnect_confirm = false;
+                self.fallback = !self.available(destination) || (destination == Page::Subscriptions
+                    && !self.feeds.open && !self.can_choose_file());
+                let destination = if self.fallback { Page::Status } else { destination };
+                let page = if destination == Page::Subscriptions { Page::Profile } else { destination };
+                self.rule_filter = None;
                 if self.page != page {
-                    if self.page == Page::Settings { self.certificate.leave(); }
+                    self.rule_offset = 0;
+                    self.selected_node = None;
+                    if matches!(self.page, Page::Settings | Page::Mitm) { self.certificate.leave(); }
                     if self.page == Page::Connections { self.requests.leave(); }
                     if self.page == Page::Profile {
                         self.feeds.leave();
@@ -1451,17 +1518,21 @@ impl Dashboard {
                     }
                     self.rewrite.review = None;
                     if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
-                    if page == Page::Profile && !self.reading { self.refresh_session(); }
+                    if matches!(page, Page::Profile | Page::Rewrite) && !self.reading { self.refresh_session(); }
                     self.trace.clear();
                     self.pin_confirm = None;
                     if let Some(draft) = &mut self.dns_draft { draft.masked = dns_private(draft.key); }
                 }
                 self.page = page;
-                if page == Page::Settings && !self.service_busy {
-                    return self.update(Message::Service(service::Action::Status));
-                }
+                let work = match destination {
+                    Page::Settings if !self.service_busy => self.update(Message::Service(service::Action::Status)),
+                    Page::Subscriptions if !self.feeds.open => self.feed_event(feeds::Event::Open),
+                    Page::Profile if self.feeds.open => self.feed_event(feeds::Event::Close),
+                    _ => Task::none(),
+                };
+                return Task::batch([hub::top(), work]);
             }
-            Message::Certificate(event) => return self.certificate.update(event, self.page == Page::Settings),
+            Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
             Message::Feeds(event) => return self.feed_event(event),
             Message::Sync(event) => return self.sync_event(event),
@@ -1661,6 +1732,7 @@ impl Dashboard {
                 }
             }
             Message::Listener(enable) if !self.starting && enable != self.listener_running() && (!enable || self.can_start()) => {
+                self.disconnect_confirm = false;
                 self.health.reset();
                 if !enable {
                     self.stop_tun();
@@ -1672,9 +1744,7 @@ impl Dashboard {
                 if enable {
                     if let Err(error) = self.pins.check_current() {
                         self.pin_note = error;
-                        if self.page == Page::Settings { self.certificate.leave(); }
-                        self.page = Page::Routing;
-                        return Task::none();
+                        return self.update(Message::Page(Page::Routing));
                     }
                     self.rewrite = SessionRewrite::default();
                     self.expire_requests();
@@ -1845,7 +1915,7 @@ impl Dashboard {
                     self.trace = "当前连接由增强模式服务管理。".into();
                     return Task::none();
                 }
-                let report = self.runtime.trace_live(
+                let report = self.runtime.trace_live_typed(
                     &self.target,
                     self.target.parse().ok(),
                     None,
@@ -1853,7 +1923,7 @@ impl Dashboard {
                     None,
                     id,
                 );
-                self.trace = serde_json::to_string_pretty(&report).unwrap_or_default();
+                self.trace = hub::route_explanation(&report);
             }
             Message::OpenEditor(editor) if self.can_choose_file() && self.offline() => {
                 if let Some(document) = self.managed.clone() {
@@ -1877,7 +1947,7 @@ impl Dashboard {
                 }
             }
             Message::SessionRefresh if self.local_session() && !self.reading => self.refresh_session(),
-            Message::SessionReview if self.local_session() && self.can_choose_file() && self.page == Page::Profile => {
+            Message::SessionReview if self.local_session() && self.can_choose_file() && matches!(self.page, Page::Profile | Page::Rewrite) => {
                 self.refresh_session();
                 let Some(status) = &self.rewrite.status else { return Task::none(); };
                 let generation = status.generation;
@@ -1894,7 +1964,7 @@ impl Dashboard {
             Message::SessionReviewed(result) => {
                 self.reading = false;
                 self.refresh_session();
-                if self.page == Page::Profile && self.local_session() && self.can_choose_file() {
+                if matches!(self.page, Page::Profile | Page::Rewrite) && self.local_session() && self.can_choose_file() {
                     match result {
                         Ok(review) if self.rewrite.status.as_ref().is_some_and(|s| s.generation == review.generation) => {
                             self.rewrite.review = Some(review);
@@ -1905,7 +1975,7 @@ impl Dashboard {
                 }
             }
             Message::SessionCancel => self.rewrite.review = None,
-            Message::SessionConfirm(review) if self.local_session() && self.can_choose_file() && self.page == Page::Profile
+            Message::SessionConfirm(review) if self.local_session() && self.can_choose_file() && matches!(self.page, Page::Profile | Page::Rewrite)
                 && self.rewrite.review.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &review)) => {
                 self.rewrite.review = None;
                 self.rewrite.note = "正在加载本次重写…";
@@ -2430,8 +2500,7 @@ impl Dashboard {
             }
             Message::ProbeUrl(url) => self.probe_url = url,
             Message::ExitUrl(url) => self.exit_url = url,
-            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing && !self.reading
-                && !self.pins.blocked() && self.pin_confirm.is_none() => {
+            Message::Probe(node) if self.can_probe_node() => {
                 self.probing = true;
                 let nodes: Vec<_> = node
                     .map(|n| vec![n])
@@ -2496,6 +2565,7 @@ impl Dashboard {
                 self.stop_tun();
                 self.enable_system_proxy();
             }
+            Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
             Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
             Message::ProxyReadback(check, matches) if self.proxy_check.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &check)) => {
                 self.proxy_check = None;
@@ -2516,95 +2586,6 @@ impl Dashboard {
         Task::none()
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let command = container(
-            row![
-                column![
-                    ui::command_label("LOCAL PROXY"),
-                    title("ClashNext", 21).color(ui::COMMAND_INK)
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                text(self.sample.engine.as_str())
-                    .size(13)
-                    .color(ui::COMMAND_INK)
-            ]
-            .align_y(iced::Alignment::Center),
-        )
-        .width(Length::Fill)
-        .center_y(58)
-        .padding([6, 18])
-        .style(ui::command);
-
-        // Keep tray and screenshot indices independent of the visual order.
-        let mut nav = column![].spacing(6).padding(10).width(180);
-        for (index, group) in [
-            (0, "RUN / 运行"),
-            (2, ""),
-            (1, "ROUTING / 路由"),
-            (3, "PROFILES / 配置"),
-            (4, "TOOLS / 工具"),
-            (5, ""),
-        ] {
-            let (page, english, chinese) = PAGES[index];
-            if !group.is_empty() {
-                nav = nav.push(ui::command_label(group));
-            }
-            nav = nav.push(ui::destination(
-                english,
-                chinese,
-                self.page == page,
-                Message::Page(page),
-            ));
-        }
-        let rail = container(scrollable(nav))
-            .width(184)
-            .height(Length::Fill)
-            .style(ui::command);
-        let (_, english, chinese) = PAGES
-            .iter()
-            .find(|(page, _, _)| *page == self.page)
-            .unwrap();
-        let page = match self.page {
-            Page::Status => self.status(),
-            Page::Routing => self.routing(),
-            Page::Connections => self.connections(),
-            Page::Profile => self.profile(),
-            Page::Settings => self.service(),
-            Page::Advanced => self.advanced(),
-        };
-        let body = scrollable(
-            column![heading(english, chinese, 32), page]
-                .spacing(16)
-                .padding(20),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let traffic = &self.sample.traffic;
-        let scope = self.takeover_scope();
-        let toolbar = row![
-            self.mode_controls(),
-            action("工具", Tone::Panel, Some(Message::Page(Page::Advanced))),
-            text(format!(
-                "{} │ {}\n↑ {} B/s  ↓ {} B/s",
-                self.connection_state(), scope, traffic.up_bps, traffic.down_bps
-            ))
-            .size(13)
-            .width(Length::Fill),
-            self.theme_controls(),
-        ]
-        .spacing(8)
-        .padding([6, 10])
-        .align_y(iced::Alignment::Center);
-        let toolbar = container(toolbar).width(Length::Fill).style(ui::command);
-        container(column![command, row![rail, body].height(Length::Fill), toolbar])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(ui::surface)
-            .into()
-    }
-
     fn connection_state(&self) -> &'static str {
         if self.starting && matches!(self.listener.state.has_changed(), Ok(false)) {
             return if self.listener_running() { "正在断开" } else { "正在连接" };
@@ -2617,173 +2598,23 @@ impl Dashboard {
         }
     }
 
-    fn status(&self) -> Column<'_, Message> {
-        let s = &self.sample;
-        let traffic = &s.traffic;
-        let running = self.listener_running();
-        let failed = self.listener.state.borrow().is_err();
-        let state = self.connection_state();
-        let mode = s.mode.to_ascii_uppercase();
-        let route_summary = s
-            .connections
-            .iter()
-            .max_by_key(|c| c.started_unix_ms)
-            .filter(|c| !c.chains.is_empty())
-            .map(|c| format!("最近活动连接的路由 / {}", c.chains.join(" → ")))
-            .unwrap_or_else(|| "有活动连接时将在此显示最近的路由。".to_owned());
-        let core = panel(column![
-            row![
-                column![
-                    heading("RUNTIME", state, 28),
-                    caption(self.listener_label())
-                ]
-                .spacing(6)
-                .width(Length::Fill),
-                action(
-                    if running {
-                        "断开"
-                    } else if failed {
-                        "重试"
-                    } else {
-                        "连接"
-                    },
-                    Tone::Primary,
-                    (!self.starting && (running || self.can_start())).then_some(Message::Listener(!running))
-                )
-            ]
-            .spacing(12)
-            .align_y(iced::Alignment::Center),
-            record(
-                row![
-                    column![caption("路由模式"), figure(mode).size(26)]
-                        .width(Length::FillPortion(2)),
-                    column![
-                        caption("活动连接"),
-                        figure(s.counts.active_connections.to_string()).size(26)
-                    ]
-                    .width(Length::Fill),
-                    column![caption("规则"), figure(s.rule_count.to_string()).size(26)]
-                        .width(Length::Fill),
-                ]
-                .spacing(10)
-            ),
-            caption(format!("已保存 / {}   {}", self.saved_mode(), self.mode_note)),
-            column![].push_maybe(self.pins.blocked().then(|| row![
-                caption(pins::INVALID).width(Length::Fill),
-                action("处理手选", Tone::Primary, Some(Message::Page(Page::Routing))),
-            ].spacing(8))),
-            caption(route_summary),
-        ]);
-
-        let flow = panel(column![
-            heading("THROUGHPUT", "实时速率", 20),
-            figure(format!(
-                "↑ {} B/s / ↓ {} B/s",
-                traffic.up_bps, traffic.down_bps
-            ))
-            .size(24),
-            if traffic.history.len() < 2 {
-                empty("有足够的采样后将在此显示速率。")
-            } else {
-                record(
-                    column![
-                        caption("上传"),
-                        figure(spark(traffic.history.iter().map(|p| p.up_bps))),
-                        caption("下载"),
-                        figure(spark(traffic.history.iter().map(|p| p.down_bps))),
-                    ]
-                    .spacing(4),
-                )
-            },
-            caption(format!(
-                "已上传 {} B / 已下载 {} B",
-                traffic.bytes_uploaded, traffic.bytes_downloaded
-            ))
-        ]);
-        let takeover = self.takeover_panel();
-
-        let mut route = column![
-            heading("POLICY GROUPS", "快捷策略组", 20),
-            caption(format!(
-                "CNRB 映像 {} B",
-                self.runtime.rules().as_cnrb_bytes().len()
-            )),
-        ]
-        .spacing(8);
-        for group in s
-            .group_order
-            .iter()
-            .filter_map(|name| s.groups.get(name))
-            .take(3)
-        {
-            route = route.push(record(text(format!("{}  →  {}", group.name, group.now))));
-        }
-        if s.group_order.is_empty() {
-            route = route.push(empty("加载包含策略组的配置后将在此显示当前选择。"));
-        }
-        route = route.push(action(
-            "查看策略组 →",
-            Tone::Panel,
-            Some(Message::Page(Page::Routing)),
-        ));
-
-        let latest = s
-            .nodes
-            .values()
-            .filter_map(|node| node.exit_observation.as_ref().map(|obs| (node, obs)))
-            .max_by_key(|(_, obs)| obs.observed_unix_ms);
-        let exit = panel(column![
-            heading("OBSERVED EXIT", "最近观测出口", 20),
-            if let Some((node, obs)) = latest {
-                record(
-                    column![
-                        figure(obs.exit_ip.as_str()),
-                        caption(format!(
-                            "{} / ASN {}",
-                            node.name,
-                            obs.asn.as_deref().unwrap_or("未知")
-                        ))
-                    ]
-                    .spacing(4),
-                )
-            } else {
-                empty("测量节点出口后将在此显示观测结果。")
-            }
-        ]);
-        column![
-            core,
-            row![
-                container(flow).width(Length::FillPortion(3)),
-                container(takeover).width(Length::FillPortion(2))
-            ]
-            .spacing(12),
-            row![
-                container(panel(route)).width(Length::FillPortion(3)),
-                container(exit).width(Length::FillPortion(2))
-            ]
-            .spacing(12),
-        ]
-        .spacing(12)
-    }
-
     fn listener_running(&self) -> bool {
         matches!(&*self.listener.state.borrow(), Ok(Some(_)))
     }
 
-    fn mode_controls(&self) -> Element<'_, Message> {
-        let s = &self.sample;
+    fn mode_controls(&self, dock: bool) -> Element<'_, Message> {
         let ready = self.can_save_mode();
         let mode = |label, key, choice| {
             let message = if self.tun.is_some() { Message::TemporaryMode(choice) }
                 else { Message::EditMode(ModeEdit::Save(Some(choice))) };
-            action(label, Tone::PanelChoice(s.mode == key), ready.then_some(message))
+            ui::segment(label, self.sample.mode == key, ready.then_some(message), dock)
         };
         row![
             mode("规则", "rule", RoutingMode::Rule),
             mode("全局", "global", RoutingMode::Global),
             mode("直连", "direct", RoutingMode::Direct)
         ]
-        .spacing(4)
+        .spacing(if dock { 0 } else { 4 })
         .into()
     }
 
@@ -2833,7 +2664,7 @@ impl Dashboard {
             heading("ROUTING MODE", "路由模式", 20),
             caption(format!("当前 / {}   已保存 / {}", s.mode, self.saved_mode())),
             caption(if self.tun.is_some() { "临时切换" } else { "保存并应用" }),
-            self.mode_controls(),
+            self.mode_controls(false),
         ].spacing(10);
         let save = |label: &'static str, mode| action(label, Tone::Panel,
             ready.then_some(Message::EditMode(ModeEdit::Save(mode))));
@@ -2850,8 +2681,8 @@ impl Dashboard {
             action("撤销", Tone::Panel, self.mode_undo.filter(|_| ready).map(Message::EditMode)),
         ].spacing(6));
         if !self.mode_note.is_empty() { groups = groups.push(caption(self.mode_note)); }
-        groups = groups.push(heading("POLICY GROUPS", "策略组", 20))
-            .push(self.pin_actions(&self.pins, false));
+        let tools = groups.push(heading("POLICY GROUPS", "策略组", 20));
+        let mut groups = column![self.pin_actions(&self.pins, false)].spacing(10);
         if s.group_order.is_empty() {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
         }
@@ -2902,8 +2733,17 @@ impl Dashboard {
             }
         }
 
-        let can_probe = self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
-            && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading;
+        self.policy_columns(self.policy_pane("groups", tools, groups), self.measurements())
+    }
+
+    fn can_probe_node(&self) -> bool {
+        self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
+            && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading
+    }
+
+    fn measurements(&self) -> Element<'_, Message> {
+        let s = &self.sample;
+        let can_probe = self.can_probe_node();
         let probe_all = (can_probe && !s.nodes.is_empty()).then_some(Message::Probe(None));
         let mut measurements = column![
             heading("NODE MEASUREMENTS", "节点测量", 20),
@@ -2935,6 +2775,8 @@ impl Dashboard {
         if !self.routing_note.is_empty() {
             measurements = measurements.push(caption(&self.routing_note));
         }
+        let tools = measurements;
+        let mut measurements = column![].spacing(8);
         let query = self.search.to_lowercase();
         let mut nodes: Vec<_> = s
             .nodes
@@ -2992,7 +2834,7 @@ impl Dashboard {
                 .align_y(iced::Alignment::Center),
             ));
         }
-        column![panel(groups), panel(measurements)].spacing(12)
+        self.policy_pane("measurements", tools, measurements)
     }
 
     fn live_connections(&self) -> Column<'_, Message> {
@@ -3001,10 +2843,15 @@ impl Dashboard {
             caption("已有连接沿用建立时出口")
         ]
         .spacing(8);
-        if self.sample.connections.is_empty() {
-            sessions = sessions.push(empty("有活动连接时将在此显示连接记录。"));
+        if let Some(index) = self.rule_filter {
+            sessions = sessions.push(row![title(format!("规则 No.{:02} │ 活动连接", index+1), 14),
+                action("清除筛选", Tone::Panel, Some(Message::RuleRequests(None)))].spacing(8));
         }
-        for c in &self.sample.connections {
+        let mut live = self.sample.connections.iter().filter(|c| self.rule_filter.is_none() || c.rule_index == self.rule_filter).peekable();
+        if live.peek().is_none() {
+            sessions = sessions.push(empty("当前没有匹配的活动连接。"));
+        }
+        for c in live {
             sessions = sessions.push(record(
                 row![
                     column![
@@ -3026,19 +2873,14 @@ impl Dashboard {
                 .align_y(iced::Alignment::Center),
             ));
         }
-        column![row![
-            container(panel(sessions)).width(Length::FillPortion(3)),
-            container(panel(column![
+        self.pair("sessions", panel(sessions), "route-details", panel(column![
                 heading("ROUTE DETAILS", "路由详情", 20),
                 if self.trace.is_empty() {
                     empty("选择活动连接以查看路由详情。")
                 } else {
                     record(mono(&self.trace))
                 }
-            ]))
-            .width(Length::FillPortion(2)),
-        ]
-        .spacing(12)]
+            ]), self.viewport.height - 250.0)
     }
 
     fn draft_settings(&self) -> Element<'_, Message> {
@@ -3486,7 +3328,6 @@ impl Dashboard {
                     .map(|ip| ip.to_string()),
             });
         let trace = (!self.target.is_empty()).then_some(Message::Trace(None));
-        let check = (!self.checking && !self.path.is_empty()).then_some(Message::Doctor);
         column![
             panel(column![
                 heading("ROUTE SIMULATION", "路由模拟", 20),
@@ -3504,7 +3345,14 @@ impl Dashboard {
                 record(caption(format!("本地 Fake-IP 映射 / {}", mapping.as_deref().unwrap_or("无匹配")))),
             ]),
             self.query_panel(),
-            panel(column![
+            self.doctor_panel(),
+        ]
+        .spacing(12)
+    }
+
+    fn doctor_panel(&self) -> Element<'_, Message> {
+        let check = (!self.checking && !self.path.is_empty()).then_some(Message::Doctor);
+        panel(column![
                 heading("PROFILE CHECK", "配置体检", 20),
                 caption("本地配置文件路径"),
                 ui::with_submit(
@@ -3524,9 +3372,7 @@ impl Dashboard {
                 } else {
                     record(mono(&self.doctor))
                 },
-            ]),
-        ]
-        .spacing(12)
+            ])
     }
 
     fn takeover_panel(&self) -> Element<'_, Message> {
@@ -3557,12 +3403,14 @@ impl Dashboard {
             heading("TAKEOVER", "接管方式", 20),
             row![local, system].spacing(8),
             caption(scope),
+            caption("仅本地端口 │ 只转发手动填入监听地址的应用。系统代理 │ 仅支持桌面代理设置的应用，确认后生效。"),
             caption(format!("TUN {} / DNS {} / 偏好：{}（不自动启用）", enabled(self.sample.takeover.tun_active),
                 enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
         if tun_client::installed() {
             body = body.push(action("增强模式", Tone::PanelChoice(active == "增强模式"),
-                self.can_request_tun().then_some(Message::RequestTun)));
+                self.can_request_tun().then_some(Message::RequestTun)))
+                .push(caption("范围：当前用户 IPv4、IPv6 和直接发送的 DNS；系统服务代查不在范围内。确认后会先恢复系统代理。"));
         }
         if self.tun_confirm {
             body = body.push(caption(format!("将当前配置交给本机服务，MTU {}。接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。", self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
@@ -3586,20 +3434,16 @@ impl Dashboard {
         }
         panel(body).into()
     }
-    fn theme_controls(&self) -> Element<'_, Message> {
+    fn theme_controls(&self, dock: bool) -> Element<'_, Message> {
         let theme = |label, choice| {
-            action(
-                label,
-                Tone::PanelChoice(self.appearance == choice),
-                Some(Message::Theme(choice)),
-            )
+            ui::segment(label, self.appearance == choice, Some(Message::Theme(choice)), dock)
         };
         row![
-            theme("跟随系统", Appearance::System),
             theme("浅色", Appearance::Light),
-            theme("深色", Appearance::Dark)
+            theme("深色", Appearance::Dark),
+            theme("跟随系统", Appearance::System)
         ]
-        .spacing(4)
+        .spacing(if dock { 0 } else { 4 })
         .into()
     }
 
@@ -3736,7 +3580,7 @@ impl Dashboard {
         column![
             panel(column![
                 heading("APPEARANCE", "外观", 20),
-                self.theme_controls(),
+                self.theme_controls(false),
                 caption(self.appearance_note),
             ]),
             self.takeover_panel(),
@@ -4092,6 +3936,7 @@ fn subscriptions() -> iced::Subscription<Message> {
         iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         iced::window::close_requests().map(|_| Message::Quit),
         iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowSize(size)),
             iced::Event::Window(iced::window::Event::Focused) => Some(Message::Feeds(feeds::Event::Focus(true))),
             iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Feeds(feeds::Event::Focus(false))),
             _ => None,
@@ -4145,5 +3990,5 @@ fn mono<'a>(value: impl Into<std::borrow::Cow<'a, str>>) -> iced::widget::Text<'
 fn ms(sample: Option<u64>) -> String {
     sample
         .map(|ms| format!("{ms} ms"))
-        .unwrap_or_else(|| "未测量".into())
+        .unwrap_or_else(|| "未采样".into())
 }

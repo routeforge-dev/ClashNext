@@ -141,6 +141,10 @@ impl State {
         *self = Self { epoch: self.epoch.wrapping_add(1), shown: self.shown, ..Self::default() };
     }
 
+    pub(super) fn show_live(&mut self) {
+        self.leave();
+        self.shown = false;
+    }
     pub(super) fn leave(&mut self) {
         if self.reviewing { self.reset(); }
     }

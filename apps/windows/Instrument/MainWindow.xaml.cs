@@ -35,13 +35,14 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        BuildConsole();
         ClearRequests();
         DnsName.TextChanging += (_, _) => ResetDnsQuery();
         DnsKind.SelectionChanged += (_, _) => ResetDnsQuery();
         AppWindow.Resize(new SizeInt32(1160, 820));
         Modes.ItemsSource = new[] { "rule", "global", "direct" };
         tray = new(this);
-        LoadTheme(); LoadTakeover(); ((RadioButton)Nav.Children[0]).IsChecked = true;
+        LoadTheme(); LoadTakeover(); destinations["overview"].IsChecked = true;
         ownedIcon = ExtractApplicationIcon();
         icon = new Forms.NotifyIcon { Icon = ownedIcon ?? System.Drawing.SystemIcons.Application, Text = "ClashNext / Local proxy", Visible = true };
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
@@ -250,8 +251,22 @@ public sealed partial class MainWindow : Window
     // is 系统代理, asks once before handing the WinINet proxy to it.
     internal async void ToggleRuntime(object sender, RoutedEventArgs e) => await Action(async () =>
     {
-        if (hadRuntime) await StopConnection();
-        else await StartConnection();
+        connectionPhase = hadRuntime ? "正在断开" : "正在连接";
+        PaintControls();
+        try
+        {
+            if (hadRuntime) await StopConnection();
+            else await StartConnection();
+        }
+        finally
+        {
+            connectionPhase = null;
+            if (runtime.Running)
+            {
+                if (sample != null) PaintListener(sample);
+                else Status.Text = "快照不可用";
+            }
+        }
     });
     private async Task StopConnection()
     {
@@ -282,7 +297,7 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "启用系统代理", CloseButtonText = "仅本地端口", DefaultButton = ContentDialogButton.Close };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) { await runtime.Snapshot(); await guard.Enable(runtime); }
     }
-    private string? connectionFailure;
+    private string? connectionFailure, connectionPhase;
     private string? tunReason = "尚未检查";
     private async Task ProbeTun() => tunReason = await Task.Run(() => Runtime.TunUnavailable());
     internal bool CanToggleProxy => !busy && !smoke && !runtime.TunActive;
@@ -381,20 +396,25 @@ public sealed partial class MainWindow : Window
         }
         finally { Paint(); }
     }
+    private void PaintListener(JsonObject reading) =>
+        Status.Text = $"监听中 / {runtime.Listener} / {DateTimeOffset.FromUnixTimeMilliseconds((long)reading["sampled_unix_ms"]!).ToLocalTime():HH:mm:ss}";
+
     private void Paint()
     {
         var s = sample;
         if (s != null)
-            Status.Text = $"监听中 / {runtime.Listener} / {DateTimeOffset.FromUnixTimeMilliseconds((long)s["sampled_unix_ms"]!).ToLocalTime():HH:mm:ss}";
+            PaintListener(s);
         else if (runtime.Running)
             Status.Text = "快照不可用";
         HeroMode.Text = ((string?)s?["mode"])?.ToUpperInvariant() ?? "—";
-        HeroConnections.Text = Number(s?["counts"]?["active_connections"]);
-        HeroRules.Text = Number(s?["rule_count"]);
+        HeroConnections.Text = ReadingOf(s?["counts"]?["active_connections"]);
+        HeroRules.Text = ReadingOf(s?["rule_count"]);
         var chains = s?["connections"]?.AsArray().OrderByDescending(c => (ulong?)c?["started_unix_ms"]).FirstOrDefault()?["chains"]?.AsArray();
         Chain.Text = chains is { Count: > 0 } ? "最近活动连接的路由 / " + string.Join(" → ", chains.Select(n => Alias((string?)n, "Node"))) : "有活动连接时将在此显示最近的路由。";
-        Traffic.Text = $"↑ {Number(s?["traffic"]?["up_bps"])} B/s / ↓ {Number(s?["traffic"]?["down_bps"])} B/s";
-        Totals.Text = $"已上传 {Number(s?["traffic"]?["bytes_uploaded"])} B / 已下载 {Number(s?["traffic"]?["bytes_downloaded"])} B";
+        UpRate.Text = RateOf(s?["traffic"]?["up_bps"]);
+        DownRate.Text = RateOf(s?["traffic"]?["down_bps"]);
+        Traffic.Text = $"↑ {UpRate.Text} / ↓ {DownRate.Text}";
+        Totals.Text = s == null ? "本次流量未采样" : $"已上传 {Number(s["traffic"]?["bytes_uploaded"])} B / 已下载 {Number(s["traffic"]?["bytes_downloaded"])} B";
         if (!Modes.IsDropDownOpen && Modes.SelectedItem == null && s != null) Modes.SelectedItem = (string?)s["mode"];
         var groups = s?["group_order"]?.AsArray().Select(n => (string)n!).ToArray() ?? Array.Empty<string>();
         if (!groups.SequenceEqual(Groups.Items.OfType<Choice>().Select(c => c.Key)))
@@ -417,14 +437,16 @@ public sealed partial class MainWindow : Window
         var node = current == null ? null : sample?["nodes"]?[current];
         Metrics.Text = $"已选 {Alias(current, "Node")} · 握手 {Number(node?["handshake_rtt_ms"])} ms · 端到端 {Number(node?["probe_rtt_ms"])} ms · EWMA {Number(node?["ewma_rtt_ms"])} ms";
         ExitReading.Text = EndpointObservation(node);
+        PathSummary.Text = "网络路径 │ " + PathReading(node?["path"]);
     }
     private void PaintControls()
     {
         bool live = runtime.Running, owned = guard.Active, pending = !smoke && GuardClient.Pending;
         if (!live)
             Status.Text = profilePath == null ? "请选择配置文件后连接。" : "配置已就绪，可以连接。";
-        Run.Content = connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开" : "连接";
-        if (connectionFailure != null && !hadRuntime) Status.Text = "连接失败：" + connectionFailure;
+        if (connectionPhase != null) Status.Text = connectionPhase + "…";
+        Run.Content = connectionPhase != null ? connectionPhase + "…" : connectionFailure != null && !hadRuntime ? "重试连接" : hadRuntime ? "断开连接" : "连接";
+        if (connectionFailure != null && !hadRuntime && connectionPhase == null) Status.Text = "连接失败：" + connectionFailure;
         Run.IsEnabled = !busy && profilePath != null; Pick.IsEnabled = OpenSample.IsEnabled = !busy && !hadRuntime; EditCopy.IsEnabled = !busy && !hadRuntime && profilePath != null; Doctor.IsEnabled = !busy && profilePath != null; OverridePort.IsEnabled = !busy && !hadRuntime;
         Port.IsEnabled = OverridePort.IsEnabled && OverridePort.IsChecked == true;
         Install.IsEnabled = !busy && profilePath != null && !hadRuntime;
@@ -437,7 +459,7 @@ public sealed partial class MainWindow : Window
         SaveMemberButton.IsEnabled = ApplyMember.IsEnabled && runtime.CanSaveSelection;
         ClearMembersButton.IsEnabled = !busy && !hadRuntime && !runtime.Running && selections != null;
         PaintModeControls();
-        Probe.IsEnabled = !busy && sample != null && GroupNodes().Length > 0;
+        UpdateProbeButton();
         if (dnsReady)
         {
             PaintDns();
@@ -461,13 +483,23 @@ public sealed partial class MainWindow : Window
         Integration.Text = runtime.TunActive && runtime.Tun is { } tun ? $"双栈 / IF {tun.Index} · 收 {tun.Received} · 发 {tun.Sent} · 丢 {tun.Dropped} 包" :
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         if (!runtime.TunActive && reviewedDns?.TunBlock is string reason) Integration.Text += "\n" + reason;
-        string state = live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接";
+        string state = connectionPhase ?? (live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
         string scope = runtime.TunActive ? "TUN / 双栈" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
         if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
+        CoreState.Text = $"{state} │ {scope}";
+        ActiveProfile.Text = profilePath == null ? "导入配置" : adoptedSubscription == null ? (managedBase != null ? "托管配置" : "本地配置") : $"订阅 {adoptedSubscription.Current.Number}";
+        ProfileRuntime.Text = live ? "本地核心运行中" : "本地核心已停止";
+        SetWing("subscriptions", subscriptions.Count.ToString("N0"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(Run, state);
         icon.Text = $"ClashNext / {state} / {scope}";
         QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text} │ {SavedModeLabel}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
         foreach (var button in QuickModes.Children.OfType<Button>())
-            button.IsEnabled = ApplyMode.IsEnabled && (string)button.Tag != (string?)sample?["mode"];
+        {
+            bool selected = (string)button.Tag == (string?)sample?["mode"];
+            button.IsEnabled = ApplyMode.IsEnabled && !selected;
+            button.Style = (Style)Application.Current.Resources[selected ? "DockCurrent" : "DockAction"];
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(button, selected ? "当前模式" : "");
+        }
         var group = Groups.SelectedItem as Choice;
         var member = group == null ? null : (string?)sample?["groups"]?[group.Key]?["now"];
         tray.Routing((string?)sample?["mode"], group?.Key, Members.Items.OfType<Choice>().Take(8).Select(c => (c.Key, c.Label)).ToArray(), !busy && sample != null);
@@ -680,7 +712,14 @@ public sealed partial class MainWindow : Window
         finally { DnsName.IsReadOnly = false; DnsKind.IsEnabled = true; }
     });
     private async void TraceTarget(object sender, RoutedEventArgs e) => await Action(async () =>
-    { Route.Text = "正在查询"; Route.Text = Presentation.Trace(await runtime.Trace(Target.Text.Trim())); });
+    {
+        Route.Text = "正在查询";
+        TracePath.Text = "未探测";
+        var result = await runtime.Trace(Target.Text.Trim());
+        Route.Text = Presentation.Trace(result);
+        var leaf = result["outbound_chain"]?.AsArray().Select(h => (string?)h?["node"]).FirstOrDefault(n => n != null && sample?["nodes"]?[n] != null);
+        if (leaf != null) TracePath.Text = PathReading(sample?["nodes"]?[leaf]?["path"], details: true);
+    });
     private void ShowTray(object sender, RoutedEventArgs e) { AppWindow.Hide(); tray.ShowAtTray(); }
     internal async Task Quit()
     {

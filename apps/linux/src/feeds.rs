@@ -90,6 +90,7 @@ impl State {
         self.removing = None;
     }
 
+    pub(super) fn count(&self) -> usize { self.entries.len() }
     pub fn active(&self, pins: &Pins) -> bool { self.current.as_ref() == Some(&pins.scope) }
     pub fn cancel_review(&mut self) {
         if self.review.take().is_some() { self.note = ""; }

@@ -13,6 +13,7 @@
           <SolidColorBrush x:Key="InkBrush" Color="#1E2027"/>
           <SolidColorBrush x:Key="MutedBrush" Color="#5E5A60"/>
           <SolidColorBrush x:Key="AccentBrush" Color="#E5DF19"/>
+          <SolidColorBrush x:Key="CapsuleLineBrush" Color="#33353D"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="#161616"/>
           <SolidColorBrush x:Key="CommandBrush" Color="#33353D"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="#ECEDEF"/>
@@ -26,6 +27,7 @@
           <SolidColorBrush x:Key="InkBrush" Color="#ECEDEF"/>
           <SolidColorBrush x:Key="MutedBrush" Color="#A9ADB8"/>
           <SolidColorBrush x:Key="AccentBrush" Color="#D6D119"/>
+          <SolidColorBrush x:Key="CapsuleLineBrush" Color="#A9ADB8"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="#161616"/>
           <SolidColorBrush x:Key="CommandBrush" Color="#2C2F3B"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="#ECEDEF"/>
@@ -39,17 +41,208 @@
           <SolidColorBrush x:Key="InkBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="MutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="AccentBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+          <SolidColorBrush x:Key="CapsuleLineBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
           <SolidColorBrush x:Key="CommandBrush" Color="{ThemeResource SystemColorWindowColor}"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="CommandChipBrush" Color="{ThemeResource SystemColorWindowColor}"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
+      <FontFamily x:Key="HubFont">ms-appx:///Fonts/Saira.ttf#Saira</FontFamily>
+      <Style x:Key="HubNumber" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
+        <Setter Property="FontWeight" Value="ExtraBold"/>
+        <Setter Property="FontSize" Value="28"/>
+        <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
+        <Setter Property="CharacterSpacing" Value="25"/>
+      </Style>
+      <Style x:Key="HubPanel" TargetType="Grid">
+        <Setter Property="Background" Value="{ThemeResource PlaneBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource LineBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="16,0,16,14"/>
+        <Setter Property="RowSpacing" Value="10"/>
+      </Style>
+      <Style x:Key="HubHead" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
+        <Setter Property="FontSize" Value="16"/>
+        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+        <Setter Property="Margin" Value="0,12,0,8"/>
+      </Style>
+      <Style x:Key="HubTab" TargetType="Border">
+        <Setter Property="Width" Value="88"/>
+        <Setter Property="Height" Value="4"/>
+        <Setter Property="Background" Value="{ThemeResource InkBrush}"/>
+        <Setter Property="Margin" Value="-16,0,0,0"/>
+        <Setter Property="HorizontalAlignment" Value="Left"/>
+        <Setter Property="VerticalAlignment" Value="Top"/>
+      </Style>
+      <Style x:Key="RatePill" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource CommandBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CapsuleLineBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="28"/>
+        <Setter Property="Padding" Value="15,5"/>
+        <Setter Property="MinWidth" Value="134"/>
+      </Style>
+      <Style x:Key="RateText" TargetType="TextBlock" BasedOn="{StaticResource HubNumber}">
+        <Setter Property="FontSize" Value="19"/>
+        <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
+      </Style>
+      <Style x:Key="HubWord" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="44"/>
+        <Setter Property="FontWeight" Value="Black"/>
+        <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
+        <Setter Property="LineHeight" Value="49"/>
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+      </Style>
+      <Style x:Key="Wing" TargetType="Button">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Padding" Value="22,9"/>
+        <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
+        <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Grid Background="Transparent">
+                <VisualStateManager.VisualStateGroups>
+                  <VisualStateGroup x:Name="CommonStates">
+                    <VisualState x:Name="Normal"/>
+                    <VisualState x:Name="PointerOver"><VisualState.Setters>
+                      <Setter Target="WingFace.Fill" Value="{ThemeResource AccentBrush}"/>
+                      <Setter Target="WingFace.Stroke" Value="{ThemeResource OnAccentBrush}"/>
+                      <Setter Target="WingLabel.Foreground" Value="{ThemeResource OnAccentBrush}"/>
+                    </VisualState.Setters></VisualState>
+                    <VisualState x:Name="Pressed"><VisualState.Setters>
+                      <Setter Target="WingFace.Fill" Value="{ThemeResource ChipBrush}"/>
+                    </VisualState.Setters></VisualState>
+                  </VisualStateGroup>
+                </VisualStateManager.VisualStateGroups>
+                <Path x:Name="WingFace" Data="M16,0 H320 L304,76 H0 Z" Stretch="Fill" StrokeThickness="1.5" Fill="{ThemeResource PlaneBrush}"/>
+                <ContentPresenter x:Name="WingLabel" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                  Padding="{TemplateBinding Padding}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"/>
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="RailItem" TargetType="RadioButton">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="MinHeight" Value="38"/>
+        <Setter Property="Padding" Value="11,5"/>
+        <Setter Property="HorizontalContentAlignment" Value="Left"/>
+        <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        <Setter Property="FocusVisualMargin" Value="-3"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="RadioButton">
+              <Grid Background="Transparent" BorderBrush="{ThemeResource LineBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                <VisualStateManager.VisualStateGroups>
+                  <VisualStateGroup x:Name="CommonStates">
+                    <VisualState x:Name="Normal"/>
+                    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="RailHover.Background" Value="{ThemeResource ChipBrush}"/></VisualState.Setters></VisualState>
+                    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="RailHover.Background" Value="{ThemeResource LineBrush}"/></VisualState.Setters></VisualState>
+                  </VisualStateGroup>
+                  <VisualStateGroup x:Name="CheckStates">
+                    <VisualState x:Name="Unchecked"/>
+                    <VisualState x:Name="Checked"><VisualState.Setters>
+                      <Setter Target="RailActive.Visibility" Value="Visible"/>
+                      <Setter Target="RailLabel.Foreground" Value="{ThemeResource OnAccentBrush}"/>
+                      <Setter Target="RailLabel.FontWeight" Value="Bold"/>
+                    </VisualState.Setters></VisualState>
+                  </VisualStateGroup>
+                </VisualStateManager.VisualStateGroups>
+                <Border x:Name="RailHover"/>
+                <Grid x:Name="RailActive" Visibility="Collapsed">
+                  <Border Margin="2,2,0,0" Background="{ThemeResource OnAccentBrush}"/>
+                  <Border Margin="0,0,2,2" Background="{ThemeResource AccentBrush}" BorderBrush="{ThemeResource OnAccentBrush}" BorderThickness="1.5"/>
+                  <Path Data="M0,36 Q46,-14 80,20 T150,2 M0,30 Q46,-20 80,14 T150,-4 M0,42 Q46,-8 80,26 T150,8" Stretch="Fill" Opacity="0.1" Stroke="{ThemeResource OnAccentBrush}"/>
+                </Grid>
+                <ContentPresenter x:Name="RailLabel" Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}" Foreground="{ThemeResource InkBrush}"
+                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="Center"/>
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <ControlTemplate x:Key="DockSegment" TargetType="ContentControl">
+        <Grid Background="{TemplateBinding Background}">
+          <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal"/>
+              <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="DockHover.Opacity" Value="0.12"/></VisualState.Setters></VisualState>
+              <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="DockHover.Opacity" Value="0.32"/></VisualState.Setters></VisualState>
+              <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="DockLabel.Opacity" Value="0.72"/></VisualState.Setters></VisualState>
+            </VisualStateGroup>
+            <VisualStateGroup x:Name="CheckStates">
+              <VisualState x:Name="Unchecked"/>
+              <VisualState x:Name="Checked"><VisualState.Setters>
+                <Setter Target="DockLabel.Background" Value="{ThemeResource CommandInkBrush}"/>
+                <Setter Target="DockLabel.Foreground" Value="{ThemeResource CommandChipBrush}"/>
+              </VisualState.Setters></VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          <Border x:Name="DockHover" Background="{ThemeResource CommandInkBrush}" Opacity="0"/>
+          <ContentPresenter x:Name="DockLabel" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" Padding="{TemplateBinding Padding}"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+        </Grid>
+      </ControlTemplate>
+      <Style x:Key="DockAction" TargetType="Button">
+        <Setter Property="Template" Value="{StaticResource DockSegment}"/>
+        <Setter Property="Background" Value="{ThemeResource CommandChipBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
+        <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="Padding" Value="9,4"/>
+        <Setter Property="FontSize" Value="13"/>
+      </Style>
+      <Style x:Key="DockCurrent" TargetType="Button" BasedOn="{StaticResource DockAction}">
+        <Setter Property="Foreground" Value="{ThemeResource CommandChipBrush}"/>
+        <Setter Property="Background" Value="{ThemeResource CommandInkBrush}"/>
+        <Setter Property="FontWeight" Value="Bold"/>
+      </Style>
+      <Style x:Key="DockTheme" TargetType="RadioButton">
+        <Setter Property="Template" Value="{StaticResource DockSegment}"/>
+        <Setter Property="Background" Value="{ThemeResource CommandChipBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
+        <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Padding" Value="9,4"/>
+        <Setter Property="FontSize" Value="13"/>
+      </Style>
+      <Style x:Key="HubLink" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{ThemeResource MutedBrush}"/>
+        <Setter Property="Padding" Value="6,4"/>
+        <Setter Property="FontSize" Value="13"/>
+      </Style>
+      <DataTemplate x:Key="icon-overview"><Path Data="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-requests"><Path Data="M3 7h18l-4 -4M21 17H3l4 4" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-traffic"><Path Data="M3 20h18M6 16v-5m6 5V3m6 13V7" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-policies"><Path Data="M4 21V10L11 3M4 10l7 7M6 3h5v5m-5 9h5v-5M15 4h6M15 17h6" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-rules"><Path Data="M3 6l2 2 4 -5M3 16l2 2 4 -5M12 6h9M12 16h9" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-dns"><Path Data="M12 2a10 10 0 1 0 0.01 0M2 12h20M12 2q-9 10 0 20 9 -10 0 -20" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-modules"><Path Data="M12 2l10 6 -10 6L2 8zM2 13l10 6 10 -6" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-rewrite"><Path Data="M3 21l2 -6L17 3l4 4L9 19zM14 6l4 4" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-mitm"><Path Data="M12 2l9 4v6q-2 7 -9 10 -7 -3 -9 -10V6zM8 11l3 3 5 -5" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-profiles"><Path Data="M4 2h11l5 5v15H4zM8 11h8M8 16h6" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-subscriptions"><Path Data="M3 4a17 17 0 0 1 17 17M3 10a11 11 0 0 1 11 11M4 17h3v3H4z" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-nodes"><Path Data="M9 2h6v6H9zM2 16h6v6H2zM16 16h6v6h-6zM12 8v4M5 16v-4h14v4" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-trace"><Path Data="M3 12h18M12 3v18M12 5a7 7 0 1 0 0.01 0" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-speed"><Path Data="M3 18a10 10 0 1 1 18 0zM12 15l5 -7" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-diag"><Path Data="M2 12h5l3 -8 4 16 3 -8h5" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-settings"><Path Data="M2 6h5m4 0h11M2 18h11m4 0h5M7 3h4v6H7zM13 15h4v6h-4z" StrokeThickness="1.8"/></DataTemplate>
+      <DataTemplate x:Key="icon-advanced"><Path Data="M4 6h16M4 12h16M4 18h16" StrokeThickness="1.8"/></DataTemplate>
       <Style x:Key="Module" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource PlaneBrush}"/>
         <Setter Property="BorderBrush" Value="{ThemeResource LineBrush}"/>
-        <Setter Property="BorderThickness" Value="0,1,0,0"/>
-        <Setter Property="Padding" Value="20,16"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="18,16"/>
       </Style>
       <Style x:Key="Record" TargetType="Border">
         <Setter Property="BorderBrush" Value="{ThemeResource LineBrush}"/>
@@ -57,6 +250,7 @@
         <Setter Property="Padding" Value="0,10"/>
       </Style>
       <Style x:Key="Eyebrow" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
         <Setter Property="FontSize" Value="11"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="CharacterSpacing" Value="145"/>
@@ -153,20 +347,6 @@
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="MinHeight" Value="44"/>
         <Setter Property="Padding" Value="13,6,16,6"/>
-        <Setter Property="UseSystemFocusVisuals" Value="True"/>
-      </Style>
-      <Style x:Key="CommandTab" TargetType="RadioButton">
-        <Setter Property="Template" Value="{StaticResource CutButtonTemplate}"/>
-        <Setter Property="Background" Value="{ThemeResource CommandChipBrush}"/>
-        <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
-        <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource CommandInkBrush}"/>
-        <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource CommandBrush}"/>
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="MinWidth" Value="0"/>
-        <Setter Property="MinHeight" Value="44"/>
-        <Setter Property="Padding" Value="9,5,11,5"/>
-        <Setter Property="HorizontalAlignment" Value="Stretch"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="UseSystemFocusVisuals" Value="True"/>
       </Style>
     </ResourceDictionary>

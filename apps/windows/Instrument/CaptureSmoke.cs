@@ -23,9 +23,9 @@ public sealed partial class MainWindow
         {
             var (theme, commit, output) = (args[3], args[4], args[5]);
             if (!Regex.IsMatch(commit, "^[0-9a-f]{40}$")) throw new ArgumentException();
-            Surface.RequestedTheme = tray.Root.RequestedTheme = theme switch
+            ThemeChoice.SelectedIndex = theme switch
             {
-                "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => throw new ArgumentException()
+                "light" => 1, "dark" => 2, _ => throw new ArgumentException()
             };
             await PickProfile(args[2]);
             await ExerciseSyncReview(args[2], theme);
@@ -73,20 +73,43 @@ public sealed partial class MainWindow
                 Route.Text = ClashNext.Windows.Presentation.Trace(await runtime.Trace(Target.Text));
                 if (!Route.Text.Contains("direct") || !Status.Text.Contains("监听中")) throw new InvalidDataException();
                 await SampleLoopbackTraffic();
+                Surface.UpdateLayout();
+                if (Home.Visibility != Visibility.Visible || ExitDial.ActualWidth < 1 || Run.ActualWidth < 1 ||
+                    West.Children.Count != 4 || East.Children.Count != 4 ||
+                    West.Children.Concat(East.Children).OfType<Button>().Any(b => b.ActualWidth <= 0 || !b.IsEnabled))
+                    throw new InvalidDataException("Overview missing its dial, connection control or data wings");
+                if (Surface.ActualWidth - RailTrack.ActualWidth >= 900 &&
+                    (Grid.GetColumn(HubCore) != 1 || Grid.GetColumn(East) != 2 || Grid.GetRow(East) != 0 ||
+                     Grid.GetColumn(GroupCard) != 1 || Grid.GetRow(ExitCard) != Grid.GetRow(TakeoverCard)))
+                    throw new InvalidDataException("Overview did not place the dial between banks and pair its panels");
                 await Capture(Surface, "console", theme, commit, output);
                 tray.ShowAtTray();
                 await Capture(tray.Root, "flyout", theme, commit, output);
                 await ExerciseTrayRefresh(theme);
                 tray.AppWindow.Hide();
+                // ExitCard can already be stacked before the HWND has processed the resize.
+                // Wait for the actual client area AND its arranged XAML toolbar, in the same units.
+                double oldWidth = Surface.ActualWidth;
                 AppWindow.Resize(new global::Windows.Graphics.SizeInt32(500, 720));
-                for (int i = 0; i < 30 && Grid.GetRow(ExitCard) != 3; i++) await Task.Delay(100);
-                if (Grid.GetRow(ExitCard) != 3) throw new InvalidDataException("Compact dashboard did not reflow");
-                Surface.UpdateLayout();
+                bool CompactReady()
+                {
+                    Surface.UpdateLayout();
+                    double client = AppWindow.ClientSize.Width / Surface.XamlRoot.RasterizationScale;
+                    return client > 0 && client < 720 && Surface.ActualWidth < oldWidth &&
+                        Math.Abs(Surface.ActualWidth - client) <= 1 && RailTrack.ActualWidth == 0 &&
+                        Grid.GetRow(ExitCard) == 3 && Grid.GetRow(QuickReadings) == 1 &&
+                        QuickReadings.TransformToVisual(ActionViewport).TransformPoint(default).Y >= ActionViewport.ActualHeight - 0.5;
+                }
+                for (int i = 0; i < 30 && !CompactReady(); i++) await Task.Delay(100);
+                if (!CompactReady()) throw new InvalidDataException($"Compact dashboard did not reflow: {oldWidth} → {Surface.ActualWidth} DIP, toolbar row {Grid.GetRow(QuickReadings)}");
                 var appearance = QuickAppearance.TransformToVisual(Surface).TransformPoint(default);
                 var status = QuickState.TransformToVisual(Surface).TransformPoint(default);
                 if (Grid.GetRow(QuickReadings) != 1 || QuickState.ActualWidth <= 0 || QuickAppearance.ActualWidth <= 0 ||
                     status.X < 0 || status.X + QuickState.ActualWidth > appearance.X ||
-                    appearance.X + QuickAppearance.ActualWidth > Surface.ActualWidth + 0.5)
+                    appearance.X + QuickAppearance.ActualWidth > Surface.ActualWidth + 0.5 ||
+                    status.Y < 0 || status.Y + QuickState.ActualHeight > Surface.ActualHeight + 0.5 ||
+                    appearance.Y < 0 || appearance.Y + QuickAppearance.ActualHeight > Surface.ActualHeight + 0.5 ||
+                    QuickAppearance.Children.OfType<RadioButton>().Any(b => b.ActualWidth <= 0))
                     throw new InvalidDataException("Compact toolbar clipped the active state or theme control");
                 await Capture(Surface, "compact", theme, commit, output);
             }
@@ -534,7 +557,7 @@ public sealed partial class MainWindow
 
         // Cross the 900 DIP content boundary in both directions with a real HTTP summary.
         // Keep the initial capture and the immediate stop/re-authorize sequence above intact.
-        foreach (int width in new[] { 1440, 1280, 1180, 1084, 1083, 1024, 900, 500, 1084 })
+        foreach (int width in new[] { 1440, 1280, 1180, 1084, 1083, 1024, 1016, 1015, 900, 500, 1084 })
         {
             await Resize(width);
             ProtocolFilter.SelectedIndex = 2;
@@ -545,7 +568,7 @@ public sealed partial class MainWindow
             ProtocolFilter.SelectedIndex = 0;
             Surface.UpdateLayout();
             var detail = RequestDetail.TransformToVisual(RequestRows).TransformPoint(default);
-            bool split = width >= 1084; // 184 DIP rail plus 900 DIP content
+            bool split = width >= 1016; // 116 DIP rail plus 900 DIP content
             if (RequestGrid.Visibility != Visibility.Visible ||
                 RequestRows.SelectedItem is not RequestSummary { Protocol: "HTTP" } row || RequestDetail.Text != row.Details ||
                 RequestRows.ActualWidth <= 0 || RequestRows.ActualHeight <= 0 || RequestDetail.ActualWidth <= 0 ||
