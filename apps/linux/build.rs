@@ -7,7 +7,17 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("Saira-Display.ttf");
     let status = Command::new("/usr/bin/python3")
-        .args(["-I", "-m", "fontTools.varLib.instancer", source, "wght=800", "wdth=112", "-o"])
+        .args(["-I", "-c", r#"
+import sys
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+font = TTFont(sys.argv[1], recalcTimestamp=False)
+instantiateVariableFont(font, {'wght': 800, 'wdth': 112}, inplace=True)
+# cosmic-text 0.12 requires an exact stretch match before family selection.
+# Keep the 112% outlines but share the normal class with the CJK fallback.
+font['OS/2'].usWidthClass = 5
+font.save(sys.argv[2])
+"#, source])
         .arg(output)
         .status()
         .expect("run Python 3 with python3-fonttools to instantiate Saira");

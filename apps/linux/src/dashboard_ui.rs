@@ -61,7 +61,6 @@ const TITLE: Font = Font {
 };
 pub(super) const DISPLAY: Font = Font {
     weight: iced::font::Weight::ExtraBold,
-    stretch: iced::font::Stretch::Expanded,
     ..Font::with_name("Saira")
 };
 const FIGURES: Font = Font {
