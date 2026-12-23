@@ -158,6 +158,7 @@ pub(super) fn board(theme: &Theme) -> container::Style {
     let p = palette(theme);
     container::Style {
         background: Some(p.panel.into()),
+        text_color: Some(p.ink),
         border: Border::default().color(p.rule).width(1),
         ..Default::default()
     }

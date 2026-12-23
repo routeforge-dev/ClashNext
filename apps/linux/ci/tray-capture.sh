@@ -249,6 +249,14 @@ sleep .4
 xdotool mousemove --window "$window" 638 450 click 1
 sleep .4
 import -window "$window" "$out/disconnect-confirm.png"
+/usr/bin/python3 - "$out/disconnect-confirm.png" <<'PY'
+from PIL import Image
+import sys
+with Image.open(sys.argv[1]) as image:
+    x, y = image.width // 2, image.height // 2
+    title = image.crop((x-90, y-60, x+90, y-30)).convert('L')
+    assert sum(title.histogram()[:100]) > 100, 'disconnect title must use dark ink on the light confirmation band'
+PY
 convert "$out/disconnect-confirm.png" -resize 200% png:- | \
   tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]' > "$work/disconnect.txt"
 grep -q '是否断开连接' "$work/disconnect.txt"
