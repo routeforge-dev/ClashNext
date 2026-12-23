@@ -2,14 +2,16 @@ import common from '@ohos.app.ability.common';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
-import { classifiedTotal, COMMAND, Command, ConnectionRow, fresh, Group, LIVE, MAX_AGE, Member, Snapshot, View } from '../Live';
+import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, LIVE, Member, Snapshot, View } from '../Live';
+import { fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
+import { CardPublisher } from '../form/CardPublisher';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
   checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, RemoteModuleReview, RewriteReview,
   SourceEdit } from '../SourceEdit';
-import { decodeText, DNS_SETTINGS, encodeText, hashText, LAUNCH_FAILED, OBSERVATION, PROFILE, readImport,
+import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
   launchFailure, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
@@ -105,11 +107,13 @@ struct EfAction {
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
-      Button(this.label, { type: ButtonType.Normal })
-        .width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .borderRadius(0).fontSize(14).fontWeight(this.primary || this.selected ? FontWeight.Bold : FontWeight.Medium)
+      Button({ type: ButtonType.Normal }) {
+        Text(this.label).fontSize(14).textAlign(TextAlign.Center).width('100%')
+          .fontWeight(this.primary || this.selected ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.ink'))
+      }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .borderRadius(0)
         .backgroundColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.accent') : $r('app.color.tint'))
-        .fontColor(this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.ink'))
         .border({ width: this.actionEnabled && (this.primary || this.selected) ? 1.5 : 1,
           color: this.actionEnabled && (this.primary || this.selected) ? $r('app.color.command') : $r('app.color.outline') })
         .accessibilityText(this.label + (this.selected ? '，已选中' : ''))
@@ -244,6 +248,11 @@ struct Index {
   @State observation: string = '';
   @State vpnAction: string = '';
   @State vpnError: string = '';
+  @State observedPhase: string = '未连接';
+  private observedSession: string = '';
+  private stopSession: string = '';
+  private policyScroller: Scroller = new Scroller();
+  private scrollToRouting: boolean = false;
   private vpnDeadline: number = 0;
   @State view: View | null = null;
   @State requests: RequestInspector = new RequestInspector();
@@ -291,7 +300,14 @@ struct Index {
   private openCard(): void {
     if (!this.openRouting) return;
     this.openRouting = false;
-    this.active = 1;
+    if (this.active === 1) {
+      this.refresh();
+      this.loadPreferences();
+      this.policyScroller.scrollEdge(Edge.Top);
+    } else {
+      this.scrollToRouting = true;
+      this.active = 1;
+    }
   }
 
   onPageShow(): void {
@@ -762,11 +778,7 @@ struct Index {
 
   private vpnIdle(): boolean {
     this.refresh();
-    try {
-      return !this.view && !this.vpnAction && !fs.accessSync(this.context.cacheDir + LIVE);
-    } catch (_) {
-      return false;
-    }
+    return !this.view && !this.vpnAction && !this.dnsLocked;
   }
 
   private currentSource(): ArrayBuffer {
@@ -1543,14 +1555,6 @@ struct Index {
     this.dnsReply = '';
   }
 
-  private launchError(): string {
-    try {
-      return launchFailure(this.launchId, fs.readTextSync(this.context.cacheDir + LAUNCH_FAILED));
-    } catch {
-      return '';
-    }
-  }
-
   private clearRequests(): void {
     this.requests.clear();
     this.discardRequestReply();
@@ -1625,9 +1629,27 @@ struct Index {
   }
 
   private refresh(): void {
+    const path = this.context.cacheDir + LIVE;
+    let record: VpnPublication | null = null;
+    let phase = '未连接';
     try {
-      const view = JSON.parse(fs.readTextSync(this.context.cacheDir + LIVE)) as View;
-      if (!fresh(view.sampled, Date.now())) throw new Error('Expired snapshot');
+      if (fs.accessSync(path)) {
+        record = JSON.parse(fs.readTextSync(path)) as VpnPublication;
+        phase = publicationPhase(record, Date.now());
+        if (phase === '已连接') {
+          const sample = record as View;
+          if (typeof sample.mode !== 'string' || !Array.isArray(sample.groups) || !Array.isArray(sample.connections)) {
+            phase = '状态未确认';
+          }
+        }
+      } else if (this.dnsLocked && this.observedSession) {
+        phase = '状态未确认';
+      }
+    } catch (_) {
+      phase = '状态未确认';
+    }
+    if (record && phase === '已连接') {
+      const view = record as View;
       if (this.view?.session !== view.session) this.resetCommands();
       const revoke = this.requests.observe(view.session, view.requestCapture);
       this.probes.observe(view.session, view.healthProbes, view.groups.some((g: Group): boolean =>
@@ -1648,31 +1670,31 @@ struct Index {
       else if (this.active === 2 && !this.pending && !this.vpnAction && this.requests.authorized) {
         this.pollRequests(view.session);
       }
-    } catch (_) {
-      if (this.view) this.clearRequests();
+    } else if (this.view) {
+      this.clearRequests();
       this.requests.observe('');
       this.probes.observe('');
       this.view = null;
       this.resetCommands();
     }
-    try {
-      this.dnsLocked = fs.accessSync(this.context.cacheDir + LIVE);
-    } catch (_) {
-      this.dnsLocked = true;
+    this.dnsLocked = phase !== '未连接' && phase !== '连接失败';
+    const changed = phase !== this.observedPhase || record?.session !== this.observedSession;
+    if (record?.session) this.observedSession = record.session;
+    this.observedPhase = phase;
+    const starting = this.vpnAction === '正在连接';
+    const reply = vpnReply(this.vpnAction, starting ? this.launchId : this.stopSession, record, phase);
+    if (this.vpnAction && this.vpnDeadline > 0 && !reply && !this.vpnError && Date.now() > this.vpnDeadline) {
+      this.vpnError = starting ? '未收到本次系统 VPN 的实时采样。' : '系统 VPN 断开超时，未确认已停止。';
     }
-    // A successful ability request does not mean the extension is ready yet.
-    if (this.vpnAction && this.vpnDeadline > 0) {
-      if ((this.vpnAction === '正在连接') === (this.view !== null)) {
-        this.vpnAction = '';
+    if (reply || (!this.vpnAction && changed && record)) {
+      this.vpnAction = '';
+      if (reply === '连接失败' || phase === '连接失败') {
+        this.vpnError = (starting ? launchFailure(this.launchId, record?.launchId ?? '', record?.block) : '') ||
+          'VPN 连接失败，扩展已停止。请检查配置后重试。';
+      } else if (phase === '断开失败') {
+        this.vpnError = '未能确认 VPN 已断开。请检查系统 VPN 状态。';
+      } else if (phase === '已连接' || phase === '未连接') {
         this.vpnError = '';
-      } else {
-        const failure = this.vpnAction === '正在连接' ? this.launchError() : '';
-        if (failure) {
-          this.vpnAction = '';
-          this.vpnError = failure;
-        } else if (!this.vpnError && Date.now() > this.vpnDeadline) {
-          this.vpnError = this.view ? '系统 VPN 断开超时。' : '未收到系统 VPN 的实时采样。';
-        }
       }
     }
     try {
@@ -1737,17 +1759,23 @@ struct Index {
     return value === null ? '—' : `${value} ms`;
   }
 
+  private disconnecting(): boolean {
+    return !!this.view || this.observedPhase === '断开失败' || this.vpnAction === '正在断开';
+  }
+
   private vpnStatus(): string {
-    if (this.vpnError) return '连接失败';
-    return this.vpnAction || (this.view ? '已连接' : '未连接');
+    if (this.vpnError) return this.disconnecting() ? '断开失败' : '连接失败';
+    return this.vpnAction || (this.observedPhase === '连接失败' ? '未连接' : this.observedPhase);
   }
 
   private async changeVpn(start: boolean): Promise<void> {
     if (this.busy) return;
     this.refresh();
-    if ((this.vpnAction && !this.vpnError) || start === (this.view !== null)) return;
+    if ((this.vpnAction && !this.vpnError) || start === this.disconnecting()) return;
     if (start && (this.editing || this.sampleOnly || !this.imported)) return;
     this.clearRequests();
+    if (start) this.launchId = util.generateRandomUUID();
+    else this.stopSession = this.observedSession;
     this.vpnAction = start ? '正在连接' : '正在断开';
     this.vpnDeadline = 0;
     this.vpnError = '';
@@ -1768,7 +1796,6 @@ struct Index {
         checkingSelections = true;
         const saved = readSelections(this.context.filesDir, this.sourceScope);
         if (!this.selections?.matches(saved)) throw new Error('stale selections');
-        this.launchId = util.generateRandomUUID();
         const want = reviewedWant(runtime.bytes, runtime.routing, runtime.mtu, saved, this.sourceRevision, this.launchId);
         checkingSelections = false;
         replaceFile(this.context.cacheDir + RUNTIME, runtime.bytes);
@@ -1783,11 +1810,16 @@ struct Index {
         try { fs.unlinkSync(this.context.cacheDir + RUNTIME); } catch (_) { /* Already consumed. */ }
       }
       this.vpnError = checkingSelections ? '已保存的选择有变化或已损坏，请在「策略」重新读取或清除。' :
-        start && !staged ? '运行配置生成失败，请检查配置原文和本机设置。' : '系统 VPN 请求失败或授权被拒绝。';
+        !start ? '系统 VPN 断开请求失败，请检查系统 VPN 状态。' :
+        !staged ? '运行配置生成失败，请检查配置原文和本机设置。' : '系统 VPN 请求失败或授权被拒绝。';
     } finally {
       this.vpnDeadline = Date.now() + 2 * MAX_AGE;
       this.busy = false;
       this.refresh();
+      // A denied system prompt never starts the extension, so it cannot publish this failure itself.
+      if (start && this.vpnError && !this.dnsLocked && !this.view) {
+        new CardPublisher().state(this.context.filesDir, this.context.cacheDir, '连接失败');
+      }
     }
   }
 
@@ -1841,10 +1873,12 @@ struct Index {
   tab(index: number, title: string, label: string) {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column({ space: 2 }) {
-        Text(label).fontSize(9).fontFamily('Saira').letterSpacing(0).fontWeight(FontWeight.Bold)
+        Text(label).minFontSize('8vp').maxFontSize(9).maxLines(1).height(16).width('100%')
+          .fontFamily('Saira').letterSpacing(0).fontWeight(FontWeight.Bold)
           .fontColor(this.active === index ? $r('app.color.command') : $r('app.color.secondary'))
           .accessibilityLevel('no').textAlign(TextAlign.Center)
-        Text(title).fontSize(14).fontWeight(this.active === index ? FontWeight.Bold : FontWeight.Regular)
+        Text(title).minFontSize('12vp').maxFontSize(14).maxLines(1).layoutWeight(1).width('100%')
+          .fontWeight(this.active === index ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.active === index ? $r('app.color.command') : $r('app.color.ink')).textAlign(TextAlign.Center)
       }.justifyContent(FlexAlign.Center).width('100%').height('100%').padding({ left: 2, right: 2 })
         .border({ width: this.active === index ? 1.5 : 0, color: $r('app.color.command') })
@@ -1882,7 +1916,7 @@ struct Index {
   @Builder
   distribution(values: number[], total: number) {
     Row() {
-      Text('便携\n终端').fontSize(38).lineHeight(42).fontWeight(FontWeight.Bolder)
+      Text('便携\n终端').maxFontSize(38).minFontSize('22vp').maxLines(2).fontWeight(FontWeight.Bolder)
         .fontColor($r('app.color.ink')).layoutWeight(1)
       if (total > 0) {
         DataPanel({ values: values, max: total, type: DataPanelType.Circle })
@@ -1949,10 +1983,12 @@ struct Index {
         this.distribution(this.view?.classified ?? [], classifiedTotal(this.view?.classified ?? []))
         Text(this.vpnStatus()).fontSize(28).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ink'))
-        EfAction({ label: this.vpnError ? '重试' : this.vpnAction || (this.view ? '断开' : '连接'),
+        EfAction({ label: this.vpnError ? '重试' : this.vpnAction || (this.disconnecting() ? '断开' : '连接'),
           actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) &&
-            (this.view !== null || (this.imported && !this.sampleOnly && !this.editing)),
-          primary: !this.view, onPress: () => { this.changeVpn(!this.view); } }).id('connection-switch')
+            this.observedPhase !== '正在连接' && this.observedPhase !== '正在断开' &&
+            (this.disconnecting() || (this.imported && !this.sampleOnly && !this.editing)),
+          primary: !this.disconnecting(), onPress: () => { this.changeVpn(!this.disconnecting()); } }).id('connection-switch')
+        Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
         Detail({ value: this.editing ? '配置编辑中。' : this.imported && !this.sampleOnly ? '本地配置已就绪。' : '请先在「配置」导入 Clash YAML。' })
         if (this.vpnError) { Detail({ value: this.vpnError }) }
         this.shortcuts()
@@ -3093,7 +3129,7 @@ struct Index {
             })
         }.tabBar(this.tab(0, '首页', 'HOME'))
         TabContent() {
-          Scroll() { this.strategy() }.align(Alignment.Top)
+          Scroll(this.policyScroller) { this.strategy() }.align(Alignment.Top)
         }.tabBar(this.tab(1, '策略', 'POLICY'))
         TabContent() {
           Scroll() { this.connections() }.align(Alignment.Top)
@@ -3124,7 +3160,11 @@ struct Index {
           this.clearModuleInput();
           this.clearCredentials();
           if (index <= 2) { this.refresh(); }
-          if (index === 1) this.loadPreferences();
+          if (index === 1) {
+            this.loadPreferences();
+            if (this.scrollToRouting) this.policyScroller.scrollEdge(Edge.Top);
+          }
+          this.scrollToRouting = false;
         })
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
   }

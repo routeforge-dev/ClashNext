@@ -1,7 +1,8 @@
 import fs from '@ohos.file.fs';
-import { fresh, View } from '../Live';
+import { View } from '../Live';
+import { CardFrame, EMPTY, fresh } from '../ConnectionState';
 import { replaceFile } from '../Profile';
-import { CardFrame, EMPTY, FRAME, updateAll } from './CardStore';
+import { FRAME, updateAll } from './CardStore';
 
 // Rates come only from two valid byte counters of the same VPN session.
 function speed(before: number | undefined, after: number | undefined, ms: number): string {
@@ -17,7 +18,7 @@ function policyOf(view: View): string {
   let label = typeof view.mode === 'string' ? view.mode.trim() : '';
   for (const g of view.groups) {
     if (typeof g.name !== 'string' || typeof g.now !== 'string' || !g.name.trim() || !g.now.trim()) continue;
-    if (label.length > 0) label += ' · ';
+    if (label.length > 0) label += ' / ';
     label += g.name + '→' + g.now;
     if (label.length > 96) return label.slice(0, 96) + '…';
   }
@@ -50,20 +51,20 @@ export class CardPublisher {
     if (shouldPush) updateAll(filesDir, cacheDir);
   }
 
-  state(filesDir: string, cacheDir: string, phase: string): void {
+  state(filesDir: string, cacheDir: string, phase: string, sampled: number = Date.now()): void {
     this.session = '';
     this.at = 0;
     this.pushed = 0;
     const frame = new CardFrame();
     frame.phase = phase;
-    if (phase !== EMPTY) frame.sampled = Date.now();
+    frame.sampled = sampled;
     this.save(filesDir, cacheDir, frame, true);
   }
 
   sample(filesDir: string, cacheDir: string, view: View): void {
     const now = Date.now();
-    if (!Number.isSafeInteger(view.sampled) || !fresh(view.sampled, now)) {
-      this.state(filesDir, cacheDir, EMPTY);
+    if (!fresh(view.sampled, now)) {
+      this.state(filesDir, cacheDir, EMPTY, view.sampled);
       return;
     }
     const frame = new CardFrame();

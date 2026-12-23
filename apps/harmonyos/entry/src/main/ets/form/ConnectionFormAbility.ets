@@ -28,7 +28,7 @@ export default class ConnectionFormAbility extends FormExtensionAbility {
     try {
       const event = JSON.parse(message) as CardMessage;
       if (event.op === 'refresh') {
-        updateOne(this.context.cacheDir, formId);
+        this.onUpdateForm(formId);
       }
     } catch (_) {
       // Unknown messages are ignored; the card cannot perform connection actions.

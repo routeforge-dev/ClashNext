@@ -11,12 +11,70 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
+import { cardDisplay, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
+
+test('the service card never extends a sample on refresh or carries rates into failure and expiry', () => {
+  const sampled = 100000;
+  const frame = { sampled, phase: '已连接', policy: 'rule / 自动→A', up: '1 KiB/s', down: '2 KiB/s',
+    session: 'private', reply: 'secret' };
+  const last = cardDisplay(frame, sampled + MAX_AGE);
+  assert.equal(last.phase, '已连接');
+  assert.equal(last.checked, sampled + MAX_AGE);
+  assert.equal(last.validUntil, cardDisplay(frame, sampled).validUntil);
+  assert.equal(last.validUntil, sampled + MAX_AGE);
+  assert.equal(last.policy, frame.policy);
+  assert.equal(last.down, frame.down);
+  assert.doesNotMatch(JSON.stringify(last), /private|secret/);
+  const stale = cardDisplay(frame, sampled + MAX_AGE + 1);
+  assert.equal(stale.phase, '采样已过期');
+  assert.equal(stale.validUntil, 0);
+  const failed = cardDisplay({ ...frame, phase: '连接失败' }, sampled);
+  const teardown = cardDisplay({ ...frame, phase: '断开失败' }, sampled);
+  assert.equal(failed.phase, '连接失败');
+  assert.equal(teardown.phase, '断开失败');
+  const unreadable = cardDisplay(null, sampled, true);
+  assert.equal(unreadable.phase, '读取失败');
+  for (const state of [failed, teardown, stale, unreadable]) {
+    assert.deepEqual([state.policy, state.up, state.down], ['未采样', '未采样', '未采样']);
+  }
+  for (const invalid of [null, { ...frame, phase: '已授权' }, { ...frame, sampled: sampled + 1 },
+    { ...frame, sampled: String(sampled) }, { ...frame, up: null }]) {
+    assert.equal(cardDisplay(invalid, sampled).phase, '未采样');
+  }
+});
+
+test('a submitted VPN request is not takeover; teardown requires a matching explicit terminal result', () => {
+  const sampled = 100000;
+  const live = { session: 'session', launchId: 'launch', sampled, phase: '已连接', mode: 'rule', groups: [], connections: [] };
+  const reply = (action, target, record, now = sampled) =>
+    vpnReply(action, target, record, record ? publicationPhase(record, now) : '未连接');
+  const start = (record, now) => reply('正在连接', 'launch', record, now);
+  const stop = (record, now) => reply('正在断开', 'session', record, now);
+  assert.equal(start(null), '');
+  assert.equal(start({ ...live, phase: '正在连接' }), '');
+  assert.equal(start({ ...live, phase: undefined }), '');
+  assert.equal(start({ ...live, phase: '已授权' }), '');
+  assert.equal(start({ ...live, launchId: 'other' }), '');
+  assert.equal(start(live, sampled + MAX_AGE), '已连接');
+  assert.equal(start(live, sampled + MAX_AGE + 1), '');
+  assert.equal(publicationPhase(live, sampled + MAX_AGE + 1), '采样已过期');
+  assert.equal(publicationPhase(live, sampled - 1), '状态未确认');
+  assert.equal(stop(null), '');
+  assert.equal(stop(live, sampled + MAX_AGE + 1), '');
+  assert.equal(stop({ ...live, phase: '正在断开' }), '');
+  assert.equal(stop({ ...live, phase: '未连接', session: 'other' }), '');
+  assert.equal(stop({ ...live, phase: releasePhase(false, true) }, sampled + MAX_AGE + 1), '未连接');
+  assert.equal(start({ ...live, phase: releasePhase(true, true) }), '连接失败');
+  assert.equal(start({ ...live, phase: '未连接' }), '连接失败');
+  assert.equal(stop({ ...live, phase: releasePhase(false, false) }), '断开失败');
+  assert.equal(start({ ...live, phase: releasePhase(true, false) }), '断开失败');
+});
 
 test('HarmonyOS session health probes: one-use VPN consent, capability readback, refusal and stop', () => {
   const probes = new ProbeConsent();
@@ -1216,7 +1274,7 @@ for (const key of Object.keys(routeDefaults)) {
       assert.ok(message.includes(key));
       assert.match(message, /已关闭，无法启动 VPN.*本机覆写.*「开」/);
       assert.doesNotMatch(message, /已生效|secret-token/);
-      assert.equal(launchFailure('current', `current\n${key}`), message);
+      assert.equal(launchFailure('current', 'current', key), message);
     };
     const staged = value => stagedVpnBlock(JSON.stringify({ ...report, settings: { ...report.settings,
       [key]: { source: 'inherited', value } } }));
@@ -1248,8 +1306,8 @@ test('HarmonyOS TUN_ROUTE_GATE: defaults, ordered refusals and launch-scoped err
   assert.equal(block(), 'allow-lan');
   effective['allow-lan'] = false;
   assert.equal(block(), '');
-  assert.equal(launchFailure('current', 'old\ntun.auto-route'), '');
-  assert.equal(launchFailure('current', 'current\ntun.auto-route\nsecret-token'), '');
+  assert.equal(launchFailure('current', 'old', 'tun.auto-route'), '');
+  assert.equal(launchFailure('current', 'current', 'tun.auto-route\nsecret-token'), '');
   assert.match(launchFailure('current', 'current'), /VPN 启动失败/);
 });
 

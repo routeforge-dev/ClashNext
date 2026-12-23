@@ -1,3 +1,4 @@
+import { VpnPublication } from './ConnectionState';
 import { DnsRequest } from './DnsQuery';
 import { probeState } from './HealthProbes';
 import { LiveReadback } from './DnsSettings';
@@ -7,12 +8,6 @@ import { CaptureCapabilities, CaptureSnapshot, captureState } from './RequestCap
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
 export const COMMAND = '/vpn-command.json';
-export const MAX_AGE = 7000;
-
-export function fresh(sampled: number, now: number): boolean {
-  const age = now - sampled;
-  return Number.isFinite(age) && age >= 0 && age <= MAX_AGE;
-}
 
 export interface Command {
   session: string;
@@ -31,13 +26,13 @@ export interface Connection {
   rule: string; chains: string[]; upload: number; download: number;
 }
 export interface ConnectionRow extends Connection { exit: string }
-export interface View extends LiveReadback {
+export interface View extends LiveReadback, VpnPublication {
   selectionScope?: string;
   sourceRevision?: string;
   classified?: number[];
   requestCapture?: boolean;
   healthProbes?: boolean;
-  session: string; sampled: number; groups: Group[]; connections: ConnectionRow[];
+  groups: Group[]; connections: ConnectionRow[];
   active?: number; rules?: number; uploaded?: number; downloaded?: number;
   replyId: string; reply: string;
 }
@@ -84,7 +79,7 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
     return { id: c.id, host: c.host, destination_ip: c.destination_ip, destination_port: c.destination_port,
       network: c.network, rule: c.rule, chains: c.chains, upload: c.upload, download: c.download, exit: exit };
   });
-  const view: View = { session: session, sampled: s.sampled_unix_ms, mode: s.mode, groups: groups,
+  const view: View = { session: session, sampled: s.sampled_unix_ms, phase: '已连接', mode: s.mode, groups: groups,
     connections: connections, active: s.counts.active_connections, rules: s.rule_count,
     uploaded: s.traffic.bytes_uploaded, downloaded: s.traffic.bytes_downloaded, replyId: replyId, reply: reply };
   const values: number[] = [s.counts.direct_connections ?? -1, s.counts.proxied_connections ?? -1,

@@ -10,7 +10,6 @@ export const PROFILE = '/profile.yaml';
 export const RUNTIME = '/vpn-runtime.yaml';
 export const DNS_SETTINGS = '/dns-settings.json';
 export const OBSERVATION = '/vpn-observation.txt';
-export const LAUNCH_FAILED = '/vpn-launch-failed';
 const MAX_BYTES: number = 8 * 1024 * 1024;
 
 export function revisionOf(data: ArrayBuffer): string {

@@ -1,20 +1,10 @@
 import fs from '@ohos.file.fs';
 import { formBindingData, formProvider } from '@kit.FormKit';
-import { fresh } from '../Live';
+import { cardDisplay, CardFrame } from '../ConnectionState';
 
 export const FRAME: string = '/connection-card.json';
-export const EMPTY: string = '未采样';
 const DIR: string = '/connection-forms';
 const ID: RegExp = new RegExp('^[0-9]{1,20}$');
-
-export class CardFrame {
-  sampled: number = 0;
-  phase: string = EMPTY;
-  policy: string = EMPTY;
-  up: string = EMPTY;
-  down: string = EMPTY;
-  stamp: string = '点此刷新';
-}
 
 // One empty marker file per placed card, so the VPN extension knows which ids to push to.
 export function subscribe(filesDir: string, id: string): void {
@@ -38,30 +28,16 @@ export function unsubscribe(filesDir: string, id: string): void {
   }
 }
 
-function two(n: number): string {
-  return n < 10 ? '0' + n : n.toString();
-}
-
-// Expired or missing frames render as "未采样", never as "disconnected".
 export function readCard(cacheDir: string): formBindingData.FormBindingData {
-  const data = new CardFrame();
+  const path = cacheDir + FRAME;
+  let saved: CardFrame | null = null;
+  let readFailed = false;
   try {
-    const saved = JSON.parse(fs.readTextSync(cacheDir + FRAME)) as CardFrame;
-    if (Number.isSafeInteger(saved.sampled) && fresh(saved.sampled, Date.now()) &&
-      typeof saved.phase === 'string' && typeof saved.policy === 'string' &&
-      typeof saved.up === 'string' && typeof saved.down === 'string') {
-      const date = new Date(saved.sampled);
-      data.sampled = saved.sampled;
-      data.stamp = two(date.getHours()) + ':' + two(date.getMinutes()) + ':' + two(date.getSeconds());
-      data.phase = saved.phase;
-      data.policy = saved.policy;
-      data.up = saved.up;
-      data.down = saved.down;
-    }
+    if (fs.accessSync(path)) saved = JSON.parse(fs.readTextSync(path)) as CardFrame;
   } catch (_) {
-    // A missing cache is not evidence of disconnection.
+    readFailed = true;
   }
-  return formBindingData.createFormBindingData(JSON.stringify(data));
+  return formBindingData.createFormBindingData(JSON.stringify(cardDisplay(saved, Date.now(), readFailed)));
 }
 
 export async function updateOne(cacheDir: string, id: string): Promise<void> {
