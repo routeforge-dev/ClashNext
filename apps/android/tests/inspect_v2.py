@@ -30,6 +30,18 @@ def capture(name, dark):
     raise RuntimeError(f'Missing v4 surfaces for {name}')
 
 
+def check_vpn_notification(mode):
+    # Inspect what SystemUI actually displays, not the submitted foreground service request.
+    fixture.adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+    try:
+        fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
+                     all(part in fixture.label(n) for part in ('系统 VPN', '已连接', mode)),
+                     'VPN notification with live mode ' + mode)
+    finally:
+        fixture.adb('shell', 'cmd', 'statusbar', 'collapse')
+    print('VPN notification: SystemUI read back ' + mode, flush=True)
+
+
 def open_tools():
     fixture.click('配置')
     fixture.click('工具与设置')
@@ -467,6 +479,7 @@ def main():
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
         print(entry.split('ClashNextVPN: ')[-1], flush=True)
+    adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     exercise_subscriptions()
     open_tools()
@@ -622,6 +635,9 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('cancel'))
     app('VPN permission declined')
+    app('已取消 VPN 授权')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
+                 'consent cancellation restores the normal connect action')
     # The tile preferences action only navigates, even after consent was declined.
     def routing_shortcut():
         adb('shell', 'am', 'start', '-W', '-a', 'android.service.quicksettings.action.QS_TILE_PREFERENCES',
@@ -707,12 +723,14 @@ def main():
     app('下次连接 / rule')
     click('确认保存')
     app('当前运行 / direct / 待重连 / rule')
+    check_vpn_notification('direct')
     click('保存当前模式')
     click('确认保存')
     app('本机路由模式 / direct')
     click('恢复继承')
     click('保存并应用')
     app('当前运行 / rule / 已生效')
+    check_vpn_notification('rule')
     print('apply readback: saved mode pending until the live VPN mode matched', flush=True)
     click('直连')
     app('路由模式 · direct')

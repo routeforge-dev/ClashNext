@@ -11,45 +11,71 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-internal fun tileLabel(phase: Phase): String = when (phase) {
-    Phase.Offline -> "未连接"
-    Phase.Starting -> "正在连接"
-    Phase.Live -> "已连接"
-    Phase.Stopping -> "正在断开"
+internal val VpnState.offlineLabel: String
+    get() = prompt?.label ?: if (note.isNotEmpty()) "连接失败" else "未连接"
+
+// A redacted projection shared by all three system surfaces. Never put a profile or raw error on the lock screen.
+internal data class ConnectionStatus(
+    val phase: Phase, val sessionId: String?, val label: String, val scope: String?, val mode: String,
+    val failed: Boolean, val modeRejected: Boolean,
+) {
+    val action: String get() = when (phase) {
+        Phase.Offline -> if (failed) "重试" else "连接"
+        Phase.Starting -> "取消"
+        Phase.Live -> "断开"
+        Phase.Stopping -> "断开中"
+    }
+    val policy: String get() = "${scope ?: "出站模式"} / $mode"
+    val summary: String get() = when {
+        phase != Phase.Live -> label
+        modeRejected -> "切换失败 / $mode"
+        scope == null -> "未确认 / $mode"
+        else -> policy
+    }
 }
 
-internal fun tileStatus(state: VpnState): String {
-    if (state.phase != Phase.Live) return tileLabel(state.phase)
-    val takeover = state.snapshot?.optJSONObject("takeover")
+internal fun connectionStatus(state: VpnState): ConnectionStatus {
+    val takeover = if (state.phase == Phase.Live) state.snapshot?.optJSONObject("takeover") else null
     val scope = when {
-        takeover?.optBoolean("tun_active") == true -> "增强模式"
-        takeover?.optBoolean("proxy_listening") == true -> "本地端口"
-        else -> tileLabel(state.phase)
+        takeover?.opt("tun_active") == true -> "增强模式"
+        takeover?.opt("proxy_listening") == true -> "本地端口"
+        else -> null
     }
-    return "$scope / ${state.liveMode ?: "未采样"}"
+    val label = when (state.phase) {
+        Phase.Offline -> state.offlineLabel
+        Phase.Starting -> "正在连接"
+        Phase.Live -> if (scope == null) "未确认" else "已连接"
+        Phase.Stopping -> "正在断开"
+    }
+    return ConnectionStatus(state.phase, state.sessionId, label, scope, state.liveMode ?: "未采样",
+        state.phase == Phase.Offline && state.note.isNotEmpty(),
+        state.phase == Phase.Live && (state.note == MODE_REJECTED || state.note == MODE_UNCONFIRMED))
 }
 
 /** Quick Settings tile: shows the real connection phase and toggles it. */
 class ConnectionTileService : TileService() {
     private val scope = MainScope()
     private var listening: Job? = null
+    private var displayed: ConnectionStatus? = null
 
     override fun onStartListening() {
         super.onStartListening()
         listening?.cancel()
         listening = scope.launch {
-            Tunnel.state.map { it.phase to tileStatus(it) }.distinctUntilChanged().collect { (phase, status) ->
+            Tunnel.state.map(::connectionStatus).distinctUntilChanged().collect { status ->
                 val tile = qsTile ?: return@collect
+                val summary = status.summary
                 tile.label = "ClashNext"
-                if (Build.VERSION.SDK_INT >= 29) tile.subtitle = status
-                tile.contentDescription = "ClashNext，$status"
-                if (Build.VERSION.SDK_INT >= 30) tile.stateDescription = status
-                tile.state = when (phase) {
-                    Phase.Live -> Tile.STATE_ACTIVE
-                    Phase.Offline -> Tile.STATE_INACTIVE
-                    Phase.Starting, Phase.Stopping -> Tile.STATE_UNAVAILABLE
+                tile.subtitle = summary
+                tile.contentDescription = "ClashNext，$summary，${status.action}"
+                if (Build.VERSION.SDK_INT >= 30) tile.stateDescription = status.label
+                tile.state = when {
+                    status.phase == Phase.Stopping -> Tile.STATE_UNAVAILABLE
+                    status.phase == Phase.Live && status.scope != null -> Tile.STATE_ACTIVE
+                    else -> Tile.STATE_INACTIVE
                 }
                 tile.updateTile()
+                displayed = status
             }
         }
     }
@@ -57,6 +83,7 @@ class ConnectionTileService : TileService() {
     override fun onStopListening() {
         listening?.cancel()
         listening = null
+        displayed = null
         super.onStopListening()
     }
 
@@ -67,9 +94,9 @@ class ConnectionTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val expected = Tunnel.state.value.phase
+        val expected = displayed ?: return
         fun connect() {
-            scope.launch { requestConnection(this@ConnectionTileService, expected, ::showApp) }
+            scope.launch { requestConnection(this@ConnectionTileService, expected.phase, expected.sessionId, ::showApp) }
         }
         if (isLocked) unlockAndRun { connect() } else connect()
     }

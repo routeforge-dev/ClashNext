@@ -3,6 +3,7 @@ package zone.routeforge.clashnext.android
 import android.app.Activity
 import android.app.Application
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -25,7 +26,13 @@ class ConnectionApp : Application(), Application.ActivityLifecycleCallbacks {
         super.onCreate()
         registerActivityLifecycleCallbacks(this)
         widgetScope.launch {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.cancel(CONNECTION_FEEDBACK_ID)
+            var sessionId: String? = null
             Tunnel.state.map { widgetReading(it) }.distinctUntilChanged().collect { reading ->
+                val current = reading.status.sessionId
+                if (current != null && current != sessionId) manager?.cancel(CONNECTION_FEEDBACK_ID)
+                sessionId = current
                 ConnectionWidget.render(this@ConnectionApp, reading)
             }
         }
@@ -71,33 +78,40 @@ internal fun openRouting(context: Context): PendingIntent = PendingIntent.getAct
  * Connect or disconnect from a tile or widget. A stale click (phase changed since the UI was
  * drawn) does nothing. Without VPN permission or an in-memory profile, open the app instead.
  */
-internal suspend fun requestConnection(context: Context, expected: Phase, openApp: () -> Unit) {
-    if (Tunnel.state.value.phase != expected) return
-    val service = Intent(context, InstrumentVpnService::class.java)
+internal suspend fun requestConnection(context: Context, expected: Phase, sessionId: String?, openApp: () -> Unit) {
+    val current = Tunnel.state.value
+    if (current.phase != expected || current.sessionId != sessionId) return
+    if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return openApp()
     when (expected) {
-        Phase.Live -> {
-            val active = Tunnel.session
-            if (active != null && active.local) { Tunnel.stop(active); return }
-            val sent = try {
-                context.startService(service.setAction(InstrumentVpnService.STOP)) != null
-            } catch (_: RuntimeException) { false }
-            if (!sent) openApp()
-        }
+        Phase.Live, Phase.Starting -> Tunnel.stopFromShortcut(expected, sessionId)
         Phase.Offline -> {
-            val profile = (context.applicationContext as? ConnectionApp)?.selectedProfile() ?: return openApp()
+            val profile = (context.applicationContext as ConnectionApp).selectedProfile()
+            if (profile == null) {
+                // Keep a more specific preflight rejection, if any.
+                if (Tunnel.state.value.note.isEmpty()) Tunnel.prompt(ConnectionPrompt.Review)
+                return openApp()
+            }
             // The device may have locked during the off-main profile check.
             if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return openApp()
-            val approved = try { VpnService.prepare(context) == null } catch (_: RuntimeException) { false }
-            if (!approved) return openApp()
-            val session = Tunnel.begin(profile) ?: return
-            val sent = try {
-                context.startForegroundService(service.setAction(InstrumentVpnService.START)) != null
-            } catch (_: RuntimeException) { false }
-            if (!sent) {
-                Tunnel.finish(session, "VPN could not start.")
-                openApp()
+            val approved = try { VpnService.prepare(context) == null } catch (_: RuntimeException) {
+                Tunnel.reject("无法检查 VPN 授权，请在应用中重试。")
+                return openApp()
             }
+            if (!approved) {
+                Tunnel.prompt(ConnectionPrompt.Permission)
+                return openApp()
+            }
+            if (!startVpn(context, profile)) openApp()
         }
-        Phase.Starting, Phase.Stopping -> Unit
+        Phase.Stopping -> Unit
     }
+}
+
+internal fun startVpn(context: Context, profile: Profile): Boolean {
+    val session = Tunnel.begin(profile) ?: return false
+    val start = Intent(context, InstrumentVpnService::class.java).setAction(InstrumentVpnService.START)
+        .setIdentifier(session.id)
+    val sent = try { context.startForegroundService(start) != null } catch (_: RuntimeException) { false }
+    if (!sent) Tunnel.finish(session, "无法启动 VPN 服务，请在应用中重试。")
+    return sent
 }

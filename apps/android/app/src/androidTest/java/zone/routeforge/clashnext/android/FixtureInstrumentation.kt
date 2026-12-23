@@ -2,11 +2,17 @@ package zone.routeforge.clashnext.android
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.app.Notification
 import android.content.ContentValues
+import android.content.res.Configuration
 import android.net.NetworkCapabilities.*
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 class FixtureInstrumentation : Instrumentation() {
@@ -552,8 +558,16 @@ class FixtureInstrumentation : Instrumentation() {
                             publish()
                             check(current().rows.single().kind == RequestStatus.Unknown)
                         }
+                        // The socket can deliver the response before the forwarding task publishes its counters.
+                        val deadline = android.os.SystemClock.elapsedRealtime() + 1000
                         publish()
-                        val observed = current().rows.single()
+                        var observed = current().rows.single()
+                        while ((observed.status == null || observed.upload == 0L || observed.download == 0L) &&
+                            android.os.SystemClock.elapsedRealtime() < deadline) {
+                            android.os.SystemClock.sleep(10)
+                            publish()
+                            observed = current().rows.single()
+                        }
                         check(observed.status == 400 && observed.method == "GET" && observed.rule == "MATCH[0]")
                         check(observed.chain == "DIRECT" && observed.upload > 0 && observed.download > 0)
                         val report = diagnostics(Tunnel.state.value)
@@ -573,6 +587,80 @@ class FixtureInstrumentation : Instrumentation() {
             check(!java.io.File(dir, "runtime-settings.json").exists())
             android.util.Log.i("ClashNextVPN", "private requests: loopback, TUN readback, filters, privacy and session reset verified")
         } finally { dir.deleteRecursively() }
+    }
+
+    private fun checkConnectionWidget(state: VpnState) {
+        val reading = widgetReading(state)
+        runOnMainSync {
+            for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+                val config = Configuration(targetContext.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+                    fontScale = 2f
+                }
+                val host = targetContext.createConfigurationContext(config)
+                val density = host.resources.displayMetrics.density
+                fun dp(value: Int) = (value * density).roundToInt()
+                fun exact(value: Int) = View.MeasureSpec.makeMeasureSpec(dp(value), View.MeasureSpec.EXACTLY)
+                val view = connectionWidgetViews(host, reading).apply(host, FrameLayout(host))
+                view.measure(exact(220), exact(110))
+                view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+                val button = view.requireViewById<TextView>(R.id.widget_action)
+                val details = view.requireViewById<View>(R.id.widget_details)
+                val label = view.requireViewById<TextView>(R.id.widget_state)
+                val policy = view.requireViewById<TextView>(R.id.widget_policy)
+                val exit = view.requireViewById<TextView>(R.id.widget_exit)
+                check(label.currentTextColor == host.getColor(R.color.widget_ink))
+                check(label.text.toString() == reading.status.label && policy.text.toString() == reading.status.policy)
+                check(button.height >= dp(48) && button.width >= dp(48) && details.height >= dp(48))
+                check(details.bottom <= view.height && details.isClickable && details.isFocusable)
+                check(button.isEnabled == (state.phase != Phase.Stopping))
+                val actionLabel = checkNotNull(button.contentDescription)
+                val detailsLabel = checkNotNull(details.contentDescription)
+                check(actionLabel.contains(label.text) && actionLabel.contains(button.text))
+                check(detailsLabel.contains(policy.text) && detailsLabel.contains(exit.text) && detailsLabel.contains("打开路由模式"))
+                for (line in listOf(button, label, policy, exit)) {
+                    val layout = checkNotNull(line.layout)
+                    check(layout.lineCount == 1 && layout.getEllipsisCount(0) == 0)
+                    check(layout.height <= line.height - line.paddingTop - line.paddingBottom)
+                }
+            }
+        }
+    }
+
+    private fun exerciseConnectionLifecycle(profile: Profile) {
+        val first = checkNotNull(Tunnel.begin(profile))
+        try {
+            val starting = Tunnel.state.value
+            val notice = connectionNotice(targetContext, connectionStatus(starting))
+            check(notice.actions.last().title == "取消" && notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("正在连接"))
+            checkConnectionWidget(starting)
+            Tunnel.stop(first)
+            val stopping = Tunnel.state.value
+            check(connectionStatus(stopping).summary == "正在断开")
+            check(connectionNotice(targetContext, connectionStatus(stopping)).actions.none { it.title == "断开" || it.title == "取消" })
+            checkConnectionWidget(stopping)
+        } finally { Tunnel.finish(first, "") }
+        val cancelled = Tunnel.state.value
+        check(cancelled.prompt == ConnectionPrompt.Cancelled && cancelled.note.isEmpty())
+        check(connectionStatus(cancelled).summary == "已取消" && connectionStatus(cancelled).action == "连接")
+        checkConnectionWidget(cancelled)
+        val next = checkNotNull(Tunnel.begin(profile))
+        try {
+            kotlinx.coroutines.runBlocking {
+                requestConnection(targetContext, Phase.Starting, first.id) { error("Stale action opened the app") }
+            }
+            check(Tunnel.session === next && !next.stopping)
+            Tunnel.revoke(next)
+        } finally { Tunnel.finish(next, "") }
+        val revoked = connectionStatus(Tunnel.state.value)
+        check(revoked.summary == "授权已撤销" && revoked.scope == null)
+        checkConnectionWidget(Tunnel.state.value)
+        val terminal = connectionNotice(targetContext, revoked)
+        check(terminal.actions.isNullOrEmpty() && terminal.flags and Notification.FLAG_ONGOING_EVENT == 0)
+        check(terminal.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("授权已撤销"))
+        val reset = checkNotNull(Tunnel.begin(profile))
+        Tunnel.finish(reset, "")
+        check(connectionStatus(Tunnel.state.value).summary == "未连接")
     }
 
     // The UI only offers valid modes, so the rejection is driven against the real cores here.
@@ -595,23 +683,43 @@ class FixtureInstrumentation : Instrumentation() {
                         else NativeProfile.open(vpn, runtime.bytes, runtime.vpnMtu, null), runtime)
                     fun switch(index: Int) =
                         modeNote(if (local) NativeProfile.localMode(handle, index) else NativeProfile.mode(handle, index))
-                    fun publish(note: String) {
+                    fun publish(note: String, command: Command.Mode? = null) {
                         val snapshot = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
                             .contract(2, "live_runtime")
-                        Tunnel.publish(session, snapshot, null, note)
+                        Tunnel.publish(session, snapshot, null, note, command)
                     }
                     session.verifyStartup(runtime, (if (local) NativeProfile.localSnapshot(handle)
                         else NativeProfile.snapshot(handle)).contract(2, "live_runtime"))
                     check(switch(routingModes.indexOf("rule")) == "")
                     publish("")
                     check(Tunnel.state.value.liveMode == "rule" && Tunnel.state.value.note == "")
+                    Tunnel.stopFromShortcut(Phase.Starting, session.id)
+                    check(!session.stopping)
+                    // A submitted request alone cannot replace the core's last observed mode.
+                    publish("", Command.Mode(routingModes.indexOf("direct")))
+                    check(Tunnel.state.value.note == MODE_UNCONFIRMED && connectionStatus(Tunnel.state.value).summary == "切换失败 / rule")
                     publish(switch(routingModes.size))
                     val rejected = Tunnel.state.value
                     check(rejected.note == "路由模式切换未生效，仍在使用原模式。" && rejected.liveMode == "rule")
+                    val status = connectionStatus(rejected)
+                    check(status.scope == (if (local) "本地端口" else "增强模式"))
+                    check(status.summary == "切换失败 / rule" && status.action == "断开")
+                    checkConnectionWidget(rejected)
+                    if (!local) {
+                        val notice = connectionNotice(targetContext, status)
+                        check(notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("切换失败 / rule"))
+                        check(notice.actions.map { it.title } == listOf("路由模式", "断开"))
+                    }
                     check(modeReadback(rejected.liveMode, preferences.snapshot().value.routingMode) == "待重连 / direct")
                     check(file.readBytes().contentEquals(saved))
                     publish(switch(routingModes.indexOf("direct")))
                     check(Tunnel.state.value.note == "" && modeReadback(Tunnel.state.value.liveMode, "direct") == "已生效")
+                    val live = connectionStatus(Tunnel.state.value)
+                    check(live.summary == "${status.scope} / direct")
+                    if (!local) {
+                        val text = connectionNotice(targetContext, live).extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+                        check("已连接" in text && "direct" in text && "rule" !in text)
+                    }
                 } finally {
                     session.closeHandle()
                     Tunnel.finish(session, "")
@@ -1060,6 +1168,10 @@ class FixtureInstrumentation : Instrumentation() {
                 } else {
                     val note = Tunnel.state.value.note
                     check(result == null && note.startsWith("tun.strict-route") && "private.example" !in note)
+                    val rejected = connectionStatus(Tunnel.state.value)
+                    check(rejected.summary == "连接失败" && rejected.action == "重试")
+                    val text = connectionNotice(targetContext, rejected).extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+                    check("连接失败" in text && "tun.strict-route" !in text)
                     check(model.connectableProfile === selected && model.consumeConsent(true) == null)
                 }
             }
@@ -1467,23 +1579,26 @@ class FixtureInstrumentation : Instrumentation() {
                 }
                 check(old.bytes.contentEquals(payload))
             }
-            check(Phase.entries.map(::tileLabel) == listOf("未连接", "正在连接", "已连接", "正在断开"))
-            // The widget never invents data: no live snapshot means "未采样".
-            check(widgetReading(VpnState()) == WidgetReading(Phase.Offline, "未采样", "未采样"))
+            exerciseConnectionLifecycle(Profile(0, payload, org.json.JSONObject()))
+            // A live phase alone isn't evidence of system takeover or an observed exit.
+            val offline = widgetReading(VpnState())
+            check(offline.status.mode == "未采样" && offline.exit == "未采样")
             val liveSnapshot = org.json.JSONObject("""{"mode":"rule","connections":[{"chains":["n1"]}],"nodes":{"n1":{"exit_observation":{"exit_ip":"203.0.113.9","observed_unix_ms":1}}}}""")
-            check(widgetReading(VpnState(Phase.Live, liveSnapshot)) == WidgetReading(Phase.Live, "rule", "203.0.113.9"))
+            val unconfirmed = widgetReading(VpnState(Phase.Live, liveSnapshot))
+            check(unconfirmed.status.label == "未确认" && unconfirmed.exit == "未采样")
             val liveTakeover = org.json.JSONObject().put("proxy_listening", true)
             liveSnapshot.put("takeover", liveTakeover)
-            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).scope == "本地端口")
+            val local = widgetReading(VpnState(Phase.Live, liveSnapshot))
+            check(local.status.scope == "本地端口" && local.status.mode == "rule" && local.exit == "203.0.113.9")
             liveTakeover.put("tun_active", true)
-            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).scope == "增强模式")
-            check(widgetReading(VpnState(Phase.Offline, liveSnapshot)).scope == null)
-            check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / rule")
+            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).status.scope == "增强模式")
+            check(widgetReading(VpnState(Phase.Offline, liveSnapshot)) == offline)
+            check(connectionStatus(VpnState(Phase.Live, liveSnapshot)).summary == "增强模式 / rule")
             liveSnapshot.put("mode", "direct")
-            check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / direct")
-            check(tileStatus(VpnState(Phase.Offline, liveSnapshot)) == "未连接")
+            check(connectionStatus(VpnState(Phase.Live, liveSnapshot)).summary == "增强模式 / direct")
+            check(connectionStatus(VpnState(Phase.Offline, liveSnapshot)).summary == "未连接")
             liveSnapshot.put("mode", "private-sentinel")
-            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).mode == "未采样")
+            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).status.mode == "未采样")
             // An unsampled or foreign live mode is never reported as applied, whatever was saved.
             check(modeReadback(VpnState(Phase.Live, liveSnapshot).liveMode, "direct") == "未确认")
             liveSnapshot.put("mode", "rule")
@@ -1493,7 +1608,7 @@ class FixtureInstrumentation : Instrumentation() {
             liveSnapshot.put("mode", "direct")
             check(modeReadback(VpnState(Phase.Live, liveSnapshot).liveMode, "direct") == "已生效")
             liveSnapshot.put("mode", "private-sentinel")
-            check(tileStatus(VpnState(Phase.Live, liveSnapshot)) == "增强模式 / 未采样")
+            check(connectionStatus(VpnState(Phase.Live, liveSnapshot)).summary == "增强模式 / 未采样")
             val trace = NativeProfile.estimate(0, payload, "example.org".encodeToByteArray(), 443, false)
                 .contract(2, "offline_profile")
             check(trace.getJSONObject("input").getString("target") == "example.org")

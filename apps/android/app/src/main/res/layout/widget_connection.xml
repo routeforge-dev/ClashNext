@@ -1,32 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:gravity="center_vertical"
-    android:background="@color/widget_paper" android:paddingStart="12dp" android:paddingEnd="12dp"
-    android:paddingTop="6dp" android:paddingBottom="6dp">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="horizontal" android:gravity="center_vertical">
-        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical">
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="// CLASHNEXT" android:textColor="@color/widget_quiet" android:textSize="12sp"
-                android:maxLines="1" android:ellipsize="end" />
-            <TextView android:id="@+id/widget_state" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:textColor="@color/widget_ink"
-                android:textStyle="bold" android:textSize="18sp" android:maxLines="1"
-                android:ellipsize="end" />
+    android:orientation="vertical" android:background="@color/widget_paper"
+    android:paddingHorizontal="10dp" android:paddingVertical="4dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical">
+        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:orientation="vertical" android:importantForAccessibility="noHideDescendants">
+            <TextView style="@style/WidgetLine" android:layout_weight="2"
+                android:text="// CLASHNEXT" android:textColor="@color/widget_quiet" android:fontFamily="@font/saira"
+                android:autoSizeMinTextSize="10dp" android:autoSizeMaxTextSize="12sp" />
+            <TextView android:id="@+id/widget_state" style="@style/WidgetLine" android:layout_weight="3"
+                android:textStyle="bold" android:autoSizeMaxTextSize="18sp" />
         </LinearLayout>
         <Button android:id="@+id/widget_action" android:layout_width="80dp"
-            android:layout_height="48dp" android:layout_marginStart="6dp"
-            android:background="@drawable/widget_switch" android:backgroundTint="@null" android:textColor="#161616" android:textStyle="bold"
-            android:textSize="14sp" android:padding="0dp" android:gravity="center"
-            android:maxLines="1" android:ellipsize="end" />
+            android:layout_height="match_parent" android:layout_marginStart="6dp"
+            android:background="@drawable/widget_switch" android:backgroundTint="@null"
+            android:textColor="#161616" android:textStyle="bold" android:gravity="center"
+            android:paddingHorizontal="8dp" android:paddingVertical="10dp" android:enabled="false"
+            android:includeFontPadding="false" android:maxLines="1" android:ellipsize="end"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12dp"
+            android:autoSizeMaxTextSize="16sp" android:autoSizeStepGranularity="1dp" />
     </LinearLayout>
-    <TextView android:id="@+id/widget_policy" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:layout_marginTop="4dp"
-        android:textColor="@color/widget_ink" android:textSize="13sp" android:maxLines="1"
-        android:ellipsize="end" />
-    <TextView android:id="@+id/widget_exit" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:textColor="@color/widget_ink"
-        android:textSize="13sp" android:maxLines="1" android:ellipsize="end" />
+    <LinearLayout android:id="@+id/widget_details" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="4dp"
+        android:orientation="vertical" android:focusable="true" android:importantForAccessibility="yes">
+        <TextView android:id="@+id/widget_policy" style="@style/WidgetLine" />
+        <TextView android:id="@+id/widget_exit" style="@style/WidgetLine" android:textColor="@color/widget_quiet" />
+    </LinearLayout>
 </LinearLayout>

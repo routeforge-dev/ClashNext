@@ -1,7 +1,6 @@
 package zone.routeforge.clashnext.android
 
 import android.app.Activity
-import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -20,8 +19,9 @@ import org.json.JSONObject
 private const val MISSING = "未采样"
 private const val CONNECT = "zone.routeforge.clashnext.android.widget.CONNECT"
 private const val DISCONNECT = "zone.routeforge.clashnext.android.widget.DISCONNECT"
+private const val CANCEL = "zone.routeforge.clashnext.android.widget.CANCEL"
 
-internal data class WidgetReading(val phase: Phase, val mode: String, val exit: String, val scope: String? = null)
+internal data class WidgetReading(val status: ConnectionStatus, val exit: String)
 
 // One current connection's observed exit is a sample, not a global route.
 private fun observedExit(snapshot: JSONObject): String? {
@@ -37,15 +37,40 @@ private fun observedExit(snapshot: JSONObject): String? {
 }
 
 internal fun widgetReading(state: VpnState): WidgetReading {
-    val snapshot = state.snapshot?.takeIf { state.phase == Phase.Live }
-    val mode = state.liveMode
-    val takeover = snapshot?.optJSONObject("takeover")
-    val scope = when {
-        takeover?.optBoolean("tun_active") == true -> "增强模式"
-        takeover?.optBoolean("proxy_listening") == true -> "本地端口"
-        else -> null
+    val status = connectionStatus(state)
+    val exit = if (status.scope != null) state.snapshot?.let(::observedExit) else null
+    return WidgetReading(status, exit ?: MISSING)
+}
+
+internal fun connectionWidgetViews(context: Context, reading: WidgetReading): RemoteViews {
+    val status = reading.status
+    val action = when (status.phase) {
+        Phase.Offline -> CONNECT
+        Phase.Starting -> CANCEL
+        Phase.Live -> DISCONNECT
+        Phase.Stopping -> null
     }
-    return WidgetReading(state.phase, mode ?: MISSING, snapshot?.let(::observedExit) ?: MISSING, scope)
+    val click = action?.let {
+        val intent = Intent(context, ConnectionWidgetActivity::class.java).setAction(it)
+            .setIdentifier(status.sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        PendingIntent.getActivity(context, 72, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+    val detail = when {
+        status.failed -> "请打开应用查看原因"
+        status.modeRejected -> "模式切换未生效"
+        else -> "出口样本  ${reading.exit}"
+    }
+    return RemoteViews(context.packageName, R.layout.widget_connection).apply {
+        setTextViewText(R.id.widget_state, status.label)
+        setTextViewText(R.id.widget_policy, status.policy)
+        setTextViewText(R.id.widget_exit, detail)
+        setContentDescription(R.id.widget_details, "${status.policy}，$detail，打开路由模式")
+        setOnClickPendingIntent(R.id.widget_details, openRouting(context))
+        setTextViewText(R.id.widget_action, status.action)
+        setContentDescription(R.id.widget_action, "ClashNext，${status.label}，${status.action}")
+        setBoolean(R.id.widget_action, "setEnabled", click != null)
+        setOnClickPendingIntent(R.id.widget_action, click)
+    }
 }
 
 /** Home-screen widget: real phase, routing mode and one observed exit sample. */
@@ -60,31 +85,7 @@ class ConnectionWidget : AppWidgetProvider() {
                 val manager = context.getSystemService(AppWidgetManager::class.java) ?: return
                 val targets = ids ?: manager.getAppWidgetIds(ComponentName(context, ConnectionWidget::class.java))
                 if (targets.isEmpty()) return
-                val live = reading.phase == Phase.Live
-                val enabled = live || reading.phase == Phase.Offline
-                val label = when (reading.phase) {
-                    Phase.Live -> "断开"
-                    Phase.Offline -> "连接"
-                    Phase.Starting -> "连接中"
-                    Phase.Stopping -> "断开中"
-                }
-                val click = Intent(context, ConnectionWidgetActivity::class.java)
-                    .setAction(if (!enabled) null else if (live) DISCONNECT else CONNECT)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val action = PendingIntent.getActivity(context, 72, click,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                val views = RemoteViews(context.packageName, R.layout.widget_connection).apply {
-                    setTextViewText(R.id.widget_state, tileLabel(reading.phase))
-                    val scope = reading.scope ?: "出站模式"
-                    setTextViewText(R.id.widget_policy, "$scope / ${reading.mode}")
-                    setContentDescription(R.id.widget_policy, "$scope / ${reading.mode}，打开路由模式")
-                    setOnClickPendingIntent(R.id.widget_policy, openRouting(context))
-                    setTextViewText(R.id.widget_exit, "出口样本  ${reading.exit}")
-                    setTextViewText(R.id.widget_action, label)
-                    setBoolean(R.id.widget_action, "setEnabled", enabled)
-                    setOnClickPendingIntent(R.id.widget_action, action)
-                }
-                manager.updateAppWidget(targets, views)
+                manager.updateAppWidget(targets, connectionWidgetViews(context, reading))
             } catch (_: RuntimeException) {
                 // A failed launcher update must not interrupt the tunnel or the collector.
                 Log.w("ConnectionWidget", "Widget update unavailable")
@@ -122,14 +123,11 @@ class ConnectionWidgetActivity : Activity() {
         try {
             val expected = when (intent.action) {
                 CONNECT -> Phase.Offline
+                CANCEL -> Phase.Starting
                 DISCONNECT -> Phase.Live
                 else -> return
             }
-            if (getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) {
-                startActivity(mainScreen(this))
-            } else {
-                requestConnection(this, expected) { startActivity(mainScreen(this)) }
-            }
+            requestConnection(this, expected, intent.identifier) { startActivity(mainScreen(this)) }
         } finally {
             ConnectionWidget.render(applicationContext, widgetReading(Tunnel.state.value))
             finish()

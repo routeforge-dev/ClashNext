@@ -2,11 +2,12 @@
 
 package zone.routeforge.clashnext.android
 
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
-import kotlinx.coroutines.launch
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -50,6 +51,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
@@ -99,19 +101,20 @@ class MainActivity : ComponentActivity() {
         uri?.let(inspector::inspect)
     }
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val approved = it.resultCode == RESULT_OK && runCatching { VpnService.prepare(this) == null }.getOrDefault(false)
-        startAuthorized(approved)
+        if (it.resultCode != RESULT_OK) {
+            inspector.consumeConsent(false)
+            Tunnel.prompt(ConnectionPrompt.Declined)
+        } else {
+            startAuthorized(runCatching { VpnService.prepare(this) == null }.getOrDefault(false))
+        }
     }
     private fun startAuthorized(approved: Boolean) {
         val p = inspector.consumeConsent(approved)
         if (p == null) {
-            inspector.feedback = if (approved) "配置或连接状态已变化，请重新连接。"
-                else "VPN permission declined. Offline inspection is available."
+            if (approved) Tunnel.prompt(ConnectionPrompt.Review) else Tunnel.reject("VPN 授权不可用，请重新授权。")
             return
         }
-        val session = Tunnel.begin(p) ?: return
-        try { startForegroundService(Intent(this, InstrumentVpnService::class.java).setAction(InstrumentVpnService.START)) }
-        catch (_: RuntimeException) { Tunnel.finish(session, "VPN could not start.") }
+        startVpn(this, p)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,7 +157,7 @@ class MainActivity : ComponentActivity() {
                             if (request == null) startAuthorized(true) else consent.launch(request)
                         } catch (_: RuntimeException) {
                             inspector.consumeConsent(false)
-                            inspector.feedback = "VPN permission unavailable."
+                            Tunnel.reject("VPN 授权不可用，请重试。")
                         }
                     }
                 }, share = { report ->
@@ -306,7 +309,7 @@ private val Phase.label: String get() = when (this) {
         Text("ClashNext", Modifier.weight(1f), color = CommandText, fontFamily = LabelFace,
             fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
         val state = when (vpn.phase) {
-            Phase.Offline -> "未连接"
+            Phase.Offline -> vpn.offlineLabel
             Phase.Starting -> "启动中"
             Phase.Live -> "已连接"
             Phase.Stopping -> "断开中"
@@ -376,6 +379,7 @@ private val Phase.label: String get() = when (this) {
                     if (vpn.note.isNotEmpty()) {
                         Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
+                    vpn.prompt?.let { Text(it.detail, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                     when (page) {
                         Page.Home -> Unit
                         Page.Policy -> { Routes(inspector, vpn, command); Metrics(vpn.snapshot) }
@@ -459,6 +463,7 @@ private val Phase.label: String get() = when (this) {
                                     }
                                 }
                             }
+                            VpnNotificationSettings()
                             LocalCertificateSettings()
                             LocalCronPanel()
                             Panel("DNS 与 Fake-IP", "DNS & FAKE-IP") {
@@ -868,6 +873,29 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
+@Composable private fun VpnNotificationSettings() {
+    val context = LocalContext.current
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    fun enabled() = manager.areNotificationsEnabled() &&
+        manager.getNotificationChannel(TUNNEL_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    var allowed by remember { mutableStateOf(enabled()) }
+    var unavailable by remember { mutableStateOf(false) }
+    val settings = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()) { allowed = enabled() }
+    Panel("VPN 通知", "VPN NOTIFICATIONS") {
+        Reading(if (allowed) "已允许通知，可在通知中查看模式或断开 VPN。" else "通知已关闭，不影响 VPN 连接。")
+        Action("管理 VPN 通知") {
+            val channel = manager.areNotificationsEnabled() && manager.getNotificationChannel(TUNNEL_CHANNEL) != null
+            val action = if (channel) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS
+            try {
+                settings.launch(Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, TUNNEL_CHANNEL))
+            } catch (_: ActivityNotFoundException) { unavailable = true }
+        }
+        if (unavailable) Reading("请在系统设置中打开 ClashNext 的通知。")
+    }
+}
+
 @Composable private fun Console(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
                                 disconnect: () -> Unit, openProfile: () -> Unit, openPolicy: () -> Unit,
                                 openRequests: () -> Unit, wide: Boolean) {
@@ -954,6 +982,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
             // same button retries.
             val failed = vpn.phase == Phase.Offline && vpn.note.isNotEmpty()
             if (failed) Text("连接失败：${vpn.note}", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            vpn.prompt?.let { Text(it.detail, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             Action(when {
                     local && failed -> "重试 启动本地端口"
                     local && vpn.phase == Phase.Offline -> "启动本地端口"
