@@ -1,4 +1,4 @@
-# Supplement the GitHub release gates on on-demand shell runners. Never run fork code.
+# Supplement the GitHub release gates on tagged, on-demand runners.
 workflow:
   auto_cancel:
     on_new_commit: interruptible
@@ -24,24 +24,6 @@ variables:
     - |
       set -euo pipefail
       export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-      if ! command -v rustup >/dev/null; then
-        case "$(uname -s)-$(uname -m)" in
-          Linux-x86_64) host=x86_64-unknown-linux-gnu; sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
-          Darwin-x86_64) host=x86_64-apple-darwin; sha=f97e49b1b02ec47930267463c8f1167971e1cef8b664ef98eabb891cdd420d40 ;;
-          *) echo 'Provision rustup for this runner architecture' >&2; exit 1 ;;
-        esac
-        installer=$(mktemp -d)/rustup-init
-        trap 'rm -f "$installer"; rmdir "${installer%/*}"' EXIT
-        curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 \
-          "${RUSTUP_DIST_SERVER:-https://static.rust-lang.org}/rustup/archive/1.29.4/$host/rustup-init" -o "$installer"
-        if command -v sha256sum >/dev/null; then
-          echo "$sha  $installer" | sha256sum -c -
-        else
-          echo "$sha  $installer" | shasum -a 256 -c -
-        fi
-        chmod 700 "$installer"
-        "$installer" -y --profile minimal --default-toolchain stable --no-modify-path
-      fi
       cargo +stable --version
 
 rust:linux:
@@ -70,7 +52,7 @@ client:android:
     - *full
     - changes:
         compare_to: 'refs/heads/$CI_DEFAULT_BRANCH'
-        paths: [apps/android/**/*]
+        paths: [.gitlab-ci.yml, apps/android/**/*]
   script:
     - gradle --no-daemon -p apps/android :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
 
@@ -80,7 +62,7 @@ client:linux:
     - *full
     - changes:
         compare_to: 'refs/heads/$CI_DEFAULT_BRANCH'
-        paths: [apps/linux/**/*]
+        paths: [.gitlab-ci.yml, apps/linux/**/*]
   script:
     - cargo +stable test --manifest-path apps/linux/Cargo.toml
 
@@ -90,7 +72,7 @@ client:harmonyos:
     - *full
     - changes:
         compare_to: 'refs/heads/$CI_DEFAULT_BRANCH'
-        paths: [apps/harmonyos/**/*]
+        paths: [.gitlab-ci.yml, apps/harmonyos/**/*]
   script:
     - python3 -I apps/harmonyos/tools/check_project.py
     - node --experimental-strip-types --test apps/harmonyos/tools/source_edit.test.mjs
@@ -115,24 +97,29 @@ rust:windows:
     - |
       $ErrorActionPreference = 'Stop'
       $env:Path = "$HOME\.cargo\bin;$env:Path"
-      if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
-        $base = if ($env:RUSTUP_DIST_SERVER) { $env:RUSTUP_DIST_SERVER } else { 'https://static.rust-lang.org' }
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
-        New-Item -ItemType Directory -Path $tmp | Out-Null
-        $installer = Join-Path $tmp 'rustup-init.exe'
-        try {
-          Invoke-WebRequest "$base/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe" -OutFile $installer
-          if ((Get-FileHash $installer).Hash -ne '0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b') { throw 'rustup checksum mismatch' }
-          & $installer -y --profile minimal --default-toolchain stable --no-modify-path
+      # Vendored OpenSSL on MSVC needs native Perl, not Git Bash's MSYS Perl.
+      $perl = Get-Command perl.exe -ErrorAction SilentlyContinue
+      $tmp = $null
+      try {
+        if (-not $perl -or (& $perl.Source -e 'print $^O') -ne 'MSWin32') {
+          $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $archive = Join-Path $tmp 'strawberry.zip'
+          $url = 'https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54231_64bit/strawberry-perl-5.42.3.1-64bit-portable.zip'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 300 -o $archive $url
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        } finally {
-          Remove-Item -LiteralPath $tmp -Recurse -Force
+          if ((Get-FileHash $archive).Hash -ne '6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690') { throw 'Strawberry Perl checksum mismatch' }
+          tar.exe -xf $archive -C $tmp perl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:Path = "$tmp\perl\bin;$env:Path"
         }
+        cargo +stable build -p cn --bin cn
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        cargo +stable test -p cn --bin cn windows_tun::tests
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      } finally {
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
       }
-      cargo +stable build -p cn --bin cn
-      if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      cargo +stable test -p cn --bin cn windows_tun::tests
-      if ($LASTEXITCODE) { exit $LASTEXITCODE }
   artifacts:
     expire_in: 1 day
     paths: [target/debug/cn.exe]
