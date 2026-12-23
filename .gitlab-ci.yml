@@ -14,6 +14,7 @@ default:
   timeout: 55m
 
 variables:
+  CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '4'
@@ -54,7 +55,23 @@ client:android:
         compare_to: 'refs/heads/$CI_DEFAULT_BRANCH'
         paths: [.gitlab-ci.yml, apps/android/**/*]
   script:
-    - gradle --no-daemon -p apps/android :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
+    - |
+      set -euo pipefail
+      # The Linux image shares Gradle wrapper distributions but has no system Gradle.
+      home=${GRADLE_USER_HOME:-$HOME/.gradle}
+      for gradle in "$home"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/bin/gradle; do
+        if [[ -x $gradle ]]; then break; fi
+      done
+      if [[ ! -x $gradle ]]; then
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+          -o "$tmp/gradle.zip" https://services.gradle.org/distributions/gradle-8.9-bin.zip
+        echo "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  $tmp/gradle.zip" | sha256sum -c -
+        unzip -q "$tmp/gradle.zip" -d "$tmp"
+        gradle="$tmp/gradle-8.9/bin/gradle"
+      fi
+      "$gradle" --no-daemon -p apps/android :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
 
 client:linux:
   extends: .unix
