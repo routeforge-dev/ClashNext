@@ -35,6 +35,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
     use crate::live_cli::{block_on_cli, write_stdout, LiveClient};
+    use crate::tui::terminal_ui::{column, field, truncate_to_cols};
     use cn_client::{GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, MoveToColumn, MoveUp, Show},
@@ -84,32 +85,6 @@ mod imp {
         pub candidate_cursor: usize,
         pub status_note: String,
         rule_page: Option<RulePage>,
-    }
-
-    pub(crate) fn truncate_to_cols(text: &str, max_cols: usize) -> String {
-        use ratatui::{style::Style, text::Span};
-        let span = Span::raw(text);
-        let mut out = String::new();
-        let mut left = max_cols;
-        for g in span.styled_graphemes(Style::default()) {
-            if g.symbol.chars().any(char::is_control) {
-                continue;
-            }
-            let width = Span::raw(g.symbol).width();
-            if width > left || left == 0 {
-                break;
-            }
-            left -= width;
-            out.push_str(g.symbol);
-        }
-        out
-    }
-
-    fn field(s: &str, width: usize) -> String {
-        let mut out = truncate_to_cols(s, width);
-        let rest = width.saturating_sub(ratatui::text::Span::raw(out.as_str()).width());
-        out.push_str(&" ".repeat(rest));
-        out
     }
 
     pub(crate) fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
@@ -211,99 +186,42 @@ mod imp {
     }
 
     mod theme {
+        use crate::tui::terminal_ui::Palette;
         use crossterm::style::Color;
-        type Rgb = [u8; 3];
-        const INK: Rgb = [25, 25, 25];
-        const LIGHT: Rgb = [232, 239, 246];
+
+        pub(super) type Theme = Palette<Color>;
 
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(super) enum Tone {
             Body,
             Bar,
             Current,
-            Data(Rgb),
+            Data(usize),
         }
 
-        // Only the small sample marker is tinted. All data text stays high contrast.
+        // Only the sample marker is tinted. Data text stays high contrast.
         pub(super) fn region(cc: &str) -> Tone {
             Tone::Data(match cc {
-                "TW" => [36, 147, 135],
-                "US" => [91, 139, 179],
-                "KR" => [184, 86, 150],
-                "HK" => [213, 121, 61],
-                "JP" => [140, 111, 197],
-                "SG" => [94, 163, 123],
-                _ => [115, 128, 144],
+                "TW" => 0,
+                "US" => 1,
+                "KR" => 4,
+                "HK" => 5,
+                "JP" => 6,
+                "SG" => 7,
+                _ => 3,
             })
         }
 
-        fn xterm(i: u8) -> Rgb {
-            if i >= 232 {
-                return [8 + 10 * (i - 232); 3];
-            }
-            let j = usize::from(i - 16);
-            let cube = [0, 95, 135, 175, 215, 255];
-            [cube[j / 36], cube[j / 6 % 6], cube[j % 6]]
+        pub(super) fn rgb(r: u8, g: u8, b: u8) -> Color {
+            Color::Rgb { r, g, b }
         }
 
-        pub(super) fn color(rgb: Rgb, truecolor: bool) -> Color {
-            let [r, g, b] = rgb;
-            if truecolor {
-                return Color::Rgb { r, g, b };
-            }
-            // Entries 0..15 are user-defined, not stable RGB values.
-            let nearest = (16u8..=255).min_by_key(|&i| {
-                let [x, y, z] = xterm(i);
-                i32::from(x.abs_diff(r)).pow(2)
-                    + i32::from(y.abs_diff(g)).pow(2)
-                    + i32::from(z.abs_diff(b)).pow(2)
-            });
-            Color::AnsiValue(nearest.unwrap_or(16))
-        }
-
-        pub(super) struct Theme {
-            pub(super) enabled: bool,
-            truecolor: bool,
-            light: bool,
-        }
-
-        impl Theme {
-            pub(super) fn detect() -> Self {
-                use std::env;
-                let term = env::var("COLORTERM")
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let bg = env::var("COLORFGBG")
-                    .ok()
-                    .and_then(|s| s.rsplit(';').next()?.trim().parse::<u8>().ok());
-                let light = match bg {
-                    Some(7 | 9..=15) => true,
-                    Some(i @ 16..=255) => {
-                        let [r, g, b] = xterm(i).map(u32::from);
-                        299 * r + 587 * g + 114 * b >= 128_000
-                    }
-                    _ => false,
-                };
-                Self {
-                    enabled: env::var_os("NO_COLOR").is_none(),
-                    truecolor: term.contains("truecolor") || term.contains("24bit"),
-                    light,
-                }
-            }
-
-            pub(super) fn colors(&self, tone: Tone) -> (Color, Color) {
-                let (fg, bg) = if self.light {
-                    (INK, [246, 245, 240])
-                } else {
-                    (LIGHT, [21, 22, 28])
-                };
-                let (fg, bg) = match tone {
-                    Tone::Body => (fg, bg),
-                    Tone::Bar => (LIGHT, [38, 41, 49]),
-                    Tone::Current => (INK, [229, 223, 25]),
-                    Tone::Data(c) => (c, bg),
-                };
-                (color(fg, self.truecolor), color(bg, self.truecolor))
+        pub(super) fn colors(p: &Theme, tone: Tone) -> (Color, Color) {
+            match tone {
+                Tone::Body => (p.text, p.paper),
+                Tone::Bar => (p.command_text, p.command),
+                Tone::Current => (p.signal_text, p.signal),
+                Tone::Data(i) => (p.data[i], p.paper),
             }
         }
     }
@@ -468,6 +386,21 @@ mod imp {
     fn blank() -> String {
         MISSING.to_owned()
     }
+
+    // Header and data share the exact cell boundaries, including the exit chip.
+    const EXIT_WIDTH: usize = 13;
+    const METRIC_WIDTHS: [usize; 4] = [10, 12, 13, 8];
+
+    fn member_columns(tone: Tone, w: usize, label: &str, metrics: [&str; 4]) -> Row {
+        let name_width = w - EXIT_WIDTH - METRIC_WIDTHS.iter().sum::<usize>();
+        let mut head = Vec::with_capacity(7);
+        head.push((tone, column(label, name_width)));
+        for (text, width) in metrics.into_iter().zip(METRIC_WIDTHS) {
+            head.push((tone, column(text, width)));
+        }
+        head
+    }
+
     impl CuiModel {
         pub(crate) fn new(
             snapshot: RuntimeSnapshotV2,
@@ -938,7 +871,7 @@ mod imp {
                     .unwrap_or_else(blank);
                 let label = format!("{mark}{number} {name} ({detail})");
                 rows.push(row(
-                    if selected { Tone::Current } else { Tone::Body },
+                    if focused { Tone::Current } else { Tone::Body },
                     &label,
                     w,
                 ));
@@ -993,15 +926,9 @@ mod imp {
             };
             let mut rows = Vec::new();
             let mut head = if w >= 72 {
-                vec![
-                    (tone, field(&label, w - 56)),
-                    (tone, field(&hs, 10)),
-                    (tone, field(&probe, 12)),
-                    (tone, field(&success, 13)),
-                    (tone, field(&drop_rate, 8)),
-                ]
+                member_columns(tone, w, &label, [&hs, &probe, &success, &drop_rate])
             } else if w >= 34 {
-                row(tone, &label, w - 13)
+                vec![(tone, column(&label, w - EXIT_WIDTH))]
             } else {
                 row(tone, &label, w)
             };
@@ -1012,7 +939,7 @@ mod imp {
                     cc.as_deref().map(theme::region).unwrap_or(tone)
                 };
                 head.push((chip, field(if cc.is_some() { "■" } else { "" }, 2)));
-                head.push((tone, field(&exit, 11)));
+                head.push((tone, field(&exit, EXIT_WIDTH - 2)));
             }
             rows.push(head);
             if w < 34 {
@@ -1029,7 +956,7 @@ mod imp {
                     for pair in fields.chunks_exact(2) {
                         let mid = w / 2 + 1;
                         rows.push(vec![
-                            (Tone::Body, field(&pair[0], mid)),
+                            (Tone::Body, column(&pair[0], mid)),
                             (Tone::Body, field(&pair[1], w - mid)),
                         ]);
                     }
@@ -1044,21 +971,16 @@ mod imp {
             rows
         }
 
-        fn member_rows(&self, w: usize, h: usize) -> Vec<Row> {
+        fn member_rows(&self, members: &[String], w: usize, h: usize) -> Vec<Row> {
             let mut rows = Vec::new();
-            let members = self.filtered_candidates();
             if w >= 72 && h > 1 {
-                let mut title = Vec::new();
-                for (s, len) in [
-                    ("成员", w - 56),
-                    ("握手 RTT", 10),
-                    ("端到端 RTT", 12),
-                    ("EWMA 成功率", 13),
-                    ("掉线", 8),
-                    ("出口", 13),
-                ] {
-                    title.push((Tone::Bar, field(s, len)));
-                }
+                let mut title = member_columns(
+                    Tone::Bar,
+                    w,
+                    "成员",
+                    ["握手 RTT", "端到端 RTT", "EWMA 成功率", "掉线"],
+                );
+                title.push((Tone::Bar, field("出口", EXIT_WIDTH)));
                 rows.push(title);
             }
             if members.is_empty() && rows.len() < h {
@@ -1139,9 +1061,10 @@ mod imp {
                 );
                 lines.push(row(Tone::Bar, &title, w));
             }
+            let members = self.filtered_candidates();
             if h >= 6 {
                 let lock = if self.filter_locked { " [LOCK]" } else { "" };
-                let query = match self.focus {
+                let mut query = match self.focus {
                     CuiFocus::Groups => format!("Search Groups{lock}> {}_", self.group_query),
                     CuiFocus::Candidates => format!(
                         "Search '{}' Nodes{lock}> {}_",
@@ -1149,26 +1072,26 @@ mod imp {
                         self.candidate_query
                     ),
                 };
+                // The focused name gets the full row's remaining space even when
+                // adjacent metric columns constrain its label in the table.
+                if self.focus == CuiFocus::Candidates {
+                    if let Some(name) = members.get(self.candidate_cursor) {
+                        query.push_str(" │ ");
+                        query.push_str(name);
+                    }
+                }
                 lines.push(row(Tone::Body, &query, w));
             }
             let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7);
             if cols >= 100 {
                 let l = (w / 4).min(32);
                 let r = w - l - 3;
-                let left = self.group_rows(l, budget);
-                let right = self.member_rows(r, budget);
-                for i in 0..left.len().max(right.len()) {
-                    let mut pair = left
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| row(Tone::Body, "", l));
+                let mut left = self.group_rows(l, budget).into_iter();
+                let mut right = self.member_rows(&members, r, budget).into_iter();
+                for _ in 0..left.len().max(right.len()) {
+                    let mut pair = left.next().unwrap_or_else(|| row(Tone::Body, "", l));
                     pair.push((Tone::Body, " │ ".to_owned()));
-                    pair.extend(
-                        right
-                            .get(i)
-                            .cloned()
-                            .unwrap_or_else(|| row(Tone::Body, "", r)),
-                    );
+                    pair.extend(right.next().unwrap_or_else(|| row(Tone::Body, "", r)));
                     lines.push(pair);
                 }
             } else {
@@ -1180,7 +1103,7 @@ mod imp {
                 let groups = self.group_rows(w, group_h);
                 let remaining = budget - groups.len();
                 lines.extend(groups);
-                lines.extend(self.member_rows(w, remaining));
+                lines.extend(self.member_rows(&members, w, remaining));
             }
             if h >= 7 {
                 let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
@@ -1229,7 +1152,7 @@ mod imp {
     struct RawModeGuard {
         lines_drawn: usize,
         restored: bool,
-        theme: Theme,
+        theme: Option<Theme>,
     }
 
     impl RawModeGuard {
@@ -1244,7 +1167,7 @@ mod imp {
             Ok(Self {
                 lines_drawn: 0,
                 restored: false,
-                theme: Theme::detect(),
+                theme: Theme::detect(theme::rgb, crossterm::style::Color::AnsiValue),
             })
         }
 
@@ -1262,8 +1185,8 @@ mod imp {
                 }
                 let mut style = None;
                 for (tone, text) in line {
-                    if self.theme.enabled && style != Some(*tone) {
-                        let (fg, bg) = self.theme.colors(*tone);
+                    if let Some(palette) = self.theme.as_ref().filter(|_| style != Some(*tone)) {
+                        let (fg, bg) = theme::colors(palette, *tone);
                         queue!(out, SetBackgroundColor(bg), SetForegroundColor(fg))
                             .map_err(|e| e.to_string())?;
                         style = Some(*tone);
@@ -1289,7 +1212,7 @@ mod imp {
                 let up = u16::try_from(self.lines_drawn - 1).unwrap_or(u16::MAX);
                 let _ = queue!(out, MoveUp(up));
             }
-            if self.theme.enabled {
+            if self.theme.is_some() {
                 let _ = queue!(out, ResetColor);
             }
             let _ = queue!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown), Show);
@@ -1679,7 +1602,7 @@ mod imp {
 
             // Narrow width truncation never exceeds cols - 1
             for line in model.render_lines(48, 12) {
-                assert!(line.chars().count() <= 47);
+                assert!(ratatui::text::Span::raw(line).width() <= 47);
             }
 
             // Esc cancels cleanly
@@ -1747,21 +1670,80 @@ mod imp {
                 assert!(s.contains(MISSING));
                 assert!(!s.contains("ok/fail=0/0"));
             }
-            assert!(m
-                .frame(120, 24)
-                .iter()
-                .flatten()
-                .any(|(tone, s)| { *tone == Tone::Current && s.contains("02 Main") }));
+            for (focus, marker) in [(CuiFocus::Candidates, "> [ACTIVE]"), (CuiFocus::Groups, ">*02 Main")] {
+                m.focus = focus;
+                let frame = m.frame(120, 24);
+                let focused: Vec<_> = frame.iter().filter(|line| {
+                    line.iter().any(|(tone, _)| *tone == Tone::Current)
+                }).collect();
+                assert_eq!(focused.len(), 1);
+                assert!(focused[0].iter().any(|(tone, s)| *tone == Tone::Current && s.contains(marker)));
+            }
+            m.handle_key(key_press(KeyCode::Tab));
             m.handle_key(key_press(KeyCode::Up));
             assert!(m.render_lines(48, 12).join("\n").contains("> DIRECT"));
             assert_eq!(region_hint("US → SG"), None);
             assert_eq!(rate(&json!({"drop_rate": 0.0}), "drop_rate"), "0.0%");
             assert_eq!(rate(&json!({"drop_rate": 1.5}), "drop_rate"), MISSING);
-            assert_eq!(
-                theme::color([229, 223, 25], false),
-                crossterm::style::Color::AnsiValue(184)
-            );
             assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");
+        }
+
+        #[test]
+        fn cui_signal_uses_ink_in_both_themes_and_indexed_terminals() {
+            use crossterm::style::Color;
+            for (light, signal) in [(true, theme::rgb(235, 230, 0)), (false, theme::rgb(230, 225, 0))] {
+                let palette = |rgb| Theme::build(rgb, light, theme::rgb, Color::AnsiValue);
+                assert_eq!(
+                    theme::colors(&palette(true), Tone::Current),
+                    (theme::rgb(22, 22, 22), signal)
+                );
+                assert_eq!(
+                    theme::colors(&palette(false), Tone::Current),
+                    (Color::AnsiValue(233), Color::AnsiValue(184))
+                );
+            }
+        }
+
+        #[test]
+        fn cui_columns_preserve_graphemes_gutters_and_unabridged_selection() {
+            use ratatui::text::Span;
+            assert_eq!(column("中e\u{301}", 4), "中e\u{301} ");
+            assert_eq!(column("中e\u{301}文", 5), "中e\u{301}… ");
+            assert_eq!(column("中文a", 5), "中…  ");
+            assert_eq!(column("中", 1), " ");
+            assert_eq!(column("中", 0), "");
+            let mut snap = sample_snapshot();
+            let name = format!("{}A", "节点".repeat(12));
+            let mut node = snap.nodes.remove("s1-alpha").unwrap();
+            node.name = name.clone();
+            node.handshake_rtt_ms = None;
+            snap.nodes.insert(name.clone(), node);
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.now = name.clone();
+            group.all[0] = name.clone();
+            let mut model = CuiModel::new(snap, "local".into(), None).unwrap();
+            for cols in [34, 35, 38, 39, 72, 73, 99, 100, 101, 114, 120] {
+                let lines = model.render_lines(cols, 36);
+                assert!(lines.iter().all(|s| Span::raw(s.as_str()).width() < usize::from(cols)));
+                let selected = lines.iter().find(|s| s.contains("> [ACTIVE]")).unwrap();
+                assert!(selected.contains('…'));
+                if cols >= 73 {
+                    let header = lines.iter().find(|s| s.contains("成员")).unwrap();
+                    let (heading, _) = header.split_once("握手 RTT").unwrap();
+                    let (label, values) = selected.split_once(MISSING).unwrap();
+                    assert!(label.ends_with(' '));
+                    assert_eq!(Span::raw(heading).width(), Span::raw(label).width());
+                    assert!(values.trim_start().starts_with("28ms"));
+                } else if cols >= 35 {
+                    assert!(selected.contains(" ■ SG"));
+                } else {
+                    assert!(lines.iter().any(|line| line.contains("出口 SG")));
+                }
+            }
+            assert_eq!(
+                model.handle_key(key_press(KeyCode::Enter)),
+                CuiCommand::Confirm { group: "Main".into(), member: name }
+            );
         }
     }
 }

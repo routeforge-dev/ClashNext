@@ -28,8 +28,161 @@ pub(crate) fn run(_args: TuiArgs) -> Result<Option<Value>, String> {
     Err("interactive TUI is not supported on iOS; use controller API".into())
 }
 
+// The inline picker and the fullscreen dashboard use different terminal backends,
+// but must agree on display cells, light/dark detection and indexed colors.
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod terminal_ui {
+    use ratatui::{style::Style, text::Span};
+
+    fn clip(text: &str, cells: usize, gutter: usize) -> (String, usize) {
+        if cells <= gutter {
+            return (String::new(), cells);
+        }
+        let span = Span::raw(text);
+        let mut out = String::with_capacity(cells);
+        let mut left = cells - gutter;
+        let mut last = (0, 0);
+        for g in span.styled_graphemes(Style::default()) {
+            if g.symbol.chars().any(char::is_control) {
+                continue;
+            }
+            let width = Span::raw(g.symbol).width();
+            if width == 0 {
+                continue;
+            }
+            if width > left {
+                // An exact fit needs no ellipsis. Only reclaim the last whole
+                // grapheme once we know another printable one follows it.
+                if left == 0 {
+                    out.truncate(last.0);
+                    left = last.1;
+                }
+                out.push('…');
+                left -= 1;
+                break;
+            }
+            last = (out.len(), width);
+            out.push_str(g.symbol);
+            left -= width;
+        }
+        (out, left + gutter)
+    }
+
+    pub fn truncate_to_cols(text: &str, cells: usize) -> String {
+        clip(text, cells, 0).0
+    }
+
+    fn padded(text: &str, cells: usize, gutter: usize) -> String {
+        let (mut out, left) = clip(text, cells, gutter);
+        out.extend(std::iter::repeat_n(' ', left));
+        out
+    }
+
+    pub fn field(text: &str, cells: usize) -> String {
+        padded(text, cells, 0)
+    }
+
+    // A non-final column owns its gutter, including when the value fits exactly.
+    pub fn column(text: &str, cells: usize) -> String {
+        padded(text, cells, 1)
+    }
+
+    type Rgb = (u8, u8, u8);
+
+    fn xterm(i: u8) -> Rgb {
+        if i >= 232 {
+            let v = 8 + 10 * (i - 232);
+            return (v, v, v);
+        }
+        let k = usize::from(i - 16);
+        let levels = [0, 95, 135, 175, 215, 255];
+        (levels[k / 36], levels[k / 6 % 6], levels[k % 6])
+    }
+
+    pub struct Palette<C> {
+        pub paper: C,
+        pub text: C,
+        pub command: C,
+        pub command_text: C,
+        pub signal: C,
+        pub signal_text: C,
+        pub data: [C; 8],
+    }
+
+    impl<C> Palette<C> {
+        pub fn detect(rgb: fn(u8, u8, u8) -> C, indexed: fn(u8) -> C) -> Option<Self> {
+            if std::env::var_os("NO_COLOR").is_some() {
+                return None;
+            }
+            let term = std::env::var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
+            let bg = std::env::var("COLORFGBG")
+                .ok()
+                .and_then(|s| s.rsplit(';').next()?.trim().parse::<u8>().ok());
+            let light = match bg.unwrap_or(0) {
+                7 | 9..=15 => true,
+                0..=15 => false,
+                i => {
+                    let (r, g, b) = xterm(i);
+                    299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
+                }
+            };
+            Some(Self::build(
+                term.contains("truecolor") || term.contains("24bit"),
+                light,
+                rgb,
+                indexed,
+            ))
+        }
+
+        pub fn build(
+            truecolor: bool,
+            light: bool,
+            rgb: fn(u8, u8, u8) -> C,
+            indexed: fn(u8) -> C,
+        ) -> Self {
+            let color = |(r, g, b): Rgb| {
+                if truecolor {
+                    return rgb(r, g, b);
+                }
+                // Skip the user's configurable ANSI slots. Resolve each token once.
+                let sq = |a: u8, z: u8| i32::from(a.abs_diff(z)).pow(2);
+                indexed(
+                    (16..=255)
+                        .min_by_key(|&i| {
+                            let (x, y, z) = xterm(i);
+                            sq(r, x) + sq(g, y) + sq(b, z)
+                        })
+                        .unwrap_or(16),
+                )
+            };
+            // Teal, steel, sand, slate, magenta, orange, violet, mint.
+            let data = if light {
+                [
+                    (26, 154, 159), (62, 123, 250), (168, 133, 64), (110, 122, 136),
+                    (210, 54, 122), (217, 112, 26), (132, 87, 240), (46, 158, 104),
+                ]
+            } else {
+                [
+                    (46, 196, 201), (90, 140, 255), (201, 168, 106), (125, 138, 153),
+                    (230, 74, 140), (255, 138, 42), (155, 107, 255), (91, 214, 154),
+                ]
+            };
+            Self {
+                paper: color(if light { (246, 245, 240) } else { (21, 22, 28) }),
+                text: color(if light { (30, 32, 39) } else { (236, 237, 239) }),
+                command: color(if light { (51, 53, 61) } else { (44, 47, 59) }),
+                command_text: color((236, 237, 239)),
+                signal: color(if light { (235, 230, 0) } else { (230, 225, 0) }),
+                signal_text: color((22, 22, 22)),
+                data: data.map(color),
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "ios"))]
 mod imp {
+    use super::terminal_ui::{column, Palette};
     use super::{TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, format_age_ms, format_bytes, format_rate, sparkline, LiveClient,
@@ -497,48 +650,8 @@ mod imp {
     }
 
     mod theme {
+        use super::Palette;
         use ratatui::style::{Color, Modifier, Style};
-
-        type Rgb = (u8, u8, u8);
-        const INK: Rgb = (25, 25, 25);
-        const SIGNAL: Rgb = (229, 223, 25);
-        const DATA: [Rgb; 8] = [
-            (36, 147, 135),
-            (91, 139, 179),
-            (179, 143, 80),
-            (115, 128, 144),
-            (184, 86, 150),
-            (213, 121, 61),
-            (140, 111, 197),
-            (94, 163, 123),
-        ];
-
-        // The first sixteen ANSI slots are user-configurable. Match only
-        // the fixed xterm cube and grayscale ramp, by squared RGB distance.
-        fn palette(i: u8) -> Rgb {
-            if i >= 232 {
-                let v = 8 + 10 * (i - 232);
-                return (v, v, v);
-            }
-            let k = usize::from(i - 16);
-            let levels = [0, 95, 135, 175, 215, 255];
-            (levels[k / 36], levels[k / 6 % 6], levels[k % 6])
-        }
-
-        fn color((r, g, b): Rgb, truecolor: bool) -> Color {
-            if truecolor {
-                return Color::Rgb(r, g, b);
-            }
-            let sq = |a: u8, z: u8| (i32::from(a) - i32::from(z)).pow(2);
-            Color::Indexed(
-                (16..=255)
-                    .min_by_key(|&i| {
-                        let (x, y, z) = palette(i);
-                        sq(r, x) + sq(g, y) + sq(b, z)
-                    })
-                    .unwrap_or(16),
-            )
-        }
 
         pub(super) struct Theme {
             pub paper: Style,
@@ -549,49 +662,25 @@ mod imp {
 
         impl Theme {
             pub(super) fn detect() -> Self {
-                let term = std::env::var("COLORTERM")
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let bg = std::env::var("COLORFGBG")
-                    .ok()
-                    .and_then(|s| s.rsplit(';').next()?.trim().parse::<u8>().ok());
-                let light = match bg.unwrap_or(0) {
-                    7 | 9..=15 => true,
-                    0..=15 => false,
-                    i => {
-                        let (r, g, b) = palette(i);
-                        299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
-                    }
-                };
-                Self::build(
-                    std::env::var_os("NO_COLOR").is_some(),
-                    term.contains("truecolor") || term.contains("24bit"),
-                    light,
-                )
+                Self::build(Palette::detect(Color::Rgb, Color::Indexed))
             }
 
-            pub(super) fn build(plain: bool, truecolor: bool, light: bool) -> Self {
+            pub(super) fn build(palette: Option<Palette<Color>>) -> Self {
                 let base = Style::default();
                 let bold = base.add_modifier(Modifier::BOLD);
-                if plain {
+                let Some(p) = palette else {
                     return Self {
                         paper: base,
                         command: bold,
                         selected: bold.add_modifier(Modifier::REVERSED),
                         data: [base; 8],
                     };
-                }
-                let c = |rgb| color(rgb, truecolor);
-                let (paper, text) = if light {
-                    ((246, 245, 240), INK)
-                } else {
-                    ((21, 22, 28), (236, 237, 239))
                 };
                 Self {
-                    paper: base.bg(c(paper)).fg(c(text)),
-                    command: bold.bg(c((38, 41, 49))).fg(c((236, 237, 239))),
-                    selected: bold.bg(c(SIGNAL)).fg(c(INK)),
-                    data: DATA.map(|rgb| base.fg(c(rgb))),
+                    paper: base.bg(p.paper).fg(p.text),
+                    command: bold.bg(p.command).fg(p.command_text),
+                    selected: bold.bg(p.signal).fg(p.signal_text),
+                    data: p.data.map(|color| base.fg(color)),
                 }
             }
         }
@@ -1098,8 +1187,9 @@ mod imp {
             .iter()
             .enumerate()
             .map(|(i, c)| {
+                let mark = if i == state.conn_idx { '>' } else { ' ' };
                 let label = format!(
-                    " #{} {}:{}  {}  ↓{}",
+                    "{mark} #{} {}:{}  {}  ↓{}",
                     c.id,
                     c.host,
                     c.destination_port,
@@ -1244,8 +1334,17 @@ mod imp {
         );
     }
 
+    fn pane_block(title: String, focused: bool) -> Block<'static> {
+        let mark = if focused { '>' } else { ' ' };
+        Block::default()
+            .title(format!("{mark} // {title} "))
+            .borders(Borders::TOP)
+            .border_style(border_style(focused))
+    }
+
     fn render_groups_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let groups = state.ordered_groups();
+        let focused = state.pane == TuiPane::Groups;
         let items: Vec<ListItem<'_>> = groups
             .iter()
             .enumerate()
@@ -1254,26 +1353,21 @@ mod imp {
                     .group_idx
                     .saturating_sub(rect.height.saturating_sub(2) as usize),
             )
+            .take(usize::from(rect.height.saturating_sub(1)))
             .map(|(idx, gname)| {
                 let g = state.snapshot.groups.get(gname);
                 let now = g.map(|x| x.now.as_str()).unwrap_or(NA);
                 let kind = g.map(|x| x.kind.as_str()).unwrap_or("?");
-                let prefix = if idx == state.group_idx { ">" } else { " " };
-                let style = if idx == state.group_idx {
-                    state.theme.selected
-                } else {
-                    Style::default()
+                let (prefix, style) = match (focused, idx == state.group_idx) {
+                    (true, true) => ('>', state.theme.selected),
+                    (false, true) => ('*', Style::default().add_modifier(Modifier::BOLD)),
+                    _ => (' ', Style::default()),
                 };
-                ListItem::new(Line::styled(
-                    format!("{prefix} {gname} [{kind}] -> {now}"),
-                    style,
-                ))
+                let label = format!("{prefix} {gname} [{kind}] -> {now}");
+                ListItem::new(Line::styled(column(&label, rect.width.into()), style))
             })
             .collect();
-        let block = Block::default()
-            .title(format!(" // GROUPS  /  {} ", groups.len()))
-            .borders(Borders::TOP)
-            .border_style(border_style(state.pane == TuiPane::Groups));
+        let block = pane_block(format!("GROUPS  /  {}", groups.len()), focused);
         frame.render_widget(List::new(items).block(block), rect);
     }
 
@@ -1286,6 +1380,8 @@ mod imp {
             .map(|g| g.now.as_str())
             .unwrap_or_default();
         let cands = state.current_candidates();
+        let focused = state.pane == TuiPane::Nodes;
+        let name_width = usize::from((rect.width.saturating_sub(3) / 3).clamp(6, 17));
         let now_ms = state.snapshot.sampled_unix_ms;
         let items: Vec<ListItem<'_>> = cands
             .iter()
@@ -1295,9 +1391,11 @@ mod imp {
                     .node_idx
                     .saturating_sub(rect.height.saturating_sub(2) as usize),
             )
+            .take(usize::from(rect.height.saturating_sub(1)))
             .map(|(idx, member)| {
                 let active = if member == group_now { "*" } else { " " };
-                let cur = if idx == state.node_idx { ">" } else { " " };
+                let cursor = focused && idx == state.node_idx;
+                let cur = if cursor { ">" } else { " " };
                 let detail = if let Some(n) = state.snapshot.nodes.get(member) {
                     let hs = n
                         .handshake_rtt_ms
@@ -1346,28 +1444,31 @@ mod imp {
                 } else {
                     "policy/builtin".to_owned()
                 };
-                let style = if idx == state.node_idx {
+                let style = if cursor {
                     state.theme.selected
                 } else if member == group_now {
                     Style::default().add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
-                ListItem::new(Line::styled(
-                    format!("{cur}{active} {member:<16} {detail}"),
-                    style,
-                ))
+                let name = column(member, name_width);
+                ListItem::new(Line::styled(format!("{cur}{active} {name}{detail}"), style))
             })
             .collect();
-        let block = Block::default()
-            .title(format!(" // NODES  /  {gname}  /  {} ", cands.len()))
-            .borders(Borders::TOP)
-            .border_style(border_style(state.pane == TuiPane::Nodes));
+        let mut title = format!("NODES  /  {gname}  /  {}", cands.len());
+        if focused {
+            if let Some(name) = cands.get(state.node_idx) {
+                title.push_str("  /  ");
+                title.push_str(name);
+            }
+        }
+        let block = pane_block(title, focused);
         frame.render_widget(List::new(items).block(block), rect);
     }
 
     fn render_connections_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let conns = state.filtered_connections();
+        let focused = state.pane == TuiPane::Connections;
         let items: Vec<ListItem<'_>> = conns
             .iter()
             .enumerate()
@@ -1376,8 +1477,10 @@ mod imp {
                     .conn_idx
                     .saturating_sub(rect.height.saturating_sub(3) as usize),
             )
+            .take(usize::from(rect.height.saturating_sub(1)))
             .map(|(idx, c)| {
-                let cur = if idx == state.conn_idx { ">" } else { " " };
+                let cursor = focused && idx == state.conn_idx;
+                let cur = if cursor { ">" } else { " " };
                 let chain = if c.chains.is_empty() {
                     NA.to_owned()
                 } else {
@@ -1394,12 +1497,12 @@ mod imp {
                     format_rate(c.download_bps),
                     format_bytes(c.download),
                 );
-                let style = if idx == state.conn_idx {
+                let style = if cursor {
                     state.theme.selected
                 } else {
                     Style::default()
                 };
-                ListItem::new(Line::styled(line, style))
+                ListItem::new(Line::styled(column(&line, rect.width.into()), style))
             })
             .collect();
         let filter_label = if state.filter_editing {
@@ -1409,15 +1512,15 @@ mod imp {
         } else {
             format!("filter='{}'", state.filter_query)
         };
-        let block = Block::default()
-            .title(format!(
-                " // CONNECTIONS  /  {}  /  sort={}  /  {} ",
+        let block = pane_block(
+            format!(
+                "CONNECTIONS  /  {}  /  sort={}  /  {}",
                 conns.len(),
                 state.sort.label(),
                 filter_label
-            ))
-            .borders(Borders::TOP)
-            .border_style(border_style(state.pane == TuiPane::Connections));
+            ),
+            focused,
+        );
         frame.render_widget(List::new(items).block(block), rect);
     }
 
@@ -1503,10 +1606,7 @@ mod imp {
             lines.push(Line::from("[t/Enter] Load route trace"));
         }
 
-        let block = Block::default()
-            .title(" // Route inspector ")
-            .borders(Borders::TOP)
-            .border_style(border_style(state.pane == TuiPane::TraceEvents));
+        let block = pane_block("Route inspector".into(), state.pane == TuiPane::TraceEvents);
         frame.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
             rect,
@@ -1925,17 +2025,18 @@ mod imp {
         #[test]
         fn v4_layout_palette_and_missing_samples() {
             use ratatui::style::Color;
-            let plain = Theme::build(true, true, false);
+            let plain = Theme::build(None);
             assert_eq!(plain.selected.fg, None);
             assert_eq!(plain.selected.bg, None);
             assert!(plain.selected.add_modifier.contains(Modifier::REVERSED));
-            for light in [false, true] {
-                let t = Theme::build(false, true, light);
-                assert_eq!(t.selected.bg, Some(Color::Rgb(229, 223, 25)));
-                assert_eq!(t.selected.fg, Some(Color::Rgb(25, 25, 25)));
+            for (light, signal) in [(true, Color::Rgb(235, 230, 0)), (false, Color::Rgb(230, 225, 0))] {
+                let palette = |rgb| Palette::build(rgb, light, Color::Rgb, Color::Indexed);
+                let t = Theme::build(Some(palette(true)));
+                assert_eq!(t.selected.bg, Some(signal));
+                assert_eq!(t.selected.fg, Some(Color::Rgb(22, 22, 22)));
                 assert_ne!(t.command.fg, t.selected.bg);
-                let indexed = Theme::build(false, false, light);
-                assert!(matches!(indexed.selected.bg, Some(Color::Indexed(_))));
+                let indexed = Theme::build(Some(palette(false)));
+                assert_eq!(indexed.selected.bg, Some(Color::Indexed(184)));
             }
             let wide = home_grid(Rect::new(0, 4, 100, 23));
             for (a, b) in [(0, 1), (2, 3)] {
@@ -1953,6 +2054,35 @@ mod imp {
             assert_eq!(runtime_state(&st.raw, "ok"), NA);
             assert_eq!(bytes(&day(&st.raw)["bytes_uploaded"]), NA);
             assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
+        }
+
+        #[test]
+        fn plain_policy_focus_moves_without_hiding_metrics_behind_wide_names() {
+            let mut snap = fixture_snapshot();
+            let name = "节点".repeat(6);
+            let mut node = snap.nodes.remove("s1").unwrap();
+            node.name = name.clone();
+            snap.nodes.insert(name.clone(), node);
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.now = name.clone();
+            group.all[0] = name;
+            let mut state = TuiState::new(snap, String::new());
+            state.theme = Theme::build(None);
+            state.handle_key(press(KeyCode::Char('2')));
+            for (key, focused, other) in [('h', "GROUPS", "NODES"), ('l', "NODES", "GROUPS")] {
+                state.handle_key(press(KeyCode::Char(key)));
+                for (w, h) in [(64, 20), (99, 24), (100, 24), (114, 36)] {
+                    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    term.draw(|f| draw_ui(f, &state)).unwrap();
+                    let buffer = term.backend().buffer();
+                    let screen: String = buffer.content.iter().map(|c| c.symbol()).collect();
+                    assert!(screen.contains(&format!("> // {focused}")));
+                    assert!(!screen.contains(&format!("> // {other}")));
+                    assert!(screen.contains("…  socks5 hs=12ms"));
+                    assert_eq!(screen.contains(">* "), key == 'l');
+                    assert_eq!(screen.contains("> Main"), key == 'h');
+                }
+            }
         }
 
         #[test]
