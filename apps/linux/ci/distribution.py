@@ -56,7 +56,7 @@ def capture(window, out, theme, page, accept, y=None):
     palette = [tuple(bytes.fromhex(c)) for c in PALETTES[theme].split()]
     end = time.monotonic() + 10
     while True:
-        subprocess.run(['import', '-window', window, path], check=True)
+        subprocess.run(['import', '-window', window, path], check=True, timeout=5)
         with Image.open(path) as shot:
             im = shot.convert('RGB')
         # Exclude the rail and command bar. Require actual series in the body.

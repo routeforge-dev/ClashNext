@@ -71,6 +71,7 @@ jobs:
       - name: Record linked dependencies and check license and crypto boundaries
         run: /usr/bin/python3 ci/notices.py THIRD_PARTY.txt
       - name: Exercise the headless user service and capture both native themes
+        timeout-minutes: 5
         run: |
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"

@@ -121,6 +121,14 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: '"$RUNNER_TEMP/android-ci/bin/python" -I apps/android/tests/inspect_v2.py'
+      - name: Keep completed UI captures when an emulator assertion fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-inspector-failure
+          path: android-artifacts/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: android-inspector

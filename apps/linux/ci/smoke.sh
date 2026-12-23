@@ -187,8 +187,9 @@ for theme in light dark; do
   # Always locate the current mapped window of this process, not a stale XID.
   deadline=$((SECONDS + 40))
   while :; do
-    if window=$(xdotool search --all --onlyvisible --limit 1 --pid "$pid" --name 'ClashNext') &&
-       import -window "$window" "$out/$theme.png" &&
+    if window=$(timeout 5 xdotool search --all --onlyvisible --limit 1 --pid "$pid" --name 'ClashNext') &&
+       [[ $window =~ ^[0-9]+$ ]] &&
+       timeout 5 import -window "$window" "$out/$theme.png" &&
        /usr/bin/python3 - "$out/$theme.png" "$theme" <<'PY'
 from collections import Counter
 from PIL import Image
