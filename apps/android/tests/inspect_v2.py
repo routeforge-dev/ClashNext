@@ -70,14 +70,10 @@ def check_vpn_notification(mode, *, open_home=False):
 
 
 def exercise_live_tile():
-    # main() checks that this is a disposable API 35 emulator. Put the real
-    # TileService on page one, then interact only through SystemUI's hit area.
+    # Use the SystemUI host on the disposable emulator. API 35 persists tile
+    # order through the host; writing the legacy secure setting can be ignored.
     adb = fixture.adb
-    name = 'sysui_qs_tiles'
-    previous = adb('shell', 'settings', 'get', 'secure', name).strip()
     component = fixture.PACKAGE + '/' + fixture.NAMESPACE + '.ConnectionTileService'
-    spec = f'custom({component})'
-    others = [] if previous == 'null' else [s for s in previous.split(',') if s != spec]
     evidence = Path('system-controls')
     evidence.mkdir(exist_ok=True)
 
@@ -87,15 +83,26 @@ def exercise_live_tile():
             description = node.get('content-desc', '')
             return (node.get('package') == 'com.android.systemui' and 'ClashNext' in description
                     and reading in description and action in description)
+        fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
+                     (n.get('resource-id', '').endswith('/edit') or 'Bluetooth' in fixture.label(n)
+                      or 'ClashNext' in n.get('content-desc', '')), 'expanded Quick Settings')
+        for page in range(3):
+            nodes = [n for n in fixture.tree() if n.get('package') == 'com.android.systemui']
+            if any('ClashNext' in fixture.label(n) or 'ClashNext' in n.get('content-desc', '') for n in nodes):
+                break
+            if page < 2:
+                adb('shell', 'input', 'swipe', '965', '940', '100', '940', '400')
         try:
             tile = fixture.wait(matches, 'SystemUI tile ' + reading + ' / ' + action)
         finally:
             (evidence / f'tile-{action}.png').write_bytes(
                 subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+            print('SystemUI:', [(n.get('class'), fixture.label(n), n.get('content-desc')) for n in fixture.tree()
+                                 if 'ClashNext' in (fixture.label(n) + n.get('content-desc', ''))], flush=True)
         fixture.tap(tile)
 
     try:
-        adb('shell', 'settings', 'put', 'secure', name, "'" + ','.join([spec, *others]) + "'")
+        adb('shell', 'cmd', 'statusbar', 'add-tile', component)
         open_tile('断开', '增强模式 / rule')
         fixture.app('是否断开连接？')
         fixture.click('取消')
@@ -112,10 +119,7 @@ def exercise_live_tile():
         print('SystemUI tile: live rule, cancel, disconnect, reconnect, notification and packet echo verified', flush=True)
     finally:
         adb('shell', 'cmd', 'statusbar', 'collapse')
-        if previous == 'null':
-            adb('shell', 'settings', 'delete', 'secure', name)
-        else:
-            adb('shell', 'settings', 'put', 'secure', name, "'" + previous + "'")
+        adb('shell', 'cmd', 'statusbar', 'remove-tile', component)
 
 
 def launcher_action(description, expected):
