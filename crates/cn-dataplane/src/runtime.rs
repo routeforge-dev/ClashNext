@@ -309,6 +309,7 @@ pub struct ProxyRuntime {
     session_probes: RwLock<Option<crate::prober::SessionProbes>>,
     kill_switch: AtomicBool,
     kill_switch_tripped: AtomicBool,
+    probe_stop: tokio::sync::watch::Sender<()>,
     rewrites: RwLock<crate::rewrite_session::RewriteSession>,
     mitm_authority: RwLock<Option<Arc<crate::mitm::MitmAuthority>>>,
     asn_table: RwLock<Arc<AsnTable>>,
@@ -353,6 +354,7 @@ impl ProxyRuntime {
             session_probes: RwLock::default(),
             kill_switch: AtomicBool::new(false),
             kill_switch_tripped: AtomicBool::new(false),
+            probe_stop: tokio::sync::watch::channel(()).0,
             rewrites: RwLock::default(),
             mitm_authority: RwLock::new(None),
             asn_table: RwLock::new(Arc::new(AsnTable::default())),
@@ -636,7 +638,10 @@ impl ProxyRuntime {
             _ => return json!({"status":"invalid_query"}),
         };
         let started = std::time::Instant::now();
-        match dns.inspect_addresses(name, ty).await {
+        let Some(result) = self.run_probe(dns.inspect_addresses(name, ty)).await else {
+            return json!({"status":"blocked", "source":"kill_switch"});
+        };
+        match result {
             Ok(report) => {
                 let status = if report.source == "aaaa_disabled" { "blocked" }
                     else if report.addresses.is_empty() { "no_records" } else { "ok" };
@@ -953,6 +958,9 @@ impl ProxyRuntime {
             return false;
         }
         let mut task = self.session_probes.write();
+        if self.kill_switch_tripped() {
+            return false;
+        }
         if !task.as_ref().is_some_and(crate::prober::SessionProbes::active) {
             *task = crate::prober::SessionProbes::start(self, executor);
         }
@@ -974,6 +982,7 @@ impl ProxyRuntime {
     /// Arm or disarm the optional fail-closed Kill Switch. Disarming always clears
     /// a tripped state so the user has a guaranteed recovery path.
     pub fn set_kill_switch(&self, enabled: bool) {
+        let _guard = self.session_probes.write();
         self.kill_switch.store(enabled, Ordering::Release);
         if !enabled {
             self.kill_switch_tripped.store(false, Ordering::Release);
@@ -991,10 +1000,15 @@ impl ProxyRuntime {
     /// Trip the Kill Switch on an abnormal fault when armed: block all new TCP/UDP
     /// connections (including DIRECT) and close active sessions.
     pub fn trip_kill_switch(&self, reason: &str) -> usize {
-        if !self.kill_switch_enabled() {
-            return 0;
+        {
+            let mut probes = self.session_probes.write();
+            if !self.kill_switch_enabled() {
+                return 0;
+            }
+            self.kill_switch_tripped.store(true, Ordering::Release);
+            probes.take();
+            self.probe_stop.send_replace(());
         }
-        self.kill_switch_tripped.store(true, Ordering::Release);
         let closed = self.close_all_connections();
         self.telemetry.record_event(
             RuntimeEventKind::NodeFailure,
@@ -1006,11 +1020,28 @@ impl ProxyRuntime {
 
     /// Explicit user-confirmed recovery from a tripped Kill Switch while keeping it armed.
     pub fn reset_kill_switch(&self) {
+        let _guard = self.session_probes.write();
         self.kill_switch_tripped.store(false, Ordering::Release);
+    }
+
+    // Diagnostics do not use the ordinary connection table. Subscribe before
+    // checking the latch so even a trip immediately followed by reset cancels
+    // the old future instead of allowing it to resume on a different network.
+    pub(crate) async fn run_probe<F: Future>(&self, probe: F) -> Option<F::Output> {
+        let mut stop = self.probe_stop.subscribe();
+        if self.kill_switch_tripped() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => None,
+            result = probe => Some(result),
+        }
     }
 
     /// Voluntary user disconnect closes active sessions without tripping the Kill Switch.
     pub fn voluntary_disconnect(&self) -> usize {
+        self.session_probes.write().take();
         self.close_all_connections()
     }
 
@@ -1098,9 +1129,11 @@ impl ProxyRuntime {
 
     /// Measure the visible route to `node`'s server with the platform backend and cache it.
     pub async fn probe_node_path(&self, node: &str) -> Result<PathSummary, PathProbeError> {
-        let (ip, cfg) = self.path_target(node).await?;
-        let result = crate::path_probe::probe_path(ip, cfg).await;
-        self.record_path(node, result)
+        self.run_probe(async {
+            let (ip, cfg) = self.path_target(node).await?;
+            let result = crate::path_probe::probe_path(ip, cfg).await;
+            self.record_path(node, result)
+        }).await.unwrap_or_else(|| Err(PathProbeError::Unsupported("kill switch tripped".into())))
     }
 
     /// Same as [`Self::probe_node_path`] with a caller-supplied hop sender (tests, hosts
@@ -1110,9 +1143,11 @@ impl ProxyRuntime {
         node: &str,
         sender: &mut S,
     ) -> Result<PathSummary, PathProbeError> {
-        let (ip, cfg) = self.path_target(node).await?;
-        let result = crate::path_probe::probe_with(ip, cfg, sender).await;
-        self.record_path(node, result)
+        self.run_probe(async {
+            let (ip, cfg) = self.path_target(node).await?;
+            let result = crate::path_probe::probe_with(ip, cfg, sender).await;
+            self.record_path(node, result)
+        }).await.unwrap_or_else(|| Err(PathProbeError::Unsupported("kill switch tripped".into())))
     }
 
     async fn path_target(&self, node: &str) -> Result<(IpAddr, PathProbeConfig), PathProbeError> {
@@ -4346,6 +4381,26 @@ mod dns_reload_tests {
     use cn_ir::clash::import_clash_yaml;
 
     #[tokio::test]
+    async fn kill_switch_blocks_manual_dns_but_allows_local_fake_ip_lookup() {
+        let mut profile = import_clash_yaml("rules: ['MATCH,REJECT']").unwrap();
+        profile.dns.enable = true;
+        profile.dns.hosts.insert("node.test".into(), "192.0.2.16".into());
+        let dns = SharedDns::from_config(&profile.dns).unwrap();
+        let fake = dns.allocate_fake_ip("cached.test", IpFamily::V4).unwrap();
+        let runtime = ProxyRuntime::from_profile_with_dns(&profile, dns).unwrap();
+        runtime.set_kill_switch(true);
+        runtime.trip_kill_switch("interface lost");
+        for kind in ["A", "AAAA"] {
+            let reply = runtime.dns_report("node.test", kind).await;
+            assert_eq!(reply["status"], "blocked");
+            assert_eq!(reply["source"], "kill_switch");
+        }
+        assert_eq!(runtime.dns_report(&fake.to_string(), "reverse").await["domain"], "cached.test");
+        runtime.reset_kill_switch();
+        assert_eq!(runtime.dns_report("node.test", "A").await["addresses"][0], "192.0.2.16");
+    }
+
+    #[tokio::test]
     async fn attached_dns_reloads_in_place_and_unsafe_changes_leave_policy_intact() {
         let mut profile = import_clash_yaml("rules: ['MATCH,DIRECT']").unwrap();
         profile.dns.enable = true;
@@ -4507,6 +4562,18 @@ rules: ['MATCH,pick']
         )
         .unwrap();
         ProxyRuntime::from_profile(&profile).unwrap()
+    }
+
+    #[tokio::test]
+    async fn tripped_switch_blocks_path_probes_without_publishing_a_path() {
+        let rt = runtime();
+        rt.set_kill_switch(true);
+        rt.trip_kill_switch("lost interface");
+        assert!(matches!(rt.probe_node_path_with("hk", &mut Fake).await,
+            Err(PathProbeError::Unsupported(reason)) if reason == "kill switch tripped"));
+        assert!(rt.node_path("hk").is_none());
+        rt.reset_kill_switch();
+        assert!(rt.probe_node_path_with("hk", &mut Fake).await.is_ok());
     }
 
     #[tokio::test]
