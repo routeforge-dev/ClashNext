@@ -30,10 +30,18 @@ public sealed partial class MainWindow
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
     private static Style ConsoleStyle(string key) => (Style)Application.Current.Resources[key];
-    private static Viewbox IconFor(string id, TextBlock label, int size)
+    private static Viewbox IconFor(string id, int size)
     {
         var path = (Path)((DataTemplate)Application.Current.Resources["icon-" + id]).LoadContent();
-        path.SetBinding(Shape.StrokeProperty, new Binding { Source = label, Path = new PropertyPath("Foreground") });
+        // Bind after template attachment. A detached TextBlock initially inherits black,
+        // and changes to its inherited foreground do not notify the stroke binding.
+        path.Loaded += (_, _) =>
+        {
+            DependencyObject parent = path;
+            while (parent is not ContentPresenter)
+                parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent);
+            path.SetBinding(Shape.StrokeProperty, new Binding { Source = parent, Path = new PropertyPath("Foreground"), Mode = BindingMode.OneWay });
+        };
         var frame = new Canvas { Width = 24, Height = 24, IsHitTestVisible = false };
         frame.Children.Add(path);
         var icon = new Viewbox { Width = size, Height = size, Child = frame, VerticalAlignment = VerticalAlignment.Center };
@@ -47,7 +55,7 @@ public sealed partial class MainWindow
         {
             var label = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center };
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(IconFor(id, label, 20));
+            row.Children.Add(IconFor(id, 20));
             row.Children.Add(label);
             var item = new RadioButton { Content = row, GroupName = "Destination", Tag = id, Style = ConsoleStyle("RailItem") };
             AutomationProperties.SetName(item, id switch { "overview" => "首页", "requests" => "连接", "profiles" => "配置", _ => title });
@@ -93,7 +101,7 @@ public sealed partial class MainWindow
         face.ColumnDefinitions.Add(new ColumnDefinition());
         face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var captionText = new TextBlock { Text = caption, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold };
-        face.Children.Add(IconFor(id, captionText, 28));
+        face.Children.Add(IconFor(id, 28));
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         labels.Children.Add(captionText);
         labels.Children.Add(new TextBlock { Text = Pages.Single(p => p.Id == id).English, FontSize = 11,

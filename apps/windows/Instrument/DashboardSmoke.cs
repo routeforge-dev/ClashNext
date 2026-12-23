@@ -225,8 +225,23 @@ public sealed partial class MainWindow
             start.X < -0.5 || start.X + Run.ActualWidth > Scroller.ActualWidth + 0.5 ||
             Rail.ScrollableWidth > 0.5 || Scroller.ScrollableHeight <= 0)
             throw new InvalidDataException($"Dashboard failed at {content} DIP: switch {start.X},{start.Y} in {Scroller.ActualWidth}×{Scroller.ActualHeight}");
+        static void AssertGlyph(UIElement icon, TextBlock caption)
+        {
+            var canvas = (Canvas)((Viewbox)icon).Child;
+            var path = (Microsoft.UI.Xaml.Shapes.Path)canvas.Children[0];
+            if (path.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush stroke ||
+                caption.Foreground is not Microsoft.UI.Xaml.Media.SolidColorBrush ink || !stroke.Color.Equals(ink.Color))
+                throw new InvalidDataException($"Icon and label differ in {caption.ActualTheme}: {caption.Text}");
+        }
+        foreach (var (_, button) in wingValues.Values)
+        {
+            var row = (Grid)button.Content;
+            AssertGlyph(row.Children[0], (TextBlock)((StackPanel)row.Children[1]).Children[0]);
+        }
         foreach (var item in destinations.Values.Where(d => d.Visibility == Visibility.Visible))
         {
+            var row = (StackPanel)item.Content;
+            AssertGlyph(row.Children[0], (TextBlock)row.Children[1]);
             var pos = item.TransformToVisual(Rail).TransformPoint(default);
             if (item.ActualWidth < 1 || pos.X < -0.5 || pos.X + item.ActualWidth > Rail.ActualWidth + 0.5)
                 throw new InvalidDataException($"Navigation clipped {item.Tag} at {Surface.ActualWidth} DIP");

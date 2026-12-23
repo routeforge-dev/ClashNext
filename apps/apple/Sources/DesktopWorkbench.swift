@@ -354,7 +354,8 @@ private struct DesktopDock: View {
         let active = page == store.selectedSection
         return Button { store.selectedSection = page } label: {
             HStack(spacing: 4) {
-                page.icon(20).frame(width: 24, height: 24).overlay(Rectangle().strokeBorder())
+                Text(page == .dns ? "D" : String(page.desktopTitle.prefix(1)))
+                    .frame(width: 24, height: 24).overlay(Rectangle().strokeBorder()).accessibilityHidden(true)
                 if width > 940 { Text(page.desktopTitle) }
             }.font(.system(size: 12)).padding(.horizontal, 6).frame(minHeight: 36)
                 .foregroundStyle(active ? InstrumentPalette.onSignal : InstrumentPalette.commandInk)
