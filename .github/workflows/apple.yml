@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      alternate_pool:
+        description: Use macOS 15 ARM64 with Xcode 26.3 when macOS 26 runners are unavailable
+        type: boolean
+        default: false
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -18,13 +23,18 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-darwin
-    runs-on: macos-26
+    runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
       APPLE_TARGET: aarch64-apple-darwin
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps: &apple_steps
       - uses: actions/checkout@v4
+      - name: Select Xcode 26 on the alternate ARM64 pool
+        if: inputs.alternate_pool
+        run: |
+          test "$(uname -m)" = arm64
+          echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
       - run: rustup target add --toolchain stable ${{ env.APPLE_TARGET }}
       - name: Build workspace with target SDK for QuickJS bindings
         run: |
@@ -186,7 +196,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
-    runs-on: macos-26
+    runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
       APPLE_TARGET: aarch64-apple-ios
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
@@ -197,7 +207,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
-    runs-on: macos-26
+    runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
       APPLE_TARGET: aarch64-apple-ios-sim
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
