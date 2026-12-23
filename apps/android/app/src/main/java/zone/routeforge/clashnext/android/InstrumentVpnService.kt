@@ -94,6 +94,8 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     val commands = ArrayBlockingQueue<Command>(32)
     @Volatile var startupNetwork: RuntimeSettings? = null
         private set
+    @Volatile var verifiedAt: Long? = null
+        private set
     @Volatile var savedMode: String? = null
     @Volatile var stopping = false
 
@@ -198,6 +200,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
             throw SelectionFailure()
         startupNetwork = runtime.networkSettings
         savedMode = runtime.mode
+        verifiedAt = SystemClock.elapsedRealtime()
     }
 }
 

@@ -571,6 +571,19 @@ internal class ProfileInspector internal constructor(application: Application, p
         null
     }
 
+    // Read the mode inherited from the current file off the UI thread. This is not a live readback.
+    suspend fun offlineMode(): String? {
+        val snapshot = saved ?: return null
+        val source = profile ?: return snapshot.value.routingMode
+        return try {
+            withContext(Dispatchers.IO) { preferences.effectiveMode(source, snapshot) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: LossyConversion) { null }
+        catch (_: IllegalStateException) { null }
+        catch (_: org.json.JSONException) { null }
+        catch (_: LinkageError) { null }
+    }
+
     // Never rebase a pending confirmation on another writer's settings.
     suspend fun refreshSettings() {
         if (busy || consentPending || modePreview != null) return
@@ -781,7 +794,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     private var candidate: Profile? = null
     var estimate by mutableStateOf<String?>(null)
         private set
-    var feedback by mutableStateOf("Choose a Clash YAML, Surge conf or sing-box JSON file (up to 8 MiB).")
+    var feedback by mutableStateOf("选择 Clash YAML、Surge conf 或 sing-box JSON 文件，最大 8 MiB。")
     var busy by mutableStateOf(false)
         private set
 

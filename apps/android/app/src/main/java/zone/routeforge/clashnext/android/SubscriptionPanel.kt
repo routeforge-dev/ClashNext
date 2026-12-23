@@ -24,9 +24,9 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import java.text.DateFormat
 import java.util.Date
 
-@Composable internal fun SubscriptionEntry(inspector: ProfileInspector, vpn: VpnState, modifier: Modifier) {
+@Composable internal fun SubscriptionEntry(inspector: ProfileInspector, vpn: VpnState, modifier: Modifier, initiallyOpen: Boolean) {
     val library = inspector.subscriptions
-    var open by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(initiallyOpen) }
     Action("管理订阅", modifier, enabled = !inspector.busy) { open = true }
     if (!open || !library.active) return
     DisposableEffect(library) {
@@ -92,7 +92,7 @@ import java.util.Date
     }
 }
 
-@Composable private fun ProbeControls(probes: HealthProbes?) {
+@Composable internal fun ProbeControls(probes: HealthProbes?) {
     if (probes == null) {
         Reading("当前内核不提供定期测速。")
         return
@@ -186,7 +186,7 @@ import java.util.Date
         Text("移除${source.title}的地址和全部订阅副本？当前配置、连接、已保存的策略选择和模块不会删除。")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Action("取消移除", Modifier.weight(1f)) { removing = false }
-            Action("确认移除", Modifier.weight(1f), enabled = enabled) { library.remove(source) }
+            Pill("确认移除", Modifier.weight(1f), enabled = enabled, destructive = true) { library.remove(source) }
         }
     }
 }

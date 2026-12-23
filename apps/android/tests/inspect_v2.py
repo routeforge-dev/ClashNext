@@ -16,15 +16,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / '.github/scripts'))
 import android_inspect as fixture
 
 
-def capture(name, dark):
+def capture(name, dark, publish=True):
     colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
+    if name.startswith('home-'):
+        colors.append((214, 209, 25) if dark else (229, 223, 25))
     for _ in range(10):
         png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
         with Image.open(io.BytesIO(png)) as image:
             histogram = {rgb: count for count, rgb in image.convert('RGB').getcolors(image.width * image.height)}
         if all(histogram.get(rgb, 0) > 10000 for rgb in colors):
-            fixture.OUTPUT.mkdir(exist_ok=True)
-            (fixture.OUTPUT / f'{name}.png').write_bytes(png)
+            if name.startswith('home-'):
+                # The command strip and each of the six data underlines must be on the first screen.
+                series = ('5A8CFF', '2EC4C9', 'C9A86A', 'E64A8C', 'FF8A2A', '9B6BFF') if dark else (
+                    '3E7BFA', '1A9A9F', 'A88540', 'D2367A', 'D9701A', '8457F0')
+                missing = [color for color in ('FF00F0', '00FFA2', *series)
+                           if histogram.get(tuple(bytes.fromhex(color)), 0) < 250]
+                if missing:
+                    raise RuntimeError(f'Missing command strip or shortcut series on {name}: {missing}')
+            if publish:
+                fixture.OUTPUT.mkdir(exist_ok=True)
+                (fixture.OUTPUT / f'{name}.png').write_bytes(png)
             return
         time.sleep(.5)
     raise RuntimeError(f'Missing v4 surfaces for {name}')
@@ -94,6 +105,11 @@ def exercise_overrides():
     settings = 'no_backup/runtime-settings.json'
     open_tools()
     click('仅本地端口')
+    app('保存后下次连接生效')
+    click('放弃更改')
+    app('增强模式 / 系统 VPN')
+    click('仅本地端口')
+    click('保存接管方式')
     app('本地端口 / 仅前台')
     click('端口、局域网、日志、嗅探与 TUN')
     for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'VPN MTU',
@@ -192,6 +208,7 @@ def exercise_overrides():
     click('启动本地端口')
     app('HTTP / SOCKS5 · 127.0.0.1:21879')
     click('停止本地端口')
+    click('停止端口')
     app('本地端口 已停止')
     adb('shell', 'am', 'force-stop', fixture.PACKAGE)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
@@ -422,13 +439,49 @@ def exercise_dns(scope):
                  summary, scroll=True)
 
 
+def check_phone_home(connected):
+    action = '断开 VPN' if connected else '连接 VPN'
+    fixture.app(action)
+    fixture.app('便携终端')
+    fixture.app('订阅 / ')
+    nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+    labels = [fixture.label(n) for n in nodes]
+
+    def box(prefix):
+        n = next(n for n in nodes if fixture.label(n).startswith(prefix))
+        return list(map(int, re.findall(r'\d+', n.get('bounds'))))
+
+    mark, dial = box('便携终端'), box('流量 / ')
+    switch = box(action)
+    if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] - dial[1]) <= 2
+            and mark[2] - mark[0] >= 360 and dial[2] - dial[0] >= 360
+            and switch[0] >= 540 and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
+        raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
+    if not connected and '流量 / 未采样 / 本次，按字节' not in labels:
+        raise RuntimeError('Offline dial should stay present without implying a sample')
+    bottom = switch[3]
+    for a, b in [('策略组', '活跃连接'), ('规则', '今日 DNS'), ('节点', '订阅')]:
+        left, right = box(a + ' / '), box(b + ' / ')
+        if not (left[2] < right[0] and left[1] == right[1] and left[1] > bottom):
+            raise RuntimeError(f'Incorrect shortcut pairing: {left}, {right}')
+        bottom = max(left[3], right[3])
+    tab_bounds = [list(map(int, re.findall(r'\d+', nodes[labels.index(tab)].get('bounds'))))
+                  for tab in ('首页', '策略', '请求', '配置')]
+    if not all(left[2] <= right[0] and left[1] == right[1] and left[1] > bottom
+               for left, right in zip(tab_bounds, tab_bounds[1:])):
+        raise RuntimeError(f'Incorrect bottom navigation: {tab_bounds}')
+    if '增强' in labels:
+        raise RuntimeError('Enhancement tab shown without a live capability')
+    print('home: wordmark and byte dial, one switch, six paired shortcuts and gated tabs verified', flush=True)
+
+
 def check_home_width(dp):
     fixture.adb('shell', 'wm', 'size', f'{dp * 2}x2400')
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
         labels = [fixture.label(n) for n in nodes]
-        if labels.count('断开 VPN') != 1 or '策略组 / 3' not in labels:
+        if labels.count('断开 VPN') != 1 or '策略组 / 3' not in labels or '便携终端' not in labels:
             continue
         bounds = {fixture.label(n): list(map(int, re.findall(r'\d+', n.get('bounds')))) for n in nodes}
         if dp < 900:
@@ -623,10 +676,24 @@ def main():
     click('保留当前配置', scroll=True)
     click('首页')
     app('本次连接分布 / 未采样')
+    check_phone_home(False)
     app('策略组 / 2')
     app('节点 / 1', scroll=True)
     click('规则 / 3', scroll=True)
+    app('规则总数 / 3')
+    click('本地配置')
     app('本地配置')
+    click('首页')
+    click('今日 DNS / 未采样')
+    app('DNS 与 Fake-IP')
+    click('首页')
+    click('全局')
+    app('保存本机路由模式？')
+    click('取消')
+    app('VPN 已停止')
+    click('订阅 / 1')
+    app('配置订阅')
+    click('关闭订阅')
     click('首页')
     click('活跃连接 / 未采样', scroll=True)
     app('连接 VPN 后可查看实时连接')
@@ -687,10 +754,18 @@ def main():
     click('刷新实际命中', scroll=True)
     app('已读取本次会话的实际命中。')
     app('本地映射 0 / 网址 0')
+    click('关闭', scroll=True)
+    click('增强')
+    click('本次会话重写')
+    app('本次重写已启用')
     click('审阅并重新加载')
     click('取消审阅', scroll=True)
     app('本次重写已启用')
     click('撤销本次授权')
+    app('该功能在当前设备不可用')
+    click('关闭')
+    click('配置')
+    click('本次会话重写')
     app('本次重写未启用')
     click('关闭', scroll=True)
     click('首页')
@@ -698,13 +773,17 @@ def main():
     print('session rewrite UI: separate consent, refresh, reload cancellation and revoke verified', flush=True)
     exercise_dns('本地端口')
     click('策略')
+    click('路由模式 · direct')
     app('当前运行 / direct / 已生效')
     click('规则')
     app('当前运行 / rule / 待重连 / direct')
     click('首页')
     click('停止本地端口')
-    app('本地端口 已停止')
+    click('停止端口')
+    fixture.tap(app('本地端口 已停止'))
     click('增强模式')
+    click('保存接管方式')
+    app('VPN 已停止')
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
@@ -718,7 +797,7 @@ def main():
     click('首页')
     # The live runtime prepends GLOBAL to the two imported groups, A and B.
     click('策略组 / 3', scroll=True)
-    app('路由模式 · direct')
+    click('路由模式 · direct')
     click('恢复继承')
     app('下次连接 / rule')
     click('确认保存')
@@ -736,7 +815,8 @@ def main():
     app('路由模式 · direct')
     app('本机路由模式 / 跟随订阅')
     click('规则')
-    app('路由模式 · rule')
+    click('路由模式 · rule')
+    click('切换 GLOBAL 的成员')
     click('切换 A 的成员', scroll=True)
     click('DIRECT')
     app('当前成员 DIRECT')
@@ -749,11 +829,18 @@ def main():
     for name, dark in [('浅色', False), ('深色', True)]:
         open_tools()
         click(name)
-        click('策略')
+        click('首页')
+        check_phone_home(True)
+        # The release artifact has an exact file allowlist; validate light without adding an entry.
+        capture('home-' + ('dark' if dark else 'light'), dark, publish=False)
+        click('节点 / 1')
+        app('节点观测 / 1')
+        click('列表')
         app('HTTP(S) 探测 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
     open_tools()
+    click('工具')
     app('group_selected', scroll=True)
     click('请求')
     app('请求与实时连接')
@@ -761,15 +848,48 @@ def main():
     fixture.roundtrip()
     click('首页')
     app('本次连接分布 / 已分类')
+    check_phone_home(True)
+    capture('home-live-dark', True)
+    fixture.tap(app('本次连接分布 / 已分类'))
+    app('本次流量 / 分母')
+    for direction in ('下载', '上传'):
+        fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                                 fixture.label(n).startswith(direction + ' ') and '%' in fixture.label(n), direction))
+        app(direction + ' / ')
     for label in ('直连', '代理', '拒绝'):
         app(label + ' / ')
-    capture('home-live-dark', True)
+    fixture.tap(app('本次连接分布 / 已分类'))
     app('路由模式 / rule', scroll=True)
     app('策略组 GLOBAL / 当前成员 A', scroll=True)
     click('请求')
     click('首页')
+    previous_font = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
+    try:
+        adb('shell', 'wm', 'density', '480')  # 360dp phone
+        adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
+        app('便携终端')
+        app('流量 / ')
+        app('断开 VPN')
+        click('设置')
+        click('返回首页')
+        app('VPN 已连接')
+        app('订阅 / ', scroll=True)
+        app('当前策略', scroll=True)
+        click('请求')
+        click('首页')
+    finally:
+        if previous_font == 'null':
+            adb('shell', 'settings', 'delete', 'system', 'font_scale')
+        else:
+            adb('shell', 'settings', 'put', 'system', 'font_scale', previous_font)
+        adb('shell', 'wm', 'density', '360')
     exercise_breakpoint()
     click('断开 VPN')
+    app('是否断开连接？')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    app('VPN 已连接')
+    click('断开 VPN')
+    click('断开连接')
     app('VPN 已停止')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
                  'normal connect action after disconnect')

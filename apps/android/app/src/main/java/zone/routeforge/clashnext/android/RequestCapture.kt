@@ -1,5 +1,11 @@
 package zone.routeforge.clashnext.android
 
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -121,7 +127,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     var confirming by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = if (capture.session.local) "本地端口" else "VPN"
-    Panel("匿名请求摘要", "REQUEST SUMMARY") {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (capture.pending != null) {
             Reading(if (capture.pending.enabled) "正在确认是否已开启…" else "正在停止并清空…")
         } else {
@@ -132,8 +138,12 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
                 Action("停止并清空", primary = true) { busy = !Tunnel.changeCapture(capture.session, false) }
                 RecentRequests(capture.rows)
             } else {
-                Reading("$scope / 请求摘要已关闭")
-                Action("开启请求摘要") { confirming = true }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("$scope / 请求摘要已关闭", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                    Pill("开启请求摘要", small = true) { confirming = true }
+                }
                 if (confirming) {
                     Dialog(onDismissRequest = { confirming = false }) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -182,7 +192,13 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     for (i in 0 until minOf(matches.size, limit)) {
         val record = matches[i]
         key(record.seq) {
-            Action(record.summary, Modifier.fillMaxWidth()) { selected = record.seq }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { selected = record.seq }
+                .padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(record.summary, fontWeight = FontWeight.Bold)
+                Reading("${record.rule ?: "未观测"}　下行 ${byteLabel(record.download)}")
+                record.chain?.let { Reading(it) }
+            }
         }
     }
     if (matches.size > limit) Action("显示更多请求") { limit += 8 }
