@@ -81,6 +81,13 @@ public sealed partial class MainWindow
                 AppWindow.Resize(new global::Windows.Graphics.SizeInt32(500, 720));
                 for (int i = 0; i < 30 && Grid.GetRow(ExitCard) != 3; i++) await Task.Delay(100);
                 if (Grid.GetRow(ExitCard) != 3) throw new InvalidDataException("Compact dashboard did not reflow");
+                Surface.UpdateLayout();
+                var appearance = QuickAppearance.TransformToVisual(Surface).TransformPoint(default);
+                var status = QuickState.TransformToVisual(Surface).TransformPoint(default);
+                if (Grid.GetRow(QuickReadings) != 1 || QuickState.ActualWidth <= 0 || QuickAppearance.ActualWidth <= 0 ||
+                    status.X < 0 || status.X + QuickState.ActualWidth > appearance.X ||
+                    appearance.X + QuickAppearance.ActualWidth > Surface.ActualWidth + 0.5)
+                    throw new InvalidDataException("Compact toolbar clipped the active state or theme control");
                 await Capture(Surface, "compact", theme, commit, output);
             }
             else throw new InvalidOperationException();

@@ -511,9 +511,11 @@
           </StackPanel>
         </StackPanel>
       </ScrollViewer>
-    <ScrollViewer Grid.Row="3" Grid.ColumnSpan="2" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-      <StackPanel Orientation="Horizontal" Spacing="6" Padding="12,6">
-        <TextBlock Text="临时切换" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+    <Grid Grid.Row="3" Grid.ColumnSpan="2" Padding="12,6" RowSpacing="6" ColumnSpacing="6">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel x:Name="QuickActions" Orientation="Horizontal" Spacing="6">
+        <TextBlock x:Name="QuickModeCaption" Text="临时切换" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
         <StackPanel x:Name="QuickModes" Orientation="Horizontal" Spacing="3" AutomationProperties.Name="临时切换路由模式">
           <Button Content="规则" Tag="rule" Style="{StaticResource CutButton}" Click="QuickMode"/>
           <Button Content="全局" Tag="global" Style="{StaticResource CutButton}" Click="QuickMode"/>
@@ -521,13 +523,16 @@
         </StackPanel>
         <Button x:Name="QuickSaveMode" Content="保存当前模式" Style="{StaticResource CutButton}" Click="SaveCurrentMode"/>
         <Button Content="工具" Tag="4" Style="{StaticResource CutButton}" Click="Jump"/>
-        <Border VerticalAlignment="Center" Margin="4,0" Padding="8,3" Background="{ThemeResource CommandBrush}" BorderBrush="{ThemeResource LineBrush}" BorderThickness="1">
+      </StackPanel>
+      <Grid x:Name="QuickReadings" Grid.Column="1" ColumnSpacing="8">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Border VerticalAlignment="Center" Padding="8,3" Background="{ThemeResource CommandBrush}" BorderBrush="{ThemeResource LineBrush}" BorderThickness="1">
           <TextBlock x:Name="QuickState" Style="{StaticResource Caption}" Foreground="{ThemeResource CommandInkBrush}"/>
         </Border>
-        <ComboBox AutomationProperties.Name="外观" VerticalAlignment="Center" SelectedIndex="{Binding SelectedIndex, ElementName=ThemeChoice, Mode=TwoWay}">
+        <ComboBox x:Name="QuickAppearance" Grid.Column="1" AutomationProperties.Name="外观" VerticalAlignment="Center" SelectedIndex="{Binding SelectedIndex, ElementName=ThemeChoice, Mode=TwoWay}">
           <ComboBoxItem Content="跟随系统"/><ComboBoxItem Content="浅色"/><ComboBoxItem Content="深色"/>
         </ComboBox>
-      </StackPanel>
-    </ScrollViewer>
+      </Grid>
+    </Grid>
   </Grid>
 </Window>

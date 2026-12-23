@@ -26,6 +26,13 @@ public sealed partial class MainWindow
         double width = e.NewSize.Width;
         if (width == e.PreviousSize.Width) return;
         bool wide = width >= 880;
+        // Keep status and appearance in the viewport instead of scrolling them off the right edge.
+        bool stackToolbar = width < 900;
+        QuickModeCaption.Visibility = width < 540 ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumnSpan(QuickActions, stackToolbar ? 2 : 1);
+        Grid.SetColumn(QuickReadings, stackToolbar ? 0 : 1);
+        Grid.SetColumnSpan(QuickReadings, stackToolbar ? 2 : 1);
+        Grid.SetRow(QuickReadings, stackToolbar ? 1 : 0);
         int railWidth = wide ? 184 : 0;
         int columns = wide ? 1 : width < 640 ? 3 : 6;
         if (columns != navigationColumns)
