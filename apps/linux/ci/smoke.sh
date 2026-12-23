@@ -210,6 +210,8 @@ def ink(image):
     histogram = image.convert('L').histogram()
     return sum(histogram[:145] if light else histogram[160:])
 assert ink(other) > 300, 'inactive navigation labels missing'
+assert ink(im.crop((12, 44, 104, 70))) > 75, 'ClashNext wordmark missing'
+assert sum(im.crop((42, 8, 73, 29)).convert('L').histogram()[:100]) > 28, 'CN seal lettering missing'
 # The native overview must keep the empty dial, its label and the switch.
 # A generic page using the same palette must not pass the screenshot gate.
 main = im.width - 116

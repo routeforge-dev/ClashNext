@@ -142,7 +142,7 @@ impl Tray {
             let icon = std::env::current_exe().ok()
                 .map(|path| path.with_file_name("clashnext.png")).filter(|path| path.is_file());
             let png: &[u8] = if icon.is_some() { &[] } else { include_bytes!("../clashnext.png") };
-            let font = include_bytes!("../../android/app/src/main/res/font/saira.ttf");
+            let font = include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"));
             let Ok(mut child) = Command::new("/usr/bin/python3")
                 .args(["-I", "-u", "-c", include_str!("tray.py")])
                 .arg(icon.unwrap_or_default())

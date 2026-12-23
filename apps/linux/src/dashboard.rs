@@ -890,7 +890,7 @@ pub fn run(
 ) -> iced::Result {
     let size = Size::new(1160.0, 760.0);
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
-        .font(&include_bytes!("../../android/app/src/main/res/font/saira.ttf")[..])
+        .font(&include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"))[..])
         .default_font(CJK)
         .window(iced::window::Settings {
             size,

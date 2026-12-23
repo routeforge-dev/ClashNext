@@ -9,9 +9,18 @@ use std::f32::consts::TAU;
 // receives canvas-local clips. Off-origin icons and whole dial layers vanish
 // on repaint. Let the enclosing scroll layer clip our bounded paths instead.
 fn finish(frame: Frame) -> Vec<Geometry> {
+    let size = frame.size();
     let mut geometry = frame.into_geometry();
-    if let iced_tiny_skia::Geometry::Live { clip_bounds, .. } = &mut geometry {
+    if let iced_tiny_skia::Geometry::Live { clip_bounds, text, .. } = &mut geometry {
         *clip_bounds = Rectangle::INFINITE;
+        // Canvas text is cached with infinite dimensions. Centering it gives
+        // -inf origins and NaN damage centers, breaking iced's sort on redraw.
+        for item in text {
+            if let iced::advanced::graphics::Text::Cached { bounds, .. } = item {
+                bounds.width = size.width;
+                bounds.height = size.height;
+            }
+        }
     }
     vec![geometry]
 }

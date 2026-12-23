@@ -113,6 +113,8 @@ Selecting local mode, stopping the listener, quitting or losing the control conn
 
 ## Build and verify a package
 
+Install `python3-fonttools` for the system Python before building. It produces the bundled Saira display face from the shared font; running the installed client does not require FontTools.
+
 Use Ubuntu 24.04 x86-64. The toolchain and native prerequisites are recorded in `.github/workflows/linux-client.yml`. From `apps/linux`, set `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` in the environment and run `cargo +stable generate-lockfile` and `cargo +stable update -p idna_adapter --precise 1.2.0`. Then run `cargo +1.82.0 build --release --locked`. To replay an artifact's dependency graph, copy its `Cargo.lock` into `apps/linux` and start at the locked build.
 
 CI runs the user unit, negotiates SOCKS5 and verifies its default rejection. It launches the built window under Xvfb, checks both backgrounds in rendered PNGs, and uploads both captures. `package.sh BINARY THIRD_PARTY.txt OUTPUT_DIRECTORY` uses the source revision timestamp in `SOURCE_DATE_EPOCH`, an external RSA `SIGN_KEY`, and the matching public `SIGN_CERT`. CI generates a temporary self-signed certificate and compares two independent packagings of the same binary, lockfile, inventory and signing inputs byte-for-byte.
