@@ -1,0 +1,496 @@
+import Foundation
+import SwiftUI
+
+struct RoutingNodeSelection: Identifiable {
+    let name: String
+    var id: String { name }
+}
+
+enum RoutingRegion {
+    static let names = ["HK": "香港", "TW": "台湾", "JP": "日本", "KR": "韩国", "SG": "新加坡",
+                        "US": "美国", "GB": "英国", "DE": "德国", "CN": "中国大陆"]
+
+    static func label(_ code: String?) -> String {
+        guard let code else { return "地区未采样" }
+        return names[code] ?? code
+    }
+
+    static func series(_ code: String?) -> String {
+        switch code {
+        case "HK": "orange"
+        case "TW": "teal"
+        case "JP": "violet"
+        case "KR": "magenta"
+        case "SG": "mint"
+        case "US": "steel"
+        default: "slate"
+        }
+    }
+
+    // A relay name can describe more than one location. Only compare an
+    // unambiguous, explicit region with a measured country, never an IP guess.
+    static func claim(_ name: String) -> String? {
+        var found: String?
+        for (code, region) in names where name.contains(region) {
+            guard found == nil else { return nil }
+            found = code
+        }
+        return found
+    }
+}
+
+enum RoutingVerification: String {
+    case verified = "已核验", stale = "已过期", missing = "未核验"
+}
+
+extension RuntimeNodeSnapshotV2 {
+    var routingCountry: String? { exit_observation?.country_code?.uppercased() }
+    var routingMismatch: Bool {
+        guard let measured = routingCountry, let claim = RoutingRegion.claim(name) else { return false }
+        return measured != claim
+    }
+
+    func verification(at sampledAt: UInt64) -> RoutingVerification {
+        guard let observation = exit_observation, observation.observed_unix_ms <= sampledAt else { return .missing }
+        return sampledAt - observation.observed_unix_ms >= 86_400_000 ? .stale : .verified
+    }
+
+    func routingMatches(_ needle: String) -> Bool {
+        needle.isEmpty || name.localizedCaseInsensitiveContains(needle) || protocolName.localizedCaseInsensitiveContains(needle)
+            || routingCountry.map { $0.localizedCaseInsensitiveContains(needle) || RoutingRegion.label($0).localizedCaseInsensitiveContains(needle) } == true
+    }
+}
+
+func routingSortedNodes(_ snapshot: RuntimeSnapshotV2, byRTT: Bool,
+                        matching: (RuntimeNodeSnapshotV2) -> Bool) -> [RuntimeNodeSnapshotV2] {
+    var nodes = snapshot.nodes.values.filter(matching)
+    nodes.sort { lhs, rhs in
+        if byRTT, lhs.probe_rtt_ms != rhs.probe_rtt_ms {
+            return (lhs.probe_rtt_ms ?? .max) < (rhs.probe_rtt_ms ?? .max)
+        }
+        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+    }
+    return nodes
+}
+
+@MainActor
+private struct RoutingFlag: View {
+    let title: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text(title).font(.caption.bold()).foregroundStyle(InstrumentPalette.onSignal)
+            .padding(.vertical, 1).padding(.horizontal, 6)
+            .background(InstrumentPalette(isDark: scheme == .dark).signal)
+            .overlay(Rectangle().strokeBorder(InstrumentPalette.onSignal))
+    }
+}
+
+@MainActor
+struct RoutingExit: View {
+    let node: RuntimeNodeSnapshotV2
+    let sampledAt: UInt64
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let state = node.verification(at: sampledAt)
+        VStack(alignment: .leading, spacing: 4) {
+            if let observation = node.exit_observation, state != .missing {
+                Text(verbatim: observation.exit_ip).monospacedDigit().privacySensitive()
+                HStack(spacing: 5) {
+                    palette.series(RoutingRegion.series(node.routingCountry)).frame(width: 7, height: 7)
+                    Text(RoutingRegion.label(node.routingCountry))
+                    if let asn = observation.asn { Text(verbatim: asn) }
+                }.foregroundStyle(palette.inkSecondary)
+                if node.routingMismatch { RoutingFlag(title: "出口不符") }
+            }
+            if state != .verified {
+                Text(state.rawValue).foregroundStyle(palette.inkSecondary).padding(3)
+                    .overlay(Rectangle().strokeBorder(palette.inkSecondary, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            }
+        }.font(.caption)
+    }
+}
+
+@MainActor
+private struct RoutingCell: View {
+    let node: RuntimeNodeSnapshotV2
+    let sampledAt: UInt64
+    let map: Bool
+    let selected: Bool
+    let narrow: Bool
+    let select: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovered = false
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let state = node.verification(at: sampledAt)
+        let mismatch = node.routingMismatch && state != .missing
+        let fault = map && mismatch
+        let region = map ? (state == .missing ? nil : node.routingCountry) : RoutingRegion.claim(node.name)
+        let color = palette.series(fault ? "orange" : RoutingRegion.series(region))
+        let latency = node.routingTimeout && node.probe_rtt_ms == nil ? "超时" : node.routingRTT
+        let output = map ? (state == .verified ? RoutingRegion.label(region) : state.rawValue) : latency
+        return Button(action: select) {
+            VStack(alignment: .leading, spacing: 4) {
+                Spacer(minLength: 0)
+                if fault {
+                    Text("EXIT MISMATCH").font(InstrumentPalette.saira(narrow ? 18 : 22, weight: 900, width: 100))
+                        .rotationEffect(.degrees(-5)).frame(maxWidth: .infinity).padding(.bottom, 8)
+                }
+                Text(verbatim: node.name).font(.system(size: narrow ? 12 : 13, weight: .bold))
+                    .multilineTextAlignment(.leading).lineLimit(3)
+                Text(output).font(InstrumentPalette.saira(map ? 13 : 18, width: 112)).monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing).multilineTextAlignment(.trailing)
+            }
+            .padding(.horizontal, 8).padding(.top, 27).padding(.bottom, 8)
+            .frame(maxWidth: .infinity, minHeight: map ? 112 : (narrow ? 108 : 116))
+            .background {
+                if fault { color }
+                else if map { color.opacity(0.24).background(palette.plane) }
+                else { hovered ? palette.recessed : palette.plane }
+            }
+            .overlay {
+                if !fault && (map ? state != .verified : node.probe_rtt_ms == nil) {
+                    Canvas { context, size in
+                        var lines = Path()
+                        var x = -size.height
+                        while x < size.width {
+                            lines.move(to: CGPoint(x: x, y: size.height))
+                            lines.addLine(to: CGPoint(x: x + size.height, y: 0))
+                            x += 8
+                        }
+                        context.stroke(lines, with: .color(palette.inkSecondary.opacity(0.17)), lineWidth: 1)
+                    }.clipped().accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .top) { color.frame(height: 6) }
+            .overlay(alignment: .topLeading) {
+                if mismatch || node.routingTimeout {
+                    RoutingFlag(title: mismatch ? "出口不符" : "超时").padding(.top, 6)
+                }
+            }
+            .overlay {
+                if selected {
+                    Canvas { context, size in
+                        var brackets = Path()
+                        for x in [CGFloat.zero, size.width] {
+                            for y in [CGFloat.zero, size.height] {
+                                brackets.move(to: CGPoint(x: x == 0 ? 12 : x - 12, y: y))
+                                brackets.addLine(to: CGPoint(x: x, y: y))
+                                brackets.addLine(to: CGPoint(x: x, y: y == 0 ? 12 : y - 12))
+                            }
+                        }
+                        context.stroke(brackets, with: .color(palette.inkPrimary), lineWidth: 2)
+                    }.padding(-3).accessibilityHidden(true)
+                } else if hovered { Rectangle().strokeBorder(palette.inkPrimary, lineWidth: 2) }
+            }
+            .foregroundStyle(fault ? InstrumentPalette.onSignal : palette.inkPrimary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("cell-" + node.name)
+        .help(node.name)
+    }
+}
+
+@MainActor
+private struct RoutingNodeActions: View {
+    let store: ClashNextStore
+    let node: RuntimeNodeSnapshotV2
+    let eligible: Bool
+    @Binding var detail: RoutingNodeSelection?
+
+    var body: some View {
+        InstrumentActionRow {
+            if eligible { RoutingProbeButton(store: store, short: true) }
+            Button("详情") { detail = RoutingNodeSelection(name: node.name) }
+                .buttonStyle(SignalPill(primary: false)).accessibilityLabel("\(node.name) 详情")
+                .accessibilityIdentifier("node-detail-" + node.name)
+        }
+    }
+}
+
+@MainActor
+private struct RoutingReadout: View {
+    let store: ClashNextStore
+    let snapshot: RuntimeSnapshotV2
+    let node: RuntimeNodeSnapshotV2
+    let eligible: Bool
+    @Binding var detail: RoutingNodeSelection?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        VStack(alignment: .leading, spacing: 12) {
+            InstrumentActionRow {
+                Text(verbatim: node.name).font(.system(size: 20, weight: .bold)).accessibilityAddTraits(.isHeader)
+                RoutingProtocol(node: node)
+            }
+            ZStack {
+                Circle().inset(by: 4.44).stroke(palette.inkPrimary, style: StrokeStyle(lineWidth: 7.4, dash: [0.89, 3.97]))
+                VStack(spacing: 3) {
+                    Text("端到端").font(.caption)
+                    Text(node.routingRTT).font(InstrumentPalette.saira(24, width: 112)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: 124)
+                }
+            }
+            .frame(width: 148, height: 148).frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            VStack(spacing: 3) {
+                if let source = store.routingSource { LabeledContent("配置", value: source).privacySensitive() }
+                LabeledContent("握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                LabeledContent("端到端 RTT", value: node.routingRTT)
+                LabeledContent("成功率") { RoutingSuccess(node: node) }
+                LabeledContent("EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                LabeledContent("出口", value: node.verification(at: snapshot.sampled_unix_ms).rawValue)
+                LabeledContent("路径", value: node.path.map { "\($0.hops) 跳" } ?? "未探测")
+            }.labeledContentStyle(RoutingValueStyle(palette: palette))
+            RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms)
+            if let path = node.path { RoutingPathView(path: path, exit: node.exit_observation) }
+            Text("所在策略组").font(.headline)
+            RoutingMembership(snapshot: snapshot, node: node)
+            RoutingNodeActions(store: store, node: node, eligible: eligible, detail: $detail)
+        }
+        .padding(20).background(palette.plane)
+    }
+}
+
+@MainActor
+private struct RoutingValueStyle: LabeledContentStyle {
+    let palette: InstrumentPalette
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            configuration.label.foregroundStyle(palette.inkSecondary)
+            Spacer(minLength: 0)
+            configuration.content.multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline.monospacedDigit()).padding(8).background(palette.canvas)
+    }
+}
+
+@MainActor
+private struct RoutingMembership: View {
+    let snapshot: RuntimeSnapshotV2
+    let node: RuntimeNodeSnapshotV2
+
+    var body: some View {
+        let groups = snapshot.orderedGroups.filter { $0.all.contains(node.name) }
+        if groups.isEmpty { Text("没有").font(.caption).foregroundStyle(.secondary) }
+        else {
+            InstrumentActionRow {
+                ForEach(groups) { group in RoutingSwatch(name: group.name).font(.subheadline) }
+            }
+        }
+    }
+}
+
+extension ClashNextStore {
+    var routingSource: String? {
+        guard !isSystemTunnelConnected || selectionSourceMatches else { return nil }
+        return currentProfile?.sourceName
+    }
+}
+
+@MainActor
+struct RoutingNodeDetail: View {
+    let store: ClashNextStore
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                if let snapshot = store.snapshot, let node = snapshot.nodes[name] {
+                    VStack(alignment: .leading, spacing: 10) {
+                        InstrumentEyebrow("NODE" + (store.routingSource.map { " / " + $0 } ?? ""))
+                        Text(verbatim: "[ \(name) ]").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        InstrumentActionRow {
+                            RoutingProtocol(node: node)
+                            if node.udp { InstrumentBadge(label: "支持 UDP", tone: .neutral, showDot: false) }
+                            if let claim = RoutingRegion.claim(name) { Text("名称：\(RoutingRegion.label(claim))") }
+                            if let code = node.routingCountry { Text("实测：\(RoutingRegion.label(code))") }
+                            if node.routingMismatch { RoutingFlag(title: "出口不符") }
+                        }.font(.caption)
+                        InstrumentRule()
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 122))], alignment: .leading, spacing: 10) {
+                            InstrumentFigure(label: "握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                            InstrumentFigure(label: "端到端 RTT", value: node.routingRTT)
+                            InstrumentFigure(label: "EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("成功率").font(.caption)
+                                RoutingSuccess(node: node)
+                            }
+                        }
+                        heading("01  主动测试")
+                        LabeledContent("上次成功探测", value: snapshot.routingProbeTime(for: name))
+                        if let via = node.dialer_proxy { LabeledContent("经由", value: via) }
+                        heading("02  连接统计")
+                        LabeledContent("活跃连接", value: String(node.active_connections))
+                        if node.routingSuccess != nil {
+                            LabeledContent("成功 / 失败", value: "\(node.success_count) / \(node.failure_count)")
+                        } else { LabeledContent("成功 / 失败", value: "未采样") }
+                        LabeledContent("上次采样", value: node.last_sample_unix_ms.map(routingDate) ?? "未采样")
+                        heading("03  最近错误")
+                        LabeledContent("类别", value: node.last_error ?? (node.last_sample_unix_ms == nil ? "未采样" : "没有"))
+                        heading("04  出口核验")
+                        LabeledContent("状态", value: node.verification(at: snapshot.sampled_unix_ms).rawValue)
+                        if let observation = node.exit_observation {
+                            LabeledContent("核验时间", value: routingDate(observation.observed_unix_ms))
+                            RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms)
+                        } else { Text("还没有实测出口，节点名中的地区不算实测结果。").font(.caption) }
+                        heading("05  网络路径")
+                        if let path = node.path {
+                            RoutingPathView(path: path, exit: node.exit_observation, expanded: true)
+                        } else { LabeledContent("路径", value: "未探测") }
+                        Text("所在策略组").font(.subheadline.bold())
+                        RoutingMembership(snapshot: snapshot, node: node)
+                        Text("成功率按本次连接中的成功与失败次数计算。EWMA 是近期权重较高的延迟，连接失败不等于掉线。")
+                            .font(.caption).foregroundStyle(palette.inkSecondary)
+                        if snapshot.routingProbeMembers.contains(node.name) { RoutingProbeButton(store: store) }
+                    }
+                    .padding(4).labeledContentStyle(RoutingValueStyle(palette: palette))
+                } else { InstrumentEmpty(message: "当前连接中已没有这个节点。") }
+            }
+            Button("完成") { dismiss() }.buttonStyle(InstrumentButtonStyle(treatment: .primary))
+        }
+        .padding(20).background(palette.plane)
+        #if os(macOS)
+        .frame(minWidth: 460, idealWidth: 660, minHeight: 340, idealHeight: 660)
+        #endif
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+            .overlay(alignment: .bottom) { InstrumentRule() }
+    }
+}
+
+@MainActor
+struct DesktopNodes: View {
+    private enum Mode: String, CaseIterable {
+        case list = "列表", grid = "方格", map = "出口地图"
+        var symbol: WorkbenchSection {
+            switch self { case .list: .rules; case .grid: .overview; case .map: .dns }
+        }
+    }
+
+    private enum Filter: String, CaseIterable {
+        case all = "全部", timeout = "超时", mismatch = "出口不符", unverified = "出口未确认"
+        func includes(_ node: RuntimeNodeSnapshotV2, sampledAt: UInt64) -> Bool {
+            switch self {
+            case .all: true
+            case .timeout: node.routingTimeout
+            case .mismatch: node.routingMismatch && node.verification(at: sampledAt) != .missing
+            case .unverified: node.verification(at: sampledAt) != .verified
+            }
+        }
+    }
+
+    let store: ClashNextStore
+    @State private var mode = Mode.grid
+    @State private var filter = Filter.all
+    @State private var query = ""
+    @State private var sortByRTT = false
+    @State private var selected: String?
+    @State private var detail: RoutingNodeSelection?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        RoutingPage { viewport in
+            if let snapshot = store.snapshot, !snapshot.nodes.isEmpty {
+                inventory(snapshot, viewport: viewport)
+            } else {
+                InstrumentEmpty(message: "配置生效并启动代理后，这里会显示节点延迟、连接计数和观测出口。")
+            }
+        }
+        .sheet(item: $detail) { RoutingNodeDetail(store: store, name: $0.name) }
+    }
+
+    @ViewBuilder
+    private func inventory(_ snapshot: RuntimeSnapshotV2, viewport: RoutingViewport) -> some View {
+        let all = snapshot.nodes.values
+        let now = snapshot.sampled_unix_ms
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { filter.includes($0, sampledAt: now) && $0.routingMatches(needle) }
+        let eligible = snapshot.routingProbeMembers
+        let verified = all.lazy.filter { $0.verification(at: now) == .verified }.count
+        let stale = all.lazy.filter { $0.verification(at: now) == .stale }.count
+        let available = all.lazy.filter { $0.probe_rtt_ms != nil && $0.healthy }.count
+        let status = all.contains { $0.probe_rtt_ms != nil } ? "\(available) 个已探测可用" : "端到端 RTT 未采样"
+        Text("\(all.count) 个节点，\(status)。上次成功探测 │ \(snapshot.routingProbeTime())")
+            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        RoutingSearch(title: "搜索节点名、地区或协议", text: $query).accessibilityIdentifier("node-q")
+        InstrumentActionRow {
+            ForEach(Filter.allCases, id: \.self) { choice in
+                let count = choice == .all ? all.count : all.lazy.filter { choice.includes($0, sampledAt: now) }.count
+                Button("\(choice.rawValue)  \(count)") { filter = choice }
+                    .buttonStyle(InstrumentButtonStyle(selected: filter == choice, horizontalPadding: 9))
+                    .accessibilityAddTraits(filter == choice ? .isSelected : [])
+            }
+            Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
+            RoutingProbeButton(store: store)
+        }
+        InstrumentActionRow {
+            ForEach(Mode.allCases, id: \.self) { choice in
+                Button { mode = choice } label: {
+                    VStack(spacing: 4) { choice.symbol.icon(20); Text(choice.rawValue).font(.caption) }
+                }
+                .buttonStyle(InstrumentButtonStyle(treatment: .navigation, selected: choice == mode))
+                .accessibilityAddTraits(choice == mode ? .isSelected : [])
+            }
+            Text("全部出口 │ 已核验 \(verified)　已过期 \(stale)　未核验 \(all.count - verified - stale)")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        if let first = nodes.first {
+            if mode == .list {
+                let compact = viewport.width < 680 || typeSize.isAccessibilitySize
+                let actionWidth: CGFloat = viewport.width <= 1000 ? 122 : 254
+                LazyVStack(spacing: 0) {
+                    if !compact { RoutingColumns(actionWidth: actionWidth) }
+                    ForEach(nodes) { node in
+                        RoutingRow(name: node.name, node: node, sampledAt: now, compact: compact, actionWidth: actionWidth) {
+                            RoutingNodeActions(store: store, node: node, eligible: eligible.contains(node.name), detail: $detail)
+                        }
+                    }
+                }
+            } else {
+                let faults = mode == .map ? nodes.filter { Filter.mismatch.includes($0, sampledAt: now) } : []
+                let selectedNode = nodes.first { $0.name == selected } ?? faults.first ?? first
+                let narrow = viewport.width <= 1000
+                let minimum: CGFloat = narrow ? 102 : 116
+                RoutingPair(viewport: viewport, spacing: 20, secondWidth: max(280, viewport.width * 0.26), titles: ("节点列表", "节点读数")) {
+                    LazyVStack(spacing: 12) {
+                        if !faults.isEmpty {
+                            cells(faults, selectedNode, now, narrow, minimum * 2 + 12)
+                        }
+                        cells(faults.isEmpty ? nodes : nodes.filter { !Filter.mismatch.includes($0, sampledAt: now) },
+                              selectedNode, now, narrow, minimum)
+                    }.padding(5)
+                } second: {
+                    RoutingReadout(store: store, snapshot: snapshot, node: selectedNode,
+                                   eligible: eligible.contains(selectedNode.name), detail: $detail)
+                }
+            }
+        } else { InstrumentEmpty(message: "没有符合条件的节点。") }
+    }
+
+    private func cells(_ nodes: [RuntimeNodeSnapshotV2], _ selection: RuntimeNodeSnapshotV2, _ now: UInt64,
+                       _ narrow: Bool, _ minimum: CGFloat) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 12)], alignment: .leading, spacing: 12) {
+            ForEach(nodes) { node in
+                let cell = RoutingCell(node: node, sampledAt: now, map: mode == .map, selected: node.id == selection.id, narrow: narrow) {
+                    selected = node.id
+                }
+                if narrow || mode == .map { cell }
+                else { cell.aspectRatio(1, contentMode: .fit) }
+            }
+        }
+    }
+}

@@ -233,7 +233,10 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
             let controls = app.staticTexts["overview-controls"].firstMatch
             let readings = app.staticTexts["overview-readings"].firstMatch
-            if app.frame.width - 187 >= 900 {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "工业控制台")).firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["hub-rules"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["hub-nodes"].firstMatch.exists)
+            if app.frame.width - 116 >= 900 {
                 XCTAssertTrue(controls.waitForExistence(timeout: 10))
                 XCTAssertTrue(readings.waitForExistence(timeout: 10))
                 XCTAssertLessThan(controls.frame.maxX, readings.frame.minX)
@@ -464,7 +467,7 @@ final class InspectorTests: XCTestCase {
         app.launchArguments = ["--temporary-certificate-test"]
         app.launch()
         if app.frame.width >= 900 {
-            try selectTab("设置", in: app)
+            try selectTab("MITM", in: app)
         } else {
             try selectTab("配置", in: app)
             try tapEnabled("更多", in: app)

@@ -1,0 +1,343 @@
+#if os(iOS)
+import SwiftUI
+
+// Mobile paths use app.js's 24-unit viewBox, not the desktop toolbar symbols.
+enum PortableIcon: String, Shape {
+    case home, policies, requests, enhance, profiles, rules, dns, nodes, subs, settings, tools
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        func line(_ points: (CGFloat, CGFloat)...) {
+            for (i, point) in points.enumerated() {
+                let at = CGPoint(x: point.0, y: point.1)
+                if i == 0 { p.move(to: at) } else { p.addLine(to: at) }
+            }
+        }
+        func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat = 6, _ h: CGFloat = 6) {
+            p.addRect(CGRect(x: x, y: y, width: w, height: h))
+        }
+        switch self {
+        case .home:
+            line((3,10),(12,3),(21,10),(21,20),(3,20)); p.closeSubpath()
+            line((9,20),(9,13),(15,13),(15,20))
+        case .policies:
+            box(3,4); box(15,14); line((6,10),(6,17),(15,17))
+            line((13,7),(20,7)); line((17,4),(20,7),(17,10))
+        case .requests:
+            line((3,7),(20,7),(16,3)); line((21,17),(4,17),(8,21)); line((3,12),(21,12))
+        case .enhance:
+            line((14,2),(4,14),(11,14),(10,22),(20,9),(13,9)); p.closeSubpath()
+        case .profiles:
+            line((5,2),(14,2),(19,7),(19,22),(5,22)); p.closeSubpath()
+            line((13,2),(13,8),(19,8)); line((8,12),(16,12)); line((8,16),(14,16))
+        case .rules:
+            line((2,6),(4,8),(8,3)); line((11,6),(22,6)); line((2,16),(4,18),(8,13)); line((11,16),(22,16))
+        case .dns:
+            p.addEllipse(in: CGRect(x: 2, y: 2, width: 20, height: 20)); line((2,12),(22,12))
+            line((12,2)); p.addQuadCurve(to: .init(x: 12, y: 22), control: .init(x: 3, y: 12))
+            p.addQuadCurve(to: .init(x: 12, y: 2), control: .init(x: 21, y: 12))
+        case .nodes:
+            box(9,2); box(2,16); box(16,16); line((5,16),(5,12),(19,12),(19,16)); line((12,8),(12,12))
+        case .subs:
+            box(3,18,4,4)
+            line((3,11)); p.addQuadCurve(to: .init(x: 13, y: 22), control: .init(x: 13, y: 11))
+            line((3,4)); p.addQuadCurve(to: .init(x: 20, y: 22), control: .init(x: 20, y: 4))
+        case .settings:
+            line((2,6),(8,6)); line((12,6),(22,6)); line((2,17),(14,17)); line((18,17),(22,17)); box(8,3,4,6); box(14,14,4,6)
+        case .tools:
+            line((3,20),(3,9)); line((10,20),(10,4)); line((17,20),(17,13)); line((1,20),(23,20))
+        }
+        return p.applying(.init(scaleX: rect.width / 24, y: rect.height / 24))
+    }
+
+    @MainActor var glyph: some View {
+        stroke(style: StrokeStyle(lineWidth: 1.5, lineJoin: .round)).frame(width: 20, height: 20).accessibilityHidden(true)
+    }
+}
+
+extension InstrumentPalette {
+    var portableTick: Color { isDark ? Color(red: 125/255, green: 129/255, blue: 144/255) : Color(red: 142/255, green: 138/255, blue: 134/255) }
+}
+
+struct PortableEyebrow: View {
+    var text: String
+    var slash = true
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 10.5
+
+    var body: some View {
+        Text(verbatim: (slash ? "// " : "") + text)
+            .font(InstrumentPalette.saira(size, weight: 600)).tracking(size * 0.14)
+            .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkSecondary)
+    }
+}
+
+struct PortableSectionTitle: View {
+    let en: String
+    let title: String
+    var detail: String = ""
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 3) {
+                PortableEyebrow(text: en, slash: false).accessibilityHidden(true)
+                Text(title).font(.headline.bold()).accessibilityAddTraits(.isHeader)
+            }
+            Spacer(minLength: 4)
+            Text(detail).font(.footnote.weight(.semibold)).monospacedDigit()
+        }
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) { InstrumentPalette(isDark: scheme == .dark).inkPrimary.frame(height: 1) }
+    }
+}
+
+struct PortablePlate<S: Shape>: View {
+    var shape: S
+    @Environment(\.colorScheme) private var scheme
+    private let edge = Color(white: 18/255)
+
+    var body: some View {
+        shape.fill(InstrumentPalette(isDark: scheme == .dark).signal)
+            .overlay {
+                Canvas { context, size in
+                    let unit = size.height / 80
+                    context.translateBy(x: size.width - 240 * unit, y: 0)
+                    context.scaleBy(x: unit, y: unit)
+                    var p = Path()
+                    func contour(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ e: CGFloat, _ f: CGFloat,
+                                 _ g: CGFloat, _ h: CGFloat, _ i: CGFloat, _ j: CGFloat, _ k: CGFloat, _ l: CGFloat) {
+                        p.move(to: .init(x: a, y: b))
+                        p.addCurve(to: .init(x: g, y: h), control1: .init(x: c, y: d), control2: .init(x: e, y: f))
+                        p.addCurve(to: .init(x: k, y: l), control1: .init(x: 2*g-e, y: 2*h-f), control2: .init(x: i, y: j))
+                    }
+                    contour(120,-4,150,14,176,10,200,26,236,60,248,58)
+                    contour(136,-4,162,10,186,8,206,22,238,50,248,46)
+                    contour(104,-4,138,18,166,18,192,32,230,72,248,72)
+                    contour(92,2,128,26,160,28,186,40,222,84,240,86)
+                    contour(152,-4,176,6,196,6,214,18,240,40,248,36)
+                    context.stroke(p, with: .color(edge.opacity(0.16)), lineWidth: 1)
+                }
+            }
+            .overlay { shape.stroke(edge, lineWidth: 3) }
+            .clipShape(shape)
+            .background { shape.fill(edge.opacity(0.9)).offset(x: 2, y: 2) }
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct PortablePillStyle: ButtonStyle {
+    var primary = false
+    var small = false
+    var expands = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .subheadline) private var size: CGFloat = 15
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fontSize = small ? size * 0.8 : size
+        return HStack(spacing: 6) {
+            Rectangle().opacity(0.32).frame(minWidth: 10, maxWidth: expands ? .infinity : 12, minHeight: 1, maxHeight: 1)
+            configuration.label.font(.system(size: fontSize, weight: primary ? .heavy : .semibold))
+                .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+            Circle().strokeBorder(lineWidth: 2).overlay { Circle().frame(width: fontSize * 0.55) }
+                .frame(width: fontSize * 1.25, height: fontSize * 1.25).accessibilityHidden(true)
+        }
+        .foregroundStyle(primary ? InstrumentPalette.onSignal : .white)
+        .padding(.leading, small ? 12 : 10).padding(.trailing, small ? 8 : 10).padding(.vertical, 4)
+        .frame(minHeight: small ? 36 : 44)
+        .background {
+            if primary { PortablePlate(shape: Capsule()) }
+            else { Capsule().fill(Color(red: 66/255, green: 69/255, blue: 77/255)) }
+        }
+        .overlay { if focused { Capsule().strokeBorder(.primary, lineWidth: 2).padding(-3) } }
+        .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.52)
+        .frame(minHeight: 44).contentShape(Rectangle())
+        .animation(reduceMotion ? nil : InstrumentLayout.press, value: configuration.isPressed)
+    }
+}
+
+struct PortablePress: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.66 : 1)
+            .overlay { if focused { Rectangle().strokeBorder(.primary, lineWidth: 2) } }
+            .animation(reduceMotion ? nil : InstrumentLayout.press, value: configuration.isPressed)
+    }
+}
+
+struct PortableSegment<Value: Hashable>: View {
+    let options: [Value]
+    let current: Value?
+    let label: (Value) -> String
+    var id: (Value) -> String = { String(describing: $0) }
+    var prefix = ""
+    let choose: (Value) -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            ForEach(options, id: \.self) { value in
+                let selected = value == current
+                Button { choose(value) } label: {
+                    Text(label(value)).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(selected ? palette.canvas : palette.inkPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(selected ? palette.inkPrimary : Color.clear)
+                }
+                .buttonStyle(PortablePress())
+                .accessibilityLabel(prefix + label(value)).accessibilityIdentifier(id(value))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(1).overlay(Rectangle().strokeBorder(palette.inkPrimary).allowsHitTesting(false))
+    }
+}
+
+struct PortableTabBar: View {
+    @Binding var selection: Int
+    let enhanced: Bool
+    let action: (Int) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        VStack(spacing: 0) {
+            InstrumentRule()
+            if typeSize.isAccessibilitySize {
+                ScrollView(.horizontal) { buttons }
+            } else { buttons }
+        }
+        .frame(maxWidth: .infinity)
+        .background(palette.plane.ignoresSafeArea(edges: .bottom))
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 4) {
+            item(0, "首页", .home)
+            item(1, "策略", .policies)
+            item(2, "请求", .requests)
+            if enhanced { item(5, "增强", .enhance) }
+            item(3, "配置", .profiles)
+        }
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
+    }
+
+    private func item(_ index: Int, _ title: String, _ icon: PortableIcon) -> some View {
+        let selected = selection == index || (selection == 4 && index == 3)
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        return Button { action(index) } label: {
+            VStack(spacing: 4) {
+                icon.glyph
+                Text(title).font(.footnote.weight(selected ? .heavy : .medium))
+            }
+            .foregroundStyle(selected ? InstrumentPalette.onSignal : palette.inkSecondary)
+            .padding(.horizontal, 4).frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .background { if selected { PortablePlate(shape: InstrumentCut()) } }
+        }
+        .buttonStyle(PortablePress()).accessibilityLabel(title).accessibilityIdentifier(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct PortableHeader: View {
+    let store: ClashNextStore
+    let index: Int
+    let capabilities: PortableCapabilities
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var probeSheet = false
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        if index == 0 {
+            HStack(spacing: 9) {
+                Text("C").font(InstrumentPalette.saira(15, weight: 800)).frame(width: 29, height: 29)
+                    .foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut()).accessibilityHidden(true)
+                Text("CLASHNEXT").font(InstrumentPalette.saira(15, weight: 800)).tracking(1.2)
+                    .foregroundStyle(InstrumentPalette.commandInk).lineLimit(1).minimumScaleFactor(0.72)
+                    .accessibilityLabel("ClashNext")
+                    .accessibilityValue(store.isSystemTunnelConnected ? "系统隧道已连接" : (store.isLocalRuntimeRunning ? "本地代理运行中" : "代理未运行"))
+                Spacer(minLength: 0)
+                Button("设置") { store.selectedSection = .settings }
+                    .buttonStyle(PortablePillStyle(small: true, expands: true)).frame(width: typeSize.isAccessibilitySize ? 128 : 100)
+                    .accessibilityIdentifier("home-settings")
+            }
+            .padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 4).background(palette.command)
+            HStack(spacing: 0) {
+                Color(red: 1, green: 0, blue: 240/255)
+                palette.signal
+                Color(red: 0, green: 1, blue: 162/255)
+            }.frame(height: 3).accessibilityHidden(true)
+        } else {
+            let pair = title
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                VStack(alignment: .leading, spacing: 3) {
+                    PortableEyebrow(text: pair.0).accessibilityHidden(true)
+                    Text(pair.1).font(.title3.weight(.heavy)).accessibilityAddTraits(.isHeader)
+                }
+                switch index {
+                case 1:
+                    Button("自动组测速") { probeSheet = true }
+                        .buttonStyle(PortablePillStyle(small: true)).disabled(store.localHealthProbes == nil)
+                        .sheet(isPresented: $probeSheet) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    PortableSectionTitle(en: "SPEED TEST", title: "自动组测速")
+                                    SessionHealthProbes(store: store)
+                                    Button("完成") { probeSheet = false }
+                                        .buttonStyle(PortablePillStyle(primary: true, expands: true))
+                                        .keyboardShortcut(.cancelAction)
+                                }.padding(16)
+                            }.background(palette.canvas).presentationDetents([.medium, .large])
+                        }
+                case 2:
+                    Text(store.snapshot.map { "\($0.counts.active_connections) 个活动连接" } ?? "活动连接未采样").font(.footnote)
+                case 3:
+                    Button("工具与设置") { store.selectedSection = .advanced }
+                        .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("更多")
+                case 4:
+                    HStack(spacing: 4) {
+                        tool(.settings, "设置", .settings)
+                        tool(.advanced, "工具", .tools)
+                        Button("返回配置") { store.selectedSection = .profiles }
+                            .buttonStyle(PortablePillStyle(small: true)).keyboardShortcut(.cancelAction)
+                    }
+                default:
+                    Text(capabilities.summary).font(.footnote)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+            InstrumentRule()
+        }
+    }
+
+    private func tool(_ section: WorkbenchSection, _ title: String, _ icon: PortableIcon) -> some View {
+        let selected = (store.selectedSection == .settings) == (section == .settings)
+        return Button { store.selectedSection = section } label: {
+            icon.glyph.frame(width: 44, height: 44)
+                .foregroundStyle(selected ? InstrumentPalette.onSignal : InstrumentPalette(isDark: scheme == .dark).inkSecondary)
+                .background { if selected { PortablePlate(shape: Rectangle()) } }
+        }
+        .buttonStyle(PortablePress()).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var title: (String, String) {
+        switch index {
+        case 1: ("POLICIES", "策略")
+        case 2: ("REQUESTS", "请求")
+        case 3: ("PROFILES", "配置")
+        case 4: ("TOOLS", "设置与工具")
+        default: ("ENHANCE", "增强")
+        }
+    }
+}
+#endif

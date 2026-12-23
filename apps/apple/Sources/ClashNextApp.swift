@@ -30,7 +30,7 @@ struct ClashNextApp: App {
                 .preferredColorScheme(appearance.scheme)
         }
         #if os(macOS)
-        .defaultSize(width: 1080, height: 720)
+        .defaultSize(width: 1440, height: 990)
         #endif
         // Aggregate all windows so an inactive secondary scene cannot cancel the foreground sync.
         .onChange(of: scenePhase, initial: true) { _, phase in

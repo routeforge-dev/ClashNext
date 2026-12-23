@@ -264,18 +264,19 @@ enum WorkbenchSection: String, CaseIterable, Identifiable, Sendable {
     case profiles = "配置"
     case advanced = "高级功能"
     case settings = "设置"
+    case traffic = "流量"
+    case rules = "规则"
+    case dns = "DNS"
+    case modules = "模块"
+    case rewrite = "改写"
+    case scripts = "脚本"
+    case mitm = "MITM"
+    case subscriptions = "订阅"
+    case nodes = "节点"
+    case speed = "测速"
+    case diagnostics = "诊断"
 
     var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .overview: "house"
-        case .policies: "slider.horizontal.3"
-        case .connections: "point.3.connected.trianglepath.dotted"
-        case .profiles: "doc.on.doc"
-        case .advanced: "stethoscope"
-        case .settings: "gearshape"
-        }
-    }
 }
 
 enum ConnectionSortOrder: String, CaseIterable, Identifiable, Sendable {
@@ -459,11 +460,12 @@ final class ClashNextStore {
     var selectedCompactTab: Int {
         get {
             switch selectedSection {
-            case .overview: 0
-            case .policies: 1
+            case .overview, .traffic: 0
+            case .policies, .rules, .nodes: 1
             case .connections: 2
-            case .profiles: 3
-            case .advanced, .settings: 4
+            case .profiles, .subscriptions: 3
+            case .advanced, .settings, .dns, .speed, .diagnostics: 4
+            case .modules, .rewrite, .scripts, .mitm: 5
             }
         }
         set {
@@ -472,6 +474,7 @@ final class ClashNextStore {
             case 2: selectedSection = .connections
             case 3: selectedSection = .profiles
             case 4: if selectedSection != .settings { selectedSection = .advanced }
+            case 5: if selectedCompactTab != 5 { selectedSection = .modules }
             default: selectedSection = .overview
             }
         }
@@ -1468,7 +1471,9 @@ final class ClashNextStore {
         if let index = args.firstIndex(of: "--review-page"), args.indices.contains(index + 1) {
             let pages: [String: WorkbenchSection] = [
                 "home": .overview, "policy": .policies, "connections": .connections,
-                "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .settings
+                "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .scripts,
+                "traffic": .traffic, "rules": .rules, "dns": .dns, "nodes": .nodes,
+                "speed": .speed, "diag": .diagnostics, "subscriptions": .subscriptions
             ]
             if let page = pages[args[index + 1]] { selectedSection = page }
         }

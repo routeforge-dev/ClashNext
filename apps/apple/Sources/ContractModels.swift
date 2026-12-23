@@ -227,6 +227,7 @@ struct RuntimeNodeSnapshotV2: Codable, Sendable, Equatable, Identifiable {
     let last_error: String?
     let last_sample_unix_ms: UInt64?
     let exit_observation: ExitObservationV2?
+    var path: RoutingPath? = nil
 
     var id: String { name }
 
@@ -246,6 +247,7 @@ struct RuntimeNodeSnapshotV2: Codable, Sendable, Equatable, Identifiable {
         case last_error
         case last_sample_unix_ms
         case exit_observation
+        case path
     }
 }
 

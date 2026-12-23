@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import SwiftUI
 
@@ -7,7 +8,7 @@ import AppKit
 import UIKit
 #endif
 
-// Endfield variant: yellow / neutral / tight / plain + empty-state hatch / standard / calm.
+// Endfield v4: yellow / warm / tight / hatch / compact / calm, then signal-frame.css.
 struct InstrumentPalette: Sendable {
     let isDark: Bool
 
@@ -26,6 +27,27 @@ struct InstrumentPalette: Sendable {
     var command: Color { Self.hex(isDark ? 0x2C2F3B : 0x33353D) }
     static let commandInk = hex(0xECEDEF)
     static let commandRule = hex(0x3A3E4C)
+
+    static func saira(_ size: CGFloat, weight: CGFloat = 700, width: CGFloat = 125) -> Font {
+        let axes: [NSNumber: CGFloat] = [0x77676874: weight, 0x77647468: width]
+        let attributes: [String: Any] = [kCTFontFamilyNameAttribute as String: "Saira",
+                                         kCTFontVariationAttribute as String: axes]
+        let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+        return Font(CTFontCreateWithFontDescriptor(descriptor, size, nil))
+    }
+
+    func series(_ name: String) -> Color {
+        switch name {
+        case "teal": Self.hex(isDark ? 0x2EC4C9 : 0x1A9A9F)
+        case "magenta": Self.hex(isDark ? 0xE64A8C : 0xD2367A)
+        case "orange": Self.hex(isDark ? 0xFF8A2A : 0xD9701A)
+        case "steel": proxySeries
+        case "mint": Self.hex(isDark ? 0x5BD69A : 0x2E9E68)
+        case "violet": Self.hex(isDark ? 0x9B6BFF : 0x8457F0)
+        case "sand": directSeries
+        default: rejectSeries
+        }
+    }
 
     private static func hex(_ value: UInt32) -> Color {
         Color(.sRGB, red: Double(value >> 16 & 0xFF) / 255,
@@ -69,8 +91,8 @@ struct InstrumentEyebrow: View {
 
     var body: some View {
         Text("// \(title)")
-            .font(.system(size: size, weight: .semibold).width(.expanded))
-            .tracking(0)
+            .font(InstrumentPalette.saira(size, weight: 600))
+            .tracking(size * 0.14)
             .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkSecondary)
             .accessibilityHidden(true)
     }
@@ -106,33 +128,30 @@ struct InstrumentButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    func makeBody(configuration: Configuration) -> some View {
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if treatment == .primary {
+            SignalPill(primary: true).makeBody(configuration: configuration)
+        } else {
+            plate(configuration)
+        }
+    }
+
+    private func plate(_ configuration: Configuration) -> some View {
         let palette = InstrumentPalette(isDark: colorScheme == .dark)
-        let accented = isEnabled && (selected || treatment == .primary)
+        let accented = isEnabled && selected
         let command = treatment == .command
         let foreground = accented ? InstrumentPalette.onSignal : (command ? InstrumentPalette.commandInk : palette.inkPrimary)
         let fill = accented ? palette.signal
             : (command ? InstrumentPalette.commandRule : (treatment == .navigation ? Color.clear : palette.recessed))
         return configuration.label
-            .font(.subheadline.weight(selected || treatment == .primary ? .bold : .semibold))
+            .font(.subheadline.weight(selected ? .bold : .semibold))
             .foregroundStyle(foreground)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 4)
             .frame(minWidth: InstrumentLayout.minimumTarget, minHeight: InstrumentLayout.minimumTarget)
             .background(fill)
-            .overlay(alignment: .topTrailing) {
-                if isEnabled && (accented || command || (palette.isDark && treatment != .navigation)) {
-                    Path { path in
-                        for i in 0..<3 {
-                            let x = CGFloat(i * 4)
-                            path.move(to: CGPoint(x: x, y: 6))
-                            path.addLine(to: CGPoint(x: x + 5, y: 0))
-                        }
-                    }
-                    .stroke(foreground.opacity(0.30), lineWidth: 1)
-                    .frame(width: 14, height: 6).padding(5)
-                    .accessibilityHidden(true).allowsHitTesting(false)
-                }
+            .overlay {
+                if accented { SignalContour() }
             }
             .overlay(alignment: .leading) {
                 GeometryReader { geometry in

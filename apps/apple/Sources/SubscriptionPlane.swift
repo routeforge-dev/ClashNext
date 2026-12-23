@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct SubscriptionPlane: View {
     let store: ClashNextStore
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var adding = false
@@ -18,7 +19,9 @@ struct SubscriptionPlane: View {
             HStack {
                 InstrumentHeading(eyebrow: "SUBSCRIPTIONS", title: review != nil ? "审阅订阅" : "配置订阅")
                 Spacer()
-                Button { dismiss() } label: { Image(systemName: "xmark") }
+                Button {
+                    if embedded { store.selectedSection = .profiles } else { dismiss() }
+                } label: { Image(systemName: "xmark") }
                     .accessibilityLabel("关闭").accessibilityIdentifier("subscriptions-close")
                     .buttonStyle(InstrumentButtonStyle())
             }
@@ -45,7 +48,7 @@ struct SubscriptionPlane: View {
         }
         .padding(18)
         #if os(macOS)
-        .frame(width: 580, height: 580)
+        .frame(width: embedded ? nil : 580, height: embedded ? nil : 580)
         #endif
         .disabled(library.busy || store.isCheckingProfile)
         .interactiveDismissDisabled(library.busy || store.isCheckingProfile || adding || review != nil)
@@ -257,7 +260,7 @@ struct SubscriptionPlane: View {
 }
 
 @MainActor
-private struct SessionHealthProbes: View {
+struct SessionHealthProbes: View {
     let store: ClashNextStore
     @State private var confirmation: UUID?
 

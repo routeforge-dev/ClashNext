@@ -109,7 +109,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/macos-screens"
           for theme in Light Dark; do
             case "$theme" in Light) appearance=浅色;; Dark) appearance=深色;; esac
-            for page in home policy connections profiles advanced settings scripts; do
+            for page in home policy connections traffic rules dns profiles subscriptions nodes advanced speed diag settings scripts; do
               log="$RUNNER_TEMP/macos-screens/$page-$theme.log"
               "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
               trap 'kill "$pid" 2>/dev/null || true' EXIT
