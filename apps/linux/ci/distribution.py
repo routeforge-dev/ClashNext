@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 from PIL import Image
+import faulthandler
 import os
 import socket
 import struct
@@ -91,9 +92,20 @@ def exercise(binary, out, theme):
         env = dict(os.environ, XDG_CONFIG_HOME=root, XDG_STATE_HOME=root)
         app = subprocess.Popen(args, env=env)
         try:
-            window = subprocess.check_output(['xdotool', 'search', '--sync', '--all', '--onlyvisible',
-                                              '--limit', '1', '--pid', str(app.pid), '--name', 'ClashNext'],
-                                             timeout=20, text=True).strip()
+            # Iced replaces its first mapped XID during startup. Wait for a drawable
+            # application window rather than handing a destroyed XID to ImageMagick.
+            deadline = time.monotonic() + 20
+            while True:
+                mapped = subprocess.run(['xdotool', 'search', '--all', '--onlyvisible', '--limit', '1',
+                                         '--pid', str(app.pid), '--name', '^ClashNext$'],
+                                        stdout=subprocess.PIPE, timeout=3, text=True)
+                window = mapped.stdout.strip()
+                if window.isdecimal() and subprocess.run(['import', '-window', window, 'null:'], timeout=5).returncode == 0:
+                    break
+                if app.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f'No drawable {theme} application window')
+                time.sleep(.2)
+            print(f'{theme}: listener ready, sending loopback traffic', flush=True)
             for number, sock in enumerate(origins, 1):
                 transfer(proxy, sock, number)
             # No exit probe ran: every completed connection must stay hatched
@@ -114,4 +126,6 @@ def exercise(binary, out, theme):
 
 if __name__ == '__main__':
     for appearance in PALETTES:
+        faulthandler.dump_traceback_later(90, exit=True)
         exercise(sys.argv[1], Path(sys.argv[2]), appearance)
+        faulthandler.cancel_dump_traceback_later()

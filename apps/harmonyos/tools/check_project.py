@@ -170,7 +170,10 @@ def check_project():
     assert 'offset != (size_t)offset' in binding and binding.count('length > 262144') >= 2
     assert 'fields: (draft: ArrayBuffer, offset: number) => string' in (package_path / package['types']).read_text()
     assert 'this.edit.resolve(apply, apply && this.offline()' in ui
-    assert 'this.editing || this.sampleOnly || !this.imported' in ui
+    switch = ui.split('  private switchEnabled()', 1)[1].split('  private reviewVpn()', 1)[0]
+    assert 'this.disconnecting() || (this.imported && !this.sampleOnly && !this.editing)' in switch
+    assert launch.index('!this.switchEnabled()') < launch.index('startVpnExtensionAbility(want)')
+    assert launch.index('reviewedSession !== this.observedSession') < launch.index('stopVpnExtensionAbility(VPN_WANT)')
     assert 'this.accept(data, false, true)' in ui and 'this.accept(data, save, !save)' in ui
     print('Stage entry, ArkUI tabs, VPN scope and N-API registration agree')
 

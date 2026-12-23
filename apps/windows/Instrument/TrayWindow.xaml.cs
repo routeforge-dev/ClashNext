@@ -281,7 +281,7 @@ public sealed partial class MainWindow
                 var face = new Grid { ColumnSpacing = 6 };
                 face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 face.ColumnDefinitions.Add(new ColumnDefinition());
-                face.Children.Add(IconFor(id, label, 20));
+                face.Children.Add(IconFor(id, 20));
                 Grid.SetColumn(label, 1);
                 face.Children.Add(label);
                 var item = new Button { Tag = id, Content = face, HorizontalAlignment = HorizontalAlignment.Stretch,
