@@ -20,6 +20,7 @@ pub mod bridge;
 #[cfg(test)]
 mod cli_test_support;
 pub mod controller;
+mod daily;
 mod grpc;
 mod http2;
 pub mod http_head;
@@ -341,10 +342,11 @@ async fn serve_client(
             if let (Some((host, port)), Some(authority)) = (mitm_host, runtime.mitm_authority()) {
                 if authority.should_intercept(&host) {
                     let roots = runtime.tls_roots_clone();
+                    let upstream = guard.observe_upstream(upstream);
                     let rewrite_plan = runtime.active_rewrite_plan().map(|s| Arc::clone(&s.plan));
                     let mut cancel_rx = guard.cancel_receiver();
                     tokio::select! {
-                        _ = mitm::relay_mitm_tunnel(prefixed, upstream, &host, port, &authority, roots, rewrite_plan) => {}
+                        _ = mitm::relay_mitm_tunnel(guard.wrap_session_stream(prefixed), upstream, &host, port, &authority, roots, rewrite_plan) => {}
                         _ = cancel_rx.changed() => {}
                     }
                     return;
@@ -358,6 +360,7 @@ async fn serve_client(
             }
             let tapped = guard.request_tap(prefixed, status);
             let mut counted_client = guard.wrap_session_stream(tapped);
+            let mut upstream = guard.observe_upstream(upstream);
             let mut cancel_rx = guard.cancel_receiver();
             // EOF shuts down the opposite write half while the reverse copy continues;
             // controller `DELETE /connections` cancels the relay immediately.
@@ -1576,9 +1579,62 @@ mod tests {
             assert_eq!(snap.bytes_uploaded, b"hello-via-socks".len() as u64);
             assert_eq!(snap.bytes_downloaded, body.len() as u64);
             assert_eq!(snap.nodes["edge"].success_count, 1);
+            assert_eq!(snap.nodes["edge"].success_ewma_ppm, Some(1_000_000));
+            assert_eq!(snap.nodes["edge"].disconnect_count, Some(0));
 
             stop.send(()).unwrap();
             proxy_task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn exit_check_failure_and_recovery_are_independent_of_passive_health() {
+        timeout(TEST_TIMEOUT, async {
+            let (proxy, stop, task) = start_proxy(&[rule(RuleType::Match, "", "DIRECT")]).await;
+            let profile = import_clash_yaml(&format!(
+                "proxies:\n  - {{name: edge, type: socks5, server: 127.0.0.1, port: {}}}\nrules: ['MATCH,edge']\n",
+                proxy.port()
+            )).unwrap();
+            let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+            let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let url = format!("http://{}/check", origin.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                for body in ["", "203.0.113.7", "", "not an IP", "", "", "203.0.113.8"] {
+                    let (mut stream, _) = origin.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await.unwrap());
+                    }
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            let check = || runtime.probe_target_detailed("edge", &url, Some(&url), TEST_TIMEOUT);
+            let node = || runtime.snapshot_v2_typed(false).nodes.remove("edge").unwrap();
+            assert_eq!(node().exit_failed_unix_ms, None);
+            check().await.unwrap();
+            assert_eq!(node().exit_observation.unwrap().exit_ip, "203.0.113.7");
+            assert!(check().await.unwrap().exit_observation.is_none());
+            let failed = node();
+            assert!(failed.exit_failed_unix_ms.is_some_and(|ms| ms > 0));
+            assert!(failed.exit_observation.is_none());
+            assert!(runtime.telemetry().node_exit("edge").is_none());
+            runtime.probe_delay("edge", &url, TEST_TIMEOUT).await.unwrap();
+            assert_eq!(node().exit_failed_unix_ms, failed.exit_failed_unix_ms);
+            check().await.unwrap();
+            let recovered = node();
+            assert_eq!(recovered.exit_observation.unwrap().exit_ip, "203.0.113.8");
+            assert_eq!(recovered.exit_failed_unix_ms, None);
+            assert_eq!(recovered.success_ewma_ppm, None);
+            assert_eq!(recovered.disconnect_count, None);
+            server.await.unwrap();
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
         })
         .await
         .unwrap();
@@ -1630,6 +1686,8 @@ mod tests {
                 snap.nodes["bad-auth"].last_error,
                 Some(FailureKind::AuthenticationFailed)
             );
+            assert_eq!(snap.nodes["bad-auth"].success_ewma_ppm, Some(0));
+            assert_eq!(snap.nodes["bad-auth"].disconnect_count, None);
             assert_eq!(
                 snap.nodes["dead-up"].last_error,
                 Some(FailureKind::ConnectionRefused)

@@ -434,8 +434,10 @@ proxies:
   - {{name: s2-bravo, type: socks5, server: 127.0.0.1, port: {s2_port}}}
 proxy-groups:
   - {{name: Main, type: select, proxies: [{first_name}, s2-bravo]}}
+  - {{name: 流媒体, type: select, proxies: [s2-bravo]}}
 rules:
   - DOMAIN-SUFFIX,corp.test,Main
+  - DOMAIN,video.test,流媒体
   - MATCH,REJECT
 """,
             encoding="utf-8",
@@ -577,19 +579,66 @@ rules:
                     assert fresh.recv(4) == b"S2:2"
                 held.sendall(b"3")
                 assert held.recv(4) == b"S1:3"
+                with open_socks5_stream(proxy_port, "video.test", 443) as video:
+                    video.sendall(b"4")
+                    assert video.recv(4) == b"S2:4"
 
                 # Visit each page, then inspect the connection established before the switch.
-                tui_sess = spawn_pty([cn, "tui", "--control", ctrl_addr, "--refresh-ms", "200"])
+                tui_sess = spawn_pty(
+                    [cn, "tui", "--control", ctrl_addr, "--refresh-ms", "200"],
+                    colors={"COLORFGBG": "0;15", "COLORTERM": "truecolor"},
+                )
                 try:
+                    wait_screen(tui_sess, "实时连接")
+                    wait_screen(tui_sess, "今日流量 ↑")
+                    wait_screen(tui_sess, "今日按策略")
+                    snapshot = control_call(ctrl_port, {"op": "snapshot"})
+                    if len(snapshot["traffic"]["daily"]["days"]) == 1:
+                        wait_screen(tui_sess, "流媒体")
+                        screen = wait_screen(tui_sess, "网络路径")
+                        # The real ring and its two legend swatches must agree. ConPTY
+                        # can remap RGB values, but still has to draw both labels.
+                        wait_screen(tui_sess, "Main")
+                        if sys.platform != "win32":
+                            def series_colors(glyph):
+                                return {screen.buffer[y][x].fg for y in range(5, 13)
+                                        for x in range(60, 120) if screen.buffer[y][x].data == glyph}
+                            assert series_colors("█") == {"1a9a9f", "6e7a88"}, screen.display
+                            assert series_colors("▪") == series_colors("█"), screen.display
+                    tui_sess.send(b"v")
+                    wait_screen(tui_sess, "今日每小时")
+                    tui_sess.send(b"w")
+                    wait_screen(tui_sess, "近 7 天")
+                    tui_sess.send(b"b")
+                    wait_screen(tui_sess, "今日按实际节点")
+                    # The closed stream must not disappear when the group or date view changes.
+                    snapshot = control_call(ctrl_port, {"op": "snapshot"})
+                    if len(snapshot["traffic"]["daily"]["days"]) == 1:
+                        wait_screen(tui_sess, "s2-bravo")
+                        wait_screen(tui_sess, "s1-alpha")
+                    tui_sess.send(b"b")
+                    wait_screen(tui_sess, "今日按实测出口")
+                    if len(snapshot["traffic"]["daily"]["days"]) == 1:
+                        wait_screen(tui_sess, "出口未确认")
+                    tui_sess.send(b"v")
                     wait_screen(tui_sess, "实时连接")
                     for key, marker in ((b"\t", "s2-bravo"), (b"4", "Active configuration"),
                                         (b"5", "Runtime diagnostics"), (b"6", "Controller settings")):
                         tui_sess.send(key)
                         wait_screen(tui_sess, marker)
+                    tui_sess.send(b"4")
+                    wait_screen(tui_sess, "No.0001 │ 命中 2")
+                    tui_sess.send(b"\r")
+                    wait_screen(tui_sess, "No.0001 活动连接")
+                    wait_screen(tui_sess, "peak.corp.test")
+                    tui_sess.send(b"r")
+                    wait_screen(tui_sess, "filter=*")
                     tui_sess.send(b"3")
                     tui_sess.send(b"/peak\r")
                     wait_screen(tui_sess, "filter='peak'")
                     wait_screen(tui_sess, "Actual outbound: s1-alpha")
+                    wait_screen(tui_sess, "Selected node: s1-alpha")
+                    wait_screen(tui_sess, "连接时出口: 出口未确认")
                     tui_sess.send(b"t")
                     wait_screen(tui_sess, "[OBSERVED live_runtime]")
                     tui_sess.resize(64, 20)
@@ -599,6 +648,8 @@ rules:
                     wait_screen(tui_sess, "filter='peak'", 64, 20)
                     tui_sess.send(b"/q")
                     wait_screen(tui_sess, "peakq_", 64, 20)
+                    tui_sess.send(("x" * 50 + "mno节点").encode("utf-8"))
+                    wait_screen(tui_sess, "mno节点_", 64, 20)
                     tui_sess.send(b"\x1b")
                     wait_screen(tui_sess, "filter='peak'", 64, 20)
                     tui_sess.send(b"t")

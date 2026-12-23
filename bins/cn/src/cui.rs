@@ -34,8 +34,8 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, write_stdout, LiveClient};
-    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, truncate_to_cols, Sample};
+    use crate::live_cli::{block_on_cli, exit_state, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, series, truncate_to_cols, Sample};
     use cn_client::{GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, MoveToColumn, MoveUp, Show},
@@ -202,19 +202,6 @@ mod imp {
             Data(usize),
         }
 
-        // Only the sample marker is tinted. Data text stays high contrast.
-        pub(super) fn region(cc: &str) -> Tone {
-            Tone::Data(match cc {
-                "TW" => 0,
-                "US" => 1,
-                "KR" => 4,
-                "HK" => 5,
-                "JP" => 6,
-                "SG" => 7,
-                _ => 3,
-            })
-        }
-
         pub(super) fn rgb(r: u8, g: u8, b: u8) -> Color {
             Color::Rgb { r, g, b }
         }
@@ -242,13 +229,14 @@ mod imp {
 
     struct RulePage {
         entries: Vec<String>,
+        len: usize,
         cursor: usize,
     }
 
     impl RulePage {
         fn from_json(raw: &Value) -> Self {
             // Only a complete, ordered array can establish comparison order.
-            let entries = raw["rules"]
+            let entries: Vec<_> = raw["rules"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -267,7 +255,8 @@ mod imp {
                     }
                 })
                 .collect();
-            Self { entries, cursor: 0 }
+            let len = raw["rule_count"].as_u64().map_or(entries.len(), |n| n as usize);
+            Self { entries, len, cursor: 0 }
         }
 
         fn up(&mut self) {
@@ -278,22 +267,8 @@ mod imp {
             self.cursor = self
                 .cursor
                 .saturating_add(1)
-                .min(self.entries.len().saturating_sub(1));
+                .min(self.len.saturating_sub(1));
         }
-    }
-
-    // RTT EWMA and lifetime success/failure counts are NOT EWMA success or drops.
-    // Optional *_rate fields are fractions, *_pct fields are percentages.
-    fn rate(v: &Value, key: &str) -> String {
-        let pct_key = format!("{key}_pct");
-        let pct = v[key]
-            .as_f64()
-            .filter(|r| (0.0..=1.0).contains(r))
-            .map(|r| 100.0 * r)
-            .or_else(|| v[pct_key.as_str()].as_f64());
-        pct.filter(|r| (0.0..=100.0).contains(r))
-            .map(|r| format!("{r:.1}%"))
-            .unwrap_or_else(|| MISSING.into())
     }
 
     fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> (String, String) {
@@ -657,7 +632,7 @@ mod imp {
                     KeyCode::Char('p' | 'P') if ctrl => page.up(),
                     KeyCode::Char('n' | 'N') if ctrl => page.down(),
                     KeyCode::Home => page.cursor = 0,
-                    KeyCode::End => page.cursor = page.entries.len().saturating_sub(1),
+                    KeyCode::End => page.cursor = page.len.saturating_sub(1),
                     KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab => self.rule_page = None,
                     _ => {}
                 }
@@ -874,11 +849,15 @@ mod imp {
                     .map(|g| format!("{} -> {}", g.kind, g.now))
                     .unwrap_or_else(blank);
                 let label = format!("{mark}{number} {name} ({detail})");
-                rows.push(row(
-                    if focused { Tone::Current } else { Tone::Body },
-                    &label,
-                    w,
-                ));
+                let tone = if focused { Tone::Current } else { Tone::Body };
+                if w >= 12 {
+                    rows.push(vec![
+                        (Tone::Data(series::policy(name)), "▪ ".into()),
+                        (tone, field(&label, w - 2)),
+                    ]);
+                } else {
+                    rows.push(row(tone, &label, w));
+                }
             }
             if groups.is_empty() && n > 0 {
                 rows.push(row(Tone::Body, "(no matching groups)", w));
@@ -896,12 +875,8 @@ mod imp {
             let node = self.snapshot.nodes.get(member);
             let hs = format_opt_ms(node.and_then(|n| n.handshake_rtt_ms));
             let probe = format_opt_ms(node.and_then(|n| n.probe_rtt_ms));
-            let raw = &self.raw["nodes"][member];
-            let (success, drop_rate) = if raw["sample_count"].as_u64() == Some(0) {
-                (blank(), blank())
-            } else {
-                (rate(raw, "ewma_success_rate"), rate(raw, "drop_rate"))
-            };
+            let success = success_rate(node.and_then(|n| n.success_ewma_ppm));
+            let drops = optional_count(node.and_then(|n| n.disconnect_count));
             let obs = node.and_then(|n| n.exit_observation.as_ref());
             let cc = obs
                 .and_then(|x| x.country_code.as_deref())
@@ -919,8 +894,10 @@ mod imp {
                 None if obs.is_some_and(|x| !x.exit_ip.trim().is_empty()) => "实测 IP".into(),
                 None => blank(),
             };
+            let verified = exit_state(&self.raw["nodes"][member], self.snapshot.sampled_unix_ms);
             let (detail, address) = if let Some(n) = node {
-                format_node_metrics(n)
+                let (detail, address) = format_node_metrics(n);
+                (detail, format!("{verified} │ {address}"))
             } else if let Some(g) = self.snapshot.groups.get(member) {
                 (format!("[group:{} -> {}]", g.kind, g.now), String::new())
             } else {
@@ -928,7 +905,7 @@ mod imp {
             };
             let mut rows = Vec::new();
             let mut head = if w >= 72 {
-                member_columns(tone, w, &label, [&hs, &probe, &success, &drop_rate])
+                member_columns(tone, w, &label, [&hs, &probe, &success, &drops])
             } else if w >= 34 {
                 vec![(tone, column(&label, w - EXIT_WIDTH))]
             } else {
@@ -938,7 +915,7 @@ mod imp {
                 let chip = if cursor {
                     tone
                 } else {
-                    cc.as_deref().map(theme::region).unwrap_or(tone)
+                    cc.as_deref().map(|cc| Tone::Data(series::region(cc))).unwrap_or(tone)
                 };
                 head.push((chip, field(if cc.is_some() { "■" } else { "" }, 2)));
                 head.push((tone, field(&exit, EXIT_WIDTH - 2)));
@@ -952,7 +929,7 @@ mod imp {
                     format!("握手 RTT {hs}"),
                     format!("端到端 RTT {probe}"),
                     format!("EWMA 成功率 {success}"),
-                    format!("掉线 {drop_rate}"),
+                    format!("掉线次数 {drops}"),
                 ];
                 if w >= 38 {
                     for pair in fields.chunks_exact(2) {
@@ -966,10 +943,16 @@ mod imp {
                     rows.extend(fields.iter().map(|s| row(Tone::Body, s, w)));
                 }
             }
-            if !address.is_empty() {
-                rows.push(row(Tone::Detail, &address, w));
+            if let Some(n) = node.filter(|_| w >= 2) {
+                for (index, label) in [(series::verification(verified), &address), (series::protocol(&n.protocol), &detail)] {
+                    rows.push(vec![
+                        (Tone::Data(index), "▪ ".into()),
+                        (Tone::Detail, field(label, w - 2)),
+                    ]);
+                }
+            } else {
+                rows.push(row(Tone::Detail, &detail, w));
             }
-            rows.push(row(Tone::Detail, &detail, w));
             rows
         }
 
@@ -980,7 +963,7 @@ mod imp {
                     Tone::Bar,
                     w,
                     "成员",
-                    ["握手 RTT", "端到端 RTT", "EWMA 成功率", "掉线"],
+                    ["握手 RTT", "端到端 RTT", "EWMA 成功率", "掉线/次"],
                 );
                 title.push((Tone::Bar, field("出口", EXIT_WIDTH)));
                 rows.push(title);
@@ -1010,23 +993,29 @@ mod imp {
             let mut lines = Vec::new();
             if h >= 3 {
                 let title = format!(
-                    "// RULES 规则 {} │ 编号即比对顺序",
+                    "// RULES 规则 {} │ 本次加载以来 │ 编号即比对顺序",
                     self.snapshot.rule_count
                 );
                 lines.push(row(Tone::Bar, &title, w));
             }
-            let n = h.saturating_sub(lines.len() + 1).max(1);
-            if page.entries.is_empty() {
+            if page.entries.is_empty() && self.snapshot.rule_kinds.is_empty() && (h >= 4 || page.len == 0) {
                 lines.push(row(Tone::Body, "规则明细：未采样", w));
-            } else {
-                let start = viewport(page.entries.len(), page.cursor, n);
-                for (i, label) in page.entries.iter().enumerate().skip(start).take(n) {
+            }
+            if page.len > 0 {
+                let n = h.saturating_sub(lines.len() + 1).max(1);
+                let start = viewport(page.len, page.cursor, n);
+                for i in start..(start + n).min(page.len) {
                     let (mark, tone) = if i == page.cursor {
                         (">", Tone::Current)
                     } else {
                         (" ", Tone::Body)
                     };
-                    lines.push(row(tone, &format!("{mark}{:04} │ {label}", i + 1), w));
+                    let detail = rule_line(&self.snapshot, self.raw["rule_hits"].is_object(), i);
+                    let line = match page.entries.get(i) {
+                        Some(label) => format!("{mark}{:04} │ {label} │ {detail}", i + 1),
+                        None => format!("{mark}{:04} │ {detail}", i + 1),
+                    };
+                    lines.push(row(tone, &line, w));
                 }
             }
             if lines.len() < h {
@@ -1514,6 +1503,9 @@ mod imp {
                     probe_rtt_ms: Some(28),
                     last_rtt_ms: Some(28),
                     ewma_rtt_ms: Some(25),
+                    success_ewma_ppm: None,
+                    disconnect_count: None,
+                    exit_failed_unix_ms: None,
                     last_error: None,
                     last_sample_unix_ms: Some(1_700_000_000_000),
                     exit_observation: Some(ExitObservation {
@@ -1540,6 +1532,9 @@ mod imp {
                     probe_rtt_ms: Some(19),
                     last_rtt_ms: Some(19),
                     ewma_rtt_ms: Some(18),
+                    success_ewma_ppm: None,
+                    disconnect_count: None,
+                    exit_failed_unix_ms: None,
                     last_error: Some("tls_handshake".to_owned()),
                     last_sample_unix_ms: Some(1_700_000_000_500),
                     exit_observation: Some(ExitObservation {
@@ -1580,7 +1575,13 @@ mod imp {
                     kill_switch: false,
                     kill_switch_tripped: false,
                 },
+                dns_today: None,
+                dns_cache_entries: None,
+                rule_hits: Default::default(),
+                rule_kinds: Default::default(),
+                rule_targets: Default::default(),
                 traffic: TrafficSnapshotV2 {
+                    daily: None,
                     up_bps: 1024,
                     down_bps: 4096,
                     bytes_uploaded: 10_000,
@@ -1731,8 +1732,8 @@ mod imp {
             m.handle_key(key_press(KeyCode::Up));
             assert!(m.render_lines(48, 12).join("\n").contains("> DIRECT"));
             assert_eq!(region_hint("US → SG"), None);
-            assert_eq!(rate(&json!({"drop_rate": 0.0}), "drop_rate"), "0.0%");
-            assert_eq!(rate(&json!({"drop_rate": 1.5}), "drop_rate"), MISSING);
+            assert_eq!(success_rate(Some(0)), "0.0%");
+            assert_eq!(success_rate(Some(1_000_001)), MISSING);
             assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");
         }
 
@@ -1740,13 +1741,20 @@ mod imp {
         fn picker_uses_wire_metrics_and_rules_without_conflating_drop_and_failure_rates() {
             let mut raw = serde_json::to_value(sample_snapshot()).unwrap();
             raw["rules"] = json!(["MATCH,Main"]);
-            raw["nodes"]["s1-alpha"]["ewma_success_rate"] = json!(0.875);
-            raw["nodes"]["s1-alpha"]["drop_rate_pct"] = json!(2.5);
+            raw["rule_hits"] = json!({"0": 19});
+            raw["nodes"]["s1-alpha"]["success_ewma_ppm"] = json!(875_000);
+            raw["nodes"]["s1-alpha"]["disconnect_count"] = json!(0);
+            raw["nodes"]["s2-bravo"]["exit_observation"] = Value::Null;
+            raw["nodes"]["s2-bravo"]["exit_failed_unix_ms"] = json!(1_700_000_000_700u64);
             let mut model = CuiModel::new(Sample::try_from(raw).unwrap(), "local".into(), None).unwrap();
             let screen = model.render_lines(120, 24).join("\n");
-            assert!(screen.contains("87.5%") && screen.contains("2.5%"));
+            let row = screen.lines().find(|line| line.contains("87.5%")).unwrap();
+            assert!(row.split_once("87.5%").unwrap().1.trim_start().starts_with("0 "));
+            assert!(screen.contains("核验失败"));
             model.handle_key(key_press(KeyCode::F(2)));
-            assert!(model.render_lines(40, 12).join("\n").contains(">0001 │ MATCH,Main"));
+            let rules = model.render_lines(40, 12).join("\n");
+            assert!(rules.contains(">0001 │ MATCH,Main │ 命中 19"));
+            assert!(rules.contains("0002 │ 命中 0"));
         }
 
         #[test]

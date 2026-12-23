@@ -163,6 +163,43 @@ pub struct TrafficSampleV2 {
     pub down_bps: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficAmount {
+    pub uploaded: u64,
+    pub downloaded: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficDay {
+    pub date: String,
+    pub uploaded: u64,
+    pub downloaded: u64,
+}
+
+/// No connection IDs, host names, addresses or request payloads. An absent
+/// country never means the destination or the region claimed by the node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficRoute {
+    pub policy: Option<String>,
+    pub node: Option<String>,
+    pub country_code: Option<String>,
+    pub uploaded: u64,
+    pub downloaded: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyTraffic {
+    #[serde(default)]
+    pub persisted: bool,
+    pub date: String,
+    pub from_unix_ms: u64,
+    pub uploaded: u64,
+    pub downloaded: u64,
+    pub hourly: [TrafficAmount; 24],
+    pub days: Vec<TrafficDay>,
+    pub routes: Vec<TrafficRoute>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficSnapshotV2 {
     pub up_bps: u64,
@@ -170,6 +207,8 @@ pub struct TrafficSnapshotV2 {
     pub bytes_uploaded: u64,
     pub bytes_downloaded: u64,
     pub history: Vec<TrafficSampleV2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<DailyTraffic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,9 +247,18 @@ pub struct RuntimeNodeSnapshotV2 {
     pub probe_rtt_ms: Option<u64>,
     pub last_rtt_ms: Option<u64>,
     pub ewma_rtt_ms: Option<u64>,
+    /// Passive connection success, in parts per million (five-minute half-life).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success_ewma_ppm: Option<u32>,
+    /// Unexpected upstream disconnects since TCP relay observation began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnect_count: Option<u64>,
     pub last_error: Option<String>,
     pub last_sample_unix_ms: Option<u64>,
     pub exit_observation: Option<ExitObservation>,
+    /// Set only when the most recent exit check failed, never for a latency-only probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_failed_unix_ms: Option<u64>,
     /// Last measured path to the node entrance. Absent until a path probe ran on a host
     /// with `capabilities.path_probe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +278,12 @@ pub struct ConnectionSnapshotV2 {
     pub rule_index: Option<usize>,
     pub rule_kind: Option<String>,
     pub dns_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_observation: Option<ExitObservation>,
     pub chains: Vec<String>,
     pub upload: u64,
     pub download: u64,
@@ -286,6 +340,16 @@ pub struct RuntimeSnapshotV2 {
     #[serde(deserialize_with = "read_takeover")]
     pub takeover: TakeoverSnapshotV2,
     pub traffic: TrafficSnapshotV2,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_today: Option<BTreeMap<String, BTreeMap<String, u64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_cache_entries: Option<usize>,
+    #[serde(default)]
+    pub rule_hits: BTreeMap<usize, u64>,
+    #[serde(default)]
+    pub rule_kinds: BTreeMap<usize, String>,
+    #[serde(default)]
+    pub rule_targets: BTreeMap<usize, String>,
     pub counts: CountsSnapshotV2,
     pub groups: BTreeMap<String, GroupSnapshotV2>,
     pub group_order: Vec<String>,
@@ -1424,10 +1488,16 @@ mod tests {
         let path =
             cn_rules::asn::summarize(&[(ip(1), Some(1.5)), (None, None), (ip(2), None)], &table);
         let with = RuntimeNodeSnapshotV2 {
+            success_ewma_ppm: Some(0),
+            disconnect_count: Some(0),
+            exit_failed_unix_ms: Some(1234),
             path: Some(path),
             ..plain
         };
         let wire = json!(with);
+        assert_eq!(wire["success_ewma_ppm"], 0);
+        assert_eq!(wire["disconnect_count"], 0);
+        assert_eq!(wire["exit_failed_unix_ms"], 1234);
         assert_eq!(wire["path"]["hops"], 3);
         assert_eq!(wire["path"]["verdict"]["kind"], "optimized");
         assert_eq!(wire["path"]["verdict"]["label"], "CN2 GT");

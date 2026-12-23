@@ -214,6 +214,8 @@ uint32_t cn_runtime_set_health_probes(const CNRuntimeHandle *handle, uint32_t en
 
 /* Shrinks dynamic caches (such as Fake-IP mappings) under OS memory pressure. */
 uint32_t cn_runtime_memory_warning(const CNRuntimeHandle *handle, size_t *evicted_entries);
+/* Clear upstream DNS answers only. Keep Fake-IP bindings and current flows. */
+int32_t cn_runtime_clear_dns_cache(const CNRuntimeHandle *handle);
 
 /* Reports the host network to every runtime and TUN session, including ones opened later.
  * `json` is NUL-terminated UTF-8:
@@ -272,6 +274,14 @@ uint32_t cn_runtime_close(CNRuntimeHandle **handle);
 
 typedef uint64_t CNTunHandle;
 
+/* Bind aggregate traffic history at startup, off the UI thread. Use the same
+ * existing absolute app-private directory (1..4096 UTF-8 bytes, no NUL) for
+ * both modes, never a path from a profile. Keep the handle live until return.
+ * 0 = attached; nonzero = not attached, continue with session statistics.
+ * Check traffic.daily.persisted on subsequent snapshots for write failures. */
+int32_t cn_runtime_history_dir(const CNRuntimeHandle *handle, const uint8_t *directory, size_t len);
+int32_t cn_tun_history_dir(CNTunHandle handle, const uint8_t *directory, size_t len);
+
 #if defined(__clang__)
 typedef bool (* _Nullable CNSocketProtectFn)(void * _Nullable ctx, int32_t fd);
 #else
@@ -320,6 +330,7 @@ char *cn_tun_trace_query_json(CNTunHandle handle, const uint8_t *target_ptr, siz
 char *cn_tun_trace_json(CNTunHandle handle, const uint8_t *target_ptr, size_t target_len,
                         uint16_t port, uint64_t conn_id);
 int32_t cn_tun_memory_warning(CNTunHandle handle);
+int32_t cn_tun_clear_dns_cache(CNTunHandle handle);
 /* Returns owned NUL-terminated Contract v3 snapshot JSON (`tun_active: true`) for a live TUN
  * handle, or NULL on invalid/closed handle. Release with cn_json_free. */
 char *cn_tun_snapshot_json(CNTunHandle handle);

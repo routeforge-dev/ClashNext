@@ -5,6 +5,7 @@ use crate::{
     protocols::{BoxStream, TrojanUdpSession},
     runtime::{
         send_tunnel_datagram, udp_target, ProxyRuntime, ProxyUdpSession, UdpFlow, UdpFlowTransport,
+        UdpTraffic,
     },
     telemetry::FailureKind,
     tun::encode_udp_reply,
@@ -104,7 +105,7 @@ impl Flow<'_> {
             .open_udp_flow(request, self.source.port(), OP_TIMEOUT);
         let Ok(Ok(UdpFlow {
             transport,
-            node,
+            traffic,
             _leases,
         })) = timeout(OPEN_TIMEOUT, open).await
         else {
@@ -112,7 +113,7 @@ impl Flow<'_> {
         };
         let result = match transport {
             UdpFlowTransport::Direct(socket) => {
-                self.run_datagram(input, first, &socket, None).await
+                self.run_datagram(input, first, &socket, None, &traffic).await
             }
             UdpFlowTransport::Socks5(Socks5UdpSession {
                 socket,
@@ -123,7 +124,7 @@ impl Flow<'_> {
                 tokio::select! {
                     biased;
                     _ = control.read(&mut unexpected) => Err(FailureKind::GeneralFailure),
-                    result = self.run_datagram(input, first, &socket, Some(&target_wire)) => result,
+                    result = self.run_datagram(input, first, &socket, Some(&target_wire), &traffic) => result,
                 }
             }
             UdpFlowTransport::Trojan(TrojanUdpSession {
@@ -132,20 +133,20 @@ impl Flow<'_> {
             }) => {
                 let (mut reader, mut writer) = io::split(stream);
                 tokio::select! {
-                    result = self.upload(input, first, UpstreamWriter::Trojan(&mut writer, &target_wire)) => result,
-                    result = self.read_trojan(&mut reader, &target_wire) => result,
+                    result = self.upload(input, first, UpstreamWriter::Trojan(&mut writer, &target_wire), &traffic) => result,
+                    result = self.read_trojan(&mut reader, &target_wire, &traffic) => result,
                 }
             }
             UdpFlowTransport::Proxy(session) => {
                 tokio::select! {
-                    result = self.upload(input, first, UpstreamWriter::Proxy(&session)) => result,
-                    result = self.read_proxy(&session) => result,
+                    result = self.upload(input, first, UpstreamWriter::Proxy(&session), &traffic) => result,
+                    result = self.read_proxy(&session, &traffic) => result,
                 }
             }
             UdpFlowTransport::Tunnel(session) => {
                 tokio::select! {
-                    result = self.upload(input, first, UpstreamWriter::Tunnel(&session)) => result,
-                    result = self.read_tunnel(&session) => result,
+                    result = self.upload(input, first, UpstreamWriter::Tunnel(&session), &traffic) => result,
+                    result = self.read_tunnel(&session, &traffic) => result,
                 }
             }
             UdpFlowTransport::Shadowsocks {
@@ -167,23 +168,15 @@ impl Flow<'_> {
                             protector.as_ref(),
                             target,
                             &payload,
+                            |sent, received| traffic.record(sent, received),
                         );
                         match timeout(OP_TIMEOUT, exchange).await {
                             Ok(Ok(reply)) => {
-                                self.runtime.record_udp_exchange_success(
-                                    node.as_deref(),
-                                    started.elapsed(),
-                                );
-                                self.runtime
-                                    .record_udp_flow_traffic(payload.len(), reply.len());
+                                traffic.success(started.elapsed());
                                 self.emit(&reply);
                             }
-                            Ok(Err(err)) => self
-                                .runtime
-                                .record_udp_flow_failure(node.as_deref(), err.kind),
-                            Err(_) => self
-                                .runtime
-                                .record_udp_flow_failure(node.as_deref(), FailureKind::TimedOut),
+                            Ok(Err(err)) => traffic.failure(err.kind),
+                            Err(_) => traffic.failure(FailureKind::TimedOut),
                         }
                     }
                     next = self.next_payload(&mut input, PROXY_PAYLOAD_LIMIT).await;
@@ -192,7 +185,7 @@ impl Flow<'_> {
             }
         };
         if let Err(kind) = result {
-            self.runtime.record_udp_flow_failure(node.as_deref(), kind);
+            traffic.failure(kind);
         }
     }
 
@@ -211,14 +204,15 @@ impl Flow<'_> {
         first: Vec<u8>,
         socket: &UdpSocket,
         target: Option<&[u8]>,
+        traffic: &UdpTraffic,
     ) -> Result<(), FailureKind> {
         let writer = match target {
             Some(target) => UpstreamWriter::Socks5(socket, target),
             None => UpstreamWriter::Direct(socket),
         };
         tokio::select! {
-            result = self.upload(input, first, writer) => result,
-            result = self.read_datagrams(socket, target) => result,
+            result = self.upload(input, first, writer, traffic) => result,
+            result = self.read_datagrams(socket, target, traffic) => result,
         }
     }
 
@@ -227,6 +221,7 @@ impl Flow<'_> {
         mut input: Input,
         first: Vec<u8>,
         mut writer: UpstreamWriter<'_>,
+        traffic: &UdpTraffic,
     ) -> Result<(), FailureKind> {
         let limit = match writer {
             UpstreamWriter::Socks5(..) => self.payload_limit.min(PROXY_PAYLOAD_LIMIT),
@@ -239,7 +234,7 @@ impl Flow<'_> {
                     .await
                     .map_err(|_| FailureKind::TimedOut)?;
                 match sent {
-                    Ok(()) => self.runtime.record_udp_flow_traffic(payload.len(), 0),
+                    Ok(n) => traffic.record(n, 0),
                     // The configured peer MTU can be smaller than the TUN MTU.
                     Err(FailureKind::ProtocolError)
                         if matches!(writer, UpstreamWriter::Tunnel(_)) => {}
@@ -255,6 +250,7 @@ impl Flow<'_> {
         &self,
         socket: &UdpSocket,
         target: Option<&[u8]>,
+        traffic: &UdpTraffic,
     ) -> Result<(), FailureKind> {
         let overhead = target.map_or(0, |wire| 3 + wire.len());
         // An extra byte marks truncated packets as oversize even if the OS clips them.
@@ -271,22 +267,30 @@ impl Flow<'_> {
                 },
                 None => &buffer[..n],
             };
-            self.runtime.record_udp_flow_traffic(0, reply.len());
-            self.emit(reply);
-        }
-    }
-
-    async fn read_proxy(&self, session: &ProxyUdpSession) -> Result<(), FailureKind> {
-        loop {
-            let reply = session.recv().await.map_err(|err| err.kind)?;
             if reply.len() <= self.payload_limit {
-                self.runtime.record_udp_flow_traffic(0, reply.len());
-                self.emit(&reply);
+                traffic.record(0, reply.len());
+                self.emit(reply);
             }
         }
     }
 
-    async fn read_tunnel(&self, session: &TunnelUdp) -> Result<(), FailureKind> {
+    async fn read_proxy(
+        &self,
+        session: &ProxyUdpSession,
+        traffic: &UdpTraffic,
+    ) -> Result<(), FailureKind> {
+        loop {
+            let reply = session.recv().await.map_err(|err| err.kind)?;
+            traffic.record(0, reply.len());
+            self.emit(&reply);
+        }
+    }
+
+    async fn read_tunnel(
+        &self,
+        session: &TunnelUdp,
+        traffic: &UdpTraffic,
+    ) -> Result<(), FailureKind> {
         let mut buffer = vec![0; self.payload_limit + 1];
         loop {
             let n = match session.recv(&mut buffer).await {
@@ -295,7 +299,7 @@ impl Flow<'_> {
                 Err(_) => return Err(FailureKind::GeneralFailure),
             };
             if n <= self.payload_limit {
-                self.runtime.record_udp_flow_traffic(0, n);
+                traffic.record(0, n);
                 self.emit(&buffer[..n]);
             }
         }
@@ -305,6 +309,7 @@ impl Flow<'_> {
         &self,
         reader: &mut ReadHalf<BoxStream>,
         target: &[u8],
+        traffic: &UdpTraffic,
     ) -> Result<(), FailureKind> {
         loop {
             // Wait for a frame to start. Once it starts, bound the partial read time.
@@ -317,7 +322,7 @@ impl Flow<'_> {
                 .await
                 .map_err(|_| FailureKind::TimedOut)?
                 .map_err(|err| err.kind)?;
-            self.runtime.record_udp_flow_traffic(0, reply.len());
+            traffic.record(0, reply.len());
             self.emit(&reply);
         }
     }
@@ -332,13 +337,11 @@ enum UpstreamWriter<'a> {
 }
 
 impl UpstreamWriter<'_> {
-    async fn send(&mut self, payload: &[u8]) -> Result<(), FailureKind> {
+    async fn send(&mut self, payload: &[u8]) -> Result<usize, FailureKind> {
         match self {
-            Self::Direct(socket) => socket
-                .send(payload)
-                .await
-                .map(|_| ())
-                .map_err(|_| FailureKind::GeneralFailure),
+            Self::Direct(socket) => {
+                return socket.send(payload).await.map_err(|_| FailureKind::GeneralFailure);
+            }
             Self::Socks5(socket, target) => Socks5UdpSession::send(socket, target, payload)
                 .await
                 .map_err(|err| err.kind),
@@ -352,7 +355,8 @@ impl UpstreamWriter<'_> {
             Self::Tunnel(session) => send_tunnel_datagram(session, payload)
                 .await
                 .map_err(|err| err.kind),
-        }
+        }?;
+        Ok(payload.len())
     }
 }
 
@@ -369,7 +373,7 @@ mod tests {
             let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let profile = import_clash_yaml(&format!(
-                "proxies:\n  - {{name: socks, type: socks5, server: 127.0.0.1, port: {}, udp: true}}\nrules: ['MATCH,socks']\n",
+                "proxies:\n  - {{name: socks, type: socks5, server: 127.0.0.1, port: {}, udp: true}}\nproxy-groups:\n  - {{name: Group, type: select, proxies: [socks, DIRECT]}}\nrules: ['MATCH,Group']\n",
                 control.local_addr().unwrap().port()
             )).unwrap();
             let runtime = ProxyRuntime::from_profile(&profile).unwrap();
@@ -377,7 +381,7 @@ mod tests {
             let target: SocketAddr = "192.0.2.20:12345".parse().unwrap();
             let (send, input) = mpsc::channel(2);
             let (output, mut replies) = mpsc::channel(3);
-            let worker = tokio::spawn(forward_udp_flow(runtime, source, target, input, output, 1500));
+            let worker = tokio::spawn(forward_udp_flow(runtime.clone(), source, target, input, output, 1500));
 
             send.send(b"first".to_vec()).await.unwrap();
             send.send(b"second".to_vec()).await.unwrap();
@@ -400,6 +404,7 @@ mod tests {
             assert_eq!(peer, same_peer);
             assert_eq!(&buf[..n], &[wire.as_slice(), b"second"].concat());
 
+            runtime.select_group("Group", "DIRECT").unwrap();
             let mut wrong = wire;
             wrong[9] += 1;
             relay.send_to(&[wrong.as_slice(), b"spoof"].concat(), peer).await.unwrap();
@@ -416,6 +421,14 @@ mod tests {
             drop(send);
             worker.await.unwrap();
             assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 0);
+            let snapshot = runtime.snapshot_v2_typed(true);
+            assert_eq!(snapshot.rule_hits.get(&0), Some(&1));
+            let daily = snapshot.traffic.daily.unwrap();
+            assert_eq!((daily.uploaded, daily.downloaded), (11, 11));
+            let [route] = daily.routes.as_slice() else { panic!("expected one UDP route") };
+            assert_eq!(route.policy.as_deref(), Some("Group"));
+            assert_eq!(route.node.as_deref(), Some("socks"));
+            assert_eq!((route.uploaded, route.downloaded), (11, 11));
         })
         .await
         .unwrap();

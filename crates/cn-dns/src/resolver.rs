@@ -491,7 +491,7 @@ impl UdpResolvers {
     ) -> io::Result<Vec<u8>> {
         let request = wire::parse_request(query)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid DNS question"))?;
-        match wire::handle_policy(query, &request, classifier, pool, true, |_| synthesize)
+        match wire::handle_policy(query, &request, classifier, pool, synthesize)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid DNS question"))?
         {
             Action::Reply(bytes) => Ok(bytes),
@@ -511,26 +511,28 @@ impl UdpResolvers {
     }
 }
 
+/// Return the DNS wire response and any stricter HTTP cache lifetime in seconds.
 pub(crate) async fn exchange_endpoint(
     endpoint: &UpstreamEndpoint,
     wire: &[u8],
     request: &Message,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(Vec<u8>, u32)> {
     match endpoint {
-        UpstreamEndpoint::UdpTcp(addr) => exchange(*addr, wire, request).await,
+        UpstreamEndpoint::UdpTcp(addr) => Ok((exchange(*addr, wire, request).await?, u32::MAX)),
         UpstreamEndpoint::Tls {
             addr,
             server_name,
             connector,
         } => {
-            exchange_tls(
+            let reply = exchange_tls(
                 addr.resolve().await?,
                 server_name.clone(),
                 connector,
                 wire,
                 request,
             )
-            .await
+            .await?;
+            Ok((reply, u32::MAX))
         }
         UpstreamEndpoint::Https {
             addr,
@@ -554,7 +556,7 @@ pub(crate) async fn exchange_endpoint(
             addr,
             server_name,
             config,
-        } => exchange_quic(addr, server_name, config, wire, request).await,
+        } => Ok((exchange_quic(addr, server_name, config, wire, request).await?, u32::MAX)),
         UpstreamEndpoint::H3 {
             addr,
             server_name,
@@ -576,7 +578,7 @@ pub(crate) async fn exchange_endpoint(
     }
 }
 
-fn encode_query(
+pub(crate) fn encode_query(
     domain: &str,
     record_type: RecordType,
     query_id: u16,
@@ -599,7 +601,7 @@ fn encode_query(
     Ok((req, wire))
 }
 
-fn decode_ips(reply_bytes: &[u8], record_type: RecordType) -> io::Result<(Vec<IpAddr>, u32)> {
+pub(crate) fn decode_ips(reply_bytes: &[u8], record_type: RecordType) -> io::Result<(Vec<IpAddr>, u32)> {
     let mut decoder = BinDecoder::new(reply_bytes);
     let msg = Message::read(&mut decoder)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid DNS response"))?;
@@ -639,13 +641,14 @@ pub async fn query_ips(
     deadline: Duration,
 ) -> io::Result<(Vec<IpAddr>, u32)> {
     let (req, wire) = encode_query(domain, record_type, query_id)?;
-    let reply_bytes = timeout(deadline, exchange_endpoint(endpoint, &wire, &req))
+    let (reply_bytes, _) = timeout(deadline, exchange_endpoint(endpoint, &wire, &req))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS resolver timed out"))??;
     decode_ips(&reply_bytes, record_type)
 }
 
-pub(crate) async fn query_first_ip(
+#[cfg(test)]
+async fn query_first_ip(
     endpoint: &UpstreamEndpoint,
     domain: &str,
     record_type: RecordType,
@@ -760,6 +763,33 @@ async fn exchange_quic(
     Ok(reply)
 }
 
+// HTTP can shorten the DNS lifetime, never extend it. We don't retain
+// personalized responses, revalidate, or replay an already-aged response.
+fn doh_ttl_cap(name: &str, value: &str) -> u32 {
+    if name.eq_ignore_ascii_case("cache-control") {
+        let mut cap = u32::MAX;
+        for directive in value.split(',') {
+            let (key, arg) = directive.split_once('=').unwrap_or((directive, ""));
+            let key = key.trim();
+            if key.eq_ignore_ascii_case("max-age") || key.eq_ignore_ascii_case("s-maxage") {
+                cap = cap.min(arg.trim().parse().unwrap_or(0));
+            } else if key.eq_ignore_ascii_case("private") || key.eq_ignore_ascii_case("no-store")
+                || key.eq_ignore_ascii_case("no-cache")
+            {
+                return 0;
+            }
+        }
+        return cap;
+    }
+    if (name.eq_ignore_ascii_case("age") && value.trim() != "0")
+        || ["vary", "set-cookie", "pragma", "expires", "trailer"]
+            .iter().any(|key| name.eq_ignore_ascii_case(key))
+    {
+        return 0;
+    }
+    u32::MAX
+}
+
 // RFC 8484 POST carried over HTTP/3.
 async fn exchange_h3(
     addr: &UpstreamAddr,
@@ -769,7 +799,7 @@ async fn exchange_h3(
     config: &QuicUpstream,
     query: &[u8],
     request: &Message,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(Vec<u8>, u32)> {
     if query.is_empty() || query.len() > MAX_DOH_BODY_BYTES {
         return Err(invalid_input("invalid DoH query length"));
     }
@@ -837,7 +867,10 @@ async fn exchange_h3(
             "invalid DoH3 DNS response",
         ));
     }
-    Ok(body)
+    let cap = response.headers().iter().fold(u32::MAX, |cap, (name, value)| {
+        cap.min(value.to_str().map_or(0, |v| doh_ttl_cap(name.as_str(), v)))
+    });
+    Ok((body, cap))
 }
 
 pub(crate) async fn exchange(
@@ -944,7 +977,7 @@ async fn exchange_https(
     connector: &TlsConnector,
     query: &[u8],
     request: &Message,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(Vec<u8>, u32)> {
     if query.is_empty() || query.len() > MAX_DOH_BODY_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -961,7 +994,7 @@ async fn exchange_https(
     tls.write_all(query).await?;
     tls.flush().await?;
 
-    let reply = read_doh_response(&mut tls).await?;
+    let (reply, cap) = read_doh_response(&mut tls).await?;
     let _ = tls.shutdown().await;
     if !matches_reply(&reply, request) {
         return Err(io::Error::new(
@@ -969,10 +1002,10 @@ async fn exchange_https(
             "invalid DoH DNS response",
         ));
     }
-    Ok(reply)
+    Ok((reply, cap))
 }
 
-async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
+async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Result<(Vec<u8>, u32)> {
     let mut raw = Vec::with_capacity(512);
     let mut chunk = [0u8; 1024];
     let head_end = loop {
@@ -1014,6 +1047,7 @@ async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Resul
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
     let mut content_type_ok = false;
+    let mut cap = u32::MAX;
     for line in lines {
         if line.is_empty() {
             continue;
@@ -1026,6 +1060,7 @@ async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Resul
         };
         let kt = k.trim();
         let vt = v.trim();
+        cap = cap.min(doh_ttl_cap(kt, vt));
         if kt.eq_ignore_ascii_case("content-type") {
             let media = vt.split(';').next().unwrap_or(vt).trim();
             if media.eq_ignore_ascii_case("application/dns-message") {
@@ -1060,7 +1095,7 @@ async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Resul
     if is_chunked {
         loop {
             if let Some(decoded) = try_decode_chunked(&body_buf)? {
-                return Ok(decoded);
+                return Ok((decoded, cap));
             }
             if body_buf.len() > MAX_DOH_BODY_BYTES + 1024 {
                 return Err(io::Error::new(
@@ -1080,7 +1115,7 @@ async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Resul
     } else if let Some(expected) = content_length {
         if body_buf.len() > expected {
             body_buf.truncate(expected);
-            return Ok(body_buf);
+            return Ok((body_buf, 0));
         }
         while body_buf.len() < expected {
             let need = (expected - body_buf.len()).min(chunk.len());
@@ -1093,12 +1128,12 @@ async fn read_doh_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Resul
             }
             body_buf.extend_from_slice(&chunk[..n]);
         }
-        Ok(body_buf)
+        Ok((body_buf, cap))
     } else {
         while body_buf.len() <= MAX_DOH_BODY_BYTES {
             let n = stream.read(&mut chunk).await?;
             if n == 0 {
-                return Ok(body_buf);
+                return Ok((body_buf, cap));
             }
             body_buf.extend_from_slice(&chunk[..n]);
         }
@@ -1338,6 +1373,23 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn doh_cache_lifetime_respects_http_privacy_and_freshness_headers() {
+        for (headers, expected) in [
+            ("Cache-Control: public, max-age=20", 20),
+            ("Cache-Control: max-age=20, PRIVATE", 0),
+            ("Cache-Control: no-store", 0),
+            ("Cache-Control: max-age=20\r\nAge: 5", 0),
+            ("Vary: Authorization", 0),
+            ("Set-Cookie: session=opaque", 0),
+        ] {
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n{headers}\r\nContent-Length: 1\r\n\r\nx");
+            let mut stream = response.as_bytes();
+            let (_, cap) = read_doh_response(&mut stream).await.unwrap();
+            assert_eq!(cap, expected, "{headers}");
+        }
     }
 
     #[tokio::test]

@@ -318,6 +318,18 @@ pub unsafe extern "C" fn cn_runtime_set_mode(handle: *const CNRuntimeHandle, mod
     .unwrap_or(2)
 }
 
+/// # Safety
+/// `handle` must be null or a live runtime handle for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn cn_runtime_clear_dns_cache(handle: *const CNRuntimeHandle) -> i32 {
+    if handle.is_null() { return 1; }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(dns) = (unsafe { &*handle }).proxy_runtime.dns() else { return 1; };
+        dns.clear_dns_cache();
+        0
+    })).unwrap_or(2)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn cn_runtime_memory_warning(
     handle: *const CNRuntimeHandle,

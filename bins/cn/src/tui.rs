@@ -58,6 +58,18 @@ pub(crate) mod terminal_ui {
         }
     }
 
+    pub fn rule_line(snapshot: &RuntimeSnapshotV2, sampled: bool, index: usize) -> String {
+        let hits = sampled.then(|| snapshot.rule_hits.get(&index).copied().unwrap_or(0));
+        let mut label = format!("命中 {}", crate::live_cli::optional_count(hits));
+        if let Some(kind) = snapshot.rule_kinds.get(&index) {
+            label.push_str(&format!(" │ {kind}"));
+        }
+        if let Some(target) = snapshot.rule_targets.get(&index) {
+            label.push_str(&format!(" → {target}"));
+        }
+        label
+    }
+
     // Keep the insertion point in view; never slice through a combining sequence.
     pub fn query_tail(query: &str, cells: usize) -> &str {
         let span = Span::raw(query);
@@ -166,6 +178,82 @@ pub(crate) mod terminal_ui {
         (levels[k / 36], levels[k / 6 % 6], levels[k % 6])
     }
 
+    // Indices into the product palette below, shared by both terminal renderers.
+    pub mod series {
+        pub const TEAL: usize = 0;
+        pub const STEEL: usize = 1;
+        pub const SAND: usize = 2;
+        pub const SLATE: usize = 3;
+        pub const MAGENTA: usize = 4;
+        pub const ORANGE: usize = 5;
+        pub const VIOLET: usize = 6;
+        pub const MINT: usize = 7;
+
+        pub fn region(cc: &str) -> usize {
+            match cc {
+                "TW" => TEAL,
+                "US" => STEEL,
+                "KR" => MAGENTA,
+                "HK" => ORANGE,
+                "JP" => VIOLET,
+                "SG" => MINT,
+                _ => SLATE,
+            }
+        }
+
+        pub fn policy(name: &str) -> usize {
+            match name {
+                "流媒体" => TEAL,
+                "节点选择" => STEEL,
+                "直连" | "DIRECT" => SAND,
+                "AI 服务" => MAGENTA,
+                "漏网之鱼" => ORANGE,
+                "自动选择" => VIOLET,
+                _ => SLATE,
+            }
+        }
+
+        pub fn breakdown(by: crate::live_cli::Breakdown, label: &str, country: Option<&str>) -> usize {
+            use crate::live_cli::Breakdown;
+            match by {
+                Breakdown::Policy => policy(label),
+                Breakdown::Node if label == "DIRECT" => SAND,
+                Breakdown::Node | Breakdown::Exit => country.map_or(SLATE, region),
+            }
+        }
+
+        pub fn protocol(name: &str) -> usize {
+            match name {
+                "ss" | "ss2022" | "shadowsocks" | "Shadowsocks 2022" => TEAL,
+                "trojan" | "Trojan" => STEEL,
+                "vless" | "vless-reality" | "VLESS Reality" => VIOLET,
+                "hy2" | "hysteria2" | "Hysteria2" => ORANGE,
+                _ => SLATE,
+            }
+        }
+
+        pub fn verification(label: &str) -> usize {
+            match label {
+                "已核验" => MINT,
+                "已过期" => SAND,
+                "核验失败" => ORANGE,
+                _ => SLATE,
+            }
+        }
+
+        pub fn path(class: &str) -> Option<usize> {
+            Some(match class {
+                "metro" | "城域网" => SAND,
+                "backbone" | "骨干网" => STEEL,
+                "premium" | "精品网" => TEAL,
+                "international" | "国际" => VIOLET,
+                "exit" | "出口" => ORANGE,
+                "entry" | "入口" => return None,
+                _ => SLATE,
+            })
+        }
+    }
+
     pub struct Palette<C> {
         pub paper: C,
         pub panel: C,
@@ -256,10 +344,12 @@ pub(crate) mod terminal_ui {
 
 #[cfg(not(target_os = "ios"))]
 mod imp {
-    use super::terminal_ui::{column, query_tail, review_rows, Palette, Sample};
+    use super::terminal_ui::{column, query_tail, review_rows, rule_line, series, Palette, Sample};
     use super::{TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
-        block_on_cli, format_age_ms, format_bytes, format_rate, sparkline, LiveClient,
+        block_on_cli, daily_summary, daily_window, dns_report, exit_state, format_age_ms,
+        format_bytes, format_rate, format_total, optional_count, share, sparkline, success_rate,
+        traffic_chart, Breakdown, LiveClient, UNSAMPLED as NA,
     };
     use cn_client::{ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -286,11 +376,13 @@ mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum TuiPane {
         Home,
+        Traffic,
         Groups,
         Nodes,
         Connections,
         TraceEvents,
         Config,
+        Requests,
         Advanced,
         Settings,
     }
@@ -307,10 +399,10 @@ mod imp {
     impl TuiPane {
         fn page(self) -> usize {
             match self {
-                Self::Home => 0,
+                Self::Home | Self::Traffic => 0,
                 Self::Groups | Self::Nodes => 1,
                 Self::Connections | Self::TraceEvents => 2,
-                Self::Config => 3,
+                Self::Config | Self::Requests => 3,
                 Self::Advanced => 4,
                 Self::Settings => 5,
             }
@@ -360,6 +452,13 @@ mod imp {
         raw: Value,
         theme: Theme,
         overview_page: usize,
+        diagnostics_page: usize,
+        breakdown: Breakdown,
+        week: bool,
+        rule_idx: usize,
+        rule_filter: Option<usize>,
+        request_rule: Option<usize>,
+        request_page: usize,
         trace_scroll: usize,
         filter_before: String,
         pub snapshot: RuntimeSnapshotV2,
@@ -387,6 +486,13 @@ mod imp {
                 raw,
                 theme: Theme::detect(),
                 overview_page: 0,
+                diagnostics_page: 0,
+                breakdown: Breakdown::Policy,
+                week: false,
+                rule_idx: 0,
+                rule_filter: None,
+                request_rule: None,
+                request_page: 0,
                 trace_scroll: 0,
                 filter_before: String::new(),
                 snapshot,
@@ -412,6 +518,15 @@ mod imp {
             self.raw = raw;
             let selected = self.filtered_connections().get(self.conn_idx).map(|c| c.id);
             self.snapshot = snap;
+            self.rule_idx = self.rule_idx.min(self.snapshot.rule_count.saturating_sub(1) as usize);
+            if !self.snapshot.capabilities.traffic_history && self.pane == TuiPane::Traffic {
+                self.pane = TuiPane::Home;
+            }
+            if !self.snapshot.capabilities.requests && self.pane == TuiPane::Requests {
+                self.pane = TuiPane::Config;
+                self.request_rule = None;
+                self.request_page = 0;
+            }
             self.connected = true;
             self.last_error = None;
             self.clamp_indices();
@@ -466,12 +581,16 @@ mod imp {
                 .connections
                 .iter()
                 .filter(|c| {
+                    if self.rule_filter.is_some() && c.rule_index != self.rule_filter {
+                        return false;
+                    }
                     if q.is_empty() {
                         return true;
                     }
                     c.host.to_ascii_lowercase().contains(&q)
                         || c.network.to_ascii_lowercase().contains(&q)
                         || c.rule.to_ascii_lowercase().contains(&q)
+                        || c.selected_node.as_ref().is_some_and(|n| n.to_ascii_lowercase().contains(&q))
                         || c.destination_ip
                             .as_deref()
                             .is_some_and(|ip| ip.to_ascii_lowercase().contains(&q))
@@ -561,15 +680,81 @@ mod imp {
                 #[cfg(target_os = "linux")]
                 KeyCode::F(n @ 3..=5) => TuiAction::DesktopTakeover(n),
                 KeyCode::Char('q') | KeyCode::Char('Q') => TuiAction::Quit,
-                KeyCode::PageDown if self.pane == TuiPane::Home => {
+                KeyCode::Char('v') if self.pane == TuiPane::Home && self.snapshot.capabilities.traffic_history => {
+                    self.pane = TuiPane::Traffic;
+                    self.overview_page = 0;
+                    TuiAction::None
+                }
+                KeyCode::Char('v') | KeyCode::Esc if self.pane == TuiPane::Traffic => {
+                    self.pane = TuiPane::Home;
+                    self.overview_page = 0;
+                    TuiAction::None
+                }
+                KeyCode::Char('w') if self.pane == TuiPane::Traffic => {
+                    self.week = !self.week;
+                    self.overview_page = 0;
+                    TuiAction::None
+                }
+                KeyCode::Char('b') if self.pane.page() == 0 => {
+                    self.breakdown = match self.breakdown {
+                        Breakdown::Policy => Breakdown::Node,
+                        Breakdown::Node => Breakdown::Exit,
+                        Breakdown::Exit => Breakdown::Policy,
+                    };
+                    self.overview_page = 0;
+                    TuiAction::None
+                }
+                KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home if self.pane == TuiPane::Advanced => {
+                    self.diagnostics_page = match key.code {
+                        KeyCode::PageUp => self.diagnostics_page.saturating_sub(1),
+                        KeyCode::PageDown => self.diagnostics_page.saturating_add(1),
+                        _ => 0,
+                    };
+                    TuiAction::None
+                }
+                KeyCode::Char('p') if self.pane == TuiPane::Config && self.snapshot.capabilities.requests => {
+                    self.request_rule = (self.snapshot.rule_count > 0).then_some(self.rule_idx);
+                    self.request_page = 0;
+                    self.pane = TuiPane::Requests;
+                    TuiAction::None
+                }
+                KeyCode::Esc if self.pane == TuiPane::Requests => {
+                    self.pane = TuiPane::Config;
+                    TuiAction::None
+                }
+                KeyCode::Char('r') if self.pane == TuiPane::Requests => {
+                    self.request_rule = None;
+                    self.request_page = 0;
+                    TuiAction::None
+                }
+                KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home if self.pane == TuiPane::Requests => {
+                    self.request_page = match key.code {
+                        KeyCode::PageUp => self.request_page.saturating_sub(1),
+                        KeyCode::PageDown => self.request_page.saturating_add(1),
+                        _ => 0,
+                    };
+                    TuiAction::None
+                }
+                KeyCode::Home | KeyCode::End if self.pane == TuiPane::Config => {
+                    self.rule_idx = if key.code == KeyCode::End { self.snapshot.rule_count.saturating_sub(1) as usize } else { 0 };
+                    TuiAction::None
+                }
+                KeyCode::Char('r') if self.pane.page() == 2 => {
+                    self.rule_filter = None;
+                    self.conn_idx = 0;
+                    self.active_trace = None;
+                    self.trace_scroll = 0;
+                    TuiAction::None
+                }
+                KeyCode::PageDown if self.pane.page() == 0 => {
                     self.overview_page = self.overview_page.saturating_add(1);
                     TuiAction::None
                 }
-                KeyCode::PageUp if self.pane == TuiPane::Home => {
+                KeyCode::PageUp if self.pane.page() == 0 => {
                     self.overview_page = self.overview_page.saturating_sub(1);
                     TuiAction::None
                 }
-                KeyCode::Home if self.pane == TuiPane::Home => {
+                KeyCode::Home if self.pane.page() == 0 => {
                     self.overview_page = 0;
                     TuiAction::None
                 }
@@ -644,6 +829,7 @@ mod imp {
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     match self.pane {
+                        TuiPane::Config => self.rule_idx = self.rule_idx.saturating_sub(1),
                         TuiPane::Groups => {
                             if self.group_idx > 0 {
                                 self.group_idx -= 1;
@@ -670,6 +856,9 @@ mod imp {
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
                     match self.pane {
+                        TuiPane::Config => {
+                            self.rule_idx = (self.rule_idx + 1).min(self.snapshot.rule_count.saturating_sub(1) as usize);
+                        }
                         TuiPane::Groups => {
                             let max = self.ordered_groups().len().saturating_sub(1);
                             if self.group_idx < max {
@@ -699,6 +888,15 @@ mod imp {
                     TuiAction::None
                 }
                 KeyCode::Enter => match self.pane {
+                    TuiPane::Config if self.snapshot.rule_count != 0 => {
+                        self.rule_filter = Some(self.rule_idx);
+                        self.filter_query.clear();
+                        self.conn_idx = 0;
+                        self.trace_scroll = 0;
+                        self.active_trace = None;
+                        self.pane = TuiPane::Connections;
+                        TuiAction::None
+                    }
                     TuiPane::Groups => {
                         self.pane = TuiPane::Nodes;
                         TuiAction::None
@@ -829,7 +1027,6 @@ mod imp {
         render_footer(frame, chunks[3], state);
     }
 
-    const NA: &str = "未采样";
 
     fn text_of(v: &Value) -> Option<&str> {
         v.as_str().map(str::trim).filter(|s| !s.is_empty())
@@ -848,15 +1045,6 @@ mod imp {
             "failed" | "error" | "连接失败" => "连接失败",
             _ => NA,
         }
-    }
-
-    fn day(raw: &Value) -> &Value {
-        // Never substitute process-lifetime totals or a bounded request list.
-        &raw["traffic"]["today"]
-    }
-
-    fn bytes(v: &Value) -> String {
-        v.as_u64().map(format_bytes).unwrap_or_else(|| NA.into())
     }
 
     fn protocol_counts(s: &RuntimeSnapshotV2) -> (String, String) {
@@ -929,12 +1117,7 @@ mod imp {
         } else {
             lines.push(Line::from(format!("{nodes} │ {connections}")));
         }
-        let today = day(raw);
-        let mut traffic = format!(
-            " 今日流量 ↑{} ↓{}",
-            bytes(&today["bytes_uploaded"]),
-            bytes(&today["bytes_downloaded"])
-        );
+        let mut traffic = format!(" {}", daily_summary(s.traffic.daily.as_ref()));
         if rect.width >= 58 {
             traffic.push_str(&format!(
                 " │ UP {}  DOWN {}",
@@ -951,35 +1134,8 @@ mod imp {
     }
 
     fn verification(node: &Value, now: u64) -> Option<usize> {
-        if !node.is_object() {
-            return None;
-        }
-        let obs = &node["exit_observation"];
-        let status = text_of(&node["exit_status"])
-            .or_else(|| text_of(&obs["status"]))
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match status.as_str() {
-            "expired" | "stale" | "已过期" => return Some(1),
-            "failed" | "error" | "核验失败" => return Some(2),
-            "unverified" | "未核验" => return Some(3),
-            _ => {}
-        }
-        if text_of(&node["exit_error"]).is_some() || text_of(&obs["error"]).is_some() {
-            return Some(2);
-        }
-        let expiry = obs["expires_unix_ms"].as_u64();
-        if expiry.is_some_and(|t| now >= t) {
-            return Some(1);
-        }
-        if matches!(status.as_str(), "verified" | "valid" | "已核验")
-            || (expiry.is_some() && text_of(&obs["exit_ip"]).is_some())
-        {
-            return Some(0);
-        }
-        // Missing evidence is distinct from a failed probe. An observation
-        // with no status or expiry is evidence of an IP, not of freshness.
-        (obs.is_null() && status.is_empty()).then_some(3)
+        let state = exit_state(node, now);
+        ["已核验", "已过期", "核验失败", "未核验"].iter().position(|&s| s == state)
     }
 
     fn exit_rows(state: &TuiState, selected: Option<&str>) -> Rows {
@@ -1001,9 +1157,12 @@ mod imp {
                 count.to_string()
             }
         });
+        let marker = |name: &str| Span::styled(" ▪ ", state.theme.data[series::verification(name)]);
         let mut lines = vec![
-            Line::from(format!(" 已核验 {} │ 已过期 {}", values[0], values[1])),
-            Line::from(format!(" 核验失败 {} │ 未核验 {}", values[2], values[3])),
+            Line::from(vec![marker("已核验"), Span::raw(format!("已核验 {} │", values[0])),
+                marker("已过期"), Span::raw(format!("已过期 {}", values[1]))]),
+            Line::from(vec![marker("核验失败"), Span::raw(format!("核验失败 {} │", values[2])),
+                marker("未核验"), Span::raw(format!("未核验 {}", values[3]))]),
         ];
         if unknown > 0 {
             lines.push(Line::from(format!(" 状态未采样 {unknown}")));
@@ -1012,7 +1171,7 @@ mod imp {
             if let Some(o) = s.nodes.get(name).and_then(|n| n.exit_observation.as_ref()) {
                 if !o.exit_ip.trim().is_empty() {
                     lines.push(Line::from(format!(
-                        " {name} │ 实测 {} @{}",
+                        " {name} │ 最新核验 {} @{}",
                         o.exit_ip, o.observed_unix_ms
                     )));
                 }
@@ -1065,20 +1224,15 @@ mod imp {
             if chain.last() != Some(&id) {
                 chain.push(id.clone());
             }
-            let style = match text_of(&seg["class"]).unwrap_or_default() {
-                "metro" | "城域网" => theme.data[2],
-                "backbone" | "骨干网" => theme.data[1],
-                "premium" | "精品网" => theme.data[0],
-                "international" | "国际" => theme.data[6],
-                "exit" | "出口" => theme.data[5],
-                _ => Style::default(),
-            };
+            let style = series::path(text_of(&seg["class"]).unwrap_or_default())
+                .map_or_else(Style::default, |i| theme.data[i]);
             let name = text_of(&seg["name"]).unwrap_or(&id);
             let hops = seg["hops"]
                 .as_u64()
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| NA.into());
-            bands.push(Span::styled(" ▪ ", style));
+            let width = seg["hops"].as_u64().unwrap_or(1).clamp(1, 32) as usize;
+            bands.push(Span::styled(format!(" {} ", "━".repeat(width)), style));
             bands.push(Span::raw(format!("{name}×{hops} ")));
         }
         let hops = path["hops"]
@@ -1135,9 +1289,10 @@ mod imp {
                 .filter(|n| *n >= 0.0)
                 .map(|n| format!("{n:.1}ms"))
                 .unwrap_or_else(|| NA.into());
-            rows.push(Line::from(format!(
-                " {ttl:<4} {addr:<17} {id:<10} {rtt:<10} {name} / {class}"
-            )));
+            let color = series::path(class).map_or_else(Style::default, |i| theme.data[i]);
+            rows.push(Line::from(vec![Span::styled("▪", color), Span::raw(format!(
+                "{ttl:<4} {addr:<17} {id:<10} {rtt:<10} {name} / {class}"
+            ))]));
         }
         rows
     }
@@ -1221,60 +1376,146 @@ mod imp {
         }
     }
 
-    // Interpret only the captured chain, never today's group selection.
-    fn outbound<'a>(s: &RuntimeSnapshotV2, c: &'a ConnectionSnapshotV2) -> Option<&'a String> {
-        c.chains
-            .iter()
-            .rev()
-            .find(|n| s.nodes.contains_key(*n))
-            .or_else(|| {
-                c.chains
-                    .iter()
-                    .find(|n| matches!(n.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP"))
-            })
+    // Runtime chains are leaf first. A later profile may no longer contain this node.
+    fn outbound(c: &ConnectionSnapshotV2) -> Option<&str> {
+        c.chains.first().map(String::as_str)
     }
 
-    fn policies(state: &TuiState) -> Rows {
-        let Some(entries) = day(&state.raw)["by_policy"].as_object() else {
+    fn route_rows(c: &ConnectionSnapshotV2, theme: &Theme) -> Rows {
+        let fallback = match c.fallback_reason.as_deref() {
+            Some("candidate_failed") => "候选节点失败 (candidate_failed)",
+            Some(reason) => reason,
+            None => "—",
+        };
+        let mut rows = vec![
+            Line::from(format!("Selected node: {}", c.selected_node.as_deref().unwrap_or(NA))),
+            Line::from(format!("Actual outbound: {}", outbound(c).unwrap_or(NA))),
+            Line::from(format!("回退原因: {fallback}")),
+        ];
+        let cc = c.exit_observation.as_ref().and_then(|obs| obs.country_code.as_deref());
+        let measured = match &c.exit_observation {
+            Some(obs) => format!("连接时出口: {} {} {} @{}", obs.exit_ip,
+                cc.unwrap_or("出口未确认"), obs.asn.as_deref().unwrap_or(NA), obs.observed_unix_ms),
+            None => "连接时出口: 出口未确认".into(),
+        };
+        rows.push(Line::from(vec![Span::styled("▪ ", theme.data[cc.map_or(series::SLATE, series::region)]),
+            Span::raw(measured)]));
+        if !c.chains.is_empty() {
+            let mut chain = Line::from("策略链: ");
+            for (i, name) in c.chains.iter().rev().enumerate() {
+                if i != 0 {
+                    chain.push_span(" › ");
+                }
+                chain.push_span(Span::styled("▪ ", theme.data[series::policy(name)]));
+                chain.push_span(name.clone());
+            }
+            rows.push(chain);
+        }
+        rows
+    }
+
+    // Twenty-two equal-angle cells, clockwise from twelve o'clock. Use the midpoint
+    // of each cell; the legend retains exact shares even for sub-cell segments.
+    fn ring(rows: &mut Rows, total: u128, parts: impl Iterator<Item = (u128, Style, bool)>) {
+        if total == 0 {
+            return;
+        }
+        let mut arc = [None; 22];
+        let mut end = 0u128;
+        let mut i = 0;
+        for (amount, style, unknown) in parts {
+            end += amount;
+            while i < arc.len() && (2 * i as u128 + 1) * total <= 2 * arc.len() as u128 * end {
+                arc[i] = Some((style, if unknown { "░" } else { "█" }));
+                i += 1;
+            }
+        }
+        if rows.len() < 5 {
+            rows.resize_with(5, Line::default);
+        }
+        for (row, cells) in rows.iter_mut().zip([
+            "   TUVABC   ", " RS      DE ", " Q        F ", " PO      HG ", "   NMLKJI   ",
+        ]) {
+            let mut line = Line::default();
+            for cell in cells.bytes() {
+                match cell.checked_sub(b'A').and_then(|n| arc[n as usize]) {
+                    Some((style, glyph)) => line.push_span(Span::styled(glyph, style)),
+                    None => line.push_span(" "),
+                }
+            }
+            line.spans.append(&mut row.spans);
+            *row = line;
+        }
+    }
+
+    fn distribution(state: &TuiState, show_ring: bool) -> Rows {
+        let Some(d) = &state.snapshot.traffic.daily else {
             return vec![Line::from(NA)];
         };
-        entries
-            .iter()
-            .map(|(name, value)| {
-                let series = match name.as_str() {
-                    "流媒体" => 0,
-                    "节点选择" => 1,
-                    "直连" | "DIRECT" => 2,
-                    "Apple" => 3,
-                    "AI 服务" => 4,
-                    "漏网之鱼" => 5,
-                    "自动选择" => 6,
-                    _ => 7,
-                };
-                let totals = if value.is_object() {
-                    format!(
-                        "↑{}  ↓{}",
-                        bytes(&value["bytes_uploaded"]),
-                        bytes(&value["bytes_downloaded"])
-                    )
+        let mut rows = vec![Line::from(daily_window(d))];
+        let total = u128::from(d.uploaded) + u128::from(d.downloaded);
+        if total == 0 {
+            rows.push(Line::from("今日暂无流量"));
+            return rows;
+        }
+        let by = state.breakdown;
+        rows.push(Line::from(format!("分母 {total} B │ 含已结束连接")));
+        let parts = by.rows(d);
+        let mut legend = Vec::with_capacity(parts.len());
+        for &(name, bytes, cc) in &parts {
+            let style = state.theme.data[series::breakdown(by, name, cc)];
+            legend.push(Line::from(vec![
+                Span::styled(" ▪ ", style),
+                Span::raw(format!("{:>6}  {:>10}  {name}", share(bytes, total), format_total(bytes))),
+            ]));
+        }
+        if show_ring {
+            ring(&mut legend, total, parts.iter().map(|&(name, n, cc)| {
+                (n, state.theme.data[series::breakdown(by, name, cc)], by == Breakdown::Exit && cc.is_none())
+            }));
+        }
+        rows.extend(legend);
+        rows
+    }
+
+    fn traffic_rows(state: &TuiState, rect: Rect) -> Rows {
+        let t = &state.snapshot.traffic;
+        let mut rows = vec![
+            Line::from(daily_summary(t.daily.as_ref())),
+            Line::from(format!("本次运行 ↑{} ↓{} │ 实时 ↑{} ↓{}", format_bytes(t.bytes_uploaded),
+                format_bytes(t.bytes_downloaded), format_rate(t.up_bps), format_rate(t.down_bps))),
+        ];
+        if let Some(d) = &t.daily {
+            let total = u128::from(d.uploaded) + u128::from(d.downloaded);
+            if total != 0 && rect.width >= 42 {
+                let up = ((u128::from(d.uploaded) * 24 + total / 2) / total) as usize;
+                rows.push(Line::from(vec![
+                    Span::raw("上传 "), Span::styled("█".repeat(up), state.theme.data[series::STEEL]),
+                    Span::styled("█".repeat(24 - up), state.theme.data[series::TEAL]), Span::raw(" 下载"),
+                ]));
+            }
+            for row in traffic_chart(d, state.week) {
+                if let Some(i) = row.find(['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']) {
+                    let (text, bars) = row.split_at(i);
+                    rows.push(Line::from(vec![Span::raw(text.to_owned()),
+                        Span::styled(bars.to_owned(), state.theme.data[series::TEAL])]));
                 } else {
-                    bytes(value)
-                };
-                Line::from(vec![
-                    Span::styled(" ▪ ", state.theme.data[series]),
-                    Span::raw(format!("{name}  {totals}")),
-                ])
-            })
-            .collect()
+                    rows.push(Line::from(row));
+                }
+            }
+            rows.push(Line::styled(state.breakdown.title(), state.theme.command));
+            let fits = rect.width >= 64 && usize::from(rect.height) >= rows.len() + 8;
+            rows.extend(distribution(state, fits));
+        }
+        rows
     }
 
     fn overview(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let [live, daily, route, exit, path] = home_grid(rect);
-        let s = &state.snapshot;
         let page = state.overview_page;
         let list = state.filtered_connections();
         let selected = list.get(state.conn_idx);
-        let node = selected.and_then(|c| outbound(s, c)).map(String::as_str);
+        let node = selected.and_then(outbound);
         let mut rows: Rows = list
             .iter()
             .enumerate()
@@ -1288,42 +1529,58 @@ mod imp {
                     c.network,
                     format_rate(c.download_bps)
                 );
-                if i == state.conn_idx {
-                    Line::styled(label, state.theme.selected)
-                } else {
-                    Line::from(label)
-                }
+                let color = c.chains.last().map_or(series::SLATE, |name| series::policy(name));
+                let style = if i == state.conn_idx { state.theme.selected } else { Style::default() };
+                Line::from(vec![Span::styled("▪ ", state.theme.data[color]), Span::styled(label, style)])
             })
             .collect();
         if rows.is_empty() {
             rows.push(Line::from("No matching connection"));
         }
         panel(frame, live, "实时连接", rows, page);
-        panel(frame, daily, "今日按策略 / 字节", policies(state), page);
-        let route_rows = match selected {
-            Some(c) => vec![
-                Line::from(format!(
-                    " #{} {} │ 实际 {}",
-                    c.id,
-                    c.rule,
-                    node.unwrap_or(NA)
-                )),
-                Line::from(if c.chains.is_empty() {
-                    NA.into()
-                } else {
-                    c.chains.join(" › ")
-                }),
-                Line::from(format!(
-                    " {}:{} │ {}",
-                    c.host, c.destination_port, c.network
-                )),
-            ],
-            None => vec![Line::from(NA)],
-        };
-        panel(frame, route, "路由说明", route_rows, page);
+        let fits = daily.width >= 48 && daily.height >= 8;
+        panel(frame, daily, state.breakdown.title(), distribution(state, fits), page);
+        let mut route_lines = Vec::new();
+        if let Some(c) = selected {
+            route_lines.push(Line::from(format!(" #{} {} │ {}:{} │ {}", c.id, c.rule, c.host, c.destination_port, c.network)));
+            route_lines.extend(route_rows(c, &state.theme));
+        }
+        panel(frame, route, "路由说明", route_lines, page);
         panel(frame, exit, "出口核验", exit_rows(state, node), page);
         let (title, rows) = path_rows(state, node);
         panel(frame, path, &title, rows, page);
+    }
+
+    fn request_rows(state: &TuiState) -> Rows {
+        let s = &state.snapshot;
+        let mut rows = Vec::new();
+        if !s.capabilities.requests {
+            return rows;
+        }
+        // The log can be anonymous. Use only its own generated kind[index]
+        // label and chain; never join connection IDs to unredacted live data.
+        let suffix = state.request_rule.map(|i| format!("[{i}]"));
+        for r in s.requests.iter().rev() {
+            if let Some(suffix) = &suffix {
+                if !r.rule_kind.as_deref().is_some_and(|kind| {
+                    !kind.is_empty() && r.rule.strip_prefix(kind) == Some(suffix.as_str())
+                }) {
+                    continue;
+                }
+            }
+            rows.push(Line::from(format!("#{} @{} │ {} {} │ {}", r.seq, r.unix_ms,
+                r.method.as_deref().unwrap_or(&r.protocol), r.url,
+                r.status.map_or_else(|| r.failure.as_deref().unwrap_or(NA).to_string(), |n| n.to_string()))));
+            let mut chain = Line::from(format!("  {} │ 实际 {}", r.rule, r.node.as_deref().unwrap_or(NA)));
+            for name in r.chains.iter().rev() {
+                chain.push_span(format!(" › {name}"));
+            }
+            rows.push(chain);
+        }
+        if rows.is_empty() {
+            rows.push(Line::from("最近的请求记录中没有匹配项。"));
+        }
+        rows
     }
 
     fn render_body(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
@@ -1370,40 +1627,76 @@ mod imp {
                 return;
             }
             TuiPane::Home => return overview(frame, rect, state),
-            TuiPane::Config => (
-                "Active configuration",
-                vec![
-                    format!("Loaded rules: {}", snap.rule_count),
-                    format!(
-                        "Policy groups: {}   Nodes: {}",
-                        snap.groups.len(),
-                        snap.nodes.len()
-                    ),
-                    format!("Routing mode: {}", snap.mode),
-                ],
-            ),
-            TuiPane::Advanced => {
-                let mut lines = vec![format!(
-                    "DNS enabled: {}   Sniffing: {}",
-                    snap.takeover.dns_enabled, snap.takeover.sniff_enabled
-                )];
-                if let Some(pool) = &snap.takeover.fake_ip_pool {
-                    lines.push(format!(
-                        "Fake-IP usage: IPv4 {}/{}   IPv6 {}/{}",
-                        pool.ipv4_used, pool.ipv4_capacity, pool.ipv6_used, pool.ipv6_capacity
-                    ));
+            TuiPane::Traffic => return panel(frame, rect, "TRAFFIC 流量", traffic_rows(state, rect), state.overview_page),
+            TuiPane::Requests => {
+                let mut title = format!("REQUESTS 最近 {} 条请求", snap.requests.len());
+                if let Some(i) = state.request_rule {
+                    title.push_str(&format!(" │ 规则 No.{:04} [r清除]", i + 1));
                 }
-                lines.push(format!("Recent events: {}", snap.events.len()));
-                lines.extend(
-                    snap.events
-                        .iter()
-                        .rev()
-                        .take(rect.height as usize)
-                        .map(|ev| {
-                            format!("#{} {:?} {} - {}", ev.seq, ev.kind, ev.subject, ev.detail)
-                        }),
-                );
-                ("Runtime diagnostics", lines)
+                return panel(frame, rect, &title, request_rows(state), state.request_page);
+            }
+            TuiPane::Config => {
+                let mut rows = vec![
+                    Line::from(format!("Loaded rules: {}", snap.rule_count)),
+                    Line::from(format!("Policy groups: {}   Nodes: {}", snap.groups.len(), snap.nodes.len())),
+                    Line::from(format!("Routing mode: {}", snap.mode)),
+                ];
+                let sampled = state.raw["rule_hits"].is_object();
+                let mut title = String::from("本次规则集加载以来");
+                if sampled {
+                    if let Some((index, n)) = snap.rule_hits.iter().max_by_key(|&(&i, &n)| (n, std::cmp::Reverse(i))) {
+                        title.push_str(&format!(" │ 命中最多 No.{:04} {n} 次", index + 1));
+                    }
+                } else {
+                    title.push_str(" │ 命中未采样");
+                }
+                rows.push(Line::styled(title, state.theme.command));
+                let count = snap.rule_count as usize;
+                let visible = usize::from(rect.height).saturating_sub(rows.len() + 1).max(1);
+                let first = state.rule_idx.saturating_sub(visible - 1);
+                for i in first..(first + visible).min(count) {
+                    let label = format!("No.{:04} │ {}", i + 1, rule_line(snap, sampled, i));
+                    let style = if i == state.rule_idx { state.theme.selected } else { Style::default() };
+                    let color = snap.rule_targets.get(&i).map_or(series::SLATE, |target| series::policy(target));
+                    rows.push(Line::from(vec![Span::styled("▪ ", state.theme.data[color]), Span::styled(label, style)]));
+                }
+                return panel(frame, rect, "Active configuration", rows, 0);
+            }
+            TuiPane::Advanced => {
+                let mut rows = vec![Line::from(format!(
+                    "DNS enabled: {}   Sniffing: {}", snap.takeover.dns_enabled, snap.takeover.sniff_enabled
+                ))];
+                if let Some(pool) = &snap.takeover.fake_ip_pool {
+                    rows.push(Line::from(format!("Fake-IP usage: IPv4 {}/{}   IPv6 {}/{}",
+                        pool.ipv4_used, pool.ipv4_capacity, pool.ipv6_used, pool.ipv6_capacity)));
+                }
+                let report = dns_report(snap.dns_today.as_ref(), snap.dns_cache_entries.map(|n| n as u64), usize::from(rect.width));
+                rows.extend(report.table.into_iter().map(|text| {
+                    let color = if text.starts_with("代理 ") { Some(series::MAGENTA) }
+                        else if text.starts_with("直连 ") { Some(series::SAND) }
+                        else if text.starts_with("Tailnet ") { Some(series::MINT) }
+                        else { None };
+                    let marker = color.map_or_else(|| Span::raw("  "), |i| Span::styled("▪ ", state.theme.data[i]));
+                    Line::from(vec![marker, Span::raw(text)])
+                }));
+                let colors = [series::MAGENTA, series::TEAL, series::SAND, series::STEEL, series::SLATE, series::ORANGE];
+                let present = report.results.iter().zip(colors).filter_map(|(n, i)| n.map(|_| i));
+                let mut legend: Rows = report.legend.into_iter().zip(present).map(|(text, i)| {
+                    Line::from(vec![Span::styled(" ▪ ", state.theme.data[i]), Span::raw(text)])
+                }).collect();
+                if rect.width >= 55 && usize::from(rect.height) >= rows.len() + 6 {
+                    let total = report.results.iter().flatten().sum();
+                    let segments = report.results.into_iter().zip(colors).filter_map(|(n, i)| {
+                        n.map(|value| (value, state.theme.data[i], false))
+                    });
+                    ring(&mut legend, total, segments);
+                }
+                rows.extend(legend);
+                rows.push(Line::from(format!("Recent events: {}", snap.events.len())));
+                rows.extend(snap.events.iter().rev().map(|ev| {
+                    Line::from(format!("#{} {:?} {} - {}", ev.seq, ev.kind, ev.subject, ev.detail))
+                }));
+                return panel(frame, rect, "Runtime diagnostics", rows, state.diagnostics_page);
             }
             TuiPane::Settings => (
                 "Controller settings",
@@ -1462,7 +1755,10 @@ mod imp {
                     _ => (' ', Style::default()),
                 };
                 let label = format!("{prefix} {gname} [{kind}] -> {now}");
-                ListItem::new(Line::styled(column(&label, rect.width.into()), style))
+                ListItem::new(Line::from(vec![
+                    Span::styled("▪ ", state.theme.data[series::policy(gname)]),
+                    Span::styled(column(&label, rect.width.saturating_sub(2).into()), style),
+                ]))
             })
             .collect();
         let block = pane_block(format!("GROUPS  /  {}", groups.len()), focused);
@@ -1481,19 +1777,19 @@ mod imp {
         let focused = state.pane == TuiPane::Nodes;
         let name_width = usize::from((rect.width.saturating_sub(3) / 3).clamp(6, 17));
         let now_ms = state.snapshot.sampled_unix_ms;
+        let height = usize::from(rect.height.saturating_sub(1));
+        let stride = if rect.width < 55 { 3 } else { 2 };
+        let visible = (height / stride).max(1);
         let items: Vec<ListItem<'_>> = cands
             .iter()
             .enumerate()
-            .skip(
-                state
-                    .node_idx
-                    .saturating_sub(rect.height.saturating_sub(2) as usize),
-            )
-            .take(usize::from(rect.height.saturating_sub(1)))
+            .skip(state.node_idx.saturating_sub(visible - 1))
+            .take(visible)
             .map(|(idx, member)| {
                 let active = if member == group_now { "*" } else { " " };
                 let cursor = focused && idx == state.node_idx;
                 let cur = if cursor { ">" } else { " " };
+                let mut extra = Vec::new();
                 let detail = if let Some(n) = state.snapshot.nodes.get(member) {
                     let hs = n
                         .handshake_rtt_ms
@@ -1535,10 +1831,22 @@ mod imp {
                     } else {
                         format!("{}/{}", n.success_count, n.failure_count)
                     };
-                    format!(
-                        "{} hs={hs} http={pr} ewma={ew} ok/fail={samples} age={age}{err}{exit}",
-                        n.protocol
-                    )
+                    let success = success_rate(n.success_ewma_ppm);
+                    let drops = optional_count(n.disconnect_count);
+                    let verified = exit_state(&state.raw["nodes"][member], now_ms);
+                    let mut metrics = Line::from(vec![
+                        Span::styled(" ▪ ", state.theme.data[series::verification(verified)]),
+                        Span::raw(format!("EWMA 成功率 {success} │ 掉线 {drops}")),
+                    ]);
+                    let cc = n.exit_observation.as_ref().and_then(|e| e.country_code.as_deref());
+                    if stride == 3 {
+                        extra.push(metrics);
+                        metrics = Line::default();
+                    }
+                    metrics.push_span(Span::styled(" ▪ ", state.theme.data[cc.map_or(series::SLATE, series::region)]));
+                    metrics.push_span(format!("{verified}{exit}"));
+                    extra.push(metrics);
+                    format!("{} hs={hs} http={pr} ewma={ew} ok/fail={samples} age={age}{err}", n.protocol)
                 } else {
                     "policy/builtin".to_owned()
                 };
@@ -1550,7 +1858,14 @@ mod imp {
                     Style::default()
                 };
                 let name = column(member, name_width);
-                ListItem::new(Line::styled(format!("{cur}{active} {name}{detail}"), style))
+                let index = state.snapshot.nodes.get(member).map_or_else(
+                    || series::policy(member), |n| series::protocol(&n.protocol));
+                let mut lines = vec![Line::from(vec![
+                    Span::styled("▪ ", state.theme.data[index]),
+                    Span::styled(format!("{cur}{active} {name}{detail}"), style),
+                ])];
+                lines.extend(extra);
+                ListItem::new(lines)
             })
             .collect();
         let mut title = format!("NODES  /  {gname}  /  {}", cands.len());
@@ -1600,16 +1915,21 @@ mod imp {
                 } else {
                     Style::default()
                 };
-                ListItem::new(Line::styled(column(&line, rect.width.into()), style))
+                let color = c.chains.last().map_or(series::SLATE, |name| series::policy(name));
+                ListItem::new(Line::from(vec![Span::styled("▪ ", state.theme.data[color]),
+                    Span::styled(column(&line, rect.width.saturating_sub(2).into()), style)]))
             })
             .collect();
-        let filter_label = if state.filter_editing {
+        let mut filter_label = if state.filter_editing {
             format!("filter='{}|'", state.filter_query)
         } else if state.filter_query.is_empty() {
             "filter=*".to_owned()
         } else {
             format!("filter='{}'", state.filter_query)
         };
+        if let Some(index) = state.rule_filter {
+            filter_label = format!("No.{:04} 活动连接 [r清除] {filter_label}", index + 1);
+        }
         let title = if rect.width < 52 {
             format!("{filter_label} / {} {}", conns.len(), state.sort.label())
         } else {
@@ -1624,7 +1944,6 @@ mod imp {
         let conns = state.filtered_connections();
         let selected = conns.get(state.conn_idx);
         if let Some(c) = selected {
-            let leaf = outbound(&state.snapshot, c);
             lines.push(Line::from(format!(
                 "Route #{}  {}:{}",
                 c.id, c.host, c.destination_port
@@ -1636,22 +1955,7 @@ mod imp {
                     .map(|i| i.to_string())
                     .unwrap_or_else(|| NA.into())
             )));
-            lines.push(Line::from(format!(
-                "Actual outbound: {}",
-                leaf.map(String::as_str).unwrap_or(NA)
-            )));
-            let observation = leaf
-                .and_then(|n| state.snapshot.nodes.get(n))
-                .and_then(|n| n.exit_observation.as_ref());
-            lines.push(Line::from(match observation {
-                Some(obs) => format!(
-                    "Latest node probe: {}  ASN {}  @{}",
-                    obs.exit_ip,
-                    obs.asn.as_deref().unwrap_or(NA),
-                    obs.observed_unix_ms
-                ),
-                None => "Latest node probe: unavailable".to_owned(),
-            }));
+            lines.extend(route_rows(c, &state.theme));
         } else {
             lines.push(Line::from("No matching connection"));
         }
@@ -1724,10 +2028,16 @@ mod imp {
             lines.push(Line::from(" Enter 应用  Esc 取消  Ctrl+U 清空"));
         } else {
             let keys = match state.pane {
-                TuiPane::Home => " PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Home if state.snapshot.capabilities.traffic_history => " v 流量  b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Home => " b 策略/节点/出口  PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Traffic => " w 今日/近7天  b 策略/节点/出口  PgUp/PgDn 翻页  Esc 返回",
+                TuiPane::Advanced => " PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Requests => " r 清除规则  PgUp/PgDn 翻页  Home 首屏  Esc 返回",
+                TuiPane::Config if state.snapshot.capabilities.requests => " j/k 规则  p 查看请求  Enter 活动连接  Home/End 首尾",
+                TuiPane::Config => " j/k 选择规则  Enter 查看活动连接  Home/End 首尾",
                 TuiPane::Groups => " j/k 移动  l/Enter 节点  t 探测组",
                 TuiPane::Nodes => " h 返回  j/k 移动  Enter 切换  t 探测  F8 保存选组",
-                TuiPane::Connections => " / 筛选  j/k 移动  s 排序  t/Enter 追踪  x 关闭",
+                TuiPane::Connections => " / 筛选  r 清除规则  j/k 移动  s 排序  t/Enter 追踪  x 关闭",
                 TuiPane::TraceEvents => " h/Esc 返回  j/k 滚动  Home 首行  t 追踪  x 关闭",
                 _ => "",
             };
@@ -2043,6 +2353,9 @@ mod imp {
                     probe_rtt_ms: Some(25),
                     last_rtt_ms: Some(25),
                     ewma_rtt_ms: Some(24),
+                    success_ewma_ppm: None,
+                    disconnect_count: None,
+                    exit_failed_unix_ms: None,
                     last_error: None,
                     last_sample_unix_ms: Some(9_000),
                     exit_observation: None,
@@ -2077,7 +2390,13 @@ mod imp {
                     kill_switch: false,
                     kill_switch_tripped: false,
                 },
+                dns_today: None,
+                dns_cache_entries: None,
+                rule_hits: Default::default(),
+                rule_kinds: Default::default(),
+                rule_targets: Default::default(),
                 traffic: TrafficSnapshotV2 {
+                    daily: None,
                     up_bps: 1024,
                     down_bps: 20480,
                     bytes_uploaded: 4096,
@@ -2107,7 +2426,10 @@ mod imp {
                         rule_index: Some(1),
                         rule_kind: Some("MATCH".to_owned()),
                         dns_status: None,
-                        chains: vec!["Main".to_owned(), "s1".to_owned()],
+                        selected_node: None,
+                        fallback_reason: None,
+                        exit_observation: None,
+                        chains: vec!["s1".to_owned(), "Main".to_owned()],
                         upload: 100,
                         download: 200,
                         upload_bps: 10,
@@ -2125,7 +2447,10 @@ mod imp {
                         rule_index: Some(0),
                         rule_kind: Some("DOMAIN".to_owned()),
                         dns_status: None,
-                        chains: vec!["Main".to_owned(), "s1".to_owned()],
+                        selected_node: None,
+                        fallback_reason: None,
+                        exit_observation: None,
+                        chains: vec!["s1".to_owned(), "Main".to_owned()],
                         upload: 1000,
                         download: 50_000,
                         upload_bps: 500,
@@ -2217,7 +2542,8 @@ mod imp {
             assert_eq!(protocol_counts(&s), (NA.to_owned(), NA.to_owned()));
             let st = TuiState::new(s, String::new());
             assert_eq!(runtime_state(&st.raw, "ok"), NA);
-            assert_eq!(bytes(&day(&st.raw)["bytes_uploaded"]), NA);
+            assert_eq!(line_text(&distribution(&st, true)[0]), NA);
+            assert_eq!(line_text(&traffic_rows(&st, Rect::default())[0]), "今日流量 未采样");
             assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
         }
 
@@ -2235,8 +2561,21 @@ mod imp {
             }
             let mut term = Terminal::new(TestBackend::new(20, 16)).unwrap();
             term.draw(|f| draw_ui(f, &state)).unwrap();
-            let text: String = term.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            // TestBackend stores a trailing blank cell for each double-width glyph.
+            // Check the real footer row and caret column, not flattened backing cells.
+            let row = &term.backend().buffer().content[13 * 20..14 * 20];
+            let mut text = String::new();
+            let mut col = 0;
+            while col < row.len() {
+                let symbol = row[col].symbol();
+                text.push_str(symbol);
+                col += Span::raw(symbol).width().max(1);
+            }
             assert!(text.contains("mno节点_"));
+            assert_eq!(row[15].symbol(), "节");
+            assert_eq!(row[17].symbol(), "点");
+            assert_eq!(row[19].symbol(), "_");
+            assert_eq!(query_tail("ae\u{301}节点", 5), "e\u{301}节点");
             state.handle_key(press(KeyCode::Esc));
             assert_eq!(state.filter_query, "idle");
             assert_eq!(state.filtered_connections()[0].host, "idle.example");
@@ -2281,11 +2620,131 @@ mod imp {
         }
 
         #[test]
+        fn live_distributions_have_a_shared_denominator_palette_and_unknown_exit_bucket() {
+            use ratatui::style::Color;
+            use serde_json::json;
+            let mut snapshot = fixture_snapshot();
+            let mut daily: cn_client::DailyTraffic = serde_json::from_value(json!({
+                "date":"2026-12-23", "from_unix_ms": 1_798_000_000_000u64,
+                "uploaded": 20, "downloaded": 60,
+                "hourly": vec![json!({"uploaded":0, "downloaded":0}); 24],
+                "days":[{"date":"2026-12-18","uploaded":30,"downloaded":10},
+                        {"date":"2026-12-23","uploaded":20,"downloaded":60}],
+                "routes":[
+                    {"policy":"流媒体","node":"日本 01","country_code":"HK","uploaded":5,"downloaded":15},
+                    {"policy":"流媒体","node":"日本 02","country_code":"SG","uploaded":10,"downloaded":10},
+                    {"policy":"AI 服务","node":"日本 01","country_code":"JP","uploaded":5,"downloaded":15},
+                    {"policy":"DIRECT","node":"DIRECT","country_code":null,"uploaded":0,"downloaded":20}
+                ]
+            })).unwrap();
+            daily.hourly[14] = cn_client::TrafficAmount { uploaded: 20, downloaded: 60 };
+            snapshot.traffic.daily = Some(daily);
+            let mut st = TuiState::new(snapshot, String::new());
+            st.theme = Theme::build(Some(Palette::build(true, true, Color::Rgb, Color::Indexed)));
+            let rect = Rect::new(0, 0, 120, 30);
+            let traffic = traffic_rows(&st, rect);
+            let split = traffic.iter().find(|l| line_text(l).starts_with("上传 ")).unwrap();
+            assert_eq!(split.spans[1].style.fg, Some(Color::Rgb(62, 123, 250)));
+            assert_eq!(split.spans[1].content.chars().count(), 6);
+            assert_eq!(split.spans[2].style.fg, Some(Color::Rgb(26, 154, 159)));
+            assert_eq!(split.spans[2].content.chars().count(), 18);
+            let policy = distribution(&st, true);
+            let legend = |rows: &Rows, label: &str| {
+                let line = rows.iter().find(|l| line_text(l).ends_with(label)).unwrap();
+                line.spans.iter().find(|s| s.content.trim() == "▪").unwrap().style.fg
+            };
+            assert_eq!(legend(&policy, "流媒体"), Some(Color::Rgb(26, 154, 159)));
+            assert_eq!(legend(&policy, "AI 服务"), Some(Color::Rgb(210, 54, 122)));
+            assert_eq!(legend(&policy, "DIRECT"), Some(Color::Rgb(168, 133, 64)));
+            assert!(policy.iter().any(|l| line_text(l).contains("50.0%") && line_text(l).ends_with("流媒体")));
+            st.handle_key(press(KeyCode::Char('v')));
+            st.handle_key(press(KeyCode::Char('w')));
+            let timeline = traffic_rows(&st, rect).iter().map(line_text).collect::<Vec<_>>().join("\n");
+            assert!(timeline.contains("已记录 2 天 │ 合计 120 B"));
+            assert!(!timeline.contains("2026-12-19"));
+            st.handle_key(press(KeyCode::Char('b')));
+            assert_eq!(legend(&distribution(&st, true), "日本 01"), Some(Color::Rgb(110, 122, 136)));
+            st.handle_key(press(KeyCode::Char('b')));
+            let exit = distribution(&st, true);
+            assert_eq!(legend(&exit, "HK"), Some(Color::Rgb(217, 112, 26)));
+            assert_eq!(legend(&exit, "JP"), Some(Color::Rgb(132, 87, 240)));
+            assert_eq!(legend(&exit, "SG"), Some(Color::Rgb(46, 158, 104)));
+            assert!(exit.iter().any(|l| line_text(l).contains("25.0%") && line_text(l).ends_with("出口未确认")));
+            assert!(exit.iter().any(|l| line_text(l).contains('░')));
+            let d = st.snapshot.traffic.daily.as_mut().unwrap();
+            d.uploaded = 0;
+            d.downloaded = 0;
+            d.routes.clear();
+            let empty = distribution(&st, true).iter().map(line_text).collect::<String>();
+            assert!(!empty.contains(['█', '░', '%']));
+            assert!(empty.contains("今日暂无流量"));
+        }
+
+        #[test]
+        fn dns_counts_are_final_results_not_cache_size_or_fake_pool_usage() {
+            let counts = serde_json::from_value(serde_json::json!({
+                "proxy":{"fake_ip":1,"cache":2,"blocked":0,"failed":1},
+                "direct":{"upstream":3,"cache":2}, "tailnet":{"local":1}
+            })).unwrap();
+            let report = dns_report(Some(&counts), Some(37), 40);
+            assert_eq!(report.results, [Some(1), Some(4), Some(3), Some(1), Some(0), Some(1)]);
+            let text = report.table.join("\n");
+            assert!(text.contains("缓存条目 37") && text.contains("今日 DNS 10 次"));
+            assert!(text.contains("拦截 0") && text.contains("Fake IP —"));
+            assert!(report.legend.iter().any(|row| row.contains("缓存命中率 40.0%")));
+            assert!(dns_report(None, Some(0), 80).table.join("\n").contains("今日 DNS 未采样"));
+        }
+
+        #[test]
+        fn rule_drilldown_does_not_leak_live_metadata_into_anonymous_requests() {
+            use serde_json::json;
+            let mut raw = serde_json::to_value(fixture_snapshot()).unwrap();
+            raw["capabilities"]["requests"] = json!(true);
+            raw["rule_hits"] = json!({"0":9});
+            raw["connections"][1]["selected_node"] = json!("original");
+            raw["connections"][1]["fallback_reason"] = json!("candidate_failed");
+            raw["connections"][1]["exit_observation"] = json!({
+                "exit_ip":"192.0.2.45", "country_code":"HK", "observed_unix_ms":100
+            });
+            raw["requests"] = json!([
+                {"seq":1,"unix_ms":101,"connection_id":2,"protocol":"https","url":"hidden","rule":"DOMAIN[0]","rule_kind":"DOMAIN","node":"N1"},
+                {"seq":2,"unix_ms":102,"connection_id":2,"protocol":"https","url":"other","rule":"DOMAIN[10]","rule_kind":"DOMAIN"}
+            ]);
+            let mut st = TuiState::new(Sample::try_from(raw).unwrap(), String::new());
+            st.handle_key(press(KeyCode::Char('4')));
+            st.handle_key(press(KeyCode::Char('p')));
+            let log = request_rows(&st).iter().map(line_text).collect::<String>();
+            assert!(log.contains("hidden") && log.contains("N1"));
+            for forbidden in ["other", "original", "192.0.2.45", "peak-mirror"] {
+                assert!(!log.contains(forbidden));
+            }
+            st.handle_key(press(KeyCode::Esc));
+            st.handle_key(press(KeyCode::Enter));
+            assert_eq!(st.filtered_connections().len(), 1);
+            let trace = trace_rows(&st).iter().map(line_text).collect::<String>();
+            assert!(trace.contains("Selected node: original") && trace.contains("Actual outbound: s1"));
+            assert!(trace.contains("candidate_failed") && trace.contains("192.0.2.45 HK"));
+            st.handle_key(press(KeyCode::Char('r')));
+            assert_eq!(st.filtered_connections().len(), 2);
+            st.update_snapshot(fixture_snapshot());
+            st.handle_key(press(KeyCode::Char('4')));
+            st.handle_key(press(KeyCode::Char('p')));
+            assert_eq!(st.pane, TuiPane::Config);
+        }
+
+        #[test]
         fn v4_raw_extensions_survive_single_envelope_decode() {
             use serde_json::json;
             let mut raw = serde_json::to_value(fixture_snapshot()).unwrap();
             raw["connection_state"] = json!("disconnecting");
-            raw["traffic"]["today"] = json!({"bytes_uploaded": 128, "by_policy": {"Main": 256}});
+            raw["traffic"]["daily"] = json!({
+                "date": "2026-12-23", "from_unix_ms": 1_798_000_000_000u64,
+                "uploaded": 128, "downloaded": 128,
+                "hourly": vec![json!({"uploaded":0,"downloaded":0}); 24],
+                "days": [{"date":"2026-12-23","uploaded":128,"downloaded":128}],
+                "routes": [{"policy":"Main", "node":"s1", "country_code":null,"uploaded":128,"downloaded":128}]
+            });
+            raw["traffic"]["daily"]["hourly"][1] = json!({"uploaded":128,"downloaded":128});
             raw["nodes"]["s1"]["path"] = json!({
                 "hops": 9, "silent_from": 2, "silent_tail_from": 8,
                 "silent_hops": 3, "unmapped_hops": 0,
@@ -2303,11 +2762,9 @@ mod imp {
             });
             let mut st = TuiState::new(Sample::try_from(raw).unwrap(), String::new());
             assert_eq!(runtime_state(&st.raw, &st.snapshot.status), "正在断开");
-            assert_eq!(bytes(&day(&st.raw)["bytes_uploaded"]), format_bytes(128));
-            assert_eq!(
-                outbound(&st.snapshot, &st.snapshot.connections[0]).map(String::as_str),
-                Some("s1")
-            );
+            assert_eq!(line_text(&traffic_rows(&st, Rect::default())[0]), "今日流量 ↑128 B ↓128 B");
+            assert_eq!(outbound(&st.snapshot.connections[0]), Some("s1"));
+            assert!(traffic_rows(&st, Rect::default()).iter().any(|l| line_text(l).contains("峰值 01:00 │ 256 B")));
             let (title, rows) = path_rows(&st, None);
             assert!(title.contains("s1"));
             let body = rows.iter().map(line_text).collect::<Vec<_>>().join("\n");
@@ -2324,6 +2781,10 @@ mod imp {
             );
             assert_eq!(verification(&json!({"exit_error":"timeout"}), 8), Some(2));
             assert_eq!(verification(&json!({"last_error":"timeout"}), 8), Some(3));
+            assert_eq!(verification(&json!({"exit_failed_unix_ms":7}), 8), Some(2));
+            let measured = json!({"exit_observation":{"observed_unix_ms":7,"exit_ip":"192.0.2.1"}});
+            assert_eq!(verification(&measured, 86_400_007), Some(0));
+            assert_eq!(verification(&measured, 86_400_008), Some(1));
             assert_eq!(
                 verification(&json!({"exit_observation":{"exit_ip":"192.0.2.1"}}), 8),
                 None

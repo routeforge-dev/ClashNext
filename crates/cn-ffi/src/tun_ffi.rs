@@ -52,6 +52,12 @@ fn sessions() -> &'static Mutex<Sessions> {
     SESSIONS.get_or_init(|| Mutex::new(Sessions::default()))
 }
 
+// Release the registry lock before opening or reading the history file.
+pub(super) fn history_runtime(handle: CNTunHandle) -> Option<Arc<ProxyRuntime>> {
+    let entries = sessions().lock().ok()?;
+    Some(Arc::clone(&entries.by_handle.get(&handle)?.runtime))
+}
+
 fn with_session(handle: u64, op: impl FnOnce(&UserspaceTunEngine) -> i32) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         let session = match sessions().try_lock() {
@@ -418,6 +424,17 @@ pub unsafe extern "C" fn cn_tun_dns_query_json(handle: CNTunHandle, name: *const
         let session = sessions().lock().ok()?.by_handle.get(&handle).cloned()?;
         unsafe { crate::runtime_ffi::dns_query(&session.runtime, session.executor.as_ref()?, name, len, kind) }
     }))
+}
+
+#[no_mangle]
+pub extern "C" fn cn_tun_clear_dns_cache(handle: CNTunHandle) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(registry) = sessions().lock() else { return 2; };
+        let Some(dns) = registry.by_handle.get(&handle).and_then(|s| s.runtime.dns()) else { return 1; };
+        drop(registry);
+        dns.clear_dns_cache();
+        0
+    })).unwrap_or(2)
 }
 
 #[no_mangle]

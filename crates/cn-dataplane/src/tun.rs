@@ -577,6 +577,7 @@ async fn forward_tcp(
     let mut cancel = session.cancel_receiver();
     let tapped = session.request_tap(PrefixedStream::new(prefix, client), status);
     let mut client = session.wrap_session_stream(tapped);
+    let mut upstream = session.observe_upstream(upstream);
     tokio::select! {
         result = async_io::copy_bidirectional(&mut client, &mut upstream) => result.map(|_| ()),
         _ = cancel.changed() => Err(io::ErrorKind::Interrupted.into()),

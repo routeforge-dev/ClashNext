@@ -168,6 +168,136 @@ mod tests {
         response.await.unwrap();
     }
     #[tokio::test]
+    async fn cancelled_reply_wait_still_charges_direct_upload_to_selected_group() {
+        let (socket, service) = listener().await;
+        let profile = import_clash_yaml(
+            "proxy-groups:\n  - {name: Local, type: select, proxies: [DIRECT]}\nrules: ['MATCH,Local']",
+        )
+        .unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let frame = request(service);
+        let mut buf = [0; 16];
+        tokio::select! {
+            result = exchange_runtime(&frame, &runtime, 1500, WAIT) => panic!("{result:?}"),
+            result = socket.recv_from(&mut buf) => {
+                let (n, _) = result.unwrap();
+                assert_eq!(&buf[..n], b"ping");
+            }
+        }
+        let snapshot = runtime.snapshot_v2_typed(false);
+        assert_eq!(snapshot.rule_hits.get(&0), Some(&1));
+        let daily = snapshot.traffic.daily.unwrap();
+        let [route] = daily.routes.as_slice() else {
+            panic!("expected one direct route");
+        };
+        assert_eq!(route.policy.as_deref(), Some("Local"));
+        assert_eq!(route.node.as_deref(), Some("DIRECT"));
+        assert_eq!((route.uploaded, route.downloaded), (4, 0));
+    }
+
+    #[tokio::test]
+    async fn reflected_proxy_reply_charges_only_upload_before_direct_fallback() {
+        let (proxy, peer) = listener().await;
+        let (direct, service) = listener().await;
+        let profile = import_clash_yaml(&format!(
+            "proxies:
+  - {{name: edge, type: ss, server: 127.0.0.1, port: {}, cipher: aes-128-gcm, password: test, udp: true}}
+proxy-groups:
+  - {{name: Failover, type: fallback, proxies: [edge, DIRECT]}}
+rules: ['MATCH,Failover']",
+            peer.port()
+        ))
+        .unwrap();
+        let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+        let frame = request(service);
+        timeout(WAIT, async {
+            let serve = async {
+                let mut buf = [0; 128];
+                let (n, client) = proxy.recv_from(&mut buf).await.unwrap();
+                proxy.send_to(&buf[..n], client).await.unwrap();
+                let (n, client) = direct.recv_from(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], b"ping");
+                direct.send_to(b"pong!", client).await.unwrap();
+            };
+            let (reply, ()) = tokio::join!(exchange_runtime(&frame, &runtime, 1500, WAIT), serve);
+            assert_eq!(Datagram::parse(&reply.unwrap()).unwrap().payload, b"pong!");
+        })
+        .await
+        .unwrap();
+        let snapshot = runtime.snapshot_v2_typed(false);
+        assert_eq!(snapshot.rule_hits.get(&0), Some(&1));
+        let daily = snapshot.traffic.daily.unwrap();
+        assert_eq!((daily.uploaded, daily.downloaded), (8, 5));
+        for (node, downloaded) in [("edge", 0), ("DIRECT", 5)] {
+            let route = daily
+                .routes
+                .iter()
+                .find(|r| r.node.as_deref() == Some(node))
+                .unwrap();
+            assert_eq!(route.policy.as_deref(), Some("Failover"));
+            assert_eq!((route.uploaded, route.downloaded), (4, downloaded));
+        }
+    }
+
+    #[tokio::test]
+    async fn snell_association_counts_initial_and_continuations_without_wire_headers() {
+        use crate::{runtime::UdpDispatch, snell::quic::Association};
+        use std::sync::Arc;
+
+        timeout(WAIT, async {
+            let (server, server_addr) = listener().await;
+            let (relay, _) = listener().await;
+            let relay = Arc::new(relay);
+            let (client, client_addr) = listener().await;
+            let profile = import_clash_yaml(&format!(
+                "proxies:
+  - {{name: edge, type: snell, server: 127.0.0.1, port: {}, psk: test, version: 5, udp: true, udp-mode: quic}}
+proxy-groups:
+  - {{name: Main, type: select, proxies: [edge]}}
+rules: ['MATCH,Main']",
+                server_addr.port()
+            ))
+            .unwrap();
+            let runtime = ProxyRuntime::from_profile(&profile).unwrap();
+            let mut association = Association::default();
+            let mut initial = [0; 1200];
+            initial[..5].copy_from_slice(&[0xc0, 0, 0, 0, 1]);
+            let header = [0, 0, 0, 1, 192, 0, 2, 1, 1, 187];
+            let mut buffer = [0; 1500];
+            for data in [initial.as_slice(), b"next"] {
+                let request = Request {
+                    host: Host::Ip(Ipv4Addr::new(192, 0, 2, 1).into()),
+                    port: 443,
+                };
+                let UdpDispatch::SnellQuic(dispatch) = runtime
+                    .dispatch_udp_datagram(request, client_addr.port(), data, WAIT)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected a persistent QUIC route");
+                };
+                association
+                    .forward(&relay, client_addr.into(), header.to_vec(), dispatch, data)
+                    .await;
+                let (_, peer) = server.recv_from(&mut buffer).await.unwrap();
+                server.send_to(b"ack", peer).await.unwrap();
+                let (n, _) = client.recv_from(&mut buffer).await.unwrap();
+                assert_eq!(&buffer[header.len()..n], b"ack");
+            }
+            drop(association);
+            let daily = runtime.snapshot_v2_typed(false).traffic.daily.unwrap();
+            let [route] = daily.routes.as_slice() else {
+                panic!("expected one Snell route");
+            };
+            assert_eq!(route.policy.as_deref(), Some("Main"));
+            assert_eq!(route.node.as_deref(), Some("edge"));
+            assert_eq!((route.uploaded, route.downloaded), (1204, 6));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn routes_fake_ip_l3_datagram_over_shadowsocks_udp_and_reconstructs_reply() {
         use crate::protocols::{accept_shadowsocks_udp_echo_once, ShadowsocksCipher};
         use cn_dns::{configured::SharedDns, IpFamily};
@@ -234,6 +364,8 @@ rules:
         assert_eq!(l3_reply.source, fake_dst);
         assert_eq!(l3_reply.destination, tun_src);
         assert_eq!(l3_reply.payload, b"SSUDP:hello-l3");
+        let snapshot = runtime.snapshot();
+        assert_eq!((snapshot.bytes_uploaded, snapshot.bytes_downloaded), (8, 14));
         assert_eq!(
             ss_task.await.unwrap(),
             ("udp.fakeip.test".to_string(), 9053)

@@ -449,6 +449,9 @@ struct Proxy {
     managed_revision: Option<String>,
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    /// Persist daily traffic aggregates in an existing, absolute, private directory (off by default).
+    #[arg(long, value_name = "DIR")]
+    traffic_history_dir: Option<PathBuf>,
     /// Refresh due subscriptions and reload the profile in the background.
     #[arg(long,conflicts_with_all=["cnrb","rule_state_dir"])]
     refresh_providers: bool,
@@ -514,6 +517,10 @@ struct Proxy {
     #[cfg(windows)]
     #[arg(long, hide = true, requires = "http_controller", conflicts_with_all = ["enable_dns", "refresh_providers"])]
     windows_tun_egress: Option<u32>,
+    /// The Windows desktop owns this pipe. Wintun has its own command protocol.
+    #[cfg(windows)]
+    #[arg(long, hide = true, requires_all = ["private_request_control", "traffic_history_dir"], conflicts_with = "windows_tun_egress")]
+    exit_on_stdin_close: bool,
     /// Run a local script for the first cleartext HTTP request to a loopback IP.
     #[arg(long, requires = "sandbox_loopback")]
     http_request_script: Option<PathBuf>,
@@ -618,6 +625,26 @@ enum SyncAction {
         #[arg(long)]
         bearer_token: Option<String>,
     },
+}
+
+fn bind_traffic_history(runtime: &ProxyRuntime, dir: &Path) -> io::Result<()> {
+    if !dir.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use std::path::{Component, Prefix};
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        // Do not even stat a UNC path supplied as private local application storage.
+        if !matches!(dir.components().next(), Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+            || fs::symlink_metadata(dir)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    runtime.enable_traffic_history(dir)
 }
 
 fn profile_dir(path: &Path) -> &Path {
@@ -1631,6 +1658,14 @@ fn run() -> Result<Option<Value>, String> {
                             None => None,
                         };
                         let mut ready = serde_json::Map::new();
+                        // `state` may default to a shared profile directory. Never use it for history.
+                        if let Some(dir) = args.traffic_history_dir.as_deref() {
+                            let bound = bind_traffic_history(&runtime, dir).is_ok();
+                            if !bound {
+                                eprintln!("cn: traffic history unavailable; session statistics only");
+                            }
+                            ready.insert("traffic_history_bound".into(), json!(bound));
+                        }
                         if let Some(revision) = &runtime_revision {
                             ready.insert("runtime_revision".into(), json!(revision));
                         }
@@ -1725,6 +1760,15 @@ fn run() -> Result<Option<Value>, String> {
                                 result = tun.run() => result,
                                 result = server.serve(std::future::pending()) => result,
                             };
+                        }
+                        #[cfg(windows)]
+                        if args.exit_on_stdin_close {
+                            let (closed, eof) = tokio::sync::oneshot::channel();
+                            std::thread::Builder::new().spawn(move || {
+                                let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+                                let _ = closed.send(());
+                            })?;
+                            return server.serve(async { let _ = eof.await; }).await;
                         }
                         #[cfg(feature = "direct_edition")]
                         if let Some(shutdown) = stop.take() {
