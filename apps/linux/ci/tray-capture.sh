@@ -447,6 +447,7 @@ expect_text() {
     fi
     sleep .4
   done
+  cp "$work/page.png" "$out/missing-action.png"
   echo "Missing $missing: $text" >&2
   exit 1
 }
@@ -476,6 +477,7 @@ click_label() {
     fi
     sleep .4
   done
+  cp "$work/page.png" "$out/missing-action.png"
   echo "Label $1 not found: $(cut -f12 "$work/page.tsv" | tr -d '[:space:]')" >&2
   exit 1
 }
@@ -519,11 +521,30 @@ click_label 开启
 click_label 校验并比较
 expect_text CNRB
 save_reviewed
-expect_text 重试应用 恢复上次生效版
+expect_text 配置已保存 未生效 恢复上次生效版
 grep -qx 'allow-lan: true' "$managed/profile.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
-click_label 重试应用
-expect_text 恢复上次生效版
+# The full-page OCR mixes the capsule outline into the Chinese letters. Locate
+# the enabled yellow primary control, read only its text and click that control.
+cp "$work/page.png" "$out/managed-retry.png"
+read -r retry_x retry_y < <(/usr/bin/python3 - "$work/page.png" "$out/retry-label.png" <<'PY'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert('RGB')
+left = 116
+body = image.crop((left, 0, image.width, image.height - 60))
+from PIL import ImageChops
+mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lambda delta: 255 if delta > 150 else 0)
+x0, y0, x1, y1 = mask.getbbox()
+assert 90 <= x1 - x0 <= 110 and 36 <= y1 - y0 <= 44, 'expected one enabled retry pill'
+x, y = (x0 + x1) // 2, (y0 + y1) // 2
+body.crop((x-30, y-10, x+30, y+10)).convert('L').resize((300, 100)).save(sys.argv[2])
+print(left+x, y)
+PY
+)
+tesseract "$out/retry-label.png" stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]' | grep -q '重试应用'
+xdotool mousemove --window "$window" "$retry_x" "$retry_y" click 1
+expect_text 恢复上次生效版 未生效
 grep -qx 'allow-lan: true' "$managed/profile.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
 cp "$work/page.png" "$out/managed-pending.png"
