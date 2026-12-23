@@ -1129,11 +1129,20 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     };
 
     let mut buf = String::new();
-    use std::io::IsTerminal;
-    let interactive = std::io::stdout().is_terminal();
-    if interactive && std::env::var_os("NO_COLOR").is_none() && std::env::var("TERM").as_deref() != Ok("dumb") {
-        buf.push_str("\x1b[1;38;5;233;48;5;184m // CLASHNEXT \x1b[0m  Runtime Status [OBSERVED / 已观测]\n");
-    } else {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use crate::tui::terminal_ui::Palette;
+        use crossterm::style::{Color, Stylize};
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() {
+            if let Some(p) = Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue) {
+                let brand = " // CLASHNEXT ".with(p.command_text).on(p.command).bold();
+                let page = " [STATUS] ".with(p.signal_text).on(p.signal).bold();
+                buf.push_str(&format!("{brand}{page}  Runtime Status [OBSERVED / 已观测]\n"));
+            }
+        }
+    }
+    if buf.is_empty() {
         buf.push_str("ClashNext Runtime Status [OBSERVED / 已观测]\n");
     }
     buf.push_str(&format!(

@@ -35,7 +35,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
     use crate::live_cli::{block_on_cli, write_stdout, LiveClient};
-    use crate::tui::terminal_ui::{column, field, truncate_to_cols};
+    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, truncate_to_cols, Sample};
     use cn_client::{GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, MoveToColumn, MoveUp, Show},
@@ -75,6 +75,7 @@ mod imp {
 
     pub(crate) struct CuiModel {
         pub snapshot: RuntimeSnapshotV2,
+        raw: Value,
         pub endpoint: String,
         pub focus: CuiFocus,
         pub group_query: String,
@@ -194,6 +195,8 @@ mod imp {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(super) enum Tone {
             Body,
+            Panel,
+            Detail,
             Bar,
             Current,
             Data(usize),
@@ -219,6 +222,8 @@ mod imp {
         pub(super) fn colors(p: &Theme, tone: Tone) -> (Color, Color) {
             match tone {
                 Tone::Body => (p.text, p.paper),
+                Tone::Panel => (p.text, p.panel),
+                Tone::Detail => (p.muted, p.paper),
                 Tone::Bar => (p.command_text, p.command),
                 Tone::Current => (p.signal_text, p.signal),
                 Tone::Data(i) => (p.data[i], p.paper),
@@ -403,13 +408,15 @@ mod imp {
 
     impl CuiModel {
         pub(crate) fn new(
-            snapshot: RuntimeSnapshotV2,
+            sample: impl Into<Sample>,
             endpoint: String,
             requested_group: Option<&str>,
         ) -> Result<Self, String> {
+            let Sample { typed: snapshot, raw } = sample.into();
             let initial_group = choose_initial_group(&snapshot, requested_group)?;
             let mut model = Self {
                 snapshot,
+                raw,
                 endpoint,
                 focus: CuiFocus::Candidates,
                 group_query: String::new(),
@@ -419,17 +426,16 @@ mod imp {
                 group_cursor: 0,
                 candidate_cursor: 0,
                 rule_page: None,
-                status_note:
-                    "Type to filter | Tab/←/→ switch pane | ↑/↓ move | t probe | Enter apply | Esc cancel"
-                        .to_owned(),
+                status_note: "输入筛选 │ Ctrl+U 清空 │ Ctrl+T 探测".into(),
             };
             model.sync_cursors_to_current();
             Ok(model)
         }
 
-        pub(crate) fn update_snapshot(&mut self, snap: RuntimeSnapshotV2, note: Option<String>) {
+        fn update_snapshot(&mut self, sample: Sample, note: Option<String>) {
             let current_candidate = self.highlighted_candidate();
-            self.snapshot = snap;
+            self.raw = sample.raw;
+            self.snapshot = sample.typed;
             if !self.snapshot.groups.contains_key(&self.selected_group_name) {
                 if let Ok(fallback) = choose_initial_group(&self.snapshot, None) {
                     self.selected_group_name = fallback;
@@ -637,8 +643,7 @@ mod imp {
                 self.rule_page = if self.rule_page.is_some() {
                     None
                 } else {
-                    let raw = serde_json::to_value(&self.snapshot).unwrap_or_default();
-                    Some(RulePage::from_json(&raw))
+                    Some(RulePage::from_json(&self.raw))
                 };
                 return CuiCommand::None;
             }
@@ -690,7 +695,7 @@ mod imp {
                     KeyCode::Char('t') | KeyCode::Char('T') => {
                         return self.build_probe_command();
                     }
-                    _ => {}
+                    _ => return CuiCommand::None,
                 }
             }
 
@@ -812,11 +817,10 @@ mod imp {
                     }
                 }
                 CuiFocus::Candidates => {
-                    let cands = self.filtered_candidates();
                     if self.candidate_query.is_empty() {
                         self.align_candidate_cursor_to_now();
                     } else {
-                        self.candidate_cursor = 0.min(cands.len().saturating_sub(1));
+                        self.candidate_cursor = 0;
                     }
                 }
             }
@@ -892,13 +896,11 @@ mod imp {
             let node = self.snapshot.nodes.get(member);
             let hs = format_opt_ms(node.and_then(|n| n.handshake_rtt_ms));
             let probe = format_opt_ms(node.and_then(|n| n.probe_rtt_ms));
-            let raw = node
-                .and_then(|n| serde_json::to_value(n).ok())
-                .unwrap_or_default();
+            let raw = &self.raw["nodes"][member];
             let (success, drop_rate) = if raw["sample_count"].as_u64() == Some(0) {
                 (blank(), blank())
             } else {
-                (rate(&raw, "ewma_success_rate"), rate(&raw, "drop_rate"))
+                (rate(raw, "ewma_success_rate"), rate(raw, "drop_rate"))
             };
             let obs = node.and_then(|n| n.exit_observation.as_ref());
             let cc = obs
@@ -965,9 +967,9 @@ mod imp {
                 }
             }
             if !address.is_empty() {
-                rows.push(row(Tone::Body, &address, w));
+                rows.push(row(Tone::Detail, &address, w));
             }
-            rows.push(row(Tone::Body, &detail, w));
+            rows.push(row(Tone::Detail, &detail, w));
             rows
         }
 
@@ -1063,24 +1065,26 @@ mod imp {
             }
             let members = self.filtered_candidates();
             if h >= 6 {
-                let lock = if self.filter_locked { " [LOCK]" } else { "" };
-                let mut query = match self.focus {
-                    CuiFocus::Groups => format!("Search Groups{lock}> {}_", self.group_query),
-                    CuiFocus::Candidates => format!(
-                        "Search '{}' Nodes{lock}> {}_",
-                        truncate_to_cols(&self.selected_group_name, w / 3),
-                        self.candidate_query
-                    ),
+                let lock = if self.filter_locked { "[LOCK] " } else { "" };
+                let prefix = if w < 32 {
+                    "/ ".to_owned()
+                } else if self.focus == CuiFocus::Groups {
+                    format!("Search Groups {lock}> ")
+                } else {
+                    format!("Search '{}' Nodes {lock}> ", truncate_to_cols(&self.selected_group_name, w / 4))
                 };
+                let available = w.saturating_sub(ratatui::text::Span::raw(prefix.as_str()).width() + 1);
+                let mut query = format!("{prefix}{}_", query_tail(self.active_query(), available));
                 // The focused name gets the full row's remaining space even when
                 // adjacent metric columns constrain its label in the table.
-                if self.focus == CuiFocus::Candidates {
-                    if let Some(name) = members.get(self.candidate_cursor) {
+                if let Some(name) = members.get(self.candidate_cursor).filter(|_| self.focus == CuiFocus::Candidates) {
+                    let used = ratatui::text::Span::raw(query.as_str()).width();
+                    if w > used + 3 {
                         query.push_str(" │ ");
                         query.push_str(name);
                     }
                 }
-                lines.push(row(Tone::Body, &query, w));
+                lines.push(row(Tone::Panel, &query, w));
             }
             let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7);
             if cols >= 100 {
@@ -1110,15 +1114,15 @@ mod imp {
                 lines.push(row(Tone::Bar, &label, w));
             }
             if h >= 2 {
+                let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    80.. => "F2规则 F6临时模式 F7保存模式 F8保存选组 Tab换栏 ↑↓移动 /筛选 t探测 Enter Esc",
-                    43.. => "F2规则 F6切 F7存模式 F8存组 Tab Enter Esc",
-                    _ => "F2 F6切 F7存 F8组 Enter Esc",
+                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 F3/F4/F5端口/系统/TUN F6切 F7存 F8组"),
+                    80.. => format!("{action} Esc 取消  Tab 换栏  ↑↓ 移动  /筛选  t探测  F2规则  F6临时 F7存模式 F8存组"),
+                    48.. => format!("{action} Esc取消 Tab换栏 F2规则 F6切 F7存 F8组"),
+                    30.. => "Enter Esc Tab / t F2 F6 F7 F8".to_owned(),
+                    _ => "Enter Esc Tab / t".to_owned(),
                 };
-                let help = if cfg!(target_os = "linux") && w >= 78 {
-                    "F2规则 F3/F4/F5端口/系统/TUN F6切 F7存模式 F8存组 Tab ↑↓ /筛 t测 Enter Esc"
-                } else { help };
-                lines.push(row(Tone::Bar, help, w));
+                lines.push(row(Tone::Bar, &help, w));
             }
             lines
         }
@@ -1232,7 +1236,8 @@ mod imp {
             return Err(NON_TTY_CUI_HINT.into());
         }
         let client = LiveClient::from_args(&args.controller)?;
-        let initial_snap = block_on_cli(client.snapshot_typed())??;
+        let decode = |raw: Value| Sample::try_from(raw).map_err(|e| format!("invalid runtime snapshot: {e}"));
+        let initial_snap = decode(block_on_cli(client.snapshot())??)?;
         let mut model =
             CuiModel::new(initial_snap, client.endpoint_label(), args.group.as_deref())?;
 
@@ -1243,22 +1248,65 @@ mod imp {
 
         loop {
             let (cols, rows) = terminal::size().unwrap_or((100, 24));
-            let lines = model.frame(cols, rows);
-            guard.draw(&lines)?;
-
-            if !event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())? {
-                continue;
+            let reviewing = pending.is_some() || group_preview.is_some();
+            let mut visible = true;
+            if reviewing {
+                let w = usize::from(cols.saturating_sub(1));
+                let h = usize::from(rows.saturating_sub(1));
+                let mut lines = vec![row(Tone::Bar, " // REVIEW │ 确认保存", w)];
+                if let Some(parts) = review_rows(&model.status_note, w, h.saturating_sub(2)) {
+                    lines.extend(parts.iter().map(|s| row(Tone::Panel, s, w)));
+                    lines.push(row(Tone::Current, " [y] 保存   [Esc] 取消", w));
+                } else {
+                    visible = false;
+                    lines.push(row(Tone::Body, "无法完整显示，请取消后扩大终端。", w));
+                    lines.push(row(Tone::Current, " [Esc] 取消", w));
+                    lines.truncate(h);
+                }
+                guard.draw(&lines)?;
+            } else {
+                guard.draw(&model.frame(cols, rows))?;
             }
-            let ev = event::read().map_err(|e| e.to_string())?;
+
+            // Poll size as well: not every PTY delivers a resize event. Idle polls
+            // must not erase and repaint the picker or re-rank all members.
+            let ev = loop {
+                let ready = event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())?;
+                if let Ok((width, height)) = terminal::size() {
+                    if (width, height) != (cols, rows) {
+                        break Event::Resize(width, height);
+                    }
+                }
+                if ready {
+                    break event::read().map_err(|e| e.to_string())?;
+                }
+            };
             let Event::Key(key) = ev else {
+                if reviewing && matches!(ev, Event::Resize(..)) {
+                    pending = None;
+                    group_preview = None;
+                    model.status_note = "Save cancelled".into();
+                }
                 continue;
             };
+            if key.kind == KeyEventKind::Release || (reviewing && key.kind != KeyEventKind::Press) {
+                continue;
+            }
+            if reviewing && key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+                pending = None;
+                group_preview = None;
+            } else if !visible {
+                pending = None;
+                group_preview = None;
+                model.status_note = "Save cancelled".into();
+                continue;
+            }
 
             if model.rule_page.is_none() {
                 if key.kind == KeyEventKind::Press {
                     if let Some(preview) = group_preview.take() {
                         if let Some(raw) = preview.finish(key, &client, &mut model.status_note) {
-                            match serde_json::from_value(raw) {
+                            match decode(raw) {
                                 Ok(snap) => model.update_snapshot(snap, None),
                                 Err(_) => model.status_note = "Invalid runtime snapshot".into(),
                             }
@@ -1281,7 +1329,7 @@ mod imp {
                     &mut pending, key, &client, &model.snapshot.mode, &mut model.status_note, false,
                 ) {
                     if let Some(raw) = update {
-                        match serde_json::from_value(raw) {
+                        match decode(raw) {
                             Ok(snap) => model.update_snapshot(snap, None),
                             Err(_) => model.status_note = "Invalid runtime snapshot".into(),
                         }
@@ -1324,7 +1372,7 @@ mod imp {
                                 timeout_ms,
                             )
                             .await;
-                        let snap = client.snapshot_typed().await;
+                        let snap = client.snapshot().await.and_then(decode);
                         (res, snap)
                     })?;
                     match probe_res {
@@ -1360,7 +1408,7 @@ mod imp {
                                 .unwrap_or_default();
                             if verified_now != member {
                                 model.update_snapshot(
-                                    updated,
+                                    updated.into(),
                                     Some(format!(
                                         "Selection mismatch: expected '{member}', runtime has '{verified_now}'"
                                     )),
@@ -1689,9 +1737,22 @@ mod imp {
         }
 
         #[test]
+        fn picker_uses_wire_metrics_and_rules_without_conflating_drop_and_failure_rates() {
+            let mut raw = serde_json::to_value(sample_snapshot()).unwrap();
+            raw["rules"] = json!(["MATCH,Main"]);
+            raw["nodes"]["s1-alpha"]["ewma_success_rate"] = json!(0.875);
+            raw["nodes"]["s1-alpha"]["drop_rate_pct"] = json!(2.5);
+            let mut model = CuiModel::new(Sample::try_from(raw).unwrap(), "local".into(), None).unwrap();
+            let screen = model.render_lines(120, 24).join("\n");
+            assert!(screen.contains("87.5%") && screen.contains("2.5%"));
+            model.handle_key(key_press(KeyCode::F(2)));
+            assert!(model.render_lines(40, 12).join("\n").contains(">0001 │ MATCH,Main"));
+        }
+
+        #[test]
         fn cui_signal_uses_ink_in_both_themes_and_indexed_terminals() {
             use crossterm::style::Color;
-            for (light, signal) in [(true, theme::rgb(235, 230, 0)), (false, theme::rgb(230, 225, 0))] {
+            for (light, signal) in [(true, theme::rgb(229, 223, 25)), (false, theme::rgb(214, 209, 25))] {
                 let palette = |rgb| Theme::build(rgb, light, theme::rgb, Color::AnsiValue);
                 assert_eq!(
                     theme::colors(&palette(true), Tone::Current),

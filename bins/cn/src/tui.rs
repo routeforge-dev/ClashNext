@@ -33,6 +33,73 @@ pub(crate) fn run(_args: TuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 pub(crate) mod terminal_ui {
     use ratatui::{style::Style, text::Span};
+    use cn_client::RuntimeSnapshotV2;
+    use serde_json::Value;
+
+    // Keep optional controller extensions alongside the typed view of the same poll.
+    pub struct Sample {
+        pub typed: RuntimeSnapshotV2,
+        pub raw: Value,
+    }
+
+    impl From<RuntimeSnapshotV2> for Sample {
+        fn from(typed: RuntimeSnapshotV2) -> Self {
+            let raw = serde_json::to_value(&typed).unwrap_or(Value::Null);
+            Self { typed, raw }
+        }
+    }
+
+    impl TryFrom<Value> for Sample {
+        type Error = serde_json::Error;
+
+        fn try_from(raw: Value) -> Result<Self, Self::Error> {
+            let typed = serde_json::from_value(raw.clone())?;
+            Ok(Self { typed, raw })
+        }
+    }
+
+    // Keep the insertion point in view; never slice through a combining sequence.
+    pub fn query_tail(query: &str, cells: usize) -> &str {
+        let span = Span::raw(query);
+        let mut width = span.width();
+        let mut start = 0;
+        for g in span.styled_graphemes(Style::default()) {
+            if width <= cells {
+                break;
+            }
+            width -= Span::raw(g.symbol).width();
+            start += g.symbol.len();
+        }
+        &query[start..]
+    }
+
+    // A durable change is only confirmable when its entire review fits. Unlike a
+    // status line it must not silently abbreviate two similar group/member names.
+    pub fn review_rows(note: &str, cells: usize, limit: usize) -> Option<Vec<String>> {
+        if limit == 0 || note.chars().any(char::is_control) {
+            return None;
+        }
+        let mut rows = Vec::new();
+        let mut line = String::new();
+        let mut used = 0;
+        for g in Span::raw(note).styled_graphemes(Style::default()) {
+            let width = Span::raw(g.symbol).width();
+            if width > cells {
+                return None;
+            }
+            if used + width > cells {
+                rows.push(std::mem::take(&mut line));
+                if rows.len() == limit {
+                    return None;
+                }
+                used = 0;
+            }
+            line.push_str(g.symbol);
+            used += width;
+        }
+        rows.push(line);
+        Some(rows)
+    }
 
     fn clip(text: &str, cells: usize, gutter: usize) -> (String, usize) {
         if cells <= gutter {
@@ -101,6 +168,8 @@ pub(crate) mod terminal_ui {
 
     pub struct Palette<C> {
         pub paper: C,
+        pub panel: C,
+        pub muted: C,
         pub text: C,
         pub command: C,
         pub command_text: C,
@@ -111,7 +180,9 @@ pub(crate) mod terminal_ui {
 
     impl<C> Palette<C> {
         pub fn detect(rgb: fn(u8, u8, u8) -> C, indexed: fn(u8) -> C) -> Option<Self> {
-            if std::env::var_os("NO_COLOR").is_some() {
+            if std::env::var_os("NO_COLOR").is_some()
+                || std::env::var("TERM").as_deref() == Ok("dumb")
+            {
                 return None;
             }
             let term = std::env::var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
@@ -169,10 +240,13 @@ pub(crate) mod terminal_ui {
             };
             Self {
                 paper: color(if light { (246, 245, 240) } else { (21, 22, 28) }),
+                panel: color(if light { (255, 255, 255) } else { (29, 31, 39) }),
+                muted: color(if light { (94, 90, 96) } else { (169, 173, 184) }),
                 text: color(if light { (30, 32, 39) } else { (236, 237, 239) }),
                 command: color(if light { (51, 53, 61) } else { (44, 47, 59) }),
                 command_text: color((236, 237, 239)),
-                signal: color(if light { (235, 230, 0) } else { (230, 225, 0) }),
+                // signal-frame.css is the final layer after endfield.css §15.
+                signal: color(if light { (229, 223, 25) } else { (214, 209, 25) }),
                 signal_text: color((22, 22, 22)),
                 data: data.map(color),
             }
@@ -182,7 +256,7 @@ pub(crate) mod terminal_ui {
 
 #[cfg(not(target_os = "ios"))]
 mod imp {
-    use super::terminal_ui::{column, Palette};
+    use super::terminal_ui::{column, query_tail, review_rows, Palette, Sample};
     use super::{TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, format_age_ms, format_bytes, format_rate, sparkline, LiveClient,
@@ -282,34 +356,12 @@ mod imp {
 
     use theme::{border_style, Theme};
 
-    // A transport that exposes the original JSON can use Sample::try_from(body)
-    // for both new() and update_snapshot(), with no second snapshot request.
-    pub(crate) struct Sample {
-        typed: RuntimeSnapshotV2,
-        raw: Value,
-    }
-
-    impl From<RuntimeSnapshotV2> for Sample {
-        fn from(typed: RuntimeSnapshotV2) -> Self {
-            // Only fields retained by the installed cn-client are recoverable here.
-            let raw = serde_json::to_value(&typed).unwrap_or(Value::Null);
-            Self { typed, raw }
-        }
-    }
-
-    impl TryFrom<Value> for Sample {
-        type Error = serde_json::Error;
-
-        fn try_from(raw: Value) -> Result<Self, Self::Error> {
-            let typed = serde_json::from_value(raw.clone())?;
-            Ok(Self { typed, raw })
-        }
-    }
-
     pub(crate) struct TuiState {
         raw: Value,
         theme: Theme,
         overview_page: usize,
+        trace_scroll: usize,
+        filter_before: String,
         pub snapshot: RuntimeSnapshotV2,
         pub endpoint: String,
         pub connected: bool,
@@ -335,6 +387,8 @@ mod imp {
                 raw,
                 theme: Theme::detect(),
                 overview_page: 0,
+                trace_scroll: 0,
+                filter_before: String::new(),
                 snapshot,
                 endpoint,
                 connected: true,
@@ -367,6 +421,9 @@ mod imp {
                 .position(|c| Some(c.id) == selected)
             {
                 self.conn_idx = index;
+            } else {
+                self.trace_scroll = 0;
+                self.active_trace = None;
             }
         }
 
@@ -474,14 +531,22 @@ mod imp {
             if self.filter_editing {
                 match key.code {
                     KeyCode::Esc | KeyCode::Enter => {
+                        if key.code == KeyCode::Esc {
+                            self.filter_query = std::mem::take(&mut self.filter_before);
+                            self.clamp_indices();
+                        }
                         self.filter_editing = false;
                         self.pane = TuiPane::Connections;
+                    }
+                    KeyCode::Char('u' | 'U') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        self.filter_query.clear();
+                        self.conn_idx = 0;
                     }
                     KeyCode::Backspace => {
                         self.filter_query.pop();
                         self.clamp_indices();
                     }
-                    KeyCode::Char(ch) if !ch.is_control() => {
+                    KeyCode::Char(ch) if !ch.is_control() && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                         if self.filter_query.len() < 64 {
                             self.filter_query.push(ch);
                             self.clamp_indices();
@@ -516,7 +581,12 @@ mod imp {
                     self.pane = PAGES[(self.pane.page() + 1) % PAGES.len()].0;
                     TuiAction::None
                 }
+                KeyCode::BackTab => {
+                    self.pane = PAGES[(self.pane.page() + PAGES.len() - 1) % PAGES.len()].0;
+                    TuiAction::None
+                }
                 KeyCode::Char('/') => {
+                    self.filter_before.clone_from(&self.filter_query);
                     self.filter_editing = true;
                     self.pane = TuiPane::Connections;
                     TuiAction::None
@@ -551,7 +621,7 @@ mod imp {
                         TuiAction::None
                     }
                 }
-                KeyCode::Left | KeyCode::Char('h') => {
+                KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => {
                     if self.pane == TuiPane::Nodes {
                         self.pane = TuiPane::Groups;
                     } else if self.pane == TuiPane::TraceEvents {
@@ -563,8 +633,13 @@ mod imp {
                     if self.pane == TuiPane::Groups {
                         self.pane = TuiPane::Nodes;
                     } else if self.pane == TuiPane::Connections {
+                        self.trace_scroll = 0;
                         self.pane = TuiPane::TraceEvents;
                     }
+                    TuiAction::None
+                }
+                KeyCode::Home if self.pane == TuiPane::TraceEvents => {
+                    self.trace_scroll = 0;
                     TuiAction::None
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -580,6 +655,9 @@ mod imp {
                             if self.node_idx > 0 {
                                 self.node_idx -= 1;
                             }
+                        }
+                        TuiPane::TraceEvents => {
+                            self.trace_scroll = self.trace_scroll.saturating_sub(1);
                         }
                         TuiPane::Connections => {
                             if self.conn_idx > 0 {
@@ -605,6 +683,10 @@ mod imp {
                             if self.node_idx < max {
                                 self.node_idx += 1;
                             }
+                        }
+                        TuiPane::TraceEvents => {
+                            let end = trace_rows(self).len().saturating_sub(1);
+                            self.trace_scroll = (self.trace_scroll + 1).min(end);
                         }
                         TuiPane::Connections => {
                             let max = self.filtered_connections().len().saturating_sub(1);
@@ -641,6 +723,7 @@ mod imp {
         fn request_trace(&mut self) -> TuiAction {
             if let Some(c) = self.filtered_connections().get(self.conn_idx) {
                 self.pane = TuiPane::TraceEvents;
+                self.trace_scroll = 0;
                 self.active_trace = None;
                 TuiAction::TraceConnection(c.id)
             } else {
@@ -655,6 +738,8 @@ mod imp {
 
         pub(super) struct Theme {
             pub paper: Style,
+            pub panel: Style,
+            pub muted: Style,
             pub command: Style,
             pub selected: Style,
             pub data: [Style; 8],
@@ -671,6 +756,8 @@ mod imp {
                 let Some(p) = palette else {
                     return Self {
                         paper: base,
+                        panel: base,
+                        muted: base,
                         command: bold,
                         selected: bold.add_modifier(Modifier::REVERSED),
                         data: [base; 8],
@@ -678,6 +765,8 @@ mod imp {
                 };
                 Self {
                     paper: base.bg(p.paper).fg(p.text),
+                    panel: base.bg(p.panel).fg(p.text),
+                    muted: base.fg(p.muted),
                     command: bold.bg(p.command).fg(p.command_text),
                     selected: bold.bg(p.signal).fg(p.signal_text),
                     data: p.data.map(|color| base.fg(color)),
@@ -707,30 +796,30 @@ mod imp {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
-                Constraint::Length(if area.width < 58 { 4 } else { 3 }),
+                Constraint::Length(if area.height < 13 { 2 } else if area.width < 58 { 4 } else { 3 }),
                 Constraint::Min(1),
-                Constraint::Length(2),
+                Constraint::Length(if area.height >= 16 { 3 } else { 2 }),
             ])
             .split(area);
 
-        let tabs: Vec<_> = PAGES
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| area.width >= 56 || *i == state.pane.page())
-            .map(|(i, (_, name))| {
-                let style = if i == state.pane.page() {
-                    state.theme.selected
-                } else {
-                    state.theme.command
-                };
-                let text = if i == state.pane.page() {
-                    format!("[{}:{}]", i + 1, name)
-                } else {
-                    format!(" {}:{} ", i + 1, name)
-                };
-                Span::styled(text, style)
-            })
-            .collect();
+        let mut tabs = Vec::with_capacity(PAGES.len() + 1);
+        if area.width >= 68 {
+            tabs.push(Span::styled(" // CLASHNEXT   ", state.theme.command));
+        }
+        for (i, (_, name)) in PAGES.iter().enumerate() {
+            let active = i == state.pane.page();
+            if !active && area.width < 28 {
+                continue;
+            }
+            let (text, style) = if active {
+                (format!("[{}:{name}]", i + 1), state.theme.selected)
+            } else if area.width < 52 {
+                (format!(" {} ", i + 1), state.theme.command)
+            } else {
+                (format!(" {}:{name} ", i + 1), state.theme.command)
+            };
+            tabs.push(Span::styled(text, style));
+        }
         frame.render_widget(
             Paragraph::new(Line::from(tabs)).style(state.theme.command),
             chunks[0],
@@ -794,7 +883,7 @@ mod imp {
         let transport = if state.connected {
             "CONNECTED"
         } else {
-            "RECONNECTING · 上次快照"
+            "RECONNECTING │ 上次快照"
         };
         let mode = text_of(&raw["takeover"]["mode"]).unwrap_or(NA);
         let scope = match mode.to_ascii_lowercase().as_str() {
@@ -803,14 +892,17 @@ mod imp {
             "systemproxy" | "system_proxy" | "system-proxy" => "系统代理",
             _ => mode,
         };
-        let command = format!(
-            " // ClashNext  {} │ 模式 [{}] │ 接管 {} │ CTRL {} │ {}",
-            runtime_state(raw, &s.status),
-            s.mode.to_ascii_uppercase(),
-            scope,
-            transport,
-            state.endpoint
-        );
+        let phase = runtime_state(raw, &s.status);
+        let mode = s.mode.to_ascii_uppercase();
+        let command = match rect.width {
+            68.. => format!(" // {phase} │ 模式 [{mode}] │ 接管 {scope} │ CTRL {transport} │ {}", state.endpoint),
+            44.. => format!(" // CLASHNEXT [{mode}] │ {phase} │ {scope}"),
+            _ => format!(" [{mode}] {phase} │ {scope}"),
+        };
+        let mut bar = rect;
+        bar.height = 1;
+        frame.render_widget(Paragraph::new(command).style(state.theme.command), bar);
+        let rect = Rect::new(rect.x, rect.y + 1, rect.width, rect.height.saturating_sub(1));
         let (tcp, udp) = protocol_counts(s);
         let available = if s.nodes.is_empty() {
             NA.to_owned()
@@ -830,7 +922,7 @@ mod imp {
             "活动连接 {}  TCP {tcp} / UDP {udp}",
             s.counts.active_connections
         );
-        let mut lines = vec![Line::styled(command, state.theme.command)];
+        let mut lines = Vec::with_capacity(3);
         if rect.width < 58 {
             lines.push(Line::from(nodes));
             lines.push(Line::from(format!(" {connections}")));
@@ -843,7 +935,7 @@ mod imp {
             bytes(&today["bytes_uploaded"]),
             bytes(&today["bytes_downloaded"])
         );
-        if rect.width >= 70 {
+        if rect.width >= 58 {
             traffic.push_str(&format!(
                 " │ UP {}  DOWN {}",
                 format_rate(s.traffic.up_bps),
@@ -854,8 +946,8 @@ mod imp {
                 traffic.push_str(&format!("  {}", sparkline(&history)));
             }
         }
-        lines.push(Line::from(traffic));
-        frame.render_widget(Paragraph::new(lines), rect);
+        lines.push(Line::styled(traffic, state.theme.muted));
+        frame.render_widget(Paragraph::new(lines).style(state.theme.panel), rect);
     }
 
     fn verification(node: &Value, now: u64) -> Option<usize> {
@@ -1256,7 +1348,13 @@ mod imp {
                         render_trace_events_pane(frame, cols[1], state);
                     }
                 } else {
-                    let first = rect.height / 2;
+                    // Keep both headings visible; give the active list the extra rows.
+                    let secondary = (rect.height / 3).max(2).min(rect.height / 2);
+                    let first = if matches!(state.pane, TuiPane::Groups | TuiPane::Connections) {
+                        rect.height - secondary
+                    } else {
+                        secondary
+                    };
                     let rows = [
                         Rect::new(rect.x, rect.y, rect.width, first),
                         Rect::new(rect.x, rect.y + first, rect.width, rect.height - first),
@@ -1468,7 +1566,7 @@ mod imp {
 
     fn render_connections_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let conns = state.filtered_connections();
-        let focused = state.pane == TuiPane::Connections;
+        let focused = state.pane == TuiPane::Connections && !state.filter_editing;
         let items: Vec<ListItem<'_>> = conns
             .iter()
             .enumerate()
@@ -1512,19 +1610,16 @@ mod imp {
         } else {
             format!("filter='{}'", state.filter_query)
         };
-        let block = pane_block(
-            format!(
-                "CONNECTIONS  /  {}  /  sort={}  /  {}",
-                conns.len(),
-                state.sort.label(),
-                filter_label
-            ),
-            focused,
-        );
+        let title = if rect.width < 52 {
+            format!("{filter_label} / {} {}", conns.len(), state.sort.label())
+        } else {
+            format!("CONNECTIONS  /  {}  /  sort={}  /  {filter_label}", conns.len(), state.sort.label())
+        };
+        let block = pane_block(title, focused);
         frame.render_widget(List::new(items).block(block), rect);
     }
 
-    fn render_trace_events_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
+    fn trace_rows(state: &TuiState) -> Rows {
         let mut lines: Vec<Line<'_>> = Vec::new();
         let conns = state.filtered_connections();
         let selected = conns.get(state.conn_idx);
@@ -1606,7 +1701,15 @@ mod imp {
             lines.push(Line::from("[t/Enter] Load route trace"));
         }
 
-        let block = pane_block("Route inspector".into(), state.pane == TuiPane::TraceEvents);
+        lines
+    }
+
+    fn render_trace_events_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
+        let mut lines = trace_rows(state);
+        let focused = state.pane == TuiPane::TraceEvents;
+        let block = pane_block("Route inspector".into(), focused);
+        let offset = if focused { state.trace_scroll } else { 0 };
+        lines.drain(..offset.min(lines.len().saturating_sub(1)));
         frame.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
             rect,
@@ -1614,26 +1717,69 @@ mod imp {
     }
 
     fn render_footer(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
-        let note = match &state.last_error {
-            Some(err) => format!("RECONNECTING ({err})"),
-            None => state.status_note.clone(),
-        };
-        let keys = match state.pane.page() {
-            0 => " [PgUp/PgDn]翻页 [Home]首屏",
-            1 => " [F8]Save selection [h/l]Focus [j/k]Move [Enter]Select [t]Probe",
-            2 => " [/]Filter [j/k]Move [h/l]Focus [s]Sort [t]Trace [x]Close",
-            _ => "",
-        };
-        let quick = if cfg!(target_os = "linux") && rect.width >= 64 { " [F3/F4/F5]端口/系统/TUN" } else { "" };
-        let mut status = Vec::new();
-        if rect.width >= 56 {
-            let label = if state.connected { " LIVE " } else { " RETRY " };
-            status.push(Span::styled(label, state.theme.selected));
-            status.push(Span::raw(" │ "));
+        let mut lines = Vec::with_capacity(3);
+        if state.filter_editing {
+            let tail = query_tail(&state.filter_query, usize::from(rect.width.saturating_sub(4)));
+            lines.push(Line::styled(format!(" / {tail}_"), state.theme.selected));
+            lines.push(Line::from(" Enter 应用  Esc 取消  Ctrl+U 清空"));
+        } else {
+            let keys = match state.pane {
+                TuiPane::Home => " PgUp/PgDn 翻页  Home 首屏",
+                TuiPane::Groups => " j/k 移动  l/Enter 节点  t 探测组",
+                TuiPane::Nodes => " h 返回  j/k 移动  Enter 切换  t 探测  F8 保存选组",
+                TuiPane::Connections => " / 筛选  j/k 移动  s 排序  t/Enter 追踪  x 关闭",
+                TuiPane::TraceEvents => " h/Esc 返回  j/k 滚动  Home 首行  t 追踪  x 关闭",
+                _ => "",
+            };
+            let global = if rect.width >= 61 {
+                " 1-6/Tab 换页  Shift+Tab 上页  m/F6 临时  F7 保存模式  q 退出"
+            } else {
+                " Tab 换页  m/F6 临时  F7 保存  q 退出"
+            };
+            if rect.height >= 3 {
+                let mut nav = Line::from(global);
+                if cfg!(target_os = "linux") && rect.width >= 90 {
+                    nav.push_span(" │ F3/F4/F5 端口/系统/TUN");
+                }
+                lines.push(nav);
+            }
+            if !keys.is_empty() || rect.height < 3 {
+                let hint = if keys.is_empty() { global } else { keys };
+                lines.push(Line::styled(hint, state.theme.panel));
+            }
         }
-        status.push(Span::raw(note));
-        let text = vec![Line::from(format!(" [1-6/Tab]Page [m/F6]Temp [F7]Save mode [q]Quit{quick}{keys}")), Line::from(status)];
-        frame.render_widget(Paragraph::new(text).style(state.theme.command), rect);
+        if lines.len() < usize::from(rect.height) {
+            let status = if let Some(err) = &state.last_error {
+                Line::from(vec![
+                    Span::styled(" [RETRY] ", state.theme.selected),
+                    Span::raw(format!(" RECONNECTING ({err})")),
+                ])
+            } else {
+                Line::from(vec![Span::raw(" // LIVE │ "), Span::raw(state.status_note.as_str())])
+            };
+            lines.push(status);
+        }
+        frame.render_widget(Paragraph::new(lines).style(state.theme.command), rect);
+    }
+
+    fn draw_review(frame: &mut Frame<'_>, state: &TuiState) -> bool {
+        let area = frame.area();
+        let rows = review_rows(
+            &state.status_note,
+            usize::from(area.width.saturating_sub(2)),
+            usize::from(area.height.saturating_sub(2)),
+        );
+        let fits = rows.is_some();
+        let mut lines = vec![Line::styled(" // REVIEW │ 确认保存", state.theme.command)];
+        if let Some(rows) = rows {
+            lines.extend(rows.into_iter().map(Line::from));
+            lines.push(Line::styled(" [y] 保存   [Esc] 取消", state.theme.selected));
+        } else {
+            lines.push(Line::from("无法完整显示，请取消后扩大终端。"));
+            lines.push(Line::styled(" [Esc] 取消", state.theme.selected));
+        }
+        frame.render_widget(Paragraph::new(lines).style(state.theme.panel), area);
+        fits
     }
 
     struct TerminalGuard {
@@ -1705,14 +1851,33 @@ mod imp {
         let mut group_preview: Option<crate::live_cli::GroupPreview> = None;
 
         loop {
+            let mut review_visible = true;
             terminal
-                .draw(|f| draw_ui(f, &state))
+                .draw(|f| {
+                    if pending.is_some() || group_preview.is_some() {
+                        review_visible = draw_review(f, &state);
+                    } else {
+                        draw_ui(f, &state);
+                    }
+                })
                 .map_err(|e| format!("TUI draw error: {e}"))?;
 
             let timeout = next_tick.saturating_duration_since(Instant::now());
             if event::poll(timeout).map_err(|e| format!("TUI event poll error: {e}"))? {
                 match event::read().map_err(|e| format!("TUI event read error: {e}"))? {
                     Event::Key(key) => {
+                        if key.kind != KeyEventKind::Press {
+                            continue;
+                        }
+                        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+                            break;
+                        }
+                        if !review_visible {
+                            pending = None;
+                            group_preview = None;
+                            state.status_note = "Save cancelled".into();
+                            continue;
+                        }
                         if !state.filter_editing && state.connected {
                             if key.kind == KeyEventKind::Press {
                                 if let Some(preview) = group_preview.take() {
@@ -2029,7 +2194,7 @@ mod imp {
             assert_eq!(plain.selected.fg, None);
             assert_eq!(plain.selected.bg, None);
             assert!(plain.selected.add_modifier.contains(Modifier::REVERSED));
-            for (light, signal) in [(true, Color::Rgb(235, 230, 0)), (false, Color::Rgb(230, 225, 0))] {
+            for (light, signal) in [(true, Color::Rgb(229, 223, 25)), (false, Color::Rgb(214, 209, 25))] {
                 let palette = |rgb| Palette::build(rgb, light, Color::Rgb, Color::Indexed);
                 let t = Theme::build(Some(palette(true)));
                 assert_eq!(t.selected.bg, Some(signal));
@@ -2054,6 +2219,36 @@ mod imp {
             assert_eq!(runtime_state(&st.raw, "ok"), NA);
             assert_eq!(bytes(&day(&st.raw)["bytes_uploaded"]), NA);
             assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
+        }
+
+        #[test]
+        fn filter_keeps_the_caret_visible_and_escape_restores_the_applied_filter() {
+            let mut state = TuiState::new(fixture_snapshot(), String::new());
+            state.handle_key(press(KeyCode::BackTab));
+            assert_eq!(state.pane, TuiPane::Settings);
+            state.handle_key(press(KeyCode::Tab));
+            assert_eq!(state.pane, TuiPane::Home);
+            state.filter_query = "idle".into();
+            state.handle_key(press(KeyCode::Char('/')));
+            for c in "abcdefghijklmno节点".chars() {
+                state.handle_key(press(KeyCode::Char(c)));
+            }
+            let mut term = Terminal::new(TestBackend::new(20, 16)).unwrap();
+            term.draw(|f| draw_ui(f, &state)).unwrap();
+            let text: String = term.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            assert!(text.contains("mno节点_"));
+            state.handle_key(press(KeyCode::Esc));
+            assert_eq!(state.filter_query, "idle");
+            assert_eq!(state.filtered_connections()[0].host, "idle.example");
+        }
+
+        #[test]
+        fn review_never_confirms_a_truncated_or_control_character_target() {
+            let prompt = "Save selection? [y/Esc] Main -> 节点e\u{301}2";
+            let rows = review_rows(prompt, 16, 3).unwrap();
+            assert_eq!(rows.concat(), prompt);
+            assert!(review_rows(prompt, 16, 2).is_none());
+            assert!(review_rows("Main -> a\rb", 80, 4).is_none());
         }
 
         #[test]

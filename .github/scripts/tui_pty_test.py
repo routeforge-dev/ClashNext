@@ -492,10 +492,29 @@ rules:
             # No probes or connections yet. Compare real cells, not code point offsets.
             for colors, expected in [
                 ({"NO_COLOR": "1"}, "default"),
-                ({"COLORFGBG": "0;15", "COLORTERM": "truecolor"}, "ebe600"),
-                ({"COLORFGBG": "15;0", "COLORTERM": "24bit"}, "e6e100"),
+                ({"TERM": "dumb", "COLORTERM": "truecolor"}, "default"),
+                ({"COLORFGBG": "0;15", "COLORTERM": "truecolor"}, "e5df19"),
+                ({"COLORFGBG": "15;0", "COLORTERM": "24bit"}, "d6d119"),
                 ({"COLORFGBG": "15;0"}, "d7d700"),
             ]:
+                # Pipes and JSON stay free of styling, even when truecolor is advertised.
+                status = [cn, "status", "--control", ctrl_addr]
+                plain = subprocess.check_output(status, env=terminal_env(colors), timeout=TIMEOUT)
+                assert b"\x1b" not in plain and b"ClashNext Runtime Status" in plain
+                wire = subprocess.check_output([*status, "--json"], env=terminal_env(colors), timeout=TIMEOUT)
+                assert b"\x1b" not in wire and json.loads(wire)["mode"] == "rule"
+                if sys.platform != "win32":
+                    cli = spawn_pty(status, colors=colors)
+                    try:
+                        banner = "ClashNext Runtime Status" if expected == "default" else "[STATUS]"
+                        screen = wait_screen(cli, banner)
+                        if expected != "default":
+                            header = next(y for y, line in enumerate(screen.display) if banner in line)
+                            col = screen.display[header].index(banner)
+                            assert screen.buffer[header][col].bg == expected
+                        assert cli.wait_exit() == 0
+                    finally:
+                        cli.close()
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
                 try:
                     screen = wait_screen(cui_cancel, "… 未采样", cols=114)
@@ -576,6 +595,16 @@ rules:
                     tui_sess.resize(64, 20)
                     tui_sess.send(b"4")
                     wait_screen(tui_sess, "Loaded rules:", 64, 20)
+                    tui_sess.send(b"3")
+                    wait_screen(tui_sess, "filter='peak'", 64, 20)
+                    tui_sess.send(b"/q")
+                    wait_screen(tui_sess, "peakq_", 64, 20)
+                    tui_sess.send(b"\x1b")
+                    wait_screen(tui_sess, "filter='peak'", 64, 20)
+                    tui_sess.send(b"t")
+                    wait_screen(tui_sess, "> // Route inspector", 64, 20)
+                    tui_sess.send(b"h")
+                    wait_screen(tui_sess, "> // CONNECTIONS", 64, 20)
                     tui_sess.resize(120, 36)
                     tui_sess.send(b"m")
                     deadline = time.monotonic() + TIMEOUT
@@ -603,6 +632,8 @@ rules:
                 picker.send(b"bravo")
                 picker.send(f8)
                 wait_screen(picker, "Save selection? [y/Esc] Main -> s2-bravo")
+                wait_screen(picker, "// REVIEW")
+                assert secret not in picker.output_text()
                 picker.send(b"\x1b")
                 wait_screen(picker, "Selection save cancelled")
                 assert not list(Path(tmp).glob("selection-*.json"))
@@ -642,6 +673,8 @@ rules:
                 panel.send(f7)
                 wait_screen(panel, "Save direct?")
                 wait_screen(panel, "Configured: global (local)")
+                wait_screen(panel, "// REVIEW")
+                assert secret not in panel.output_text()
                 panel.send(b"y")
                 wait_screen(panel, "Saved mode: direct")
                 panel.send(b"2")

@@ -129,8 +129,16 @@ enum Command {
     /// Display live upload/download rates, totals, and 60-second traffic history.
     Traffic(live_cli::TrafficArgs),
     /// Interactive fuzzy group & outbound selector (`Enter` switches and confirms, `Esc` cancels).
+    #[command(
+        before_help = "// CLASHNEXT   /   NODES",
+        after_help = "// PICK   Tab: groups/nodes   /: filter   Ctrl+U: clear   t: probe   F2: rules\n// APPLY  Enter: switch   Esc: cancel   F6: temporary mode   F7/F8: review mode/selection before saving"
+    )]
     Cui(cui::CuiArgs),
     /// Full-screen real-time signal console (`ratatui` + `crossterm`).
+    #[command(
+        before_help = "// CLASHNEXT   /   LIVE",
+        after_help = "// MOVE   1-6 or Tab/Shift+Tab: pages   h/l: focus   j/k: move   q: quit\n// ROUTE  /: filter   s: sort   t: trace or probe   F6: temporary mode   F7/F8: review mode/selection before saving"
+    )]
     Tui(tui::TuiArgs),
     /// Serve profile DNS or query a resolver.
     #[command(subcommand)]
