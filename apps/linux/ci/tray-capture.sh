@@ -538,7 +538,10 @@ mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lam
 x0, y0, x1, y1 = mask.getbbox()
 assert 90 <= x1 - x0 <= 110 and 36 <= y1 - y0 <= 44, 'expected one enabled retry pill'
 x, y = (x0 + x1) // 2, (y0 + y1) // 2
-body.crop((x-30, y-10, x+30, y+10)).convert('L').resize((300, 100)).save(sys.argv[2])
+# Pressable lays out panel captions 16 px from the left, reserving 30 px
+# on the right for the circle. Keep a margin outside both text edges.
+label = body.crop((x0+9, y-14, x1-24, y+14)).convert('L')
+label.resize((label.width*4, label.height*4)).save(sys.argv[2])
 print(left+x, y)
 PY
 )
