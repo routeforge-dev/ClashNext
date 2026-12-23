@@ -154,7 +154,11 @@ final class InspectorTests: XCTestCase {
 
         let runtimeBadge = app.staticTexts["local-runtime-active-badge"].firstMatch
         XCTAssertTrue(runtimeBadge.waitForExistence(timeout: 10))
-        XCTAssertTrue(runtimeBadge.label.hasPrefix("LISTENING 127.0.0.1:"))
+        let listenerPrefix = "LISTENING 127.0.0.1:"
+        let endpoint = runtimeBadge.label
+        let port = try XCTUnwrap(UInt16(endpoint.dropFirst(listenerPrefix.count)))
+        XCTAssertNotEqual(port, 0)
+        XCTAssertEqual(endpoint, listenerPrefix + String(port))
 
         capture("Loopback-listener", app: app)
 

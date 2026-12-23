@@ -485,7 +485,7 @@ struct CoreStatusCard: View {
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: InstrumentLayout.minimumTarget)
             if running {
-                Text("LISTENING 127.0.0.1:\(store.localProxyPort)")
+                Text(verbatim: "LISTENING 127.0.0.1:\(store.localProxyPort)")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(palette.inkSecondary)
                     .accessibilityIdentifier("local-runtime-active-badge")
