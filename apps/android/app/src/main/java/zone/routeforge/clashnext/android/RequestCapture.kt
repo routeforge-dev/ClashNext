@@ -52,6 +52,8 @@ internal class RequestRecord(
         else -> RequestStatus.Observed
     }
     val summary get() = "#$connection / $protocol ${method ?: "—"} / ${kind.label}${status?.let { " $it" }.orEmpty()}"
+    // The anonymous wire label has a validated, zero-based rule index, never the operand.
+    val ruleIndex = rule?.substringAfter('[', "")?.substringBefore(']')?.toLongOrNull()
 
     fun matches(transport: RequestProtocol?, outcome: RequestStatus?) =
         (transport == null || transport == protocol) && (outcome == null || outcome == kind)
@@ -123,7 +125,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     }
 }
 
-@Composable internal fun RequestPanel(capture: RequestCapture) {
+@Composable internal fun RequestPanel(capture: RequestCapture, rule: Long?) {
     var confirming by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = if (capture.session.local) "本地端口" else "VPN"
@@ -136,7 +138,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
             if (capture.enabled) {
                 Text("$scope / 仅本次已开启")
                 Action("停止并清空", primary = true) { busy = !Tunnel.changeCapture(capture.session, false) }
-                RecentRequests(capture.rows)
+                key(rule) { RecentRequests(capture.rows, rule) }
             } else {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,7 +168,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     }
 }
 
-@Composable private fun RecentRequests(rows: List<RequestRecord>) {
+@Composable private fun RecentRequests(rows: List<RequestRecord>, rule: Long?) {
     var protocol by remember { mutableStateOf<RequestProtocol?>(null) }
     var outcome by remember { mutableStateOf<RequestStatus?>(null) }
     var limit by remember(protocol, outcome) { mutableIntStateOf(8) }
@@ -183,7 +185,9 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
         Action("未观测", Modifier.weight(1f), selected = outcome == RequestStatus.Unknown) { outcome = RequestStatus.Unknown }
     }
     Reading("HTTP 错误指状态码 ≥ 400。未观测包括等待响应和加密流量，不代表失败。")
-    val matches = if (protocol == null && outcome == null) rows else rows.filter { it.matches(protocol, outcome) }
+    val matches = if (protocol == null && outcome == null && rule == null) rows else rows.filter {
+        (rule == null || it.ruleIndex == rule) && it.matches(protocol, outcome)
+    }
     if (matches.isEmpty()) {
         Reading(if (rows.isEmpty()) "等待本次连接的新请求。" else "没有符合筛选条件的请求。")
         return

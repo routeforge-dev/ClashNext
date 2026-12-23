@@ -254,8 +254,21 @@ JNIEXPORT jint JNICALL METHOD(receive)(JNIEnv *env, jobject self, jlong h, jbyte
 JNIEXPORT jbyteArray JNICALL METHOD(snapshot)(JNIEnv *env, jobject self, jlong h) {
     return result(env, cn_tun_snapshot_json(h));
 }
-JNIEXPORT jbyteArray JNICALL METHOD(observed)(JNIEnv *env, jobject self, jlong h, jlong id) {
-    return id > 0 ? result(env, cn_tun_trace_json(h, NULL, 0, 0, id)) : NULL;
+JNIEXPORT jbyteArray JNICALL METHOD(observed)(JNIEnv *env, jobject self, jlong h, jboolean local, jlong id) {
+    if (!h || id <= 0) return NULL;
+    return result(env, local ? cn_runtime_trace_query_json((CNRuntimeHandle *)(intptr_t)h, NULL, 0, 0, 0, id)
+                             : cn_tun_trace_json(h, NULL, 0, 0, id));
+}
+JNIEXPORT jint JNICALL METHOD(clearDnsCache)(JNIEnv *env, jobject self, jlong h, jboolean local) {
+    return local ? cn_runtime_clear_dns_cache((CNRuntimeHandle *)(intptr_t)h) : cn_tun_clear_dns_cache(h);
+}
+JNIEXPORT jint JNICALL METHOD(historyDir)(JNIEnv *env, jobject self, jlong h, jboolean local, jbyteArray directory) {
+    Bytes dir = borrow(env, directory, 4096);
+    if (!dir.ptr) return -1;
+    jint status = local ? cn_runtime_history_dir((CNRuntimeHandle *)(intptr_t)h, dir.ptr, dir.len)
+                        : cn_tun_history_dir((CNTunHandle)h, dir.ptr, dir.len);
+    release(env, dir);
+    return status;
 }
 JNIEXPORT jint JNICALL METHOD(healthProbes)(JNIEnv *env, jobject self, jlong h, jboolean local, jboolean enabled) {
     return local ? (jint)cn_runtime_set_health_probes((CNRuntimeHandle *)(intptr_t)h, enabled ? 1u : 0u)

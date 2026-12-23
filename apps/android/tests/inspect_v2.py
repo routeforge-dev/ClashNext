@@ -320,6 +320,24 @@ def exercise_subscription_guard(scope):
     fixture.app(scope)
     print('subscription live guard: ' + scope, flush=True)
 
+def check_policy_distribution(dark):
+    # Crop to the actual dial: shortcut underlines and the command strip cannot satisfy this check.
+    node = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                        re.fullmatch(r'流量 / [1-9][\d.]* [KMGTPE]?B / 今日，按字节', fixture.label(n)),
+                        'non-empty daily policy dial')
+    bounds = tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+    png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+    with Image.open(io.BytesIO(png)) as image:
+        dial = image.crop(bounds).convert('RGB')
+        pixels = {rgb: count for count, rgb in dial.getcolors(dial.width * dial.height)}
+    # The same actual leaf (DIRECT) was reached both directly and via group A.
+    # A node-based or up/down dial would not show these two policy series.
+    sand, magenta = ('C9A86A', 'E64A8C') if dark else ('A88540', 'D2367A')
+    for color in (sand, magenta):
+        if pixels.get(tuple(bytes.fromhex(color)), 0) < 100:
+            raise RuntimeError(f'Missing policy arc {color} inside {bounds}')
+
+
 def exercise_request_capture():
     fixture.click('请求')
     fixture.app('本地端口 / 请求摘要已关闭')
@@ -388,9 +406,38 @@ def exercise_request_capture():
     fixture.app('等待本次连接的新请求。')
     # Either stale filter would hide the next plaintext, completed response.
     send_request()
+    fixture.click('首页')
+    fixture.click('规则', scroll=True)
+    fixture.app('路由模式 / rule', scroll=True)
+    fixture.click('策略')
+    fixture.click('切换 GLOBAL 的成员')
+    fixture.click('切换 A 的成员', scroll=True)
+    fixture.click('DIRECT')
+    fixture.app('当前成员 DIRECT')
+    fixture.click('请求')
+    send_request()
+    fixture.app('IP-CIDR[0]')
+    fixture.click('策略')
+    fixture.click('显示规则')
+    fixture.click('查看请求')
+    fixture.app('最近请求 / 1 条符合条件')
+    fixture.app('IP-CIDR[0]')
+    fixture.click('规则 No.1 / 移除规则筛选')
+    fixture.app('最近请求 / 2 条符合条件')
     fixture.click('停止并清空')
     fixture.app('本地端口 / 请求摘要已关闭')
     print('private requests UI: consent, cancellation, filters, details and clearing verified', flush=True)
+    for theme, dark in [('浅色', False), ('深色', True)]:
+        open_tools()
+        fixture.click(theme)
+        fixture.click('首页')
+        check_policy_distribution(dark)
+    fixture.tap(fixture.app('本次连接分布 / 已分类'))
+    exercise_traffic_detail()
+    fixture.tap(fixture.app('今日策略流量'))
+    fixture.click('直连', scroll=True)
+    fixture.app('路由模式 / direct', scroll=True)
+    print('daily traffic UI: two live policy arcs verified in both palettes after request history was cleared', flush=True)
 
 
 def exercise_dns(scope):
@@ -437,6 +484,49 @@ def exercise_dns(scope):
     summary = '静态主机 / ' + ('已覆盖 1 项' if override else '跟随订阅')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == summary,
                  summary, scroll=True)
+    fixture.click('首页')
+    dns = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                       re.fullmatch(r'今日 DNS / [1-9]\d*', fixture.label(n)), 'daily DNS count from ' + scope)
+    fixture.tap(dns)
+    fixture.app('缓存条目 / ')
+    title = fixture.app('路由 × 结果')
+    if scope == '本地端口':
+        # The matrix is transposed on phones. Check route and result colours inside it,
+        # including the two series not represented by home shortcuts (mint and slate).
+        bottom = fixture.app('合计 / 代理 ')
+        y0 = int(re.findall(r'\d+', title.get('bounds'))[3])
+        y1 = int(re.findall(r'\d+', bottom.get('bounds'))[3])
+        png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+        with Image.open(io.BytesIO(png)) as image:
+            matrix = image.crop((0, y0, image.width, y1)).convert('RGB')
+            pixels = {rgb: n for n, rgb in matrix.getcolors(matrix.width * matrix.height)}
+        for color in ('E64A8C', 'C9A86A', '5BD69A', '2EC4C9', '5A8CFF', '7D8A99', 'FF8A2A'):
+            if pixels.get(tuple(bytes.fromhex(color)), 0) < 30:
+                raise RuntimeError('Missing DNS route or result colour ' + color)
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                 re.match(r'本地 / 代理 .* / 直连 [1-9]\d* / Tailnet .* / 合计 [1-9]\d*', fixture.label(n)),
+                 'Hosts responses in the direct/local cell', scroll=True)
+    fixture.app('缓存命中率', scroll=True)
+    fixture.app('次查询', scroll=True)
+    fixture.app('每次查询只按最后结果计一次', scroll=True)
+
+
+def exercise_traffic_detail():
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                 re.fullmatch(r'流量 / [1-9][\d.]* [KMGTPE]?B / 今日，按字节', fixture.label(n)),
+                 'positive daily policy dial after real traffic')
+    fixture.app('按字节计，上传加下载')
+    fixture.click('流量详情')
+    fixture.app('每小时 / 最高')
+    fixture.click('近 7 天')
+    fixture.app('每天 / 合计')
+    fixture.click('今日')
+    fixture.app('每小时 / 最高')
+    fixture.app('今日按策略', scroll=True)
+    fixture.app('今日流量最多的', scroll=True)
+    fixture.app('今日按出口', scroll=True)
+    fixture.app('没有实测出口的流量计入', scroll=True)
+    fixture.click('关闭流量详情')
 
 
 def check_phone_home(connected):
@@ -457,8 +547,10 @@ def check_phone_home(connected):
             and mark[2] - mark[0] >= 360 and dial[2] - dial[0] >= 360
             and switch[0] >= 540 and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
         raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
-    if not connected and '流量 / 未采样 / 本次，按字节' not in labels:
+    if not connected and '流量 / 未采样 / 今日，按字节' not in labels:
         raise RuntimeError('Offline dial should stay present without implying a sample')
+    if connected and not any(label.startswith('今日策略流量') and '↑' in label and '↓' in label for label in labels):
+        raise RuntimeError('Connected home should report both directions from the daily snapshot')
     bottom = switch[3]
     for a, b in [('策略组', '活跃连接'), ('规则', '今日 DNS'), ('节点', '订阅')]:
         left, right = box(a + ' / '), box(b + ' / ')
@@ -579,6 +671,7 @@ def main():
     if any('syncsentinel' in fixture.label(n) for n in fixture.tree()):
         raise RuntimeError('Sync credential rendered as cleartext')
     click('关闭同步', scroll=True)
+    app('已关闭同步，当前配置未改变。')
     app('节点 1 · 策略组 2 · 规则 3')
     if any(fixture.label(n) == '关闭同步' or n.get('password') == 'true' for n in fixture.tree()):
         raise RuntimeError('Sync form still visible after cancellation')
@@ -837,6 +930,7 @@ def main():
         app('节点观测 / 1')
         click('列表')
         app('HTTP(S) 探测 未采样', scroll=True)
+        app('成功率 EWMA 未采样 │ 掉线 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
     open_tools()
@@ -846,19 +940,42 @@ def main():
     app('请求与实时连接')
     app('VPN / 请求摘要已关闭')
     fixture.roundtrip()
+    # Repeat the very same endpoint via direct mode so the published VPN image
+    # also contains two real policy shares, irrespective of prior session history.
+    click('首页')
+    click('直连', scroll=True)
+    app('路由模式 / direct', scroll=True)
+    fixture.roundtrip(observe=False)
+    click('请求')
+    click('首页')
+    click('规则', scroll=True)
+    app('路由模式 / rule', scroll=True)
+    click('策略')
+    click('显示规则')
+    app('命中最多 / No.')
+    click('查看请求')
+    app('规则 No.1 / 移除规则筛选')
+    app('VPN / 请求摘要已关闭')
+    click('规则 No.1 / 移除规则筛选')
+    app('VPN / 请求摘要已关闭')
+    if any('移除规则筛选' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Rule scope survived removal')
     click('首页')
     app('本次连接分布 / 已分类')
     check_phone_home(True)
+    check_policy_distribution(True)
     capture('home-live-dark', True)
     fixture.tap(app('本次连接分布 / 已分类'))
-    app('本次流量 / 分母')
+    exercise_traffic_detail()
+    app('本次流量 / 分母', scroll=True)
     for direction in ('下载', '上传'):
         fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
-                                 fixture.label(n).startswith(direction + ' ') and '%' in fixture.label(n), direction))
-        app(direction + ' / ')
+                                 fixture.label(n).startswith(direction + ' ') and '%' in fixture.label(n), direction, scroll=True))
+        app(direction + ' / ', scroll=True)
     for label in ('直连', '代理', '拒绝'):
-        app(label + ' / ')
-    fixture.tap(app('本次连接分布 / 已分类'))
+        app(label + ' / ', scroll=True)
+    page_feedback('今日策略流量')
+    fixture.tap(app('今日策略流量'))
     app('路由模式 / rule', scroll=True)
     app('策略组 GLOBAL / 当前成员 A', scroll=True)
     click('请求')

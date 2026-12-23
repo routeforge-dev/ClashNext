@@ -459,6 +459,93 @@ class FixtureInstrumentation : Instrumentation() {
         } finally { dir.deleteRecursively() }
     }
 
+    private fun exerciseDailyStats() {
+        val snapshot = org.json.JSONObject("""{
+            "sampled_unix_ms":1798070400000,
+            "traffic":{"bytes_uploaded":1000,"bytes_downloaded":9000}
+        }""")
+        check(DailyTraffic.read(snapshot) == null && DnsToday.read(snapshot) == null)
+        val daily = org.json.JSONObject("""{
+            "date":"2026-12-24","from_unix_ms":1798066800000,"uploaded":4,"downloaded":12,
+            "days":[{"date":"2026-12-18","uploaded":2,"downloaded":3},{"date":"2026-12-24","uploaded":4,"downloaded":12}],
+            "routes":[{"policy":"A","node":"日本 01","country_code":"HK","uploaded":1,"downloaded":8},
+                      {"policy":"A","node":"香港 02","country_code":null,"uploaded":2,"downloaded":2},
+                      {"policy":"DIRECT","node":"DIRECT","country_code":null,"uploaded":1,"downloaded":2}]
+        }""")
+        val hourly = org.json.JSONArray()
+        repeat(24) { hour -> hourly.put(org.json.JSONObject().put("uploaded", if (hour == 8) 4 else 0).put("downloaded", if (hour == 8) 12 else 0)) }
+        daily.put("hourly", hourly)
+        snapshot.getJSONObject("traffic").put("daily", daily)
+        val bytes = checkNotNull(DailyTraffic.read(snapshot))
+        check(bytes.bytes.total == 16L && bytes.days.map { it.bytes.total } == listOf(5L, 16L) && bytes.hourly[8].total == 16L)
+        check(bytes.policies.first().label == "A" && bytes.policies.first().value == 13L && bytes.policies.sumOf { it.value } == 16L)
+        check(bytes.nodes.first().value == 9L && bytes.exits.single { it.unconfirmed }.value == 7L)
+        check(bytes.exits.single { !it.unconfirmed }.series == Series.Orange)
+        daily.put("downloaded", Long.MAX_VALUE)
+        check(DailyTraffic.read(snapshot) == null)
+        snapshot.put("dns_today", org.json.JSONObject("""{"direct":{"cache":0,"local":3},"proxy":{"fake_ip":2,"cache":1,"failed":1}}"""))
+        val dns = checkNotNull(DnsToday.read(snapshot))
+        check(dns.total == 7L && dns.resultTotal(DnsResult.Cache) == 1L && dns.routeTotal(DnsRoute.Direct) == 3L)
+        check(dns[DnsRoute.Direct, DnsResult.Cache] == 0L && dns[DnsRoute.Direct, DnsResult.Fake] == null)
+        check(dns.routeTotal(DnsRoute.Tailnet) == null && dns.results.sumOf { it.value } == 7L)
+        val node = org.json.JSONObject("""{"name":"新加坡 04","ewma_rtt_ms":32}""")
+        check(node.successRate() == "未采样" && node.exitState(10) == ExitState.Unknown && !node.exitMismatch())
+        node.put("success_ewma_ppm", 0).put("disconnect_count", 0).put("exit_failed_unix_ms", 2)
+        check(node.successRate() == "0.0%" && "掉线 0 次" in node.reliability() && node.exitState(10) == ExitState.Failed)
+        node.put("exit_observation", org.json.JSONObject("""{"observed_unix_ms":3,"country_code":"HK"}"""))
+        check(node.exitMismatch() && node.exitState(10) == ExitState.Verified && node.exitState(86_400_004) == ExitState.Expired)
+    }
+
+    private fun exerciseTrafficHistory() {
+        val root = java.io.File(targetContext.noBackupFilesDir, java.util.UUID.randomUUID().toString())
+        check(root.mkdir())
+        try {
+            val source = Profile(0, "rules: ['MATCH,DIRECT']\n".encodeToByteArray(), org.json.JSONObject())
+            val runtime = RuntimePreferences(root).compose(source)
+            val local = Session(source, local = true)
+            val saved: List<DayVolume>
+            try {
+                val handle = local.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
+                    runtime.dnsEnabled, 0, null), runtime)
+                fun sample() = NativeProfile.localSnapshot(handle).contract(3, "live_runtime")
+                val blocked = java.io.File(root, "traffic-history")
+                check(blocked.createNewFile())
+                local.bindHistory(root)
+                val first = sample()
+                check(first.getJSONObject("takeover").getBoolean("proxy_listening"))
+                check(local.historyNote(first).contains("仅统计本次会话"))
+                check(blocked.delete())
+                local.bindHistory(root)
+                val port = first.getJSONObject("takeover").getString("listen_addr").substringAfterLast(':').toInt()
+                exchangeHttp(port)
+                // Wait for the forwarding task to publish its last delta before comparing both modes.
+                val deadline = android.os.SystemClock.elapsedRealtime() + 1000
+                var snapshot = sample()
+                while (snapshot.getJSONObject("counts").getInt("active_connections") > 0 &&
+                    android.os.SystemClock.elapsedRealtime() < deadline) {
+                    android.os.SystemClock.sleep(10)
+                    snapshot = sample()
+                }
+                check(local.historyNote(snapshot).isEmpty())
+                saved = checkNotNull(DailyTraffic.read(snapshot)).days
+                check(saved.any { it.bytes.up > 0 } && saved.any { it.bytes.down > 0 })
+            } finally { local.closeHandle() }
+            val tun = Session(source)
+            try {
+                // No route installation or VPN grant: only open the userspace engine.
+                val handle = tun.adoptHandle(NativeProfile.open(InstrumentVpnService(), runtime.bytes,
+                    runtime.vpnMtu, null), runtime)
+                tun.bindHistory(root)
+                val snapshot = NativeProfile.snapshot(handle).contract(3, "live_runtime")
+                check(tun.historyNote(snapshot).isEmpty())
+                val traffic = snapshot.getJSONObject("traffic")
+                check(traffic.getLong("bytes_uploaded") == 0L && traffic.getLong("bytes_downloaded") == 0L)
+                val days = checkNotNull(DailyTraffic.read(snapshot)).days
+                check(days.containsAll(saved))
+            } finally { tun.closeHandle() }
+        } finally { root.deleteRecursively() }
+    }
+
     private fun exerciseRequestCapture() {
         val rows = org.json.JSONArray("""[
             {"seq":1,"connection_id":42,"protocol":"https","method":null,"status":null,"upload":13,"download":24,
@@ -476,6 +563,7 @@ class FixtureInstrumentation : Instrumentation() {
         check(error.summary == "#44 / HTTP — / HTTP 错误 400" && error.rule == "MATCH[2]" && error.chain == "DIRECT")
         val ok = records.single { it.matches(null, RequestStatus.Observed) }
         check(ok.method == "POST" && ok.status == 399 && ok.rule == null && ok.chain == null)
+        check(ok.ruleIndex == null && error.ruleIndex == 2L && records.single { it.ruleIndex == 7L }.seq == 1L)
         val unknown = records.single { it.matches(RequestProtocol.HTTPS, RequestStatus.Unknown) }
         check(unknown.summary == "#42 / HTTPS — / 未观测" && !unknown.matches(null, RequestStatus.Error))
         check(unknown.chain == "NODE-0aacb123 → GROUP-a123abcd" && unknown.rule == "DOMAIN[7]")
@@ -499,7 +587,7 @@ class FixtureInstrumentation : Instrumentation() {
         val dir = java.io.File(targetContext.cacheDir, java.util.UUID.randomUUID().toString())
         check(dir.mkdir())
         try {
-            val profile = Profile(0, "mode: rule\nrules: ['MATCH,DIRECT']\n".encodeToByteArray(), org.json.JSONObject())
+            val profile = Profile(0, "mode: rule\ndns: {enable: true, nameserver: ['127.0.0.1:5353']}\nhosts: {daily.example: '192.0.2.99'}\nrules: ['MATCH,DIRECT']\n".encodeToByteArray(), org.json.JSONObject())
             val runtime = RuntimePreferences(dir).compose(profile)
             var previous: Session? = null
             // No VpnService.prepare/establish, system consent or device traffic: only open the native TUN handle.
@@ -535,6 +623,14 @@ class FixtureInstrumentation : Instrumentation() {
                     val first = sample()
                     session.verifyStartup(runtime, first)
                     check(!first.capabilities.requests && (first.optJSONArray("requests")?.length() ?: 0) == 0)
+                    check(checkNotNull(DailyTraffic.read(first)).bytes.total == 0L && first.getJSONObject("rule_hits").length() == 0)
+                    kotlinx.coroutines.runBlocking {
+                        check("192.0.2.99" in checkNotNull(session.queryDns("daily.example", DnsKind.A)))
+                        check(session.clearDnsCache())
+                    }
+                    val inspected = sample()
+                    val dns = checkNotNull(DnsToday.read(inspected))
+                    check(dns.total == 1L && dns.resultTotal(DnsResult.Local) == 1L && inspected.countValue("dns_cache_entries") == 0L)
                     Tunnel.publish(session, first, null, "")
                     previous?.let { stale ->
                         check(!Tunnel.changeCapture(stale, true))
@@ -556,7 +652,9 @@ class FixtureInstrumentation : Instrumentation() {
                     if (local) {
                         exchangeHttp(port) {
                             publish()
-                            check(current().rows.single().kind == RequestStatus.Unknown)
+                            val record = current().rows.single()
+                            check(record.kind == RequestStatus.Unknown && record.ruleIndex == 0L)
+                            check("Action · direct" in session.observed(record.connection))
                         }
                         // The socket can deliver the response before the forwarding task publishes its counters.
                         val deadline = android.os.SystemClock.elapsedRealtime() + 1000
@@ -570,6 +668,11 @@ class FixtureInstrumentation : Instrumentation() {
                         }
                         check(observed.status == 400 && observed.method == "GET" && observed.rule == "MATCH[0]")
                         check(observed.chain == "DIRECT" && observed.upload > 0 && observed.download > 0)
+                        val readback = checkNotNull(Tunnel.state.value.snapshot)
+                        val day = checkNotNull(DailyTraffic.read(readback))
+                        check(day.bytes.up > 0L && day.bytes.down > 0L && day.hourly.sumOf { it.total } == day.bytes.total)
+                        check(day.exits.single().unconfirmed && day.nodes.single().label == "DIRECT")
+                        check(readback.getJSONObject("rule_hits").getLong("0") == 2L)
                         val report = diagnostics(Tunnel.state.value)
                         check("private-sentinel" !in report && "MATCH[0]" !in report && "GET" !in report)
                     }
@@ -1569,6 +1672,8 @@ class FixtureInstrumentation : Instrumentation() {
             check(SessionBytes.read(traffic.put("bytes_uploaded", -1)) == null)
             check(SessionBytes.read(traffic.put("bytes_uploaded", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
+                exerciseDailyStats()
+                exerciseTrafficHistory()
                 exerciseRequestCapture()
                 exerciseLocalCertificates()
                 exerciseDns()
@@ -1596,6 +1701,10 @@ class FixtureInstrumentation : Instrumentation() {
             check(unconfirmed.status.label == "未确认" && unconfirmed.exit == "未采样")
             val liveTakeover = org.json.JSONObject().put("proxy_listening", true)
             liveSnapshot.put("takeover", liveTakeover)
+            check(widgetReading(VpnState(Phase.Live, liveSnapshot)).exit == "未采样")
+            liveSnapshot.getJSONArray("connections").getJSONObject(0).put("exit_observation",
+                org.json.JSONObject("""{"exit_ip":"203.0.113.9","observed_unix_ms":1}"""))
+            liveSnapshot.getJSONObject("nodes").getJSONObject("n1").getJSONObject("exit_observation").put("exit_ip", "203.0.113.10")
             val local = widgetReading(VpnState(Phase.Live, liveSnapshot))
             check(local.status.scope == "本地端口" && local.status.mode == "rule" && local.exit == "203.0.113.9")
             liveTakeover.put("tun_active", true)

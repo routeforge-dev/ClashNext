@@ -72,6 +72,14 @@ internal enum class Series(private val light: Color, private val dark: Color) {
     val color: Color @Composable get() = if (MaterialTheme.colorScheme.onSurface == CommandText) dark else light
 }
 
+@Composable internal fun SeriesTag(series: Series, label: String, modifier: Modifier = Modifier) {
+    Row(modifier.background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 6.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.size(7.dp).background(series.color))
+        Text(label, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 // The 24-unit mobilePaths used by both the navigation and the home shortcuts.
 internal enum class MobileIcon(data: String) {
     Home("M3 10 12 3l9 7v10H3z M9 20v-7h6v7"),
@@ -139,7 +147,9 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
         primary && !enabled -> Modifier.alpha(.52f).signalPlate(CircleShape)
         !enabled -> Modifier.background(colors.surfaceVariant, CircleShape)
         primary -> Modifier.signalPlate(CircleShape)
-        else -> Modifier.background(if (destructive) Color(0xFFB3261E) else Mute, CircleShape)
+        destructive -> Modifier.background(Color(0xFFB3261E), CircleShape)
+        else -> Modifier.clip(CircleShape).background(Mute).hatch(CommandText.copy(alpha = .1f))
+            .border(1.dp, Color.White.copy(alpha = .78f), CircleShape)
     }
     val iconSize = if (small) 15.dp else 19.dp
     Row(modifier.width(IntrinsicSize.Max).heightIn(min = 48.dp)

@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -39,6 +40,13 @@ import org.json.JSONObject
     Dialog(onDismissRequest = ::close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         // Also exclude text-field internals from Activity/Compose state restoration.
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            val keyboard = LocalSoftwareKeyboardController.current
+            val focus = LocalFocusManager.current
+            fun closeForm() {
+                keyboard?.hide()
+                focus.clearFocus(force = true)
+                close()
+            }
             val review = session.review
             val undo = session.recovery != null
             val title = when {
@@ -78,7 +86,7 @@ import org.json.JSONObject
                         } else if (!undo) {
                             SyncForm(inspector, session)
                         }
-                        Action(if (review == null) "关闭同步" else "保留当前配置", Modifier.fillMaxWidth(), onClick = ::close)
+                        Action(if (review == null) "关闭同步" else "保留当前配置", Modifier.fillMaxWidth(), onClick = ::closeForm)
                     }
                 }
             }

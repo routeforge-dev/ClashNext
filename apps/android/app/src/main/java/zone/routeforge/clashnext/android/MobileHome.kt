@@ -20,18 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -52,7 +47,7 @@ internal fun byteLabel(bytes: Long): String {
     return "${String.format(Locale.ROOT, format, amount)} ${units[unit]}"
 }
 
-// Runtime v2/v3 provides connection-lifetime counters, not daily or per-policy bytes.
+// The session breakdown is independent of local-day totals, which include closed routes.
 internal class SessionBytes private constructor(val up: Long, val down: Long) {
     val total = up + down
     companion object {
@@ -100,59 +95,10 @@ private enum class Transfer(val label: String, val series: Series) {
     fun amount(bytes: SessionBytes) = if (this == Down) bytes.down else bytes.up
 }
 
-private fun percent(n: Long, total: Long) = String.format(Locale.ROOT, "%.1f%%", 100.0 * n / total)
-
-@Composable private fun TrafficDial(bytes: SessionBytes?, highlighted: Transfer?, modifier: Modifier, expand: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val active = if (bytes == null) null else highlighted
-    val up = Transfer.Up.series.color.copy(alpha = if (active == Transfer.Down) .25f else 1f)
-    val down = Transfer.Down.series.color.copy(alpha = if (active == Transfer.Up) .25f else 1f)
-    val amount = bytes?.let { byteLabel(active?.amount(it) ?: it.total) } ?: "未采样"
-    val title = active?.label ?: "流量"
-    val caption = if (active == null || bytes == null) "本次，按字节" else "占 ${percent(active.amount(bytes), bytes.total)}"
-    BoxWithConstraints(modifier.clickable(role = Role.Button, onClickLabel = "流量图例", onClick = expand)
-        .clearAndSetSemantics { contentDescription = "$title / $amount / $caption" }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val unit = size.minDimension / 200
-            drawCircle(colors.surfaceVariant, 76 * unit, style = Stroke(6 * unit))
-            drawCircle(colors.outline, 88 * unit, style = Stroke(unit))
-            drawCircle(colors.outline, 64 * unit, style = Stroke(unit))
-            for (tick in 0 until 40) {
-                val major = tick % 10 == 0
-                if (!major && tick % 4 != 0) continue
-                rotate(9f * tick) {
-                    drawLine(if (major) colors.onSurface else colors.outline, Offset(center.x, 12 * unit),
-                        Offset(center.x, if (major) 4 * unit else 8 * unit), if (major) 1.5f * unit else unit)
-                }
-            }
-            if (bytes != null) {
-                val split = (360.0 * bytes.down / bytes.total).toFloat()
-                val inset = Offset(24 * unit, 24 * unit)
-                val diameter = Size(152 * unit, 152 * unit)
-                val stroke = Stroke(6 * unit)
-                if (split > 2.2f) drawArc(down, -88.9f, split - 2.2f, false, inset, diameter, style = stroke)
-                if (360f - split > 2.2f) drawArc(up, split - 88.9f, 360f - split - 2.2f, false, inset, diameter, style = stroke)
-            }
-        }
-        val density = LocalDensity.current
-        // The dial is a fixed-ratio graphic. Its complete, scalable text equivalent is in the legend.
-        val body = with(density) { (maxWidth * .059f).toSp() }
-        val figure = with(density) { (maxWidth * if (bytes == null) .12f else .145f).toSp() }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, color = colors.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = body, lineHeight = body * 1.3f)
-            Text(buildAnnotatedString {
-                append(amount.substringBefore(' '))
-                if (bytes != null) withStyle(SpanStyle(fontSize = body)) { append(" ${amount.substringAfter(' ')}") }
-            }, style = FigureStyle.copy(fontSize = figure, lineHeight = figure * 1.18f))
-            Text(caption, color = colors.onSurfaceVariant, fontSize = body, lineHeight = body * 1.3f)
-        }
-    }
-}
-
-@Composable private fun SessionLegend(bytes: SessionBytes?, counts: JSONObject?, expanded: Boolean, toggle: () -> Unit,
-                                      highlighted: Transfer?, select: (Transfer?) -> Unit) {
+@Composable private fun TrafficLegend(daily: DailyTraffic?, bytes: SessionBytes?, counts: JSONObject?, expanded: Boolean,
+                                      toggle: () -> Unit, highlighted: Share?, select: (Share?) -> Unit, details: () -> Unit) {
     val values = remember(counts) { classifiedCounts(counts) }
-    val description = if (bytes == null) "本次流量 / 未采样" else "本次流量　↑ ${byteLabel(bytes.up)}　↓ ${byteLabel(bytes.down)}"
+    val description = if (daily == null) "今日策略流量 / 未采样" else "今日策略流量　↑ ${byteLabel(daily.bytes.up)}　↓ ${byteLabel(daily.bytes.down)}"
     val distribution = if (values == null) "本次连接分布 / 未采样" else "本次连接分布 / 已分类 ${values.sum()} 次"
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = toggle)
         .clearAndSetSemantics { contentDescription = "$description，$distribution"; stateDescription = if (expanded) "已展开" else "已收起" },
@@ -169,20 +115,26 @@ private fun percent(n: Long, total: Long) = String.format(Locale.ROOT, "%.1f%%",
     }
     if (!expanded) return
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (daily != null) {
+            Pill("流量详情", small = true, onClick = details)
+            ShareLegend(daily.window, "按字节计，上传加下载", daily.bytes.total, daily.policies, highlighted, select = select)
+        }
+        var direction by remember { mutableStateOf<Transfer?>(null) }
         if (bytes != null) {
             Reading("本次流量 / 分母 ${bytes.total} B / 上传与下载按字节计")
             Row(Modifier.fillMaxWidth().selectableGroup()) {
                 Transfer.entries.forEach { item ->
-                    val selected = highlighted == item
+                    val selected = direction == item
                     Row(Modifier.weight(1f).heightIn(min = 48.dp)
                         .then(if (selected) Modifier.border(1.dp, MaterialTheme.colorScheme.onSurface) else Modifier)
-                        .selectable(selected, role = Role.RadioButton) { select(if (selected) null else item) }.padding(6.dp),
+                        .selectable(selected, role = Role.RadioButton) { direction = if (selected) null else item }.padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spacer(Modifier.size(9.dp).background(item.series.color))
                         Reading("${item.label} ${percent(item.amount(bytes), bytes.total)}")
                     }
                 }
             }
+            direction?.let { Reading("${it.label} / ${it.amount(bytes)} B / 占 ${percent(it.amount(bytes), bytes.total)}") }
         }
         Reading(distribution)
         if (values != null) {
@@ -315,15 +267,19 @@ internal val modeNames = listOf("规则", "全局", "直连")
         val label = if (group != null && mode != "direct") Modifier.clearAndSetSemantics {
             contentDescription = "策略组 $group / 当前成员 ${member?.takeIf { it.isNotBlank() } ?: "未采样"} / $chain"
         } else Modifier
-        Text(chain, label, fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (group != null || mode == "direct") Spacer(Modifier.size(9.dp).background(policySeries(if (mode == "direct") "DIRECT" else group).color))
+            Text(chain, label, fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
+        }
         Reading("路由模式 / $mode")
         if (group != null) {
             val node = if (mode == "direct") null else snapshot?.resolvedNode(group)
             if (node != null) {
-                Reading("握手 ${node.latency("handshake_rtt_ms")} │ 端到端探测 ${node.latency("probe_rtt_ms")} │ EWMA ${node.latency("ewma_rtt_ms")}")
-                val hops = node.optJSONObject("path")?.countValue("hops")
-                Reading(if (hops == null) "路径 / 未探测" else "路径 / $hops 跳")
-                Reading(node.exitLabel())
+                Reading("握手 ${node.latency("handshake_rtt_ms")} │ 端到端探测 ${node.latency("probe_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
+                NodeTags(node)
+                Reading(node.reliability())
+                Reading(node.pathSummary())
+                Reading(node.exitLabel(snapshot?.countValue("sampled_unix_ms")))
             }
         }
     }
@@ -336,19 +292,25 @@ internal val modeNames = listOf("规则", "全局", "直连")
     val traffic = snapshot?.optJSONObject("traffic")
     val counts = snapshot?.optJSONObject("counts")
     val bytes = remember(traffic) { SessionBytes.read(traffic) }
+    val daily = remember(snapshot) { DailyTraffic.read(snapshot) }
+    val dns = remember(snapshot) { DnsToday.read(snapshot) }
     val profile = Tunnel.session?.profile ?: inspector.profile
     val local = Tunnel.session?.local ?: inspector.localOnly
     val status = connectionStatus(vpn)
     var choose by remember { mutableStateOf(false) }
     var legend by rememberSaveable(vpn.sessionId) { mutableStateOf(false) }
-    var highlighted by remember(vpn.sessionId, legend) { mutableStateOf<Transfer?>(null) }
+    var policy by remember(vpn.sessionId, legend, daily?.date) { mutableStateOf<String?>(null) }
+    val highlighted = daily?.policies?.find { it.label == policy }
+    var details by remember(vpn.sessionId) { mutableStateOf(false) }
+    if (details && daily != null && snapshot != null) TrafficDetails(daily, snapshot) { details = false }
     val colors = MaterialTheme.colorScheme
     val date = LocalDate.now()
     Text(remember(date) { "// PORTABLE TERMINAL / ${date.format(dateFormat)}" }, style = EyebrowStyle, color = colors.onSurfaceVariant)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = 504.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TerminalMark(Modifier.weight(1f).aspectRatio(1f))
-            TrafficDial(bytes, highlighted, Modifier.weight(1f).aspectRatio(1f)) { legend = !legend }
+            ShareDial(Modifier.weight(1f).aspectRatio(1f), "流量", daily?.let { byteLabel(it.bytes.total) }.orEmpty(),
+                "今日，按字节", daily?.bytes?.total, daily?.policies.orEmpty(), highlighted) { legend = !legend }
         }
         Row(Modifier.widthIn(max = 504.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
@@ -423,7 +385,8 @@ internal val modeNames = listOf("规则", "全局", "直连")
             Text(name, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 19.sp)
             Text(rates, style = rateStyle)
         }
-        SessionLegend(bytes, counts, legend, { legend = !legend }, highlighted) { highlighted = it }
+        if (vpn.historyNote.isNotEmpty()) Text(vpn.historyNote, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        TrafficLegend(daily, bytes, counts, legend, { legend = !legend }, highlighted, { policy = it?.label }) { details = true }
     }
     val groups = snapshot?.optJSONArray("group_order")?.length()?.toLong() ?: profile?.counts?.countValue("groups")
     val rules = snapshot?.countValue("rule_count") ?: profile?.counts?.countValue("rules")
@@ -436,7 +399,7 @@ internal val modeNames = listOf("规则", "全局", "直连")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Shortcut(MobileIcon.Rules, "规则", rules, Series.Sand, Modifier.weight(1f)) { policyPage(PolicySection.Rules) }
-            Shortcut(MobileIcon.Dns, "今日 DNS", null, Series.Magenta, Modifier.weight(1f)) { policyPage(PolicySection.Dns) }
+            Shortcut(MobileIcon.Dns, "今日 DNS", dns?.total, Series.Magenta, Modifier.weight(1f)) { policyPage(PolicySection.Dns) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Shortcut(MobileIcon.Nodes, "节点", nodes, Series.Orange, Modifier.weight(1f)) { policyPage(PolicySection.Nodes) }

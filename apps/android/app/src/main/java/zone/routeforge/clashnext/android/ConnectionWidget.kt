@@ -26,10 +26,8 @@ internal data class WidgetReading(val status: ConnectionStatus, val exit: String
 // One current connection's observed exit is a sample, not a global route.
 private fun observedExit(snapshot: JSONObject): String? {
     val connections = snapshot.optJSONArray("connections") ?: return null
-    val nodes = snapshot.optJSONObject("nodes") ?: return null
     for (i in 0 until connections.length()) {
-        val node = connections.optJSONObject(i)?.optJSONArray("chains")?.opt(0) as? String ?: continue
-        val observation = nodes.optJSONObject(node)?.optJSONObject("exit_observation") ?: continue
+        val observation = connections.optJSONObject(i)?.optJSONObject("exit_observation") ?: continue
         val ip = (observation.opt("exit_ip") as? String)?.trim() ?: continue
         if (observation.optLong("observed_unix_ms", 0L) > 0L && InetAddresses.isNumericAddress(ip)) return ip
     }

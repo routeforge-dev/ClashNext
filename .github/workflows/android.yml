@@ -65,6 +65,7 @@ jobs:
               cn_runtime_set_mode cn_runtime_reload cn_runtime_stats \
               cn_runtime_memory_warning cn_runtime_snapshot_json cn_runtime_trace_json \
               cn_runtime_exchange_ipv4_udp cn_runtime_close \
+              cn_runtime_history_dir cn_tun_history_dir \
               cn_tun_open cn_tun_open_with_protect cn_tun_send_packet cn_tun_recv_packet \
               cn_tun_set_mode cn_tun_select_group cn_tun_trace_json \
               cn_tun_snapshot_json cn_tun_memory_warning cn_tun_close; do

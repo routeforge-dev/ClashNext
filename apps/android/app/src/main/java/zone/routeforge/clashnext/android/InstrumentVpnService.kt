@@ -38,7 +38,7 @@ internal enum class ConnectionPrompt(val label: String, val detail: String) {
 internal data class VpnState(val phase: Phase = Phase.Offline, val snapshot: JSONObject? = null,
                              val observed: String? = null, val note: String = "", val capture: RequestCapture? = null,
                              val probes: HealthProbes? = null, val prompt: ConnectionPrompt? = null,
-                             val sessionId: String? = null)
+                             val sessionId: String? = null, val historyNote: String = "")
 internal class HealthProbes(val session: Session, val enabled: Boolean, val pending: Command.Probes? = null,
                             val failed: Boolean = false)
 private class ProbeAuthorizationFailure : Exception()
@@ -110,6 +110,29 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         return handle
     }
 
+    private var historyBound = false
+
+    // Both modes share one owner-only directory, never the profile or subscription location.
+    @Synchronized fun bindHistory(root: java.io.File) {
+        val dir = java.io.File(root, "traffic-history").path
+        try {
+            Os.mkdir(dir, OsConstants.S_IRWXU)
+        } catch (error: ErrnoException) {
+            // Rust rejects non-directories, links and unsafe ownership or permissions.
+            if (error.errno != OsConstants.EEXIST) return
+        }
+        historyBound = try {
+            NativeProfile.historyDir(nativeHandle, local, dir.encodeToByteArray()) == 0
+        } catch (_: UnsatisfiedLinkError) { false }
+    }
+
+    fun historyNote(snapshot: JSONObject): String = when {
+        !historyBound -> "流量历史不可用，仅统计本次会话。"
+        snapshot.optJSONObject("traffic")?.optJSONObject("daily")?.opt("persisted") == false ->
+            "最新流量统计未保存，断开后可能丢失。"
+        else -> ""
+    }
+
     // Only the handle-owning worker runs commands and samples their readback, in order.
     fun applyCapture(command: Command.Capture): String {
         if (stopping) return ""
@@ -127,6 +150,19 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         nativeHandle = 0L
         if (handle != 0L) {
             if (local) NativeProfile.localClose(handle) else NativeProfile.close(handle)
+        }
+    }
+
+    fun observed(id: Long): String = try {
+        "Connection #$id\n" + NativeProfile.observed(nativeHandle, local, id).contract(2, "live_runtime").also {
+            check(it.getJSONObject("input").getLong("connection_id") == id)
+        }.traceSummary()
+    } catch (_: org.json.JSONException) { "无法读取连接链路。" }
+      catch (_: IllegalStateException) { "这条连接已结束。" }
+
+    suspend fun clearDnsCache(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(this@Session) {
+            !stopping && nativeHandle != 0L && NativeProfile.clearDnsCache(nativeHandle, local) == 0
         }
     }
 
@@ -284,7 +320,8 @@ internal object Tunnel {
             change != null || probeChange != null -> ""
             else -> note
         }
-        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture, probes, sessionId = s.id)
+        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture, probes, sessionId = s.id,
+            historyNote = s.historyNote(snapshot))
     }
     @Synchronized fun prompt(prompt: ConnectionPrompt) {
         if (session == null) state.value = VpnState(prompt = prompt)
@@ -405,6 +442,7 @@ class InstrumentVpnService : VpnService() {
             underlay.refresh(SystemClock.elapsedRealtime())
             val mtu = runtime.vpnMtu
             val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, mtu, runtime.selections.data), runtime)
+            s.bindHistory(noBackupFilesDir)
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(mtu).setBlocking(false)
@@ -453,11 +491,7 @@ class InstrumentVpnService : VpnService() {
                     is Command.Probes -> note = s.applyProbes(cmd)
                     is Command.Mode -> note = modeNote(NativeProfile.mode(h, cmd.index))
                     is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "策略组切换失败"
-                    is Command.Trace -> trace = try {
-                        "Connection #${cmd.id}\n" + NativeProfile.observed(h, cmd.id).contract(2, "live_runtime").also {
-                            check(it.getJSONObject("input").getLong("connection_id") == cmd.id)
-                        }.traceSummary()
-                    } catch (_: Exception) { "Connection no longer available" }
+                    is Command.Trace -> trace = s.observed(cmd.id)
                     Command.Trim -> NativeProfile.trim(h)
                 }
                 nextSample = 0

@@ -368,7 +368,11 @@ internal val Phase.label: String get() = when (this) {
                 } else if (page == Page.Policy) {
                     Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { grid = it },
                         openProfile = { navigate(Page.Profile) }, showRequests = { requestRule = it; page = Page.Connections })
-                } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(key(tools) { rememberScrollState() }).padding(16.dp),
+                } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(
+                    // Closing the credential sheet returns to the sync outcome and active profile,
+                    // not the scroll position left by the compact IME viewport behind the dialog.
+                    key(tools, page == Page.Profile && inspector.syncSession != null) { rememberScrollState() }
+                ).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (vpn.note.isNotEmpty()) {
                         Text(vpn.note, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -395,7 +399,11 @@ internal val Phase.label: String get() = when (this) {
                         }
                         Page.Connections -> {
                             val capture = vpn.capture
-                            if (capture != null && capture.enabled) key(capture.session) { RequestPanel(capture) }
+                            requestRule?.let { rule ->
+                                Action("规则 No.${rule + 1} / 移除规则筛选") { requestRule = null }
+                                Reading("本次连接 │ 仅显示建立时命中的活动连接与已授权保留的匿名摘要。")
+                            }
+                            if (capture != null && capture.enabled) key(capture.session) { RequestPanel(capture, requestRule) }
                             Connections(vpn, command, requestRule) { requestRule = null }
                         }
                         Page.Profile -> {
@@ -554,7 +562,11 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
                 Reading("IPv4 ${pool.field("ipv4_used")} / ${pool.field("ipv4_capacity")}")
                 Reading("IPv6 ${pool.field("ipv6_used")} / ${pool.field("ipv6_capacity")}")
             }
-            if (session != null && vpn.phase == Phase.Live && !session.stopping) key(session, vpn.liveMode) { DnsQuery(session) }
+            if (session != null && vpn.phase == Phase.Live && !session.stopping) key(session, vpn.liveMode) {
+                DnsQuery(session)
+                val entries = vpn.snapshot?.countValue("dns_cache_entries")
+                if (entries != null) DnsCache(session, entries) else Reading("缓存条目 / 未采样")
+            }
         }
     }
 }
@@ -1510,8 +1522,8 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     val history = if (s.capabilities.trafficHistory) traffic.getJSONArray("history").objects() else emptyList()
     if (history.isNotEmpty()) {
         val peak = history.maxOf { maxOf(it.getLong("up_bps"), it.getLong("down_bps")) }
-        val upColor = MaterialTheme.colorScheme.onSurface
-        val downColor = MaterialTheme.colorScheme.onSurfaceVariant
+        val upColor = Series.Steel.color
+        val downColor = Series.Teal.color
         val first = history.first().getLong("unix_sec")
         val duration = (history.last().getLong("unix_sec") - first).coerceAtLeast(1)
         Canvas(Modifier.fillMaxWidth().height(48.dp)) {
@@ -1616,16 +1628,19 @@ internal fun settingChanges(diff: JSONObject): List<String> {
                             if (wide) MemberInventory(Modifier.weight(1f), inspector, vpn, command, grid, setGrid, !nodes, modes)
                         }
                     }
-                    PolicySection.Rules -> RuleInventory(inspector.profile, vpn.snapshot, openProfile, showRequests)
-                    PolicySection.Dns -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { DnsPanel(vpn) }
+                    PolicySection.Rules -> RuleInventory(Tunnel.session?.profile ?: inspector.profile, vpn.snapshot, openProfile, showRequests)
+                    PolicySection.Dns -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        DnsPanel(vpn)
+                        DailyDns(vpn.snapshot)
+                    }
                 }
             }
         }
     }
 }
 
-private enum class Destination(val title: String, val series: Series) {
-    All("全部", Series.Slate), Proxy("代理", Series.Steel), Direct("直连", Series.Sand), Reject("拦截", Series.Slate)
+private enum class Destination(val title: String) {
+    All("全部"), Proxy("代理"), Direct("直连"), Reject("拦截")
 }
 
 private fun JSONObject.destination() = when (optJSONArray("chains")?.optString(0)) {
@@ -1656,7 +1671,6 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
     }
     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
         leadingIcon = { Text("//", style = EyebrowStyle) }, placeholder = { Text("搜索地址、规则或出口") })
-    if (rule != null) Action("规则 No.${rule + 1} / 移除规则筛选", onClick = clearRule)
     Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Destination.entries.forEach { option ->
             val count = if (option == Destination.All) connections.size else connections.count { it.destination() == option }
@@ -1664,27 +1678,36 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
         }
     }
     val capture = vpn.capture
-    if (capture != null && !capture.enabled) key(capture.session) { RequestPanel(capture) }
-    vpn.observed?.let { Panel("最近观测的链路 · Observed trace") { Reading(it) } }
+    if (capture != null && !capture.enabled) key(capture.session) { RequestPanel(capture, rule) }
+    vpn.observed?.let { trace ->
+        if (rule == null || connections.any { trace.startsWith("Connection #${it.field("id")}\n") }) {
+            Panel("最近观测的链路 · Observed trace") { Reading(trace) }
+        }
+    }
     var shown = 0
     connections.forEach { c ->
         if (destination != Destination.All && c.destination() != destination) return@forEach
         val chain = c.getJSONArray("chains").strings()
         if (query.isNotBlank() && !c.field("host").contains(query, true) && !c.field("destination_ip").contains(query, true) &&
-            !c.field("rule").contains(query, true) && chain.none { it.contains(query, true) }) return@forEach
+            !c.field("rule").contains(query, true) && !c.field("selected_node").contains(query, true) &&
+            c.optJSONObject("exit_observation")?.field("country_code")?.contains(query, true) != true &&
+            chain.none { it.contains(query, true) }) return@forEach
         shown++
         key(c.getLong("id")) { ConnectionRow(c, chain, command) }
     }
-    if (shown == 0) EmptyState(if (connections.isEmpty()) "观测到的连接将显示在这里。" else "没有匹配的连接，请换一个搜索词。")
+    if (shown == 0 && rule != null && connections.isEmpty()) {
+        EmptyState("这条规则当前没有活动连接。历史命中不代表仍有连接，匿名摘要需单独授权。")
+        Action("移除规则筛选", onClick = clearRule)
+    } else if (shown == 0) EmptyState(if (connections.isEmpty()) "观测到的连接将显示在这里。" else "没有匹配的连接，请换一个搜索词。")
     Reading("活跃连接 / ${snapshot.getJSONObject("counts").field("active_connections")} · 已有连接沿用建立时出口。")
 }
 
 @Composable private fun ConnectionRow(c: JSONObject, chain: List<String>, command: (Command) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val data = (c.destination()?.series ?: Series.Slate).color
+    val data = (if (c.destination() == Destination.Reject) Series.Slate else policySeries(chain.lastOrNull())).color
     val host = c.optString("host").ifBlank { c.field("destination_ip") }
     val start = c.countValue("started_unix_ms")
-    val time = remember(start) { start?.let { requestTime.format(java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())) } }
+    val time = remember(start) { start?.let { requestTime.format(localTime(it)) } }
     Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "查看链路") { command(Command.Trace(c.getLong("id"))) }
         .drawBehind {
             drawLine(colors.outlineVariant, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
@@ -1705,6 +1728,20 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Spacer(Modifier.size(9.dp).background(data))
             Text(chain.asReversed().joinToString(" › ").ifEmpty { "未采样" }, fontSize = 13.sp)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("选中 / ${(c.opt("selected_node") as? String) ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp)
+            Text("实际 / ${chain.firstOrNull() ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp)
+        }
+        val reason = when (c.opt("fallback_reason")) {
+            "candidate_failed" -> "回退 / 候选节点连接失败"
+            "selection_changed" -> "选择已变更"
+            else -> null
+        }
+        if (reason != null) Text(reason, Modifier.signalPlate().padding(horizontal = 8.dp, vertical = 3.dp), color = CommandInk, fontSize = 12.sp)
+        val exit = c.optJSONObject("exit_observation")
+        if (exit == null) SeriesTag(Series.Slate, "出口未确认") else {
+            SeriesTag(regionSeries(exit.opt("country_code") as? String), "实测出口 ${exit.field("country_code")} │ ${exit.field("exit_ip")} │ ASN ${exit.field("asn")}")
         }
         Text("连接 #${c.field("id")} / ↑ ${c.field("upload_bps")} B/s / ↓ ${c.field("download_bps")} B/s",
             fontSize = 12.sp, color = colors.onSurfaceVariant)
