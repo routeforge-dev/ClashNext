@@ -1,0 +1,38 @@
+# Generate beside the committed workspace. Distribution uses project.yml directly.
+include: project.yml
+
+settings:
+  base:
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    OTHER_SWIFT_FLAGS: '$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS'
+    # Device and simulator libraries are not interchangeable, even on arm64.
+    'CN_RUST_LIB_DIR[sdk=iphoneos*]': '$(SRCROOT)/../../target/aarch64-apple-ios/debug'
+    'CN_RUST_LIB_DIR[sdk=iphonesimulator*]': '$(SRCROOT)/../../target/aarch64-apple-ios-sim/debug'
+    'CN_RUST_LIB_DIR[sdk=macosx*]': '$(SRCROOT)/../../target/aarch64-apple-darwin/debug'
+
+# GitHub also checks Direct Edition with a separate, script-free Rust build.
+targetTemplates:
+  DirectMac:
+    settings:
+      base:
+        OTHER_SWIFT_FLAGS: ""
+
+targets:
+  MacEditorTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/EditorTests/EndfieldCronTests.swift]
+    dependencies:
+      - target: ClashNext-macOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.mac-editor-tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/ClashNext-macOS.app/Contents/MacOS/ClashNext-macOS
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  ClashNext-macOS:
+    test:
+      targets: [MacEditorTests]
