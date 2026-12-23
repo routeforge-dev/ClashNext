@@ -34,8 +34,6 @@ ClashNext 使用 Rust 共享路由核心，并为 Apple 和 Android 提供原生
 | --- | --- |
 | [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
 
-设计稿: [浅色](docs/screenshots/v4-desktop-light.png) · [深色](docs/screenshots/v4-desktop-dark.png)
-
 ## 使用命令行
 
 有 `cn` 可执行文件后，可用本地配置运行以下命令：
@@ -82,20 +80,6 @@ cn sync pull --output profile.yaml --target https://sync.example.org/vault --pas
 | iPhone | Android |
 | --- | --- |
 | [![ios](docs/screenshots/native-ios.png)](docs/screenshots/native-ios.png) | [![android](docs/screenshots/native-android.png)](docs/screenshots/native-android.png) |
-
-设计稿: [浅色](docs/screenshots/v4-mobile-light.png) · [深色](docs/screenshots/v4-mobile-dark.png)
-
-### TUI 预览
-
-[![TUI 概念图，展示流量、路由检查、连接表和键盘快捷键](docs/screenshots/tui-preview.png)](docs/screenshots/tui-preview.png)
-
-### CUI 预览
-
-[![CUI 概念图，展示交互式节点选择器的模糊搜索和延迟](docs/screenshots/cui-preview.png)](docs/screenshots/cui-preview.png)
-
-### CLI 预览
-
-[![CLI 概念图，展示命令行从 YAML 配置和 CNRB 索引读取规则并输出 JSON](docs/screenshots/cli-preview.png)](docs/screenshots/cli-preview.png)
 
 ### 原生客户端验证
 
