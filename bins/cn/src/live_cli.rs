@@ -1,9 +1,11 @@
 use crate::{load_ir, load_root_store, profile_bytes, read_profile, Format};
 use clap::ValueEnum;
+use cn_client::DailyTraffic;
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_rules::Query;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -801,6 +803,10 @@ pub(crate) fn block_on_cli<F: std::future::Future>(fut: F) -> Result<F::Output, 
 }
 
 pub(crate) fn format_bytes(bytes: u64) -> String {
+    format_total(bytes.into())
+}
+
+pub(crate) fn format_total(bytes: u128) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -830,6 +836,212 @@ pub(crate) fn format_age_ms(age_ms: u64) -> String {
     } else {
         format!("{}h{}m", age_ms / 3_600_000, (age_ms % 3_600_000) / 60_000)
     }
+}
+
+pub(crate) const UNSAMPLED: &str = "未采样";
+
+pub(crate) fn success_rate(ppm: Option<u32>) -> String {
+    ppm.filter(|&v| v <= 1_000_000)
+        .map(|v| format!("{:.1}%", f64::from(v) / 10_000.0))
+        .unwrap_or_else(|| UNSAMPLED.into())
+}
+
+pub(crate) fn optional_count(n: Option<u64>) -> String {
+    n.map_or_else(|| UNSAMPLED.into(), |n| n.to_string())
+}
+
+pub(crate) fn exit_state(node: &Value, now: u64) -> &'static str {
+    let obs = &node["exit_observation"];
+    if node["exit_failed_unix_ms"].is_u64() {
+        return "核验失败";
+    }
+    // Some controllers also publish explicit verification state and expiry.
+    let status = node["exit_status"].as_str().or_else(|| obs["status"].as_str());
+    match status {
+        Some("expired" | "stale" | "已过期") => return "已过期",
+        Some("failed" | "error" | "核验失败") => return "核验失败",
+        Some("unverified" | "未核验") => return "未核验",
+        _ => {}
+    }
+    if [&node["exit_error"], &obs["error"]].iter().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())) {
+        return "核验失败";
+    }
+    if obs["expires_unix_ms"].as_u64().is_some_and(|t| now >= t) {
+        return "已过期";
+    }
+    if matches!(status, Some("verified" | "valid" | "已核验")) {
+        return "已核验";
+    }
+    if obs.is_null() {
+        return "未核验";
+    }
+    if obs["exit_ip"].as_str().is_some_and(|ip| !ip.trim().is_empty()) {
+        if obs["expires_unix_ms"].is_u64() {
+            return "已核验";
+        }
+        if let Some(t) = obs["observed_unix_ms"].as_u64().filter(|&t| t > 0 && t <= now) {
+            return if now - t > 86_400_000 { "已过期" } else { "已核验" };
+        }
+    }
+    UNSAMPLED
+}
+
+pub(crate) fn share(count: u128, total: u128) -> String {
+    if total == 0 {
+        return "—".into();
+    }
+    format!("{:.1}%", 100.0 * count as f64 / total as f64)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Breakdown {
+    Policy,
+    Node,
+    Exit,
+}
+
+impl Breakdown {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Policy => "今日按策略",
+            Self::Node => "今日按实际节点",
+            Self::Exit => "今日按实测出口",
+        }
+    }
+
+    pub(crate) fn rows(self, daily: &DailyTraffic) -> Vec<(&str, u128, Option<&str>)> {
+        let mut sums = BTreeMap::new();
+        for r in &daily.routes {
+            let bytes = u128::from(r.uploaded) + u128::from(r.downloaded);
+            if bytes == 0 {
+                continue;
+            }
+            let label = match self {
+                Self::Policy => r.policy.as_deref().unwrap_or("其他策略"),
+                Self::Node => r.node.as_deref().unwrap_or("其他节点"),
+                Self::Exit => r.country_code.as_deref().unwrap_or("出口未确认"),
+            };
+            // Only tint a node by country if every byte was observed in that country.
+            let country = r.country_code.as_deref();
+            let (sum, known) = sums.entry(label).or_insert((0u128, country));
+            *sum += bytes;
+            if *known != country {
+                *known = None;
+            }
+        }
+        let mut rows: Vec<_> = sums.into_iter().map(|(name, (n, cc))| (name, n, cc)).collect();
+        rows.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
+        rows
+    }
+}
+
+pub(crate) fn daily_summary(daily: Option<&DailyTraffic>) -> String {
+    match daily {
+        Some(d) => format!("今日流量 ↑{} ↓{}", format_bytes(d.uploaded), format_bytes(d.downloaded)),
+        None => format!("今日流量 {UNSAMPLED}"),
+    }
+}
+
+pub(crate) fn daily_window(d: &DailyTraffic) -> String {
+    let start = i64::try_from(d.from_unix_ms).ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .unwrap_or_else(|| UNSAMPLED.into());
+    format!("{} {start} 起 │ 上传+下载 {}", d.date, format_total(u128::from(d.uploaded) + u128::from(d.downloaded)))
+}
+
+pub(crate) fn traffic_chart(d: &DailyTraffic, week: bool) -> Vec<String> {
+    if week {
+        let bytes = |day: &cn_client::TrafficDay| u128::from(day.uploaded) + u128::from(day.downloaded);
+        let peak = d.days.iter().map(bytes).max().unwrap_or(0);
+        let sum = d.days.iter().map(bytes).sum();
+        let mut rows = vec![format!("近 7 天 │ 已记录 {} 天 │ 合计 {}", d.days.len(), format_total(sum))];
+        for day in &d.days {
+            let total = bytes(day);
+            let bars = if peak > 0 { (total * 16).div_ceil(peak) as usize } else { 0 };
+            rows.push(format!("{}  {:>10}  {}", day.date, format_total(total), "█".repeat(bars)));
+        }
+        return rows;
+    }
+    let hours = d.hourly.map(|h| u128::from(h.uploaded) + u128::from(h.downloaded));
+    let peak = hours.iter().copied().max().unwrap_or(0);
+    let mut rows = vec!["今日每小时 │ 上传+下载".to_string()];
+    if peak > 0 {
+        let bars: String = hours.iter().map(|&n| {
+            ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(n * 8).div_ceil(peak) as usize]
+        }).collect();
+        let hour = hours.iter().position(|&n| n == peak).unwrap();
+        rows.push(format!("00 {bars} 23"));
+        rows.push(format!("峰值 {hour:02}:00 │ {}", format_total(peak)));
+    } else {
+        rows.push("今日暂无流量".into());
+    }
+    rows
+}
+
+pub(crate) type DnsCounts = BTreeMap<String, BTreeMap<String, u64>>;
+
+pub(crate) struct DnsReport {
+    pub table: Vec<String>,
+    pub legend: Vec<String>,
+    pub results: [Option<u128>; 6],
+}
+
+pub(crate) fn dns_report(counts: Option<&DnsCounts>, cache: Option<u64>, cols: usize) -> DnsReport {
+    let mut table = vec![format!("DNS 缓存条目 {}", optional_count(cache))];
+    let mut results = [None; 6];
+    let mut legend = Vec::new();
+    let Some(counts) = counts else {
+        table.push(format!("今日 DNS {UNSAMPLED}"));
+        return DnsReport { table, legend, results };
+    };
+    let columns = ["fake_ip", "cache", "upstream", "local", "blocked", "failed"];
+    let titles = ["Fake IP", "缓存", "上游", "本地", "拦截", "失败"];
+    let digits = counts.values().flat_map(|row| row.values()).max()
+        .map_or(1, |n| n.checked_ilog10().unwrap_or(0) as usize + 1);
+    let width = (digits + 2).max(6);
+    let narrow = cols < 11 + width * 7;
+    if !narrow {
+        let mut header = format!("路由   {:>w$}", titles[0], w = width + 3);
+        for title in titles[1..].iter().chain(["合计"].iter()) {
+            header.push_str(&format!("{:>w$}", title, w = width - 2));
+        }
+        table.push(header);
+    }
+    for (key, label) in [("proxy", "代理   "), ("direct", "直连   "), ("tailnet", "Tailnet")] {
+        let mut row = label.to_string();
+        let mut sum = None;
+        for (i, col) in columns.iter().enumerate() {
+            let value = counts.get(key).and_then(|r| r.get(*col)).copied();
+            if let Some(n) = value {
+                *results[i].get_or_insert(0u128) += u128::from(n);
+                *sum.get_or_insert(0u128) += u128::from(n);
+            }
+            let cell = value.map_or_else(|| "—".into(), |n| n.to_string());
+            if narrow {
+                table.push(format!("{label} {} {cell}", titles[i]));
+            } else {
+                let w = if i == 0 { width + 3 } else { width };
+                row.push_str(&format!("{cell:>w$}"));
+            }
+        }
+        let subtotal = sum.map_or_else(|| "—".into(), |n| n.to_string());
+        if narrow {
+            row.push_str(&format!(" 合计 {subtotal}"));
+        } else {
+            row.push_str(&format!("{subtotal:>width$}"));
+        }
+        table.push(row);
+    }
+    let total = results.iter().flatten().sum();
+    table.push(format!("今日 DNS {total} 次 │ 每次只计最终结果 │ — 不适用"));
+    for (label, sum) in titles.into_iter().zip(results) {
+        if let Some(n) = sum {
+            let title = if label == "缓存" { "缓存命中率" } else { label };
+            legend.push(format!("{title} {} │ {n} 次", share(n, total)));
+        }
+    }
+    DnsReport { table, legend, results }
 }
 
 fn opt_ms(v: &Value) -> String {
@@ -1087,7 +1299,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
 
 pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
-    let snap = block_on_cli(client.snapshot())??;
+    let mut snap = block_on_cli(client.snapshot())??;
     if args.json {
         return Ok(Some(snap));
     }
@@ -1129,11 +1341,20 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     };
 
     let mut buf = String::new();
-    use std::io::IsTerminal;
-    let interactive = std::io::stdout().is_terminal();
-    if interactive && std::env::var_os("NO_COLOR").is_none() && std::env::var("TERM").as_deref() != Ok("dumb") {
-        buf.push_str("\x1b[1;38;5;233;48;5;184m // CLASHNEXT \x1b[0m  Runtime Status [OBSERVED / 已观测]\n");
-    } else {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use crate::tui::terminal_ui::Palette;
+        use crossterm::style::{Color, Stylize};
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() {
+            if let Some(p) = Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue) {
+                let brand = " // CLASHNEXT ".with(p.command_text).on(p.command).bold();
+                let page = " [STATUS] ".with(p.signal_text).on(p.signal).bold();
+                buf.push_str(&format!("{brand}{page}  Runtime Status [OBSERVED / 已观测]\n"));
+            }
+        }
+    }
+    if buf.is_empty() {
         buf.push_str("ClashNext Runtime Status [OBSERVED / 已观测]\n");
     }
     buf.push_str(&format!(
@@ -1179,6 +1400,26 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
         counts["rejected_connections"].as_u64().unwrap_or(0),
     ));
 
+    let daily: Option<DailyTraffic> = serde_json::from_value(snap["traffic"]["daily"].take())
+        .map_err(|e| e.to_string())?;
+    buf.push_str(&format!("  {}\n", daily_summary(daily.as_ref())));
+    let dns: Option<DnsCounts> = serde_json::from_value(snap["dns_today"].take())
+        .map_err(|e| e.to_string())?;
+    let report = dns_report(dns.as_ref(), snap["dns_cache_entries"].as_u64(), usize::MAX);
+    for row in report.table.into_iter().chain(report.legend) {
+        buf.push_str(&format!("  {row}\n"));
+    }
+    if let Some(hits) = snap["rule_hits"].as_object() {
+        let total: u128 = hits.values().filter_map(Value::as_u64).map(u128::from).sum();
+        buf.push_str(&format!("  规则命中 {total} 次（本次规则集加载以来）"));
+        if let Some((index, n)) = hits.iter().filter_map(|(i, n)| Some((i.parse::<usize>().ok()?, n.as_u64()?)))
+            .max_by_key(|&(i, n)| (n, std::cmp::Reverse(i))) {
+            buf.push_str(&format!(" │ 最多 No.{:04} {n} 次", index + 1));
+        }
+        buf.push('\n');
+    } else {
+        buf.push_str("  规则命中 未采样\n");
+    }
     if let Some(events) = snap["events"].as_array() {
         if !events.is_empty() {
             buf.push_str("\nRecent Events:\n");
@@ -1726,7 +1967,7 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
         "OK/FAIL",
         "LAST_ERR",
         "AGE",
-        "EXIT_IP / ASN"
+        "SUCCESS_EWMA  DISCONNECTS  EXIT_STATUS  EXIT_IP / ASN"
     ));
 
     if let Some(nodes_map) = snap["nodes"].as_object() {
@@ -1736,11 +1977,13 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
             let hs = opt_ms(&n["handshake_rtt_ms"]);
             let probe = opt_ms(&n["probe_rtt_ms"]);
             let ewma = opt_ms(&n["ewma_rtt_ms"]);
-            let ok_fail = format!(
-                "{}/{}",
-                n["success_count"].as_u64().unwrap_or(0),
-                n["failure_count"].as_u64().unwrap_or(0)
-            );
+            let ok_fail = match (n["success_count"].as_u64(), n["failure_count"].as_u64()) {
+                (Some(ok), Some(fail)) if ok > 0 || fail > 0 => format!("{ok}/{fail}"),
+                _ => UNSAMPLED.into(),
+            };
+            let success = success_rate(n["success_ewma_ppm"].as_u64().and_then(|v| v.try_into().ok()));
+            let drops = optional_count(n["disconnect_count"].as_u64());
+            let verification = exit_state(n, sampled_ms);
             let last_err = n["last_error"].as_str().unwrap_or("-");
             let age = match n["last_sample_unix_ms"].as_u64() {
                 Some(ts) => format_age_ms(sampled_ms.saturating_sub(ts)),
@@ -1767,7 +2010,8 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
 
             buf.push_str(&format!(
                 "{:<18} {:<10} {:<8} {:<9} {:<10} {:<9} {:<9} {:<18} {:<9} {}\n",
-                name, proto, health, hs, probe, ewma, ok_fail, last_err, age, exit_desc
+                name, proto, health, hs, probe, ewma, ok_fail, last_err, age,
+                format_args!("{success:<13} {drops:<12} {verification}  {exit_desc}")
             ));
         }
     }
@@ -1845,6 +2089,7 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
                     || rule.contains(&needle)
                     || net.contains(&needle)
                     || chains.contains(&needle)
+                    || c["selected_node"].as_str().is_some_and(|s| s.to_ascii_lowercase().contains(&needle))
             });
         }
 
@@ -1934,6 +2179,14 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
             buf.push_str(&format!(
                 "{:<6} {:<5} {:<28} {:<18} {:<20} {:<12} {:<12} {:<10} {:<10} {}\n",
                 id, net, dest, rule, chain, up_rate, down_rate, up_tot, down_tot, age
+            ));
+            buf.push_str(&format!(
+                "       选中 {} │ 实际 {} │ 回退 {} │ 实测出口 {} {}\n",
+                c["selected_node"].as_str().unwrap_or(UNSAMPLED),
+                c["chains"][0].as_str().unwrap_or(UNSAMPLED),
+                c["fallback_reason"].as_str().unwrap_or("—"),
+                c["exit_observation"]["exit_ip"].as_str().unwrap_or(UNSAMPLED),
+                c["exit_observation"]["country_code"].as_str().unwrap_or("出口未确认")
             ));
         }
 
@@ -2083,13 +2336,15 @@ fn truncate_cell(text: &str, width: usize) -> String {
 
 pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
     let client = LiveClient::from_args(&args.controller)?;
-    let snap = block_on_cli(client.snapshot())??;
-    let t = &snap["traffic"];
+    let mut snap = block_on_cli(client.snapshot())??;
+    let history_available = snap["capabilities"]["traffic_history"] == true;
+    let t = &mut snap["traffic"];
     let up_bps = t["up_bps"].as_u64().unwrap_or(0);
     let down_bps = t["down_bps"].as_u64().unwrap_or(0);
     let up_tot = t["bytes_uploaded"].as_u64().unwrap_or(0);
     let down_tot = t["bytes_downloaded"].as_u64().unwrap_or(0);
-    let history = t["history"].as_array().cloned().unwrap_or_default();
+    let daily = t["daily"].take();
+    let history = t["history"].as_array().map(Vec::as_slice).unwrap_or_default();
 
     if args.json {
         return Ok(Some(json!({
@@ -2101,6 +2356,7 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
             "bytes_uploaded": up_tot,
             "bytes_downloaded": down_tot,
             "history": history,
+            "daily": daily,
         })));
     }
 
@@ -2146,6 +2402,45 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
         sparkline(&down_series)
     ));
 
+    let daily: Option<DailyTraffic> = serde_json::from_value(daily).map_err(|e| e.to_string())?;
+    buf.push_str(&format!("\n{}\n", daily_summary(daily.as_ref())));
+    if let Some(d) = daily {
+        buf.push_str(&format!("{}\n", daily_window(&d)));
+        if history_available {
+            for week in [false, true] {
+                for row in traffic_chart(&d, week) {
+                    buf.push_str(&format!("  {row}\n"));
+                }
+            }
+        }
+        let total = u128::from(d.uploaded) + u128::from(d.downloaded);
+        if total != 0 {
+            #[cfg(not(target_os = "ios"))]
+            let palette = {
+                use crate::tui::terminal_ui::Palette;
+                use crossterm::style::Color;
+                use std::io::IsTerminal;
+                if std::io::stdout().is_terminal() {
+                    Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue)
+                } else {
+                    None
+                }
+            };
+            for by in [Breakdown::Policy, Breakdown::Node, Breakdown::Exit] {
+                buf.push_str(&format!("{} │ 分母 {total} B\n", by.title()));
+                for (label, n, _country) in by.rows(&d) {
+                    #[cfg(not(target_os = "ios"))]
+                    if let Some(p) = &palette {
+                        use crate::tui::terminal_ui::series;
+                        use crossterm::style::Stylize;
+                        let index = series::breakdown(by, label, _country);
+                        buf.push_str(&format!(" {}", "▪".with(p.data[index])));
+                    }
+                    buf.push_str(&format!("  {}  {}  {label}\n", share(n, total), format_total(n)));
+                }
+            }
+        }
+    }
     if !history.is_empty() {
         buf.push_str("\nRecent Samples:\n");
         buf.push_str(&format!(

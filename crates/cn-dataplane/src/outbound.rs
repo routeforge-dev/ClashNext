@@ -401,6 +401,7 @@ impl Socks5Upstream {
         protector: Option<&SocketProtector>,
         target: TargetAddr<'_>,
         payload: &[u8],
+        record: impl Fn(usize, usize),
     ) -> Result<Vec<u8>, DialFailure> {
         if payload.len() > 65_000 {
             return Err(DialFailure {
@@ -414,6 +415,7 @@ impl Socks5Upstream {
             target_wire,
         } = self.open_udp(server_addr, protector, target).await?;
         Socks5UdpSession::send(&socket, &target_wire, payload).await?;
+        record(payload.len(), 0);
 
         let mut recv_buf = vec![0; UDP_BUFFER_LEN];
         let mut unexpected = [0u8; 1];
@@ -421,7 +423,9 @@ impl Socks5Upstream {
             res = socket.recv(&mut recv_buf) => res.map_err(|_| DialFailure::general())?,
             _ = control.read(&mut unexpected) => return Err(DialFailure::general()),
         };
-        Ok(Socks5UdpSession::reply_payload(&recv_buf[..n], None)?.to_vec())
+        let reply = Socks5UdpSession::reply_payload(&recv_buf[..n], None)?;
+        record(0, reply.len());
+        Ok(reply.to_vec())
     }
 
     pub(crate) async fn open_udp(
@@ -1598,11 +1602,14 @@ impl OutboundTable {
                     probe_rtt_ms: ns.and_then(|s| s.probe_rtt_ms),
                     last_rtt_ms: ns.and_then(|s| s.last_rtt_ms),
                     ewma_rtt_ms: ns.and_then(|s| s.ewma_rtt_ms),
+                    success_ewma_ppm: ns.and_then(|s| s.success_ewma_ppm),
+                    disconnect_count: ns.and_then(|s| s.disconnect_count),
                     last_error: ns
                         .and_then(|s| s.last_error)
                         .map(|e| e.as_str().to_string()),
                     last_sample_unix_ms: ns.and_then(|s| s.last_sample_unix_ms),
                     exit_observation: ns.and_then(|s| s.exit_observation.clone()),
+                    exit_failed_unix_ms: ns.and_then(|s| s.exit_failed_unix_ms),
                     path: None,
                 },
             );

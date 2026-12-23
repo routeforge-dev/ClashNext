@@ -145,9 +145,17 @@ pub struct CompiledPolicy {
     pub outbounds: Arc<OutboundTable>,
     can_drop: bool,
     first_domain_drop: Option<usize>,
+    hits: Arc<RwLock<BTreeMap<usize, u64>>>,
 }
 
 impl CompiledPolicy {
+    // A connection racing reload must account against the table it matched.
+    fn record_rule_hit(&self, index: usize) {
+        let mut hits = self.hits.write();
+        let count = hits.entry(index).or_default();
+        *count = count.saturating_add(1);
+    }
+
     fn new(rules: Arc<RuleTable>, outbounds: Arc<OutboundTable>) -> Self {
         let mut can_drop = false;
         let mut first_domain_drop = None;
@@ -173,13 +181,14 @@ impl CompiledPolicy {
             outbounds,
             can_drop,
             first_domain_drop,
+            hits: Arc::default(),
         }
     }
 }
 
 pub(crate) enum UdpDispatch {
     Reply(Vec<u8>),
-    SnellQuic(crate::snell::quic::Route),
+    SnellQuic(crate::snell::quic::Dispatch),
 }
 
 pub(crate) enum UdpFlowTransport {
@@ -270,8 +279,46 @@ enum WireGuardOuterTransport {
 
 pub(crate) struct UdpFlow {
     pub(crate) transport: UdpFlowTransport,
-    pub(crate) node: Option<String>,
+    pub(crate) traffic: UdpTraffic,
     pub(crate) _leases: Vec<NodeLease>,
+}
+
+/// A persistent flow keeps its opening policy and actual outbound across selection changes.
+pub(crate) struct UdpTraffic {
+    telemetry: Arc<Telemetry>,
+    policy: String,
+    node: Option<String>,
+}
+
+impl UdpTraffic {
+    fn new(telemetry: &Arc<Telemetry>, policy: &str, node: Option<&str>) -> Self {
+        Self {
+            telemetry: Arc::clone(telemetry),
+            policy: policy.to_owned(),
+            node: node.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn record(&self, sent: usize, received: usize) {
+        self.telemetry.add_traffic(
+            sent as u64,
+            received as u64,
+            &self.policy,
+            self.node.as_deref().unwrap_or("DIRECT"),
+        );
+    }
+
+    pub(crate) fn failure(&self, kind: FailureKind) {
+        if let Some(node) = &self.node {
+            self.telemetry.record_node_failure(node, kind);
+        }
+    }
+
+    pub(crate) fn success(&self, rtt: Duration) {
+        if let Some(node) = &self.node {
+            let _lease = self.telemetry.record_node_success(node, rtt);
+        }
+    }
 }
 
 pub(crate) fn udp_target(host: &Host, port: u16) -> TargetAddr<'_> {
@@ -1456,6 +1503,7 @@ impl ProxyRuntime {
                 outbounds: Arc::new(outbounds),
                 can_drop: policy.can_drop,
                 first_domain_drop: policy.first_domain_drop,
+                hits: Arc::clone(&policy.hits),
             }));
         }
         self.telemetry
@@ -1497,6 +1545,11 @@ impl ProxyRuntime {
         system_active: bool,
     ) {
         *self.host_takeover.write() = (tun_allowed, system_proxy, system_active && system_proxy);
+    }
+
+    /// Restore and checkpoint aggregate traffic in a caller-owned private directory.
+    pub fn enable_traffic_history(&self, dir: &Path) -> io::Result<()> {
+        self.telemetry.enable_history(dir)
     }
 
     pub fn snapshot_v2_typed(&self, tun_active: bool) -> cn_client::RuntimeSnapshotV2 {
@@ -1556,6 +1609,9 @@ impl ProxyRuntime {
                 rule_index: c.rule_index,
                 rule_kind: c.rule_kind,
                 dns_status: c.dns_status,
+                selected_node: c.selected_node,
+                fallback_reason: c.fallback_reason,
+                exit_observation: c.exit_observation,
                 chains: c.chains,
                 upload: c.upload,
                 download: c.download,
@@ -1574,6 +1630,18 @@ impl ProxyRuntime {
             .collect();
 
         let requests_enabled = self.telemetry.request_log_enabled();
+        let rule_hits = policy.hits.read().clone();
+        let mut rule_kinds = BTreeMap::new();
+        let mut rule_targets = BTreeMap::new();
+        let mut entries = policy.rules.rule_targets().enumerate();
+        let mut start = 0;
+        for &i in rule_hits.keys() {
+            if let Some((_, (kind, target))) = entries.nth(i - start) {
+                rule_kinds.insert(i, cn_client::rule_type_slug(kind));
+                rule_targets.insert(i, target.to_owned());
+                start = i + 1;
+            }
+        }
         cn_client::RuntimeSnapshotV2 {
             capabilities: cn_client::Capabilities {
                 requests: requests_enabled,
@@ -1611,12 +1679,18 @@ impl ProxyRuntime {
                 kill_switch: self.kill_switch_enabled(),
                 kill_switch_tripped: self.kill_switch_tripped(),
             },
+            dns_today: dns_opt.as_ref().map(|dns| dns.daily_counts()),
+            dns_cache_entries: dns_opt.as_ref().map(|dns| dns.cache_entry_count()),
+            rule_hits,
+            rule_kinds,
+            rule_targets,
             traffic: cn_client::TrafficSnapshotV2 {
                 up_bps: traffic_win.up_bps,
                 down_bps: traffic_win.down_bps,
                 bytes_uploaded: snap.bytes_uploaded,
                 bytes_downloaded: snap.bytes_downloaded,
                 history,
+                daily: Some(self.telemetry.daily_traffic()),
             },
             counts: cn_client::CountsSnapshotV2 {
                 active_connections: snap.active_connections,
@@ -2159,6 +2233,7 @@ impl ProxyRuntime {
                     self.telemetry.record_rejected();
                     return Err(Reply::NotAllowed);
                 };
+                policy.record_rule_hit(rule_idx);
                 let kind_name = cn_client::rule_type_slug(rule_kind);
                 let label = format!("{kind_name}[{rule_idx}]");
                 (target, label, Some(rule_idx), Some(kind_name))
@@ -3125,11 +3200,11 @@ impl ProxyRuntime {
             }
         }
 
-        let Decision::Matched { target, .. } = decision else {
+        let Decision::Matched { index, target, .. } = decision else {
             self.telemetry.record_rejected();
             return Err(Reply::NotAllowed);
         };
-
+        policy.record_rule_hit(index);
         Ok((effective_host, destination, target))
     }
 
@@ -3227,7 +3302,7 @@ impl ProxyRuntime {
                                 self.telemetry.record_direct();
                                 return Ok(UdpFlow {
                                     transport: UdpFlowTransport::Direct(socket),
-                                    node: None,
+                                    traffic: UdpTraffic::new(&self.telemetry, target, None),
                                     _leases: Vec::new(),
                                 });
                             }
@@ -3253,7 +3328,7 @@ impl ProxyRuntime {
                                     host,
                                     port,
                                 },
-                                node: Some(node.to_owned()),
+                                traffic: UdpTraffic::new(&self.telemetry, target, Some(node)),
                                 _leases: Vec::new(),
                             });
                         }
@@ -3281,7 +3356,7 @@ impl ProxyRuntime {
                     leases.push(self.telemetry.record_node_success(node, started.elapsed()));
                     return Ok(UdpFlow {
                         transport,
-                        node: Some(node.to_owned()),
+                        traffic: UdpTraffic::new(&self.telemetry, target, Some(node)),
                         _leases: leases,
                     });
                 }
@@ -3303,22 +3378,6 @@ impl ProxyRuntime {
         Err(last_failure)
     }
 
-    pub(crate) fn record_udp_flow_traffic(&self, sent: usize, received: usize) {
-        self.telemetry.add_traffic(sent as u64, received as u64);
-    }
-
-    pub(crate) fn record_udp_flow_failure(&self, node: Option<&str>, kind: FailureKind) {
-        if let Some(node) = node {
-            self.telemetry.record_node_failure(node, kind);
-        }
-    }
-
-    pub(crate) fn record_udp_exchange_success(&self, node: Option<&str>, rtt: Duration) {
-        if let Some(node) = node {
-            let _lease = self.telemetry.record_node_success(node, rtt);
-        }
-    }
-
     pub(crate) async fn exchange_udp_datagram(
         &self,
         request: Request,
@@ -3331,14 +3390,10 @@ impl ProxyRuntime {
             .await?
         {
             UdpDispatch::Reply(bytes) => Ok(bytes),
-            UdpDispatch::SnellQuic(route) => timeout(deadline, async {
-                let session = route.open().await?;
-                session.send(payload).await?;
-                session.recv().await
-            })
-            .await
-            .map_err(|_| Reply::GeneralFailure)?
-            .map_err(|error| error.reply),
+            UdpDispatch::SnellQuic(dispatch) => timeout(deadline, dispatch.exchange(payload))
+                .await
+                .map_err(|_| Reply::GeneralFailure)?
+                .map_err(|error| error.reply),
         }
     }
 
@@ -3381,6 +3436,11 @@ impl ProxyRuntime {
                 last_failure = Reply::CommandNotSupported;
                 continue;
             }
+            let snell_dispatch = |route| {
+                UdpDispatch::SnellQuic(crate::snell::quic::Dispatch::new(route, payload, || {
+                    UdpTraffic::new(&self.telemetry, target, Some(node_name))
+                }))
+            };
             match action {
                 RouteAction::Reject | RouteAction::RejectDrop => {
                     self.telemetry.record_rejected();
@@ -3393,9 +3453,11 @@ impl ProxyRuntime {
                     let protector = self.socket_protector();
                     let direct_res = timeout(deadline, async {
                         let sock = connect_udp(remote, protector.as_ref()).await?;
-                        sock.send(payload).await?;
+                        let sent = sock.send(payload).await?;
+                        self.telemetry.add_traffic(sent as u64, 0, target, "DIRECT");
                         let mut buf = vec![0u8; 65_535];
                         let n = sock.recv(&mut buf).await?;
+                        self.telemetry.add_traffic(0, n as u64, target, "DIRECT");
                         buf.truncate(n);
                         Ok::<Vec<u8>, io::Error>(buf)
                     })
@@ -3403,8 +3465,6 @@ impl ProxyRuntime {
                     match direct_res {
                         Ok(Ok(reply_bytes)) => {
                             self.telemetry.record_direct();
-                            self.telemetry
-                                .add_traffic(payload.len() as u64, reply_bytes.len() as u64);
                             return Ok(UdpDispatch::Reply(reply_bytes));
                         }
                         Ok(Err(err)) => {
@@ -3417,118 +3477,10 @@ impl ProxyRuntime {
                         }
                     }
                 }
+                #[cfg(feature = "direct_edition")]
                 RouteAction::Socks5(u) => {
-                    #[cfg(feature = "direct_edition")]
                     if let Some(quic) = &u.snell_quic {
-                        return quic
-                            .route(target_addr)
-                            .map(UdpDispatch::SnellQuic)
-                            .map_err(|err| err.reply);
-                    }
-                    let started = Instant::now();
-                    let exchange = async {
-                        #[cfg(feature = "direct_edition")]
-                        if let Some((ss, alive)) = u.udp_ingress() {
-                            return crate::bridge::while_worker_alive(alive, async {
-                                let ss_addr =
-                                    ss.direct_endpoint().ok_or_else(DialFailure::protocol)?;
-                                let remote = self
-                                    .resolve_ip_tunnel_target(target_addr, destination)
-                                    .await?;
-                                let numeric = TargetAddr {
-                                    host: TargetHost::Ip(remote.ip()),
-                                    port: remote.port(),
-                                };
-                                ss.exchange_udp_verified(ss_addr, None, numeric, payload)
-                                    .await
-                            })
-                            .await;
-                        }
-                        let server_addr =
-                            self.resolve_direct_upstream(u.upstream_endpoint()).await?;
-                        let protector = self.socket_protector();
-                        u.exchange_udp(server_addr, protector.as_ref(), target_addr, payload)
-                            .await
-                    };
-                    match timeout(deadline, exchange).await {
-                        Ok(Ok(reply_bytes)) => {
-                            self.telemetry.record_proxied();
-                            let _lease = self
-                                .telemetry
-                                .record_node_success(node_name, started.elapsed());
-                            self.telemetry
-                                .add_traffic(payload.len() as u64, reply_bytes.len() as u64);
-                            return Ok(UdpDispatch::Reply(reply_bytes));
-                        }
-                        Ok(Err(DialFailure { reply, kind })) => {
-                            self.telemetry.record_node_failure(node_name, kind);
-                            last_failure = reply;
-                        }
-                        Err(_) => {
-                            self.telemetry
-                                .record_node_failure(node_name, FailureKind::TimedOut);
-                            last_failure = Reply::GeneralFailure;
-                        }
-                    }
-                }
-                RouteAction::Shadowsocks(u) => {
-                    let started = Instant::now();
-                    let fut = async {
-                        let server_addr =
-                            self.resolve_direct_upstream(u.upstream_endpoint()).await?;
-                        let protector = self.socket_protector();
-                        u.exchange_udp(server_addr, protector.as_ref(), target_addr, payload)
-                            .await
-                    };
-                    match timeout(deadline, fut).await {
-                        Ok(Ok(reply_bytes)) => {
-                            self.telemetry.record_proxied();
-                            let _lease = self
-                                .telemetry
-                                .record_node_success(node_name, started.elapsed());
-                            self.telemetry
-                                .add_traffic(payload.len() as u64, reply_bytes.len() as u64);
-                            return Ok(UdpDispatch::Reply(reply_bytes));
-                        }
-                        Ok(Err(DialFailure { reply, kind })) => {
-                            self.telemetry.record_node_failure(node_name, kind);
-                            last_failure = reply;
-                        }
-                        Err(_) => {
-                            self.telemetry
-                                .record_node_failure(node_name, FailureKind::TimedOut);
-                            last_failure = Reply::GeneralFailure;
-                        }
-                    }
-                }
-                RouteAction::Trojan(u) => {
-                    let started = Instant::now();
-                    let fut = async {
-                        let (transport, _, _leases) = self
-                            .open_endpoint_transport(&policy, u.upstream_endpoint(), 1, false)
-                            .await?;
-                        u.exchange_udp_over_stream(transport, target_addr, payload)
-                            .await
-                    };
-                    match timeout(deadline, fut).await {
-                        Ok(Ok(reply_bytes)) => {
-                            self.telemetry.record_proxied();
-                            let _lease = self
-                                .telemetry
-                                .record_node_success(node_name, started.elapsed());
-                            self.telemetry
-                                .add_traffic(payload.len() as u64, reply_bytes.len() as u64);
-                            return Ok(UdpDispatch::Reply(reply_bytes));
-                        }
-                        Ok(Err(DialFailure { reply, kind })) => {
-                            self.telemetry.record_node_failure(node_name, kind);
-                            last_failure = reply;
-                        }
-                        Err(_) => {
-                            self.telemetry
-                                .record_node_failure(node_name, FailureKind::TimedOut);
-                            last_failure = Reply::GeneralFailure;
-                        }
+                        return quic.route(target_addr).map(snell_dispatch).map_err(|err| err.reply);
                     }
                 }
                 RouteAction::Snell(u) if u.is_quic() => {
@@ -3542,7 +3494,7 @@ impl ProxyRuntime {
                     };
                     return u
                         .quic_route(peer, self.socket_protector(), target_addr)
-                        .map(UdpDispatch::SnellQuic)
+                        .map(snell_dispatch)
                         .map_err(|err| {
                             self.telemetry.record_node_failure(node_name, err.kind);
                             err.reply
@@ -3554,46 +3506,99 @@ impl ProxyRuntime {
                 | RouteAction::ShadowTls(_)
                 | RouteAction::Ssh(_) => {
                     last_failure = Reply::CommandNotSupported;
+                    continue;
                 }
-                _ => {
-                    let started = Instant::now();
-                    let exchange = async {
+                _ => {}
+            }
+
+            // Charge each successful payload I/O to the candidate that actually performed it,
+            // even if waiting for its reply times out and a later candidate is used.
+            let started = Instant::now();
+            let record = |sent: usize, received: usize| {
+                self.telemetry
+                    .add_traffic(sent as u64, received as u64, target, node_name);
+            };
+            let exchange = async {
+                match action {
+                    RouteAction::Socks5(u) => {
+                        #[cfg(feature = "direct_edition")]
+                        if let Some((ss, alive)) = u.udp_ingress() {
+                            return crate::bridge::while_worker_alive(alive, async {
+                                let ss_addr =
+                                    ss.direct_endpoint().ok_or_else(DialFailure::protocol)?;
+                                let remote = self
+                                    .resolve_ip_tunnel_target(target_addr, destination)
+                                    .await?;
+                                let numeric = TargetAddr {
+                                    host: TargetHost::Ip(remote.ip()),
+                                    port: remote.port(),
+                                };
+                                ss.exchange_udp_verified(ss_addr, None, numeric, payload, record)
+                                    .await
+                            })
+                            .await;
+                        }
+                        let server_addr =
+                            self.resolve_direct_upstream(u.upstream_endpoint()).await?;
+                        let protector = self.socket_protector();
+                        u.exchange_udp(server_addr, protector.as_ref(), target_addr, payload, record)
+                            .await
+                    }
+                    RouteAction::Shadowsocks(u) => {
+                        let server_addr =
+                            self.resolve_direct_upstream(u.upstream_endpoint()).await?;
+                        let protector = self.socket_protector();
+                        u.exchange_udp(server_addr, protector.as_ref(), target_addr, payload, record)
+                            .await
+                    }
+                    RouteAction::Trojan(u) => {
+                        let (transport, _, _leases) = self
+                            .open_endpoint_transport(&policy, u.upstream_endpoint(), 1, false)
+                            .await?;
+                        u.exchange_udp_over_stream(transport, target_addr, payload, record)
+                            .await
+                    }
+                    _ => {
                         let (transport, _leases) = self
                             .open_udp_proxy_transport(&policy, action, target_addr, destination, 1)
                             .await?;
-                        match transport {
+                        let reply = match transport {
                             UdpFlowTransport::Tunnel(session) => {
                                 send_tunnel_datagram(&session, payload).await?;
+                                record(payload.len(), 0);
                                 let mut buf = vec![0; 65_535];
-                                let n =
-                                    session.recv(&mut buf).await.map_err(transport_io_failure)?;
+                                let n = session.recv(&mut buf).await.map_err(transport_io_failure)?;
                                 buf.truncate(n);
-                                Ok(buf)
+                                buf
                             }
                             UdpFlowTransport::Proxy(session) => {
                                 session.send(payload).await?;
-                                session.recv().await
+                                record(payload.len(), 0);
+                                session.recv().await?
                             }
                             _ => unreachable!(),
-                        }
-                    };
-                    match timeout(deadline, exchange).await {
-                        Ok(Ok(reply_bytes)) => {
-                            self.telemetry.record_proxied();
-                            self.record_udp_exchange_success(Some(node_name), started.elapsed());
-                            self.record_udp_flow_traffic(payload.len(), reply_bytes.len());
-                            return Ok(UdpDispatch::Reply(reply_bytes));
-                        }
-                        Ok(Err(DialFailure { reply, kind })) => {
-                            self.telemetry.record_node_failure(node_name, kind);
-                            last_failure = reply;
-                        }
-                        Err(_) => {
-                            self.telemetry
-                                .record_node_failure(node_name, FailureKind::TimedOut);
-                            last_failure = Reply::GeneralFailure;
-                        }
+                        };
+                        record(0, reply.len());
+                        Ok(reply)
                     }
+                }
+            };
+            match timeout(deadline, exchange).await {
+                Ok(Ok(reply_bytes)) => {
+                    self.telemetry.record_proxied();
+                    let _lease = self
+                        .telemetry
+                        .record_node_success(node_name, started.elapsed());
+                    return Ok(UdpDispatch::Reply(reply_bytes));
+                }
+                Ok(Err(DialFailure { reply, kind })) => {
+                    self.telemetry.record_node_failure(node_name, kind);
+                    last_failure = reply;
+                }
+                Err(_) => {
+                    self.telemetry
+                        .record_node_failure(node_name, FailureKind::TimedOut);
+                    last_failure = Reply::GeneralFailure;
                 }
             }
             #[cfg(feature = "direct_edition")]

@@ -52,7 +52,7 @@ struct RequestCapturePlane: View {
 }
 
 @MainActor
-private struct RecentRequests: View {
+struct RecentRequests: View {
     let rows: [RequestSummaryV2]
     @State private var filter = RequestFilter()
     @State private var expanded: UInt64?

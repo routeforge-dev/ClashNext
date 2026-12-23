@@ -4,6 +4,7 @@ use crate::{
     bootstrap::{bind_protected_udp, SocketProtector},
     outbound::{DialFailure, TargetAddr, TargetHost},
     protocols::bind_udp_matching,
+    runtime::UdpTraffic,
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use ring::{
@@ -243,6 +244,32 @@ impl Session {
     }
 }
 
+/// Only an Initial can open a new flow. Continuations reuse the original flow's
+/// counters, so they need neither a copy of the labels nor a telemetry handle.
+pub(crate) struct Dispatch {
+    route: Route,
+    initial: Option<UdpTraffic>,
+}
+
+impl Dispatch {
+    pub(crate) fn new(route: Route, payload: &[u8], traffic: impl FnOnce() -> UdpTraffic) -> Self {
+        Self {
+            route,
+            initial: is_initial(payload).then(traffic),
+        }
+    }
+
+    pub(crate) async fn exchange(self, data: &[u8]) -> Result<Vec<u8>, DialFailure> {
+        let traffic = self.initial.ok_or_else(DialFailure::protocol)?;
+        let session = self.route.open().await?;
+        session.send(data).await?;
+        traffic.record(data.len(), 0);
+        let reply = session.recv().await?;
+        traffic.record(0, reply.len());
+        Ok(reply)
+    }
+}
+
 struct Flow {
     client: SocketAddr,
     header: Vec<u8>,
@@ -264,9 +291,10 @@ impl Association {
         relay: &Arc<UdpSocket>,
         client: SocketAddr,
         header: Vec<u8>,
-        route: Route,
+        dispatch: Dispatch,
         data: &[u8],
     ) {
+        let Dispatch { route, initial } = dispatch;
         while self.tasks.try_join_next().is_some() {}
         self.flows.retain(|flow| !flow.upload.is_closed());
         if let Some(flow) = self.flows.iter().find(|flow| {
@@ -276,10 +304,13 @@ impl Association {
                 && flow.route.server == route.server
                 && Arc::ptr_eq(&flow.route.psk, &route.psk)
         }) {
-            let _ = flow.upload.try_send(data.to_vec());
+            if let Ok(permit) = flow.upload.try_reserve() {
+                permit.send(data.to_vec());
+            }
             return;
         }
-        if self.flows.len() >= 16 || !is_initial(data) {
+        let Some(traffic) = initial else { return };
+        if self.flows.len() >= 16 {
             return;
         }
         let Ok(session) = route.open().await else {
@@ -288,6 +319,7 @@ impl Association {
         if session.send(data).await.is_err() {
             return;
         }
+        traffic.record(data.len(), 0);
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(8);
         self.flows.push(Flow {
             client,
@@ -303,9 +335,11 @@ impl Association {
                     next = rx.recv() => {
                         let Some(next) = next else { break; };
                         if session.send(&next).await.is_err() { break; }
+                        traffic.record(next.len(), 0);
                     }
                     reply = session.recv() => {
                         let Ok(reply) = reply else { break; };
+                        traffic.record(0, reply.len());
                         let mut frame = header.clone();
                         frame.extend_from_slice(&reply);
                         if relay.send_to(&frame, client).await.is_err() { break; }

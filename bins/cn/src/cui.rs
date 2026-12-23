@@ -34,7 +34,8 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, exit_state, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, series, truncate_to_cols, Sample};
     use cn_client::{GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, MoveToColumn, MoveUp, Show},
@@ -74,6 +75,7 @@ mod imp {
 
     pub(crate) struct CuiModel {
         pub snapshot: RuntimeSnapshotV2,
+        raw: Value,
         pub endpoint: String,
         pub focus: CuiFocus,
         pub group_query: String,
@@ -84,32 +86,6 @@ mod imp {
         pub candidate_cursor: usize,
         pub status_note: String,
         rule_page: Option<RulePage>,
-    }
-
-    pub(crate) fn truncate_to_cols(text: &str, max_cols: usize) -> String {
-        use ratatui::{style::Style, text::Span};
-        let span = Span::raw(text);
-        let mut out = String::new();
-        let mut left = max_cols;
-        for g in span.styled_graphemes(Style::default()) {
-            if g.symbol.chars().any(char::is_control) {
-                continue;
-            }
-            let width = Span::raw(g.symbol).width();
-            if width > left || left == 0 {
-                break;
-            }
-            left -= width;
-            out.push_str(g.symbol);
-        }
-        out
-    }
-
-    fn field(s: &str, width: usize) -> String {
-        let mut out = truncate_to_cols(s, width);
-        let rest = width.saturating_sub(ratatui::text::Span::raw(out.as_str()).width());
-        out.push_str(&" ".repeat(rest));
-        out
     }
 
     pub(crate) fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
@@ -211,99 +187,33 @@ mod imp {
     }
 
     mod theme {
+        use crate::tui::terminal_ui::Palette;
         use crossterm::style::Color;
-        type Rgb = [u8; 3];
-        const INK: Rgb = [25, 25, 25];
-        const LIGHT: Rgb = [232, 239, 246];
+
+        pub(super) type Theme = Palette<Color>;
 
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub(super) enum Tone {
             Body,
+            Panel,
+            Detail,
             Bar,
             Current,
-            Data(Rgb),
+            Data(usize),
         }
 
-        // Only the small sample marker is tinted. All data text stays high contrast.
-        pub(super) fn region(cc: &str) -> Tone {
-            Tone::Data(match cc {
-                "TW" => [36, 147, 135],
-                "US" => [91, 139, 179],
-                "KR" => [184, 86, 150],
-                "HK" => [213, 121, 61],
-                "JP" => [140, 111, 197],
-                "SG" => [94, 163, 123],
-                _ => [115, 128, 144],
-            })
+        pub(super) fn rgb(r: u8, g: u8, b: u8) -> Color {
+            Color::Rgb { r, g, b }
         }
 
-        fn xterm(i: u8) -> Rgb {
-            if i >= 232 {
-                return [8 + 10 * (i - 232); 3];
-            }
-            let j = usize::from(i - 16);
-            let cube = [0, 95, 135, 175, 215, 255];
-            [cube[j / 36], cube[j / 6 % 6], cube[j % 6]]
-        }
-
-        pub(super) fn color(rgb: Rgb, truecolor: bool) -> Color {
-            let [r, g, b] = rgb;
-            if truecolor {
-                return Color::Rgb { r, g, b };
-            }
-            // Entries 0..15 are user-defined, not stable RGB values.
-            let nearest = (16u8..=255).min_by_key(|&i| {
-                let [x, y, z] = xterm(i);
-                i32::from(x.abs_diff(r)).pow(2)
-                    + i32::from(y.abs_diff(g)).pow(2)
-                    + i32::from(z.abs_diff(b)).pow(2)
-            });
-            Color::AnsiValue(nearest.unwrap_or(16))
-        }
-
-        pub(super) struct Theme {
-            pub(super) enabled: bool,
-            truecolor: bool,
-            light: bool,
-        }
-
-        impl Theme {
-            pub(super) fn detect() -> Self {
-                use std::env;
-                let term = env::var("COLORTERM")
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let bg = env::var("COLORFGBG")
-                    .ok()
-                    .and_then(|s| s.rsplit(';').next()?.trim().parse::<u8>().ok());
-                let light = match bg {
-                    Some(7 | 9..=15) => true,
-                    Some(i @ 16..=255) => {
-                        let [r, g, b] = xterm(i).map(u32::from);
-                        299 * r + 587 * g + 114 * b >= 128_000
-                    }
-                    _ => false,
-                };
-                Self {
-                    enabled: env::var_os("NO_COLOR").is_none(),
-                    truecolor: term.contains("truecolor") || term.contains("24bit"),
-                    light,
-                }
-            }
-
-            pub(super) fn colors(&self, tone: Tone) -> (Color, Color) {
-                let (fg, bg) = if self.light {
-                    (INK, [246, 245, 240])
-                } else {
-                    (LIGHT, [21, 22, 28])
-                };
-                let (fg, bg) = match tone {
-                    Tone::Body => (fg, bg),
-                    Tone::Bar => (LIGHT, [38, 41, 49]),
-                    Tone::Current => (INK, [229, 223, 25]),
-                    Tone::Data(c) => (c, bg),
-                };
-                (color(fg, self.truecolor), color(bg, self.truecolor))
+        pub(super) fn colors(p: &Theme, tone: Tone) -> (Color, Color) {
+            match tone {
+                Tone::Body => (p.text, p.paper),
+                Tone::Panel => (p.text, p.panel),
+                Tone::Detail => (p.muted, p.paper),
+                Tone::Bar => (p.command_text, p.command),
+                Tone::Current => (p.signal_text, p.signal),
+                Tone::Data(i) => (p.data[i], p.paper),
             }
         }
     }
@@ -319,13 +229,14 @@ mod imp {
 
     struct RulePage {
         entries: Vec<String>,
+        len: usize,
         cursor: usize,
     }
 
     impl RulePage {
         fn from_json(raw: &Value) -> Self {
             // Only a complete, ordered array can establish comparison order.
-            let entries = raw["rules"]
+            let entries: Vec<_> = raw["rules"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -344,7 +255,8 @@ mod imp {
                     }
                 })
                 .collect();
-            Self { entries, cursor: 0 }
+            let len = raw["rule_count"].as_u64().map_or(entries.len(), |n| n as usize);
+            Self { entries, len, cursor: 0 }
         }
 
         fn up(&mut self) {
@@ -355,22 +267,8 @@ mod imp {
             self.cursor = self
                 .cursor
                 .saturating_add(1)
-                .min(self.entries.len().saturating_sub(1));
+                .min(self.len.saturating_sub(1));
         }
-    }
-
-    // RTT EWMA and lifetime success/failure counts are NOT EWMA success or drops.
-    // Optional *_rate fields are fractions, *_pct fields are percentages.
-    fn rate(v: &Value, key: &str) -> String {
-        let pct_key = format!("{key}_pct");
-        let pct = v[key]
-            .as_f64()
-            .filter(|r| (0.0..=1.0).contains(r))
-            .map(|r| 100.0 * r)
-            .or_else(|| v[pct_key.as_str()].as_f64());
-        pct.filter(|r| (0.0..=100.0).contains(r))
-            .map(|r| format!("{r:.1}%"))
-            .unwrap_or_else(|| MISSING.into())
     }
 
     fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> (String, String) {
@@ -468,15 +366,32 @@ mod imp {
     fn blank() -> String {
         MISSING.to_owned()
     }
+
+    // Header and data share the exact cell boundaries, including the exit chip.
+    const EXIT_WIDTH: usize = 13;
+    const METRIC_WIDTHS: [usize; 4] = [10, 12, 13, 8];
+
+    fn member_columns(tone: Tone, w: usize, label: &str, metrics: [&str; 4]) -> Row {
+        let name_width = w - EXIT_WIDTH - METRIC_WIDTHS.iter().sum::<usize>();
+        let mut head = Vec::with_capacity(7);
+        head.push((tone, column(label, name_width)));
+        for (text, width) in metrics.into_iter().zip(METRIC_WIDTHS) {
+            head.push((tone, column(text, width)));
+        }
+        head
+    }
+
     impl CuiModel {
         pub(crate) fn new(
-            snapshot: RuntimeSnapshotV2,
+            sample: impl Into<Sample>,
             endpoint: String,
             requested_group: Option<&str>,
         ) -> Result<Self, String> {
+            let Sample { typed: snapshot, raw } = sample.into();
             let initial_group = choose_initial_group(&snapshot, requested_group)?;
             let mut model = Self {
                 snapshot,
+                raw,
                 endpoint,
                 focus: CuiFocus::Candidates,
                 group_query: String::new(),
@@ -486,17 +401,16 @@ mod imp {
                 group_cursor: 0,
                 candidate_cursor: 0,
                 rule_page: None,
-                status_note:
-                    "Type to filter | Tab/←/→ switch pane | ↑/↓ move | t probe | Enter apply | Esc cancel"
-                        .to_owned(),
+                status_note: "输入筛选 │ Ctrl+U 清空 │ Ctrl+T 探测".into(),
             };
             model.sync_cursors_to_current();
             Ok(model)
         }
 
-        pub(crate) fn update_snapshot(&mut self, snap: RuntimeSnapshotV2, note: Option<String>) {
+        fn update_snapshot(&mut self, sample: Sample, note: Option<String>) {
             let current_candidate = self.highlighted_candidate();
-            self.snapshot = snap;
+            self.raw = sample.raw;
+            self.snapshot = sample.typed;
             if !self.snapshot.groups.contains_key(&self.selected_group_name) {
                 if let Ok(fallback) = choose_initial_group(&self.snapshot, None) {
                     self.selected_group_name = fallback;
@@ -704,8 +618,7 @@ mod imp {
                 self.rule_page = if self.rule_page.is_some() {
                     None
                 } else {
-                    let raw = serde_json::to_value(&self.snapshot).unwrap_or_default();
-                    Some(RulePage::from_json(&raw))
+                    Some(RulePage::from_json(&self.raw))
                 };
                 return CuiCommand::None;
             }
@@ -719,7 +632,7 @@ mod imp {
                     KeyCode::Char('p' | 'P') if ctrl => page.up(),
                     KeyCode::Char('n' | 'N') if ctrl => page.down(),
                     KeyCode::Home => page.cursor = 0,
-                    KeyCode::End => page.cursor = page.entries.len().saturating_sub(1),
+                    KeyCode::End => page.cursor = page.len.saturating_sub(1),
                     KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab => self.rule_page = None,
                     _ => {}
                 }
@@ -757,7 +670,7 @@ mod imp {
                     KeyCode::Char('t') | KeyCode::Char('T') => {
                         return self.build_probe_command();
                     }
-                    _ => {}
+                    _ => return CuiCommand::None,
                 }
             }
 
@@ -879,11 +792,10 @@ mod imp {
                     }
                 }
                 CuiFocus::Candidates => {
-                    let cands = self.filtered_candidates();
                     if self.candidate_query.is_empty() {
                         self.align_candidate_cursor_to_now();
                     } else {
-                        self.candidate_cursor = 0.min(cands.len().saturating_sub(1));
+                        self.candidate_cursor = 0;
                     }
                 }
             }
@@ -937,11 +849,15 @@ mod imp {
                     .map(|g| format!("{} -> {}", g.kind, g.now))
                     .unwrap_or_else(blank);
                 let label = format!("{mark}{number} {name} ({detail})");
-                rows.push(row(
-                    if selected { Tone::Current } else { Tone::Body },
-                    &label,
-                    w,
-                ));
+                let tone = if focused { Tone::Current } else { Tone::Body };
+                if w >= 12 {
+                    rows.push(vec![
+                        (Tone::Data(series::policy(name)), "▪ ".into()),
+                        (tone, field(&label, w - 2)),
+                    ]);
+                } else {
+                    rows.push(row(tone, &label, w));
+                }
             }
             if groups.is_empty() && n > 0 {
                 rows.push(row(Tone::Body, "(no matching groups)", w));
@@ -959,14 +875,8 @@ mod imp {
             let node = self.snapshot.nodes.get(member);
             let hs = format_opt_ms(node.and_then(|n| n.handshake_rtt_ms));
             let probe = format_opt_ms(node.and_then(|n| n.probe_rtt_ms));
-            let raw = node
-                .and_then(|n| serde_json::to_value(n).ok())
-                .unwrap_or_default();
-            let (success, drop_rate) = if raw["sample_count"].as_u64() == Some(0) {
-                (blank(), blank())
-            } else {
-                (rate(&raw, "ewma_success_rate"), rate(&raw, "drop_rate"))
-            };
+            let success = success_rate(node.and_then(|n| n.success_ewma_ppm));
+            let drops = optional_count(node.and_then(|n| n.disconnect_count));
             let obs = node.and_then(|n| n.exit_observation.as_ref());
             let cc = obs
                 .and_then(|x| x.country_code.as_deref())
@@ -984,8 +894,10 @@ mod imp {
                 None if obs.is_some_and(|x| !x.exit_ip.trim().is_empty()) => "实测 IP".into(),
                 None => blank(),
             };
+            let verified = exit_state(&self.raw["nodes"][member], self.snapshot.sampled_unix_ms);
             let (detail, address) = if let Some(n) = node {
-                format_node_metrics(n)
+                let (detail, address) = format_node_metrics(n);
+                (detail, format!("{verified} │ {address}"))
             } else if let Some(g) = self.snapshot.groups.get(member) {
                 (format!("[group:{} -> {}]", g.kind, g.now), String::new())
             } else {
@@ -993,15 +905,9 @@ mod imp {
             };
             let mut rows = Vec::new();
             let mut head = if w >= 72 {
-                vec![
-                    (tone, field(&label, w - 56)),
-                    (tone, field(&hs, 10)),
-                    (tone, field(&probe, 12)),
-                    (tone, field(&success, 13)),
-                    (tone, field(&drop_rate, 8)),
-                ]
+                member_columns(tone, w, &label, [&hs, &probe, &success, &drops])
             } else if w >= 34 {
-                row(tone, &label, w - 13)
+                vec![(tone, column(&label, w - EXIT_WIDTH))]
             } else {
                 row(tone, &label, w)
             };
@@ -1009,10 +915,10 @@ mod imp {
                 let chip = if cursor {
                     tone
                 } else {
-                    cc.as_deref().map(theme::region).unwrap_or(tone)
+                    cc.as_deref().map(|cc| Tone::Data(series::region(cc))).unwrap_or(tone)
                 };
                 head.push((chip, field(if cc.is_some() { "■" } else { "" }, 2)));
-                head.push((tone, field(&exit, 11)));
+                head.push((tone, field(&exit, EXIT_WIDTH - 2)));
             }
             rows.push(head);
             if w < 34 {
@@ -1023,13 +929,13 @@ mod imp {
                     format!("握手 RTT {hs}"),
                     format!("端到端 RTT {probe}"),
                     format!("EWMA 成功率 {success}"),
-                    format!("掉线 {drop_rate}"),
+                    format!("掉线次数 {drops}"),
                 ];
                 if w >= 38 {
                     for pair in fields.chunks_exact(2) {
                         let mid = w / 2 + 1;
                         rows.push(vec![
-                            (Tone::Body, field(&pair[0], mid)),
+                            (Tone::Body, column(&pair[0], mid)),
                             (Tone::Body, field(&pair[1], w - mid)),
                         ]);
                     }
@@ -1037,28 +943,29 @@ mod imp {
                     rows.extend(fields.iter().map(|s| row(Tone::Body, s, w)));
                 }
             }
-            if !address.is_empty() {
-                rows.push(row(Tone::Body, &address, w));
+            if let Some(n) = node.filter(|_| w >= 2) {
+                for (index, label) in [(series::verification(verified), &address), (series::protocol(&n.protocol), &detail)] {
+                    rows.push(vec![
+                        (Tone::Data(index), "▪ ".into()),
+                        (Tone::Detail, field(label, w - 2)),
+                    ]);
+                }
+            } else {
+                rows.push(row(Tone::Detail, &detail, w));
             }
-            rows.push(row(Tone::Body, &detail, w));
             rows
         }
 
-        fn member_rows(&self, w: usize, h: usize) -> Vec<Row> {
+        fn member_rows(&self, members: &[String], w: usize, h: usize) -> Vec<Row> {
             let mut rows = Vec::new();
-            let members = self.filtered_candidates();
             if w >= 72 && h > 1 {
-                let mut title = Vec::new();
-                for (s, len) in [
-                    ("成员", w - 56),
-                    ("握手 RTT", 10),
-                    ("端到端 RTT", 12),
-                    ("EWMA 成功率", 13),
-                    ("掉线", 8),
-                    ("出口", 13),
-                ] {
-                    title.push((Tone::Bar, field(s, len)));
-                }
+                let mut title = member_columns(
+                    Tone::Bar,
+                    w,
+                    "成员",
+                    ["握手 RTT", "端到端 RTT", "EWMA 成功率", "掉线/次"],
+                );
+                title.push((Tone::Bar, field("出口", EXIT_WIDTH)));
                 rows.push(title);
             }
             if members.is_empty() && rows.len() < h {
@@ -1086,23 +993,29 @@ mod imp {
             let mut lines = Vec::new();
             if h >= 3 {
                 let title = format!(
-                    "// RULES 规则 {} │ 编号即比对顺序",
+                    "// RULES 规则 {} │ 本次加载以来 │ 编号即比对顺序",
                     self.snapshot.rule_count
                 );
                 lines.push(row(Tone::Bar, &title, w));
             }
-            let n = h.saturating_sub(lines.len() + 1).max(1);
-            if page.entries.is_empty() {
+            if page.entries.is_empty() && self.snapshot.rule_kinds.is_empty() && (h >= 4 || page.len == 0) {
                 lines.push(row(Tone::Body, "规则明细：未采样", w));
-            } else {
-                let start = viewport(page.entries.len(), page.cursor, n);
-                for (i, label) in page.entries.iter().enumerate().skip(start).take(n) {
+            }
+            if page.len > 0 {
+                let n = h.saturating_sub(lines.len() + 1).max(1);
+                let start = viewport(page.len, page.cursor, n);
+                for i in start..(start + n).min(page.len) {
                     let (mark, tone) = if i == page.cursor {
                         (">", Tone::Current)
                     } else {
                         (" ", Tone::Body)
                     };
-                    lines.push(row(tone, &format!("{mark}{:04} │ {label}", i + 1), w));
+                    let detail = rule_line(&self.snapshot, self.raw["rule_hits"].is_object(), i);
+                    let line = match page.entries.get(i) {
+                        Some(label) => format!("{mark}{:04} │ {label} │ {detail}", i + 1),
+                        None => format!("{mark}{:04} │ {detail}", i + 1),
+                    };
+                    lines.push(row(tone, &line, w));
                 }
             }
             if lines.len() < h {
@@ -1139,36 +1052,39 @@ mod imp {
                 );
                 lines.push(row(Tone::Bar, &title, w));
             }
+            let members = self.filtered_candidates();
             if h >= 6 {
-                let lock = if self.filter_locked { " [LOCK]" } else { "" };
-                let query = match self.focus {
-                    CuiFocus::Groups => format!("Search Groups{lock}> {}_", self.group_query),
-                    CuiFocus::Candidates => format!(
-                        "Search '{}' Nodes{lock}> {}_",
-                        truncate_to_cols(&self.selected_group_name, w / 3),
-                        self.candidate_query
-                    ),
+                let lock = if self.filter_locked { "[LOCK] " } else { "" };
+                let prefix = if w < 32 {
+                    "/ ".to_owned()
+                } else if self.focus == CuiFocus::Groups {
+                    format!("Search Groups {lock}> ")
+                } else {
+                    format!("Search '{}' Nodes {lock}> ", truncate_to_cols(&self.selected_group_name, w / 4))
                 };
-                lines.push(row(Tone::Body, &query, w));
+                let available = w.saturating_sub(ratatui::text::Span::raw(prefix.as_str()).width() + 1);
+                let mut query = format!("{prefix}{}_", query_tail(self.active_query(), available));
+                // The focused name gets the full row's remaining space even when
+                // adjacent metric columns constrain its label in the table.
+                if let Some(name) = members.get(self.candidate_cursor).filter(|_| self.focus == CuiFocus::Candidates) {
+                    let used = ratatui::text::Span::raw(query.as_str()).width();
+                    if w > used + 3 {
+                        query.push_str(" │ ");
+                        query.push_str(name);
+                    }
+                }
+                lines.push(row(Tone::Panel, &query, w));
             }
             let budget = h - lines.len() - usize::from(h >= 2) - usize::from(h >= 7);
             if cols >= 100 {
                 let l = (w / 4).min(32);
                 let r = w - l - 3;
-                let left = self.group_rows(l, budget);
-                let right = self.member_rows(r, budget);
-                for i in 0..left.len().max(right.len()) {
-                    let mut pair = left
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| row(Tone::Body, "", l));
+                let mut left = self.group_rows(l, budget).into_iter();
+                let mut right = self.member_rows(&members, r, budget).into_iter();
+                for _ in 0..left.len().max(right.len()) {
+                    let mut pair = left.next().unwrap_or_else(|| row(Tone::Body, "", l));
                     pair.push((Tone::Body, " │ ".to_owned()));
-                    pair.extend(
-                        right
-                            .get(i)
-                            .cloned()
-                            .unwrap_or_else(|| row(Tone::Body, "", r)),
-                    );
+                    pair.extend(right.next().unwrap_or_else(|| row(Tone::Body, "", r)));
                     lines.push(pair);
                 }
             } else {
@@ -1180,22 +1096,22 @@ mod imp {
                 let groups = self.group_rows(w, group_h);
                 let remaining = budget - groups.len();
                 lines.extend(groups);
-                lines.extend(self.member_rows(w, remaining));
+                lines.extend(self.member_rows(&members, w, remaining));
             }
             if h >= 7 {
                 let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
                 lines.push(row(Tone::Bar, &label, w));
             }
             if h >= 2 {
+                let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    80.. => "F2规则 F6临时模式 F7保存模式 F8保存选组 Tab换栏 ↑↓移动 /筛选 t探测 Enter Esc",
-                    43.. => "F2规则 F6切 F7存模式 F8存组 Tab Enter Esc",
-                    _ => "F2 F6切 F7存 F8组 Enter Esc",
+                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 F3/F4/F5端口/系统/TUN F6切 F7存 F8组"),
+                    80.. => format!("{action} Esc 取消  Tab 换栏  ↑↓ 移动  /筛选  t探测  F2规则  F6临时 F7存模式 F8存组"),
+                    48.. => format!("{action} Esc取消 Tab换栏 F2规则 F6切 F7存 F8组"),
+                    30.. => "Enter Esc Tab / t F2 F6 F7 F8".to_owned(),
+                    _ => "Enter Esc Tab / t".to_owned(),
                 };
-                let help = if cfg!(target_os = "linux") && w >= 78 {
-                    "F2规则 F3/F4/F5端口/系统/TUN F6切 F7存模式 F8存组 Tab ↑↓ /筛 t测 Enter Esc"
-                } else { help };
-                lines.push(row(Tone::Bar, help, w));
+                lines.push(row(Tone::Bar, &help, w));
             }
             lines
         }
@@ -1229,7 +1145,7 @@ mod imp {
     struct RawModeGuard {
         lines_drawn: usize,
         restored: bool,
-        theme: Theme,
+        theme: Option<Theme>,
     }
 
     impl RawModeGuard {
@@ -1244,7 +1160,7 @@ mod imp {
             Ok(Self {
                 lines_drawn: 0,
                 restored: false,
-                theme: Theme::detect(),
+                theme: Theme::detect(theme::rgb, crossterm::style::Color::AnsiValue),
             })
         }
 
@@ -1262,8 +1178,8 @@ mod imp {
                 }
                 let mut style = None;
                 for (tone, text) in line {
-                    if self.theme.enabled && style != Some(*tone) {
-                        let (fg, bg) = self.theme.colors(*tone);
+                    if let Some(palette) = self.theme.as_ref().filter(|_| style != Some(*tone)) {
+                        let (fg, bg) = theme::colors(palette, *tone);
                         queue!(out, SetBackgroundColor(bg), SetForegroundColor(fg))
                             .map_err(|e| e.to_string())?;
                         style = Some(*tone);
@@ -1289,7 +1205,7 @@ mod imp {
                 let up = u16::try_from(self.lines_drawn - 1).unwrap_or(u16::MAX);
                 let _ = queue!(out, MoveUp(up));
             }
-            if self.theme.enabled {
+            if self.theme.is_some() {
                 let _ = queue!(out, ResetColor);
             }
             let _ = queue!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown), Show);
@@ -1309,7 +1225,8 @@ mod imp {
             return Err(NON_TTY_CUI_HINT.into());
         }
         let client = LiveClient::from_args(&args.controller)?;
-        let initial_snap = block_on_cli(client.snapshot_typed())??;
+        let decode = |raw: Value| Sample::try_from(raw).map_err(|e| format!("invalid runtime snapshot: {e}"));
+        let initial_snap = decode(block_on_cli(client.snapshot())??)?;
         let mut model =
             CuiModel::new(initial_snap, client.endpoint_label(), args.group.as_deref())?;
 
@@ -1320,22 +1237,65 @@ mod imp {
 
         loop {
             let (cols, rows) = terminal::size().unwrap_or((100, 24));
-            let lines = model.frame(cols, rows);
-            guard.draw(&lines)?;
-
-            if !event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())? {
-                continue;
+            let reviewing = pending.is_some() || group_preview.is_some();
+            let mut visible = true;
+            if reviewing {
+                let w = usize::from(cols.saturating_sub(1));
+                let h = usize::from(rows.saturating_sub(1));
+                let mut lines = vec![row(Tone::Bar, " // REVIEW │ 确认保存", w)];
+                if let Some(parts) = review_rows(&model.status_note, w, h.saturating_sub(2)) {
+                    lines.extend(parts.iter().map(|s| row(Tone::Panel, s, w)));
+                    lines.push(row(Tone::Current, " [y] 保存   [Esc] 取消", w));
+                } else {
+                    visible = false;
+                    lines.push(row(Tone::Body, "无法完整显示，请取消后扩大终端。", w));
+                    lines.push(row(Tone::Current, " [Esc] 取消", w));
+                    lines.truncate(h);
+                }
+                guard.draw(&lines)?;
+            } else {
+                guard.draw(&model.frame(cols, rows))?;
             }
-            let ev = event::read().map_err(|e| e.to_string())?;
+
+            // Poll size as well: not every PTY delivers a resize event. Idle polls
+            // must not erase and repaint the picker or re-rank all members.
+            let ev = loop {
+                let ready = event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())?;
+                if let Ok((width, height)) = terminal::size() {
+                    if (width, height) != (cols, rows) {
+                        break Event::Resize(width, height);
+                    }
+                }
+                if ready {
+                    break event::read().map_err(|e| e.to_string())?;
+                }
+            };
             let Event::Key(key) = ev else {
+                if reviewing && matches!(ev, Event::Resize(..)) {
+                    pending = None;
+                    group_preview = None;
+                    model.status_note = "Save cancelled".into();
+                }
                 continue;
             };
+            if key.kind == KeyEventKind::Release || (reviewing && key.kind != KeyEventKind::Press) {
+                continue;
+            }
+            if reviewing && key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+                pending = None;
+                group_preview = None;
+            } else if !visible {
+                pending = None;
+                group_preview = None;
+                model.status_note = "Save cancelled".into();
+                continue;
+            }
 
             if model.rule_page.is_none() {
                 if key.kind == KeyEventKind::Press {
                     if let Some(preview) = group_preview.take() {
                         if let Some(raw) = preview.finish(key, &client, &mut model.status_note) {
-                            match serde_json::from_value(raw) {
+                            match decode(raw) {
                                 Ok(snap) => model.update_snapshot(snap, None),
                                 Err(_) => model.status_note = "Invalid runtime snapshot".into(),
                             }
@@ -1358,7 +1318,7 @@ mod imp {
                     &mut pending, key, &client, &model.snapshot.mode, &mut model.status_note, false,
                 ) {
                     if let Some(raw) = update {
-                        match serde_json::from_value(raw) {
+                        match decode(raw) {
                             Ok(snap) => model.update_snapshot(snap, None),
                             Err(_) => model.status_note = "Invalid runtime snapshot".into(),
                         }
@@ -1401,7 +1361,7 @@ mod imp {
                                 timeout_ms,
                             )
                             .await;
-                        let snap = client.snapshot_typed().await;
+                        let snap = client.snapshot().await.and_then(decode);
                         (res, snap)
                     })?;
                     match probe_res {
@@ -1437,7 +1397,7 @@ mod imp {
                                 .unwrap_or_default();
                             if verified_now != member {
                                 model.update_snapshot(
-                                    updated,
+                                    updated.into(),
                                     Some(format!(
                                         "Selection mismatch: expected '{member}', runtime has '{verified_now}'"
                                     )),
@@ -1543,6 +1503,9 @@ mod imp {
                     probe_rtt_ms: Some(28),
                     last_rtt_ms: Some(28),
                     ewma_rtt_ms: Some(25),
+                    success_ewma_ppm: None,
+                    disconnect_count: None,
+                    exit_failed_unix_ms: None,
                     last_error: None,
                     last_sample_unix_ms: Some(1_700_000_000_000),
                     exit_observation: Some(ExitObservation {
@@ -1569,6 +1532,9 @@ mod imp {
                     probe_rtt_ms: Some(19),
                     last_rtt_ms: Some(19),
                     ewma_rtt_ms: Some(18),
+                    success_ewma_ppm: None,
+                    disconnect_count: None,
+                    exit_failed_unix_ms: None,
                     last_error: Some("tls_handshake".to_owned()),
                     last_sample_unix_ms: Some(1_700_000_000_500),
                     exit_observation: Some(ExitObservation {
@@ -1609,7 +1575,13 @@ mod imp {
                     kill_switch: false,
                     kill_switch_tripped: false,
                 },
+                dns_today: None,
+                dns_cache_entries: None,
+                rule_hits: Default::default(),
+                rule_kinds: Default::default(),
+                rule_targets: Default::default(),
                 traffic: TrafficSnapshotV2 {
+                    daily: None,
                     up_bps: 1024,
                     down_bps: 4096,
                     bytes_uploaded: 10_000,
@@ -1679,7 +1651,7 @@ mod imp {
 
             // Narrow width truncation never exceeds cols - 1
             for line in model.render_lines(48, 12) {
-                assert!(line.chars().count() <= 47);
+                assert!(ratatui::text::Span::raw(line).width() <= 47);
             }
 
             // Esc cancels cleanly
@@ -1747,21 +1719,100 @@ mod imp {
                 assert!(s.contains(MISSING));
                 assert!(!s.contains("ok/fail=0/0"));
             }
-            assert!(m
-                .frame(120, 24)
-                .iter()
-                .flatten()
-                .any(|(tone, s)| { *tone == Tone::Current && s.contains("02 Main") }));
+            for (focus, marker) in [(CuiFocus::Candidates, "> [ACTIVE]"), (CuiFocus::Groups, ">*02 Main")] {
+                m.focus = focus;
+                let frame = m.frame(120, 24);
+                let focused: Vec<_> = frame.iter().filter(|line| {
+                    line.iter().any(|(tone, _)| *tone == Tone::Current)
+                }).collect();
+                assert_eq!(focused.len(), 1);
+                assert!(focused[0].iter().any(|(tone, s)| *tone == Tone::Current && s.contains(marker)));
+            }
+            m.handle_key(key_press(KeyCode::Tab));
             m.handle_key(key_press(KeyCode::Up));
             assert!(m.render_lines(48, 12).join("\n").contains("> DIRECT"));
             assert_eq!(region_hint("US → SG"), None);
-            assert_eq!(rate(&json!({"drop_rate": 0.0}), "drop_rate"), "0.0%");
-            assert_eq!(rate(&json!({"drop_rate": 1.5}), "drop_rate"), MISSING);
-            assert_eq!(
-                theme::color([229, 223, 25], false),
-                crossterm::style::Color::AnsiValue(184)
-            );
+            assert_eq!(success_rate(Some(0)), "0.0%");
+            assert_eq!(success_rate(Some(1_000_001)), MISSING);
             assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");
+        }
+
+        #[test]
+        fn picker_uses_wire_metrics_and_rules_without_conflating_drop_and_failure_rates() {
+            let mut raw = serde_json::to_value(sample_snapshot()).unwrap();
+            raw["rules"] = json!(["MATCH,Main"]);
+            raw["rule_hits"] = json!({"0": 19});
+            raw["nodes"]["s1-alpha"]["success_ewma_ppm"] = json!(875_000);
+            raw["nodes"]["s1-alpha"]["disconnect_count"] = json!(0);
+            raw["nodes"]["s2-bravo"]["exit_observation"] = Value::Null;
+            raw["nodes"]["s2-bravo"]["exit_failed_unix_ms"] = json!(1_700_000_000_700u64);
+            let mut model = CuiModel::new(Sample::try_from(raw).unwrap(), "local".into(), None).unwrap();
+            let screen = model.render_lines(120, 24).join("\n");
+            let row = screen.lines().find(|line| line.contains("87.5%")).unwrap();
+            assert!(row.split_once("87.5%").unwrap().1.trim_start().starts_with("0 "));
+            assert!(screen.contains("核验失败"));
+            model.handle_key(key_press(KeyCode::F(2)));
+            let rules = model.render_lines(40, 12).join("\n");
+            assert!(rules.contains(">0001 │ MATCH,Main │ 命中 19"));
+            assert!(rules.contains("0002 │ 命中 0"));
+        }
+
+        #[test]
+        fn cui_signal_uses_ink_in_both_themes_and_indexed_terminals() {
+            use crossterm::style::Color;
+            for (light, signal) in [(true, theme::rgb(229, 223, 25)), (false, theme::rgb(214, 209, 25))] {
+                let palette = |rgb| Theme::build(rgb, light, theme::rgb, Color::AnsiValue);
+                assert_eq!(
+                    theme::colors(&palette(true), Tone::Current),
+                    (theme::rgb(22, 22, 22), signal)
+                );
+                assert_eq!(
+                    theme::colors(&palette(false), Tone::Current),
+                    (Color::AnsiValue(233), Color::AnsiValue(184))
+                );
+            }
+        }
+
+        #[test]
+        fn cui_columns_preserve_graphemes_gutters_and_unabridged_selection() {
+            use ratatui::text::Span;
+            assert_eq!(column("中e\u{301}", 4), "中e\u{301} ");
+            assert_eq!(column("中e\u{301}文", 5), "中e\u{301}… ");
+            assert_eq!(column("中文a", 5), "中…  ");
+            assert_eq!(column("中", 1), " ");
+            assert_eq!(column("中", 0), "");
+            let mut snap = sample_snapshot();
+            let name = format!("{}A", "节点".repeat(12));
+            let mut node = snap.nodes.remove("s1-alpha").unwrap();
+            node.name = name.clone();
+            node.handshake_rtt_ms = None;
+            snap.nodes.insert(name.clone(), node);
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.now = name.clone();
+            group.all[0] = name.clone();
+            let mut model = CuiModel::new(snap, "local".into(), None).unwrap();
+            for cols in [34, 35, 38, 39, 72, 73, 99, 100, 101, 114, 120] {
+                let lines = model.render_lines(cols, 36);
+                assert!(lines.iter().all(|s| Span::raw(s.as_str()).width() < usize::from(cols)));
+                let selected = lines.iter().find(|s| s.contains("> [ACTIVE]")).unwrap();
+                assert!(selected.contains('…'));
+                if cols >= 73 {
+                    let header = lines.iter().find(|s| s.contains("成员")).unwrap();
+                    let (heading, _) = header.split_once("握手 RTT").unwrap();
+                    let (label, values) = selected.split_once(MISSING).unwrap();
+                    assert!(label.ends_with(' '));
+                    assert_eq!(Span::raw(heading).width(), Span::raw(label).width());
+                    assert!(values.trim_start().starts_with("28ms"));
+                } else if cols >= 35 {
+                    assert!(selected.contains(" ■ SG"));
+                } else {
+                    assert!(lines.iter().any(|line| line.contains("出口 SG")));
+                }
+            }
+            assert_eq!(
+                model.handle_key(key_press(KeyCode::Enter)),
+                CuiCommand::Confirm { group: "Main".into(), member: name }
+            );
         }
     }
 }

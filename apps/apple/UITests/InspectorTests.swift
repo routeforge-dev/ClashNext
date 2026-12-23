@@ -139,7 +139,7 @@ final class InspectorTests: XCTestCase {
         try selectTab("首页", in: app)
         let classification = app.staticTexts["home-classification"].firstMatch
         XCTAssertTrue(classification.waitForExistence(timeout: 10))
-        XCTAssertEqual(classification.label, "本次连接分布 / 未采样")
+        XCTAssertEqual(classification.label, "今日策略流量 / 未采样")
         let rules = app.buttons["home-规则"].firstMatch
         tapMakingVisible(rules, in: app)
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
@@ -161,6 +161,21 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(endpoint, listenerPrefix + String(port))
 
         capture("Loopback-listener", app: app)
+        try selectTab("增强", in: app)
+        try tapEnabled("local-rewrite-open", in: app)
+        let rewriteState = app.staticTexts["local-rewrite-state"].firstMatch
+        XCTAssertTrue(rewriteState.waitForExistence(timeout: 10))
+        XCTAssertEqual(rewriteState.label, "当前未启用")
+        try tapEnabled("local-rewrite-close", in: app)
+        XCTAssertTrue(rewriteState.waitForNonExistence(timeout: 5))
+        try selectTab("首页", in: app)
+        tapMakingVisible(toggleRuntime, in: app)
+        let confirm = app.buttons["confirm-disconnect"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        capture("Cancel-disconnect", app: app)
+        try tapEnabled("取消", in: app)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(runtimeBadge.label, endpoint)
 
         // 4. Switch routing mode (`Rule` -> `Global` -> `Rule`) and verify live mode state.
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
@@ -204,6 +219,12 @@ final class InspectorTests: XCTestCase {
 
         let runTrace = app.buttons["run-trace-button"].firstMatch
         XCTAssertTrue(runTrace.waitForExistence(timeout: 10))
+        XCTAssertFalse(runTrace.isEnabled)
+        XCTAssertFalse(app.staticTexts["trace-origin-badge"].firstMatch.exists)
+        let traceField = app.textFields["trace-target-field"].firstMatch
+        tapMakingVisible(traceField, in: app)
+        traceField.typeText("video.sample.example")
+        XCTAssertTrue(runTrace.isEnabled)
         tapMakingVisible(runTrace, in: app)
 
         let originBadge = app.staticTexts["trace-origin-badge"].firstMatch
@@ -222,8 +243,10 @@ final class InspectorTests: XCTestCase {
             XCTAssertLessThan(app.frame.width, 900)
             XCTAssertFalse(readout.exists)
             XCUIDevice.shared.orientation = .landscapeLeft
-            XCTAssertTrue(readout.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["流量"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertGreaterThanOrEqual(app.frame.width, 900)
+            if app.frame.width - 116 > 1100 { XCTAssertTrue(readout.waitForExistence(timeout: 10)) }
+            else { XCTAssertFalse(readout.exists) }
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertTrue(ruleSummary.label.contains("流媒体"))
             capture("Wide-live-route-trace", app: app)
@@ -233,7 +256,10 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
             let controls = app.staticTexts["overview-controls"].firstMatch
             let readings = app.staticTexts["overview-readings"].firstMatch
-            if app.frame.width - 187 >= 900 {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "工业控制台")).firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["hub-rules"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["hub-nodes"].firstMatch.exists)
+            if app.frame.width - 116 >= 900 {
                 XCTAssertTrue(controls.waitForExistence(timeout: 10))
                 XCTAssertTrue(readings.waitForExistence(timeout: 10))
                 XCTAssertLessThan(controls.frame.maxX, readings.frame.minX)
@@ -464,7 +490,7 @@ final class InspectorTests: XCTestCase {
         app.launchArguments = ["--temporary-certificate-test"]
         app.launch()
         if app.frame.width >= 900 {
-            try selectTab("设置", in: app)
+            try selectTab("MITM", in: app)
         } else {
             try selectTab("配置", in: app)
             try tapEnabled("更多", in: app)

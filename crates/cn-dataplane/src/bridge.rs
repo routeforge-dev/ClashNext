@@ -880,7 +880,9 @@ mod tests {
         };
         assert!(timeout(
             Duration::from_secs(1),
-            ss.exchange_udp_verified(ss_addr, None, target, &payload)
+            ss.exchange_udp_verified(ss_addr, None, target, &payload, |_, _| {
+                panic!("oversize payload must not be counted")
+            })
         )
         .await
         .unwrap()

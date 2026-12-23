@@ -26,6 +26,12 @@ use url::Url;
 const MAX_EXIT_HEADER_BYTES: usize = 8 * 1024;
 const MAX_EXIT_BODY_BYTES: usize = 8 * 1024;
 
+tokio::task_local! {
+    // Probe and user dials use the same recursive outbound machinery. Scope
+    // only this future, never the executor thread or concurrent user dials.
+    pub(crate) static ACTIVE_PROBE: ();
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProbeError {
     #[error("unknown proxy or group `{0}`")]
@@ -174,29 +180,21 @@ fn decode_chunked_bounded(raw: &[u8], limit: usize) -> Option<Vec<u8>> {
         let chunk_len = usize::from_str_radix(size_token, 16).ok()?;
         pos += line_end + 2;
         if chunk_len == 0 {
-            break;
+            let trailers = &raw[pos..];
+            return (trailers == b"\r\n" || trailers.ends_with(b"\r\n\r\n")).then_some(out);
         }
-        if pos.saturating_add(chunk_len) > raw.len() {
-            let avail = raw
-                .len()
-                .saturating_sub(pos)
-                .min(limit.saturating_sub(out.len()));
-            out.extend_from_slice(&raw[pos..pos + avail]);
-            break;
+        if chunk_len > limit - out.len() {
+            return None;
         }
-        let take_len = chunk_len.min(limit.saturating_sub(out.len()));
-        out.extend_from_slice(&raw[pos..pos + take_len]);
-        if out.len() >= limit {
-            break;
-        }
+        let chunk = raw.get(pos..pos + chunk_len)?;
         pos += chunk_len;
-        if raw.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
-        } else {
-            break;
+        if raw.get(pos..pos + 2) != Some(b"\r\n") {
+            return None;
         }
+        out.extend_from_slice(chunk);
+        pos += 2;
     }
-    Some(out)
+    None
 }
 
 pub(crate) fn parse_exit_observation(
@@ -364,12 +362,10 @@ impl ProxyRuntime {
             return Err(ProbeError::UnknownTarget(target_name.to_owned()));
         }
 
-        let target_owned = target_name.to_owned();
-        let policy_for_fut = Arc::clone(&policy);
-        let probe_fut = Box::pin(async move {
+        let probe_fut = Box::pin(async {
             let started = Instant::now();
             let (stream, leaf_name, _leases) = self
-                .dial_named_target(&policy_for_fut, &target_owned, primary.target_addr())
+                .dial_named_target(&policy, target_name, primary.target_addr())
                 .await?;
 
             let mut app_stream: BoxStream = if primary.is_https {
@@ -467,46 +463,54 @@ impl ProxyRuntime {
                 .max(1)
                 .max(handshake_rtt_ms);
 
-            let event_subject = leaf_name.as_deref().unwrap_or(target_owned.as_str());
+            let event_subject = leaf_name.as_deref().unwrap_or(target_name);
             self.telemetry().record_event(
                 RuntimeEventKind::ProbeCompleted,
                 event_subject,
                 &format!("handshake={handshake_rtt_ms}ms probe={end_to_end_rtt_ms}ms"),
             );
 
-            let exit_observation = if let Some(exit_cfg) = exit_target {
-                let dial_target = leaf_name.as_deref().unwrap_or(target_owned.as_str());
-                let obs =
-                    Box::pin(self.fetch_exit_observation(&policy_for_fut, dial_target, &exit_cfg))
-                        .await;
-                if let (Some(leaf), Some(found)) = (&leaf_name, &obs) {
-                    self.telemetry()
-                        .record_exit_observation(leaf, found.clone());
-                }
-                obs
-            } else {
-                None
-            };
-
             Ok(DetailedProbeReport {
-                target: target_owned,
+                target: target_name.to_owned(),
                 resolved_leaf: leaf_name,
                 handshake_rtt_ms,
                 end_to_end_rtt_ms,
-                exit_observation,
+                exit_observation: None,
             })
         });
 
-        match timeout(timeout_dur, probe_fut).await {
-            Ok(res) => res,
-            Err(_) => {
-                if let Some(leaf) = self.primary_candidate_leaf(&policy, target_name) {
-                    self.telemetry()
-                        .record_node_failure(&leaf, FailureKind::TimedOut);
+        ACTIVE_PROBE.scope((), async {
+            let started = tokio::time::Instant::now();
+            let mut report = match timeout(timeout_dur, probe_fut).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    if let Some(leaf) = self.primary_candidate_leaf(&policy, target_name) {
+                        self.telemetry().record_node_failure(&leaf, FailureKind::TimedOut);
+                    }
+                    return Err(ProbeError::TimedOut);
                 }
-                Err(ProbeError::TimedOut)
+            };
+            let Some(exit_cfg) = exit_target else { return Ok(report) };
+            // Keep one total budget, but do not turn a slow exit service into
+            // a failed latency sample, or blame a newly selected group member.
+            let remaining = timeout_dur.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(ProbeError::TimedOut);
             }
-        }
+            let dial_target = report.resolved_leaf.as_deref().unwrap_or(target_name);
+            let check = Box::pin(self.fetch_exit_observation(&policy, dial_target, &exit_cfg));
+            let result = timeout(remaining, check).await;
+            if let Some(leaf) = &report.resolved_leaf {
+                if Arc::ptr_eq(&policy, &self.policy_arc()) {
+                    match &result {
+                        Ok(Some(found)) => self.telemetry().record_exit_observation(leaf, found.clone()),
+                        Ok(None) | Err(_) => self.telemetry().record_exit_failure(leaf),
+                    }
+                }
+            }
+            report.exit_observation = result.map_err(|_| ProbeError::TimedOut)?;
+            Ok(report)
+        }).await
     }
 
     async fn fetch_exit_observation(
@@ -541,16 +545,14 @@ impl ProxyRuntime {
         let max_total = MAX_EXIT_HEADER_BYTES + MAX_EXIT_BODY_BYTES;
         let mut raw = Vec::with_capacity(512);
         let mut chunk = [0u8; 1024];
-        while raw.len() < max_total {
+        let clean_eof = loop {
             match app_stream.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    let take = n.min(max_total - raw.len());
-                    raw.extend_from_slice(&chunk[..take]);
-                }
-                Err(_) => break,
+                Ok(0) => break true,
+                Ok(n) if raw.len() + n <= max_total => raw.extend_from_slice(&chunk[..n]),
+                Ok(_) => return None,
+                Err(_) => break false,
             }
-        }
+        };
         let _ = app_stream.shutdown().await;
 
         let hdr_sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -568,25 +570,31 @@ impl ProxyRuntime {
         }
 
         let mut is_chunked = false;
+        let mut content_length = None;
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("transfer-encoding")
-                    && v.to_ascii_lowercase().contains("chunked")
-                {
+                if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+                    if !v.trim().eq_ignore_ascii_case("chunked") {
+                        return None;
+                    }
                     is_chunked = true;
+                } else if k.trim().eq_ignore_ascii_case("content-length") {
+                    content_length = Some(v.trim().parse::<usize>().ok()?);
                 }
             }
         }
 
-        let body_raw = &raw[hdr_sep + 4..];
-        let bounded_raw = &body_raw[..body_raw.len().min(MAX_EXIT_BODY_BYTES)];
-        let decoded = if is_chunked {
-            decode_chunked_bounded(bounded_raw, MAX_EXIT_BODY_BYTES)?
-        } else {
-            bounded_raw.to_vec()
-        };
-
-        parse_exit_observation(&decoded, now_unix_ms())
+        // A truncated IP may itself parse as a different, valid address. Only
+        // accept a complete framed body or a clean close-delimited response.
+        let body = &raw[hdr_sep + 4..];
+        if is_chunked {
+            let decoded = decode_chunked_bounded(body, MAX_EXIT_BODY_BYTES)?;
+            return parse_exit_observation(&decoded, now_unix_ms());
+        }
+        if body.len() > MAX_EXIT_BODY_BYTES || !content_length.map_or(clean_eof, |n| n == body.len()) {
+            return None;
+        }
+        parse_exit_observation(body, now_unix_ms())
     }
 
     /// Probes a single named target or all non-built-in proxy nodes and returns
@@ -774,6 +782,20 @@ mod tests {
             _ = &mut fresh => panic!("new proxy handshake did not start"),
         }
         assert_eq!(greeting, [5, 1, 0]);
+    }
+
+    #[test]
+    fn truncated_chunked_exit_is_not_a_verified_ip() {
+        let complete = b"b\r\n203.0.113.7\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked_bounded(complete, 11).unwrap(), b"203.0.113.7");
+        for incomplete in [
+            &b"c\r\n203.0.113.7"[..],
+            &b"b\r\n203.0.113.7\r\n"[..],
+            &b"b\r\n203.0.113.7\r\n0\r\n"[..],
+        ] {
+            assert!(decode_chunked_bounded(incomplete, MAX_EXIT_BODY_BYTES).is_none());
+        }
+        assert!(decode_chunked_bounded(complete, 10).is_none());
     }
 
     #[test]

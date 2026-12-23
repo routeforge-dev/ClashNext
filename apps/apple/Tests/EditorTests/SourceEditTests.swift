@@ -384,6 +384,18 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: baseline), Data([2]))
     }
 
+    func testWidgetUsesOnlyLiveTunnelModeAndRatesWithoutRequestData() throws {
+        let sample = #"{"schema_version":3,"origin":"live_runtime","status":"ok","mode":"rule","sampled_unix_ms":987,"traffic":{"up_bps":12,"down_bps":45},"takeover":{"tun_active":true},"connections":[{"host":"private.example"}],"ticket":"private"}"#
+        let reading = try XCTUnwrap(TunnelReadout.project(Data(sample.utf8)))
+        XCTAssertEqual(reading.title, "规则")
+        XCTAssertEqual(reading.down_bps, 45)
+        XCTAssertEqual(reading.up_bps, 12)
+        let json = String(decoding: try JSONEncoder().encode(reading), as: UTF8.self)
+        XCTAssertFalse(json.contains("private"))
+        XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "true", with: "false").utf8)))
+        XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "live_runtime", with: "offline_profile").utf8)))
+    }
+
     func testWidgetActionKeepsItsDirectionAndRejectsUnconfirmedReadback() throws {
         let start = try XCTUnwrap(TunnelPhase(status: .disconnected).widgetAction)
         let stop = try XCTUnwrap(TunnelPhase(status: .connected).widgetAction)

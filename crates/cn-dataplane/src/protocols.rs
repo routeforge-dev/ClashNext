@@ -745,6 +745,7 @@ impl TrojanUpstream {
         stream: BoxStream,
         target: TargetAddr<'_>,
         payload: &[u8],
+        record: impl Fn(usize, usize),
     ) -> Result<Vec<u8>, DialFailure> {
         let payload_len = u16::try_from(payload.len()).map_err(|_| DialFailure::protocol())?;
         let TrojanUdpSession {
@@ -752,8 +753,10 @@ impl TrojanUpstream {
             target_wire,
         } = self.open_udp_over_stream(stream, target).await?;
         TrojanUdpSession::send(&mut stream, &target_wire, payload_len, payload).await?;
+        record(payload.len(), 0);
         let atyp = stream.read_u8().await.map_err(|_| DialFailure::general())?;
         let out = TrojanUdpSession::read_frame(&mut stream, atyp, None).await?;
+        record(0, out.len());
         let _ = stream.shutdown().await;
         Ok(out)
     }
@@ -1087,8 +1090,9 @@ impl ShadowsocksUpstream {
         protector: Option<&SocketProtector>,
         target: TargetAddr<'_>,
         payload: &[u8],
+        record: impl Fn(usize, usize),
     ) -> Result<Vec<u8>, DialFailure> {
-        self.exchange_udp_impl(server, protector, target, payload, false)
+        self.exchange_udp_impl(server, protector, target, payload, false, record)
             .await
     }
 
@@ -1098,8 +1102,9 @@ impl ShadowsocksUpstream {
         protector: Option<&SocketProtector>,
         target: TargetAddr<'_>,
         payload: &[u8],
+        record: impl Fn(usize, usize),
     ) -> Result<Vec<u8>, DialFailure> {
-        self.exchange_udp_impl(server, protector, target, payload, true)
+        self.exchange_udp_impl(server, protector, target, payload, true, record)
             .await
     }
 
@@ -1131,6 +1136,7 @@ impl ShadowsocksUpstream {
         target: TargetAddr<'_>,
         payload: &[u8],
         verify_target: bool,
+        record: impl Fn(usize, usize),
     ) -> Result<Vec<u8>, DialFailure> {
         if !self.supports_udp() {
             return Err(Self::udp_unsupported());
@@ -1139,6 +1145,7 @@ impl ShadowsocksUpstream {
         let packet = self.encode_udp_packet(&addr_wire, payload)?;
         let sock = Self::connect_udp_socket(server, protector).await?;
         sock.send(&packet).await.map_err(ss_udp_io_failure)?;
+        record(payload.len(), 0);
 
         let mut recv_buf = vec![0; UDP_BUFFER_LEN];
         let n = sock.recv(&mut recv_buf).await.map_err(ss_udp_io_failure)?;
@@ -1147,9 +1154,9 @@ impl ShadowsocksUpstream {
             return Err(DialFailure::protocol());
         }
         let expected = verify_target.then_some(addr_wire.as_slice());
-        Ok(self
-            .decode_udp_packet(&mut recv_buf[..n], expected)?
-            .to_vec())
+        let reply = self.decode_udp_packet(&mut recv_buf[..n], expected)?;
+        record(0, reply.len());
+        Ok(reply.to_vec())
     }
 
     fn udp_unsupported() -> DialFailure {

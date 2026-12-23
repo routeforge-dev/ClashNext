@@ -397,6 +397,9 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     assert_eq!(s2_node["exit_observation"]["exit_ip"], "203.0.113.88");
     assert_eq!(s2_node["exit_observation"]["country_code"], "JP");
     assert_eq!(s2_node["exit_observation"]["asn"], "AS2516 KDDI");
+    // A successful active probe is not a sample of passive connection health.
+    assert!(s2_node["success_ewma_ppm"].is_null());
+    assert!(s2_node["disconnect_count"].is_null());
 
     // 5. Open a live SOCKS5 stream through `proxy_addr` -> `Main` -> `s2-chained` (via `s1-entry`) -> `origin_addr`
     let mut held = TcpStream::connect_timeout(&proxy_addr, WAIT).unwrap();
@@ -441,6 +444,10 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     let conn_id = conn_list[0]["id"].as_u64().unwrap();
     let conn_id_str = conn_id.to_string();
     assert_eq!(conn_list[0]["host"], "stream.corp.test");
+    assert_eq!(conn_list[0]["selected_node"], "s2-chained");
+    assert_eq!(conn_list[0]["chains"][0], "s2-chained");
+    assert!(conn_list[0]["fallback_reason"].is_null());
+    assert_eq!(conn_list[0]["exit_observation"]["country_code"], "JP");
     assert!(conn_list[0]["upload"].as_u64().unwrap() > 0);
     assert!(conn_list[0]["download"].as_u64().unwrap() > 0);
     assert!(
@@ -500,6 +507,11 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     );
     assert_eq!(status_doc["takeover"]["proxy_listening"], true);
     assert_eq!(status_doc["counts"]["active_connections"], 1);
+    assert_eq!(status_doc["nodes"]["s2-chained"]["success_ewma_ppm"], 1_000_000);
+    assert_eq!(status_doc["nodes"]["s2-chained"]["disconnect_count"], 0);
+    assert_eq!(status_doc["rule_hits"]["0"], 1);
+    assert_eq!(status_doc["rule_targets"]["0"], "Main");
+    assert_eq!(status_doc["rule_kinds"]["0"], conn_list[0]["rule_kind"]);
     assert!(
         status_doc["counts"]["proxied_connections"]
             .as_u64()
@@ -516,6 +528,33 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     assert!(traffic_doc["bytes_uploaded"].as_u64().unwrap() > 0);
     assert!(traffic_doc["bytes_downloaded"].as_u64().unwrap() > 0);
     assert!(!traffic_doc["history"].as_array().unwrap().is_empty());
+    assert!(traffic_doc["up_bps"].is_u64() && traffic_doc["down_bps"].is_u64());
+    let daily = &traffic_doc["daily"];
+    assert!(daily["from_unix_ms"].as_u64().unwrap() > 0);
+    let days = daily["days"].as_array().unwrap();
+    assert_eq!(days.last().unwrap()["date"], daily["date"]);
+    assert_eq!(daily["hourly"].as_array().unwrap().len(), 24);
+    for key in ["uploaded", "downloaded"] {
+        for buckets in ["hourly", "routes"] {
+            let total: u64 = daily[buckets].as_array().unwrap().iter()
+                .map(|row| row[key].as_u64().unwrap()).sum();
+            assert_eq!(daily[key], total);
+        }
+        assert_eq!(days.last().unwrap()[key], daily[key]);
+    }
+    // A fresh daemon may straddle local midnight; never charge yesterday to today.
+    if days.len() == 1 {
+        let observed = daily["routes"].as_array().unwrap().iter()
+            .find(|r| r["node"] == "s2-chained").unwrap();
+        assert_eq!(observed["policy"], "Main");
+        assert_eq!(observed["country_code"], "JP");
+        assert!(observed["uploaded"].as_u64().unwrap() > 0);
+        assert!(observed["downloaded"].as_u64().unwrap() > 0);
+    }
+    let serialized = daily.to_string();
+    for private in ["stream.corp.test", "203.0.113.88", "s31-secret"] {
+        assert!(!serialized.contains(private));
+    }
 
     // 7. Exercise `cn groups` and `cn mode` over both controllers
     let grp_sel = run_cn_json(&[
@@ -531,6 +570,12 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     ]);
     assert_eq!(grp_sel["selected"]["now"], "s1-entry");
     assert!(grp_sel["groups"]["GLOBAL"].is_object());
+    let held_doc = run_cn_json(&["connections", "--control", &ctrl_str, "--json"]);
+    let held_conn = &held_doc["connections"][0];
+    assert_eq!(held_conn["id"], conn_id);
+    assert_eq!(held_conn["selected_node"], "s2-chained");
+    assert_eq!(held_conn["chains"][0], "s2-chained");
+    assert!(held_conn["fallback_reason"].is_null());
 
     let grp_human = String::from_utf8(
         run_cn(&[
@@ -589,6 +634,13 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     ]);
     assert_eq!(close_doc["closed_id"], conn_id);
     assert_eq!(held.read(&mut [0u8; 16]).unwrap_or(0), 0);
+    let after = run_cn_json(&[
+        "traffic", "--http-controller", &http_str, "--secret", "s31-secret", "--json",
+    ]);
+    if after["daily"]["date"] == daily["date"] {
+        assert_eq!(after["daily"]["routes"], daily["routes"]);
+        assert_eq!(after["daily"]["hourly"], daily["hourly"]);
+    }
 
     daemon.stop();
     let _ = stop_peers.send(());

@@ -35,7 +35,7 @@ enum ProfileInspectionError: Error, Sendable, Equatable {
 }
 
 enum SampleProfiles {
-    /// Shared teaching profile from the kernel (`profiles/sample/clashnext-sample.yaml`).
+    /// Shared teaching profile from the kernel.
     /// Fictional nodes on reserved addresses, no secrets; loading it never connects.
     static let primaryName = "示例配置 Sample"
     static let canaryName = "示例配置 Sample · 修订对照"

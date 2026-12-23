@@ -206,6 +206,33 @@ actor TunnelControl {
         }
     }
 
+    private func providerMessage(_ payload: [String: String]) async -> Data? {
+        guard !Task.isCancelled, let manager = try? await installedManager(), manager.isEnabled,
+              let session = manager.connection as? NETunnelProviderSession, session.status == .connected,
+              let message = try? JSONEncoder().encode(payload) else { return nil }
+        let response: Data? = await withCheckedContinuation { continuation in
+            do {
+                try session.sendProviderMessage(message) { @Sendable reply in continuation.resume(returning: reply) }
+            } catch { continuation.resume(returning: nil) }
+        }
+        guard !Task.isCancelled, session.status == .connected else { return nil }
+        return response
+    }
+
+    func readout() async -> TunnelReadout? {
+        guard let response = await providerMessage(["op": "quick_readout"]) else { return nil }
+        return try? JSONDecoder().decode(TunnelReadout.self, from: response)
+    }
+
+    func selectPolicy(group: String, member: String) async throws {
+        try Task.checkCancellation()
+        guard let response = await providerMessage(["op": "shortcut_policy", "group": group, "member": member]),
+              let reply = try? JSONDecoder().decode([String: Bool].self, from: response), reply["confirmed"] == true else {
+            throw Failure.preferences("未确认切换。请检查系统隧道、手选组和成员名称。")
+        }
+        Self.reloadSurfaces()
+    }
+
     private func checkRoutes(_ manager: NETunnelProviderManager) throws {
         let proto = manager.protocolConfiguration as? NETunnelProviderProtocol
         do {
