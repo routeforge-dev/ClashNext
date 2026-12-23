@@ -127,9 +127,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val navigation = rememberSaveable { mutableStateOf(Page.Home) }
             val policySection = rememberSaveable { mutableStateOf(PolicySection.Groups) }
+            val modeExpanded = rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(shortcutPage) {
                 val page = shortcutPage ?: return@LaunchedEffect
                 if (page == Page.Policy) policySection.value = PolicySection.Groups
+                modeExpanded.value = page == Page.Policy
                 navigation.value = page
                 shortcutPage = null
             }
@@ -146,7 +148,7 @@ class MainActivity : ComponentActivity() {
             EndfieldTheme(dark) {
                 val vpn by Tunnel.state.collectAsState()
                 val scope = rememberCoroutineScope()
-                Instrument(inspector, vpn, navigation, policySection, theme, setTheme = { choice ->
+                Instrument(inspector, vpn, navigation, policySection, modeExpanded, theme, setTheme = { choice ->
                     theme = choice
                     prefs.edit().putString("theme", choice).apply()
                 }, open = {
@@ -306,7 +308,8 @@ internal val Phase.label: String get() = when (this) {
 }
 
 @Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, navigation: MutableState<Page>,
-                                   policySection: MutableState<PolicySection>, theme: String, setTheme: (String) -> Unit,
+                                   policySection: MutableState<PolicySection>, modeExpanded: MutableState<Boolean>,
+                                   theme: String, setTheme: (String) -> Unit,
                                    open: () -> Unit, connect: () -> Unit, share: (String) -> Unit) {
     var page by navigation
     inspector.modePreview?.let { ModeConfirmation(it, vpn, inspector) }
@@ -325,6 +328,7 @@ internal val Phase.label: String get() = when (this) {
         if (!enhance && page == Page.Enhance) { page = Page.Home; unavailable = true }
     }
     fun navigate(to: Page) {
+        modeExpanded.value = false
         if (to == Page.Profile) showSubscriptions = false
         if (to == Page.Connections) requestRule = null
         if (to == Page.Policy) section = PolicySection.Groups
@@ -374,7 +378,7 @@ internal val Phase.label: String get() = when (this) {
                             tools = { settings(true) }, wide = maxWidth >= 900.dp)
                     }
                 } else if (page == Page.Policy) {
-                    Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { grid = it },
+                    Policies(viewport, inspector, vpn, command, section, { section = it }, grid, { grid = it }, modeExpanded,
                         openProfile = { navigate(Page.Profile) }, showRequests = { requestRule = it; page = Page.Connections })
                 } else Column(viewport.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(
                     // Closing the credential sheet returns to the sync outcome and active profile,
@@ -1602,7 +1606,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
 
 @Composable private fun Policies(modifier: Modifier, inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit,
                                  section: PolicySection, select: (PolicySection) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
-                                 openProfile: () -> Unit, showRequests: (Long) -> Unit) {
+                                 modeExpanded: MutableState<Boolean>, openProfile: () -> Unit, showRequests: (Long) -> Unit) {
     val source = inspector.selectionSource
     LaunchedEffect(source, vpn.phase) { inspector.refreshSelections() }
     val saved = inspector.selections?.takeIf { it.profile === source }
@@ -1632,8 +1636,8 @@ internal fun settingChanges(diff: JSONObject): List<String> {
                     PolicySection.Groups, PolicySection.Nodes -> {
                         val nodes = section == PolicySection.Nodes
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            MemberInventory(Modifier.weight(1f), inspector, vpn, command, grid, setGrid, nodes, modes)
-                            if (wide) MemberInventory(Modifier.weight(1f), inspector, vpn, command, grid, setGrid, !nodes, modes)
+                            MemberInventory(Modifier.weight(1f), inspector, vpn, command, grid, setGrid, nodes, modeExpanded, modes)
+                            if (wide) MemberInventory(Modifier.weight(1f), inspector, vpn, command, grid, setGrid, !nodes, modeExpanded, modes)
                         }
                     }
                     PolicySection.Rules -> RuleInventory(Tunnel.session?.profile ?: inspector.profile, vpn.snapshot, openProfile, showRequests)

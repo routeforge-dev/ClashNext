@@ -137,7 +137,8 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
 
 @Composable internal fun MemberInventory(modifier: Modifier, inspector: ProfileInspector, vpn: VpnState,
                                          command: (Command) -> Unit, grid: Boolean, setGrid: (Boolean) -> Unit,
-                                         nodesOnly: Boolean, modePanel: @Composable () -> Unit) {
+                                         nodesOnly: Boolean, modeExpanded: androidx.compose.runtime.MutableState<Boolean>,
+                                         modePanel: @Composable () -> Unit) {
     val s = vpn.snapshot
     val source = inspector.selectionSource
     val saved = inspector.selections?.takeIf { it.profile === source }
@@ -145,11 +146,11 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     var sort by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(NodeFilter.All) }
     val sample = s?.countValue("sampled_unix_ms")
-    var showMode by rememberSaveable { mutableStateOf(false) }
+    var showMode by modeExpanded
     var detail by remember(vpn.sessionId) { mutableStateOf<String?>(null) }
     val expanded = remember(vpn.sessionId) { mutableStateMapOf<String, Boolean>() }
     val list = rememberLazyListState()
-    LaunchedEffect(showMode) { if (showMode) list.scrollToItem(0) }
+    LaunchedEffect(showMode) { if (!nodesOnly && showMode) list.scrollToItem(0) }
     val nodes = s?.optJSONObject("nodes")
     val groups = s?.optJSONObject("groups")
     val order = s?.optJSONArray("group_order")
