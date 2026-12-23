@@ -118,6 +118,21 @@ def exercise_live_tile():
             adb('shell', 'settings', 'put', 'secure', name, "'" + previous + "'")
 
 
+def launcher_action(description, expected):
+    # Confirming a pin returns to the requesting activity on Launcher3.
+    # Its first page can be full; find the actual RemoteViews on the next page.
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'launcher workspace')
+    for page in range(3):
+        for node in fixture.tree():
+            if ('launcher' in node.get('package', '').lower() or node.get('package') == fixture.PACKAGE) and all(
+                    part in node.get('content-desc', '') for part in expected):
+                return node
+        if page < 2:
+            fixture.adb('shell', 'input', 'swipe', '960', '980', '120', '980', '400')
+    raise RuntimeError('Missing ' + description)
+
+
 def exercise_launcher_widget():
     # Use the launcher confirmation and real RemoteViews, not a view inflated in the test process.
     open_tools()
@@ -129,8 +144,7 @@ def exercise_launcher_widget():
     evidence = Path('system-controls')
     evidence.mkdir(exist_ok=True)
     try:
-        home = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
-                            n.get('content-desc') == 'ClashNext，未连接，打开首页', 'offline launcher widget')
+        home = launcher_action('offline launcher widget', ('ClashNext，未连接，打开首页',))
     finally:
         (evidence / 'widget-offline.png').write_bytes(
             subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
@@ -1000,10 +1014,7 @@ def main():
         raise RuntimeError('Android VPN interface did not take the reviewed MTU')
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
-    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-    details = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
-                           '增强模式 / direct' in n.get('content-desc', '') and
-                           '打开路由模式' in n.get('content-desc', ''), 'live VPN widget routing action')
+    details = launcher_action('live VPN widget routing action', ('增强模式 / direct', '打开路由模式'))
     Path('system-controls/widget-live.png').write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.tap(details)
