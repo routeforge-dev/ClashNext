@@ -509,13 +509,25 @@ def exercise_dns(scope):
     if scope == '本地端口':
         # The matrix is transposed on phones. Check route and result colours inside it,
         # including the two series not represented by home shortcuts (mint and slate).
+        # The lookup and cache panel precedes the matrix. Align its title with
+        # the scroll viewport before measuring both ends in the new frame.
+        bounds = lambda node: tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+        pane = next(n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and
+                    n.get('scrollable') == 'true' and bounds(n)[1] <= bounds(title)[1] < bounds(n)[3])
+        left, top, right, end = bounds(pane)
+        x = str((left + right) // 2)
+        start = min(bounds(title)[1], end - 32)
+        if start > top + 64:
+            fixture.adb('shell', 'input', 'swipe', x, str(start), x, str(top + 32), '650')
         bottom = fixture.app('合计 / 代理 ')
-        y0 = int(re.findall(r'\d+', title.get('bounds'))[3])
-        y1 = int(re.findall(r'\d+', bottom.get('bounds'))[3])
+        title = fixture.app('路由 × 结果')
+        y0 = bounds(title)[3]
+        y1 = bounds(bottom)[3]
         png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
         with Image.open(io.BytesIO(png)) as image:
             matrix = image.crop((0, y0, image.width, y1)).convert('RGB')
             pixels = {rgb: n for n, rgb in matrix.getcolors(matrix.width * matrix.height)}
+            matrix.save(fixture.OUTPUT / 'dns-matrix-dark.png')
         for color in ('E64A8C', 'C9A86A', '5BD69A', '2EC4C9', '5A8CFF', '7D8A99', 'FF8A2A'):
             if pixels.get(tuple(bytes.fromhex(color)), 0) < 30:
                 raise RuntimeError('Missing DNS route or result colour ' + color)
