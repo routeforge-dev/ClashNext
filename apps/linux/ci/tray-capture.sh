@@ -439,6 +439,9 @@ expect_text() {
   local want missing
   for attempt in {1..20}; do
     text=$(ocr_window | tr -d '[:space:]')
+    if (( attempt % 2 == 0 )); then
+      text+=$(ocr_controls | tr -d '[:space:]')
+    fi
     missing=''
     for want in "$@"; do [[ $text == *"$want"* ]] || missing=$want; done
     if [[ -z $missing ]]; then
@@ -494,7 +497,7 @@ click_label() {
 # Tesseract can lose the entire light-on-dark label. Anchor the primary
 # button to its adjacent panel button; the file and UI checks verify the action.
 save_reviewed() {
-  click_label 校验并比较 0 124 保存并应用
+  click_label 放弃编辑 0 240 保存并应用
 }
 # State captions are next to the variable profile digest and OCR is unstable.
 # Check the actual enabled bit before and after each decision instead.
@@ -528,7 +531,7 @@ replace_managed "$(sed '/^mode:/d' default.yaml)"
 click_label 选择配置字段
 expect_text FIELDS 局域网
 click_label 开启
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 save_reviewed
 expect_text 配置已保存 未生效 恢复上次生效版
@@ -578,9 +581,18 @@ cp "$managed/profile.yaml" "$work/second.yaml"
 # Source editor: discard, compare and apply are adjacent, with 8 px gaps.
 click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
-click_label 放弃编辑 0 240 保存并应用
-expect_text 重新打开
+save_reviewed
+# Read the warning as one Chinese line, separate from the YAML above it.
+for attempt in {1..12}; do
+  import -window "$window" "$work/page.png"
+  warning=$(convert "$work/page.png" -crop 996x38+140+530 +repage -resize 300% png:- | \
+    tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
+  [[ $warning == *草稿未保存*重新打开* ]] && break
+  sleep .4
+done
+echo "Source conflict: $warning"
 cp "$work/page.png" "$out/managed-conflict.png"
+[[ $warning == *草稿未保存*重新打开* ]]
 cmp "$managed/profile.yaml" "$work/second.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
 click_label 放弃编辑
@@ -592,7 +604,7 @@ cp "$work/page.png" "$out/managed-fields.png"
 # A save over the current file is checkpointed only after the kernel accepts it.
 click_label 65535
 xdotool type --delay 30 7912
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 save_reviewed
 for attempt in {1..24}; do
@@ -632,7 +644,7 @@ xdotool type --delay 35 'MATCH,REJECT'
 # The leading glyph is unstable under Tesseract. The suffix uniquely identifies this action.
 click_label 换规则
 expect_text REJECT
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 grep -qx '  - MATCH,Local policy' "$managed/profile.yaml"
 save_reviewed
@@ -683,7 +695,7 @@ click_label 生成离线候选
 expect_review
 cmp "$library" "$work/enabled-modules.json"
 confirm_module 确认生成候选
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 click_label 放弃编辑
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"
