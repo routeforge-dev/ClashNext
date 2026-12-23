@@ -1,7 +1,11 @@
 #if CN_NATIVE_SCRIPTS
 import Foundation
 import XCTest
+#if os(macOS)
+@testable import ClashNext_macOS
+#else
 @testable import ClashNext_iOS
+#endif
 
 final class EndfieldCronTests: XCTestCase {
     @MainActor
