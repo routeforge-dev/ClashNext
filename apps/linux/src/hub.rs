@@ -13,6 +13,16 @@ use instruments::{dial, hatch, icon, Segment};
 mod overview;
 #[path = "inventory.rs"]
 mod inventory;
+#[path = "daily.rs"]
+mod daily;
+#[path = "resolution.rs"]
+mod resolution;
+#[path = "diagnostics.rs"]
+mod diagnostics;
+use super::requests;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum NodeFilter { All, Timeout, Mismatch, Unverified }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum NodeView { Grid, Map, List }
@@ -100,9 +110,66 @@ fn swatch<'a>(slot: usize) -> Element<'a, Message> {
 
 fn policy_slot(name: &str) -> usize {
     match name {
-        "流媒体" => 0, "AI 服务" => 1, "漏网之鱼" => 2, "节点选择" => 3,
-        "自动选择" => 5, "DIRECT" | "直连" => 6, _ => 7,
+        "流媒体" | "Streaming" => 0, "AI 服务" | "AI" => 1, "漏网之鱼" | "Final" => 2,
+        "节点选择" | "Proxy" => 3, "自动选择" | "Auto" => 5, "DIRECT" | "直连" | "Direct" => 6,
+        "Apple" | "REJECT" | "REJECT-DROP" | "策略未确认" | "策略未记录" | "" => 7,
+        // A profile's own series should not all collapse to the same grey.
+        // Keep the mapping independent of sort order, traffic and theme.
+        _ => name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b))) as usize % 8,
     }
+}
+
+pub(super) fn policy_key(name: &str) -> Element<'static, Message> { swatch(policy_slot(name)) }
+
+fn tag(label: &str, slot: usize) -> Element<'_, Message> {
+    container(row![swatch(slot), title(label, 12)].align_y(Center).spacing(5)).padding([2,6])
+        .style(|theme| container::Style {
+            background: Some(ui::palette(theme).chip.into()), text_color: Some(ui::palette(theme).ink),
+            ..Default::default()
+        }).into()
+}
+
+pub(super) fn protocol_tag(protocol: &str) -> Element<'_, Message> {
+    let slot = match protocol {
+        "ss" | "ss2022" => 0, "trojan" => 3, "vless" | "vless-reality" => 5,
+        "hysteria2" | "hy2" => 2, _ => 7,
+    };
+    tag(protocol, slot)
+}
+
+pub(super) fn status_chip(label: &str, warn: bool) -> Element<'_, Message> {
+    container(title(label, 12)).padding([2,6]).style(move |theme| {
+        let p = ui::palette(theme);
+        container::Style {
+            background: Some(if warn { p.signal } else { p.chip }.into()),
+            text_color: Some(if warn { ui::ON_SIGNAL } else { p.ink }),
+            border: Border::default().width(if warn { 1.5 } else { 1.0 }).color(if warn { ui::ON_SIGNAL } else { p.rule }),
+            ..Default::default()
+        }
+    }).into()
+}
+
+pub(super) fn live_tag(c: &ConnectionSnapshotV2) -> Element<'_, Message> {
+    let policy = c.chains.last().map_or("策略未记录", String::as_str);
+    let mut tags = row![tag(policy, policy_slot(policy))].align_y(Center).spacing(6);
+    if let Some(code) = c.exit_observation.as_ref().and_then(|o| o.country_code.as_deref()) {
+        tags = tags.push(tag(region(code), region_slot(code)));
+    }
+    match c.fallback_reason.as_deref() {
+        Some("candidate_failed") => tags = tags.push(status_chip("已回退", true)),
+        Some("selection_changed") => tags = tags.push(status_chip("之后改过", false)),
+        _ => (),
+    }
+    tags.into()
+}
+
+pub(super) fn node_tags(node: &RuntimeNodeSnapshotV2, now: u64) -> Element<'_, Message> {
+    let state = Exit::of(node, now);
+    let mut tags = row![protocol_tag(&node.protocol)].spacing(6).align_y(Center);
+    if let Some(code) = country(node) { tags = tags.push(tag(region(code), region_slot(code))); }
+    if state != Exit::Verified { tags = tags.push(status_chip(state.label(), state == Exit::Failed)); }
+    if mismatch(node) == Some(true) { tags = tags.push(status_chip("出口不符", true)); }
+    tags.into()
 }
 
 fn country(node: &RuntimeNodeSnapshotV2) -> Option<&str> {
@@ -111,7 +178,7 @@ fn country(node: &RuntimeNodeSnapshotV2) -> Option<&str> {
 
 fn region_slot(code: &str) -> usize {
     match code {
-        "TW" => 0, "KR" => 1, "HK" => 2, "US" => 3, "SG" => 4, "JP" => 5, _ => 7,
+        "TW" => 0, "KR" => 1, "HK" => 2, "US" => 3, "SG" => 4, "JP" => 5, "CN" | "DIRECT" => 6, _ => 7,
     }
 }
 
@@ -122,14 +189,55 @@ fn region(code: &str) -> &str {
     }
 }
 
-fn verified(node: &RuntimeNodeSnapshotV2, now: u64) -> bool {
-    node.exit_observation.as_ref().is_some_and(|obs| now.saturating_sub(obs.observed_unix_ms) <= 86_400_000)
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Exit { Verified, Stale, Failed, None }
+
+impl Exit {
+    fn of(node: &RuntimeNodeSnapshotV2, now: u64) -> Self {
+        match &node.exit_observation {
+            Some(obs) if now.saturating_sub(obs.observed_unix_ms) <= 86_400_000 => Self::Verified,
+            Some(_) => Self::Stale,
+            None if node.exit_failed_unix_ms.is_some() => Self::Failed,
+            None => Self::None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self { Self::Verified => "已核验", Self::Stale => "已过期", Self::Failed => "核验失败", Self::None => "未核验" }
+    }
 }
 
-fn exit_label(node: &RuntimeNodeSnapshotV2, now: u64) -> String {
-    let Some(obs) = &node.exit_observation else { return "未核验".into(); };
-    format!("{} │ {}  {}  {}", if verified(node, now) { "已核验" } else { "已过期" },
-        obs.exit_ip, country(node).map(region).unwrap_or("地区未采样"), obs.asn.as_deref().unwrap_or(""))
+fn claim(node: &RuntimeNodeSnapshotV2) -> Option<&'static str> {
+    let mut claims = ["HK", "JP", "SG", "TW", "US", "KR", "GB", "DE", "CN"].into_iter()
+        .filter(|code| node.name.contains(region(code)));
+    let first = claims.next()?;
+    claims.next().is_none().then_some(first)
+}
+
+fn mismatch(node: &RuntimeNodeSnapshotV2) -> Option<bool> {
+    Some(claim(node)? != country(node)?)
+}
+
+pub(super) fn exit_label(node: &RuntimeNodeSnapshotV2, now: u64) -> String {
+    let state = Exit::of(node, now).label();
+    let Some(obs) = &node.exit_observation else {
+        return node.exit_failed_unix_ms.map_or_else(|| state.into(), |time| format!("{state} │ {}", daily::clock(time)));
+    };
+    let flag = if mismatch(node) == Some(true) { " │ 出口不符" } else { "" };
+    format!("{state} │ {}  {}  {} │ {}{flag}", obs.exit_ip, country(node).map(region).unwrap_or("地区未采样"),
+        obs.asn.as_deref().unwrap_or(""), daily::clock(obs.observed_unix_ms))
+}
+
+pub(super) fn reliability_label(node: &RuntimeNodeSnapshotV2) -> Element<'static, Message> {
+    if node.success_ewma_ppm.is_some_and(|ppm| ppm < 600_000) {
+        row![caption(reliability(node)), status_chip("低于 60%", true)].spacing(6).align_y(Center).into()
+    } else { caption(reliability(node)).into() }
+}
+
+fn reliability(node: &RuntimeNodeSnapshotV2) -> String {
+    let success = node.success_ewma_ppm.map(|ppm| format!("{:.1}%", f64::from(ppm) / 10_000.0));
+    let drops = node.disconnect_count.map(|n| format!("{n} 次"));
+    format!("成功率 EWMA {} │ 掉线 {}", success.as_deref().unwrap_or("未采样"), drops.as_deref().unwrap_or("未采样"))
 }
 
 fn pair_body<'a>(name: &'static str, body: Element<'a, Message>, height: f32) -> Element<'a, Message> {
@@ -252,7 +360,7 @@ impl Dashboard {
             Page::Advanced => self.advanced().push(self.exit_board()),
             Page::Traffic => self.traffic(),
             Page::Rules => self.rule_book(),
-            Page::Dns => self.pair("lookup", self.query_panel(), "dns-results", panel(self.dns_results()), 380.0),
+            Page::Dns => self.dns_dashboard(),
             Page::Nodes => self.inventory(),
             Page::Speed => column![self.measurements()],
             Page::Diagnostics => self.diagnostics(),
@@ -281,23 +389,59 @@ impl Dashboard {
         let table = self.runtime.rules();
         let mut rows = column![
             title(format!("{total} 条规则 │ {} │ CNRB {} B", self.pins.scope.label, table.as_cnrb_bytes().len()), 17),
-            caption("按配置顺序比对，命中第一条后使用对应策略。命中数只统计当前活动连接。"),
+            caption("按编号顺序比对。命中数统计当前规则集；查看请求仅显示仍在活动或经授权保留的记录。"),
             row![action("上一页", Tone::Panel, (start > 0).then(|| Message::RuleOffset(start - PAGE))),
                 action("下一页", Tone::Panel, (start + PAGE < total).then_some(Message::RuleOffset(start + PAGE))),
                 action("测试一个域名", Tone::Panel, jump(Page::Advanced)),
                 action("配置文件", Tone::Panel, jump(Page::Profile))].spacing(8),
         ].spacing(10);
-        let mut hits = [0usize; PAGE];
-        for c in &self.sample.connections {
-            if let Some(n) = c.rule_index.and_then(|n| n.checked_sub(start)).and_then(|n| hits.get_mut(n)) { *n += 1; }
-        }
+        let hits = &self.sample.rule_hits;
+        let measured = !hits.is_empty() || self.sample.traffic.daily.is_some();
+        if measured {
+            let mut top = Vec::with_capacity(6);
+            let mut groups = BTreeMap::new();
+            let mut sum = 0u64;
+            for (&index, &n) in hits {
+                if n == 0 { continue; }
+                let target = self.sample.rule_targets.get(&index).map_or("策略未记录", String::as_str);
+                sum = sum.saturating_add(n);
+                let bin = groups.entry(target).or_insert(0u64);
+                *bin = bin.saturating_add(n);
+                let i = top.partition_point(|&(_, _, count)| count >= n);
+                if i < 6 {
+                    if top.len() == 6 { top.pop(); }
+                    top.insert(i, (index, target, n));
+                }
+            }
+            let mut most = column![title(format!("命中最多 │ 共 {sum} 次"), 16)].spacing(6).width(Length::Fill);
+            let peak = top.first().map_or(0, |row| row.2);
+            for (index, target, n) in top {
+                let kind = self.sample.rule_kinds.get(&index).map_or("", String::as_str);
+                let label = row![text(format!("No.{:02} {kind} {target}", index+1)).size(13).width(Length::Fill),
+                    instruments::meter(n, peak, policy_slot(target), None), display(n.to_string(), 14)].align_y(Center).spacing(8);
+                most = most.push(ui::press(label, Tone::Flat, Some(Message::RuleRequests(Some(index))), Length::Fill, 30));
+            }
+            let mut by_group = column![title("按策略", 16)].spacing(6).width(Length::Fill);
+            let mut groups: Vec<_> = groups.into_iter().collect();
+            groups.sort_unstable_by_key(|row| std::cmp::Reverse(row.1));
+            let peak = groups.first().map_or(0, |row| row.1);
+            for (target, n) in groups {
+                by_group = by_group.push(row![text(target).size(14).width(Length::Fill),
+                    instruments::meter(n, peak, policy_slot(target), None), display(n.to_string(), 14)].align_y(Center).spacing(8));
+            }
+            if sum == 0 { by_group = by_group.push(caption("当前规则集还没有命中。")); }
+            rows = if self.wide() { rows.push(row![most, by_group].spacing(24)) } else { rows.push(most).push(by_group) };
+        } else { rows = rows.push(caption("规则命中未采样。")); }
         let mut pair = row![].spacing(24);
         let mut paired = false;
         for (i, (kind, target)) in table.rule_targets().skip(start).take(PAGE).enumerate() {
-            let mut entry = row![display(format!("No.{:02}", start+i+1), 14), swatch(policy_slot(target)),
-                text(format!("{kind:?}  ›  {target}")).size(14).width(Length::Fill)].align_y(Center).spacing(8);
-            if hits[i] > 0 {
-                entry = entry.push(action(format!("查看请求 {}", hits[i]), Tone::Panel, Some(Message::RuleRequests(Some(start+i)))));
+            let index = start + i;
+            let n = hits.get(&index).copied().unwrap_or(0);
+            let mut entry = row![display(format!("No.{:02}", index+1), 14), swatch(policy_slot(target)),
+                text(format!("{}  ›  {target}", cn_client::rule_type_slug(kind))).size(14).width(Length::Fill),
+                caption(if measured { format!("命中 {n}") } else { "未采样".into() })].align_y(Center).spacing(8);
+            if n > 0 || (!measured && self.sample.connections.iter().any(|c| c.rule_index == Some(index))) {
+                entry = entry.push(ui::press(title("查看请求", 13), Tone::Flat, Some(Message::RuleRequests(Some(index))), Length::Shrink, 32));
             }
             pair = pair.push(container(record(entry)).width(Length::Fill));
             paired = !paired && self.wide();
@@ -305,25 +449,6 @@ impl Dashboard {
         }
         if paired { rows = rows.push(pair.push(Space::new(Length::Fill, 1))); }
         column![panel(rows)]
-    }
-
-    fn dns_results(&self) -> Column<'_, Message> {
-        let mut results = BTreeMap::new();
-        for c in &self.sample.connections {
-            if let Some(status) = c.dns_status.as_deref() { *results.entry(status).or_insert(0usize) += 1; }
-        }
-        let mut body = column![title("DNS 查询结果", 15)].spacing(6);
-        if results.is_empty() { return body.push(caption("未采样")); }
-        body = body.push(caption("当前活动连接的 DNS 状态，按连接计，非查询总次数。"));
-        for (label, count) in results {
-            body = body.push(row![text(label).size(13).width(Length::Fill), display(count.to_string(), 15)]);
-        }
-        body
-    }
-
-    fn traffic(&self) -> Column<'_, Message> {
-        let flow = self.flow();
-        self.pair("flow", flow, "distribution", self.by_policy(), self.viewport.height - 196.0)
     }
 
     fn flow(&self) -> Element<'_, Message> {
@@ -343,30 +468,36 @@ impl Dashboard {
         panel(body)
     }
 
-    fn health_checks(&self) -> [(&'static str, Option<bool>); 6] {
-        let nodes = &self.sample.nodes;
-        let tested = nodes.values().any(|n| n.last_sample_unix_ms.is_some());
-        [ ("监听端口", self.listener.state.borrow().as_ref().map_or(Some(false), |addr| addr.map(|_| true))),
-          ("接管回读", Some(self.proxy != ProxyLease::Unconfirmed && !self.sample.takeover.kill_switch_tripped)),
-          ("策略手选", Some(!self.pins.blocked())),
-          ("节点健康", tested.then(|| nodes.values().all(|n| n.last_sample_unix_ms.is_none() || n.healthy))),
-          ("接管偏好", Some(self.preference.is_ok())),
-          ("系统 DNS 接管", self.listener_running().then_some(self.sample.takeover.tun_active && self.sample.takeover.dns_enabled)) ]
+    fn exit_counts(&self) -> String {
+        let mut states = [0usize; 4];
+        for node in self.sample.nodes.values() { states[Exit::of(node, self.sample.sampled_unix_ms) as usize] += 1; }
+        format!("已核验 {} │ 已过期 {} │ 核验失败 {} │ 未核验 {}", states[0], states[1], states[2], states[3])
     }
+}
 
-    fn diagnostics(&self) -> Column<'_, Message> {
-        let mut checks = column![title("检查结果", 18), caption(self.takeover_scope())];
-        for (label, state) in self.health_checks() {
-            let state = match state { Some(true) => "正常", Some(false) => "需要看一眼", None => "未测试" };
-            checks = checks.push(record(row![text(label).width(Length::Fill), title(state, 14)]));
-        }
-        let mut timeline = column![title("时间线", 18), caption("内核运行事件 │ UTC")];
-        if self.sample.events.is_empty() { timeline = timeline.push(empty("当前没有运行事件。")); }
-        for event in self.sample.events.iter().rev() {
-            let t = event.unix_ms / 1000;
-            timeline = timeline.push(record(row![figure(format!("{:02}:{:02}:{:02}", t/3600%24, t/60%60, t%60)),
-                text(format!("{:?}", event.kind)).size(14)].spacing(12)));
-        }
-        self.pair("health", panel(checks), "timeline", panel(timeline), 384.0).push(self.doctor_panel()).spacing(16)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_failure_is_not_a_latency_timeout_and_zero_is_a_real_sample() {
+        let mut node: RuntimeNodeSnapshotV2 = serde_json::from_value(serde_json::json!({
+            "name":"新加坡 04", "protocol":"trojan", "udp":true, "healthy":false,
+            "active_connections":0, "success_count":0, "failure_count":1, "last_error":"timed_out"
+        })).unwrap();
+        assert_eq!(Exit::of(&node, 1), Exit::None);
+        assert_eq!(mismatch(&node), None);
+        assert_eq!(reliability(&node).matches("未采样").count(), 2);
+        node.exit_failed_unix_ms = Some(1);
+        assert_eq!(Exit::of(&node, 2), Exit::Failed);
+        node.success_ewma_ppm = Some(0);
+        node.disconnect_count = Some(0);
+        assert!(reliability(&node).contains("0.0% │ 掉线 0 次"));
+        node.exit_failed_unix_ms = None;
+        node.exit_observation = Some(cn_client::ExitObservation { exit_ip: "192.0.2.1".into(),
+            country_code: Some("HK".into()), asn: None, observed_unix_ms: 2 });
+        assert_eq!(mismatch(&node), Some(true));
+        assert_eq!(Exit::of(&node, 2), Exit::Verified);
+        assert_eq!(Exit::of(&node, 86_400_003), Exit::Stale);
     }
 }

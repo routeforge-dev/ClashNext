@@ -57,19 +57,59 @@ impl Program<Message> for Icon {
     }
 }
 
-pub(super) struct Segment {
+pub(super) struct Segment<'a> {
     pub slot: usize,
     pub share: f32,
     pub unknown: bool,
+    pub label: &'a str,
+    pub amount: u64,
 }
 
-struct Ring(Vec<Segment>);
-
-pub(super) fn dial(segments: Vec<Segment>, diameter: f32) -> Element<'static, Message> {
-    Canvas::new(Ring(segments)).width(diameter).height(diameter).into()
+pub(super) struct Readout {
+    pub label: &'static str,
+    pub value: String,
+    pub note: String,
 }
 
-impl Program<Message> for Ring {
+fn centered(frame: &mut Frame, ink: Color, y: f32, size: f32, text: &str) {
+    let extent: f32 = text.chars().map(|ch| if ch.is_ascii() { 0.65 } else { 1.0 }).sum();
+    let size = size.min(0.61 * frame.width() / extent.max(1.0));
+    let c = frame.center();
+    frame.fill_text(iced::widget::canvas::Text {
+        content: text.to_string(), position: Point::new(c.x, c.y + y),
+        font: if text.is_ascii() { ui::DISPLAY } else { ui::CJK }, color: ink, size: size.into(),
+        horizontal_alignment: iced::alignment::Horizontal::Center,
+        vertical_alignment: iced::alignment::Vertical::Center,
+        shaping: iced::widget::text::Shaping::Advanced, ..Default::default()
+    });
+}
+
+fn readout(frame: &mut Frame, ink: Color, idle: &Readout, hover: Option<&Segment<'_>>, queries: bool) {
+    let scale = frame.width() / 200.0;
+    let draw = |frame: &mut Frame, label: &str, value: &str, note: &str| {
+        centered(frame, ink, -21.0 * scale, (11.0 * scale).max(12.0), label);
+        centered(frame, ink, 0.0, 25.0 * scale, value);
+        centered(frame, ink, 21.0 * scale, (9.0 * scale).max(12.0), note);
+    };
+    if let Some(s) = hover {
+        let value = if queries { format!("{} 次", s.amount) } else { super::bytes(s.amount) };
+        draw(frame, s.label, &value, &format!("占 {:.1}%", s.share * 100.0));
+    } else {
+        draw(frame, idle.label, &idle.value, &idle.note);
+    }
+}
+
+struct Ring<'a> {
+    segments: Vec<Segment<'a>>,
+    idle: Readout,
+    queries: bool,
+}
+
+pub(super) fn dial<'a>(segments: Vec<Segment<'a>>, diameter: f32, idle: Readout, queries: bool) -> Element<'a, Message> {
+    Canvas::new(Ring { segments, idle, queries }).width(diameter).height(diameter).into()
+}
+
+impl Program<Message> for Ring<'_> {
     type State = ();
     fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle,
             cursor: mouse::Cursor) -> Vec<Geometry> {
@@ -85,22 +125,33 @@ impl Program<Message> for Ring {
         for radius in [64.0, 88.0] {
             frame.stroke(&Path::circle(c, radius * scale), stroke(p.quiet, 0.5));
         }
-        let ticks = Path::new(|b| {
-            for i in 0..160 {
-                let turn = i as f32 / 160.0;
-                b.move_to(at(turn, 92.0));
-                b.line_to(at(turn, 96.0));
-            }
-        });
-        frame.stroke(&ticks, stroke(Color { a: 0.48, ..p.ink }, 0.4));
-        for i in 0..40 {
-            let major = i % 10 == 0;
-            if !major && i % 4 != 0 { continue; }
-            let turn = i as f32 / 40.0;
-            let tick = Path::line(at(turn, 88.0), at(turn, if major { 96.0 } else { 92.0 }));
-            frame.stroke(&tick, if major { stroke(p.ink, 1.5) } else { stroke(p.quiet, 0.7) });
+        if !self.queries {
+            let ticks = Path::new(|b| {
+                for i in 0..160 {
+                    let turn = i as f32 / 160.0;
+                    b.move_to(at(turn, 92.0));
+                    b.line_to(at(turn, 96.0));
+                }
+            });
+            frame.stroke(&ticks, stroke(Color { a: 0.48, ..p.ink }, 0.4));
         }
-        if self.0.is_empty() {
+        // tiny-skia computes visible bounds from the path before stroking.
+        // Individual horizontal/vertical lines have zero-area bounds and
+        // can be culled. One path per graduation weight keeps all four axes.
+        for major in [false, true] {
+            let marks = Path::new(|b| {
+                for i in 0..40 {
+                    if major != (i % 10 == 0) || (!major && i % 4 != 0) { continue; }
+                    let turn = i as f32 / 40.0;
+                    b.move_to(at(turn, 88.0));
+                    b.line_to(at(turn, if major { 96.0 } else { 92.0 }));
+                }
+            });
+            frame.stroke(&marks, if major { stroke(p.ink, 1.5) } else { stroke(p.quiet, 0.7) });
+        }
+        let width = if self.queries { 6.0 } else { 15.0 };
+        let mut selected = None;
+        if self.segments.is_empty() {
             // The empty track in preview.css is dashed, not an allocation.
             let track = Path::new(|b| {
                 for i in 0..60 {
@@ -109,15 +160,15 @@ impl Program<Message> for Ring {
                     b.line_to(at(start + 0.00625, 76.0));
                 }
             });
-            frame.stroke(&track, stroke(p.rule, 15.0));
+            frame.stroke(&track, stroke(p.rule, width));
         } else {
-            frame.stroke(&Path::circle(c, 76.0 * scale), stroke(p.rule, 15.0));
+            frame.stroke(&Path::circle(c, 76.0 * scale), stroke(p.rule, width));
             let hover = cursor.position_in(bounds).and_then(|pt| {
                 let (x,y) = (pt.x - c.x, c.y - pt.y);
                 (68.0..=84.0).contains(&(x.hypot(y) / scale)).then(|| (x.atan2(y) / TAU).rem_euclid(1.0))
             });
             let mut start = 0.0;
-            for segment in &self.0 {
+            for segment in &self.segments {
                 let end = start + segment.share;
                 let gap = (1.1_f32 / 360.0).min(segment.share * 0.18);
                 let hot = hover.is_some_and(|t| (start..end).contains(&t));
@@ -130,8 +181,11 @@ impl Program<Message> for Ring {
                         b.line_to(at(start + gap + (segment.share - 2.0 * gap) * step as f32 / steps as f32, radius));
                     }
                 });
-                frame.stroke(&arc(76.0), stroke(color, 15.0));
-                if hot { frame.stroke(&arc(67.0), stroke(p.ink, 1.6)); }
+                frame.stroke(&arc(76.0), stroke(color, width));
+                if hot {
+                    selected = Some(segment);
+                    frame.stroke(&arc(67.0), stroke(p.ink, 1.6));
+                }
                 if segment.unknown {
                     let hatch = Path::new(|b| {
                         let mut pos = start + gap;
@@ -146,22 +200,23 @@ impl Program<Message> for Ring {
                 start = end;
             }
         }
+        readout(&mut frame, p.ink, &self.idle, selected, self.queries);
         vec![frame.into_geometry()]
     }
 }
 
 // EFdial.drawDial: equal, numbered outer plates act as legend keys. Only the
 // inner arcs encode share, so a small policy is not rounded up to a large one.
-struct PolicyWheel(Vec<Segment>);
+struct PolicyWheel<'a>(Vec<Segment<'a>>, Readout);
 
-pub(super) fn policy_wheel(segments: Vec<Segment>) -> Element<'static, Message> {
-    Canvas::new(PolicyWheel(segments)).width(260).height(260).into()
+pub(super) fn policy_wheel<'a>(segments: Vec<Segment<'a>>, idle: Readout) -> Element<'a, Message> {
+    Canvas::new(PolicyWheel(segments, idle)).width(260).height(260).into()
 }
 
-impl Program<Message> for PolicyWheel {
+impl Program<Message> for PolicyWheel<'_> {
     type State = ();
     fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle,
-            _: mouse::Cursor) -> Vec<Geometry> {
+            cursor: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let p = ui::palette(theme);
         let c = frame.center();
@@ -176,26 +231,120 @@ impl Program<Message> for PolicyWheel {
         });
         let stroke = |width, color| Stroke::default().with_width(width).with_color(color);
         let sector = 1.0 / self.0.len() as f32;
+        let cursor = cursor.position_in(bounds).map(|pt| {
+            let (x, y) = (pt.x - c.x, c.y - pt.y);
+            (x.hypot(y), (x.atan2(y) / TAU).rem_euclid(1.0))
+        });
+        let mut selected = None;
         let mut start = 0.0;
         for (i, slice) in self.0.iter().enumerate() {
             let mid = i as f32 * sector;
             let edge = mid - sector/2.0 + 0.004;
             let color = p.data[slice.slot];
+            let hot = cursor.is_some_and(|(r, turn)| {
+                ((80.0..92.0).contains(&r) && (start..start + slice.share).contains(&turn)) ||
+                    (self.0.len() <= 20 && (96.0..126.0).contains(&r) && (turn-edge).rem_euclid(1.0) < sector-0.008)
+            });
+            if hot { selected = Some(slice); }
             if self.0.len() <= 20 {
                 let plate = arc(edge, sector - 0.008, 111.0);
                 frame.stroke(&plate, stroke(29.0, p.quiet));
-                frame.stroke(&plate, stroke(27.0, p.panel));
+                frame.stroke(&plate, stroke(27.0, if hot { p.signal } else { p.panel }));
                 frame.stroke(&arc(edge, sector - 0.008, 99.0), stroke(3.0, color));
                 let pt = at(mid, 111.0);
                 frame.fill_text(iced::widget::canvas::Text {
                     content: format!("{:02}", i+1), position: Point::new(pt.x-7.0, pt.y-8.0),
-                    font: ui::DISPLAY, color: p.ink, size: 12.0.into(), ..Default::default()
+                    font: ui::DISPLAY, color: if hot { ui::ON_SIGNAL } else { p.ink }, size: 12.0.into(), ..Default::default()
                 });
             }
             let gap = 0.004_f32.min(slice.share*0.25);
             frame.stroke(&arc(start + gap/2.0, slice.share-gap, 86.0), stroke(4.0, color));
             start += slice.share;
         }
+        readout(&mut frame, p.ink, &self.1, selected, false);
+        vec![frame.into_geometry()]
+    }
+}
+
+struct Meter {
+    share: f32,
+    slot: usize,
+    rest: Option<usize>,
+}
+
+impl Program<Message> for Meter {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle,
+            _: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let p = ui::palette(theme);
+        let background = self.rest.map_or(p.chip, |i| p.data[i]);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), background);
+        frame.fill_rectangle(Point::ORIGIN, iced::Size::new(bounds.width * self.share, bounds.height), p.data[self.slot]);
+        vec![frame.into_geometry()]
+    }
+}
+
+pub(super) fn meter(value: u64, max: u64, slot: usize, rest: Option<usize>) -> Element<'static, Message> {
+    let share = if max == 0 { 0.0 } else { value as f32 / max as f32 };
+    Canvas::new(Meter { share, slot, rest }).width(Length::Fill).height(if rest.is_some() { 12 } else { 6 }).into()
+}
+
+pub(super) struct Bar {
+    pub share: Option<f32>,
+    pub current: bool,
+}
+
+impl Program<Message> for Bar {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle,
+            cursor: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let p = ui::palette(theme);
+        if let Some(share) = self.share {
+            let height = (bounds.height * share).max(2.0);
+            let color = if self.current || cursor.is_over(bounds) { p.ink } else { Color { a: 0.45, ..p.quiet } };
+            frame.fill_rectangle(Point::new(0.0, bounds.height-height), iced::Size::new(bounds.width, height), color);
+        } else {
+            let edge = Path::new(|b| {
+                for x in [0.5, bounds.width - 0.5] {
+                    for y in (0..bounds.height as usize).step_by(6) {
+                        b.move_to(Point::new(x, y as f32));
+                        b.line_to(Point::new(x, y as f32 + 3.0));
+                    }
+                }
+                for y in [0.5, bounds.height - 0.5] {
+                    for x in (0..bounds.width as usize).step_by(6) {
+                        b.move_to(Point::new(x as f32, y));
+                        b.line_to(Point::new(x as f32 + 3.0, y));
+                    }
+                }
+            });
+            frame.stroke(&edge, Stroke::default().with_color(p.rule).with_width(1.0));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+pub(super) fn rtt_ticks() -> Element<'static, Message> {
+    Canvas::new(Ticks).width(148).height(148).into()
+}
+
+struct Ticks;
+impl Program<Message> for Ticks {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle,
+            _: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let c = frame.center();
+        let path = Path::new(|b| {
+            for i in 0..90 {
+                let (y,x) = (TAU * i as f32 / 90.0).sin_cos();
+                b.move_to(Point::new(c.x + 66.0*x, c.y + 66.0*y));
+                b.line_to(Point::new(c.x + 73.0*x, c.y + 73.0*y));
+            }
+        });
+        frame.stroke(&path, Stroke::default().with_width(1.0).with_color(ui::palette(theme).quiet));
         vec![frame.into_geometry()]
     }
 }

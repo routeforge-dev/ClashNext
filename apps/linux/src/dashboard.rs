@@ -569,6 +569,13 @@ enum Message {
     DnsName(String),
     DnsKind(&'static str),
     QueryDns,
+    ClearCache,
+    TrafficWeek(bool),
+    NodeFilter(hub::NodeFilter),
+    DiagnosticExport,
+    DiagnosticSaved(String),
+    LiveSearch(String),
+    LiveRoute(requests::Route),
     DnsResult(u64, String),
     EditMode(ModeEdit),
     ModeSaved(ModeEdit, bool, Result<dns::Replacement, &'static str>),
@@ -584,6 +591,7 @@ enum Message {
     DismissFallback,
     NodeView(hub::NodeView),
     NodeSelect(String),
+    NodeDetails(String),
     Focus(bool),
     Tick,
     Theme(Appearance),
@@ -831,6 +839,12 @@ struct Dashboard {
     viewport: Size,
     rule_offset: usize,
     rule_filter: Option<usize>,
+    traffic_week: bool,
+    node_filter: hub::NodeFilter,
+    diagnostic_note: String,
+    live_search: String,
+    live_route: requests::Route,
+    trace_node: Option<String>,
     disconnect_confirm: bool,
     fallback: bool,
     node_view: hub::NodeView,
@@ -934,6 +948,12 @@ pub fn run(
                 viewport: size,
                 rule_offset: 0,
                 rule_filter: None,
+                traffic_week: false,
+                node_filter: hub::NodeFilter::All,
+                diagnostic_note: String::new(),
+                live_search: String::new(),
+                live_route: requests::Route::All,
+                trace_node: None,
                 disconnect_confirm: false,
                 fallback: false,
                 node_view: hub::NodeView::Grid,
@@ -1234,9 +1254,19 @@ impl Dashboard {
         if let Some(task) = self.refresh_due_feed() { jobs.push(task); }
         Task::batch(jobs)
     }
+    fn replace_runtime(&mut self, runtime: Arc<ProxyRuntime>) {
+        self.expire_requests();
+        self.runtime = runtime;
+        crate::enable_history(&self.runtime, None);
+    }
+
     fn listener_label(&self) -> String {
+        let scope = if self.sample.takeover.tun_active { "增强模式独立统计" } else { "本地代理统计" };
+        let note = if self.sample.traffic.daily.as_ref().is_some_and(|daily| daily.persisted) {
+            ""
+        } else { " · 仅本次会话" };
         match &*self.listener.state.borrow() {
-            Ok(Some(addr)) => addr.to_string(),
+            Ok(Some(addr)) => format!("{addr} · {scope}{note}"),
             Ok(None) => "已停止".into(),
             Err(e) => format!("监听失败 · {e}"),
         }
@@ -1301,6 +1331,32 @@ impl Dashboard {
     fn can_query(&self) -> bool {
         !self.pins.blocked() && !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
             && (self.tun.is_none() || self.sample.takeover.tun_active)
+    }
+
+    fn can_clear_cache(&self) -> bool {
+        !self.query.pending && !self.reading && !self.pins.blocked() && self.sample.dns_cache_entries.is_some_and(|n| n > 0)
+            && (self.tun.is_none() || self.sample.takeover.tun_active)
+    }
+
+    fn clear_cache(&mut self) -> Task<Message> {
+        self.query.invalidate();
+        let revision = self.query.revision;
+        self.query.pending = true;
+        let result = |ok| if ok { "已清空上游缓存，保留 Fake-IP 映射。" } else { "无法确认清空，请检查 DNS 服务。" };
+        if let Some(tun) = &self.tun {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if tun.send(tun_client::Command::Query(String::new(), "clear-upstreams", tx)) {
+                return Task::perform(async move {
+                    result(rx.await.is_ok_and(|reply| reply["upstreams_cleared"] == true)).to_owned()
+                }, move |message| Message::DnsResult(revision, message));
+            }
+            self.query.finish(revision, "增强模式忙，请稍后重试。".into());
+        } else {
+            let cleared = self.runtime.dns().map(|dns| dns.clear_dns_cache()).is_some();
+            self.query.finish(revision, result(cleared).into());
+            self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
+        }
+        Task::none()
     }
 
     fn query_dns(&mut self) -> Task<Message> {
@@ -1482,13 +1538,29 @@ impl Dashboard {
             Message::ReviewDisconnect if self.page == Page::Status && !self.starting && self.listener_running() => {
                 self.disconnect_confirm = true;
             }
+            Message::TrafficWeek(week) => self.traffic_week = week,
+            Message::NodeFilter(filter) => self.node_filter = filter,
+            Message::DiagnosticExport if self.page == Page::Diagnostics => return self.export_diagnostics(),
+            Message::DiagnosticSaved(note) => self.diagnostic_note = note,
+            Message::LiveSearch(value) => self.live_search = value,
+            Message::LiveRoute(route) => self.live_route = route,
             Message::NodeView(view) => self.node_view = view,
             Message::NodeSelect(node) => self.selected_node = Some(node),
-            Message::RuleRequests(filter) => {
-                let navigate = self.update(Message::Page(Page::Connections));
-                self.requests.show_live();
-                self.rule_filter = filter;
+            Message::NodeDetails(node) => {
+                let navigate = self.update(Message::Page(Page::Nodes));
+                self.search.clear();
+                self.selected_node = Some(node);
                 return navigate;
+            }
+            Message::RuleRequests(Some(index)) => {
+                let navigate = self.update(Message::Page(Page::Connections));
+                self.rule_filter = Some(index);
+                self.requests.drill(index, &self.sample);
+                return navigate;
+            }
+            Message::RuleRequests(None) => {
+                self.rule_filter = None;
+                return hub::top();
             }
             Message::InspectConnection(id) => {
                 let navigate = self.update(Message::Page(Page::Connections));
@@ -1506,7 +1578,11 @@ impl Dashboard {
                 let destination = if self.fallback { Page::Status } else { destination };
                 let page = if destination == Page::Subscriptions { Page::Profile } else { destination };
                 self.rule_filter = None;
+                self.live_search.clear();
+                self.live_route = requests::Route::All;
+                self.trace_node = None;
                 if self.page != page {
+                    self.node_filter = hub::NodeFilter::All;
                     self.rule_offset = 0;
                     self.selected_node = None;
                     if matches!(self.page, Page::Settings | Page::Mitm) { self.certificate.leave(); }
@@ -1546,6 +1622,7 @@ impl Dashboard {
                 self.query.invalidate();
             }
             Message::QueryDns if self.can_query() => return self.query_dns(),
+            Message::ClearCache if self.page == Page::Dns && self.can_clear_cache() => return self.clear_cache(),
             Message::DnsResult(revision, result) => self.query.finish(revision, result),
             Message::Remember(choice) => {
                 self.preference_note = match self.preference.and_then(|old| choice.save(old)) {
@@ -1657,8 +1734,7 @@ impl Dashboard {
                     Ok(next) => {
                         next.runtime.set_routing_mode(self.runtime.routing_mode());
                         self.query.invalidate();
-                        self.expire_requests();
-                        self.runtime = next.runtime;
+                        self.replace_runtime(next.runtime);
                         self.config = next.config;
                         self.settings = next.settings;
                         self.dns_draft = None;
@@ -1911,8 +1987,12 @@ impl Dashboard {
             }
             Message::Target(target) => self.target = target,
             Message::Trace(id) => {
-                if self.tun.is_some() && id.is_some() {
-                    self.trace = "当前连接由增强模式服务管理。".into();
+                if let Some(id) = id {
+                    // Never replay an established connection against today's policy.
+                    let connection = self.sample.connections.iter().find(|c| c.id == id);
+                    self.trace_node = connection.and_then(|c| c.chains.first()).cloned();
+                    self.trace = connection.map(requests::live_detail)
+                        .unwrap_or_else(|| "连接已结束，无法读取发生时的路由。".into());
                     return Task::none();
                 }
                 let report = self.runtime.trace_live_typed(
@@ -1923,6 +2003,7 @@ impl Dashboard {
                     None,
                     id,
                 );
+                self.trace_node = report.outbound_chain.first().map(|hop| hop.node.clone());
                 self.trace = hub::route_explanation(&report);
             }
             Message::OpenEditor(editor) if self.can_choose_file() && self.offline() => {
@@ -2502,9 +2583,15 @@ impl Dashboard {
             Message::ExitUrl(url) => self.exit_url = url,
             Message::Probe(node) if self.can_probe_node() => {
                 self.probing = true;
-                let nodes: Vec<_> = node
-                    .map(|n| vec![n])
-                    .unwrap_or_else(|| self.sample.nodes.keys().cloned().collect());
+                let nodes: Vec<_> = match (node, self.measurement_group()) {
+                    (Some(name), _) => vec![name],
+                    (None, Some(group)) => {
+                        let mut seen = std::collections::BTreeSet::new();
+                        group.all.iter().filter_map(|member| self.member_node(member))
+                            .filter(|node| seen.insert(node.name.as_str())).map(|node| node.name.clone()).collect()
+                    }
+                    (None, None) => self.sample.nodes.keys().cloned().collect(),
+                };
                 self.routing_note = format!("正在测量 {} 个节点…", nodes.len());
                 let (runtime, url, exit) = (
                     self.runtime.clone(),
@@ -2687,17 +2774,20 @@ impl Dashboard {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
         }
         for group in s.group_order.iter().filter_map(|name| s.groups.get(name)) {
-            let summary = format!("{} / {} → {}", group.name, group.kind, group.now);
+            let summary = format!("{} / {} │ {} 个 → {}", group.name, group.kind, group.all.len(), group.now);
+            let expanded = self.expanded_group.as_deref() == Some(group.name.as_str());
             if group.kind != "select" {
-                groups = groups.push(record(text(summary)));
+                groups = groups.push(record(row![hub::policy_key(&group.name), text(summary).width(Length::Fill),
+                    action(if expanded { "收起成员" } else { "查看成员" }, Tone::PanelChoice(expanded),
+                        Some(Message::ToggleGroup(group.name.clone())))].spacing(8).align_y(iced::Alignment::Center)));
                 continue;
             }
-            let expanded = self.expanded_group.as_deref() == Some(group.name.as_str());
             let saved = self.pins.saved().and_then(|map| map.get(&group.name));
             let save = ready && self.pins.persistent() && saved != Some(&group.now);
             groups = groups.push(record(
                 row![
-                    column![text(summary), caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))]
+                    column![row![hub::policy_key(&group.name), text(summary)].spacing(6).align_y(iced::Alignment::Center),
+                        caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))]
                         .spacing(4).width(Length::Fill),
                     action("保存当前组", Tone::Panel, save.then(|| Message::EditPins(
                         PinEdit::Save(group.name.clone(), group.now.clone())))),
@@ -2736,6 +2826,20 @@ impl Dashboard {
         self.policy_columns(self.policy_pane("groups", tools, groups), self.measurements())
     }
 
+    fn measurement_group(&self) -> Option<&cn_client::GroupSnapshotV2> {
+        if self.page != Page::Routing { return None; }
+        self.expanded_group.as_ref().and_then(|name| self.sample.groups.get(name))
+    }
+
+    // This is a current policy preview. Never use it for historical requests.
+    fn member_node<'a>(&'a self, mut member: &'a str) -> Option<&'a cn_client::RuntimeNodeSnapshotV2> {
+        for _ in 0..=self.sample.groups.len().min(32) {
+            if let Some(node) = self.sample.nodes.get(member) { return Some(node); }
+            member = self.sample.groups.get(member)?.now.as_str();
+        }
+        None
+    }
+
     fn can_probe_node(&self) -> bool {
         self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
             && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading
@@ -2744,7 +2848,9 @@ impl Dashboard {
     fn measurements(&self) -> Element<'_, Message> {
         let s = &self.sample;
         let can_probe = self.can_probe_node();
-        let probe_all = (can_probe && !s.nodes.is_empty()).then_some(Message::Probe(None));
+        let group = self.measurement_group();
+        let can_test = group.map_or(!s.nodes.is_empty(), |g| g.all.iter().any(|m| self.member_node(m).is_some()));
+        let probe_all = (can_probe && can_test).then_some(Message::Probe(None));
         let mut measurements = column![
             heading("NODE MEASUREMENTS", "节点测量", 20),
             caption("测速地址（HTTP 或 HTTPS）"),
@@ -2754,7 +2860,7 @@ impl Dashboard {
             ),
             caption("出口观测地址（可选）"),
             input("出口观测地址", &self.exit_url).on_input(Message::ExitUrl),
-            action("全部测速", Tone::Panel, probe_all),
+            action(if group.is_some() { "测试本组" } else { "全部测速" }, Tone::Panel, probe_all),
             caption("搜索节点名称或协议"),
             row![
                 input("节点名称或协议", &self.search).on_input(Message::Search),
@@ -2775,19 +2881,23 @@ impl Dashboard {
         if !self.routing_note.is_empty() {
             measurements = measurements.push(caption(&self.routing_note));
         }
+        if let Some(g) = group {
+            measurements = measurements.push(title(format!("{} │ 当前 {}", g.name, g.now), 15));
+        }
         let tools = measurements;
         let mut measurements = column![].spacing(8);
         let query = self.search.to_lowercase();
-        let mut nodes: Vec<_> = s
-            .nodes
-            .values()
-            .filter(|node| {
-                node.name.to_lowercase().contains(&query)
-                    || node.protocol.to_lowercase().contains(&query)
-            })
-            .collect();
+        let mut nodes: Vec<_> = if let Some(g) = group {
+            g.all.iter().map(|m| (m.as_str(), self.member_node(m))).collect()
+        } else {
+            s.nodes.values().map(|n| (n.name.as_str(), Some(n))).collect()
+        };
+        if !query.is_empty() {
+            nodes.retain(|(member, node)| member.to_lowercase().contains(&query) || node.is_some_and(|node|
+                node.name.to_lowercase().contains(&query) || node.protocol.to_lowercase().contains(&query)));
+        }
         if self.sort {
-            nodes.sort_by_key(|node| node.probe_rtt_ms.unwrap_or(u64::MAX));
+            nodes.sort_by_key(|(_, node)| node.and_then(|n| n.probe_rtt_ms).unwrap_or(u64::MAX));
         }
         if nodes.is_empty() {
             measurements = measurements.push(empty(if s.nodes.is_empty() {
@@ -2796,39 +2906,41 @@ impl Dashboard {
                 "没有匹配的节点，请尝试其他关键字。"
             }));
         }
-        for node in nodes {
-            let exit = node
-                .exit_observation
-                .as_ref()
-                .map(|obs| {
-                    format!(
-                        "{} / {} / {} / {} ms UTC",
-                        obs.exit_ip,
-                        obs.country_code.as_deref().unwrap_or("—"),
-                        obs.asn.as_deref().unwrap_or("—"),
-                        obs.observed_unix_ms
-                    )
-                })
-                .unwrap_or_else(|| "尚无观测".into());
+        for (member, node) in nodes {
+            let mut controls = column![].spacing(4);
+            if let Some(g) = group {
+                if g.now == member {
+                    controls = controls.push(title("当前", 14));
+                } else if g.kind == "select" {
+                    controls = controls.push(action("选用", Tone::Panel,
+                        self.can_save_mode().then(|| Message::Select(g.name.clone(), member.to_owned()))));
+                }
+            }
+            let Some(node) = node else {
+                measurements = measurements.push(record(row![title(member, 15).width(Length::Fill), controls]));
+                continue;
+            };
+            let exit = hub::exit_label(node, s.sampled_unix_ms);
+            let name = if member == node.name { std::borrow::Cow::Borrowed(member) }
+                else { std::borrow::Cow::Owned(format!("{member} › {}", node.name)) };
             measurements = measurements.push(record(
                 row![
                     column![
-                        title(format!("{} / {}", node.name, node.protocol), 15),
+                        title(name, 15),
+                        hub::node_tags(node, s.sampled_unix_ms),
                         caption(format!(
-                            "握手 {} / 端到端 {} / EWMA {}",
+                            "握手 {} / 端到端 {} / EWMA RTT {}",
                             ms(node.handshake_rtt_ms),
                             ms(node.probe_rtt_ms),
                             ms(node.ewma_rtt_ms)
                         )),
+                        hub::reliability_label(node),
                         caption(format!("出口 {exit}")),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
-                    action(
-                        "测量",
-                        Tone::Panel,
-                        can_probe.then(|| Message::Probe(Some(node.name.clone())))
-                    ),
+                    controls.push(action("测量", Tone::Panel, can_probe.then(|| Message::Probe(Some(node.name.clone())))))
+                        .push(action("详情", Tone::Panel, Some(Message::NodeDetails(node.name.clone())))),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -2843,12 +2955,17 @@ impl Dashboard {
             caption("已有连接沿用建立时出口")
         ]
         .spacing(8);
-        if let Some(index) = self.rule_filter {
-            sessions = sessions.push(row![title(format!("规则 No.{:02} │ 活动连接", index+1), 14),
-                action("清除筛选", Tone::Panel, Some(Message::RuleRequests(None)))].spacing(8));
+        let mut filters = row![input("域名、规则或节点", &self.live_search).on_input(Message::LiveSearch)].spacing(6);
+        for (label, route) in requests::ROUTES {
+            filters = filters.push(ui::press(title(label, 13), Tone::PanelChoice(self.live_route == route),
+                Some(Message::LiveRoute(route)), Length::Shrink, 38));
         }
-        let mut live = self.sample.connections.iter().filter(|c| self.rule_filter.is_none() || c.rule_index == self.rule_filter).peekable();
-        if live.peek().is_none() {
+        sessions = sessions.push(filters);
+        let query = self.live_search.to_lowercase();
+        let mut live = self.sample.connections.iter().filter(|c| self.live_route.matches(c, &query, self.rule_filter))
+            .collect::<Vec<_>>();
+        live.sort_unstable_by_key(|c| std::cmp::Reverse((c.started_unix_ms, c.id)));
+        if live.is_empty() {
             sessions = sessions.push(empty("当前没有匹配的活动连接。"));
         }
         for c in live {
@@ -2863,7 +2980,9 @@ impl Dashboard {
                             "#{} / ↑ {} B/s / ↓ {} B/s",
                             c.id, c.upload_bps, c.download_bps
                         )),
-                        caption(format!("{}  →  {}", c.rule, c.chains.join(" → "))),
+                        hub::live_tag(c),
+                        caption(requests::route_line(c)),
+                        caption(requests::outcome_line(c)),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
@@ -2880,7 +2999,7 @@ impl Dashboard {
                 } else {
                     record(mono(&self.trace))
                 }
-            ]), self.viewport.height - 250.0)
+            ].push(self.trace_path()), self.viewport.height - 250.0)
     }
 
     fn draft_settings(&self) -> Element<'_, Message> {
@@ -3342,6 +3461,7 @@ impl Dashboard {
                 } else {
                     record(mono(&self.trace))
                 },
+                self.trace_path(),
                 record(caption(format!("本地 Fake-IP 映射 / {}", mapping.as_deref().unwrap_or("无匹配")))),
             ]),
             self.query_panel(),
