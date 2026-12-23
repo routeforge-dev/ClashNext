@@ -1,0 +1,251 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+
+namespace ClashNext.Instrument;
+
+public sealed partial class MainWindow
+{
+    // Exercise the real WinUI command paths, including their Checked / Click handlers.
+    private async Task ActivateReading(Control control)
+    {
+        Surface.UpdateLayout();
+        ScrollTo(control);
+        await Task.Yield();
+        Surface.UpdateLayout();
+        if (!control.IsLoaded || !control.IsEnabled || control.ActualWidth <= 0 || control.ActualHeight <= 0)
+            throw new InvalidDataException($"Unavailable reading control: {control.Name}");
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Done(object sender, RoutedEventArgs e) => completed.TrySetResult();
+        if (control is RadioButton radio)
+        {
+            if (radio.IsChecked == true) throw new InvalidDataException($"Already selected: {control.Name}");
+            radio.Checked += Done;
+            try
+            {
+                ((ISelectionItemProvider)new RadioButtonAutomationPeer(radio)).Select();
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            finally { radio.Checked -= Done; }
+        }
+        else
+        {
+            var button = (Button)control;
+            button.Click += Done;
+            try
+            {
+                ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            finally { button.Click -= Done; }
+        }
+        Surface.UpdateLayout();
+    }
+
+    private async Task ExercisePolicySeries(string fixture, string theme, string commit, string output)
+    {
+        // Separate loopback ports force different actual rule matches. No exit or latency data
+        // is injected: all seven policies select DIRECT, and the named proxy nodes are not probed.
+        string[] policies = ["流媒体", "节点选择", "AI 服务", "Apple", "自动选择", "漏网之鱼", "直连"];
+        var origins = policies.Select(_ => new TcpListener(IPAddress.Loopback, 0)).ToArray();
+        static Task<bool> Approve(string _) => Task.FromResult(true);
+        try
+        {
+            foreach (var listener in origins) listener.Start();
+            var draft = new StringBuilder("mode: rule\nproxies:\n");
+            for (int i = 0; i < KnownClaims.Length; i++)
+            {
+                string options = (i % 3) switch
+                {
+                    0 => "type: ss, cipher: aes-128-gcm, password: local-test",
+                    1 => "type: trojan, password: local-test",
+                    _ => "type: vless, uuid: a2597bca-ffff-4aab-ae86-2a0b93d50caf"
+                };
+                draft.AppendLine($"  - {{name: '{RegionName(KnownClaims[i])} {i + 1}', {options}, server: 127.0.0.1, port: {((IPEndPoint)origins[i].LocalEndpoint).Port}}}");
+            }
+            draft.AppendLine("proxy-groups:");
+            foreach (string policy in policies) draft.AppendLine($"  - {{name: '{policy}', type: select, proxies: [DIRECT, REJECT]}}");
+            draft.AppendLine("rules:");
+            for (int i = 0; i < origins.Length; i++)
+                draft.AppendLine($"  - 'DST-PORT,{((IPEndPoint)origins[i].LocalEndpoint).Port},{policies[i]}'");
+            draft.AppendLine("  - MATCH,REJECT");
+            if (!await PreviewEdit(await ReadSource(), draft.ToString(), Approve)) throw new InvalidDataException("Traffic profile not reviewed");
+            await StartVerified(true);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            var proxy = IPEndPoint.Parse(runtime.Listener!);
+            var payload = new byte[7168];
+            for (int i = 0; i < origins.Length; i++)
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync(proxy.Address, proxy.Port, token);
+                using var stream = client.GetStream();
+                string address = origins[i].LocalEndpoint.ToString()!;
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET http://{address}/ HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"), token);
+                using var incoming = await origins[i].AcceptTcpClientAsync(token);
+                using var server = incoming.GetStream();
+                using var reader = new StreamReader(server, leaveOpen: true);
+                while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+                int size = (i + 1) * 1024;
+                await server.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"), token);
+                await server.WriteAsync(payload.AsMemory(0, size), token);
+                incoming.Close();
+                await stream.CopyToAsync(Stream.Null, token);
+            }
+            await Refresh();
+            await ActivateReading(destinations["overview"]);
+            // Earlier smoke sessions can contribute other policies to the same persisted calendar day.
+            if (daily == null || daily.Policies.Sum(s => s.Value) != daily.Total.Bytes || PolicyRing.Tag is not DistributionRing ring ||
+                ring.Arcs.Children.Count != daily.Policies.Length || daily.Exits.Keys.Any(key => key != ""))
+                throw new InvalidDataException("Measured policy shares merged or fabricated an exit");
+            var colors = new System.Collections.Generic.HashSet<global::Windows.UI.Color>();
+            foreach (string name in policies)
+            {
+                int i = Array.FindIndex(daily.Policies, p => p.Label == ClashNext.Windows.Presentation.Alias(name, "Group"));
+                if (i < 0 || daily.Policies[i].Value < 1024 || ring.Arcs.Children[i] is not Microsoft.UI.Xaml.Shapes.Path arc ||
+                    arc.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush brush || !colors.Add(brush.Color))
+                    throw new InvalidDataException("Independent policy transfers must have distinct rendered series");
+            }
+            ScrollTo(RateCard);
+            await Task.Yield();
+            await Capture(Surface, "policy-series", theme, commit, output);
+            await ActivateReading(destinations["rules"]);
+            if (RuleHits.Children.Count != policies.Length) throw new InvalidDataException("Port-specific policy counts disagree");
+            await Capture(Surface, "rule-series", theme, commit, output);
+            await ActivateReading(destinations["nodes"]);
+            if (NodeCards.Children.Count != KnownClaims.Length) throw new InvalidDataException("Missing local inventory");
+            await Capture(Surface, "node-series", theme, commit, output);
+            await StopConnection();
+        }
+        finally { foreach (var listener in origins) listener.Dispose(); }
+        if (!await Preview(fixture, confirm: Approve)) throw new InvalidDataException("Traffic profile not restored");
+    }
+
+    private async Task ExerciseRuleDrill(bool privateGrant)
+    {
+        await ActivateReading(destinations["rules"]);
+        if (RuleHits.Children.Count == 0 || RuleRankings.Visibility != Visibility.Visible || RulePolicyBars.Children.Count == 0)
+            throw new InvalidDataException("Completed loopback requests missing from rule rankings");
+        var first = (Button)((Border)RuleHits.Children[0]).Child;
+        if (((TextBlock)first.Content).Text.Contains("Local", StringComparison.Ordinal))
+            throw new InvalidDataException("Rule target bypassed its display alias");
+        await ActivateReading(first);
+        if (currentPage != "requests" || sessionRule != 0 || ClearRule.Visibility != Visibility.Visible ||
+            privateGrant != (requestGrant != null) || privateGrant != (RequestTab.IsChecked == true) ||
+            (privateGrant && (RequestRows.Items.Count == 0 || RequestRows.Items.OfType<RequestSummary>().Any(r => r.RuleIndex != 0))) ||
+            (!privateGrant && (RequestRows.Items.Count != 0 || SessionPane.Visibility != Visibility.Visible)))
+            throw new InvalidDataException("Rule drill-down lost the recorded index or crossed an observation grant");
+        await ActivateReading(ClearRule);
+        if (sessionRule != null || ClearRule.Visibility != Visibility.Collapsed) throw new InvalidDataException("Rule filter not removable");
+    }
+
+    private async Task ExerciseDailyDashboard(string theme, string commit, string output)
+    {
+        if (daily == null || daily.Total.Down == 0 || measuredBytes != daily.Total.Bytes ||
+            distribution.Count != 1 || !distribution.TryGetValue("", out var unknown) || unknown != measuredBytes ||
+            DialArcs.Children.Count != 1 || TotalBytes.Text != HumanBytes(unknown))
+            throw new InvalidDataException("Closed DIRECT traffic must survive with an unconfirmed exit");
+        await ActivateReading(HubTotal);
+        if (currentPage != "traffic" || PeriodBars.Children.Count != 24 || !NodeBytes.Text.Contains("DIRECT") ||
+            NodeBytes.Text.Contains("Local") || PolicyBytes.Text.Contains("Local") || DateStrip.Children.Count == 0 ||
+            PolicyMix.Children.Count != daily.Policies.Length || NodeMix.Children.Count != daily.Nodes.Length)
+            throw new InvalidDataException("Daily chart or anonymized ledger did not include the loopback traffic");
+        await Capture(Surface, "traffic", theme, commit, output);
+        await ActivateReading(WeekRange);
+        if (PeriodBars.Children.Count != DateStrip.Children.Count || !PeriodSummary.Text.Contains("合计"))
+            throw new InvalidDataException("Week added unobserved dates or omitted the total");
+        await ActivateReading((Button)PeriodBars.Children[PeriodBars.Children.Count - 1]);
+        if (!PeriodDetail.Text.Contains(daily.Date) || !PeriodDetail.Text.Contains(TotalBytes.Text))
+            throw new InvalidDataException("Date and daily total disagree");
+        await ActivateReading(TodayRange);
+        await ActivateReading(destinations["dns"]);
+        if (DnsMatrix.Visibility != Visibility.Visible || DnsLegend.Children.Count == 0 ||
+            !DnsBasis.Text.Contains("分母") || !CacheHit.Text.Contains("缓存命中"))
+            throw new InvalidDataException("Live DNS outcomes or cache denominator missing");
+        await Capture(Surface, "dns", theme, commit, output);
+        await ExerciseRuleDrill(false);
+        await ActivateReading(destinations["overview"]);
+    }
+
+    private static void ExerciseReadingBoundaries()
+    {
+        var input = JsonNode.Parse("""
+            {"date":"2026-01-04","from_unix_ms":1767484800000,"uploaded":30,"downloaded":70,"routes":[
+             {"policy":"private/one","node":"日本 secret","country_code":"sg","uploaded":30,"downloaded":0},
+             {"policy":"private/one","node":"日本 secret","country_code":null,"uploaded":0,"downloaded":35},
+             {"policy":"private/two","node":"DIRECT","uploaded":0,"downloaded":35}]}
+            """)!;
+        var report = SummarizeDay(input, input["from_unix_ms"]);
+        if (SummarizeDay(null, null) != null || report == null || report.Exits["SG"] != 30 || report.Exits[""] != 70 ||
+            report.Nodes[0].Value != 65 || report.Nodes[0].Label.Contains("secret") || report.Policies[0].Label.Contains("private"))
+            throw new InvalidDataException("Claimed geography or raw aliases entered daily attribution");
+        var counts = DnsCounts(JsonNode.Parse("""{"direct":{"local":2,"cache":0},"proxy":{"cache":5,"blocked":1}}""")!.AsObject());
+        if (counts[1, 0] != null || counts[1, 1] != 0 || counts[3, 1] != 5 || counts[3, 6] != 8)
+            throw new InvalidDataException("DNS zero, not applicable, cache and total must remain distinct");
+        var zero = JsonNode.Parse("""{"success_ewma_ppm":0,"disconnect_count":0}""")!;
+        if (SuccessRate(zero) == Unsampled || SuccessRate(new JsonObject()) != Unsampled || TimedOut(zero) ||
+            !NodeMetrics(zero).Contains("掉线 0")) throw new InvalidDataException("Unsampled node metrics confused with zero or timeout");
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
+    private void AssertOverviewLayout()
+    {
+        double content = Surface.ActualWidth - RailTrack.ActualWidth;
+        bool banks = content > 940, pair = content >= 900;
+        var start = Run.TransformToVisual(Scroller).TransformPoint(default);
+        if (Grid.GetColumn(HubCore) != (banks ? 1 : 0) || Grid.GetRow(West) != (banks ? 0 : 1) ||
+            Grid.GetRow(East) != (banks ? 0 : content <= 580 ? 2 : 1) || Grid.GetColumn(GroupCard) != (pair ? 1 : 0) ||
+            Grid.GetRow(ExitCard) != (pair ? Grid.GetRow(TakeoverCard) : 3) ||
+            start.Y < -0.5 || start.Y + Run.ActualHeight > Scroller.ActualHeight + 0.5 ||
+            start.X < -0.5 || start.X + Run.ActualWidth > Scroller.ActualWidth + 0.5 ||
+            Rail.ScrollableWidth > 0.5 || Scroller.ScrollableHeight <= 0)
+            throw new InvalidDataException($"Dashboard failed at {content} DIP: switch {start.X},{start.Y} in {Scroller.ActualWidth}×{Scroller.ActualHeight}");
+        foreach (var item in destinations.Values.Where(d => d.Visibility == Visibility.Visible))
+        {
+            var pos = item.TransformToVisual(Rail).TransformPoint(default);
+            if (item.ActualWidth < 1 || pos.X < -0.5 || pos.X + item.ActualWidth > Rail.ActualWidth + 0.5)
+                throw new InvalidDataException($"Navigation clipped {item.Tag} at {Surface.ActualWidth} DIP");
+        }
+    }
+
+    private async Task CaptureOverviewWidths(string theme, string commit, string output)
+    {
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        foreach (int width in new[] { 1440, 1280, 1180, 1024, 900 })
+        {
+            // Hosted displays may be narrower than the window. Suppress WM_WINDOWPOSCHANGING's
+            // default desktop clamp for this smoke HWND only; never resize the XAML root or image.
+            const uint flags = 0x0002 | 0x0004 | 0x0010 | 0x0400; // NOMOVE, NOZORDER, NOACTIVATE, NOSENDCHANGING
+            if (!SetWindowPos(handle, IntPtr.Zero, 0, 0, width, 900, flags))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            bool Arranged()
+            {
+                Surface.UpdateLayout();
+                double scale = Surface.XamlRoot.RasterizationScale;
+                return AppWindow.Size.Width == width && Math.Abs(AppWindow.ClientSize.Width / scale - Surface.ActualWidth) <= 1 &&
+                    Math.Abs(AppWindow.ClientSize.Height / scale - Surface.ActualHeight) <= 1;
+            }
+            for (int i = 0; i < 30 && !Arranged(); i++) await Task.Delay(50);
+            if (!Arranged()) throw new InvalidDataException($"Outer HWND requested {width}, got {AppWindow.Size.Width}; client {Surface.ActualWidth} DIP");
+            Scroller.ChangeView(null, 0, null, true);
+            await Task.Yield();
+            Surface.UpdateLayout();
+            AssertOverviewLayout();
+            await Capture(Surface, $"overview-w{width}", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);
+        }
+    }
+}

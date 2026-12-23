@@ -28,11 +28,13 @@ public sealed partial class MainWindow
                 "light" => 1, "dark" => 2, _ => throw new ArgumentException()
             };
             await PickProfile(args[2]);
+            ExerciseReadingBoundaries();
             await ExerciseSyncReview(args[2], theme);
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2], theme, commit, output);
             await ExerciseSessionHealth(args[2], theme, commit, output);
+            await ExercisePolicySeries(args[2], theme, commit, output);
             await ExercisePrivateRequests(theme, commit, output);
             await ExerciseManagedCopy(args[2]);
             await ExerciseManagedReadback();
@@ -78,15 +80,14 @@ public sealed partial class MainWindow
                     West.Children.Count != 4 || East.Children.Count != 4 ||
                     West.Children.Concat(East.Children).OfType<Button>().Any(b => b.ActualWidth <= 0 || !b.IsEnabled))
                     throw new InvalidDataException("Overview missing its dial, connection control or data wings");
-                if (Surface.ActualWidth - RailTrack.ActualWidth >= 900 &&
-                    (Grid.GetColumn(HubCore) != 1 || Grid.GetColumn(East) != 2 || Grid.GetRow(East) != 0 ||
-                     Grid.GetColumn(GroupCard) != 1 || Grid.GetRow(ExitCard) != Grid.GetRow(TakeoverCard)))
-                    throw new InvalidDataException("Overview did not place the dial between banks and pair its panels");
+                AssertOverviewLayout();
                 await Capture(Surface, "console", theme, commit, output);
                 tray.ShowAtTray();
                 await Capture(tray.Root, "flyout", theme, commit, output);
                 await ExerciseTrayRefresh(theme);
                 tray.AppWindow.Hide();
+                await ExerciseDailyDashboard(theme, commit, output);
+                await CaptureOverviewWidths(theme, commit, output);
                 // ExitCard can already be stacked before the HWND has processed the resize.
                 // Wait for the actual client area AND its arranged XAML toolbar, in the same units.
                 double oldWidth = Surface.ActualWidth;
@@ -111,7 +112,13 @@ public sealed partial class MainWindow
                     appearance.Y < 0 || appearance.Y + QuickAppearance.ActualHeight > Surface.ActualHeight + 0.5 ||
                     QuickAppearance.Children.OfType<RadioButton>().Any(b => b.ActualWidth <= 0))
                     throw new InvalidDataException("Compact toolbar clipped the active state or theme control");
-                await Capture(Surface, "compact", theme, commit, output);
+                AssertOverviewLayout();
+                await Capture(Surface, "compact", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);
+                Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
+                for (int i = 0; i < 30 && Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight; i++) await Task.Delay(30);
+                Surface.UpdateLayout();
+                if (Scroller.VerticalOffset < 1 || Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight)
+                    throw new InvalidDataException("Compact dashboard cannot reach the final panel above the dock");
             }
             else throw new InvalidOperationException();
         }
@@ -375,6 +382,15 @@ public sealed partial class MainWindow
         await StartVerified(true);
         if (ClashNext.Windows.Runtime.HealthProbes(sample) != false || endpoint.Pending() || !PeriodicStatus.Text.Contains("未开启"))
             throw new InvalidDataException("Ordinary reconnect inherited probe consent");
+        await ActivateReading(destinations["nodes"]);
+        await ActivateReading(MapViewTab);
+        if (NodeCards.Children.Count != 1) throw new InvalidDataException("Loopback node missing from exit map");
+        await ActivateReading((Button)NodeCards.Children[0]);
+        if (!InventoryReading.Text.Contains("成功率 EWMA 未采样") || !InventoryReading.Text.Contains("掉线 未采样") ||
+            InventoryName.Text.Contains("local-node") || !InventoryReading.Text.Contains("未核验"))
+            throw new InvalidDataException("Unprobed loopback node or alias displayed as measured");
+        await Capture(Surface, "nodes", theme, commit, output);
+        await ActivateReading(GridViewTab);
         await StopConnection();
         if (!await Preview(fixture, confirm: Yes)) throw new InvalidDataException("Health fixture not restored");
         Console.WriteLine($"session-health/{theme}: missing capability, empty group, cancel, stale grant, loopback probe, revoke and reconnect passed");
@@ -502,6 +518,7 @@ public sealed partial class MainWindow
         CheckReason(418, "secret", "客户端请求错误");
         CheckReason(599, null, "服务端错误");
         Console.WriteLine($"request-reasons/{theme}: HTTP 400/404, transport allowlist, redaction and unobserved filters passed");
+        await ExerciseRuleDrill(true);
         RequestRows.SelectedIndex = 1;
         await Capture(Surface, "requests", theme, commit, output);
         Console.WriteLine($"request-layout/{theme}: selected HTTP error captured");
@@ -525,10 +542,21 @@ public sealed partial class MainWindow
         await Refresh();
         await ExerciseRequestLayout(theme);
         OpenPage(0);
+        var dailyBefore = (await runtime.Snapshot())["traffic"]?["daily"] ?? throw new InvalidDataException("Missing daily traffic");
+        if ((bool?)dailyBefore["persisted"] != true || (ulong?)dailyBefore["downloaded"] is not > 0 ||
+            !dailyBefore["routes"]!.AsArray().Any(row => (ulong?)row?["downloaded"] > 0))
+            throw new InvalidDataException("No persisted distribution for real HTTP traffic");
+        using var child = System.Diagnostics.Process.GetProcessById(runtime.Pid);
+        _ = child.SafeHandle; // Retain the exit code across the host's Dispose.
         await StopConnection();
         RequireCleared();
+        if (!child.HasExited || child.ExitCode != 0) throw new InvalidDataException("History writer did not exit cleanly");
         await StartVerified(true);
         if (CaptureReading != false) throw new InvalidDataException("Restart inherited consent");
+        var restored = (await runtime.Snapshot())["traffic"]!;
+        var saved = restored["daily"]!["days"]!.AsArray().Single(day => (string?)day?["date"] == (string?)dailyBefore["date"]);
+        if ((ulong?)restored["bytes_downloaded"] != 0 || (ulong)saved!["downloaded"]! < (ulong)dailyBefore["downloaded"]!)
+            throw new InvalidDataException("Daily traffic reset or leaked into the new session counters");
         await ChangeCapture(async () =>
         {
             await StopConnection();
@@ -1649,7 +1677,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory)
+    private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory,
+        int? outerWidth = null, int? outerHeight = null)
     {
         for (int i = 0; i < 40 && (!element.IsLoaded || element.ActualWidth < 1); i++) await Task.Delay(100);
         element.UpdateLayout();
@@ -1667,7 +1696,8 @@ public sealed partial class MainWindow
         using var file = File.Create(Path.Combine(directory, name + ".png"));
         using var read = memory.AsStreamForRead(); await read.CopyToAsync(file);
         await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new
-        { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, source = "WinUI RenderTargetBitmap",
+        { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, outerWidth, outerHeight,
+            scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery", _ => "live_runtime" } }));
     }
 }

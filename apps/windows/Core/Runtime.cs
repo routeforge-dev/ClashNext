@@ -5,6 +5,8 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json.Nodes;
 
 namespace ClashNext.Windows;
@@ -21,6 +23,7 @@ public sealed class Runtime : IDisposable
     public string? Listener { get; private set; }
     public IPEndPoint? DnsListener { get; private set; }
     public bool PersistMode { get; init; }
+    public string? TrafficHistoryRoot { get; init; }
     public sealed record SelectionScope(string Id, string StateDirectory);
     public readonly record struct RewriteCounts(uint MapLocal, uint Url, uint Header, uint Body)
     {
@@ -92,6 +95,44 @@ public sealed class Runtime : IDisposable
         (false, true) => "缺少 IPv4 默认路由，未启用双栈 TUN",
         _ => "缺少 IPv4 和 IPv6 默认路由，未启用双栈 TUN"
     };
+
+    private static string? HistoryDirectory(string root)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(root) || root.StartsWith(@"\\", StringComparison.Ordinal) ||
+                new DriveInfo(root).DriveType != DriveType.Fixed) return null;
+            for (DirectoryInfo? parent = new(root); parent != null; parent = parent.Parent)
+                if ((parent.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                    return null;
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } user) return null;
+            var folder = new DirectoryInfo(Path.Combine(root, "TrafficHistory"));
+            if (!folder.Exists)
+            {
+                var acl = new DirectorySecurity();
+                acl.SetAccessRuleProtection(true, false);
+                acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                folder.Create(acl);
+                folder.Refresh();
+            }
+            if ((folder.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                return null;
+            // Never take over or relax permissions on a pre-existing shared directory.
+            var security = folder.GetAccessControl();
+            if (!security.AreAccessRulesProtected || security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>().Any(rule => rule.AccessControlType == AccessControlType.Allow &&
+                    !user.Equals(rule.IdentityReference))) return null;
+            return folder.FullName;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.Security.SecurityException or ArgumentException or NotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
 
     public async Task Start(string profile, bool sandbox = false, int? port = null, string? ruleStore = null,
         string? managedRevision = null, bool tun = false, string? settingsFile = null, string? runtimeRevision = null,
@@ -188,6 +229,17 @@ public sealed class Runtime : IDisposable
                 start.RedirectStandardInput = true;
                 start.ArgumentList.Add("--windows-tun-egress");
                 start.ArgumentList.Add(routes.Egress.ToString());
+            }
+            if (TrafficHistoryRoot != null && HistoryDirectory(TrafficHistoryRoot) is { } history)
+            {
+                start.ArgumentList.Add("--traffic-history-dir");
+                start.ArgumentList.Add(history);
+                // Dispose closes the pipe and waits for the final flush before the job's kill fallback.
+                if (!tun)
+                {
+                    start.RedirectStandardInput = true;
+                    start.ArgumentList.Add("--exit-on-stdin-close");
+                }
             }
             job = new();
             process = Process.Start(start) ?? throw new IOException();

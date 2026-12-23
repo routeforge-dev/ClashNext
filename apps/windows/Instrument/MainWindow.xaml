@@ -3,7 +3,9 @@
     <Grid.ColumnDefinitions><ColumnDefinition x:Name="RailTrack" Width="0"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <ScrollViewer x:Name="Rail" Grid.ColumnSpan="2" Background="{ThemeResource PlaneBrush}" BorderBrush="{ThemeResource LineBrush}" BorderThickness="0,0,1,1">
-      <StackPanel x:Name="RailBody" Spacing="6">
+      <Grid x:Name="RailBody" RowSpacing="6">
+        <Grid.ColumnDefinitions><ColumnDefinition x:Name="BrandTrack" Width="0"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <StackPanel x:Name="RailBrand" HorizontalAlignment="Center" Spacing="3" Margin="0,12,0,6">
           <Grid Width="42" Height="32">
             <Border Background="{ThemeResource OnAccentBrush}" Margin="2,2,0,0"/>
@@ -14,11 +16,13 @@
           </Grid>
           <TextBlock x:Name="BrandName" Text="CLASHNEXT" FontSize="12" CharacterSpacing="65" FontWeight="Black" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource InkBrush}"/>
         </StackPanel>
-        <Grid x:Name="Nav" AutomationProperties.Name="主导航"/>
-        <Button Content="收起到托盘" Background="Transparent" BorderThickness="0" FontSize="12" Foreground="{ThemeResource MutedBrush}" HorizontalAlignment="Center" Click="ShowTray"/>
-      </StackPanel>
+        <Grid x:Name="Nav" Grid.Column="1" Grid.Row="1" AutomationProperties.Name="主导航"/>
+        <Button x:Name="TrayAction" Grid.Row="2" Background="Transparent" BorderThickness="0" Padding="3" FontSize="12" Foreground="{ThemeResource MutedBrush}" HorizontalAlignment="Center" Click="ShowTray" AutomationProperties.Name="收起到托盘">
+          <TextBlock Text="收起到托盘" TextWrapping="Wrap" TextAlignment="Center"/>
+        </Button>
+      </Grid>
     </ScrollViewer>
-    <ScrollViewer Grid.Row="1" Grid.Column="1" x:Name="Scroller" Background="{ThemeResource CanvasBrush}">
+    <ScrollViewer Grid.Row="1" Grid.Column="1" x:Name="Scroller" Background="{ThemeResource CanvasBrush}" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled" SizeChanged="ResizeViewport">
       <StackPanel x:Name="PageBody" Padding="24,20" Spacing="12" MaxWidth="1536">
         <StackPanel x:Name="PageHeading" Spacing="3">
           <TextBlock x:Name="PageLabel" Style="{StaticResource Eyebrow}" FontFamily="{StaticResource HubFont}"/>
@@ -45,12 +49,14 @@
               <StackPanel Grid.Column="1" x:Name="RatePills" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Border Style="{StaticResource RatePill}">
                   <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Border x:Name="UpMark" Width="9" Height="9"/>
                     <TextBlock Text="↑ 上传" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource CommandInkBrush}"/>
                     <TextBlock x:Name="UpRate" Style="{StaticResource RateText}"/>
                   </StackPanel>
                 </Border>
                 <Border Style="{StaticResource RatePill}">
                   <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Border x:Name="DownMark" Width="9" Height="9"/>
                     <TextBlock Text="↓ 下载" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource CommandInkBrush}"/>
                     <TextBlock x:Name="DownRate" Style="{StaticResource RateText}"/>
                   </StackPanel>
@@ -111,7 +117,7 @@
               <StackPanel x:Name="East" Grid.Column="2" VerticalAlignment="Center" Spacing="8" AutomationProperties.Name="节点、订阅与诊断"/>
             </Grid>
             <Grid x:Name="HubFoot" BorderBrush="{ThemeResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,8" ColumnSpacing="12" RowSpacing="6">
-              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <Grid.ColumnDefinitions><ColumnDefinition x:Name="ProfileTrack" Width="Auto"/><ColumnDefinition x:Name="LegendTrack"/><ColumnDefinition x:Name="TotalTrack" Width="Auto"/></Grid.ColumnDefinitions>
               <Button x:Name="HubProfile" Tag="profiles" Click="Jump" Padding="12,8" Background="{ThemeResource PlaneBrush}" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Left">
                 <StackPanel Orientation="Horizontal" Spacing="10">
@@ -126,7 +132,10 @@
                 </Grid>
               </StackPanel>
               <Button x:Name="HubTotal" Grid.Column="2" Tag="traffic" Click="Jump" Padding="12,8" Background="{ThemeResource PlaneBrush}" BorderThickness="0" CornerRadius="0" HorizontalAlignment="Right">
-                <StackPanel Orientation="Horizontal" Spacing="8"><TextBlock Text="本次流量" FontSize="13" VerticalAlignment="Center"/><TextBlock x:Name="TotalBytes" Style="{StaticResource HubNumber}" FontSize="20"/><FontIcon Glyph="&#xE8A7;" FontSize="14"/></StackPanel>
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="8"><TextBlock Text="今日流量" FontSize="13" VerticalAlignment="Center"/><TextBlock x:Name="TotalBytes" Style="{StaticResource HubNumber}" FontSize="20"/><FontIcon x:Name="TrafficArrow" Glyph="&#xE8A7;" FontSize="14"/></StackPanel>
+                  <TextBlock x:Name="DailyDirections" Style="{StaticResource Caption}"/>
+                </StackPanel>
               </Button>
             </Grid>
           </StackPanel>
@@ -134,20 +143,34 @@
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <StackPanel Grid.ColumnSpan="2" Spacing="8">
-              <TextBlock Text="本次连接累计" Style="{StaticResource Caption}"/>
-              <TextBlock Text="{Binding Text, ElementName=TotalBytes}" Style="{StaticResource HubNumber}" FontSize="36"/>
-              <TextBlock Text="{Binding Text, ElementName=Totals}" Style="{StaticResource Caption}"/>
-              <TextBlock Text="以下按活动连接的上传和下载字节统计，不含已结束的连接。" Style="{StaticResource Caption}"/>
+              <TextBlock x:Name="DailyBasis" Style="{StaticResource Caption}"/>
+              <Grid x:Name="DateStrip" RowSpacing="8" ColumnSpacing="8" SizeChanged="ResizeDates" AutomationProperties.Name="近七天有记录的日期"/>
+              <TextBlock Text="今日流量" Style="{StaticResource Section}"/>
+              <TextBlock Text="{Binding Text, ElementName=TotalBytes}" Style="{StaticResource HubNumber}" FontSize="32"/>
+              <Grid x:Name="FlowBar" Height="12" AutomationProperties.AccessibilityView="Raw">
+                <Grid.ColumnDefinitions><ColumnDefinition x:Name="UpShare"/><ColumnDefinition x:Name="DownShare"/></Grid.ColumnDefinitions>
+                <Border x:Name="UpFill"/><Border x:Name="DownFill" Grid.Column="1"/>
+              </Grid>
+              <TextBlock Text="{Binding Text, ElementName=DailyDirections}" Style="{StaticResource Caption}"/>
+              <StackPanel x:Name="PeriodTools" Orientation="Horizontal" Spacing="6" AutomationProperties.Name="时间范围">
+                <RadioButton x:Name="TodayRange" GroupName="Period" Content="今日" Style="{StaticResource RailItem}" Checked="ChangePeriod"/>
+                <RadioButton x:Name="WeekRange" GroupName="Period" Content="近 7 天" Style="{StaticResource RailItem}" Checked="ChangePeriod"/>
+              </StackPanel>
+              <TextBlock x:Name="PeriodSummary" Style="{StaticResource Reading}"/>
+              <Grid x:Name="PeriodBars" ColumnSpacing="4" AutomationProperties.Name="流量柱图"/>
+              <TextBlock x:Name="PeriodDetail" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
             <Border x:Name="PolicyBytesPanel" Grid.Row="1" Style="{StaticResource Module}">
               <StackPanel Spacing="10">
-                <TextBlock Text="按策略" Style="{StaticResource Section}"/>
+                <TextBlock Text="今日按策略" Style="{StaticResource Section}"/>
+                <Grid x:Name="PolicyMix" Height="10" AutomationProperties.Name="按策略统计的流量占比"/>
                 <ScrollViewer x:Name="PolicyByteScroll"><TextBlock x:Name="PolicyBytes" TextWrapping="Wrap" LineHeight="27"/></ScrollViewer>
               </StackPanel>
             </Border>
             <Border x:Name="NodeBytesPanel" Grid.Row="1" Grid.Column="1" Style="{StaticResource Module}">
               <StackPanel Spacing="10">
-                <TextBlock Text="按出口节点" Style="{StaticResource Section}"/>
+                <TextBlock Text="今日按出口节点 / 来自策略" Style="{StaticResource Section}"/>
+                <Grid x:Name="NodeMix" Height="10" AutomationProperties.Name="按节点统计的流量占比"/>
                 <ScrollViewer x:Name="NodeByteScroll"><TextBlock x:Name="NodeBytes" TextWrapping="Wrap" LineHeight="27"/></ScrollViewer>
               </StackPanel>
             </Border>
@@ -168,6 +191,9 @@
                   <StackPanel Grid.Column="1"><TextBlock x:Name="TcpCount" Style="{StaticResource HubNumber}"/><TextBlock Text="TCP" Style="{StaticResource Caption}"/></StackPanel>
                   <StackPanel Grid.Column="2"><TextBlock x:Name="UdpCount" Style="{StaticResource HubNumber}"/><TextBlock Text="UDP" Style="{StaticResource Caption}"/></StackPanel>
                 </Grid>
+                <TextBlock Text="DNS 查询结果" FontWeight="Bold"/>
+                <TextBlock x:Name="HomeDnsBasis" Style="{StaticResource Caption}"/>
+                <StackPanel x:Name="HomeDnsLegend" Spacing="3"/>
                 <TextBlock Text="DNS 与 Fake-IP 池" FontWeight="Bold"/>
                 <TextBlock Text="{Binding Text, ElementName=Diagnostics}" Style="{StaticResource Caption}"/>
               </StackPanel></ScrollViewer>
@@ -186,17 +212,30 @@
                 <Border Style="{StaticResource HubTab}"/><TextBlock Text="实时连接" Style="{StaticResource HubHead}"/>
                 <Button Content="查看详情" Style="{StaticResource HubLink}" HorizontalAlignment="Right" Click="Jump" Tag="requests"/>
               </Grid>
-              <ScrollViewer Grid.Row="1"><TextBlock x:Name="LiveRows" TextWrapping="Wrap" LineHeight="24"/></ScrollViewer>
+              <ScrollViewer Grid.Row="1">
+                <StackPanel>
+                  <TextBlock x:Name="LiveEmpty" Text="有活动连接时，这里会按时间显示最近八条记录。" Style="{StaticResource Caption}"/>
+                  <StackPanel x:Name="LiveRows"/>
+                </StackPanel>
+              </ScrollViewer>
             </Grid>
             <Grid x:Name="RateCard" Grid.Row="1" Grid.Column="1" Style="{StaticResource HubPanel}">
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
               <Grid BorderBrush="{ThemeResource LineBrush}" BorderThickness="0,0,0,1">
-                <Border Style="{StaticResource HubTab}"/><TextBlock Text="实时吞吐速率" Style="{StaticResource HubHead}"/>
+                <Border Style="{StaticResource HubTab}"/><TextBlock x:Name="RateHeading" Text="今日按策略" Style="{StaticResource HubHead}"/>
                 <Button x:Name="TrafficDetails" Content="流量详情" Style="{StaticResource HubLink}" HorizontalAlignment="Right" Click="Jump" Tag="traffic"/>
               </Grid>
               <ScrollViewer Grid.Row="1"><StackPanel Spacing="6">
+                <StackPanel x:Name="HomeDaily" Spacing="6">
+                  <TextBlock x:Name="PolicyBasis" Style="{StaticResource Caption}"/>
+                  <Grid x:Name="PolicyRing" HorizontalAlignment="Center" MaxWidth="320"/>
+                  <StackPanel x:Name="PolicyLeaders" Spacing="3"/>
+                  <TextBlock Text="按节点 / 今日流量前五" FontWeight="Bold"/>
+                  <StackPanel x:Name="NodeLeaders" Spacing="4"/>
+                </StackPanel>
+                <TextBlock Text="实时吞吐速率" FontWeight="Bold"/>
                 <TextBlock x:Name="Traffic" Style="{StaticResource HubNumber}" FontSize="19" TextWrapping="Wrap"/>
-                <Grid Height="104" Background="{ThemeResource CanvasBrush}" AutomationProperties.AccessibilityView="Raw">
+                <Grid x:Name="RateChart" Height="104" Background="{ThemeResource CanvasBrush}" AutomationProperties.AccessibilityView="Raw">
                   <Viewbox Stretch="Fill"><Grid Width="400" Height="88">
                     <Path Data="M0,21 H400 M0,43 H400 M0,65 H400 M0,86 H400" Stroke="{ThemeResource LineBrush}"/>
                     <Polygon x:Name="DownloadArea" Fill="{ThemeResource InkBrush}" Opacity="0.10"/>
@@ -207,10 +246,6 @@
                 </Grid>
                 <TextBlock x:Name="ChartLegend" Text="虚线 ↑ 上传 / 实线 ↓ 下载" Style="{StaticResource Caption}"/>
                 <TextBlock x:Name="Totals" Style="{StaticResource Caption}"/>
-                <TextBlock Text="活动连接按策略" FontWeight="Bold"/>
-                <TextBlock x:Name="PolicyLeaders" Style="{StaticResource Caption}"/>
-                <TextBlock Text="按节点" FontWeight="Bold"/>
-                <TextBlock x:Name="NodeLeaders" Style="{StaticResource Caption}"/>
               </StackPanel></ScrollViewer>
             </Grid>
             <Grid x:Name="TakeoverCard" Grid.Row="2" Style="{StaticResource HubPanel}">
@@ -223,6 +258,9 @@
                 <StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="路由模式" Style="{StaticResource Caption}"/><TextBlock x:Name="HeroMode" FontWeight="Bold"/><TextBlock Text="规则" Style="{StaticResource Caption}"/><TextBlock x:Name="HeroRules" FontWeight="Bold"/></StackPanel>
                 <TextBlock x:Name="Chain" Style="{StaticResource Caption}"/>
                 <TextBlock Text="{Binding Text, ElementName=Route}" TextWrapping="Wrap"/>
+                <TextBlock Text="所选节点的网络路径" FontWeight="Bold"/>
+                <TextBlock Text="{Binding Text, ElementName=PathSummary}" Style="{StaticResource Caption}"/>
+                <Grid x:Name="HomePath" ColumnSpacing="3"/>
                 <TextBlock Text="网络接管" FontWeight="Bold"/>
                 <TextBlock x:Name="TakeoverReading" FontWeight="SemiBold"/>
                 <TextBlock x:Name="Integration" Style="{StaticResource Caption}"/>
@@ -239,6 +277,7 @@
                 <TextBlock x:Name="ExitReading" Style="{StaticResource Reading}"/>
                 <TextBlock x:Name="ExitList" TextWrapping="Wrap" LineHeight="24"/>
                 <TextBlock x:Name="PathSummary" Style="{StaticResource Caption}"/>
+                <TextBlock x:Name="LineCounts" Style="{StaticResource Caption}"/>
               </StackPanel></ScrollViewer>
             </Grid>
           </Grid>
@@ -284,13 +323,45 @@
               <ToggleButton Grid.Column="1" x:Name="Sort" Content="延迟排序" Style="{StaticResource CutToggle}" Click="SortNodes"/>
               <Button Grid.Column="2" x:Name="Probe" Content="测试组内节点" Style="{StaticResource CutButton}" Click="ProbeNodes"/>
             </Grid>
-            <TextBlock x:Name="NodeCount" Grid.Row="1" Style="{StaticResource Caption}"/>
-            <StackPanel x:Name="InventoryTabs" Grid.Row="2" Orientation="Horizontal" Spacing="4" Visibility="Collapsed" AutomationProperties.Name="节点视图">
-              <RadioButton GroupName="Inventory" Content="列表" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
-              <RadioButton x:Name="GridViewTab" GroupName="Inventory" Content="方格" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
-              <RadioButton x:Name="MapViewTab" GroupName="Inventory" Content="出口地图" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+            <Grid Grid.Row="1" ColumnSpacing="6">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBlock x:Name="NodeCount" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
+              <Button x:Name="NodePrev" Grid.Column="1" Content="上一页" Visibility="Collapsed" Style="{StaticResource HubLink}" Click="TurnNodes"/>
+              <Button x:Name="NodeNext" Grid.Column="2" Content="下一页" Visibility="Collapsed" Style="{StaticResource HubLink}" Click="TurnNodes"/>
+            </Grid>
+            <StackPanel x:Name="InventoryTabs" Grid.Row="2" Spacing="6" Visibility="Collapsed" AutomationProperties.Name="节点视图">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <RadioButton GroupName="Inventory" Content="列表" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+                <RadioButton x:Name="GridViewTab" GroupName="Inventory" Content="方格" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+                <RadioButton x:Name="MapViewTab" GroupName="Inventory" Content="出口地图" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+              </StackPanel>
+              <ComboBox x:Name="NodeFilter" AutomationProperties.Name="筛选节点" SelectionChanged="FilterInventory" CornerRadius="0" HorizontalAlignment="Stretch"/>
+              <TextBlock Text="{Binding Text, ElementName=ExitCounts}" Style="{StaticResource Caption}"/>
             </StackPanel>
-            <ScrollViewer Grid.Row="3" x:Name="NodeViewport" AutomationProperties.Name="节点读数"><Grid x:Name="NodeCards" ColumnSpacing="8" RowSpacing="6"/></ScrollViewer>
+            <Grid Grid.Row="3" x:Name="InventoryBody">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition x:Name="InspectorTrack" Width="0"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <ScrollViewer x:Name="NodeViewport" AutomationProperties.Name="节点读数"><Grid x:Name="NodeCards" ColumnSpacing="8" RowSpacing="6"/></ScrollViewer>
+              <ScrollViewer x:Name="InspectorViewport" Grid.Column="1" Visibility="Collapsed" AutomationProperties.Name="所选节点">
+                <StackPanel Spacing="9">
+                  <TextBlock x:Name="InventoryName" Style="{StaticResource Section}"/>
+                  <Grid Width="148" Height="148" HorizontalAlignment="Center">
+                    <Ellipse Stroke="{ThemeResource MutedBrush}" StrokeThickness="5" StrokeDashArray="0.12,0.536"/>
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                      <TextBlock Text="端到端" Style="{StaticResource Caption}" HorizontalAlignment="Center"/>
+                      <TextBlock x:Name="InventoryRtt" Style="{StaticResource HubNumber}" FontSize="20"/>
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock x:Name="InventoryReading" TextWrapping="Wrap" LineHeight="24"/>
+                  <Grid x:Name="InventoryPath" ColumnSpacing="3"/>
+                  <TextBlock x:Name="InventoryGroups" Style="{StaticResource Caption}"/>
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="InventoryTest" Content="测试" Click="TestSelectedNode" Style="{StaticResource CutButton}"/>
+                    <Button x:Name="InventoryDetails" Content="详情" Click="InspectNode" Style="{StaticResource CutButton}"/>
+                  </StackPanel>
+                </StackPanel>
+              </ScrollViewer>
+            </Grid>
           </Grid>
         </Grid>
           <StackPanel x:Name="ConnectionsPage" Spacing="10" Visibility="Collapsed">
@@ -298,6 +369,7 @@
               <RadioButton x:Name="SessionTab" Style="{StaticResource RailItem}" GroupName="Observation" Content="实时连接" IsChecked="True" Checked="ChangeObservation"/>
               <RadioButton x:Name="RequestTab" Style="{StaticResource RailItem}" GroupName="Observation" Content="请求摘要" Checked="ChangeObservation"/>
             </StackPanel>
+            <Button x:Name="ClearRule" Visibility="Collapsed" Style="{StaticResource CutButton}" Click="ClearRuleDrill"/>
             <Border x:Name="RequestPane" Style="{StaticResource Module}" Visibility="Collapsed">
               <StackPanel Spacing="10">
                 <Grid ColumnSpacing="10">
@@ -341,8 +413,10 @@
               <TextBlock Text="已有连接沿用建立时出口" Style="{StaticResource Caption}"/>
               <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBox x:Name="SessionSearch" PlaceholderText="搜索活动连接的主机名" AutomationProperties.Name="搜索活动连接" TextChanged="FilterSessions"/>
-                <Button x:Name="ClearRule" Grid.Column="1" Visibility="Collapsed" Style="{StaticResource CutButton}" Click="ClearRuleDrill"/>
+                <TextBox x:Name="SessionSearch" PlaceholderText="搜索主机名或节点别名" AutomationProperties.Name="搜索活动连接" TextChanged="FilterSessions"/>
+                <ComboBox x:Name="SessionDestination" Grid.Column="1" SelectedIndex="0" CornerRadius="0" AutomationProperties.Name="按去向筛选" SelectionChanged="FilterSessionRoute">
+                  <ComboBoxItem Content="全部去向"/><ComboBoxItem Content="代理"/><ComboBoxItem Content="直连"/><ComboBoxItem Content="拦截"/>
+                </ComboBox>
               </Grid>
             </StackPanel>
             <Grid x:Name="SessionPane" ColumnSpacing="12">
@@ -357,7 +431,7 @@
                   <TextBlock Text="实时连接" Style="{StaticResource Section}"/>
                   <ListView x:Name="Sessions" MaxHeight="540" SelectionChanged="Inspect" ItemContainerStyle="{StaticResource SessionRow}" AutomationProperties.Name="实时连接">
                     <ListView.ItemTemplate><DataTemplate>
-                      <Border Style="{StaticResource Record}"><TextBlock Text="{Binding Label}" TextWrapping="Wrap"/></Border>
+                      <Border Style="{StaticResource Record}"><Border BorderThickness="4,0,0,0" BorderBrush="{Binding Marker}" Padding="10,0,0,0"><TextBlock Text="{Binding Label}" TextWrapping="Wrap"/></Border></Border>
                     </DataTemplate></ListView.ItemTemplate>
                   </ListView>
                   <TextBlock x:Name="SessionHint" Style="{StaticResource Caption}"/>
@@ -500,6 +574,8 @@
                 <TextBlock x:Name="Route" Text="等待查询" Style="{StaticResource Reading}"/>
                 <TextBlock Text="网络路径" Style="{StaticResource Section}"/>
                 <TextBlock x:Name="TracePath" Text="未探测" Style="{StaticResource Caption}"/>
+                <Grid x:Name="TraceStrip" ColumnSpacing="3"/>
+                <TextBlock Text="{Binding Text, ElementName=LineCounts}" Style="{StaticResource Caption}"/>
                 <TextBlock Text="出口核验" Style="{StaticResource Section}"/>
                 <TextBlock Text="{Binding Text, ElementName=ExitCounts}" TextWrapping="Wrap"/>
                 <TextBlock Text="{Binding Text, ElementName=ExitList}" TextWrapping="Wrap"/>
@@ -509,9 +585,16 @@
               <StackPanel Spacing="8">
                 <TextBlock Text="// DNS / FAKE-IP" Style="{StaticResource Eyebrow}"/>
                 <TextBlock Text="DNS 查询与 Fake-IP 池" Style="{StaticResource Section}"/>
-                <TextBlock x:Name="Diagnostics" Style="{StaticResource Reading}"/>
-                <TextBlock Text="路由 × 结果未采样。池用量表示已分配的临时地址，不是查询次数。" Style="{StaticResource Caption}"/>
-                <CheckBox x:Name="DnsListen" Content="下次连接时启用配置中的 DNS 监听（仅回环）"/>
+                <TextBlock Text="路由 × 结果" FontWeight="Bold"/>
+                <TextBlock x:Name="DnsBasis" Style="{StaticResource Caption}"/>
+                <Grid x:Name="DnsMatrix" ColumnSpacing="5" RowSpacing="8" SizeChanged="ResizeMatrix" AutomationProperties.Name="DNS 路由与结果"/>
+                <TextBlock Text="— 表示该路由没有这种结果，0 表示尚未发生。" Style="{StaticResource Caption}"/>
+                <Grid x:Name="DnsColumns" RowSpacing="12">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition x:Name="DnsChartTrack" Width="0"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="测试查询" Style="{StaticResource Section}"/>
+                    <CheckBox x:Name="DnsListen" Content="下次连接时启用配置中的 DNS 监听（仅回环）"/>
                 <TextBox x:Name="DnsName" PlaceholderText="域名或 Fake-IP" AutomationProperties.Name="DNS 查询域名或 Fake-IP"
                          IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="255" CornerRadius="0"/>
                 <Grid ColumnSpacing="8" HorizontalAlignment="Left">
@@ -523,6 +606,18 @@
                   <Button Grid.Column="1" x:Name="DnsQueryButton" Content="查询 DNS" Style="{StaticResource PrimaryButton}" Click="QueryDnsClick"/>
                 </Grid>
                 <TextBlock x:Name="DnsAnswer" Style="{StaticResource Reading}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock Text="解析设置" FontWeight="Bold"/>
+                    <TextBlock x:Name="Diagnostics" Style="{StaticResource Reading}"/>
+                  </StackPanel>
+                  <StackPanel x:Name="DnsResults" Grid.Row="1" Spacing="8">
+                    <TextBlock Text="结果分布" Style="{StaticResource Section}"/>
+                    <Grid x:Name="DnsRing" MaxWidth="210" HorizontalAlignment="Center"/>
+                    <StackPanel x:Name="DnsLegend" Spacing="3"/>
+                    <TextBlock x:Name="CacheHit" Style="{StaticResource Caption}"/>
+                    <TextBlock Text="Fake IP 池" FontWeight="Bold"/>
+                    <TextBlock x:Name="PoolUsage" Style="{StaticResource Caption}"/>
+                  </StackPanel>
+                </Grid>
               </StackPanel>
             </Border>
             <Border x:Name="DoctorPanel" Style="{StaticResource Module}">
@@ -533,6 +628,7 @@
                 <TextBlock x:Name="DoctorResult" Text="等待检查" Style="{StaticResource Reading}"/>
                 <TextBlock Text="检查结果" Style="{StaticResource Section}"/>
                 <TextBlock x:Name="HealthReadings" TextWrapping="Wrap" LineHeight="25"/>
+                <TextBlock Text="{Binding Text, ElementName=LineCounts}" Style="{StaticResource Caption}"/>
                 <TextBlock Text="时间线" Style="{StaticResource Section}"/>
                 <TextBlock x:Name="EventTimeline" TextWrapping="Wrap" LineHeight="25"/>
               </StackPanel>
@@ -543,7 +639,25 @@
                 <TextBlock Text="{Binding Text, ElementName=HeroRules}" Style="{StaticResource HubNumber}"/>
                 <TextBlock Text="当前配置规则数" Style="{StaticResource Caption}"/>
                 <Button Tag="trace" Click="Jump" Content="测试域名或 IP" Style="{StaticResource CutButton}"/>
-                <StackPanel x:Name="RuleHits"/>
+                <TextBlock x:Name="RuleBasis" Style="{StaticResource Caption}"/>
+                <Grid x:Name="RuleRankings" ColumnSpacing="14" RowSpacing="12">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <StackPanel x:Name="RuleTop" Spacing="6">
+                    <TextBlock Text="命中最多" FontWeight="Bold"/>
+                    <StackPanel x:Name="RuleTopBars" Spacing="5"/>
+                  </StackPanel>
+                  <StackPanel x:Name="RulePolicySummary" Grid.Column="1" Spacing="6">
+                    <TextBlock Text="按策略" FontWeight="Bold"/>
+                    <StackPanel x:Name="RulePolicyBars" Spacing="5"/>
+                  </StackPanel>
+                </Grid>
+                <Grid x:Name="RuleHits" ColumnSpacing="12"/>
+                <StackPanel x:Name="RulePaging" Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="PreviousRules" Content="上一页" Style="{StaticResource CutButton}" Click="TurnRules"/>
+                  <TextBlock x:Name="RulePageNumber" VerticalAlignment="Center"/>
+                  <Button x:Name="NextRules" Content="下一页" Style="{StaticResource CutButton}" Click="TurnRules"/>
+                </StackPanel>
                 <TextBlock Text="签名规则更新" Style="{StaticResource Section}"/>
                 <TextBox x:Name="SigningKey" Header="可信发布方 Ed25519 公钥" MaxLength="64"/>
                 <Button x:Name="Install" Content="选择签名清单并安装…" Style="{StaticResource CutButton}" Click="InstallRules"/>

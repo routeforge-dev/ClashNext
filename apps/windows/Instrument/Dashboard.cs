@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using ClashNext.Windows;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using global::Windows.Foundation;
@@ -43,7 +44,7 @@ public sealed partial class MainWindow
         ArrangeCards(paneHeight);
         ResizeObservations(!split);
         PolicyControls.MaxHeight = split ? paneHeight : double.PositiveInfinity;
-        NodeViewport.MaxHeight = split ? paneHeight - 110 : double.PositiveInfinity;
+        if (currentPage is "rules" or "advanced") PaintRules();
         ArrangePolicy();
         if (width != e.PreviousSize.Width) PaintNodes();
     }
@@ -61,6 +62,10 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(NodePanel, paired ? 1 : 2);
         Grid.SetRow(NodePanel, paired || inventory ? 0 : 1);
         InventoryTabs.Visibility = Show(inventory);
+        double height = Math.Max(170, Surface.ActualHeight - (inventory ? 424 : 290));
+        InspectorViewport.MaxHeight = NodeViewport.MaxHeight = splitContent ? height : double.PositiveInfinity;
+        InspectorViewport.VerticalScrollMode = NodeViewport.VerticalScrollMode;
+        InspectorViewport.VerticalScrollBarVisibility = NodeViewport.VerticalScrollBarVisibility;
     }
 
     private void ArrangeCards(double paneHeight)
@@ -77,6 +82,11 @@ public sealed partial class MainWindow
         Pair(ProfilePanel, SubscriptionPanel, 0, currentPage != "profiles");
         Pair(TracePanel, DnsPanel, 0, currentPage != "advanced");
         Pair(DoctorPanel, RulePanel, splitContent ? 1 : 2, currentPage != "advanced");
+        bool dnsColumns = splitContent && currentPage == "dns";
+        DnsChartTrack.Width = dnsColumns ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        DnsColumns.ColumnSpacing = dnsColumns ? 20 : 0;
+        Grid.SetColumn(DnsResults, dnsColumns ? 1 : 0);
+        Grid.SetRow(DnsResults, dnsColumns ? 0 : 1);
         Pair(PolicyBytesPanel, NodeBytesPanel, 1, false);
         PolicyByteScroll.MaxHeight = NodeByteScroll.MaxHeight = splitContent ? paneHeight - 60 : double.PositiveInfinity;
         PolicyByteScroll.VerticalScrollMode = NodeByteScroll.VerticalScrollMode = splitContent ? ScrollMode.Enabled : ScrollMode.Disabled;
@@ -218,7 +228,7 @@ public sealed partial class MainWindow
     }
     private void PaintDashboard()
     {
-        var history = (bool?)sample?["capabilities"]?["traffic_history"] == false ? Array.Empty<JsonNode?>() :
+        var history = !HasHistory ? Array.Empty<JsonNode?>() :
             sample?["traffic"]?["history"]?.AsArray().TakeLast(60).ToArray() ?? [];
         var upload = new PointCollection(); var download = new PointCollection();
         double peak = history.Select(p => Math.Max((double?)p?["up_bps"] ?? 0, (double?)p?["down_bps"] ?? 0)).DefaultIfEmpty(0).Max();
@@ -239,22 +249,17 @@ public sealed partial class MainWindow
         DownloadArea.Points = area;
         ChartEmpty.Text = history.Length < 2 ? "有足够的采样后将在此显示速率。" : peak == 0 ? "当前无流量" : "";
         PaintHub();
-        var groups = sample?["group_order"]?.AsArray();
-        string[] groupRows = groups is { Count: > 0 }
-            ? groups.Take(3).Select(g => $"{Alias((string?)g, "Group")}   →   {Alias((string?)sample?["groups"]?[(string)g!]?["now"], "Node")}").ToArray()
-            : ["加载包含策略组的配置后将在此显示当前选择。"];
-        HomeGroups.Children.Clear();
-        foreach (var text in groupRows)
-            HomeGroups.Children.Add(RecordRow(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }));
+        PaintGroupRows();
         var takeover = sample?["takeover"]; var pool = takeover?["fake_ip_pool"];
         string dnsState = runtime.DnsListener?.ToString() ?? ((bool?)takeover?["dns_enabled"] switch
             { true => "已启用", false => "已关闭", _ => "—" });
-        Diagnostics.Text = $"DNS · {dnsState}\nIPv4 · {Number(pool?["ipv4_used"])} / {Number(pool?["ipv4_capacity"])}\nIPv6 · {Number(pool?["ipv6_used"])} / {Number(pool?["ipv6_capacity"])}";
+        PoolUsage.Text = pool == null ? Unsampled : $"IPv4　{Number(pool["ipv4_used"])} / {Number(pool["ipv4_capacity"])}\nIPv6　{Number(pool["ipv6_used"])} / {Number(pool["ipv6_capacity"])}";
+        Diagnostics.Text = $"DNS 监听 │ {dnsState}\nFake-IP 池 │ {PoolUsage.Text}";
         ListenerInfo.Text = "监听地址　" + (runtime.Listener ?? "—");
         PaintNodes(); PaintSessions();
     }
-    private void FilterNodes(object sender, TextChangedEventArgs e) => PaintNodes();
-    private void SortNodes(object sender, RoutedEventArgs e) => PaintNodes();
+    private void FilterNodes(object sender, TextChangedEventArgs e) => ResetInventory();
+    private void SortNodes(object sender, RoutedEventArgs e) => ResetInventory();
     private string[] GroupNodes() => Members.Items.OfType<Choice>().Select(x => x.Key).Where(k => sample?["nodes"]?[k] != null).ToArray();
     private void PaintNodes()
     {
@@ -277,11 +282,80 @@ public sealed partial class MainWindow
         await Refresh(); Notice.Text = $"已测试 {nodes.Length} 个节点，失败 {failed} 个。";
     });
 
-    private sealed record Session(ulong Id, string Label, JsonNode Data) { public override string ToString() => Label; }
+    private void PaintGroupRows()
+    {
+        var groups = sample?["group_order"]?.AsArray();
+        int count = Math.Min(3, groups?.Count ?? 0);
+        while (HomeGroups.Children.Count > Math.Max(count, 1)) HomeGroups.Children.RemoveAt(HomeGroups.Children.Count - 1);
+        for (int i = 0; i < Math.Max(1, count); i++)
+        {
+            if (HomeGroups.Children.Count == i)
+                HomeGroups.Children.Add(RecordRow(new Border { Padding = new Thickness(10, 0, 0, 0), BorderThickness = new Thickness(4, 0, 0, 0),
+                    Child = new TextBlock { TextWrapping = TextWrapping.Wrap } }));
+            var marker = (Border)((Border)HomeGroups.Children[i]).Child;
+            string key = count == 0 ? "" : (string)groups![i]!;
+            var member = (string?)sample?["groups"]?[key]?["now"];
+            marker.BorderBrush = count == 0 ? null : SeriesBrush(PolicyColor(key));
+            ((TextBlock)marker.Child).Text = count == 0 ? "加载包含策略组的配置后将在此显示当前选择。" :
+                $"{Alias(key, "Group")}   →   {Alias(member, "Node")}" + (member != null && sample?["nodes"]?[member] is JsonObject node ? $"\n{NodeMetrics(node)}\n{NodeExit(member, node)}" : "");
+        }
+    }
+
+    private Brush RouteColor(JsonNode c) => SeriesBrush(PolicyColor((string?)c["chains"]?.AsArray().LastOrDefault() ?? ""));
+    private void PaintLiveRows()
+    {
+        var connections = sample?["connections"]?.AsArray().OfType<JsonObject>()
+            .OrderByDescending(c => (ulong?)c["started_unix_ms"]).Take(8).ToArray() ?? [];
+        LiveEmpty.Visibility = Show(connections.Length == 0);
+        while (LiveRows.Children.Count > connections.Length) LiveRows.Children.RemoveAt(connections.Length);
+        for (int i = 0; i < connections.Length; i++)
+        {
+            if (LiveRows.Children.Count == i)
+            {
+                var button = new Button { Style = ConsoleStyle("HubLink"), HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left, Content = new Border { Padding = new Thickness(10, 0, 0, 0),
+                        BorderThickness = new Thickness(4, 0, 0, 0), Child = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 23 } } };
+                button.Click += OpenLiveRow;
+                LiveRows.Children.Add(RecordRow(button));
+            }
+            var c = connections[i];
+            var entry = (Button)((Border)LiveRows.Children[i]).Child;
+            entry.Tag = (ulong)c["id"]!;
+            var mark = (Border)entry.Content;
+            mark.BorderBrush = RouteColor(c);
+            string text = $"{StartedAt(c)} │ #{Number(c["id"])}　{c["network"]} │ 规则 #{Number(c["rule_index"])} │ ↓ {Number(c["download"])} B\n{RecordedRoute(c)}";
+            ((TextBlock)mark.Child).Text = text;
+            AutomationProperties.SetName(entry, text + "，查看详情");
+        }
+    }
+    private void OpenLiveRow(object sender, RoutedEventArgs args)
+    {
+        ulong id = (ulong)((Button)sender).Tag;
+        SessionSearch.Text = ""; SessionDestination.SelectedIndex = 0;
+        if (sessionRule != null) ClearRuleDrill(ClearRule, args);
+        SessionTab.IsChecked = true;
+        SelectPage("requests");
+        Sessions.SelectedItem = Sessions.Items.OfType<Session>().FirstOrDefault(s => s.Id == id);
+        if (Sessions.SelectedItem != null) Sessions.ScrollIntoView(Sessions.SelectedItem);
+    }
+    private sealed record Session(ulong Id, string Label, JsonNode Data, Brush Marker) { public override string ToString() => Label; }
     private static string Host(JsonNode c)
     {
         var host = (string?)c["host"];
         return Uri.CheckHostName(host) != UriHostNameType.Unknown && !string.IsNullOrEmpty(host) ? host : "—";
+    }
+    private void FilterSessionRoute(object sender, SelectionChangedEventArgs args)
+    {
+        if (SessionPane != null) PaintSessions();
+    }
+    private static bool MatchesDestination(JsonNode c, int filter)
+    {
+        if (filter <= 0) return true;
+        if (c["chains"] is not JsonArray { Count: > 0 } chain) return false;
+        return (string?)chain[0] switch
+        {
+            "DIRECT" => filter == 2, "REJECT" or "REJECT-DROP" => filter == 3, null or "" => false, _ => filter == 1
+        };
     }
     private void PaintSessions()
     {
@@ -289,11 +363,14 @@ public sealed partial class MainWindow
         ulong? selected = (Sessions.SelectedItem as Session)?.Id;
         var rows = sample?["connections"]?.AsArray().OfType<JsonObject>()
             .Where(c => sessionRule == null || (ulong?)c["rule_index"] == sessionRule)
-            .Where(c => Host(c).Contains(SessionSearch.Text, StringComparison.OrdinalIgnoreCase))
+            .Where(c => MatchesDestination(c, SessionDestination.SelectedIndex))
+            .Where(c => Host(c).Contains(SessionSearch.Text, StringComparison.OrdinalIgnoreCase) ||
+                (c["chains"] is JsonArray { Count: > 0 } chain && Alias((string?)chain[0], "Node").Contains(SessionSearch.Text, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(c => (ulong?)c["started_unix_ms"])
             .Select(c => new Session((ulong)c["id"]!,
-            $"{Host(c)}:{Number(c["destination_port"])}  ·  {c["network"]}\n规则 #{Number(c["rule_index"])}   ↑ {Number(c["upload"])} B   ↓ {Number(c["download"])} B", c)).ToArray() ?? [];
+            $"{StartedAt(c)} │ {Host(c)}:{Number(c["destination_port"])}  │  {c["network"]}\n规则 #{Number(c["rule_index"])}   ↑ {Number(c["upload"])} B   ↓ {Number(c["download"])} B\n{RecordedRoute(c)}", c, RouteColor(c))).ToArray() ?? [];
         Sessions.ItemsSource = rows; Sessions.SelectedItem = rows.FirstOrDefault(r => r.Id == selected) ?? rows.FirstOrDefault();
-        SessionHint.Text = rows.Length == 0 ? "有活动连接时将在此显示连接记录。" : $"{rows.Length} 个活动连接";
+        SessionHint.Text = rows.Length != 0 ? $"{rows.Length} 个活动连接" : sessionRule != null ? "当前没有匹配的活动连接。已结束的请求仅在事先授权且仍在摘要窗口内时可见。" : "有活动连接时将在此显示连接记录。";
         PaintDetail();
     }
     private void Inspect(object sender, SelectionChangedEventArgs e) => PaintDetail();
@@ -301,10 +378,24 @@ public sealed partial class MainWindow
     {
         if (Detail == null) return;
         if (Sessions.SelectedItem is not Session row) { Detail.Text = "选择活动连接以查看路由详情。"; return; }
-        var c = row.Data; var chain = c["chains"]?.AsArray().Select(n => (string)n!).ToArray() ?? [];
-        var hops = c["group_hops"]?.AsArray().Select(h => Alias((string?)h?["group"], "Group")) ?? Enumerable.Empty<string>();
-        var route = string.Join(" → ", hops.Concat(chain.Select(n => Alias(n, "Node"))));
-        var exit = chain.LastOrDefault(k => sample?["nodes"]?[k] != null);
-        Detail.Text = $"#{row.Id}  {Host(c)}\n{c["rule_kind"]} · #{Number(c["rule_index"])}\n{route}\n出口节点最近观测 · {EndpointObservation(exit == null ? null : sample?["nodes"]?[exit])}\n进程 · 内核未提供";
+        var c = row.Data;
+        var chain = c["chains"] as JsonArray;
+        var route = chain is { Count: > 0 } ? string.Join(" › ", chain.Skip(1).Reverse().Select(g => Alias((string?)g, "Group"))
+            .Append(Alias((string?)chain[0], "Node"))) : Unsampled;
+        Detail.Text = $"#{row.Id}  {Host(c)}\n{c["rule_kind"]} │ #{Number(c["rule_index"])} › {route}\n{RecordedRoute(c)}\n连接建立时的出口 │ {EndpointObservation(c)}\n进程 │ 内核未提供";
+    }
+
+    private static string StartedAt(JsonNode c) => (long?)c["started_unix_ms"] is long ms
+        ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("HH:mm:ss") : Unsampled;
+
+    private static string RecordedRoute(JsonNode connection)
+    {
+        string selected = connection["selected_node"] == null ? Unsampled : Alias((string?)connection["selected_node"], "Node");
+        string actual = connection["chains"] is JsonArray { Count: > 0 } chain ? Alias((string?)chain[0], "Node") : Unsampled;
+        string reason = (string?)connection["fallback_reason"] switch
+        {
+            "candidate_failed" => " │ 候选失败，已回退", "selection_changed" => " │ 选择已更改", _ => ""
+        };
+        return $"选中 {selected} │ 实际 {actual}{reason} │ {RegionName(RegionOf(connection))}";
     }
 }

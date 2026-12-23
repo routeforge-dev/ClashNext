@@ -81,6 +81,7 @@ public sealed partial class MainWindow
         AddWing(East, "trace", "出口不符");
         AddWing(East, "diag", "诊断提醒");
         GridViewTab.IsChecked = true;
+        TodayRange.IsChecked = true;
         BuildDial();
         UpdateDestinations();
     }
@@ -103,6 +104,10 @@ public sealed partial class MainWindow
             FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] };
         Grid.SetColumn(value, 2);
         face.Children.Add(value);
+        var seriesMark = new Border { Height = 3, Width = 32, VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, -3) };
+        Grid.SetColumn(seriesMark, 1);
+        face.Children.Add(seriesMark);
         var button = new Button { Content = face, Style = ConsoleStyle("Wing") };
         if ((bank == West) != (bank.Children.Count < 2))
         {
@@ -129,11 +134,23 @@ public sealed partial class MainWindow
         AutomationProperties.SetItemStatus(button, text);
     }
 
+    private void ResizeViewport(object sender, SizeChangedEventArgs e)
+    {
+        // Use the viewport left by the wrapped navigation and dock, not the outer window.
+        if (ExitDial != null) FitDial(e.NewSize.Width, e.NewSize.Height);
+    }
+
+    private void FitDial(double width, double height)
+    {
+        double maximum = width > 940 ? 480 : 368;
+        ExitDial.MaxWidth = Math.Clamp(height - (width > 940 ? 196 : 256), 160, maximum);
+    }
+
     private void ArrangeHub(double width)
     {
-        bool banks = width >= 900;
-        bool single = width < 580;
-        bool roomy = width >= 1100;
+        bool banks = width > 940;
+        bool single = width <= 580;
+        bool roomy = width > 1100;
         var half = new GridLength(1, GridUnitType.Star);
         WestTrack.Width = banks ? new GridLength(3, GridUnitType.Star) : half;
         DialTrack.Width = banks ? new GridLength(4, GridUnitType.Star) : new GridLength(0);
@@ -142,7 +159,7 @@ public sealed partial class MainWindow
         Grid.SetColumn(HubCore, banks ? 1 : 0);
         Grid.SetColumnSpan(HubCore, banks ? 1 : 3);
         HubCore.Margin = new Thickness(0, banks ? (roomy ? -58 : -36) : 0, 0, 0);
-        ExitDial.MaxWidth = banks ? 480 : 368;
+        FitDial(width, Scroller.ActualHeight);
         Grid.SetRow(West, banks ? 0 : 1);
         Grid.SetRow(East, banks ? 0 : single ? 2 : 1);
         Grid.SetColumn(East, single ? 0 : 2);
@@ -165,7 +182,12 @@ public sealed partial class MainWindow
             }
         }
         Grid.SetRow(HubProfile, banks ? 0 : 1);
-        Grid.SetRow(HubTotal, banks ? 0 : 1);
+        Grid.SetRow(HubTotal, banks ? 0 : single ? 2 : 1);
+        Grid.SetColumn(HubTotal, single ? 0 : 2);
+        Grid.SetColumnSpan(HubTotal, single ? 3 : 1);
+        Grid.SetColumnSpan(HubProfile, single ? 3 : 1);
+        HubTotal.HorizontalAlignment = single ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+        HubProfile.HorizontalAlignment = single ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         Grid.SetColumn(HubKey, banks ? 1 : 0);
         Grid.SetColumnSpan(HubKey, banks ? 1 : 3);
         ProfileTrack.Width = TotalTrack.Width = banks ? GridLength.Auto : half;
@@ -174,27 +196,38 @@ public sealed partial class MainWindow
 
     private void ArrangeNavigation(bool vertical)
     {
-        if (verticalRail == vertical) return;
+        int columns = vertical ? 1 : Math.Max(1, (int)((Surface.ActualWidth - 70) / 102));
+        Rail.MaxHeight = vertical ? double.PositiveInfinity : Math.Max(80, Surface.ActualHeight * 0.28);
+        if (verticalRail == vertical && Nav.ColumnDefinitions.Count == columns) return;
         verticalRail = vertical;
         Grid.SetRowSpan(Rail, vertical ? 3 : 1);
         Grid.SetColumnSpan(Rail, vertical ? 1 : 2);
-        RailBody.Orientation = vertical ? Orientation.Vertical : Orientation.Horizontal;
-        Rail.VerticalScrollBarVisibility = vertical ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-        Rail.HorizontalScrollBarVisibility = vertical ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
-        Rail.HorizontalScrollMode = vertical ? ScrollMode.Disabled : ScrollMode.Enabled;
+        Rail.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        Rail.HorizontalScrollMode = ScrollMode.Disabled;
+        Rail.VerticalScrollMode = ScrollMode.Enabled;
+        Rail.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        BrandTrack.Width = new GridLength(vertical ? 0 : 68);
+        Grid.SetColumn(RailBrand, vertical ? 1 : 0);
+        Grid.SetColumn(TrayAction, vertical ? 1 : 0);
+        Grid.SetRow(TrayAction, vertical ? 2 : 1);
+        Grid.SetRow(Nav, vertical ? 1 : 0);
+        Grid.SetRowSpan(Nav, vertical ? 1 : 2);
         BrandName.Visibility = Show(vertical);
-        RailBrand.Margin = vertical ? new Thickness(0, 12, 0, 6) : new Thickness(8, 6, 0, 6);
+        RailBrand.Margin = vertical ? new Thickness(0, 12, 0, 6) : new Thickness(0, 8, 0, 0);
         Nav.RowDefinitions.Clear(); Nav.ColumnDefinitions.Clear();
-        int group = -1;
+        for (int i = 0; i < columns; i++) Nav.ColumnDefinitions.Add(new ColumnDefinition());
+        int group = -1, position = 0;
         foreach (var (id, _, _, section) in Pages)
         {
             var item = destinations[id];
-            bool separator = section != group && item.Visibility == Visibility.Visible;
-            if (separator) group = section;
-            Grid.SetRow(item, vertical ? Nav.RowDefinitions.Count : 0);
-            Grid.SetColumn(item, vertical ? 0 : Nav.ColumnDefinitions.Count);
-            if (vertical) Nav.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            else Nav.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            if (item.Visibility != Visibility.Visible) continue;
+            bool separator = section != group;
+            group = section;
+            if (position % columns == 0) Nav.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(item, position / columns);
+            Grid.SetColumn(item, position % columns);
+            position++;
+            item.Padding = vertical ? new Thickness(11, 5, 11, 5) : new Thickness(6, 4, 6, 4);
             item.Margin = new Thickness(0, vertical && separator ? 6 : 0, 0, 0);
             item.BorderThickness = new Thickness(0, vertical && separator ? 1 : 0, 0, 0);
         }
@@ -203,10 +236,15 @@ public sealed partial class MainWindow
     private void UpdateDestinations()
     {
         bool changed = false;
-        foreach (string id in new[] { "modules", "rewrite", "mitm" })
+        // requests is also the live connection viewer and hosts the opt-in control. A false
+        // capture flag hides the private results, not the button needed to request consent.
+        HubTotal.IsEnabled = HasHistory;
+        TrafficArrow.Visibility = RateChart.Visibility = ChartLegend.Visibility = Show(HasHistory);
+        TrafficDetails.Visibility = Show(HasHistory && currentPage != "traffic");
+        foreach (string id in new[] { "modules", "rewrite", "mitm", "traffic" })
         {
             var item = destinations[id];
-            var visible = Show((bool?)sample?["capabilities"]?[id] == true);
+            var visible = Show(id == "traffic" ? HasHistory : (bool?)sample?["capabilities"]?[id] == true);
             if (item.Visibility == visible) continue;
             item.Visibility = visible;
             changed = true;
@@ -241,6 +279,7 @@ public sealed partial class MainWindow
 
     private void Navigate(object sender, RoutedEventArgs e)
     {
+        if (currentPage != (string)((RadioButton)sender).Tag) nodePage = 0;
         currentPage = (string)((RadioButton)sender).Tag;
         var page = Pages.Single(p => p.Id == currentPage);
         Unavailable.IsOpen = false;
@@ -249,7 +288,9 @@ public sealed partial class MainWindow
         Policy.Visibility = Show(currentPage is "policies" or "nodes" or "speed");
         ConnectionsPage.Visibility = Show(currentPage == "requests");
         TrafficSummary.Visibility = Show(currentPage == "traffic");
-        TrafficDetails.Visibility = Show(currentPage != "traffic");
+        HomeDaily.Visibility = Show(currentPage != "traffic");
+        TrafficDetails.Visibility = Show(HasHistory && currentPage != "traffic");
+        RateHeading.Text = currentPage == "traffic" ? "本次连接累计" : "今日按策略";
         Config.Visibility = Show(currentPage is "profiles" or "subscriptions" or "modules" or "rewrite");
         ProfilePanel.Visibility = Show(currentPage != "subscriptions");
         SubscriptionPanel.Visibility = Show(currentPage is "profiles" or "subscriptions");
@@ -291,5 +332,6 @@ public sealed partial class MainWindow
         sessionRule = null;
         ClearRule.Visibility = Visibility.Collapsed;
         PaintSessions();
+        if (requestGrant != null) PaintRequests();
     }
 }

@@ -26,7 +26,17 @@ public sealed partial class MainWindow
         {
             null => "未观测", >= 400 => $"HTTP 错误 {Status}", _ => $"已观测 {Status}"
         };
-        public string Label => $"{Time:HH:mm:ss}  │  {Protocol} {Method}\n#{Seq}  /  {Observation}";
+        public string Label => $"{Time:HH:mm:ss}  │  {Protocol} {Method}\n#{Seq}  /  {Observation}　{Rule}";
+        // Only parse the allow-listed, anonymized label from the request itself. Never join it
+        // to a live connection, whose host, names and exit IP are outside the private grant.
+        public ulong? RuleIndex
+        {
+            get
+            {
+                int start = Rule.IndexOf('[');
+                return start > 0 && ulong.TryParse(Rule.AsSpan(start + 1, Rule.Length - start - 2), out var index) ? index : null;
+            }
+        }
         public string Details => $"连接 #{Connection}  /  {Protocol} {Method}\n状态：{Observation}" +
             (Reason == null ? "\n" : $" · {Reason}\n") +
             $"连接上传 {Upload:N0} B  /  下载 {Download:N0} B\n规则：{Rule}\n策略链（叶子在前）\n{Chain}";
@@ -110,12 +120,16 @@ public sealed partial class MainWindow
         RequestRows.ItemsSource = null;
         RequestDetail.Text = RequestCount.Text = "";
         ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 0;
+        if (RequestTab.IsChecked == true && sessionRule != null) ClearRuleDrill(ClearRule, null!);
     }
 
     private void PaintCaptureControls(bool live)
     {
         if (!live && requestGrant != null) ClearRequests();
         bool? active = live ? CaptureReading : false;
+        bool supported = !live || sample == null || CaptureReading.HasValue;
+        if (!supported && RequestTab.IsChecked == true) SessionTab.IsChecked = true;
+        RequestTab.Visibility = Show(supported);
         bool visible = active == true && requestGrant == runtime.SessionId;
         RequestTab.Content = active == true ? "请求摘要 / 观测中" : "请求摘要";
         RequestState.Text = active switch { true => "正在观测", false => "请求观测已关闭", null => "观测状态未确认" };
@@ -168,6 +182,7 @@ public sealed partial class MainWindow
         RequestPane.Visibility = requests ? Visibility.Visible : Visibility.Collapsed;
         SessionPane.Visibility = SessionScope.Visibility = requests ? Visibility.Collapsed : Visibility.Visible;
         if (!requests) PaintSessions();
+        PaintRuleChip();
     }
 
     private void ResizeObservations(bool narrow)
@@ -202,7 +217,8 @@ public sealed partial class MainWindow
     private void PaintRequests()
     {
         int protocol = ProtocolFilter.SelectedIndex, status = StatusFilter.SelectedIndex;
-        var filtered = protocol == 0 && status == 0 ? recentRequests : recentRequests.Where(r => r.Matches(protocol, status)).ToArray();
+        var filtered = sessionRule == null && protocol == 0 && status == 0 ? recentRequests :
+            recentRequests.Where(r => (sessionRule == null || r.RuleIndex == sessionRule) && r.Matches(protocol, status)).ToArray();
         RequestCount.Text = recentRequests.Length == 0 ? "等待新连接的首条 HTTP 请求或 HTTPS 握手。" :
             filtered.Length == 0 ? "没有符合筛选条件的请求。" : $"显示 {filtered.Length} / {recentRequests.Length} 条，最新在前";
         // Keep the filters and empty-state message visible, but never measure an empty
