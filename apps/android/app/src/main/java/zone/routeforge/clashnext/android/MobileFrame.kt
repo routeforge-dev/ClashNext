@@ -202,7 +202,7 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
         Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .fillMaxWidth().padding(start = 16.dp, end = 12.dp).heightIn(min = 52.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(29.dp).background(Signal, Cut).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(29.dp).signalPlate().clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                 Text("C", color = CommandInk, style = FigureStyle.copy(fontSize = with(LocalDensity.current) { 15.dp.toSp() }))
             }
             Text("CLASHNEXT", Modifier.weight(1f).clearAndSetSemantics { contentDescription = "ClashNext" },
@@ -221,14 +221,23 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
 @Composable internal fun PageHeader(english: String, title: String, description: String, trailing: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(colors.background)) {
-        Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.clearAndSetSemantics { heading(); contentDescription = description }) {
-                Text("// $english", style = EyebrowStyle, color = colors.onSurfaceVariant)
-                Text(title, fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+        BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
+            val titleBlock: @Composable () -> Unit = {
+                Column(Modifier.clearAndSetSemantics { heading(); contentDescription = description }) {
+                    Text("// $english", style = EyebrowStyle, color = colors.onSurfaceVariant)
+                    Text(title, fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+                }
             }
-            trailing()
+            if (maxWidth < 100.dp + 190.dp * LocalDensity.current.fontScale) {
+                Column {
+                    titleBlock()
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = trailing)
+                }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                titleBlock()
+                trailing()
+            }
         }
         HorizontalDivider(color = colors.outlineVariant)
     }

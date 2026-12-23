@@ -82,12 +82,13 @@ struct ClashNextRootView: View {
             #endif
             await store.bootstrapIfNeeded()
         }
-        #if os(macOS) && DEBUG
+        #if DEBUG && (os(macOS) || targetEnvironment(simulator))
         .onChange(of: store.connectionPhase == .on && store.snapshot?.takeover.proxy_listening == true ? colorScheme : nil, initial: true) { _, scheme in
             if let scheme, ProcessInfo.processInfo.arguments.contains("--review-page") {
                 let theme = scheme == .dark ? "Dark" : "Light"
                 FileHandle.standardOutput.write(Data("CN_REVIEW_READY \(theme)\n".utf8))
                 FileHandle.standardOutput.write(Data("CN_PORT \(store.localProxyPort)\n".utf8))
+                #if os(macOS)
                 if store.selectedSection == .overview,
                    let log = ProcessInfo.processInfo.environment["CN_REVIEW_LOG"] {
                     Task { @MainActor in
@@ -108,6 +109,7 @@ struct ClashNextRootView: View {
                         }
                     }
                 }
+                #endif
             }
         }
         #endif

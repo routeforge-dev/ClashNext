@@ -1190,6 +1190,10 @@ final class ClashNextStore {
     private(set) var isLocalRuntimeRunning = false
     private(set) var isLocalRuntimeBusy = false
     private(set) var localProxyPort: UInt16 = 0
+    private var localConnectedDate: Date?
+    var connectionStartedAt: Date? {
+        isSystemTunnelConnected ? tunnelConnectedDate : localConnectedDate
+    }
     private(set) var localRewriteSession: UUID?
     private(set) var localRewriteStatus: LocalRewrite.Status?
     private(set) var isRewriteBusy = false
@@ -1513,7 +1517,7 @@ final class ClashNextStore {
         }
         #endif
         await refreshTunnelPreferences()
-        #if DEBUG && os(macOS)
+        #if DEBUG && (os(macOS) || targetEnvironment(simulator))
         if args.contains("--review-page"), let path = ProcessInfo.processInfo.environment["CN_LOOPBACK_PROFILE"] {
             await importProfileFile(at: URL(fileURLWithPath: path))
             if currentProfile != nil && args.contains("--start-local-runtime") { await startLocalRuntime() }
@@ -2167,6 +2171,7 @@ final class ClashNextStore {
         _ = await localDriver.setSystemProxy(offered: true, active: false)
         #endif
         localProxyPort = port
+        localConnectedDate = Date()
         localRewriteSession = library?.session
         isLocalRuntimeRunning = true
         ensurePollingState()
@@ -2211,6 +2216,7 @@ final class ClashNextStore {
         localRewriteStatus = nil
         await localDriver.close()
         isLocalRuntimeRunning = false
+        localConnectedDate = nil
         localSettings = nil
         if !isSystemTunnelConnected { resetModeSession() }
         localProxyPort = 0

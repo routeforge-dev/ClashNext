@@ -308,6 +308,36 @@ struct EfAction {
   }
 }
 
+@CustomDialog
+struct DisconnectBand {
+  controller?: CustomDialogController;
+  onConfirm: () => void = () => {};
+
+  build() {
+    Stack({ alignContent: Alignment.Start }) {
+      Text('CN').fontFamily('Saira').fontWeight(FontWeight.Bolder).fontSize('112vp')
+        .fontColor('#191B21').opacity(0.05).margin({ left: '2%' }).accessibilityLevel('no')
+      Column({ space: 12 }) {
+        Text('断开后，流量不再经过 ClashNext。').fontSize(17).fontWeight(FontWeight.Bold)
+          .fontColor('#191B21').textAlign(TextAlign.Center)
+        Text('是否断开连接？').fontSize(14).fontColor('#555963')
+        Row({ space: 12 }) {
+          EfAction({ label: '取消', onPress: () => { this.controller?.close(); } }).layoutWeight(1)
+          EfAction({ label: '断开连接', primary: true, onPress: () => {
+            this.controller?.close();
+            this.onConfirm();
+          } }).layoutWeight(1)
+        }.width('90%').constraintSize({ maxWidth: 412 }).offset({ y: 18 })
+      }.width('100%').padding({ top: 36, left: 16, right: 16 })
+    }.width('100%').backgroundColor('#FAFAFA').margin({ bottom: 20 })
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE) return false;
+        this.controller?.close();
+        return true;
+      })
+  }
+}
+
 interface DnsField extends SelectOption {
   value: string;
   key: string;
@@ -460,6 +490,11 @@ struct Index {
   @State observedPhase: string = '未连接';
   private observedSession: string = '';
   private stopSession: string = '';
+  private confirmSession: string = '';
+  private disconnectDialog: CustomDialogController = new CustomDialogController({
+    builder: DisconnectBand({ onConfirm: () => { this.changeVpn(false, this.confirmSession); } }),
+    alignment: DialogAlignment.Center, customStyle: true, autoCancel: true, maskColor: '#B8090A10'
+  });
   private policyScroller: Scroller = new Scroller();
   private profileScroller: Scroller = new Scroller();
   private settingsScroller: Scroller = new Scroller();
@@ -2085,11 +2120,27 @@ struct Index {
     return this.vpnAction || (this.observedPhase === '连接失败' ? '未连接' : this.observedPhase);
   }
 
-  private async changeVpn(start: boolean): Promise<void> {
+  private switchEnabled(): boolean {
+    return !this.busy && (!this.vpnAction || !!this.vpnError) &&
+      this.observedPhase !== '正在连接' && this.observedPhase !== '正在断开' &&
+      (this.disconnecting() || (this.imported && !this.sampleOnly && !this.editing));
+  }
+
+  private reviewVpn(): void {
+    if (!this.disconnecting()) {
+      this.changeVpn(true);
+      return;
+    }
+    this.confirmSession = this.observedSession;
+    this.disconnectDialog.open();
+  }
+
+  private async changeVpn(start: boolean, reviewedSession: string = ''): Promise<void> {
     if (this.busy) return;
     this.refresh();
-    if ((this.vpnAction && !this.vpnError) || start === this.disconnecting()) return;
-    if (start && (this.editing || this.sampleOnly || !this.imported)) return;
+    if (!this.switchEnabled() || start === this.disconnecting()) return;
+    // A new extension may have replaced the session while the confirmation was open.
+    if (!start && reviewedSession !== this.observedSession) return;
     this.clearRequests();
     if (start) this.launchId = util.generateRandomUUID();
     else this.stopSession = this.observedSession;
@@ -2292,6 +2343,10 @@ struct Index {
   }
 
   private openPolicy(page: string): void {
+    if (this.active === 0 && (page === 'groups' || page === 'nodes')) {
+      this.query = '';
+      this.nodeFilter = '';
+    }
     this.policyPage = page;
     this.routingFirst = false;
     if (page !== 'nodes') this.exitMap = false;
@@ -2329,8 +2384,9 @@ struct Index {
   }
 
   private wordSize(): number {
-    if (this.terminalSize >= 184) return 92;
-    if (this.terminalSize >= 168) return 84;
+    // Two equal columns, 16 vp side insets and an 8 vp gap: 380 / 414 vp breakpoints.
+    if (this.terminalSize >= 187) return 92;
+    if (this.terminalSize >= 170) return 84;
     return Math.min(this.terminalSize / 2, 76);
   }
 
@@ -2350,45 +2406,72 @@ struct Index {
   }
 
   @Builder
+  homeNotice(flag: string, message: string) {
+    Row({ space: 8 }) {
+      Text(flag).fontSize(12).fontWeight(FontWeight.Bold).padding(4)
+        .backgroundColor($r('app.color.accent')).fontColor($r('app.color.command'))
+        .border({ width: 1, color: $r('app.color.command') })
+      Text(message).layoutWeight(1).fontSize(13).fontColor($r('app.color.ink'))
+    }.width('100%').constraintSize({ minHeight: 48 }).padding(8).backgroundColor($r('app.color.surface'))
+      .border({ width: 1, color: $r('app.color.ink') }).accessibilityGroup(true)
+  }
+
+  @Builder
+  policyLegend() {
+    Text(this.traffic.policy.total === 0 ? `${this.traffic.policy.window} │ 这个时段还没有数据` : this.traffic.policy.legend())
+      .fontSize(11).fontColor($r('app.color.secondary')).wordBreak(WordBreak.BREAK_ALL)
+    if (this.traffic.policy.segments.length) {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.traffic.policy.segments, (slice: Slice) => {
+          Row({ space: 4 }) {
+            Row().width(8).height(8).backgroundColor(series(slice.color)).accessibilityLevel('no')
+            Text(slice.label).fontSize(12).fontColor($r('app.color.secondary')).wordBreak(WordBreak.BREAK_ALL).flexShrink(1)
+            Text(bytesLabel(slice.value)).fontFamily('Saira').fontSize(12).fontColor($r('app.color.secondary'))
+            Text(slice.share).fontFamily('Saira').fontSize(12).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          }.constraintSize({ maxWidth: '100%' }).padding({ right: 12, bottom: 3 })
+            .accessibilityGroup(true).accessibilityText(`${slice.label}，${bytesLabel(slice.value)}，占 ${slice.share}`)
+        })
+      }.width('100%')
+    }
+    if (this.view?.history && this.view?.daily) { this.trafficLink() }
+  }
+
+  @Builder
   hero() {
     Column({ space: 4 }) {
       Text(`// PORTABLE TERMINAL / ${this.today}`).fontFamily('Saira').letterSpacing(1.65)
         .fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.secondary'))
       Row({ space: 8 }) {
-        Column() { this.wordmark() }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Column() { TrafficDial({ dialSize: this.terminalSize, reading: this.traffic.policy }) }.layoutWeight(1)
-      }.width('100%').onAreaChange((_old: Area, area: Area) => {
-        const size = Math.floor((Number(area.width) - 8) / 2);
-        if (size > 2) this.terminalSize = Math.min(size > 186 ? 184 : 172, size - 2);
-      })
-      Row({ space: 8 }) {
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Text(this.vpnStatus()).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-            .margin({ right: 8, top: 3, bottom: 3 })
-          Text('增强模式 TUN').fontSize(11).fontColor(this.view ? $r('app.color.ink') : $r('app.color.secondary'))
-            .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-            .border({ width: 1, style: this.view ? BorderStyle.Solid : BorderStyle.Dashed,
-              color: this.view ? $r('app.color.ink') : $r('app.color.secondary') })
-            .accessibilityText('增强模式 TUN，系统 VPN')
+        Column({ space: 12 }) {
+          this.wordmark()
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            Text(this.vpnStatus()).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+              .margin({ right: 8, top: 3, bottom: 3 })
+            Text('增强模式 TUN').fontSize(11)
+              .fontColor(this.vpnStatus() === '已连接' ? $r('app.color.ink') : $r('app.color.secondary'))
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+              .border({ width: 1, style: this.vpnStatus() === '已连接' ? BorderStyle.Solid : BorderStyle.Dashed,
+                color: this.vpnStatus() === '已连接' ? $r('app.color.ink') : $r('app.color.secondary') })
+              .accessibilityText('增强模式 TUN，系统 VPN')
+          }.width('100%')
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Column() {
+          TrafficDial({ dialSize: Math.min(this.terminalSize, 172), reading: this.traffic.policy })
+          EfAction({ label: this.switchLabel(), primary: true, actionEnabled: this.switchEnabled(),
+            onPress: () => this.reviewVpn() }).id('connection-switch').width('100%')
+            .constraintSize({ maxWidth: 172 }).margin({ top: -4 })
         }.layoutWeight(1)
-        EfAction({ label: this.switchLabel(), primary: true,
-          actionEnabled: !this.busy && (!this.vpnAction || !!this.vpnError) &&
-            this.observedPhase !== '正在连接' && this.observedPhase !== '正在断开' &&
-            (this.disconnecting() || (this.imported && !this.sampleOnly && !this.editing)),
-          onPress: () => { this.changeVpn(!this.disconnecting()); } }).id('connection-switch').layoutWeight(1)
-      }.width('100%')
-      if (this.vpnError) { this.emptyState(this.vpnError) }
+      }.width('100%').margin({ bottom: 4 }).onAreaChange((_old: Area, area: Area) => {
+        const size = Math.floor((Number(area.width) - 8) / 2);
+        if (size > 0) this.terminalSize = Math.min(187, size);
+      })
+      if (this.vpnError) { this.homeNotice('出错', this.vpnError) }
       if (this.view?.historyNote) { Detail({ value: this.view.historyNote }) }
       if (!this.view && (!this.imported || this.sampleOnly || this.editing)) {
         Button({ type: ButtonType.Normal }) {
-          Row({ space: 8 }) {
-            Text('提示').fontSize(12).fontWeight(FontWeight.Bold).padding(4)
-              .backgroundColor($r('app.color.accent')).fontColor($r('app.color.command'))
-              .border({ width: 1, color: $r('app.color.command') })
-            Text(this.editing ? '配置编辑中。返回编辑' : '请先在「配置」导入 Clash YAML。去导入')
-              .layoutWeight(1).fontSize(13).fontColor($r('app.color.ink'))
-          }.width('100%')
-        }.width('100%').constraintSize({ minHeight: 48 }).padding(6).backgroundColor($r('app.color.surface'))
+          this.homeNotice('提示', this.editing ? '配置编辑中。返回编辑' : '请先在「配置」导入 Clash YAML。去导入')
+        }.width('100%').padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText(this.editing ? '配置编辑中，返回编辑' : '去导入 Clash YAML 配置')
           .onClick(() => this.goProfile(false))
       }
       Divider().strokeWidth(1).color($r('app.color.edge')).margin({ top: 4, bottom: 3 })
@@ -2406,10 +2489,7 @@ struct Index {
       }.width('100%').constraintSize({ minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText(`今日策略流量 ${this.traffic.summary}，${this.legendOpen ? '收起' : '展开'}图例`)
         .onClick(() => { this.legendOpen = !this.legendOpen; })
-      if (this.legendOpen) {
-        ForEach([this.traffic.policy], (ring: Ring) => { this.ringLegend(ring) })
-        if (this.view?.history && this.view?.daily) { this.trafficLink() }
-      }
+      if (this.legendOpen) { this.policyLegend() }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -2652,6 +2732,9 @@ struct Index {
   @Builder
   policyFacts(groups: Group[]) {
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+      if (this.view?.mode === 'global') {
+        Text('全局  ›  ').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      }
       ForEach(groups, (group: Group) => {
         seriesTag(group.name, policyColor(group.name))
         Text('› ').fontSize(15).fontColor($r('app.color.secondary'))
@@ -2686,7 +2769,10 @@ struct Index {
         .fontSize(13).fontColor($r('app.color.secondary'))
       Text(`EWMA 成功率 ${successRate(member.success)} │ 掉线 ${this.count(member.disconnects, ' 次')}`)
         .fontSize(13).fontColor($r('app.color.secondary'))
-      Text('路径　' + pathLabel(this.view?.paths?.['node:' + member.name])).fontSize(12).fontColor($r('app.color.secondary'))
+      if (this.view?.paths) {
+        Text('路径　' + pathLabel(this.view.paths['node:' + member.name])).fontSize(12).fontColor($r('app.color.secondary'))
+          .wordBreak(WordBreak.BREAK_ALL)
+      }
       Text('出口观测　' + this.exitReading(member)).fontSize(12).fontColor($r('app.color.secondary'))
     }
   }
@@ -2694,11 +2780,12 @@ struct Index {
   @Builder
   currentPolicy() {
     Button({ type: ButtonType.Normal }) {
-      Column({ space: 6 }) {
+      Column({ space: 4 }) {
         Text('// CURRENT POLICY / 当前策略').fontFamily('Saira').letterSpacing(1.5).fontSize(11)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.secondary'))
-        if (this.view?.mode === 'direct') {
-          seriesTag('直连  ›  DIRECT', 'sand')
+        if (this.view?.mode === 'direct' || (!this.view && this.nextRouting === 'direct')) {
+          Text(this.view ? '直连  ›  DIRECT' : '下次连接  ›  直连  ›  DIRECT')
+            .fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         } else if (this.view && this.view.groups.length) {
           this.policyFacts(this.currentChain(this.view))
         } else {
@@ -2709,7 +2796,14 @@ struct Index {
           .fontSize(12).fontColor($r('app.color.secondary'))
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.padding(12).width('100%').borderRadius(0).backgroundColor($r('app.color.surface'))
-      .onClick(() => this.openPolicy('groups'))
+      .onClick(() => {
+        if (this.view && this.view.mode !== 'direct' && this.view.groups.length) {
+          for (const group of this.currentChain(this.view)) {
+            if (!this.expanded.includes(group.name)) this.expanded.push(group.name);
+          }
+        }
+        this.openPolicy('groups');
+      })
   }
 
   private selectedMember(group: Group): Member | undefined {
@@ -2742,10 +2836,12 @@ struct Index {
   homeControls() {
     Column({ space: 12 }) {
       if (this.featureNotice) {
-        Button(this.featureNotice + '　×', { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 48 })
-          .backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink')).onClick(() => { this.featureNotice = ''; })
+        Button({ type: ButtonType.Normal }) {
+          this.homeNotice('提示', this.featureNotice + '　知道了')
+        }.width('100%').padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText(this.featureNotice + '，知道了').onClick(() => { this.featureNotice = ''; })
       }
-      Column() {
+      Column({ space: 8 }) {
         this.hero()
         this.shortcuts()
       }.width('100%')
@@ -2784,6 +2880,9 @@ struct Index {
       Detail({ value: `策略链　${row.chains.join(' ← ') || EMPTY}` })
       this.requestRouteFacts(row)
       Detail({ value: `建立时出口　${row.exit}` })
+      if (this.inspecting === row.id && this.reply) { Detail({ value: this.reply }) }
+      EfAction({ label: this.inspecting === row.id ? '收起建立时路由' : '查看建立时路由',
+        actionEnabled: !this.pending, onPress: () => this.toggleTrace(row.id) })
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
 
@@ -3604,6 +3703,15 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).panel()
   }
 
+  private toggleTrace(id: number): void {
+    if (this.inspecting === id) {
+      this.inspecting = 0;
+      this.reply = '';
+    } else {
+      this.send('trace', '', '', id);
+    }
+  }
+
   @Builder
   liveConnections() {
     if (!this.connectionRows(this.scopedConnections()).length) {
@@ -3638,10 +3746,7 @@ struct Index {
           `选中 ${row.selected_node ?? EMPTY}，实际 ${row.chains[0] || EMPTY}，` +
           (row.fallback_reason === 'candidate_failed' ? '候选节点失败，已回退，' : row.fallback_reason === 'selection_changed' ? '之后改过，' : '') +
           (this.inspecting === row.id ? `${row.exit}，上传 ${row.upload} B，下载 ${row.download} B，${this.reply}，收起` : '查看建立时路由'))
-        .enabled(!this.pending).onClick(() => {
-          if (this.inspecting === row.id) { this.inspecting = 0; this.reply = ''; }
-          else this.send('trace', '', '', row.id);
-        })
+        .enabled(!this.pending).onClick(() => this.toggleTrace(row.id))
     })
   }
 
@@ -3864,22 +3969,22 @@ struct Index {
           Detail({ value: `${this.profileLabel()} │ 查看与管理本地模块、检查改写规则或试匹配地址。` })
           EfAction({ label: '本地模块与离线重写', primary: true, actionEnabled: !this.busy, onPress: () => this.loadModules() })
         }
-        if (this.view?.enhancements?.modules) {
+        if (this.view?.enhancements?.modules === true) {
           SectionTitle({ title: '模块', label: 'MODULES' })
           Detail({ value: `${this.sessionLabel()} │ 当前会话支持模块。断开 VPN 后可管理本地模块库。` })
           EfAction({ label: '查看配置', onPress: () => this.goProfile(false) })
         }
-        if (this.view?.enhancements?.rewrite) {
+        if (this.view?.enhancements?.rewrite === true) {
           SectionTitle({ title: '改写', label: 'REWRITE' })
           Detail({ value: '运行时已启用改写。断开 VPN 后可在本地模块中离线检查和试匹配。' })
           EfAction({ label: '查看请求', onPress: () => { this.active = 2; } })
         }
-        if (this.view?.enhancements?.scripts) {
+        if (this.view?.enhancements?.scripts === true) {
           SectionTitle({ title: '脚本', label: 'SCRIPTS' })
           Detail({ value: `${this.sessionLabel()} │ 当前会话支持脚本。` })
           EfAction({ label: '查看配置文件', onPress: () => this.goProfile(false) })
         }
-        if (this.view?.enhancements?.mitm) {
+        if (this.view?.enhancements?.mitm === true) {
           SectionTitle({ title: 'HTTPS 解密', label: 'MITM' })
           Detail({ value: '运行时已启用 MITM。本机证书状态不代表系统信任。' })
           this.certificatePanel()
@@ -4088,8 +4193,8 @@ struct Index {
             EfAction({ label: '保存为托管副本', actionEnabled: !this.busy && !this.view && !this.vpnAction,
               onPress: () => { this.reviewCopy(false); } })
           }
-          if (!this.sampleOnly && !this.openedSlot.startsWith('@')) {
-            EfAction({ label: '本地模块', actionEnabled: !this.busy && !this.view && !this.vpnAction,
+          if (this.localModules()) {
+            EfAction({ label: '本地模块', actionEnabled: !this.busy,
               onPress: () => this.loadModules() })
           }
           EfAction({ label: '编辑源文本', actionEnabled: !this.busy && !this.view && !this.vpnAction,

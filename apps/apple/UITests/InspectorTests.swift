@@ -161,6 +161,21 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(endpoint, listenerPrefix + String(port))
 
         capture("Loopback-listener", app: app)
+        try selectTab("增强", in: app)
+        try tapEnabled("local-rewrite-open", in: app)
+        let rewriteState = app.staticTexts["local-rewrite-state"].firstMatch
+        XCTAssertTrue(rewriteState.waitForExistence(timeout: 10))
+        XCTAssertEqual(rewriteState.label, "当前未启用")
+        try tapEnabled("local-rewrite-close", in: app)
+        XCTAssertTrue(rewriteState.waitForNonExistence(timeout: 5))
+        try selectTab("首页", in: app)
+        tapMakingVisible(toggleRuntime, in: app)
+        let confirm = app.buttons["confirm-disconnect"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        capture("Cancel-disconnect", app: app)
+        try tapEnabled("取消", in: app)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(runtimeBadge.label, endpoint)
 
         // 4. Switch routing mode (`Rule` -> `Global` -> `Rule`) and verify live mode state.
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch

@@ -14,7 +14,7 @@ struct CompactPhoneInstrumentView: View {
     @State private var subscriptionsOpen = false
     @State private var requestRule: Int?
 
-    private var capabilities: PortableCapabilities { PortableCapabilities(store.snapshot?.capabilities) }
+    private var capabilities: PortableCapabilities { PortableCapabilities(store) }
     private var tab: Binding<Int> {
         Binding(get: { store.selectedCompactTab }, set: { select($0) })
     }

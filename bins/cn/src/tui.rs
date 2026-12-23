@@ -1967,12 +1967,13 @@ mod imp {
                 Style::default().add_modifier(Modifier::BOLD),
             ));
             if let Some(inp) = &tr.input {
+                let c_id = inp.connection_id.map(|id| id.to_string()).unwrap_or_else(|| NA.into());
                 lines.push(Line::from(format!(
-                    "target={} port={} net={} id={:?}",
+                    "target={} port={} net={} id={}",
                     inp.target,
                     inp.port.map(|v| v.to_string()).unwrap_or_else(|| NA.into()),
                     inp.network,
-                    inp.connection_id
+                    c_id
                 )));
             }
             if let Some(dns) = &tr.dns_step {
@@ -1984,9 +1985,15 @@ mod imp {
             }
             if let Some(rule) = &tr.rule_step {
                 lines.push(Line::from(format!(
-                    "rule: {} idx={:?} {:?} -> {:?}",
-                    rule.status, rule.rule_index, rule.kind, rule.target
+                    "rule: {} idx={} {} -> {}",
+                    rule.status,
+                    rule.rule_index.map(|i| i.to_string()).unwrap_or_else(|| NA.into()),
+                    rule.kind.as_deref().unwrap_or(NA),
+                    rule.target.as_deref().unwrap_or(NA)
                 )));
+                for step in &rule.sub_rules {
+                    lines.push(Line::from(format!("  Sub-rule: {step}")));
+                }
             }
             for gh in &tr.group_hops {
                 lines.push(Line::from(format!(

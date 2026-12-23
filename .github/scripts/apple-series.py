@@ -1,4 +1,4 @@
-"""Exercise the installed macOS app with closed, counted loopback connections."""
+"""Exercise the installed macOS or simulator app with closed, counted loopback connections."""
 import contextlib
 import os
 from pathlib import Path
@@ -40,7 +40,14 @@ def observe(app, log, pattern):
 
 def run(binary, output, theme, appearance):
     policies = ['节点选择', '流媒体', '自动选择', 'AI 服务', 'Apple', '漏网之鱼', '直连']
-    with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+    simulator = binary == '--simulator'
+    bundle = 'io.routeforge.clashnext'
+    temp = None
+    if simulator:
+        device = appearance
+        container = subprocess.check_output(['xcrun', 'simctl', 'get_app_container', device, bundle, 'data'], text=True).strip()
+        temp = Path(container) / 'tmp'
+    with tempfile.TemporaryDirectory(dir=temp) as directory, contextlib.ExitStack() as stack:
         origins = []
         for _ in policies:
             sock = stack.enter_context(socket.socket())
@@ -53,19 +60,33 @@ def run(binary, output, theme, appearance):
         profile = Path(directory) / 'loopback.yaml'
         profile.write_text('mode: rule\nallow-lan: false\nproxy-groups:\n' + groups + 'rules:\n' + rules + '  - MATCH,REJECT\n')
         log = Path(directory) / 'listener.log'
+        if simulator:
+            command = ['xcrun', 'simctl', 'launch', '--terminate-running-process', '--console', device, bundle,
+                       '--review-page', 'home', '--start-local-runtime']
+            env = dict(os.environ, SIMCTL_CHILD_CN_LOOPBACK_PROFILE=str(profile))
+        else:
+            command = [binary, '-client.appearance', appearance, '--review-page', 'traffic', '--start-local-runtime']
+            env = dict(os.environ, CN_LOOPBACK_PROFILE=str(profile))
         with log.open('wb') as handle:
-            app = subprocess.Popen([binary, '-client.appearance', appearance, '--review-page', 'traffic', '--start-local-runtime'],
-                                   env=dict(os.environ, CN_LOOPBACK_PROFILE=str(profile)), stdout=handle, stderr=handle)
+            app = subprocess.Popen(command, env=env, stdout=handle, stderr=handle)
             try:
                 port = int(observe(app, log, r'CN_PORT (\d+)').group(1))
-                observe(app, log, 'CN_REVIEW_READY ' + theme)
+                observe(app, log, 'CN_REVIEW_READY ' + theme.capitalize())
                 for i, origin in enumerate(origins, 1):
                     transfer(port, origin, i)
                 observe(app, log, r'CN_POLICY_SERIES (\d+)')
-                window = subprocess.check_output(['swift', '.github/scripts/app-window.swift', str(app.pid)], text=True).strip()
-                subprocess.run(['screencapture', '-x', '-o', '-l', window, Path(output) / f'traffic-live-{theme}.png'], check=True)
+                if simulator:
+                    # SwiftUI signals the new count before the next frame is composited.
+                    time.sleep(0.4)
+                    subprocess.run(['xcrun', 'simctl', 'io', device, 'screenshot', Path(output) / f'home-live-{theme}.png'], check=True)
+                else:
+                    window = subprocess.check_output(['swift', '.github/scripts/app-window.swift', str(app.pid)], text=True).strip()
+                    subprocess.run(['screencapture', '-x', '-o', '-l', window, Path(output) / f'traffic-live-{theme}.png'], check=True)
             finally:
-                app.terminate()
+                if simulator:
+                    subprocess.run(['xcrun', 'simctl', 'terminate', device, bundle], timeout=10)
+                else:
+                    app.terminate()
                 app.wait(timeout=10)
 
 

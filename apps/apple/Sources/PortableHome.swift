@@ -27,6 +27,13 @@ struct PortableHome: View {
             }
             .padding(.bottom, 4)
             hero(readings).padding(.bottom, 8)
+                #if DEBUG && targetEnvironment(simulator)
+                .onChange(of: readings.policies.count, initial: true) { _, count in
+                    if count >= 7 && ProcessInfo.processInfo.environment["CN_LOOPBACK_PROFILE"] != nil {
+                        FileHandle.standardOutput.write(Data("CN_POLICY_SERIES \(count)\n".utf8))
+                    }
+                }
+                #endif
             if store.currentProfile == nil && store.connectionPhase == .off {
                 HStack {
                     Text("还没有配置，先导入一个才能连接。").font(.footnote)
@@ -43,13 +50,20 @@ struct PortableHome: View {
             information
             legend(readings)
             shortcuts.padding(.bottom, 12)
-            PortableMode(store: store)
+            PortableMode(store: store, showsPreferences: false)
             currentPolicy.padding(.top, 12)
         }
         if store.errorBanner != store.connectionFailure || store.errorBanner == nil { StatusBannersView(store: store) }
         PendingDiffBannerView(store: store)
-        if let session = store.localRewriteSession { LocalRewriteControl(store: store, session: session).id(session) }
         if store.currentProfile != nil || store.lastTrace != nil { routeExplanation }
+        PortableModePreferences(store: store)
+        if store.isLocalRuntimeRunning {
+            Text(verbatim: "LISTENING 127.0.0.1:\(store.localProxyPort)")
+                .font(.caption.monospacedDigit()).foregroundStyle(palette.inkSecondary)
+                .accessibilityIdentifier("local-runtime-active-badge")
+        } else if let address = store.snapshot?.takeover.listen_addr {
+            Text(verbatim: address).font(.caption.monospacedDigit())
+        }
         VStack(alignment: .leading, spacing: 12) {
             if let daily = store.snapshot?.traffic.daily {
                 PortableSectionTitle(en: "TRAFFIC", title: "今日流量", detail: daily.date)
@@ -78,19 +92,9 @@ struct PortableHome: View {
                         .frame(width: wordSize * 2, height: wordSize)
                 }
                 .accessibilityElement(children: .ignore).accessibilityLabel("便携终端").accessibilityAddTraits(.isHeader)
-                InstrumentActionRow {
-                    Text(store.connectionPhase.label).font(.subheadline.bold())
-                        .accessibilityIdentifier("connection-state").accessibilityAddTraits(.isHeader)
-                    QuickTakeoverMenu(store: store, compact: true)
-                        .font(.caption2).labelStyle(.titleOnly).menuIndicator(.hidden)
-                        .foregroundStyle(store.connectionPhase == .on ? palette.inkPrimary : palette.inkSecondary)
-                        .padding(.horizontal, 5).frame(minHeight: 20)
-                        .overlay {
-                            Rectangle().stroke(style: StrokeStyle(lineWidth: 1, dash: store.connectionPhase == .on ? [] : [3, 2]))
-                                .foregroundStyle(store.connectionPhase == .on ? palette.inkPrimary : palette.inkSecondary)
-                                .allowsHitTesting(false)
-                        }
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { stateLabels }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 4) { stateLabels }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,30 +108,42 @@ struct PortableHome: View {
         }
     }
 
+    @ViewBuilder private var stateLabels: some View {
+        Text(store.connectionPhase.label).font(.subheadline.bold())
+            .accessibilityIdentifier("connection-state").accessibilityAddTraits(.isHeader)
+        let ink = store.connectionPhase == .on ? palette.inkPrimary : palette.inkSecondary
+        QuickTakeoverMenu(store: store, compact: true)
+            .font(.caption2).labelStyle(.titleOnly).menuIndicator(.hidden).foregroundStyle(ink)
+            .padding(.horizontal, 5).frame(minHeight: 20)
+            .overlay {
+                Rectangle().stroke(style: StrokeStyle(lineWidth: 1, dash: store.connectionPhase == .on ? [] : [3, 2]))
+                    .foregroundStyle(ink).allowsHitTesting(false)
+            }
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+
     private var information: some View {
-        let traffic = store.snapshot?.traffic
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Button {
-                    store.selectedSection = .profiles
-                } label: {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
+            Button { store.selectedSection = .profiles } label: {
+                HStack(spacing: 4) {
                     Text(verbatim: store.currentProfile?.sourceName ?? "无配置")
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(PortablePress()).accessibilityHint("查看配置来源")
-                Spacer(minLength: 0)
-                if let traffic {
-                    Text(verbatim: "↑ \(InstrumentFormat.rate(traffic.up_bps))   ↓ \(InstrumentFormat.rate(traffic.down_bps))")
-                        .fontWeight(.bold).monospacedDigit().layoutPriority(1)
-                } else { Text("↑ ↓ 未采样") }
-            }
-            if store.isLocalRuntimeRunning {
-                Text(verbatim: "LISTENING 127.0.0.1:\(store.localProxyPort)")
-                    .font(.caption.monospacedDigit()).foregroundStyle(palette.inkSecondary)
-                    .accessibilityIdentifier("local-runtime-active-badge")
-            } else if let address = store.snapshot?.takeover.listen_addr {
-                Text(verbatim: address).font(.caption.monospacedDigit())
-            }
+                    if let start = store.connectionStartedAt {
+                        TimelineView(.everyMinute) { context in
+                            let minutes = max(0, Int(context.date.timeIntervalSince(start) / 60))
+                            Text(minutes < 60 ? "· \(minutes) 分" : "· \(minutes / 60) 小时 \(minutes % 60) 分")
+                                .monospacedDigit().layoutPriority(1)
+                        }
+                        .accessibilityIdentifier("home-uptime")
+                    }
+                }.frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(PortablePress()).accessibilityHint("查看配置来源")
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            if let traffic = store.snapshot?.traffic {
+                Text(verbatim: "↑ \(InstrumentFormat.rate(traffic.up_bps))   ↓ \(InstrumentFormat.rate(traffic.down_bps))")
+                    .fontWeight(.bold).monospacedDigit().layoutPriority(1)
+            } else { Text("↑ ↓ 未采样") }
         }.font(.footnote)
     }
 
@@ -319,7 +335,7 @@ private struct PortableConnection: View {
 
 struct PortableMode: View {
     let store: ClashNextStore
-    @Environment(\.colorScheme) private var scheme
+    var showsPreferences = true
     private func name(_ option: RoutingModeOption) -> String {
         switch option { case .rule: "规则"; case .global: "全局"; case .direct: "直连" }
     }
@@ -330,22 +346,29 @@ struct PortableMode: View {
                             label: name, id: { $0.accessibilityID }, prefix: "临时切换为 ") { option in
                 Task { await store.setRoutingMode(option) }
             }
-            InstrumentActionRow {
-                Text("临时").fontWeight(.bold)
-                Text("MODE: \(store.activeMode?.upperLabel ?? "—")").accessibilityIdentifier("active-mode-readout")
-                Text("已保存 / \(store.savedModeLabel)").accessibilityIdentifier("saved-mode-readout")
-                Menu {
-                    Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
-                    ForEach(RoutingModeOption.allCases) { option in
-                        Button("保存 \(option.title)") { Task { await store.saveRoutingMode(option) } }
-                    }
-                } label: {
-                    Label("保存路由模式", systemImage: "square.and.arrow.down").labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                }.help("保存路由模式到本机").accessibilityIdentifier("save-routing-mode")
-            }.font(.caption).foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkSecondary)
             if !store.modeFeedback.isEmpty { Text(store.modeFeedback).font(.caption) }
+            if showsPreferences { PortableModePreferences(store: store) }
         }
         .disabled(!store.canEditMode).accessibilityElement(children: .contain).accessibilityLabel("路由模式")
+    }
+}
+
+private struct PortableModePreferences: View {
+    let store: ClashNextStore
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        InstrumentActionRow {
+            Text("临时 MODE: \(store.activeMode?.upperLabel ?? "—")")
+                .accessibilityLabel("MODE: \(store.activeMode?.upperLabel ?? "—")").accessibilityIdentifier("active-mode-readout")
+            Text("已保存 / \(store.savedModeLabel)").accessibilityIdentifier("saved-mode-readout")
+            Menu("保存路由模式") {
+                Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
+                ForEach(RoutingModeOption.allCases) { option in
+                    Button("保存 \(option.title)") { Task { await store.saveRoutingMode(option) } }
+                }
+            }.frame(minHeight: 44).disabled(!store.canEditMode).accessibilityIdentifier("save-routing-mode")
+        }.font(.caption).foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkSecondary)
     }
 }
 
@@ -394,7 +417,8 @@ private struct PortableDial: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         let selected = readings.policies.first { $0.id == highlighted }
-        let value = selected?.amount ?? (sampled ? DailyBreakdown.amount(readings.total) : "未采样")
+        let value = selected?.amount ?? (sampled ? (readings.total > 0 ? DailyBreakdown.amount(readings.total) : "今日暂无流量") : "未采样")
+        let parts = value.split(separator: " ", maxSplits: 1)
         ZStack {
             Canvas { context, size in
                 let scale = min(size.width, size.height) / 200
@@ -404,7 +428,9 @@ private struct PortableDial: View {
                     let rect = CGRect(x: 100 - radius, y: 100 - radius, width: 2 * radius, height: 2 * radius)
                     context.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: width)
                 }
-                orbit(88, palette.portableTick, 1); orbit(64, palette.portableTick, 1); orbit(76, palette.recessed, 6)
+                orbit(88, palette.portableTick, 1); orbit(64, palette.portableTick, 1)
+                context.stroke(Path(ellipseIn: CGRect(x: 24, y: 24, width: 152, height: 152)),
+                               with: .color(palette.recessed), style: StrokeStyle(lineWidth: 6, dash: readings.total > 0 ? [] : [3, 5]))
                 for tick in 0..<40 where tick % 10 == 0 || tick % 4 == 0 {
                     let major = tick % 10 == 0
                     let angle = CGFloat(tick) * .pi / 20
@@ -431,13 +457,15 @@ private struct PortableDial: View {
             VStack(spacing: 2) {
                 Text(verbatim: selected?.id ?? "流量").font(.caption2.weight(.semibold)).lineLimit(1)
                     .foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
-                Text(verbatim: value)
-                    .font(sampled ? InstrumentPalette.saira(26, weight: 800, width: 112) : .headline)
+                (Text(verbatim: String(parts[0])).font(readings.total > 0 ? InstrumentPalette.saira(26, weight: 800, width: 112) : .subheadline)
+                    + Text(verbatim: parts.count == 2 ? " " + String(parts[1]) : "").font(InstrumentPalette.saira(10, weight: 800, width: 112)))
                     .lineLimit(1).minimumScaleFactor(0.55)
                     .accessibilityLabel(Text(verbatim: selected.map { "\($0.id) / \(value) / \($0.percent)" } ?? "今日策略流量 / \(value)"))
                     .accessibilityIdentifier("home-classification")
-                Text(selected.map { "占 \($0.percent)" } ?? "今日，按字节")
-                    .font(.caption2).foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
+                if readings.total > 0 {
+                    Text(selected.map { "占 \($0.percent)" } ?? "今日，按字节")
+                        .font(.caption2).foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
+                }
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 4)
             .frame(maxWidth: 104)

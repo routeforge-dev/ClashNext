@@ -24,7 +24,7 @@ OWNERS = (
     ((SCRIPTS + 'ci_scope.py',), TARGETS),
     (('bins/cn/', 'tools/tail-control/'), ('workspace', 'cli', 'wireguard')),
     (('apps/android/', SCRIPTS + 'android_', WORKFLOWS + 'android.yml'), ('android',)),
-    (('apps/apple/', SCRIPTS + 'app-window.swift', SCRIPTS + 'asc_provision.py', WORKFLOWS + 'apple'),
+    (('apps/apple/', SCRIPTS + 'app-window.swift', SCRIPTS + 'apple-series.py', SCRIPTS + 'asc_provision.py', WORKFLOWS + 'apple'),
      ('apple',)),
     ((WORKFLOWS + 'cn-ir.yml',), ('workspace',)),
     ((SCRIPTS + 'controlled_tail_helper.py',), ('cli', 'wireguard')),

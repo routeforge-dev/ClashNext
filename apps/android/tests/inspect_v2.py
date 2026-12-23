@@ -23,7 +23,8 @@ def capture(name, dark, publish=True):
     for _ in range(10):
         png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
         with Image.open(io.BytesIO(png)) as image:
-            histogram = {rgb: count for count, rgb in image.convert('RGB').getcolors(image.width * image.height)}
+            frame = image.convert('RGB')
+            histogram = {rgb: count for count, rgb in frame.getcolors(image.width * image.height)}
         if all(histogram.get(rgb, 0) > 10000 for rgb in colors):
             if name.startswith('home-'):
                 # The command strip and each of the six data underlines must be on the first screen.
@@ -33,6 +34,16 @@ def capture(name, dark, publish=True):
                            if histogram.get(tuple(bytes.fromhex(color)), 0) < 250]
                 if missing:
                     raise RuntimeError(f'Missing command strip or shortcut series on {name}: {missing}')
+                # A matching chart elsewhere must not mask swapped or missing tile underlines.
+                tiles = ('策略组', '活跃连接', '规则', '今日 DNS', '节点', '订阅')
+                nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+                for tile, color in zip(tiles, series):
+                    node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
+                    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+                    strip = frame.crop((left, max(top, bottom - 10), right, bottom))
+                    pixels = {rgb: count for count, rgb in strip.getcolors(strip.width * strip.height)}
+                    if pixels.get(tuple(bytes.fromhex(color)), 0) < (right - left) * 3:
+                        raise RuntimeError(f'Missing {color} underline on {tile} in {name}')
             if publish:
                 fixture.OUTPUT.mkdir(exist_ok=True)
                 (fixture.OUTPUT / f'{name}.png').write_bytes(png)
@@ -559,7 +570,7 @@ def check_phone_home(connected):
     bottom = switch[3]
     for a, b in [('策略组', '活跃连接'), ('规则', '今日 DNS'), ('节点', '订阅')]:
         left, right = box(a + ' / '), box(b + ' / ')
-        if not (left[2] < right[0] and left[1] == right[1] and left[1] > bottom):
+        if not (left[2] < right[0] and left[1] == right[1] and left[3] == right[3] and left[1] > bottom):
             raise RuntimeError(f'Incorrect shortcut pairing: {left}, {right}')
         bottom = max(left[3], right[3])
     tab_bounds = [list(map(int, re.findall(r'\d+', nodes[labels.index(tab)].get('bounds'))))
@@ -958,6 +969,7 @@ def main():
     click('首页')
     click('直连', scroll=True)
     app('路由模式 / direct', scroll=True)
+    app('直连 › DIRECT', scroll=True)
     fixture.roundtrip(observe=False)
     click('请求')
     click('首页')
@@ -991,8 +1003,18 @@ def main():
     fixture.tap(app('今日策略流量'))
     app('路由模式 / rule', scroll=True)
     app('策略组 GLOBAL / 当前成员 A', scroll=True)
+    fixture.tap(app('当前策略'))
+    app('路由模式 · rule')
+    click('首页')
+    click('全局', scroll=True)
+    app('全局 › GLOBAL › A › DIRECT', scroll=True)
     click('请求')
     click('首页')
+    click('规则', scroll=True)
+    app('路由模式 / rule', scroll=True)
+    click('追踪其他地址', scroll=True)
+    app('离线路由模拟')
+    click('返回首页')
     previous_font = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
     try:
         adb('shell', 'wm', 'density', '480')  # 360dp phone
@@ -1004,9 +1026,12 @@ def main():
         click('返回首页')
         app('VPN 已连接')
         app('订阅 / ', scroll=True)
-        app('当前策略', scroll=True)
-        click('请求')
+        fixture.tap(app('当前策略', scroll=True))
+        app('路由模式 · rule', scroll=True)
         click('首页')
+        click('追踪其他地址', scroll=True)
+        app('离线路由模拟')
+        click('返回首页')
     finally:
         if previous_font == 'null':
             adb('shell', 'settings', 'delete', 'system', 'font_scale')

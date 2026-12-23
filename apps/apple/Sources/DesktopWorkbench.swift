@@ -150,37 +150,39 @@ struct DesktopWorkbenchView: View {
                         SubscriptionPlane(store: store, embedded: true)
                     } else if store.selectedSection == .modules {
                         LocalModuleEditor(store: store, embedded: true).id(store.sessionRevision)
+                    } else if store.selectedSection == .overview {
+                        GeometryReader { viewport in
+                            ScrollView {
+                                DesktopOverview(store: store, width: viewport.size.width, height: viewport.size.height)
+                            }
+                        }
                     } else {
                         ScrollView {
-                            if store.selectedSection == .overview {
-                                DesktopOverview(store: store, width: width, height: area.size.height)
-                            } else {
-                                VStack(alignment: .leading, spacing: 16) {
-                                    HStack(spacing: 20) {
-                                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                            Text(store.selectedSection.desktopTitle).font(.system(size: min(37, max(28, width * 0.03)), weight: .heavy)).accessibilityAddTraits(.isHeader)
-                                            Text(store.selectedSection.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54).foregroundStyle(palette.inkSecondary)
-                                        }
-                                        Canvas { ctx, size in
-                                            ctx.fill(Path(CGRect(x: 0, y: 0, width: 14, height: 14)), with: .color(palette.inkPrimary))
-                                            var hatch = Path()
-                                            for x in stride(from: CGFloat(14), to: size.width, by: 9.2) {
-                                                hatch.move(to: CGPoint(x: x, y: 14)); hatch.addLine(to: CGPoint(x: x + 14, y: 0))
-                                            }
-                                            ctx.stroke(hatch, with: .color(palette.inkPrimary.opacity(0.22)), lineWidth: 1.5)
-                                        }.frame(height: 14).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 16) {
+                                HStack(spacing: 20) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(store.selectedSection.desktopTitle).font(.system(size: min(37, max(28, width * 0.03)), weight: .heavy)).accessibilityAddTraits(.isHeader)
+                                        Text(store.selectedSection.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54).foregroundStyle(palette.inkSecondary)
                                     }
-                                    StatusBannersView(store: store)
-                                    PendingDiffBannerView(store: store)
-                                    content(width: width, height: area.size.height)
+                                    Canvas { ctx, size in
+                                        ctx.fill(Path(CGRect(x: 0, y: 0, width: 14, height: 14)), with: .color(palette.inkPrimary))
+                                        var hatch = Path()
+                                        for x in stride(from: CGFloat(14), to: size.width, by: 9.2) {
+                                            hatch.move(to: CGPoint(x: x, y: 14)); hatch.addLine(to: CGPoint(x: x + 14, y: 0))
+                                        }
+                                        ctx.stroke(hatch, with: .color(palette.inkPrimary.opacity(0.22)), lineWidth: 1.5)
+                                    }.frame(height: 14).accessibilityHidden(true)
                                 }
-                                .frame(maxWidth: store.selectedSection == .settings ? 1100 : .infinity, alignment: .leading)
-                                .padding(width <= 940 ? 16 : 28).frame(maxWidth: .infinity)
+                                StatusBannersView(store: store)
+                                PendingDiffBannerView(store: store)
+                                content(width: width, height: area.size.height)
                             }
+                            .frame(maxWidth: store.selectedSection == .settings ? 1100 : .infinity, alignment: .leading)
+                            .padding(width <= 940 ? 16 : 28).frame(maxWidth: .infinity)
                         }.id(store.selectedSection)
                     }
                     DesktopDock(store: store, width: width)
-                }
+                }.frame(width: width)
             }
         }
         .frame(minWidth: 480, minHeight: 400)
@@ -213,7 +215,7 @@ struct DesktopWorkbenchView: View {
                         HStack(spacing: 8) {
                             page.icon(20)
                             Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium)).lineLimit(1).minimumScaleFactor(0.85)
-                        }.padding(.horizontal, 10).frame(maxWidth: compact ? nil : .infinity, minHeight: 40, alignment: .leading)
+                        }.padding(.horizontal, 12).frame(maxWidth: compact ? nil : .infinity, minHeight: 38, alignment: .leading)
                     }.buttonStyle(DesktopRailStyle(selected: selected))
                         .accessibilityIdentifier(page == .advanced ? "更多" : (page == .connections ? "请求" : page.rawValue))
                         .accessibilityAddTraits(selected ? .isSelected : []).help(page.english)
@@ -294,7 +296,7 @@ private struct DesktopDock: View {
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
 
     var body: some View {
-        let layout = width < 640 ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: width > 1100 ? 12 : 4))
+        let layout = width < 640 ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: width > 940 ? 12 : 4))
         layout {
             HStack(spacing: 0) {
                 if width > 1100 { legend("MODE / 模式") }
@@ -312,16 +314,18 @@ private struct DesktopDock: View {
                     }
                 } label: { Image(systemName: "square.and.arrow.down").padding(6) }
                 .accessibilityLabel("保存路由模式").accessibilityIdentifier("save-routing-mode")
-            }.disabled(!store.canEditMode).accessibilityLabel("临时切换出站模式")
+            }.fixedSize().disabled(!store.canEditMode).accessibilityLabel("临时切换出站模式")
+            if width >= 640 && width <= 1100 { Spacer(minLength: 0) }
             HStack(spacing: 4) {
                 if width > 1100 { legend("TOOLS / 工具") }
-                tool(.advanced, "追"); tool(.speed, "测"); tool(.diagnostics, "诊"); tool(.dns, "D")
-            }
+                tool(.advanced); tool(.speed); tool(.diagnostics); tool(.dns)
+            }.fixedSize()
             if width >= 640 { Spacer(minLength: 0) }
             let traffic = store.snapshot?.traffic
             if width > 1100 {
                 Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
-                    .font(.caption.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
+                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(InstrumentPalette.commandInk.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("workbench-runtime-readout")
             }
             HStack(spacing: 0) {
@@ -330,14 +334,15 @@ private struct DesktopDock: View {
                     Button { appearance = choice } label: { segment(choice.rawValue, active: choice == appearance) }
                         .accessibilityAddTraits(choice == appearance ? .isSelected : [])
                 }
-            }
+            }.fixedSize()
         }.buttonStyle(.plain).foregroundStyle(InstrumentPalette.commandInk)
-            .padding(.horizontal, width > 940 ? 20 : 8).padding(.vertical, 10)
+            .padding(.horizontal, width > 940 ? 20 : 8).padding(.vertical, width > 940 ? 12 : 8)
             .frame(maxWidth: .infinity).background(palette.command)
+            .overlay(alignment: .top) { Color.white.opacity(0.15).frame(height: 1) }
     }
 
     private func legend(_ text: String) -> some View {
-        Text(text).font(InstrumentPalette.saira(10, weight: 600)).tracking(1).padding(.trailing, 6).accessibilityHidden(true)
+        Text(text).font(InstrumentPalette.saira(10, weight: 600)).tracking(1).opacity(0.78).padding(.trailing, 6).accessibilityHidden(true)
     }
     private func segment(_ label: String, active: Bool) -> some View {
         Text(label).font(.system(size: 14, weight: active ? .bold : .medium)).padding(.horizontal, 10).frame(minHeight: 36)
@@ -345,15 +350,20 @@ private struct DesktopDock: View {
             .background(active ? InstrumentPalette.commandInk : Color.clear)
             .overlay(Rectangle().strokeBorder(Color.white.opacity(0.15)))
     }
-    private func tool(_ page: WorkbenchSection, _ glyph: String) -> some View {
+    private func tool(_ page: WorkbenchSection) -> some View {
         let active = page == store.selectedSection
         return Button { store.selectedSection = page } label: {
             HStack(spacing: 4) {
-                Text(glyph).frame(width: 24, height: 24).overlay(Rectangle().strokeBorder())
+                page.icon(20).frame(width: 24, height: 24).overlay(Rectangle().strokeBorder())
                 if width > 940 { Text(page.desktopTitle) }
-            }.font(.system(size: 12)).padding(5)
+            }.font(.system(size: 12)).padding(.horizontal, 6).frame(minHeight: 36)
                 .foregroundStyle(active ? InstrumentPalette.onSignal : InstrumentPalette.commandInk)
-                .background(active ? palette.signal : Color.clear, in: InstrumentCut())
+                .background {
+                    if active {
+                        palette.signal.overlay { SignalContour() }.clipShape(InstrumentCut())
+                            .overlay(InstrumentCut().stroke(InstrumentPalette.onSignal, lineWidth: 1.5))
+                    }
+                }.contentShape(Rectangle())
         }.help(page.desktopTitle).accessibilityLabel(page.desktopTitle).accessibilityAddTraits(active ? .isSelected : [])
     }
 }

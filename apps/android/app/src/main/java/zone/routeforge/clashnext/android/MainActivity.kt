@@ -278,7 +278,8 @@ internal val Phase.label: String get() = when (this) {
     Column(Modifier.fillMaxWidth().background(colors.surface)) {
         HorizontalDivider(color = colors.outlineVariant)
         Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-            .widthIn(max = 720.dp).fillMaxWidth().align(Alignment.CenterHorizontally).selectableGroup().padding(6.dp),
+            .widthIn(max = 720.dp).fillMaxWidth().align(Alignment.CenterHorizontally).selectableGroup()
+            .padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Page.entries.forEach { tab ->
                 if (tab == Page.More || (tab == Page.Enhance && !enhance)) return@forEach
@@ -294,10 +295,10 @@ internal val Phase.label: String get() = when (this) {
                     .selectable(selected, interaction, indication = null, role = Role.Tab) { onChange(tab) }
                     .clearAndSetSemantics { contentDescription = tab.tab }
                     .padding(horizontal = 2.dp, vertical = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
                     Glyph(tab.icon, foreground)
                     Text(tab.tab, color = foreground, fontSize = 13.sp, lineHeight = 17.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, textAlign = TextAlign.Center)
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Normal, textAlign = TextAlign.Center)
                 }
             }
         }

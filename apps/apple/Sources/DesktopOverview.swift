@@ -1,8 +1,9 @@
 import SwiftUI
 
-private struct BankPlate: Shape {
-    let mirrored: Bool
+private struct HubPlate: Shape {
+    let mirrored: Bool?
     func path(in rect: CGRect) -> Path {
+        guard let mirrored else { return Path(rect) }
         let inset: CGFloat = mirrored ? 0 : 16
         var p = Path()
         p.move(to: CGPoint(x: inset, y: 0))
@@ -14,8 +15,8 @@ private struct BankPlate: Shape {
     }
 }
 
-private struct BankStyle: ButtonStyle {
-    let mirrored: Bool
+private struct HubStyle: ButtonStyle {
+    var mirrored: Bool? = nil
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -23,15 +24,64 @@ private struct BankStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let p = InstrumentPalette(isDark: scheme == .dark)
         let active = hovered || configuration.isPressed || focused
-        let shape = BankPlate(mirrored: mirrored)
+        let shape = HubPlate(mirrored: mirrored)
         configuration.label
             .foregroundStyle(active ? InstrumentPalette.onSignal : p.inkPrimary)
             .background(active ? p.signal : p.plane)
             .overlay { if active { SignalContour() } }.clipShape(shape)
             .overlay { if active { shape.stroke(InstrumentPalette.onSignal, lineWidth: focused ? 3 : 1.5) } }
+            .background { if active && mirrored == nil { Color.black.offset(x: 2, y: 2) } }
             .contentShape(shape).onHover { hovered = $0 }
             .offset(y: configuration.isPressed && !reduce ? 2 : 0)
             .animation(reduce ? nil : InstrumentLayout.press, value: active)
+    }
+}
+
+// Only the dial yields space to the measured controls and legend. The hub can
+// grow beyond the viewport: large text and errors belong to the page scroll.
+private struct HubLayout: Layout {
+    let viewportHeight: CGFloat
+    let available: CGFloat
+    let coreWidth: CGFloat
+    let stacked: Bool
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: min(available, proposal.width ?? available), origin: nil)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = arrange(subviews, width: bounds.width, origin: bounds.origin)
+    }
+
+    private func arrange(_ views: Subviews, width: CGFloat, origin: CGPoint?) -> CGSize {
+        let header = views[0], ring = views[1], controls = views[2], banks = views[3], footer = views[4]
+        let full = ProposedViewSize(width: width, height: nil)
+        let center = ProposedViewSize(width: min(width, coreWidth), height: nil)
+        let rowTop = header.sizeThatFits(full).height + spacing
+        let ringTop = stacked ? rowTop : rowTop - 60
+        let controlHeight = controls.sizeThatFits(center).height
+        let bankHeight = banks.sizeThatFits(full).height
+        let footerHeight = footer.sizeThatFits(full).height
+        // At <=940 the first shortcut row follows the switch; the rest and
+        // the footer scroll in document order. Wider hubs keep both cards up.
+        let reserve = stacked ? 60 : footerHeight
+        let diameter = min(width, coreWidth, 480, max(240, viewportHeight - ringTop - controlHeight - spacing - reserve + 4))
+        let controlTop = ringTop + diameter - 4
+        let controlBottom = controlTop + controlHeight
+        let bankTop = stacked ? controlBottom + spacing : max(rowTop, (rowTop + controlBottom - bankHeight - 104) / 2)
+        let footerTop = max(controlBottom, bankTop + bankHeight) + spacing
+        if let origin {
+            func place(_ view: LayoutSubview, at y: CGFloat, _ proposal: ProposedViewSize) {
+                view.place(at: CGPoint(x: origin.x + width / 2, y: origin.y + y), anchor: .top, proposal: proposal)
+            }
+            place(header, at: 0, full)
+            place(ring, at: ringTop, ProposedViewSize(width: diameter, height: diameter))
+            place(controls, at: controlTop, center)
+            place(banks, at: bankTop, full)
+            place(footer, at: footerTop, full)
+        }
+        return CGSize(width: width, height: footerTop + footerHeight)
     }
 }
 
@@ -49,29 +99,23 @@ struct DesktopOverview: View {
     private var gap: CGFloat { compact ? 12 : 20 }
     private var inset: CGFloat { compact ? 20 : 36 }
     private var available: CGFloat { max(0, width - 2 * inset) }
-    private var coreWidth: CGFloat { stacked ? min(368, available) : max(380, available * 0.4) }
+    private var verticalInset: CGFloat { min(compact ? 20 : 24, max(12, (height - 480) / 10)) }
+    private var coreWidth: CGFloat { stacked ? min(368, available) : max(380, min(available * 0.4, height - 180)) }
     private var bankWidth: CGFloat { single ? available : (available - (stacked ? gap : 2 * gap + coreWidth)) / 2 }
+    private var bankHeight: CGFloat { stacked ? 60 : min(76, max(60, (height - 340) / 4)) }
     private var paired: Bool { width >= 900 && !typeSize.isAccessibilitySize }
 
     var body: some View {
         let metrics = DailyBreakdown(store.snapshot)
         VStack(spacing: 16) {
-            VStack(spacing: compact ? 12 : 8) {
+            HubLayout(viewportHeight: height - 2 * verticalInset, available: available, coreWidth: coreWidth,
+                      stacked: stacked, spacing: compact ? 12 : 8) {
                 header
-                if stacked {
-                    core(metrics)
-                    let layout = single ? AnyLayout(VStackLayout(spacing: gap)) : AnyLayout(HStackLayout(spacing: gap))
-                    layout { west; east }
-                } else {
-                    HStack(spacing: gap) {
-                        west.padding(.bottom, 104)
-                        core(metrics).padding(.top, -60)
-                        east.padding(.bottom, 104)
-                    }
-                }
-                InstrumentRule()
+                DesktopExitRing(metrics: metrics, nodeCount: store.snapshot?.nodes.count ?? 0, highlighted: $highlighted)
+                controls
+                banks
                 footer(metrics)
-            }.padding(.horizontal, inset).padding(.vertical, compact ? 20 : 24).frame(minHeight: 700)
+            }.padding(.horizontal, inset).padding(.vertical, verticalInset).frame(minHeight: min(700, height))
             VStack(spacing: 16) {
                 StatusBannersView(store: store)
                 PendingDiffBannerView(store: store)
@@ -88,7 +132,7 @@ struct DesktopOverview: View {
     private var header: some View {
         let layout = single ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
         return layout {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: -6) {
                 Text("工业")
                 Text("控制台").foregroundStyle(palette.canvas)
                     .background {
@@ -128,6 +172,15 @@ struct DesktopOverview: View {
             .accessibilityElement(children: .combine)
     }
 
+    private var banks: some View {
+        let layout = single ? AnyLayout(VStackLayout(spacing: gap)) : AnyLayout(HStackLayout(spacing: gap))
+        return layout {
+            west
+            if !stacked { Spacer(minLength: coreWidth) }
+            east
+        }
+    }
+
     private var west: some View {
         let snap = store.snapshot, counts = store.currentProfile?.report.counts
         return VStack(alignment: .trailing, spacing: 8) {
@@ -135,7 +188,7 @@ struct DesktopOverview: View {
             wing(.connections, "活动请求", snap.map { String($0.counts.active_connections) }, 1)
             wing(.rules, "规则", snap?.rule_count.formatted() ?? counts?.rules.formatted(), 2)
             wing(.dns, "DNS 查询", snap?.dns_today.map { DNSDistribution($0).total.formatted() }, 3)
-        }.frame(width: bankWidth, alignment: .trailing)
+        }.frame(maxWidth: bankWidth, alignment: .trailing)
     }
 
     private var east: some View {
@@ -151,7 +204,7 @@ struct DesktopOverview: View {
             wing(.subscriptions, "订阅", store.subscriptions.loaded ? String(store.subscriptions.sources.count) : nil, 1, east: true)
             wing(.advanced, "出口不符", mismatches, 2, east: true)
             wing(.diagnostics, "诊断提醒", alerts.map(String.init), 3, east: true)
-        }.frame(width: bankWidth, alignment: .leading)
+        }.frame(maxWidth: bankWidth, alignment: .leading)
     }
 
     private func wing(_ page: WorkbenchSection, _ title: String, _ value: String?, _ index: Int, east: Bool = false) -> some View {
@@ -169,16 +222,14 @@ struct DesktopOverview: View {
                 Text(value ?? "未采样").font(InstrumentPalette.saira(value == nil ? 13 : (compact ? 18 : 24), weight: 900, width: 112))
                     .monospacedDigit().opacity(value == nil ? 0.78 : 1)
             }.lineLimit(1).minimumScaleFactor(0.68).padding(.horizontal, compact ? 20 : 24)
-                .frame(width: bankWidth * fraction).frame(minHeight: stacked ? 60 : 76)
-        }.buttonStyle(BankStyle(mirrored: east != (index >= 2)))
+                .frame(maxWidth: bankWidth * fraction, minHeight: bankHeight)
+        }.buttonStyle(HubStyle(mirrored: east != (index >= 2)))
             .accessibilityIdentifier("hub-" + page.route).accessibilityLabel(title + "，" + (value ?? "未采样"))
             .offset(x: east ? -shift : shift)
     }
 
-    private func core(_ metrics: DailyBreakdown) -> some View {
+    private var controls: some View {
         VStack(spacing: 4) {
-            DesktopExitRing(metrics: metrics, nodeCount: store.snapshot?.nodes.count ?? 0, highlighted: $highlighted)
-                .frame(width: min(480, coreWidth)).padding(.bottom, -8)
             ConnectionSwitch(store: store, hub: true)
             if case .failed(let reason) = store.connectionPhase { Text(reason).font(.callout).multilineTextAlignment(.center) }
             InstrumentActionRow {
@@ -188,47 +239,62 @@ struct DesktopOverview: View {
                     let endpoint = "127.0.0.1:\(store.localProxyPort)"
                     Text(endpoint).accessibilityLabel("LISTENING " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
                 }
-            }.font(.system(size: 13))
-            if store.takeoverMethod == .localPort { Text("仅手动填写此地址的应用经过 ClashNext。").font(.caption) }
-        }.frame(width: coreWidth)
+            }
+            if store.takeoverMethod == .localPort { Text("仅手动填写此地址的应用经过 ClashNext。") }
+        }.font(.system(size: 13)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
 
     private func footer(_ metrics: DailyBreakdown) -> some View {
-        let traffic = store.snapshot?.traffic.daily
-        let total = traffic.map { Double($0.uploaded) + Double($0.downloaded) }
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 16))
-        return layout {
-            Button { store.selectedSection = .profiles } label: {
-                HStack(spacing: 12) {
-                    WorkbenchSection.profiles.icon(30)
-                    VStack(alignment: .leading) {
-                        Text(store.currentProfile?.sourceName ?? "导入配置").bold().lineLimit(2)
-                        Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionPhase.label)").font(.caption)
-                    }
-                }.padding(12).background(palette.plane)
-            }.frame(maxWidth: stacked ? .infinity : available * 0.3)
-            VStack(spacing: 6) {
-                Text(traffic.map { "今日 \(routingDate($0.from_unix_ms)) 起 │ 分母 \(DailyBreakdown.amount(metrics.total)) │ 上传 + 下载，含已结束连接" } ?? "今日流量未采样")
-                    .font(.caption).foregroundStyle(palette.inkSecondary)
+        let layout = single ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
+        return VStack(spacing: 16) {
+            InstrumentRule()
+            if stacked { legend(metrics) }
+            layout {
+                Button { store.selectedSection = .profiles } label: {
+                    HStack(spacing: 16) {
+                        WorkbenchSection.profiles.icon(compact ? 24 : 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.currentProfile?.sourceName ?? "导入配置").bold()
+                            Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionPhase.label)").font(.system(size: 11))
+                        }.multilineTextAlignment(.leading)
+                    }.padding(.horizontal, 16).padding(.vertical, 12)
+                }.buttonStyle(HubStyle()).frame(maxWidth: available * (single ? 1 : stacked ? 0.6 : 0.3), alignment: .leading)
+                if !stacked { legend(metrics) }
+                else if !single { Spacer(minLength: 0) }
+                Button { store.selectedSection = .traffic } label: {
+                    HStack(spacing: 8) {
+                        Text("今日流量")
+                        if let daily = store.snapshot?.traffic.daily {
+                            let total = Double(daily.uploaded) + Double(daily.downloaded)
+                            Text(String(format: "%.2f", total / 1e9)).font(InstrumentPalette.saira(24, weight: 900))
+                            Text("GB ↗")
+                        } else { Text("未采样") }
+                    }.font(.system(size: 13, weight: .bold)).padding(.horizontal, 16).padding(.vertical, 12)
+                }.buttonStyle(HubStyle()).disabled(store.snapshot?.capabilities?.traffic_history == false)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func legend(_ metrics: DailyBreakdown) -> some View {
+        VStack(spacing: 6) {
+            if let traffic = store.snapshot?.traffic.daily {
+                let window = "今日 \(routingDate(traffic.from_unix_ms)) 起"
+                Text(metrics.total > 0 ? "\(window) │ 分母 \(DailyBreakdown.amount(metrics.total)) │ 上传 + 下载，含已结束连接" : "\(window) │ 今日暂无流量")
+            } else { Text("今日流量未采样") }
+            if !metrics.exits.isEmpty {
                 InstrumentActionRow {
                     ForEach(metrics.exits) { item in
                         Button { highlighted = highlighted == item.id ? nil : item.id } label: {
                             HStack(spacing: 4) {
                                 Rectangle().fill(palette.series(DailyBreakdown.color(item.id, region: true))).frame(width: 10, height: 10)
                                 Text(RoutingRegion.label(item.id)); Text(item.percent).bold()
-                            }.font(.caption)
-                        }.accessibilityLabel("\(item.id) \(item.amount) \(item.percent)")
+                            }.font(.system(size: 13)).foregroundStyle(palette.inkPrimary)
+                        }.buttonStyle(.plain).accessibilityLabel("\(item.id) \(item.amount) \(item.percent)")
+                            .accessibilityAddTraits(highlighted == item.id ? .isSelected : [])
                     }
                 }
-            }.frame(maxWidth: .infinity)
-            Button { store.selectedSection = .traffic } label: {
-                HStack(spacing: 8) {
-                    Text("今日流量").font(.caption)
-                    Text(total.map { String(format: "%.2f", $0 / 1e9) } ?? "未采样").font(InstrumentPalette.saira(22, weight: 900))
-                    if total != nil { Text("GB ↗").font(.caption.bold()) }
-                }.padding(12).background(palette.plane)
-            }.disabled(store.snapshot?.capabilities?.traffic_history == false)
-        }.buttonStyle(.plain).padding(.top, 8)
+            }
+        }.font(.caption).foregroundStyle(palette.inkSecondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private func pair<A: View, B: View>(@ViewBuilder _ first: () -> A, @ViewBuilder second: () -> B) -> some View {
@@ -250,7 +316,7 @@ struct DesktopOverview: View {
                 ViewThatFits(in: .vertical) {
                     body.fixedSize(horizontal: false, vertical: true)
                     ScrollView { body }
-                }.frame(maxHeight: max(288, height - 176), alignment: .top)
+                }.frame(maxHeight: max(288, height - 116), alignment: .top)
             } else { body }
         }.background(palette.plane).overlay(Rectangle().strokeBorder(palette.hairline))
             .overlay(alignment: right ? .topTrailing : .topLeading) { palette.inkPrimary.frame(width: 88, height: 4) }

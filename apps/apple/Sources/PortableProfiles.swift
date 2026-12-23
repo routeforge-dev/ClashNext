@@ -178,15 +178,16 @@ struct PortableHatch: View {
 
 struct PortableCapabilities: Equatable {
     let modules, rewrite, scripts, mitm: Bool
-    init(_ capabilities: RuntimeCapabilities?) {
-        modules = capabilities?.modules == true
-        rewrite = capabilities?.rewrite == true
+    @MainActor init(_ store: ClashNextStore) {
+        // As on desktop, a disabled runtime feature must not hide its consent controls.
+        modules = store.localModules != nil
+        rewrite = store.localRewriteSession != nil
         #if CN_NATIVE_SCRIPTS
-        scripts = capabilities?.scripts == true
+        scripts = true
         #else
         scripts = false
         #endif
-        mitm = capabilities?.mitm == true
+        mitm = store.snapshot?.capabilities?.mitm == true
     }
     var available: Bool { modules || rewrite || scripts || mitm }
     var entry: WorkbenchSection? {
@@ -218,20 +219,16 @@ struct PortableEnhance: View {
         VStack(alignment: .leading, spacing: 12) {
             if capabilities.modules {
                 PortableSectionTitle(en: "MODULES", title: "模块")
-                if store.localModules != nil {
-                    Button("管理本机模块") { edit = true }.buttonStyle(PortablePillStyle(small: true))
-                } else { Text("断开连接后，在配置页审阅和编辑本机模块。").font(.subheadline) }
+                Button("管理本机模块") { edit = true }.buttonStyle(PortablePillStyle(small: true))
                 Button("查看配置") { store.selectedSection = .profiles }.buttonStyle(PortablePillStyle(small: true))
             }
-            if capabilities.rewrite {
+            if let session = store.localRewriteSession {
                 PortableSectionTitle(en: "REWRITE", title: "改写")
-                if let session = store.localRewriteSession {
-                    if let status = store.localRewriteStatus {
-                        Text(status.counts.summary).font(.subheadline)
-                        Text(status.hits.summary).font(.caption.monospacedDigit())
-                    }
-                    LocalRewriteControl(store: store, session: session).id(session)
-                } else { InstrumentEmpty(message: "仅限本次本地端口连接，启动后可审阅本次重写。") }
+                if let status = store.localRewriteStatus {
+                    Text(status.counts.summary).font(.subheadline)
+                    Text(status.hits.summary).font(.caption.monospacedDigit())
+                }
+                LocalRewriteControl(store: store, session: session).id(session)
             }
             #if CN_NATIVE_SCRIPTS
             if capabilities.scripts {

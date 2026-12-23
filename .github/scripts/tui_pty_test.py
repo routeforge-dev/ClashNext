@@ -478,6 +478,19 @@ rules:
             ctrl_addr = ready["control"]
             ctrl_port = int(ctrl_addr.rsplit(":", 1)[1])
 
+            def capture(name, session, screen):
+                if not (output := os.getenv("CN_TERMINAL_FRAMES")):
+                    return
+                # Only capture the loopback control sessions, never HTTP credentials.
+                frame = Path(output) / f"{name}-{screen.columns}x{screen.lines}"
+                frame.parent.mkdir(parents=True, exist_ok=True)
+                ansi = session.output_text()
+                text = "\n".join("".join(screen.buffer[y][x].data for x in range(screen.columns))
+                                 for y in range(screen.lines))
+                assert secret not in ansi and secret not in text
+                frame.with_suffix(".ansi").write_bytes(ansi.encode("utf-8"))
+                frame.with_suffix(".txt").write_bytes((text + "\n").encode("utf-8"))
+
             # 1. Non-TTY guard check for both `cn cui` and `cn tui`
             for subcmd, expected_hint in (("cui", "cn groups"), ("tui", "cn status")):
                 non_tty = subprocess.run(
@@ -515,6 +528,8 @@ rules:
                             col = screen.display[header].index(banner)
                             assert screen.buffer[header][col].bg == expected
                         assert cli.wait_exit() == 0
+                        if expected in ("e5df19", "d6d119"):
+                            capture("status-" + expected, cli, screen)
                     finally:
                         cli.close()
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
@@ -529,6 +544,8 @@ rules:
                     # ConPTY can remap RGB to the host console palette.
                     if sys.platform != "win32":
                         assert cells[hs].bg == expected, (expected, cells[hs])
+                    if expected in ("e5df19", "d6d119"):
+                        capture("cui-" + expected, cui_cancel, screen)
                     cui_cancel.send(b"\t")
                     wait_screen(cui_cancel, ">*", cols=114)
                     cui_cancel.send(b"\t")
@@ -591,7 +608,7 @@ rules:
                 try:
                     wait_screen(tui_sess, "实时连接")
                     wait_screen(tui_sess, "今日流量 ↑")
-                    wait_screen(tui_sess, "今日按策略")
+                    capture("tui-home", tui_sess, wait_screen(tui_sess, "今日按策略"))
                     snapshot = control_call(ctrl_port, {"op": "snapshot"})
                     if len(snapshot["traffic"]["daily"]["days"]) == 1:
                         wait_screen(tui_sess, "流媒体")
@@ -641,6 +658,9 @@ rules:
                     wait_screen(tui_sess, "连接时出口: 出口未确认")
                     tui_sess.send(b"t")
                     wait_screen(tui_sess, "[OBSERVED live_runtime]")
+                    screen = wait_screen(tui_sess, "rule: matched idx=0 DOMAIN-SUFFIX -> Main")
+                    assert "Some(" not in "\n".join(screen.display)
+                    capture("tui-trace", tui_sess, screen)
                     tui_sess.resize(64, 20)
                     tui_sess.send(b"4")
                     wait_screen(tui_sess, "Loaded rules:", 64, 20)
@@ -649,7 +669,7 @@ rules:
                     tui_sess.send(b"/q")
                     wait_screen(tui_sess, "peakq_", 64, 20)
                     tui_sess.send(("x" * 50 + "mno节点").encode("utf-8"))
-                    wait_screen(tui_sess, "mno节点_", 64, 20)
+                    capture("tui-filter", tui_sess, wait_screen(tui_sess, "mno节点_", 64, 20))
                     tui_sess.send(b"\x1b")
                     wait_screen(tui_sess, "filter='peak'", 64, 20)
                     tui_sess.send(b"t")

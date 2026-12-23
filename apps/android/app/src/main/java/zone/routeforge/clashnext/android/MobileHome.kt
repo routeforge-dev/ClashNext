@@ -20,13 +20,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -198,17 +204,17 @@ private enum class Transfer(val label: String, val series: Series) {
     }
 }
 
-@Composable private fun Shortcut(icon: MobileIcon, title: String, value: Long?, series: Series, modifier: Modifier,
+@Composable private fun RowScope.Shortcut(icon: MobileIcon, title: String, value: Long?, series: Series, width: Dp,
                                  accessibleTitle: String = title, unavailable: String = "未采样", onClick: () -> Unit) {
     val color = series.color
     val colors = MaterialTheme.colorScheme
     val count = remember(value, unavailable) { value?.let { String.format(Locale.ROOT, "%,d", it) } ?: unavailable }
-    BoxWithConstraints(modifier.background(colors.surface).heightIn(min = 48.dp)
+    Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).background(colors.surface)
         .drawBehind { drawLine(color, Offset(0f, size.height - 1.5.dp.toPx()), Offset(size.width, size.height - 1.5.dp.toPx()), 3.dp.toPx()) }
         .clickable(role = Role.Button, onClick = onClick)
         .clearAndSetSemantics { contentDescription = "$accessibleTitle / ${value ?: unavailable}" }
         .padding(horizontal = 6.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
-        val stacked = maxWidth.value < 30 + (title.length * 13 + count.length * if (value == null) 13 else 12) * LocalDensity.current.fontScale
+        val stacked = width.value < 42 + (title.length * 13 + count.length * if (value == null) 13 else 12) * LocalDensity.current.fontScale
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Glyph(icon)
@@ -228,7 +234,8 @@ private enum class Transfer(val label: String, val series: Series) {
 internal enum class PolicySection(val title: String) { Groups("策略组"), Nodes("节点"), Rules("规则"), Dns("DNS") }
 internal val modeNames = listOf("规则", "全局", "直连")
 
-@Composable private fun HomeMode(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit) {
+@Composable private fun HomeMode(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit,
+                                 activeProfile: Profile?, openGroups: () -> Unit) {
     val offline = vpn.phase == Phase.Offline
     val profile = inspector.profile
     val settings = inspector.runtimeSettings
@@ -245,53 +252,74 @@ internal val modeNames = listOf("规则", "全局", "直连")
         if (offline) inspector.previewMode(routingModes[i]) else command(Command.Mode(i))
     }
     if (offline && inspector.settingsFeedback.isNotEmpty()) Reading(inspector.settingsFeedback)
+    CurrentPolicy(vpn, activeProfile, current, openGroups)
 }
 
-@Composable private fun CurrentPolicy(vpn: VpnState, profile: Profile?, open: () -> Unit) {
+@Composable private fun CurrentPolicy(vpn: VpnState, profile: Profile?, mode: String?, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val snapshot = vpn.snapshot
-    val group = snapshot?.optJSONArray("group_order")?.optString(0)?.takeIf { it.isNotBlank() }
+    val snapshot = vpn.snapshot?.takeIf { vpn.phase == Phase.Live }
     val groups = snapshot?.optJSONObject("groups")
-    val member = if (group == null) null else groups?.optJSONObject(group)?.opt("now") as? String
-    val mode = if (snapshot == null) "未运行" else vpn.liveMode ?: "未采样"
-    Column(Modifier.fillMaxWidth().background(colors.surface).clickable(role = Role.Button, onClick = open).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text("// CURRENT POLICY / 当前策略", style = EyebrowStyle, color = colors.onSurfaceVariant)
-        val chain = when {
-            profile == null -> "还没有配置"
-            mode == "direct" -> "直连 › DIRECT"
-            group == null -> "未采样"
+    // GLOBAL is also synthesized for rule mode. It is a selector, not evidence of a rule hit.
+    val group = when {
+        profile == null || groups == null -> null
+        mode == "rule" && groups.has("节点选择") -> "节点选择"
+        (mode == "global" || mode == "rule") && groups.has("GLOBAL") -> "GLOBAL"
+        else -> null
+    }
+    val direct = profile != null && mode == "direct"
+    val chain = remember(group, groups, direct, profile) {
+        when {
+            profile == null -> listOf("还没有配置")
+            direct -> listOf("直连", "DIRECT")
+            group == null -> listOf("未采样")
             else -> buildList<String> {
                 add(group)
-                var next = member
-                while (!next.isNullOrBlank() && size <= 32 && next !in this) {
-                    add(next)
-                    next = groups?.optJSONObject(next)?.opt("now") as? String
+                while (true) {
+                    val selector = groups?.optJSONObject(last()) ?: break
+                    val member = selector.opt("now") as? String
+                    if (member.isNullOrBlank() || member in this || size > 32) {
+                        add("未采样")
+                        break
+                    }
+                    add(member)
                 }
-                if (size == 1) add("未采样")
-            }.joinToString(" › ")
-        }
-        val label = if (group != null && mode != "direct") Modifier.clearAndSetSemantics {
-            contentDescription = "策略组 $group / 当前成员 ${member?.takeIf { it.isNotBlank() } ?: "未采样"} / $chain"
-        } else Modifier
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (group != null || mode == "direct") Spacer(Modifier.size(9.dp).background(policySeries(if (mode == "direct") "DIRECT" else group).color))
-            Text(chain, label, fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
-        }
-        Reading("路由模式 / $mode")
-        if (group != null) {
-            val node = if (mode == "direct") null else snapshot?.resolvedNode(group)
-            if (node != null) {
-                Reading("握手 ${node.latency("handshake_rtt_ms")} │ 端到端探测 ${node.latency("probe_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
-                NodeTags(node)
-                Reading(node.reliability())
-                Reading(node.pathSummary())
-                Reading(node.exitLabel(snapshot?.countValue("sampled_unix_ms")))
             }
+        }
+    }
+    val headline = buildAnnotatedString {
+        if (mode == "global" && profile != null) append("全局 › ")
+        chain.forEachIndexed { i, part ->
+            if (i > 0) withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(" › ") }
+            withStyle(SpanStyle(fontWeight = if (i == 0) FontWeight.ExtraBold else FontWeight.Normal)) { append(part) }
+        }
+    }
+    val label = if (group != null) Modifier.clearAndSetSemantics {
+        contentDescription = "策略组 $group / 当前成员 ${chain.getOrNull(1) ?: "未采样"} / $headline"
+    } else Modifier
+    Column(Modifier.fillMaxWidth().background(colors.surface).clickable(role = Role.Button, onClickLabel = "查看策略组", onClick = open).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("// CURRENT POLICY / 当前策略", style = EyebrowStyle, color = colors.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (group != null || direct) Spacer(Modifier.size(9.dp).background(policySeries(if (direct) "DIRECT" else group).color))
+            Text(headline, label, fontSize = 18.sp, lineHeight = 24.sp)
+        }
+        val modeLabel = when {
+            vpn.phase == Phase.Offline -> "未运行" + (mode?.let { " │ 下次连接 / $it" } ?: "")
+            group != null && mode == "rule" -> "rule │ 实际策略由请求匹配的规则决定"
+            else -> mode ?: "未采样"
+        }
+        Reading("路由模式 / $modeLabel")
+        if (group != null && snapshot != null) snapshot.resolvedNode(group)?.let { node ->
+            Reading("握手 ${node.latency("handshake_rtt_ms")} │ 端到端探测 ${node.latency("probe_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
+            Reading(node.reliability())
+            NodeTags(node)
+            Reading(node.pathSummary())
+            Reading(node.exitLabel(snapshot.countValue("sampled_unix_ms")))
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun MobileHome(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit, disconnect: () -> Unit,
                                     command: (Command) -> Unit, profilePage: () -> Unit, policyPage: (PolicySection) -> Unit,
                                     requests: () -> Unit, subscriptions: () -> Unit, tools: () -> Unit) {
@@ -326,15 +354,17 @@ internal val modeNames = listOf("规则", "全局", "直连")
                     contentDescription = "$phase / ${status.label} / ${if (local) "仅本地端口" else "增强模式 TUN"}"
                     liveRegion = LiveRegionMode.Polite
                 }, verticalArrangement = Arrangement.Center) {
-                val state: @Composable () -> Unit = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(status.label, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 19.sp)
+                    val live = status.scope != null
+                    val ink = if (live) colors.onSurface else colors.onSurfaceVariant
+                    val frame = if (live) Modifier.border(1.dp, ink) else Modifier.drawWithCache {
+                        val stroke = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())))
+                        onDrawBehind { drawRect(ink, style = stroke) }
+                    }
+                    Text(if (local) "仅本地端口" else "增强模式 TUN", frame.padding(horizontal = 5.dp, vertical = 2.dp),
+                        color = ink, fontSize = 10.5.sp, lineHeight = 15.sp)
                 }
-                val scope: @Composable () -> Unit = {
-                    Text(if (local) "仅本地端口" else "增强模式 TUN", Modifier.border(1.dp, colors.onSurface).padding(horizontal = 5.dp, vertical = 2.dp),
-                        fontSize = 10.5.sp, lineHeight = 15.sp)
-                }
-                if (LocalDensity.current.fontScale > 1.15f) { state(); scope() }
-                else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { state(); scope() }
             }
             ConnectionSwitch(inspector, vpn, local, Modifier.weight(1f), connect, disconnect)
         }
@@ -385,11 +415,8 @@ internal val modeNames = listOf("规则", "全局", "直连")
         val down = traffic?.countValue("down_bps")
         val rates = if (up == null || down == null) "速率 / 未采样" else "↑ ${byteLabel(up)}/s   ↓ ${byteLabel(down)}/s"
         val rateStyle = FigureStyle.copy(fontSize = 13.sp, lineHeight = 19.sp)
-        if (LocalDensity.current.fontScale > 1.25f) {
-            Text(name, fontSize = 13.sp, lineHeight = 19.sp)
-            Text(rates, style = rateStyle)
-        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(name, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 19.sp)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(name, Modifier.padding(end = 4.dp), fontSize = 13.sp, lineHeight = 19.sp)
             Text(rates, style = rateStyle)
         }
         if (vpn.historyNote.isNotEmpty()) Text(vpn.historyNote, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -399,26 +426,29 @@ internal val modeNames = listOf("规则", "全局", "直连")
     val rules = snapshot?.countValue("rule_count") ?: profile?.counts?.countValue("rules")
     val nodes = snapshot?.optJSONObject("nodes")?.length()?.toLong() ?: profile?.counts?.countValue("nodes")
     val library = inspector.subscriptions
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Shortcut(MobileIcon.Policies, "策略组", groups, Series.Steel, Modifier.weight(1f)) { policyPage(PolicySection.Groups) }
-            Shortcut(MobileIcon.Requests, "活动请求", counts?.countValue("active_connections"), Series.Teal, Modifier.weight(1f), "活跃连接", onClick = requests)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Shortcut(MobileIcon.Rules, "规则", rules, Series.Sand, Modifier.weight(1f)) { policyPage(PolicySection.Rules) }
-            Shortcut(MobileIcon.Dns, "今日 DNS", dns?.total, Series.Magenta, Modifier.weight(1f)) { policyPage(PolicySection.Dns) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Shortcut(MobileIcon.Nodes, "节点", nodes, Series.Orange, Modifier.weight(1f)) { policyPage(PolicySection.Nodes) }
-            Shortcut(MobileIcon.Subscriptions, "订阅", if (library.ready) library.sources.size.toLong() else null,
-                Series.Violet, Modifier.weight(1f), unavailable = "未读取", onClick = subscriptions)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        val width = (maxWidth - 8.dp) / 2
+        val pair = Modifier.fillMaxWidth().height(IntrinsicSize.Min)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(pair, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Shortcut(MobileIcon.Policies, "策略组", groups, Series.Steel, width) { policyPage(PolicySection.Groups) }
+                Shortcut(MobileIcon.Requests, "活动请求", counts?.countValue("active_connections"), Series.Teal, width, "活跃连接", onClick = requests)
+            }
+            Row(pair, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Shortcut(MobileIcon.Rules, "规则", rules, Series.Sand, width) { policyPage(PolicySection.Rules) }
+                Shortcut(MobileIcon.Dns, "今日 DNS", dns?.total, Series.Magenta, width) { policyPage(PolicySection.Dns) }
+            }
+            Row(pair, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Shortcut(MobileIcon.Nodes, "节点", nodes, Series.Orange, width) { policyPage(PolicySection.Nodes) }
+                Shortcut(MobileIcon.Subscriptions, "订阅", if (library.ready) library.sources.size.toLong() else null,
+                    Series.Violet, width, unavailable = "未读取", onClick = subscriptions)
+            }
         }
     }
-    HomeMode(inspector, vpn, command)
-    CurrentPolicy(vpn, profile) { policyPage(PolicySection.Groups) }
+    HomeMode(inspector, vpn, command, profile) { policyPage(PolicySection.Groups) }
     if (profile != null) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+        FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column {
                 Text("// ROUTE EXPLAIN", style = EyebrowStyle, color = colors.onSurfaceVariant)
                 Text("这条请求怎么走", fontWeight = FontWeight.Bold)
             }

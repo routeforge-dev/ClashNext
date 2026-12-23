@@ -170,6 +170,7 @@ jobs:
               xcrun simctl launch --terminate-running-process "$device" io.routeforge.clashnext --load-sample --start-local-runtime
               sleep 2
               xcrun simctl io "$device" screenshot "$RUNNER_TEMP/screens/$family/$theme.png"
+              python3 -I .github/scripts/apple-series.py --simulator "$RUNNER_TEMP/screens/$family" "$theme" "$device"
             done
             xcrun simctl shutdown "$device"
           done
