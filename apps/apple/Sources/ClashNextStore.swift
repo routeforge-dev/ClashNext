@@ -2176,7 +2176,8 @@ final class ClashNextStore {
         isLocalRuntimeRunning = true
         ensurePollingState()
         lastTrace = nil
-        statusBanner = "本地混合代理正在监听 127.0.0.1:\(port)。"
+        // Both home layouts already show the active endpoint for this session.
+        statusBanner = nil
     }
 
     func stopLocalRuntime() async {

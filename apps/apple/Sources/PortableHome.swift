@@ -58,15 +58,17 @@ struct PortableHome: View {
         if store.currentProfile != nil || store.lastTrace != nil { routeExplanation }
         PortableModePreferences(store: store)
         if store.isLocalRuntimeRunning {
-            Text(verbatim: "LISTENING 127.0.0.1:\(store.localProxyPort)")
+            let address = "127.0.0.1:\(store.localProxyPort)"
+            Text("本地代理 / \(address)")
                 .font(.caption.monospacedDigit()).foregroundStyle(palette.inkSecondary)
+                .accessibilityLabel("LISTENING " + address)
                 .accessibilityIdentifier("local-runtime-active-badge")
         } else if let address = store.snapshot?.takeover.listen_addr {
             Text(verbatim: address).font(.caption.monospacedDigit())
         }
         VStack(alignment: .leading, spacing: 12) {
             if let daily = store.snapshot?.traffic.daily {
-                PortableSectionTitle(en: "TRAFFIC", title: "今日流量", detail: daily.date)
+                PortableSectionTitle(en: "TRAFFIC", title: "流量明细", detail: daily.date)
                 if store.snapshot?.capabilities?.traffic_history == true { DailyBars(daily: daily) }
                 PortableTrafficDetail(readings: readings)
             }
