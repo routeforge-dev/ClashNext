@@ -214,7 +214,8 @@ struct DesktopWorkbenchView: View {
                     Button { store.selectedSection = page } label: {
                         HStack(spacing: 8) {
                             page.icon(20)
-                            Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium)).lineLimit(1).minimumScaleFactor(0.85)
+                            Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium))
+                                .fixedSize(horizontal: compact, vertical: true)
                         }.padding(.leading, 10).padding(.trailing, 4).frame(maxWidth: compact ? nil : .infinity, minHeight: 40, alignment: .leading)
                     }.buttonStyle(DesktopRailStyle(selected: selected))
                         .accessibilityIdentifier(page == .advanced ? "更多" : (page == .connections ? "请求" : page.rawValue))
@@ -224,7 +225,8 @@ struct DesktopWorkbenchView: View {
                     Text(version).font(InstrumentPalette.saira(12, weight: 500)).padding(8)
                 }
             }
-        }.background(palette.plane).overlay(alignment: .trailing) { palette.hairline.frame(width: 1) }
+        }.scrollIndicators(.hidden)
+        .background(palette.plane).overlay(alignment: .trailing) { palette.hairline.frame(width: 1) }
         .frame(height: compact ? 58 : nil).accessibilityLabel("主导航")
     }
 

@@ -132,7 +132,7 @@ struct PortableHome: View {
                     if let start = store.connectionStartedAt {
                         TimelineView(.everyMinute) { context in
                             let minutes = max(0, Int(context.date.timeIntervalSince(start) / 60))
-                            Text(minutes < 60 ? "· \(minutes) 分" : "· \(minutes / 60) 小时 \(minutes % 60) 分")
+                            Text(minutes == 0 ? "· 不足 1 分钟" : minutes < 60 ? "· \(minutes) 分" : "· \(minutes / 60) 小时 \(minutes % 60) 分")
                                 .monospacedDigit().layoutPriority(1)
                         }
                         .accessibilityIdentifier("home-uptime")
