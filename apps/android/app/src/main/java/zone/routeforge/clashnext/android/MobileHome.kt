@@ -342,12 +342,16 @@ internal val modeNames = listOf("规则", "全局", "直连")
     val date = LocalDate.now()
     Text(remember(date) { "// PORTABLE TERMINAL / ${date.format(dateFormat)}" }, style = EyebrowStyle, color = colors.onSurfaceVariant)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 504.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TerminalMark(Modifier.weight(1f).aspectRatio(1f))
+        // Keep the two 76dp wordmark lines and 172dp dial independent of the tile grid width.
+        val hero = Modifier.widthIn(max = 352.dp).fillMaxWidth()
+        Row(hero, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.CenterStart) {
+                TerminalMark(Modifier.size(152.dp))
+            }
             ShareDial(Modifier.weight(1f).aspectRatio(1f), "流量", daily?.let { byteLabel(it.bytes.total) }.orEmpty(),
                 "今日，按字节", daily?.bytes?.total, daily?.policies.orEmpty(), highlighted) { legend = !legend }
         }
-        Row(Modifier.widthIn(max = 504.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(hero, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
                 .clearAndSetSemantics {
                     val phase = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label

@@ -667,8 +667,8 @@ def check_phone_home(connected):
 
     mark, dial = box('便携终端'), box('流量 / ')
     switch = box(action)
-    if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] - dial[1]) <= 2
-            and mark[2] - mark[0] >= 360 and dial[2] - dial[0] >= 360
+    if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] + mark[3] - dial[1] - dial[3]) <= 2
+            and 340 <= mark[2] - mark[0] <= 344 and 385 <= dial[2] - dial[0] <= 389
             and switch[0] >= 540 and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
         raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
     if not connected and '流量 / 未采样 / 今日，按字节' not in labels:
@@ -686,6 +686,10 @@ def check_phone_home(connected):
     if not all(left[2] <= right[0] and left[1] == right[1] and left[1] > bottom
                for left, right in zip(tab_bounds, tab_bounds[1:])):
         raise RuntimeError(f'Incorrect bottom navigation: {tab_bounds}')
+    if connected:
+        member = box('策略组 GLOBAL / 当前成员 ') if any(s.startswith('策略组 GLOBAL / 当前成员 ') for s in labels) else box('直连 › DIRECT')
+        if member[3] - member[1] < 40 or member[3] >= tab_bounds[0][1]:
+            raise RuntimeError(f'Current policy is clipped by the tab bar: {member}, {tab_bounds}')
     if '增强' in labels:
         raise RuntimeError('Enhancement tab shown without a live capability')
     print('home: wordmark and byte dial, one switch, six paired shortcuts and gated tabs verified', flush=True)
