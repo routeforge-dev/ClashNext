@@ -107,7 +107,9 @@ def exercise_live_tile():
         fixture.app('是否断开连接？')
         fixture.click('取消')
         fixture.app('VPN 已连接')
-        check_vpn_notification('rule')
+        # SystemUI collapses asynchronously. Return through the notification and
+        # wait for the connected home surface before expanding the next shade.
+        check_vpn_notification('rule', open_home=True)
         open_tile('断开', '增强模式 / rule')
         fixture.app('是否断开连接？')
         fixture.click('断开连接')
