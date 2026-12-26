@@ -133,8 +133,8 @@ public sealed partial class MainWindow : Window
     {
         Surface.Loaded -= Loaded;
         Surface.ActualThemeChanged += (_, _) => RefreshPalette();
-        contrast.HighContrastChanged += ContrastChanged;
-        Closed += (_, _) => contrast.HighContrastChanged -= ContrastChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += ContrastChanged;
+        Closed += (_, _) => Microsoft.Win32.SystemEvents.UserPreferenceChanged -= ContrastChanged;
         RefreshPalette();
         if (smoke) { await CaptureSmoke(); return; }
         await Action(async () => { await guard.Restore(); RecoverCache(); LoadSubscriptions(); await ProbeTun(); }); timer.Start();

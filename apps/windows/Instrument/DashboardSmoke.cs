@@ -128,7 +128,7 @@ public sealed partial class MainWindow
             {
                 int i = Array.FindIndex(daily.Policies, p => p.Label == ClashNext.Windows.Presentation.Alias(name, "Group"));
                 if (i < 0 || daily.Policies[i].Value < 1024 || ring.Arcs.Children[i] is not Microsoft.UI.Xaml.Shapes.Path arc ||
-                    arc.Stroke is not SolidColorBrush brush || (!contrast.HighContrast && !colors.Add(brush.Color)))
+                    arc.Stroke is not SolidColorBrush brush || (!HighContrast && !colors.Add(brush.Color)))
                     throw new InvalidDataException("Independent policy transfers must have distinct rendered series");
             }
             ScrollTo(RateCard);
@@ -346,7 +346,7 @@ public sealed partial class MainWindow
             AssertInk(english.Foreground, caption.Foreground, english.Text);
             AssertInk(value.Foreground, (Brush)Palette[highlighted ? "OnAccentBrush" : "InkBrush"], $"{id} reading");
         }
-        if (wingValues.Count != 8 || (!contrast.HighContrast && categories.Count != 8))
+        if (wingValues.Count != 8 || (!HighContrast && categories.Count != 8))
             throw new InvalidDataException("Overview categories disappeared or shared a color");
         foreach (var item in destinations.Values.Where(d => d.Visibility == Visibility.Visible))
         {
