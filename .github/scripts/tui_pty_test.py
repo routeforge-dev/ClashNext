@@ -85,8 +85,20 @@ def control_call(ctrl_port: int, payload: dict) -> dict:
             return json.loads(reader.readline())
 
 
+def terminal_env(colors: dict[str, str] | None) -> dict[str, str]:
+    env = dict(os.environ)
+    if sys.platform != "win32":
+        env["TERM"] = "xterm-256color"
+    if colors is not None:
+        for key in ("NO_COLOR", "COLORTERM", "COLORFGBG"):
+            env.pop(key, None)
+        env.update(colors)
+    return env
+
+
 class PosixPtySession:
-    def __init__(self, argv: list[str], cols: int = 120, rows: int = 36) -> None:
+    def __init__(self, argv: list[str], cols: int = 120, rows: int = 36, *,
+                 colors: dict[str, str] | None = None) -> None:
         import fcntl
         import pty
         import termios
@@ -94,13 +106,12 @@ class PosixPtySession:
         master_fd, slave_fd = pty.openpty()
         winsz = struct.pack("HHHH", rows, cols, 0, 0)
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsz)
-        env = dict(os.environ, TERM="xterm-256color")
         self.proc = subprocess.Popen(
             argv,
             stdin=slave_fd,
             stdout=slave_fd,
             stderr=slave_fd,
-            env=env,
+            env=terminal_env(colors),
             close_fds=True,
         )
         os.close(slave_fd)
@@ -149,7 +160,10 @@ class PosixPtySession:
         import termios
 
         winsz = struct.pack("HHHH", rows, cols, 0, 0)
-        fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsz)
+        with self._lock:
+            fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsz)
+            # Ratatui repaints on resize. Never replay wide rows into a narrower grid.
+            self._buf.clear()
 
     def wait_exit(self, timeout: float = TIMEOUT) -> int:
         rc = self.proc.wait(timeout=timeout)
@@ -168,7 +182,8 @@ class PosixPtySession:
 
 
 class WindowsConPtySession:
-    def __init__(self, argv: list[str], cols: int = 120, rows: int = 36) -> None:
+    def __init__(self, argv: list[str], cols: int = 120, rows: int = 36, *,
+                 colors: dict[str, str] | None = None) -> None:
         import ctypes
         from ctypes import wintypes
 
@@ -256,7 +271,9 @@ class WindowsConPtySession:
         EXTENDED_STARTUPINFO_PRESENT = 0x00080000
         # A CI parent has redirected standard handles. Attach a tiny launcher to
         # ConPTY, then give cn handles opened from that console explicitly.
-        cmdline = subprocess.list2cmdline([sys.executable, "-I", __file__, "--conpty-child", *argv])
+        cmdline = subprocess.list2cmdline([
+            sys.executable, "-I", __file__, "--conpty-child", json.dumps(colors), *argv,
+        ])
         cmd_buf = ctypes.create_unicode_buffer(cmdline)
         CreateProcessW = kernel32.CreateProcessW
         CreateProcessW.argtypes = [
@@ -332,6 +349,10 @@ class WindowsConPtySession:
         ResizePseudoConsole = self._k32.ResizePseudoConsole
         ResizePseudoConsole.argtypes = [ctypes.c_void_p, self._COORD]
         ResizePseudoConsole.restype = ctypes.c_long
+        # Do not hold the pump lock during ResizePseudoConsole: it can write to the pipe.
+        # Start a fresh transcript before the resize-induced repaint, as on POSIX.
+        with self._lock:
+            self._buf.clear()
         hr = ResizePseudoConsole(self._hpc, self._COORD(cols, rows))
         assert hr == 0, f"ResizePseudoConsole failed: 0x{hr & 0xffffffff:08x}"
 
@@ -355,13 +376,12 @@ class WindowsConPtySession:
             self._k32.CloseHandle(self._hproc)
 
 
-def spawn_pty(argv: list[str], cols: int = 120, rows: int = 36):
-    if sys.platform == "win32":
-        return WindowsConPtySession(argv, cols=cols, rows=rows)
-    return PosixPtySession(argv, cols=cols, rows=rows)
+def spawn_pty(argv: list[str], cols: int = 120, rows: int = 36, *, colors: dict[str, str] | None = None):
+    session = WindowsConPtySession if sys.platform == "win32" else PosixPtySession
+    return session(argv, cols=cols, rows=rows, colors=colors)
 
 
-def wait_screen(session, marker: str, cols: int = 120, rows: int = 36) -> None:
+def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
     """Match visible cells after Ratatui's incremental cursor updates."""
     import pyte
 
@@ -369,13 +389,17 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36) -> None:
     while True:
         screen = pyte.Screen(cols, rows)
         pyte.Stream(screen).feed(session.output_text())
-        visible = "\n".join(screen.display)
+        # A partial ConPTY repaint may leave an orphaned wide-character continuation.
+        # Use terminal cells directly: empty continuation cells occupy no extra text.
+        visible = "\n".join(
+            "".join(screen.buffer[y][x].data for x in range(cols)) for y in range(rows)
+        )
         if marker in visible:
             if marker == "[OBSERVED live_runtime]":
                 print(f"{sys.platform} route inspector ({cols}x{rows})", flush=True)
                 sys.stdout.buffer.write((visible + "\n").encode("utf-8"))
                 sys.stdout.buffer.flush()
-            return
+            return screen
         if time.monotonic() >= deadline:
             raise AssertionError(f"Missing {marker!r} in terminal frame:\n{visible}")
         time.sleep(0.05)
@@ -398,18 +422,22 @@ def main() -> None:
         threading.Thread(target=serve_tagged_socks5, args=(s1_sock, b"S1:", stop_event), daemon=True).start()
         threading.Thread(target=serve_tagged_socks5, args=(s2_sock, b"S2:", stop_event), daemon=True).start()
 
+        # Exercise a mixed-width name on the same live proxy used for the switch.
+        first_name = "s1-alpha-" + "节点" * 5
         profile = Path(tmp) / "pty.yaml"
         profile.write_text(
             f"""\
 mixed-port: 0
 mode: rule
 proxies:
-  - {{name: s1-alpha, type: socks5, server: 127.0.0.1, port: {s1_port}}}
+  - {{name: {first_name}, type: socks5, server: 127.0.0.1, port: {s1_port}}}
   - {{name: s2-bravo, type: socks5, server: 127.0.0.1, port: {s2_port}}}
 proxy-groups:
-  - {{name: Main, type: select, proxies: [s1-alpha, s2-bravo]}}
+  - {{name: Main, type: select, proxies: [{first_name}, s2-bravo]}}
+  - {{name: 流媒体, type: select, proxies: [s2-bravo]}}
 rules:
   - DOMAIN-SUFFIX,corp.test,Main
+  - DOMAIN,video.test,流媒体
   - MATCH,REJECT
 """,
             encoding="utf-8",
@@ -450,6 +478,19 @@ rules:
             ctrl_addr = ready["control"]
             ctrl_port = int(ctrl_addr.rsplit(":", 1)[1])
 
+            def capture(name, session, screen):
+                if not (output := os.getenv("CN_TERMINAL_FRAMES")):
+                    return
+                # Only capture the loopback control sessions, never HTTP credentials.
+                frame = Path(output) / f"{name}-{screen.columns}x{screen.lines}"
+                frame.parent.mkdir(parents=True, exist_ok=True)
+                ansi = session.output_text()
+                text = "\n".join("".join(screen.buffer[y][x].data for x in range(screen.columns))
+                                 for y in range(screen.lines))
+                assert secret not in ansi and secret not in text
+                frame.with_suffix(".ansi").write_bytes(ansi.encode("utf-8"))
+                frame.with_suffix(".txt").write_bytes((text + "\n").encode("utf-8"))
+
             # 1. Non-TTY guard check for both `cn cui` and `cn tui`
             for subcmd, expected_hint in (("cui", "cn groups"), ("tui", "cn status")):
                 non_tty = subprocess.run(
@@ -463,25 +504,82 @@ rules:
                 assert non_tty.returncode != 0
                 assert expected_hint in non_tty.stderr, non_tty.stderr
 
+            # No probes or connections yet. Compare real cells, not code point offsets.
+            for colors, expected in [
+                ({"NO_COLOR": "1"}, "default"),
+                ({"TERM": "dumb", "COLORTERM": "truecolor"}, "default"),
+                ({"COLORFGBG": "0;15", "COLORTERM": "truecolor"}, "e5df19"),
+                ({"COLORFGBG": "15;0", "COLORTERM": "24bit"}, "d6d119"),
+                ({"COLORFGBG": "15;0"}, "d7d700"),
+            ]:
+                # Pipes and JSON stay free of styling, even when truecolor is advertised.
+                status = [cn, "status", "--control", ctrl_addr]
+                plain = subprocess.check_output(status, env=terminal_env(colors), timeout=TIMEOUT)
+                assert b"\x1b" not in plain and b"ClashNext Runtime Status" in plain
+                wire = subprocess.check_output([*status, "--json"], env=terminal_env(colors), timeout=TIMEOUT)
+                assert b"\x1b" not in wire and json.loads(wire)["mode"] == "rule"
+                if sys.platform != "win32":
+                    cli = spawn_pty(status, colors=colors)
+                    try:
+                        banner = "ClashNext Runtime Status" if expected == "default" else "[STATUS]"
+                        screen = wait_screen(cli, banner)
+                        if expected != "default":
+                            header = next(y for y, line in enumerate(screen.display) if banner in line)
+                            col = screen.display[header].index(banner)
+                            assert screen.buffer[header][col].bg == expected
+                        assert cli.wait_exit() == 0
+                        if expected in ("e5df19", "d6d119"):
+                            capture("status-" + expected, cli, screen)
+                    finally:
+                        cli.close()
+                cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
+                try:
+                    screen = wait_screen(cui_cancel, "… 未采样", cols=114)
+                    heading = next(y for y, line in enumerate(screen.display) if "握手 RTT" in line)
+                    focus = next(y for y, line in enumerate(screen.display) if "> [ACTIVE]" in line)
+                    assert first_name in "\n".join(screen.display)
+                    hs = next(x for x in range(screen.columns) if screen.buffer[heading][x].data == "握")
+                    cells = screen.buffer[focus]
+                    assert cells[hs - 1].data == " " and cells[hs].data == "未", screen.display[focus]
+                    # ConPTY can remap RGB to the host console palette.
+                    if sys.platform != "win32":
+                        assert cells[hs].bg == expected, (expected, cells[hs])
+                    if expected in ("e5df19", "d6d119"):
+                        capture("cui-" + expected, cui_cancel, screen)
+                    cui_cancel.send(b"\t")
+                    wait_screen(cui_cancel, ">*", cols=114)
+                    cui_cancel.send(b"\t")
+                    wait_screen(cui_cancel, "> [ACTIVE]", cols=114)
+                    cui_cancel.send(b"\x1b")
+                    assert cui_cancel.wait_exit() == 0
+                finally:
+                    cui_cancel.close()
+                assert control_call(ctrl_port, {"op": "snapshot"})["groups"]["Main"]["now"] == first_name
+            print("114-column CUI: wide names, metric alignment, focus and cancel passed", flush=True)
+
             # 2. Open long-lived stream on s1-alpha before switching via `cn cui`
             held = open_socks5_stream(proxy_port, "peak.corp.test", 443)
             try:
                 held.sendall(b"1")
                 assert held.recv(4) == b"S1:1"
 
-                # 3. `cn cui`: `Esc` cancel preserves s1-alpha
-                cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr])
+                # 3. Cancel a pending change with an open connection and read back the JSON result.
+                cancel_json = spawn_pty([cn, "cui", "--control", ctrl_addr, "--json"])
                 try:
-                    cui_cancel.wait_for("s1-alpha")
-                    cui_cancel.send(b"\x1b")
-                    assert cui_cancel.wait_exit() == 0
+                    cancel_json.wait_for("s1-alpha")
+                    cancel_json.send(b"bravo")
+                    wait_screen(cancel_json, "> s2-bravo")
+                    cancel_json.send(b"\x1b")
+                    cancel_json.wait_for('"cancelled"')
+                    assert cancel_json.wait_exit() == 0
+                    assert '"changed":false' in cancel_json.output_text().replace(" ", "")
                 finally:
-                    cui_cancel.close()
-                assert control_call(ctrl_port, {"op": "snapshot"})["groups"]["Main"]["now"] == "s1-alpha"
+                    cancel_json.close()
+                assert control_call(ctrl_port, {"op": "snapshot"})["groups"]["Main"]["now"] == first_name
 
                 # 4. `cn cui`: fuzzy filter `bravo` + Enter switches Main -> s2-bravo;
                 # new connection hits s2-bravo while `held` stays on s1-alpha!
-                cui_ok = spawn_pty([cn, "cui", "--control", ctrl_addr, "--json"])
+                cui_ok = spawn_pty([cn, "cui", "--control", ctrl_addr, "--json"], cols=180)
                 try:
                     cui_ok.wait_for("s1-alpha")
                     cui_ok.send(b"bravo\r")
@@ -498,24 +596,86 @@ rules:
                     assert fresh.recv(4) == b"S2:2"
                 held.sendall(b"3")
                 assert held.recv(4) == b"S1:3"
+                with open_socks5_stream(proxy_port, "video.test", 443) as video:
+                    video.sendall(b"4")
+                    assert video.recv(4) == b"S2:4"
 
                 # Visit each page, then inspect the connection established before the switch.
-                tui_sess = spawn_pty([cn, "tui", "--control", ctrl_addr, "--refresh-ms", "200"])
+                tui_sess = spawn_pty(
+                    [cn, "tui", "--control", ctrl_addr, "--refresh-ms", "200"],
+                    colors={"COLORFGBG": "0;15", "COLORTERM": "truecolor"},
+                )
                 try:
+                    wait_screen(tui_sess, "实时连接")
+                    wait_screen(tui_sess, "今日流量 ↑")
+                    capture("tui-home", tui_sess, wait_screen(tui_sess, "今日按策略"))
+                    snapshot = control_call(ctrl_port, {"op": "snapshot"})
+                    if len(snapshot["traffic"]["daily"]["days"]) == 1:
+                        wait_screen(tui_sess, "流媒体")
+                        screen = wait_screen(tui_sess, "网络路径")
+                        # The real ring and its two legend swatches must agree. ConPTY
+                        # can remap RGB values, but still has to draw both labels.
+                        wait_screen(tui_sess, "Main")
+                        if sys.platform != "win32":
+                            def series_colors(glyph):
+                                return {screen.buffer[y][x].fg for y in range(5, 13)
+                                        for x in range(60, 120) if screen.buffer[y][x].data == glyph}
+                            assert series_colors("█") == {"1a9a9f", "6e7a88"}, screen.display
+                            assert series_colors("▪") == series_colors("█"), screen.display
+                    tui_sess.send(b"v")
+                    wait_screen(tui_sess, "今日每小时")
+                    tui_sess.send(b"w")
+                    wait_screen(tui_sess, "近 7 天")
+                    tui_sess.send(b"b")
+                    wait_screen(tui_sess, "今日按实际节点")
+                    # The closed stream must not disappear when the group or date view changes.
+                    snapshot = control_call(ctrl_port, {"op": "snapshot"})
+                    if len(snapshot["traffic"]["daily"]["days"]) == 1:
+                        wait_screen(tui_sess, "s2-bravo")
+                        wait_screen(tui_sess, "s1-alpha")
+                    tui_sess.send(b"b")
+                    wait_screen(tui_sess, "今日按实测出口")
+                    if len(snapshot["traffic"]["daily"]["days"]) == 1:
+                        wait_screen(tui_sess, "出口未确认")
+                    tui_sess.send(b"v")
                     wait_screen(tui_sess, "实时连接")
                     for key, marker in ((b"\t", "s2-bravo"), (b"4", "Active configuration"),
                                         (b"5", "Runtime diagnostics"), (b"6", "Controller settings")):
                         tui_sess.send(key)
                         wait_screen(tui_sess, marker)
+                    tui_sess.send(b"4")
+                    wait_screen(tui_sess, "No.0001 │ 命中 2")
+                    tui_sess.send(b"\r")
+                    wait_screen(tui_sess, "No.0001 活动连接")
+                    wait_screen(tui_sess, "peak.corp.test")
+                    tui_sess.send(b"r")
+                    wait_screen(tui_sess, "filter=*")
                     tui_sess.send(b"3")
                     tui_sess.send(b"/peak\r")
                     wait_screen(tui_sess, "filter='peak'")
                     wait_screen(tui_sess, "Actual outbound: s1-alpha")
+                    wait_screen(tui_sess, "Selected node: s1-alpha")
+                    wait_screen(tui_sess, "连接时出口: 出口未确认")
                     tui_sess.send(b"t")
                     wait_screen(tui_sess, "[OBSERVED live_runtime]")
+                    screen = wait_screen(tui_sess, "rule: matched idx=0 DOMAIN-SUFFIX -> Main")
+                    assert "Some(" not in "\n".join(screen.display)
+                    capture("tui-trace", tui_sess, screen)
                     tui_sess.resize(64, 20)
                     tui_sess.send(b"4")
                     wait_screen(tui_sess, "Loaded rules:", 64, 20)
+                    tui_sess.send(b"3")
+                    wait_screen(tui_sess, "filter='peak'", 64, 20)
+                    tui_sess.send(b"/q")
+                    wait_screen(tui_sess, "peakq_", 64, 20)
+                    tui_sess.send(("x" * 50 + "mno节点").encode("utf-8"))
+                    capture("tui-filter", tui_sess, wait_screen(tui_sess, "mno节点_", 64, 20))
+                    tui_sess.send(b"\x1b")
+                    wait_screen(tui_sess, "filter='peak'", 64, 20)
+                    tui_sess.send(b"t")
+                    wait_screen(tui_sess, "> // Route inspector", 64, 20)
+                    tui_sess.send(b"h")
+                    wait_screen(tui_sess, "> // CONNECTIONS", 64, 20)
                     tui_sess.resize(120, 36)
                     tui_sess.send(b"m")
                     deadline = time.monotonic() + TIMEOUT
@@ -543,6 +703,8 @@ rules:
                 picker.send(b"bravo")
                 picker.send(f8)
                 wait_screen(picker, "Save selection? [y/Esc] Main -> s2-bravo")
+                wait_screen(picker, "// REVIEW")
+                assert secret not in picker.output_text()
                 picker.send(b"\x1b")
                 wait_screen(picker, "Selection save cancelled")
                 assert not list(Path(tmp).glob("selection-*.json"))
@@ -582,11 +744,15 @@ rules:
                 panel.send(f7)
                 wait_screen(panel, "Save direct?")
                 wait_screen(panel, "Configured: global (local)")
+                wait_screen(panel, "// REVIEW")
+                assert secret not in panel.output_text()
                 panel.send(b"y")
                 wait_screen(panel, "Saved mode: direct")
                 panel.send(b"2")
+                wait_screen(panel, "> // GROUPS")
                 wait_screen(panel, "s1-alpha")
                 panel.send(b"l")
+                wait_screen(panel, "> // NODES")
                 panel.send(f8)
                 wait_screen(panel, "Save selection?")
                 panel.send(b"\x1b")
@@ -621,7 +787,8 @@ if __name__ == "__main__":
         try:
             console_out = os.open("CONOUT$", flags)
             try:
-                code = subprocess.call(sys.argv[2:], stdin=console_in, stdout=console_out, stderr=console_out)
+                code = subprocess.call(sys.argv[3:], stdin=console_in, stdout=console_out, stderr=console_out,
+                                       env=terminal_env(json.loads(sys.argv[2])))
             finally:
                 os.close(console_out)
         finally:

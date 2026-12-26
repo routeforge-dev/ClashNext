@@ -1,4 +1,5 @@
 import CNProfile
+import Combine
 import Foundation
 import NetworkExtension
 import Observation
@@ -73,6 +74,7 @@ actor LocalRuntimeDriver {
         }
         guard let opened else { return nil }
         handleAddr = UInt(bitPattern: opened)
+        TrafficDirectory.bind { cn_runtime_history_dir(opened, $0, $1) }
         captureTicket = UUID()
         healthTicket = UUID()
         guard port != 0, requestedPort == 0 || port == requestedPort else {
@@ -240,6 +242,11 @@ actor LocalRuntimeDriver {
         return query.local(handle)
     }
 
+    func clearDNSCache() -> Bool {
+        guard let handle = OpaquePointer(bitPattern: handleAddr) else { return false }
+        return cn_runtime_clear_dns_cache(handle) == 0
+    }
+
     func trimMemory() -> Int? {
         guard let handle = OpaquePointer(bitPattern: handleAddr) else { return nil }
         var evicted = 0
@@ -263,18 +270,19 @@ enum WorkbenchSection: String, CaseIterable, Identifiable, Sendable {
     case profiles = "配置"
     case advanced = "高级功能"
     case settings = "设置"
+    case traffic = "流量"
+    case rules = "规则"
+    case dns = "DNS"
+    case modules = "模块"
+    case rewrite = "改写"
+    case scripts = "脚本"
+    case mitm = "MITM"
+    case subscriptions = "订阅"
+    case nodes = "节点"
+    case speed = "测速"
+    case diagnostics = "诊断"
 
     var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .overview: "house"
-        case .policies: "slider.horizontal.3"
-        case .connections: "point.3.connected.trianglepath.dotted"
-        case .profiles: "doc.on.doc"
-        case .advanced: "stethoscope"
-        case .settings: "gearshape"
-        }
-    }
 }
 
 enum ConnectionSortOrder: String, CaseIterable, Identifiable, Sendable {
@@ -458,11 +466,12 @@ final class ClashNextStore {
     var selectedCompactTab: Int {
         get {
             switch selectedSection {
-            case .overview: 0
-            case .policies: 1
+            case .overview, .traffic: 0
+            case .policies, .rules, .nodes: 1
             case .connections: 2
-            case .profiles: 3
-            case .advanced, .settings: 4
+            case .profiles, .subscriptions: 3
+            case .advanced, .settings, .dns, .speed, .diagnostics: 4
+            case .modules, .rewrite, .scripts, .mitm: 5
             }
         }
         set {
@@ -471,6 +480,7 @@ final class ClashNextStore {
             case 2: selectedSection = .connections
             case 3: selectedSection = .profiles
             case 4: if selectedSection != .settings { selectedSection = .advanced }
+            case 5: if selectedCompactTab != 5 { selectedSection = .modules }
             default: selectedSection = .overview
             }
         }
@@ -687,7 +697,7 @@ final class ClashNextStore {
             errorBanner = nil
             statusBanner = nil
             syncMessage = review.reverting ? "已离线撤销，保留远端版本和同步基线。" : "已离线应用到当前会话。"
-            await runTrace()
+            lastTrace = nil
         } catch {
             syncReview = nil
             syncMessage = "配置、连接或同步版本已变化，未应用。请重新审阅。"
@@ -1180,6 +1190,10 @@ final class ClashNextStore {
     private(set) var isLocalRuntimeRunning = false
     private(set) var isLocalRuntimeBusy = false
     private(set) var localProxyPort: UInt16 = 0
+    private var localConnectedDate: Date?
+    var connectionStartedAt: Date? {
+        isSystemTunnelConnected ? tunnelConnectedDate : localConnectedDate
+    }
     private(set) var localRewriteSession: UUID?
     private(set) var localRewriteStatus: LocalRewrite.Status?
     private(set) var isRewriteBusy = false
@@ -1280,6 +1294,22 @@ final class ClashNextStore {
             && (isSystemTunnelConnected || isLocalRuntimeRunning)
     }
 
+    func clearDNSCache() async -> Bool {
+        guard canQueryDNS, snapshot?.dns_cache_entries != nil else { return false }
+        let revision = snapshotRevision
+        let success: Bool
+        if isSystemTunnelConnected {
+            guard let data = await sendTunnelIPC(["op": "clear_dns_cache"]),
+                  let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            success = reply["status"] as? String == "ok"
+        } else {
+            success = await localDriver.clearDNSCache()
+        }
+        guard success, revision == snapshotRevision else { return false }
+        await refreshLiveSnapshot()
+        return revision == snapshotRevision
+    }
+
     func runDNSQuery() async {
         guard canQueryDNS else { return }
         await dnsLookup.run { query in
@@ -1291,7 +1321,7 @@ final class ClashNextStore {
     }
 
     // Route Trace state
-    var traceTarget: String = "video.sample.example"
+    var traceTarget: String = ""
     var tracePortText: String = "443"
     var traceIsUDP: Bool = false
     private(set) var lastTrace: RouteTraceV2?
@@ -1336,6 +1366,7 @@ final class ClashNextStore {
     @ObservationIgnored private let localDriver = LocalRuntimeDriver()
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var bootstrapped = false
+    @ObservationIgnored private var tunnelObservers = Set<AnyCancellable>()
     #if os(macOS) && CN_MACOS_DIRECT
     @ObservationIgnored private let proxyLease = SystemProxyLease(store: SCProxyStore())
     #endif
@@ -1451,12 +1482,24 @@ final class ClashNextStore {
     func bootstrapIfNeeded() async {
         guard !bootstrapped else { return }
         bootstrapped = true
+        // The macOS menu outlives the last workbench window. Observe once per store,
+        // including while no window is open and a widget changes the tunnel.
+        NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)
+            .sink { @Sendable [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateTunnelStatus() }
+            }.store(in: &tunnelObservers)
+        NotificationCenter.default.publisher(for: .NEVPNConfigurationChange)
+            .sink { @Sendable [weak self] _ in
+                Task { @MainActor [weak self] in await self?.refreshTunnelPreferences() }
+            }.store(in: &tunnelObservers)
         let args = ProcessInfo.processInfo.arguments
         #if os(macOS)
         if let index = args.firstIndex(of: "--review-page"), args.indices.contains(index + 1) {
             let pages: [String: WorkbenchSection] = [
                 "home": .overview, "policy": .policies, "connections": .connections,
-                "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .settings
+                "profiles": .profiles, "advanced": .advanced, "settings": .settings, "scripts": .scripts,
+                "traffic": .traffic, "rules": .rules, "dns": .dns, "nodes": .nodes,
+                "speed": .speed, "diag": .diagnostics, "subscriptions": .subscriptions
             ]
             if let page = pages[args[index + 1]] { selectedSection = page }
         }
@@ -1474,6 +1517,13 @@ final class ClashNextStore {
         }
         #endif
         await refreshTunnelPreferences()
+        #if DEBUG && (os(macOS) || targetEnvironment(simulator))
+        if args.contains("--review-page"), let path = ProcessInfo.processInfo.environment["CN_LOOPBACK_PROFILE"] {
+            await importProfileFile(at: URL(fileURLWithPath: path))
+            if currentProfile != nil && args.contains("--start-local-runtime") { await startLocalRuntime() }
+            return
+        }
+        #endif
         if args.contains("--load-sample") {
             await loadSampleProfile()
             if args.contains("--start-local-runtime") {
@@ -1595,7 +1645,7 @@ final class ClashNextStore {
                        derivedSample: false, saved: review.selections)
         errorBanner = nil
         statusBanner = "已离线应用\(choice.source.title)，未更改系统隧道。"
-        await runTrace()
+        lastTrace = nil
     }
 
     // MARK: - Profile Import, Sample Subscription & Diff Preview
@@ -1640,6 +1690,17 @@ final class ClashNextStore {
     }
 
     func importProfileFile(at url: URL) async {
+        await importProfile(sourceName: url.lastPathComponent, url: url) { try ProfileInspector.readFile(at: url) }
+    }
+
+    func importProfileBytes(_ bytes: Data, sourceName: String) async {
+        await importProfile(sourceName: sourceName, url: nil) {
+            guard bytes.count <= Int(CN_MAX_PROFILE_BYTES) else { throw ProfileInspectionError.tooLarge }
+            return (bytes, ProfileFormat.infer(from: URL(fileURLWithPath: "input"), data: bytes))
+        }
+    }
+
+    private func importProfile(sourceName: String, url: URL?, read: @escaping @Sendable () throws -> (Data, ProfileFormat)) async {
         guard canImportProfile else { return }
         isCheckingProfile = true
         errorBanner = nil
@@ -1651,12 +1712,12 @@ final class ClashNextStore {
 
         do {
             let outcome = try await Task.detached(priority: .userInitiated) {
-                let (bytes, format) = try ProfileInspector.readFile(at: url)
+                let (bytes, format) = try read()
                 let inspected = try ProfileInspector.inspectBytes(
                     bytes,
-                    sourceName: url.lastPathComponent,
+                    sourceName: sourceName,
                     format: format,
-                    cnrbOutputURL: cnrbURL
+                    cnrbOutputURL: url == nil ? nil : cnrbURL
                 )
                 let diff: ProfileDiffV2?
                 if let existing {
@@ -1679,8 +1740,10 @@ final class ClashNextStore {
                 lastProfileDiff = diff
                 statusBanner = "Diff preview ready for \(outcome.0.sourceName). Confirm replacement to apply."
             } else {
-                let source = ProfileSync.Source.file(url, outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex)
-                guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID("file:" + source.identity)) else { return }
+                let digest = outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex
+                let source = url.map { ProfileSync.Source.file($0, digest) } ?? .session("import:" + digest)
+                let key = url == nil ? source.identity : "file:" + source.identity
+                guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID(key)) else { return }
                 syncSource = source
                 statusBanner = "Imported \(outcome.0.sourceName)."
             }
@@ -1738,6 +1801,9 @@ final class ClashNextStore {
         } else if let pendingImportURL {
             source = .file(pendingImportURL, next.report.profile_id ?? next.bytes.sha256Hex)
             sourceID = PolicySelections.sourceID("file:" + source.identity)
+        } else if !pendingSourceEdit, pendingReplacementDiff?.old_profile_id == currentProfile?.report.profile_id {
+            source = .session("import:" + (next.report.profile_id ?? next.bytes.sha256Hex))
+            sourceID = PolicySelections.sourceID(source.identity)
         } else { return }
         pendingImportURL = nil
         pendingManagedOpen = false
@@ -1856,7 +1922,7 @@ final class ClashNextStore {
         }
         installProfile(profile, sourceID: sourceID, managedRevision: managedRevision,
                        derivedSample: derivedSample, saved: saved)
-        await runTrace()
+        lastTrace = nil
         return true
     }
 
@@ -1932,9 +1998,16 @@ final class ClashNextStore {
         }
     }
 
+    /// A click on a stale menu or window must not reverse another surface's change.
+    func activateConnectionSwitch(phase: ConnectionPhase, method: TakeoverMethod) async {
+        guard !Task.isCancelled, canToggleConnection, phase == connectionPhase, method == takeoverMethod else { return }
+        await toggleConnection()
+    }
+
     /// The connection action starts only the selected takeover.
     func toggleConnection() async {
         connectionFailure = nil
+        errorBanner = nil
         switch takeoverMethod {
         case .localPort:
             await toggleLocalRuntime()
@@ -2098,11 +2171,13 @@ final class ClashNextStore {
         _ = await localDriver.setSystemProxy(offered: true, active: false)
         #endif
         localProxyPort = port
+        localConnectedDate = Date()
         localRewriteSession = library?.session
         isLocalRuntimeRunning = true
         ensurePollingState()
-        await runTrace()
-        statusBanner = "Local Mixed proxy listening on 127.0.0.1:\(port)."
+        lastTrace = nil
+        // Both home layouts already show the active endpoint for this session.
+        statusBanner = nil
     }
 
     func stopLocalRuntime() async {
@@ -2142,12 +2217,13 @@ final class ClashNextStore {
         localRewriteStatus = nil
         await localDriver.close()
         isLocalRuntimeRunning = false
+        localConnectedDate = nil
         localSettings = nil
         if !isSystemTunnelConnected { resetModeSession() }
         localProxyPort = 0
         ensurePollingState()
-        await runTrace()
-        statusBanner = note ?? "Local Mixed proxy stopped."
+        lastTrace = nil
+        statusBanner = note ?? "本地混合代理已停止。"
     }
 
     // MARK: - Routing Mode, Policy Groups, Trace & Memory Trim
@@ -2182,7 +2258,7 @@ final class ClashNextStore {
         guard revision == snapshotRevision, local == isLocalRuntimeRunning, tunnel == isSystemTunnelConnected else { return false }
         snapshotRevision &+= 1
         snapshot = live
-        if lastTrace != nil { await runTrace() }
+        await refreshSubmittedTrace()
         return confirmed && activeMode == mode
     }
 
@@ -2259,7 +2335,7 @@ final class ClashNextStore {
         snapshotRevision &+= 1
         snapshot = live
         selectionFeedback = "仅本次连接生效。"
-        if lastTrace != nil { await runTrace() }
+        await refreshSubmittedTrace()
     }
 
     @discardableResult
@@ -2323,8 +2399,23 @@ final class ClashNextStore {
         return false
     }
 
+    private func refreshSubmittedTrace() async {
+        guard let input = lastTrace?.input else { return }
+        // Never submit a partially edited target or reinterpret a connection trace as a host lookup.
+        guard (input.connection_id ?? 0) == 0,
+              input.target == traceTarget.trimmingCharacters(in: .whitespacesAndNewlines),
+              input.port == UInt16(tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              input.network.lowercased() == (traceIsUDP ? "udp" : "tcp") else {
+            lastTrace = nil
+            return
+        }
+        await runTrace()
+    }
+
     func runTrace(connectionID: UInt64 = 0) async {
         let host = traceTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard connectionID != 0 || !host.isEmpty else { return }
+        lastTrace = nil
         let port = UInt16(tracePortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 443
         let isUDP = traceIsUDP
 
@@ -2356,7 +2447,7 @@ final class ClashNextStore {
             errorBanner = "Live connection trace unavailable."
             return
         }
-        guard let profile = currentProfile, !host.isEmpty else { return }
+        guard let profile = currentProfile else { return }
         do {
             let offline = try await Task.detached(priority: .userInitiated) {
                 try ProfileInspector.traceOffline(
@@ -2442,6 +2533,9 @@ final class ClashNextStore {
         tunnelConnectedDate = connectedDate
         if vpnStatus != previousStatus {
             tunnelLoaded = nil
+            if takeoverMethod == .tun, isSystemTunnelConnected || vpnStatus == .connecting || vpnStatus == .reasserting {
+                connectionFailure = nil
+            }
             if isLocalRuntimeRunning && (vpnStatus == .connecting || vpnStatus == .reasserting || isSystemTunnelConnected) {
                 Task { await localDriver.endHealthProbes() }
             }
@@ -2471,6 +2565,7 @@ final class ClashNextStore {
     func refreshTunnelPreferences() async {
         guard let providerBundleID else {
             tunnelPreferences = .unavailable
+            updateTunnelStatus()
             return
         }
         let loaded: LoadedManagers? = await withCheckedContinuation { continuation in
@@ -2480,6 +2575,7 @@ final class ClashNextStore {
         }
         guard let loaded else {
             tunnelPreferences = .unavailable
+            updateTunnelStatus()
             return
         }
         let matches = loaded.values.filter {

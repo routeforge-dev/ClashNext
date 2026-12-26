@@ -4,7 +4,10 @@ import WidgetKit
 
 // Endfield palette: paper / ink, one accent used only as a fill.
 private enum WidgetPalette {
-    static let ink = Color.primary
+    static func data(_ scheme: ColorScheme, upload: Bool) -> Color {
+        upload ? rgb(scheme == .dark ? 0x5A8CFF : 0x3E7BFA) : rgb(scheme == .dark ? 0x2EC4C9 : 0x1A9A9F)
+    }
+    static func foreground(_ scheme: ColorScheme) -> Color { rgb(scheme == .dark ? 0xECEDEF : 0x1E2027) }
     static let onSignal = Color(.sRGB, white: 0.086, opacity: 1)
     static func paper(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? rgb(0x1D1F27) : rgb(0xF6F5F0)
@@ -22,6 +25,7 @@ struct TunnelEntry: TimelineEntry {
     let date: Date
     /// `nil` only for the gallery placeholder, which renders redacted.
     let phase: TunnelPhase?
+    var readout: TunnelReadout? = nil
 }
 
 struct TunnelStatusProvider: TimelineProvider {
@@ -32,7 +36,8 @@ struct TunnelStatusProvider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping @Sendable (TunnelEntry) -> Void) {
         Task {
             let phase = await TunnelControl.shared.phase()
-            completion(TunnelEntry(date: .now, phase: phase))
+            let data = phase == .connected ? await TunnelControl.shared.readout() : nil
+            completion(TunnelEntry(date: .now, phase: phase, readout: data))
         }
     }
 
@@ -43,7 +48,8 @@ struct TunnelStatusProvider: TimelineProvider {
             // from the app or an intent, with a slow fallback for changes made in Settings.
             let transitional = phase == .connecting || phase == .disconnecting || phase == .reasserting
             let next = Date.now.addingTimeInterval(transitional ? 15 : 15 * 60)
-            completion(Timeline(entries: [TunnelEntry(date: .now, phase: phase)], policy: .after(next)))
+            let data = phase == .connected ? await TunnelControl.shared.readout() : nil
+            completion(Timeline(entries: [TunnelEntry(date: .now, phase: phase, readout: data)], policy: .after(next)))
         }
     }
 }
@@ -81,6 +87,16 @@ struct TunnelStatusView: View {
     @Environment(\.widgetFamily) private var family
 
     private var phase: TunnelPhase { entry.phase ?? .disconnected }
+    private var ink: Color { WidgetPalette.foreground(scheme) }
+
+    private func rate(_ bytes: UInt64, upload: Bool) -> some View {
+        let label = upload ? "上传" : "下载"
+        let value = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .decimal) + "/s"
+        return HStack(spacing: 4) {
+            WidgetPalette.data(scheme, upload: upload).frame(width: 9, height: 9)
+            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit()
+        }.font(.caption2).accessibilityElement(children: .ignore).accessibilityLabel(label + value)
+    }
 
     var body: some View {
         switch family {
@@ -90,12 +106,22 @@ struct TunnelStatusView: View {
         #endif
         case .systemMedium:
             HStack(alignment: .center, spacing: 16) {
-                status
+                VStack(alignment: .leading, spacing: 4) {
+                    status
+                    if phase == .connected, let reading = entry.readout {
+                        HStack {
+                            Text(reading.title)
+                            Text(Date(timeIntervalSince1970: Double(reading.sampled_unix_ms) / 1000), style: .time)
+                        }.font(.caption).foregroundStyle(ink)
+                        rate(reading.up_bps, upload: true)
+                        rate(reading.down_bps, upload: false)
+                    }
+                }.privacySensitive()
                 Spacer(minLength: 0)
                 action.frame(maxWidth: 140)
             }
         default:
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
                 status
                 Spacer(minLength: 0)
                 action
@@ -104,27 +130,24 @@ struct TunnelStatusView: View {
     }
 
     private var status: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("// CLASHNEXT")
-                .font(.caption2.weight(.semibold))
-                .tracking(0)
-                .foregroundStyle(WidgetPalette.ink.opacity(0.6))
-            HStack(spacing: 8) {
-                Rectangle()
-                    .fill(phase == .connected ? WidgetPalette.accent(scheme) : Color.clear)
-                    .overlay(Rectangle().strokeBorder(WidgetPalette.ink, lineWidth: 1.5))
-                    .frame(width: 12, height: 12)
-                    .accessibilityHidden(true)
-                Text(phase.title)
-                    .font(.headline)
-                    .foregroundStyle(WidgetPalette.ink)
+        ViewThatFits {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("// CLASHNEXT")
+                    .font(.custom("Saira", size: 11, relativeTo: .caption2).weight(.bold).width(.expanded)).tracking(1.4)
+                    .foregroundStyle(ink.opacity(0.78))
+                HStack(spacing: 8) {
+                    Rectangle()
+                        .fill(phase == .connected ? WidgetPalette.accent(scheme) : Color.clear)
+                        .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
+                        .frame(width: 12, height: 12)
+                    Text(phase.title).font(.headline)
+                }
             }
-            if phase.requiresApp {
-                Text("打开 ClashNext 完成授权")
-                    .font(.caption2)
-                    .foregroundStyle(WidgetPalette.ink.opacity(0.6))
-            }
+            Text(phase.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("ClashNext 系统隧道")
+        .accessibilityValue(entry.phase?.title ?? "")
         .redacted(reason: entry.phase == nil ? .placeholder : [])
     }
 
@@ -132,43 +155,55 @@ struct TunnelStatusView: View {
     /// widget opens ClashNext, which owns VPN authorization.
     @ViewBuilder
     private var action: some View {
-        if entry.phase == nil || phase.requiresApp {
+        switch entry.phase?.widgetAction {
+        case .connect:
+            Button(intent: ConnectIntent()) { actionLabel("连接", primary: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("连接 ClashNext 系统隧道")
+        case .disconnect:
+            let cancelling = phase == .connecting || phase == .reasserting
+            Button(intent: DisconnectIntent()) { actionLabel(cancelling ? "取消" : "断开", primary: false) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(cancelling ? "取消 ClashNext 系统隧道连接" : "断开 ClashNext 系统隧道")
+        case nil:
             Text("打开 App")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(WidgetPalette.ink)
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .overlay(Rectangle().strokeBorder(WidgetPalette.ink, lineWidth: 1.5))
-        } else {
-            let ink = phase.isActive ? WidgetPalette.ink : WidgetPalette.onSignal
-            Button(intent: ToggleConnectionIntent()) {
-                Text(phase.isActive ? "断开" : "连接")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(ink)
-                    .frame(maxWidth: .infinity, minHeight: 38)
-                    .background(phase.isActive ? WidgetPalette.paper(scheme) : WidgetPalette.accent(scheme))
-                    .overlay(Rectangle().strokeBorder(ink.opacity(0.85), lineWidth: 1).padding(3))
-                    .overlay(alignment: .topTrailing) {
-                        HStack(spacing: 3) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Rectangle().fill(ink.opacity(0.32)).frame(width: 1, height: 6).rotationEffect(.degrees(36))
-                            }
-                        }.padding(6).accessibilityHidden(true).allowsHitTesting(false)
-                    }
-            }
-            .buttonStyle(.plain)
+                .foregroundStyle(WidgetPalette.foreground(scheme))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
+                .accessibilityLabel("打开 ClashNext")
         }
+    }
+
+    private func actionLabel(_ title: String, primary: Bool) -> some View {
+        let ink = primary ? WidgetPalette.onSignal : WidgetPalette.foreground(scheme)
+        return HStack(spacing: 5) {
+            Rectangle().frame(minWidth: 5, maxWidth: 32, minHeight: 1, maxHeight: 1).opacity(0.32)
+            Text(title).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+            Circle().strokeBorder(lineWidth: 1.5).frame(width: 16, height: 16).overlay(Circle().frame(width: 7, height: 7))
+        }.foregroundStyle(ink).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
+            .background(primary ? WidgetPalette.accent(scheme) : WidgetPalette.paper(scheme), in: Capsule())
+            .overlay(Capsule().strokeBorder(ink, lineWidth: 1.5))
+            .background { if primary { Capsule().fill(WidgetPalette.onSignal).offset(x: 2, y: 2) } }
     }
 
     #if os(iOS)
     private var accessory: some View {
         HStack(spacing: 6) {
             Image(systemName: phase == .connected ? "network.badge.shield.half.filled" : "network")
-            VStack(alignment: .leading, spacing: 0) {
-                Text("ClashNext").font(.caption2)
-                Text(phase.title).font(.headline)
+            ViewThatFits {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("ClashNext").font(.caption2)
+                    Text(phase.title).font(.headline)
+                }
+                Text(phase.title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("ClashNext 系统隧道")
+        .accessibilityValue(entry.phase?.title ?? "")
         .redacted(reason: entry.phase == nil ? .placeholder : [])
         .widgetAccentable()
     }
@@ -194,8 +229,8 @@ struct TunnelControlWidget: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { phase in
-            ControlWidgetToggle("ClashNext", isOn: phase.isActive, action: SetConnectionIntent()) { on in
-                Label(phase.title, systemImage: on ? "network.badge.shield.half.filled" : "network")
+            ControlWidgetToggle("ClashNext", isOn: phase.isActive, action: SetConnectionIntent()) { _ in
+                Label(phase.title, systemImage: phase == .connected ? "network.badge.shield.half.filled" : "network")
             }
         }
         .displayName("ClashNext 连接")

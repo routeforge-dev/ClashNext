@@ -5,6 +5,28 @@ import CryptoKit
 import Darwin
 import Foundation
 
+#if !CN_WIDGET_EXTENSION
+enum TrafficDirectory {
+    static func bind(_ configure: (UnsafePointer<UInt8>?, Int) -> Int32) {
+        let manager = FileManager.default
+        let group = Bundle.main.object(forInfoDictionaryKey: "CNAppGroup") as? String
+        let shared = group.flatMap { manager.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+        guard let base = shared ?? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        var directory = base.appendingPathComponent("ClashNext.Traffic", isDirectory: true)
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var attributes = URLResourceValues()
+            attributes.isExcludedFromBackup = true
+            try directory.setResourceValues(attributes)
+            _ = Array(directory.path.utf8).withUnsafeBufferPointer { configure($0.baseAddress, $0.count) }
+        } catch {
+            // The live snapshot explicitly reports persisted=false without a bound store.
+            return
+        }
+    }
+}
+#endif
+
 extension Data {
     var sha256Hex: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
 }

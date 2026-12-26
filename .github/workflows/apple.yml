@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      alternate_pool:
+        description: Use macOS 15 ARM64 with Xcode 26.3 when macOS 26 runners are unavailable
+        type: boolean
+        default: false
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -18,13 +23,18 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-darwin
-    runs-on: macos-26
+    runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
       APPLE_TARGET: aarch64-apple-darwin
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps: &apple_steps
       - uses: actions/checkout@v4
+      - name: Select Xcode 26 on the alternate ARM64 pool
+        if: inputs.alternate_pool
+        run: |
+          test "$(uname -m)" = arm64
+          echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
       - run: rustup target add --toolchain stable ${{ env.APPLE_TARGET }}
       - name: Build workspace with target SDK for QuickJS bindings
         run: |
@@ -108,33 +118,48 @@ jobs:
           codesign --force --sign - "$installed"
           mkdir -p "$RUNNER_TEMP/macos-screens"
           for theme in Light Dark; do
-            for page in home policy connections profiles advanced settings scripts; do
+            case "$theme" in Light) appearance=浅色;; Dark) appearance=深色;; esac
+            for page in home policy connections traffic rules dns profiles subscriptions nodes advanced speed diag settings scripts; do
               log="$RUNNER_TEMP/macos-screens/$page-$theme.log"
-              "$installed/Contents/MacOS/ClashNext-macOS" -AppleInterfaceStyle "$theme" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
+              CN_REVIEW_LOG="$log" "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
               trap 'kill "$pid" 2>/dev/null || true' EXIT
               window=$(swift .github/scripts/app-window.swift "$pid")
-              if [[ "$page" == scripts ]]; then
-                for attempt in {1..60}; do
-                  if grep -Fxq CN_SCRIPT_PANEL_READY "$log"; then break; fi
-                  kill -0 "$pid" 2>/dev/null || break
-                  sleep .25
+              ready() {
+                grep -Fxq "CN_REVIEW_READY $theme" "$log" &&
+                  { [[ "$page" != scripts ]] || grep -Fxq CN_SCRIPT_PANEL_READY "$log"; }
+              }
+              for attempt in {1..60}; do
+                if ready; then break; fi
+                kill -0 "$pid" 2>/dev/null || break
+                sleep .25
+              done
+              ready || { echo "::error::No confirmed runtime and $theme appearance for $page"; exit 1; }
+              if [[ "$page" == home ]]; then
+                for width in 1440 1280 1180 1024 900; do
+                  for attempt in {1..80}; do
+                    if grep -Fxq "CN_WIDTH $width" "$log"; then break; fi
+                    sleep .15
+                  done
+                  grep -Fxq "CN_WIDTH $width" "$log"
+                  screencapture -x -o -l "$window" "$RUNNER_TEMP/macos-screens/home-$width-$theme.png"
+                  touch "$log.$width"
                 done
-                grep -Fxq CN_SCRIPT_PANEL_READY "$log" || { cat "$log"; exit 1; }
-                sleep .35
               fi
-              rm -f "$log"
+              sleep .35
+              rm -f "$log" "$log".*
               screencapture -x -o -l "$window" "$RUNNER_TEMP/macos-screens/$page-$theme.png"
               test -s "$RUNNER_TEMP/macos-screens/$page-$theme.png"
               kill "$pid"
               wait "$pid" || true
               trap - EXIT
             done
+            python3 -I .github/scripts/apple-series.py "$installed/Contents/MacOS/ClashNext-macOS" "$RUNNER_TEMP/macos-screens" "$theme" "$appearance"
           done
       - uses: actions/upload-artifact@v4
-        if: env.APPLE_TARGET == 'aarch64-apple-darwin'
+        if: ${{ !cancelled() && env.APPLE_TARGET == 'aarch64-apple-darwin' }}
         with:
           name: macos-inspector
-          path: ${{ runner.temp }}/macos-screens/
+          path: ${{ runner.temp }}/macos-screens/*.png
           if-no-files-found: error
           retention-days: 7
       - name: Launch iOS app in simulator
@@ -155,11 +180,12 @@ jobs:
               xcrun simctl launch --terminate-running-process "$device" io.routeforge.clashnext --load-sample --start-local-runtime
               sleep 2
               xcrun simctl io "$device" screenshot "$RUNNER_TEMP/screens/$family/$theme.png"
+              python3 -I .github/scripts/apple-series.py --simulator "$RUNNER_TEMP/screens/$family" "$theme" "$device"
             done
             xcrun simctl shutdown "$device"
           done
       - uses: actions/upload-artifact@v4
-        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim'
+        if: ${{ !cancelled() && env.APPLE_TARGET == 'aarch64-apple-ios-sim' }}
         with:
           name: ios-inspector-home
           path: ${{ runner.temp }}/screens
@@ -170,7 +196,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
-    runs-on: macos-26
+    runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
       APPLE_TARGET: aarch64-apple-ios
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
@@ -181,7 +207,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
-    runs-on: macos-26
+    runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
       APPLE_TARGET: aarch64-apple-ios-sim
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'

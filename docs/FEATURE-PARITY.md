@@ -46,7 +46,7 @@ The [runtime capabilities](../crates/cn-client/src/v2.rs) `modules`, `scripts` a
 - **Native mode saves:** All six clients (Apple, Android, HarmonyOS, Linux [#153](https://github.com/routeforge-dev/ClashNext/pull/153), Windows [#155](https://github.com/routeforge-dev/ClashNext/pull/155)) separate saved mode from session changes and verify runtime readback. macOS menu bar and Linux/Windows trays share guarded mode controls. Real VPN authorization and signed-device forwarding remain separate acceptance steps.
 - **Invalidated choices:** A reload that removes a manually selected member cannot silently change the group to DIRECT. This runtime check does not itself store choices across restarts.
 - **Edition:** `rust-native` is the default. External backends require `direct_edition` and explicit selection. `store_edition` excludes external engines; it does not grant system privileges. A restart with the default engine is not an automatic failover test.
-- **Teaching profile:** `cn profile sample` and all six clients share the [annotated fictional sample](../profiles/sample/clashnext-sample.yaml). Opening it does not connect, grant permissions or replace the active subscription automatically.
+- **Teaching profile:** `cn profile sample` and all six clients share the built-in teaching profile. Opening it does not connect, grant permissions or replace the active subscription automatically.
 
 Sources: [CLI](../bins/cn/src/main.rs), [controller](../crates/cn-dataplane/src/controller.rs), [mode transaction cases](../bins/cn/tests/persist_mode.rs), [TUN](../crates/cn-dataplane/src/tun.rs), [FFI features](../crates/cn-ffi/Cargo.toml).
 

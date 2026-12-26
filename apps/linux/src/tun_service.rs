@@ -346,6 +346,10 @@ fn start_query(mut socket: UnixStream, runtime: Arc<ProxyRuntime>)
         let result = (|| -> io::Result<()> {
             let request = read_frame(&mut socket, QUERY_LIMIT)?;
             let report = match serde_json::from_slice::<(String, String)>(&request) {
+                Ok((name, kind)) if name.is_empty() && kind == "clear-upstreams" => {
+                    let cleared = runtime.dns().map(|dns| dns.clear_dns_cache()).is_some();
+                    serde_json::json!({"upstreams_cleared": cleared})
+                }
                 Ok((name, kind)) => tokio::runtime::Handle::current()
                     .block_on(runtime.dns_report(&name, &kind)),
                 Err(_) => serde_json::json!({"status":"invalid_query"}),
@@ -560,6 +564,7 @@ pub fn serve() -> io::Result<()> {
             if !seen.insert(group) { return Err(io::Error::other("duplicate selection")); }
             runtime.select_group(group, member).map_err(|_| io::Error::other("invalid selection"))?;
         }
+        crate::enable_history(&runtime, Some(uid));
         stage = "network";
         let engine = UserspaceTunEngine::start(runtime.clone(), mtu, executor.handle())?;
         let mut routes = Routes::new(uid, mtu)?;

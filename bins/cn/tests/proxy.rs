@@ -101,6 +101,39 @@ fn spawn_proxy_with_status(cfg: &Profile, extra_args: &[&str]) -> (Server, Value
 }
 
 #[test]
+fn traffic_history_never_defaults_to_profile_or_selection_state() {
+    let shared = tempfile::tempdir().unwrap();
+    let cfg = Profile(shared.path().join("profile.yaml"));
+    fs::write(&cfg.0, "rules: ['MATCH,DIRECT']").unwrap();
+    let private = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(private.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for (dir, expected) in [
+        (None, Value::Null),
+        (Some("relative-directory"), Value::Bool(false)),
+        (Some(cfg.0.to_str().unwrap()), Value::Bool(false)),
+        (Some(private.path().to_str().unwrap()), Value::Bool(true)),
+    ] {
+        let mut args = vec!["--listen", "127.0.0.1:0", "--state-dir", shared.path().to_str().unwrap()];
+        if let Some(dir) = dir {
+            args.extend(["--traffic-history-dir", dir]);
+        }
+        let (_server, ready) = spawn_proxy_with_status(&cfg, &args);
+        assert_eq!(ready["traffic_history_bound"], expected);
+        let mut client = TcpStream::connect(ready["listening"].as_str().unwrap()).unwrap();
+        client.set_read_timeout(Some(WAIT)).unwrap();
+        client.write_all(&[5, 1, 0]).unwrap();
+        let mut reply = [0; 2];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [5, 0]);
+        assert_eq!(fs::read_dir(shared.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn managed_startup_checkpoints_only_the_reviewed_revision_after_binding() {
     let dir = tempfile::tempdir().unwrap();
     let store = cn_client::profile_store::ProfileStore::open(dir.path()).unwrap();

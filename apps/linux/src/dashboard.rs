@@ -10,6 +10,8 @@ use iced::widget::{column, container, row, scrollable, text, text_editor, Column
 use iced::{Element, Font, Length, Size, Task};
 #[path = "dashboard_ui.rs"]
 mod ui;
+#[path = "hub.rs"]
+mod hub;
 #[path = "profile_sync.rs"]
 mod sync;
 #[path = "feeds.rs"]
@@ -31,6 +33,15 @@ enum Page {
     Profile,
     Advanced,
     Settings,
+    Traffic,
+    Rules,
+    Dns,
+    Rewrite,
+    Mitm,
+    Subscriptions,
+    Nodes,
+    Speed,
+    Diagnostics,
 }
 
 const PAGES: [(Page, &str, &str); 6] = [
@@ -558,6 +569,13 @@ enum Message {
     DnsName(String),
     DnsKind(&'static str),
     QueryDns,
+    ClearCache,
+    TrafficWeek(bool),
+    NodeFilter(hub::NodeFilter),
+    DiagnosticExport,
+    DiagnosticSaved(String),
+    LiveSearch(String),
+    LiveRoute(requests::Route),
     DnsResult(u64, String),
     EditMode(ModeEdit),
     ModeSaved(ModeEdit, bool, Result<dns::Replacement, &'static str>),
@@ -565,6 +583,15 @@ enum Message {
     ConfirmTun,
     LocalOnly,
     Page(Page),
+    WindowSize(Size),
+    InspectConnection(u64),
+    RuleOffset(usize),
+    RuleRequests(Option<usize>),
+    ReviewDisconnect,
+    DismissFallback,
+    NodeView(hub::NodeView),
+    NodeSelect(String),
+    NodeDetails(String),
     Focus(bool),
     Tick,
     Theme(Appearance),
@@ -633,10 +660,10 @@ enum Message {
     ProbeDone(String),
     Service(service::Action),
     ServiceDone(String),
-    /// `Some(true)` asks to enable (shows the confirmation), `None` confirms it,
-    /// `Some(false)` returns to local-port only.
-    SystemProxy(Option<bool>),
-    SystemProxyCancel,
+    RequestProxy,
+    ConfirmProxy,
+    CancelTakeover,
+    ProxyReadback(Arc<()>, bool),
     Quit,
 }
 
@@ -754,6 +781,24 @@ impl LanRecovery {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ProxyLease { Off, Active, Unconfirmed }
+
+impl ProxyLease {
+    // A TUN socket only starts a handshake. The first validated worker snapshot
+    // is what permits both the tray and the window to mark enhanced mode active.
+    fn scope(self, running: bool, tun: Option<bool>) -> &'static str {
+        if self == Self::Unconfirmed { return "系统代理未确认"; }
+        if !running { return "未接管"; }
+        match tun {
+            Some(true) => "增强模式",
+            Some(false) => "等待增强模式回读",
+            None if self == Self::Active => "系统代理",
+            None => "仅本地端口",
+        }
+    }
+}
+
 struct Dashboard {
     runtime: Arc<ProxyRuntime>,
     sample: RuntimeSnapshotV2,
@@ -791,6 +836,19 @@ struct Dashboard {
     sort: bool,
     expanded_group: Option<String>,
     page: Page,
+    viewport: Size,
+    rule_offset: usize,
+    rule_filter: Option<usize>,
+    traffic_week: bool,
+    node_filter: hub::NodeFilter,
+    diagnostic_note: String,
+    live_search: String,
+    live_route: requests::Route,
+    trace_node: Option<String>,
+    disconnect_confirm: bool,
+    fallback: bool,
+    node_view: hub::NodeView,
+    selected_node: Option<String>,
     path: String,
     path_kind: Kind,
     target: String,
@@ -810,7 +868,8 @@ struct Dashboard {
     service_busy: bool,
     service_starting: bool,
     proxy_backend: system_proxy::Backend,
-    proxy_on: bool,
+    proxy: ProxyLease,
+    proxy_check: Option<Arc<()>>,
     proxy_confirm: bool,
     tun_confirm: bool,
     tun: Option<tun_client::Session>,
@@ -829,10 +888,12 @@ pub fn run(
     config: dns::Config,
     pins: Pins,
 ) -> iced::Result {
+    let size = Size::new(1160.0, 760.0);
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
+        .font(&include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"))[..])
         .default_font(CJK)
         .window(iced::window::Settings {
-            size: Size::new(1160.0, 760.0),
+            size,
             min_size: Some(Size::new(720.0, 520.0)),
             // Close requests go through Message::Quit so the system proxy is restored first.
             exit_on_close_request: false,
@@ -842,7 +903,7 @@ pub fn run(
         .subscription(|_| subscriptions())
         .run_with(move || {
             let proxy_backend = system_proxy::Backend::detect(&system_proxy::SystemRunner);
-            let proxy_note = startup_proxy_note(proxy_backend);
+            let (proxy, proxy_note) = startup_proxy(proxy_backend);
             let mut state = Dashboard {
                 sample: runtime.snapshot_v2_typed(false),
                 requests: requests::State::default(),
@@ -884,6 +945,19 @@ pub fn run(
                 tray: desktop::Tray::start(),
                 ticks: 0,
                 page: Page::Status,
+                viewport: size,
+                rule_offset: 0,
+                rule_filter: None,
+                traffic_week: false,
+                node_filter: hub::NodeFilter::All,
+                diagnostic_note: String::new(),
+                live_search: String::new(),
+                live_route: requests::Route::All,
+                trace_node: None,
+                disconnect_confirm: false,
+                fallback: false,
+                node_view: hub::NodeView::Grid,
+                selected_node: None,
                 path: path
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default(),
@@ -905,12 +979,13 @@ pub fn run(
                 service_busy: false,
                 service_starting: false,
                 proxy_backend,
-                proxy_on: false,
+                proxy,
+                proxy_check: None,
                 proxy_confirm: false,
                 tun_confirm: false,
                 tun: None,
                 takeover_inbox: desktop::TakeoverInbox::bind(),
-                proxy_note: proxy_note.into(),
+                proxy_note,
             };
             state.publish_takeover();
             (
@@ -926,11 +1001,30 @@ impl Dashboard {
             || self.appearance == Appearance::System && self.system_dark
     }
 
+    fn takeover_scope(&self) -> &'static str {
+        self.proxy.scope(self.listener_running(), self.tun.as_ref().map(|_| self.sample.takeover.tun_active))
+    }
+
+    fn can_request_proxy(&self) -> bool {
+        self.proxy == ProxyLease::Off && !self.proxy_confirm && !self.tun_confirm
+            && self.can_start() && self.proxy_backend.is_supported() && self.listener_port().is_some()
+    }
+
+    fn can_request_tun(&self) -> bool {
+        self.proxy != ProxyLease::Unconfirmed && !self.proxy_confirm && !self.tun_confirm
+            && self.tun.is_none() && self.can_start() && self.listener_running() && !self.probing
+    }
+
+    fn can_return_local(&self) -> bool {
+        self.proxy != ProxyLease::Off || self.tun.is_some()
+    }
+
     /// Tell the runtime which takeover the host offers and which is active, so the
     /// contract snapshot and the overview show the real mode.
     fn publish_takeover(&mut self) {
         self.runtime
-            .set_host_capabilities(tun_client::installed(), self.proxy_backend.is_supported(), self.proxy_on);
+            .set_host_capabilities(tun_client::installed(), self.proxy_backend.is_supported(),
+                self.proxy == ProxyLease::Active && self.listener_port().is_some());
         if self.tun.is_none() {
             self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
         }
@@ -958,32 +1052,41 @@ impl Dashboard {
         });
         match result {
             Ok(()) => {
-                self.proxy_on = true;
+                self.proxy = ProxyLease::Active;
                 self.proxy_note =
                     format!("已把系统代理指向 127.0.0.1:{port}，断开或退出时恢复原设置。");
             }
-            Err(e) => self.proxy_note = format!("启用失败：{e}"),
+            Err(e) => {
+                if system_proxy::default_journal().and_then(|path| path.try_exists()).unwrap_or(true) {
+                    self.proxy = ProxyLease::Unconfirmed;
+                    self.proxy_note = format!("启用失败：{e}。请检查系统设置，选择仅本地端口重试恢复。");
+                } else {
+                    self.proxy_note = format!("启用失败：{e}");
+                }
+            }
         }
         self.publish_takeover();
     }
 
-    /// Restore the user's proxy settings. Safe to call when nothing is leased.
     fn drop_system_proxy(&mut self) {
+        if self.proxy == ProxyLease::Off { return; }
+        self.proxy_check = None;
         let result = system_proxy::default_journal()
             .and_then(|journal| system_proxy::release(&system_proxy::SystemRunner, &journal));
+        self.proxy = if result.is_ok() { ProxyLease::Off } else { ProxyLease::Unconfirmed };
         self.proxy_note = match result {
-            Ok(system_proxy::Release::Clean) if !self.proxy_on => self.proxy_note.clone(),
-            Ok(system_proxy::Release::Skipped) => {
-                "系统代理在使用期间被修改过，已保留当前设置。".into()
-            }
-            Ok(_) => "已恢复原来的系统代理设置。".into(),
-            Err(e) => {
-                self.proxy_note = format!("恢复系统代理失败：{e}");
-                return;
-            }
+            Ok(system_proxy::Release::Clean) => "未找到恢复记录，请检查桌面代理设置。".into(),
+            Ok(system_proxy::Release::Skipped) => "系统代理在使用期间被修改过，已保留当前设置。".into(),
+            Ok(system_proxy::Release::Restored) => "已恢复原来的系统代理设置。".into(),
+            Err(e) => format!("恢复系统代理失败：{e}。请检查系统设置，选择仅本地端口重试恢复。"),
         };
-        self.proxy_on = false;
         self.publish_takeover();
+    }
+
+    fn cancel_takeover(&mut self) {
+        self.proxy_note = if self.proxy_confirm { "已取消系统代理请求。" } else { "已取消增强模式请求。" }.into();
+        self.proxy_confirm = false;
+        self.tun_confirm = false;
     }
 
     fn stop_tun(&mut self) {
@@ -1019,6 +1122,13 @@ impl Dashboard {
     }
 
     fn tick(&mut self) -> Task<Message> {
+        if self.proxy_confirm && self.listener_port().is_none() {
+            self.proxy_confirm = false;
+            self.proxy_note = "本地端口已断开，已取消系统代理请求。".into();
+        }
+        if self.proxy == ProxyLease::Active && self.listener_port().is_none() {
+            self.drop_system_proxy();
+        }
         if (self.tun.is_some() || self.tun_confirm) && !self.listener_running() {
             self.stop_tun();
             self.proxy_note = "本地端口已断开，增强模式已取消。".into();
@@ -1039,8 +1149,10 @@ impl Dashboard {
                             } else { "增强模式手选回读不一致，未同步到本地端口。" };
                         }
                     }
+                    if !self.sample.takeover.tun_active {
+                        self.proxy_note = "增强模式已启用。".into();
+                    }
                     self.accept_snapshot(sample);
-                    self.proxy_note = "增强模式已启用。".into();
                 }
                 Ok(None) => (),
                 Err(note) => {
@@ -1058,24 +1170,22 @@ impl Dashboard {
         self.ticks = (self.ticks + 1) % 10;
         let mut jobs = Vec::new();
         if self.ticks == 1 {
-            if !self.service_busy {
-                jobs.push(self.update(Message::Service(service::Action::Status)));
+            if self.proxy == ProxyLease::Active && self.proxy_check.is_none() {
+                if let Some(port) = self.listener_port() {
+                    let check = Arc::new(());
+                    self.proxy_check = Some(check.clone());
+                    let backend = self.proxy_backend;
+                    jobs.push(Task::perform(async move {
+                        tokio::task::spawn_blocking(move || {
+                            backend.verify_listener(&system_proxy::SystemRunner, port).is_ok()
+                        }).await.unwrap_or(false)
+                    }, move |matches| Message::ProxyReadback(check.clone(), matches)));
+                }
             }
             if self.appearance == Appearance::System {
                 jobs.push(Task::perform(desktop::system_dark(), Message::SystemDark));
             }
         }
-        self.tray.publish(serde_json::json!({
-            "dark": self.dark(), "running": self.listener_running(), "can_start": self.can_start(),
-            "state": self.connection_state(), "listener": if self.file_review_pending() { "配置待审阅".to_owned() } else { self.listener_label() },
-            "scope": if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "仅本地端口" },
-            "system": self.proxy_backend.is_supported() && self.listener_port().is_some(), "mode": self.sample.mode,
-            "preference": self.preference.map(desktop::Preference::label).unwrap_or("读取失败"),
-            "saved_mode": self.saved_mode(), "mode_note": self.mode_note,
-            "can_save_mode": self.can_save_mode(), "can_undo_mode": self.mode_undo.is_some(),
-            "tun_session": self.tun.is_some(),
-            "service": self.service_state, "up": self.sample.traffic.up_bps, "down": self.sample.traffic.down_bps,
-        }).to_string());
         let mut request = self.takeover_inbox.as_ref().and_then(desktop::TakeoverInbox::receive);
         while let Some(key) = request.take().or_else(|| self.tray.actions.try_recv().ok()) {
             let action = match key.as_str() {
@@ -1089,21 +1199,24 @@ impl Dashboard {
                 "save-inherit" => Some(Message::EditMode(ModeEdit::Save(None))),
                 "reload-mode" => Some(Message::EditMode(ModeEdit::Reload)),
                 "undo-mode" => self.mode_undo.map(Message::EditMode),
-                "core" => Some(Message::Listener(!self.listener_running())),
+                "connect" => Some(Message::Listener(true)),
                 "local-port" => Some(Message::LocalOnly),
-                "tun" => {
-                    jobs.push(self.update(Message::Page(Page::Status)));
+                "disconnect" | "tun" | "system-proxy" => {
                     jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
                         iced::window::minimize(id, false), iced::window::gain_focus(id),
                     ])));
-                    Some(Message::RequestTun)
-                }
-                "system-proxy" => {
-                    jobs.push(self.update(Message::Page(Page::Status)));
-                    jobs.push(iced::window::get_latest().and_then(|id| Task::batch([
-                        iced::window::minimize(id, false), iced::window::gain_focus(id),
-                    ])));
-                    Some(Message::SystemProxy(Some(true)))
+                    // A tray request can open a decision, never approve it or
+                    // replace another pending decision on a delayed click.
+                    if self.disconnect_confirm || self.proxy_confirm || self.tun_confirm {
+                        None
+                    } else {
+                        jobs.push(self.update(Message::Page(Page::Status)));
+                        Some(match key.as_str() {
+                            "disconnect" => Message::ReviewDisconnect,
+                            "tun" => Message::RequestTun,
+                            _ => Message::RequestProxy,
+                        })
+                    }
                 }
                 "start" => Some(Message::Service(service::Action::Start)),
                 "stop" => Some(Message::Service(service::Action::Stop)),
@@ -1114,22 +1227,71 @@ impl Dashboard {
                             iced::window::gain_focus(id),
                         ])
                     }));
-                    key.parse::<usize>()
-                        .ok()
-                        .and_then(|i| PAGES.get(i))
-                        .map(|p| Message::Page(p.0))
+                    key.parse::<usize>().ok().and_then(|i| PAGES.get(i)).map(|p| p.0)
+                        .or_else(|| hub::tray_routes().find(|route| route.3 == key).map(|route| route.1))
+                        .map(Message::Page)
                 }
             };
             if let Some(action) = action {
                 jobs.push(self.update(action));
             }
         }
+        // A periodic status query must not consume the slot for a user command.
+        if self.ticks == 1 && !self.service_busy {
+            jobs.push(self.update(Message::Service(service::Action::Status)));
+        }
+        if !self.listener_running() { self.disconnect_confirm = false; }
+        self.publish_tray();
+        if !self.available(self.page) { jobs.push(self.update(Message::Page(self.page))); }
         if let Some(task) = self.refresh_due_feed() { jobs.push(task); }
         Task::batch(jobs)
     }
+    fn publish_tray(&self) {
+        let running = self.listener_running();
+        let state = self.connection_state();
+        let pending = self.disconnect_confirm || self.proxy_confirm || self.tun_confirm;
+        let note = if self.disconnect_confirm { "断开连接待确认，请在主窗口确认或取消。" }
+            else if self.proxy_confirm { "系统代理待确认，请在主窗口确认或取消。" }
+            else if self.tun_confirm { "增强模式待确认，请在主窗口确认或取消。" }
+            else { self.proxy_note.as_str() };
+        let listener = if self.file_review_pending() { "配置待审阅".to_owned() }
+            else if self.pins.blocked() { pins::INVALID.to_owned() }
+            else { self.listener_label() };
+        let pages: Vec<_> = hub::tray_routes().filter(|route| self.available(route.1))
+            .map(|(section, _, label, key)| (section, label, key)).collect();
+        let tun_available = self.tun.is_some() || tun_client::installed();
+        self.tray.publish(serde_json::json!({
+            "dark": self.dark(), "running": running, "state": state, "listener": listener,
+            "can_toggle": !pending && !self.starting && state != "正在连接" && (running || self.can_start()),
+            "scope": self.takeover_scope(), "takeover_note": note, "mode": self.sample.mode,
+            "offers_proxy": self.proxy_backend.is_supported() || self.proxy != ProxyLease::Off,
+            "offers_tun": tun_available,
+            "system-proxy": !pending && self.can_request_proxy(),
+            "tun": !pending && tun_available && self.can_request_tun(),
+            "local-port": !pending && self.can_return_local(),
+            "preference": self.preference.map(desktop::Preference::label).unwrap_or("读取失败"),
+            "saved_mode": self.saved_mode(), "mode_note": self.mode_note,
+            "can_save_mode": !pending && self.can_save_mode(), "can_undo_mode": self.mode_undo.is_some(),
+            "tun_session": self.tun.is_some(), "service": self.service_state,
+            "can_start_service": !pending && !self.service_busy && self.tun.is_none() && self.can_start(),
+            "can_stop_service": !pending && !self.service_busy,
+            "pages": pages, "readings": self.tray_readings(),
+        }).to_string());
+    }
+
+    fn replace_runtime(&mut self, runtime: Arc<ProxyRuntime>) {
+        self.expire_requests();
+        self.runtime = runtime;
+        crate::enable_history(&self.runtime, None);
+    }
+
     fn listener_label(&self) -> String {
+        let scope = if self.sample.takeover.tun_active { "增强模式独立统计" } else { "本地代理统计" };
+        let note = if self.sample.traffic.daily.as_ref().is_some_and(|daily| daily.persisted) {
+            ""
+        } else { " · 仅本次会话" };
         match &*self.listener.state.borrow() {
-            Ok(Some(addr)) => addr.to_string(),
+            Ok(Some(addr)) => format!("{addr} · {scope}{note}"),
             Ok(None) => "已停止".into(),
             Err(e) => format!("监听失败 · {e}"),
         }
@@ -1142,7 +1304,7 @@ impl Dashboard {
     }
 
     fn offline(&self) -> bool {
-        self.tun.is_none() && !self.tun_confirm && !self.starting && !self.service_starting && !self.proxy_on && !self.proxy_confirm
+        self.tun.is_none() && !self.tun_confirm && !self.starting && !self.service_starting && self.proxy == ProxyLease::Off && !self.proxy_confirm
             && !self.listener_running()
     }
 
@@ -1194,6 +1356,32 @@ impl Dashboard {
     fn can_query(&self) -> bool {
         !self.pins.blocked() && !self.query.pending && !self.query.name.trim().is_empty() && !self.reading
             && (self.tun.is_none() || self.sample.takeover.tun_active)
+    }
+
+    fn can_clear_cache(&self) -> bool {
+        !self.query.pending && !self.reading && !self.pins.blocked() && self.sample.dns_cache_entries.is_some_and(|n| n > 0)
+            && (self.tun.is_none() || self.sample.takeover.tun_active)
+    }
+
+    fn clear_cache(&mut self) -> Task<Message> {
+        self.query.invalidate();
+        let revision = self.query.revision;
+        self.query.pending = true;
+        let result = |ok| if ok { "已清空上游缓存，保留 Fake-IP 映射。" } else { "无法确认清空，请检查 DNS 服务。" };
+        if let Some(tun) = &self.tun {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if tun.send(tun_client::Command::Query(String::new(), "clear-upstreams", tx)) {
+                return Task::perform(async move {
+                    result(rx.await.is_ok_and(|reply| reply["upstreams_cleared"] == true)).to_owned()
+                }, move |message| Message::DnsResult(revision, message));
+            }
+            self.query.finish(revision, "增强模式忙，请稍后重试。".into());
+        } else {
+            let cleared = self.runtime.dns().map(|dns| dns.clear_dns_cache()).is_some();
+            self.query.finish(revision, result(cleared).into());
+            self.accept_snapshot(self.runtime.snapshot_v2_typed(false));
+        }
+        Task::none()
     }
 
     fn query_dns(&mut self) -> Task<Message> {
@@ -1370,9 +1558,59 @@ impl Dashboard {
             Message::Tick => return self.tick(),
             Message::Focus(true) => return iced::widget::focus_previous(),
             Message::Focus(false) => return iced::widget::focus_next(),
-            Message::Page(page) => {
+            Message::WindowSize(size) => self.viewport = size,
+            Message::DismissFallback => self.fallback = false,
+            Message::ReviewDisconnect if self.page == Page::Status && !self.starting && self.listener_running() => {
+                self.disconnect_confirm = true;
+            }
+            Message::TrafficWeek(week) => self.traffic_week = week,
+            Message::NodeFilter(filter) => self.node_filter = filter,
+            Message::DiagnosticExport if self.page == Page::Diagnostics => return self.export_diagnostics(),
+            Message::DiagnosticSaved(note) => self.diagnostic_note = note,
+            Message::LiveSearch(value) => self.live_search = value,
+            Message::LiveRoute(route) => self.live_route = route,
+            Message::NodeView(view) => self.node_view = view,
+            Message::NodeSelect(node) => self.selected_node = Some(node),
+            Message::NodeDetails(node) => {
+                let navigate = self.update(Message::Page(Page::Nodes));
+                self.search.clear();
+                self.selected_node = Some(node);
+                return navigate;
+            }
+            Message::RuleRequests(Some(index)) => {
+                let navigate = self.update(Message::Page(Page::Connections));
+                self.rule_filter = Some(index);
+                self.requests.drill(index, &self.sample);
+                return navigate;
+            }
+            Message::RuleRequests(None) => {
+                self.rule_filter = None;
+                return hub::top();
+            }
+            Message::InspectConnection(id) => {
+                let navigate = self.update(Message::Page(Page::Connections));
+                self.requests.show_live();
+                return Task::batch([navigate, self.update(Message::Trace(Some(id)))]);
+            }
+            Message::RuleOffset(offset) => {
+                self.rule_offset = offset;
+                return hub::top();
+            }
+            Message::Page(destination) => {
+                self.disconnect_confirm = false;
+                self.fallback = !self.available(destination) || (destination == Page::Subscriptions
+                    && !self.feeds.open && !self.can_choose_file());
+                let destination = if self.fallback { Page::Status } else { destination };
+                let page = if destination == Page::Subscriptions { Page::Profile } else { destination };
+                self.rule_filter = None;
+                self.live_search.clear();
+                self.live_route = requests::Route::All;
+                self.trace_node = None;
                 if self.page != page {
-                    if self.page == Page::Settings { self.certificate.leave(); }
+                    self.node_filter = hub::NodeFilter::All;
+                    self.rule_offset = 0;
+                    self.selected_node = None;
+                    if matches!(self.page, Page::Settings | Page::Mitm) { self.certificate.leave(); }
                     if self.page == Page::Connections { self.requests.leave(); }
                     if self.page == Page::Profile {
                         self.feeds.leave();
@@ -1381,17 +1619,21 @@ impl Dashboard {
                     }
                     self.rewrite.review = None;
                     if let Some(Draft::Modules(draft)) = &mut self.draft { draft.leave_remote(); }
-                    if page == Page::Profile && !self.reading { self.refresh_session(); }
+                    if matches!(page, Page::Profile | Page::Rewrite) && !self.reading { self.refresh_session(); }
                     self.trace.clear();
                     self.pin_confirm = None;
                     if let Some(draft) = &mut self.dns_draft { draft.masked = dns_private(draft.key); }
                 }
                 self.page = page;
-                if page == Page::Settings && !self.service_busy {
-                    return self.update(Message::Service(service::Action::Status));
-                }
+                let work = match destination {
+                    Page::Settings if !self.service_busy => self.update(Message::Service(service::Action::Status)),
+                    Page::Subscriptions if !self.feeds.open => self.feed_event(feeds::Event::Open),
+                    Page::Profile if self.feeds.open => self.feed_event(feeds::Event::Close),
+                    _ => Task::none(),
+                };
+                return Task::batch([hub::top(), work]);
             }
-            Message::Certificate(event) => return self.certificate.update(event, self.page == Page::Settings),
+            Message::Certificate(event) => return self.certificate.update(event, matches!(self.page, Page::Settings | Page::Mitm)),
             Message::Requests(event) if self.page == Page::Connections => self.request_event(event),
             Message::Feeds(event) => return self.feed_event(event),
             Message::Sync(event) => return self.sync_event(event),
@@ -1405,6 +1647,7 @@ impl Dashboard {
                 self.query.invalidate();
             }
             Message::QueryDns if self.can_query() => return self.query_dns(),
+            Message::ClearCache if self.page == Page::Dns && self.can_clear_cache() => return self.clear_cache(),
             Message::DnsResult(revision, result) => self.query.finish(revision, result),
             Message::Remember(choice) => {
                 self.preference_note = match self.preference.and_then(|old| choice.save(old)) {
@@ -1516,8 +1759,7 @@ impl Dashboard {
                     Ok(next) => {
                         next.runtime.set_routing_mode(self.runtime.routing_mode());
                         self.query.invalidate();
-                        self.expire_requests();
-                        self.runtime = next.runtime;
+                        self.replace_runtime(next.runtime);
                         self.config = next.config;
                         self.settings = next.settings;
                         self.dns_draft = None;
@@ -1541,9 +1783,15 @@ impl Dashboard {
             }
             Message::SystemDark(dark) => self.system_dark = dark,
             Message::LocalOnly => {
-                self.proxy_confirm = false;
-                self.stop_tun();
-                if self.proxy_on { self.drop_system_proxy(); }
+                if self.proxy_confirm || self.tun_confirm {
+                    self.cancel_takeover();
+                }
+                if self.tun.is_some() { self.stop_tun(); }
+                self.drop_system_proxy();
+            }
+            Message::RequestTun | Message::RequestProxy if self.proxy_confirm || self.tun_confirm => {}
+            Message::RequestTun | Message::RequestProxy if self.proxy == ProxyLease::Unconfirmed => {
+                self.proxy_note = "系统代理状态未确认，请先选择仅本地端口重试恢复。".into();
             }
             Message::RequestTun | Message::ConfirmTun if self.tun.is_none() && self.sample.capabilities.health_probes => {
                 self.tun_confirm = false;
@@ -1553,8 +1801,7 @@ impl Dashboard {
                 self.tun_confirm = false;
                 self.proxy_note = self.config.tun_blocker.unwrap().into();
             }
-            Message::RequestTun if self.can_start() && self.tun.is_none() && self.listener_running() && !self.probing => {
-                self.proxy_confirm = false;
+            Message::RequestTun if self.can_request_tun() => {
                 if tun_client::installed() { self.tun_confirm = true; }
                 else { self.proxy_note = "增强模式服务未安装或当前用户无权访问。".into(); }
             }
@@ -1571,10 +1818,8 @@ impl Dashboard {
                     self.proxy_note = error.into();
                     return Task::none();
                 }
-                if self.proxy_on {
-                    self.drop_system_proxy();
-                    if self.proxy_on { return Task::none(); }
-                }
+                self.drop_system_proxy();
+                if self.proxy != ProxyLease::Off { return Task::none(); }
                 let selected = self.runtime.manual_selections().into_iter().collect();
                 match tun_client::Session::connect(&self.config, self.runtime.routing_mode(), selected) {
                     Ok(session) => {
@@ -1587,26 +1832,26 @@ impl Dashboard {
                     Err(_) => self.proxy_note = "无法连接增强模式服务。".into(),
                 }
             }
-            Message::Listener(enable) if self.can_start() || (!enable && self.listener_running()) => {
+            Message::Listener(enable) if !self.starting && enable != self.listener_running() && (!enable || self.can_start()) => {
+                self.disconnect_confirm = false;
                 self.health.reset();
-                if !enable { self.stop_tun(); self.proxy_confirm = false; }
-                if !enable && self.proxy_on {
+                if !enable {
+                    self.stop_tun();
+                    self.proxy_confirm = false;
                     // Never leave the desktop pointing at a closed port.
                     self.drop_system_proxy();
-                    if self.proxy_on { return Task::none(); }
+                    if self.proxy != ProxyLease::Off { return Task::none(); }
                 }
-                if enable && !self.listener_running() {
+                if enable {
                     if let Err(error) = self.pins.check_current() {
                         self.pin_note = error;
-                        if self.page == Page::Settings { self.certificate.leave(); }
-                        self.page = Page::Routing;
-                        return Task::none();
+                        return self.update(Message::Page(Page::Routing));
                     }
                     self.rewrite = SessionRewrite::default();
                     self.expire_requests();
                     self.listener.state.mark_unchanged();
                     self.starting = self.listener.commands.try_send(Some((self.runtime.clone(), self.config.port))).is_ok();
-                } else if !enable {
+                } else {
                     self.rewrite = SessionRewrite::default();
                     self.listener.state.mark_unchanged();
                     if self.listener_running() && self.listener.commands.try_send(None).is_ok() {
@@ -1767,11 +2012,15 @@ impl Dashboard {
             }
             Message::Target(target) => self.target = target,
             Message::Trace(id) => {
-                if self.tun.is_some() && id.is_some() {
-                    self.trace = "当前连接由增强模式服务管理。".into();
+                if let Some(id) = id {
+                    // Never replay an established connection against today's policy.
+                    let connection = self.sample.connections.iter().find(|c| c.id == id);
+                    self.trace_node = connection.and_then(|c| c.chains.first()).cloned();
+                    self.trace = connection.map(requests::live_detail)
+                        .unwrap_or_else(|| "连接已结束，无法读取发生时的路由。".into());
                     return Task::none();
                 }
-                let report = self.runtime.trace_live(
+                let report = self.runtime.trace_live_typed(
                     &self.target,
                     self.target.parse().ok(),
                     None,
@@ -1779,7 +2028,8 @@ impl Dashboard {
                     None,
                     id,
                 );
-                self.trace = serde_json::to_string_pretty(&report).unwrap_or_default();
+                self.trace_node = report.outbound_chain.first().map(|hop| hop.node.clone());
+                self.trace = hub::route_explanation(&report);
             }
             Message::OpenEditor(editor) if self.can_choose_file() && self.offline() => {
                 if let Some(document) = self.managed.clone() {
@@ -1803,7 +2053,7 @@ impl Dashboard {
                 }
             }
             Message::SessionRefresh if self.local_session() && !self.reading => self.refresh_session(),
-            Message::SessionReview if self.local_session() && self.can_choose_file() && self.page == Page::Profile => {
+            Message::SessionReview if self.local_session() && self.can_choose_file() && matches!(self.page, Page::Profile | Page::Rewrite) => {
                 self.refresh_session();
                 let Some(status) = &self.rewrite.status else { return Task::none(); };
                 let generation = status.generation;
@@ -1820,7 +2070,7 @@ impl Dashboard {
             Message::SessionReviewed(result) => {
                 self.reading = false;
                 self.refresh_session();
-                if self.page == Page::Profile && self.local_session() && self.can_choose_file() {
+                if matches!(self.page, Page::Profile | Page::Rewrite) && self.local_session() && self.can_choose_file() {
                     match result {
                         Ok(review) if self.rewrite.status.as_ref().is_some_and(|s| s.generation == review.generation) => {
                             self.rewrite.review = Some(review);
@@ -1831,7 +2081,7 @@ impl Dashboard {
                 }
             }
             Message::SessionCancel => self.rewrite.review = None,
-            Message::SessionConfirm(review) if self.local_session() && self.can_choose_file() && self.page == Page::Profile
+            Message::SessionConfirm(review) if self.local_session() && self.can_choose_file() && matches!(self.page, Page::Profile | Page::Rewrite)
                 && self.rewrite.review.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &review)) => {
                 self.rewrite.review = None;
                 self.rewrite.note = "正在加载本次重写…";
@@ -2356,12 +2606,17 @@ impl Dashboard {
             }
             Message::ProbeUrl(url) => self.probe_url = url,
             Message::ExitUrl(url) => self.exit_url = url,
-            Message::Probe(node) if self.tun.is_none() && !self.tun_confirm && !self.probing && !self.reading
-                && !self.pins.blocked() && self.pin_confirm.is_none() => {
+            Message::Probe(node) if self.can_probe_node() => {
                 self.probing = true;
-                let nodes: Vec<_> = node
-                    .map(|n| vec![n])
-                    .unwrap_or_else(|| self.sample.nodes.keys().cloned().collect());
+                let nodes: Vec<_> = match (node, self.measurement_group()) {
+                    (Some(name), _) => vec![name],
+                    (None, Some(group)) => {
+                        let mut seen = std::collections::BTreeSet::new();
+                        group.all.iter().filter_map(|member| self.member_node(member))
+                            .filter(|node| seen.insert(node.name.as_str())).map(|node| node.name.clone()).collect()
+                    }
+                    (None, None) => self.sample.nodes.keys().cloned().collect(),
+                };
                 self.routing_note = format!("正在测量 {} 个节点…", nodes.len());
                 let (runtime, url, exit) = (
                     self.runtime.clone(),
@@ -2407,26 +2662,32 @@ impl Dashboard {
                 self.service_busy = false;
                 self.service_starting = false;
             }
-            Message::SystemProxy(Some(true)) if self.can_start() && !self.proxy_on => {
-                if !self.proxy_backend.is_supported() {
-                    self.proxy_note = "当前桌面不支持系统代理。".into();
+            Message::RequestProxy if self.can_request_proxy() => self.proxy_confirm = true,
+            Message::RequestProxy if self.proxy == ProxyLease::Off => {
+                self.proxy_note = if !self.proxy_backend.is_supported() {
+                    "当前桌面不支持系统代理。"
                 } else if self.listener_port().is_none() {
-                    self.proxy_note = "系统代理要求监听 127.0.0.1。".into();
+                    "系统代理要求监听 127.0.0.1。"
                 } else {
-                    self.tun_confirm = false;
-                    self.proxy_confirm = true;
-                }
+                    "请先完成当前操作，再请求系统代理。"
+                }.into();
             }
-            Message::SystemProxy(None) if self.proxy_confirm && self.can_start() => {
+            Message::ConfirmProxy if self.proxy_confirm && self.can_start() => {
                 self.proxy_confirm = false;
                 self.stop_tun();
                 self.enable_system_proxy();
             }
-            Message::SystemProxy(Some(false)) if self.proxy_on => {
-                self.expire_requests();
-                self.drop_system_proxy();
+            Message::CancelTakeover if self.disconnect_confirm => self.disconnect_confirm = false,
+            Message::CancelTakeover if self.proxy_confirm || self.tun_confirm => self.cancel_takeover(),
+            Message::ProxyReadback(check, matches) if self.proxy_check.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, &check)) => {
+                self.proxy_check = None;
+                if !matches {
+                    self.proxy = ProxyLease::Unconfirmed;
+                    self.tun_confirm = false;
+                    self.proxy_note = "无法确认桌面代理仍指向本地端口。请检查系统设置，选择仅本地端口重试恢复。".into();
+                    self.publish_takeover();
+                }
             }
-            Message::SystemProxyCancel => { self.proxy_confirm = false; self.tun_confirm = false; }
             Message::Quit => {
                 self.stop_tun();
                 self.drop_system_proxy();
@@ -2437,96 +2698,10 @@ impl Dashboard {
         Task::none()
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let command = container(
-            row![
-                column![
-                    ui::command_label("LOCAL PROXY"),
-                    title("ClashNext", 21).color(ui::COMMAND_INK)
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                text(self.sample.engine.as_str())
-                    .size(13)
-                    .color(ui::COMMAND_INK)
-            ]
-            .align_y(iced::Alignment::Center),
-        )
-        .width(Length::Fill)
-        .center_y(58)
-        .padding([6, 18])
-        .style(ui::command);
-
-        // Keep tray and screenshot indices independent of the visual order.
-        let mut nav = column![].spacing(6).padding(10).width(180);
-        for (index, group) in [
-            (0, "RUN / 运行"),
-            (2, ""),
-            (1, "ROUTING / 路由"),
-            (3, "PROFILES / 配置"),
-            (4, "TOOLS / 工具"),
-            (5, ""),
-        ] {
-            let (page, english, chinese) = PAGES[index];
-            if !group.is_empty() {
-                nav = nav.push(ui::command_label(group));
-            }
-            nav = nav.push(ui::destination(
-                english,
-                chinese,
-                self.page == page,
-                Message::Page(page),
-            ));
-        }
-        let rail = container(scrollable(nav))
-            .width(184)
-            .height(Length::Fill)
-            .style(ui::command);
-        let (_, english, chinese) = PAGES
-            .iter()
-            .find(|(page, _, _)| *page == self.page)
-            .unwrap();
-        let page = match self.page {
-            Page::Status => self.status(),
-            Page::Routing => self.routing(),
-            Page::Connections => self.connections(),
-            Page::Profile => self.profile(),
-            Page::Settings => self.service(),
-            Page::Advanced => self.advanced(),
-        };
-        let body = scrollable(
-            column![heading(english, chinese, 32), page]
-                .spacing(16)
-                .padding(20),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let traffic = &self.sample.traffic;
-        let scope = if self.sample.takeover.tun_active { "增强模式" } else if self.proxy_on { "系统代理" } else { "本地端口" };
-        let toolbar = row![
-            self.mode_controls(),
-            action("工具", Tone::Panel, Some(Message::Page(Page::Advanced))),
-            text(format!(
-                "{} │ {}\n↑ {} B/s  ↓ {} B/s",
-                self.connection_state(), scope, traffic.up_bps, traffic.down_bps
-            ))
-            .size(13)
-            .width(Length::Fill),
-            self.theme_controls(),
-        ]
-        .spacing(8)
-        .padding([6, 10])
-        .align_y(iced::Alignment::Center);
-        let toolbar = container(toolbar).width(Length::Fill).style(ui::command);
-        container(column![command, row![rail, body].height(Length::Fill), toolbar])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(ui::surface)
-            .into()
-    }
-
     fn connection_state(&self) -> &'static str {
+        if self.starting && matches!(self.listener.state.has_changed(), Ok(false)) {
+            return if self.listener_running() { "正在断开" } else { "正在连接" };
+        }
         if self.tun.is_some() && !self.sample.takeover.tun_active { return "正在连接"; }
         match &*self.listener.state.borrow() {
             Ok(Some(_)) => "已连接",
@@ -2535,173 +2710,23 @@ impl Dashboard {
         }
     }
 
-    fn status(&self) -> Column<'_, Message> {
-        let s = &self.sample;
-        let traffic = &s.traffic;
-        let running = self.listener_running();
-        let failed = self.listener.state.borrow().is_err();
-        let state = self.connection_state();
-        let mode = s.mode.to_ascii_uppercase();
-        let route_summary = s
-            .connections
-            .iter()
-            .max_by_key(|c| c.started_unix_ms)
-            .filter(|c| !c.chains.is_empty())
-            .map(|c| format!("最近活动连接的路由 / {}", c.chains.join(" → ")))
-            .unwrap_or_else(|| "有活动连接时将在此显示最近的路由。".to_owned());
-        let core = panel(column![
-            row![
-                column![
-                    heading("RUNTIME", state, 28),
-                    caption(self.listener_label())
-                ]
-                .spacing(6)
-                .width(Length::Fill),
-                action(
-                    if running {
-                        "断开"
-                    } else if failed {
-                        "重试"
-                    } else {
-                        "连接"
-                    },
-                    Tone::Primary,
-                    (running || self.can_start()).then_some(Message::Listener(!running))
-                )
-            ]
-            .spacing(12)
-            .align_y(iced::Alignment::Center),
-            record(
-                row![
-                    column![caption("路由模式"), figure(mode).size(26)]
-                        .width(Length::FillPortion(2)),
-                    column![
-                        caption("活动连接"),
-                        figure(s.counts.active_connections.to_string()).size(26)
-                    ]
-                    .width(Length::Fill),
-                    column![caption("规则"), figure(s.rule_count.to_string()).size(26)]
-                        .width(Length::Fill),
-                ]
-                .spacing(10)
-            ),
-            caption(format!("已保存 / {}   {}", self.saved_mode(), self.mode_note)),
-            column![].push_maybe(self.pins.blocked().then(|| row![
-                caption(pins::INVALID).width(Length::Fill),
-                action("处理手选", Tone::Primary, Some(Message::Page(Page::Routing))),
-            ].spacing(8))),
-            caption(route_summary),
-        ]);
-
-        let flow = panel(column![
-            heading("THROUGHPUT", "实时速率", 20),
-            figure(format!(
-                "↑ {} B/s / ↓ {} B/s",
-                traffic.up_bps, traffic.down_bps
-            ))
-            .size(24),
-            if traffic.history.len() < 2 {
-                empty("有足够的采样后将在此显示速率。")
-            } else {
-                record(
-                    column![
-                        caption("上传"),
-                        figure(spark(traffic.history.iter().map(|p| p.up_bps))),
-                        caption("下载"),
-                        figure(spark(traffic.history.iter().map(|p| p.down_bps))),
-                    ]
-                    .spacing(4),
-                )
-            },
-            caption(format!(
-                "已上传 {} B / 已下载 {} B",
-                traffic.bytes_uploaded, traffic.bytes_downloaded
-            ))
-        ]);
-        let takeover = self.takeover_panel();
-
-        let mut route = column![
-            heading("POLICY GROUPS", "快捷策略组", 20),
-            caption(format!(
-                "CNRB 映像 {} B",
-                self.runtime.rules().as_cnrb_bytes().len()
-            )),
-        ]
-        .spacing(8);
-        for group in s
-            .group_order
-            .iter()
-            .filter_map(|name| s.groups.get(name))
-            .take(3)
-        {
-            route = route.push(record(text(format!("{}  →  {}", group.name, group.now))));
-        }
-        if s.group_order.is_empty() {
-            route = route.push(empty("加载包含策略组的配置后将在此显示当前选择。"));
-        }
-        route = route.push(action(
-            "查看策略组 →",
-            Tone::Panel,
-            Some(Message::Page(Page::Routing)),
-        ));
-
-        let latest = s
-            .nodes
-            .values()
-            .filter_map(|node| node.exit_observation.as_ref().map(|obs| (node, obs)))
-            .max_by_key(|(_, obs)| obs.observed_unix_ms);
-        let exit = panel(column![
-            heading("OBSERVED EXIT", "最近观测出口", 20),
-            if let Some((node, obs)) = latest {
-                record(
-                    column![
-                        figure(obs.exit_ip.as_str()),
-                        caption(format!(
-                            "{} / ASN {}",
-                            node.name,
-                            obs.asn.as_deref().unwrap_or("未知")
-                        ))
-                    ]
-                    .spacing(4),
-                )
-            } else {
-                empty("测量节点出口后将在此显示观测结果。")
-            }
-        ]);
-        column![
-            core,
-            row![
-                container(flow).width(Length::FillPortion(3)),
-                container(takeover).width(Length::FillPortion(2))
-            ]
-            .spacing(12),
-            row![
-                container(panel(route)).width(Length::FillPortion(3)),
-                container(exit).width(Length::FillPortion(2))
-            ]
-            .spacing(12),
-        ]
-        .spacing(12)
-    }
-
     fn listener_running(&self) -> bool {
         matches!(&*self.listener.state.borrow(), Ok(Some(_)))
     }
 
-    fn mode_controls(&self) -> Element<'_, Message> {
-        let s = &self.sample;
+    fn mode_controls(&self, dock: bool) -> Element<'_, Message> {
         let ready = self.can_save_mode();
         let mode = |label, key, choice| {
             let message = if self.tun.is_some() { Message::TemporaryMode(choice) }
                 else { Message::EditMode(ModeEdit::Save(Some(choice))) };
-            action(label, Tone::PanelChoice(s.mode == key), ready.then_some(message))
+            ui::segment(label, self.sample.mode == key, ready.then_some(message), dock)
         };
         row![
             mode("规则", "rule", RoutingMode::Rule),
             mode("全局", "global", RoutingMode::Global),
             mode("直连", "direct", RoutingMode::Direct)
         ]
-        .spacing(4)
+        .spacing(if dock { 0 } else { 4 })
         .into()
     }
 
@@ -2751,7 +2776,7 @@ impl Dashboard {
             heading("ROUTING MODE", "路由模式", 20),
             caption(format!("当前 / {}   已保存 / {}", s.mode, self.saved_mode())),
             caption(if self.tun.is_some() { "临时切换" } else { "保存并应用" }),
-            self.mode_controls(),
+            self.mode_controls(false),
         ].spacing(10);
         let save = |label: &'static str, mode| action(label, Tone::Panel,
             ready.then_some(Message::EditMode(ModeEdit::Save(mode))));
@@ -2768,23 +2793,26 @@ impl Dashboard {
             action("撤销", Tone::Panel, self.mode_undo.filter(|_| ready).map(Message::EditMode)),
         ].spacing(6));
         if !self.mode_note.is_empty() { groups = groups.push(caption(self.mode_note)); }
-        groups = groups.push(heading("POLICY GROUPS", "策略组", 20))
-            .push(self.pin_actions(&self.pins, false));
+        let tools = groups.push(heading("POLICY GROUPS", "策略组", 20));
+        let mut groups = column![self.pin_actions(&self.pins, false)].spacing(10);
         if s.group_order.is_empty() {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
         }
         for group in s.group_order.iter().filter_map(|name| s.groups.get(name)) {
-            let summary = format!("{} / {} → {}", group.name, group.kind, group.now);
+            let summary = format!("{} / {} │ {} 个 → {}", group.name, group.kind, group.all.len(), group.now);
+            let expanded = self.expanded_group.as_deref() == Some(group.name.as_str());
             if group.kind != "select" {
-                groups = groups.push(record(text(summary)));
+                groups = groups.push(record(row![hub::policy_key(&group.name), text(summary).width(Length::Fill),
+                    action(if expanded { "收起成员" } else { "查看成员" }, Tone::PanelChoice(expanded),
+                        Some(Message::ToggleGroup(group.name.clone())))].spacing(8).align_y(iced::Alignment::Center)));
                 continue;
             }
-            let expanded = self.expanded_group.as_deref() == Some(group.name.as_str());
             let saved = self.pins.saved().and_then(|map| map.get(&group.name));
             let save = ready && self.pins.persistent() && saved != Some(&group.now);
             groups = groups.push(record(
                 row![
-                    column![text(summary), caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))]
+                    column![row![hub::policy_key(&group.name), text(summary)].spacing(6).align_y(iced::Alignment::Center),
+                        caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))]
                         .spacing(4).width(Length::Fill),
                     action("保存当前组", Tone::Panel, save.then(|| Message::EditPins(
                         PinEdit::Save(group.name.clone(), group.now.clone())))),
@@ -2820,9 +2848,34 @@ impl Dashboard {
             }
         }
 
-        let can_probe = self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
-            && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading;
-        let probe_all = (can_probe && !s.nodes.is_empty()).then_some(Message::Probe(None));
+        self.policy_columns(self.policy_pane("groups", tools, groups), self.measurements())
+    }
+
+    fn measurement_group(&self) -> Option<&cn_client::GroupSnapshotV2> {
+        if self.page != Page::Routing { return None; }
+        self.expanded_group.as_ref().and_then(|name| self.sample.groups.get(name))
+    }
+
+    // This is a current policy preview. Never use it for historical requests.
+    fn member_node<'a>(&'a self, mut member: &'a str) -> Option<&'a cn_client::RuntimeNodeSnapshotV2> {
+        for _ in 0..=self.sample.groups.len().min(32) {
+            if let Some(node) = self.sample.nodes.get(member) { return Some(node); }
+            member = self.sample.groups.get(member)?.now.as_str();
+        }
+        None
+    }
+
+    fn can_probe_node(&self) -> bool {
+        self.tun.is_none() && !self.tun_confirm && !self.probing && !self.probe_url.is_empty()
+            && !self.pins.blocked() && self.pin_confirm.is_none() && !self.reading
+    }
+
+    fn measurements(&self) -> Element<'_, Message> {
+        let s = &self.sample;
+        let can_probe = self.can_probe_node();
+        let group = self.measurement_group();
+        let can_test = group.map_or(!s.nodes.is_empty(), |g| g.all.iter().any(|m| self.member_node(m).is_some()));
+        let probe_all = (can_probe && can_test).then_some(Message::Probe(None));
         let mut measurements = column![
             heading("NODE MEASUREMENTS", "节点测量", 20),
             caption("测速地址（HTTP 或 HTTPS）"),
@@ -2832,7 +2885,7 @@ impl Dashboard {
             ),
             caption("出口观测地址（可选）"),
             input("出口观测地址", &self.exit_url).on_input(Message::ExitUrl),
-            action("全部测速", Tone::Panel, probe_all),
+            action(if group.is_some() { "测试本组" } else { "全部测速" }, Tone::Panel, probe_all),
             caption("搜索节点名称或协议"),
             row![
                 input("节点名称或协议", &self.search).on_input(Message::Search),
@@ -2853,17 +2906,23 @@ impl Dashboard {
         if !self.routing_note.is_empty() {
             measurements = measurements.push(caption(&self.routing_note));
         }
+        if let Some(g) = group {
+            measurements = measurements.push(title(format!("{} │ 当前 {}", g.name, g.now), 15));
+        }
+        let tools = measurements;
+        let mut measurements = column![].spacing(8);
         let query = self.search.to_lowercase();
-        let mut nodes: Vec<_> = s
-            .nodes
-            .values()
-            .filter(|node| {
-                node.name.to_lowercase().contains(&query)
-                    || node.protocol.to_lowercase().contains(&query)
-            })
-            .collect();
+        let mut nodes: Vec<_> = if let Some(g) = group {
+            g.all.iter().map(|m| (m.as_str(), self.member_node(m))).collect()
+        } else {
+            s.nodes.values().map(|n| (n.name.as_str(), Some(n))).collect()
+        };
+        if !query.is_empty() {
+            nodes.retain(|(member, node)| member.to_lowercase().contains(&query) || node.is_some_and(|node|
+                node.name.to_lowercase().contains(&query) || node.protocol.to_lowercase().contains(&query)));
+        }
         if self.sort {
-            nodes.sort_by_key(|node| node.probe_rtt_ms.unwrap_or(u64::MAX));
+            nodes.sort_by_key(|(_, node)| node.and_then(|n| n.probe_rtt_ms).unwrap_or(u64::MAX));
         }
         if nodes.is_empty() {
             measurements = measurements.push(empty(if s.nodes.is_empty() {
@@ -2872,45 +2931,47 @@ impl Dashboard {
                 "没有匹配的节点，请尝试其他关键字。"
             }));
         }
-        for node in nodes {
-            let exit = node
-                .exit_observation
-                .as_ref()
-                .map(|obs| {
-                    format!(
-                        "{} / {} / {} / {} ms UTC",
-                        obs.exit_ip,
-                        obs.country_code.as_deref().unwrap_or("—"),
-                        obs.asn.as_deref().unwrap_or("—"),
-                        obs.observed_unix_ms
-                    )
-                })
-                .unwrap_or_else(|| "尚无观测".into());
+        for (member, node) in nodes {
+            let mut controls = column![].spacing(4);
+            if let Some(g) = group {
+                if g.now == member {
+                    controls = controls.push(title("当前", 14));
+                } else if g.kind == "select" {
+                    controls = controls.push(action("选用", Tone::Panel,
+                        self.can_save_mode().then(|| Message::Select(g.name.clone(), member.to_owned()))));
+                }
+            }
+            let Some(node) = node else {
+                measurements = measurements.push(record(row![title(member, 15).width(Length::Fill), controls]));
+                continue;
+            };
+            let exit = hub::exit_label(node, s.sampled_unix_ms);
+            let name = if member == node.name { std::borrow::Cow::Borrowed(member) }
+                else { std::borrow::Cow::Owned(format!("{member} › {}", node.name)) };
             measurements = measurements.push(record(
                 row![
                     column![
-                        title(format!("{} / {}", node.name, node.protocol), 15),
+                        title(name, 15),
+                        hub::node_tags(node, s.sampled_unix_ms),
                         caption(format!(
-                            "握手 {} / 端到端 {} / EWMA {}",
+                            "握手 {} / 端到端 {} / EWMA RTT {}",
                             ms(node.handshake_rtt_ms),
                             ms(node.probe_rtt_ms),
                             ms(node.ewma_rtt_ms)
                         )),
+                        hub::reliability_label(node),
                         caption(format!("出口 {exit}")),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
-                    action(
-                        "测量",
-                        Tone::Panel,
-                        can_probe.then(|| Message::Probe(Some(node.name.clone())))
-                    ),
+                    controls.push(action("测量", Tone::Panel, can_probe.then(|| Message::Probe(Some(node.name.clone())))))
+                        .push(action("详情", Tone::Panel, Some(Message::NodeDetails(node.name.clone())))),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
             ));
         }
-        column![panel(groups), panel(measurements)].spacing(12)
+        self.policy_pane("measurements", tools, measurements)
     }
 
     fn live_connections(&self) -> Column<'_, Message> {
@@ -2919,10 +2980,20 @@ impl Dashboard {
             caption("已有连接沿用建立时出口")
         ]
         .spacing(8);
-        if self.sample.connections.is_empty() {
-            sessions = sessions.push(empty("有活动连接时将在此显示连接记录。"));
+        let mut filters = row![input("域名、规则或节点", &self.live_search).on_input(Message::LiveSearch)].spacing(6);
+        for (label, route) in requests::ROUTES {
+            filters = filters.push(ui::press(title(label, 13), Tone::PanelChoice(self.live_route == route),
+                Some(Message::LiveRoute(route)), Length::Shrink, 38));
         }
-        for c in &self.sample.connections {
+        sessions = sessions.push(filters);
+        let query = self.live_search.to_lowercase();
+        let mut live = self.sample.connections.iter().filter(|c| self.live_route.matches(c, &query, self.rule_filter))
+            .collect::<Vec<_>>();
+        live.sort_unstable_by_key(|c| std::cmp::Reverse((c.started_unix_ms, c.id)));
+        if live.is_empty() {
+            sessions = sessions.push(empty("当前没有匹配的活动连接。"));
+        }
+        for c in live {
             sessions = sessions.push(record(
                 row![
                     column![
@@ -2934,7 +3005,9 @@ impl Dashboard {
                             "#{} / ↑ {} B/s / ↓ {} B/s",
                             c.id, c.upload_bps, c.download_bps
                         )),
-                        caption(format!("{}  →  {}", c.rule, c.chains.join(" → "))),
+                        hub::live_tag(c),
+                        caption(requests::route_line(c)),
+                        caption(requests::outcome_line(c)),
                     ]
                     .spacing(4)
                     .width(Length::Fill),
@@ -2944,19 +3017,14 @@ impl Dashboard {
                 .align_y(iced::Alignment::Center),
             ));
         }
-        column![row![
-            container(panel(sessions)).width(Length::FillPortion(3)),
-            container(panel(column![
+        self.pair("sessions", panel(sessions), "route-details", panel(column![
                 heading("ROUTE DETAILS", "路由详情", 20),
                 if self.trace.is_empty() {
                     empty("选择活动连接以查看路由详情。")
                 } else {
                     record(mono(&self.trace))
                 }
-            ]))
-            .width(Length::FillPortion(2)),
-        ]
-        .spacing(12)]
+            ].push(self.trace_path())), self.viewport.height - 250.0)
     }
 
     fn draft_settings(&self) -> Element<'_, Message> {
@@ -3404,7 +3472,6 @@ impl Dashboard {
                     .map(|ip| ip.to_string()),
             });
         let trace = (!self.target.is_empty()).then_some(Message::Trace(None));
-        let check = (!self.checking && !self.path.is_empty()).then_some(Message::Doctor);
         column![
             panel(column![
                 heading("ROUTE SIMULATION", "路由模拟", 20),
@@ -3419,10 +3486,18 @@ impl Dashboard {
                 } else {
                     record(mono(&self.trace))
                 },
+                self.trace_path(),
                 record(caption(format!("本地 Fake-IP 映射 / {}", mapping.as_deref().unwrap_or("无匹配")))),
             ]),
             self.query_panel(),
-            panel(column![
+            self.doctor_panel(),
+        ]
+        .spacing(12)
+    }
+
+    fn doctor_panel(&self) -> Element<'_, Message> {
+        let check = (!self.checking && !self.path.is_empty()).then_some(Message::Doctor);
+        panel(column![
                 heading("PROFILE CHECK", "配置体检", 20),
                 caption("本地配置文件路径"),
                 ui::with_submit(
@@ -3442,28 +3517,29 @@ impl Dashboard {
                 } else {
                     record(mono(&self.doctor))
                 },
-            ]),
-        ]
-        .spacing(12)
+            ])
     }
 
     fn takeover_panel(&self) -> Element<'_, Message> {
-        let supported = self.proxy_backend.is_supported();
         let busy = self.proxy_confirm || self.tun_confirm;
+        let active = self.takeover_scope();
         let local = action(
             "仅本地端口",
-            Tone::PanelChoice(!self.proxy_on && self.tun.is_none()),
-            ((self.proxy_on || self.tun.is_some()) && !busy).then_some(Message::LocalOnly),
+            Tone::PanelChoice(active == "仅本地端口"),
+            (self.can_return_local() && !busy).then_some(Message::LocalOnly),
         );
         let system = action(
             "系统代理",
-            Tone::PanelChoice(self.proxy_on),
-            (supported && !self.proxy_on && !busy && self.can_start() && self.listener_port().is_some())
-                .then_some(Message::SystemProxy(Some(true))),
+            Tone::PanelChoice(active == "系统代理"),
+            self.can_request_proxy().then_some(Message::RequestProxy),
         );
-        let scope = if self.sample.takeover.tun_active {
+        let scope = if self.proxy == ProxyLease::Unconfirmed {
+            "系统代理未确认。请检查桌面设置，选择仅本地端口重试恢复。"
+        } else if !self.listener_running() {
+            "本地端口未在监听，当前未接管。"
+        } else if self.sample.takeover.tun_active {
             "当前用户 / IPv4 + IPv6 / TUN。系统服务通过 IPC 代查的 DNS 不在接管范围内。"
-        } else if self.proxy_on {
+        } else if self.proxy == ProxyLease::Active {
             "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
         } else {
             "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。"
@@ -3472,18 +3548,19 @@ impl Dashboard {
             heading("TAKEOVER", "接管方式", 20),
             row![local, system].spacing(8),
             caption(scope),
+            caption("仅本地端口 │ 只转发手动填入监听地址的应用。系统代理 │ 仅支持桌面代理设置的应用，确认后生效。"),
             caption(format!("TUN {} / DNS {} / 偏好：{}（不自动启用）", enabled(self.sample.takeover.tun_active),
                 enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
         if tun_client::installed() {
-            body = body.push(action("增强模式", Tone::PanelChoice(self.sample.takeover.tun_active),
-                (!busy && self.tun.is_none() && self.can_start() && self.listener_running() && !self.probing)
-                    .then_some(Message::RequestTun)));
+            body = body.push(action("增强模式", Tone::PanelChoice(active == "增强模式"),
+                self.can_request_tun().then_some(Message::RequestTun)))
+                .push(caption("范围：当前用户 IPv4、IPv6 和直接发送的 DNS；系统服务代查不在范围内。确认后会先恢复系统代理。"));
         }
         if self.tun_confirm {
             body = body.push(caption(format!("将当前配置交给本机服务，MTU {}。接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。", self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
                 .push(row![action("确认启用", Tone::Panel, Some(Message::ConfirmTun)),
-                    action("取消", Tone::Panel, Some(Message::SystemProxyCancel))].spacing(8));
+                    action("取消", Tone::Panel, Some(Message::CancelTakeover))].spacing(8));
         }
         if self.proxy_confirm {
             body = body.push(caption(
@@ -3491,31 +3568,27 @@ impl Dashboard {
             ));
             body = body.push(
                 row![
-                    action("确认启用", Tone::Panel, self.can_start().then_some(Message::SystemProxy(None))),
-                    action("取消", Tone::Panel, Some(Message::SystemProxyCancel)),
+                    action("确认启用", Tone::Panel, self.can_start().then_some(Message::ConfirmProxy)),
+                    action("取消", Tone::Panel, Some(Message::CancelTakeover)),
                 ]
                 .spacing(8),
             );
         }
-        if !self.proxy_note.is_empty() {
+        if !busy && !self.proxy_note.is_empty() {
             body = body.push(caption(self.proxy_note.as_str()));
         }
         panel(body).into()
     }
-    fn theme_controls(&self) -> Element<'_, Message> {
+    fn theme_controls(&self, dock: bool) -> Element<'_, Message> {
         let theme = |label, choice| {
-            action(
-                label,
-                Tone::PanelChoice(self.appearance == choice),
-                Some(Message::Theme(choice)),
-            )
+            ui::segment(label, self.appearance == choice, Some(Message::Theme(choice)), dock)
         };
         row![
-            theme("跟随系统", Appearance::System),
             theme("浅色", Appearance::Light),
-            theme("深色", Appearance::Dark)
+            theme("深色", Appearance::Dark),
+            theme("跟随系统", Appearance::System)
         ]
-        .spacing(4)
+        .spacing(if dock { 0 } else { 4 })
         .into()
     }
 
@@ -3652,7 +3725,7 @@ impl Dashboard {
         column![
             panel(column![
                 heading("APPEARANCE", "外观", 20),
-                self.theme_controls(),
+                self.theme_controls(false),
                 caption(self.appearance_note),
             ]),
             self.takeover_panel(),
@@ -3691,25 +3764,37 @@ impl Dashboard {
 }
 
 /// Recover a lease left by a crash, then describe the backend for the settings page.
-fn startup_proxy_note(backend: system_proxy::Backend) -> String {
+fn startup_proxy(backend: system_proxy::Backend) -> (ProxyLease, String) {
     let recovered = system_proxy::default_journal()
         .and_then(|journal| system_proxy::release(&system_proxy::SystemRunner, &journal));
-    match recovered {
+    let note = match recovered {
         Ok(system_proxy::Release::Restored) => "上次未正常退出，已恢复原来的系统代理设置。".into(),
         Ok(system_proxy::Release::Skipped) => {
             "上次未正常退出；期间系统代理被修改过，已保留当前设置。".into()
         }
-        Err(e) => format!("恢复上次的系统代理设置失败：{e}"),
+        Err(e) => return (ProxyLease::Unconfirmed, format!("恢复上次的系统代理设置失败：{e}")),
         Ok(system_proxy::Release::Clean) if backend.is_supported() => String::new(),
         Ok(system_proxy::Release::Clean) => {
             "当前桌面不支持系统代理接管（需要 GNOME 或 KDE Plasma）。".into()
         }
-    }
+    };
+    (ProxyLease::Off, note)
 }
 
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[test]
+    fn takeover_requires_a_live_listener_and_confirmed_lease_or_worker() {
+        assert_eq!(ProxyLease::Active.scope(false, None), "未接管");
+        assert_eq!(ProxyLease::Off.scope(false, Some(true)), "未接管");
+        assert_eq!(ProxyLease::Off.scope(true, None), "仅本地端口");
+        assert_eq!(ProxyLease::Off.scope(true, Some(false)), "等待增强模式回读");
+        assert_eq!(ProxyLease::Off.scope(true, Some(true)), "增强模式");
+        assert_eq!(ProxyLease::Active.scope(true, None), "系统代理");
+        assert_eq!(ProxyLease::Unconfirmed.scope(true, None), "系统代理未确认");
+    }
 
     #[test]
     fn dns_input_debug_never_prints_private_endpoints() {
@@ -3996,12 +4081,14 @@ fn subscriptions() -> iced::Subscription<Message> {
         iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
         iced::window::close_requests().map(|_| Message::Quit),
         iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowSize(size)),
             iced::Event::Window(iced::window::Event::Focused) => Some(Message::Feeds(feeds::Event::Focus(true))),
             iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Feeds(feeds::Event::Focus(false))),
             _ => None,
         }),
         iced::keyboard::on_key_press(|key, modifiers| match key {
             Key::Named(Named::Tab) => Some(Message::Focus(modifiers.shift())),
+            Key::Named(Named::Escape) => Some(Message::CancelTakeover),
             Key::Character(key) if modifiers.alt() => key
                 .parse::<usize>()
                 .ok()
@@ -4048,5 +4135,5 @@ fn mono<'a>(value: impl Into<std::borrow::Cow<'a, str>>) -> iced::widget::Text<'
 fn ms(sample: Option<u64>) -> String {
     sample
         .map(|ms| format!("{ms} ms"))
-        .unwrap_or_else(|| "未测量".into())
+        .unwrap_or_else(|| "未采样".into())
 }

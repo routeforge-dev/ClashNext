@@ -16,18 +16,148 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / '.github/scripts'))
 import android_inspect as fixture
 
 
-def capture(name, dark):
+def capture(name, dark, publish=True):
     colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
+    if name.startswith('home-'):
+        colors.append((214, 209, 25) if dark else (229, 223, 25))
     for _ in range(10):
         png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
         with Image.open(io.BytesIO(png)) as image:
-            histogram = {rgb: count for count, rgb in image.convert('RGB').getcolors(image.width * image.height)}
+            frame = image.convert('RGB')
+            histogram = {rgb: count for count, rgb in frame.getcolors(image.width * image.height)}
         if all(histogram.get(rgb, 0) > 10000 for rgb in colors):
-            fixture.OUTPUT.mkdir(exist_ok=True)
-            (fixture.OUTPUT / f'{name}.png').write_bytes(png)
+            if name.startswith('home-'):
+                # The command strip and each of the six data underlines must be on the first screen.
+                series = ('5A8CFF', '2EC4C9', 'C9A86A', 'E64A8C', 'FF8A2A', '9B6BFF') if dark else (
+                    '3E7BFA', '1A9A9F', 'A88540', 'D2367A', 'D9701A', '8457F0')
+                missing = [color for color in ('FF00F0', '00FFA2', *series)
+                           if histogram.get(tuple(bytes.fromhex(color)), 0) < 250]
+                if missing:
+                    raise RuntimeError(f'Missing command strip or shortcut series on {name}: {missing}')
+                # A matching chart elsewhere must not mask swapped or missing tile underlines.
+                tiles = ('策略组', '活跃连接', '规则', '今日 DNS', '节点', '订阅')
+                nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+                for tile, color in zip(tiles, series):
+                    node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
+                    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+                    strip = frame.crop((left, max(top, bottom - 10), right, bottom))
+                    pixels = {rgb: count for count, rgb in strip.getcolors(strip.width * strip.height)}
+                    if pixels.get(tuple(bytes.fromhex(color)), 0) < (right - left) * 3:
+                        raise RuntimeError(f'Missing {color} underline on {tile} in {name}')
+            if publish:
+                fixture.OUTPUT.mkdir(exist_ok=True)
+                (fixture.OUTPUT / f'{name}.png').write_bytes(png)
             return
         time.sleep(.5)
     raise RuntimeError(f'Missing v4 surfaces for {name}')
+
+
+def check_vpn_notification(mode, *, open_home=False):
+    # Inspect what SystemUI actually displays, not the submitted foreground service request.
+    fixture.adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+    try:
+        notice = fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
+                              all(part in fixture.label(n) for part in ('系统 VPN', '已连接', mode)),
+                              'VPN notification with live mode ' + mode)
+        if open_home:
+            fixture.tap(notice)
+    finally:
+        fixture.adb('shell', 'cmd', 'statusbar', 'collapse')
+    if open_home:
+        fixture.app('便携终端')
+        fixture.app('VPN 已连接')
+    print('VPN notification: SystemUI read back ' + mode, flush=True)
+
+
+def exercise_live_tile():
+    # Use the SystemUI host on the disposable emulator. API 35 persists tile
+    # order through the host; writing the legacy secure setting can be ignored.
+    adb = fixture.adb
+    component = fixture.PACKAGE + '/' + fixture.NAMESPACE + '.ConnectionTileService'
+    evidence = Path('system-controls')
+    evidence.mkdir(exist_ok=True)
+
+    def open_tile(action, reading):
+        adb('shell', 'cmd', 'statusbar', 'expand-settings')
+        def matches(node):
+            description = node.get('content-desc', '')
+            return (node.get('package') == 'com.android.systemui' and 'ClashNext' in description
+                    and reading in description and action in description)
+        fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
+                     (n.get('resource-id', '').endswith('/edit') or 'Bluetooth' in fixture.label(n)
+                      or 'ClashNext' in n.get('content-desc', '')), 'expanded Quick Settings')
+        for page in range(3):
+            nodes = [n for n in fixture.tree() if n.get('package') == 'com.android.systemui']
+            if any('ClashNext' in fixture.label(n) or 'ClashNext' in n.get('content-desc', '') for n in nodes):
+                break
+            if page < 2:
+                adb('shell', 'input', 'swipe', '965', '940', '100', '940', '400')
+        try:
+            tile = fixture.wait(matches, 'SystemUI tile ' + reading + ' / ' + action)
+        finally:
+            (evidence / f'tile-{action}.png').write_bytes(
+                subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+            print('SystemUI:', [(n.get('class'), fixture.label(n), n.get('content-desc')) for n in fixture.tree()
+                                 if 'ClashNext' in (fixture.label(n) + n.get('content-desc', ''))], flush=True)
+        fixture.tap(tile)
+
+    try:
+        adb('shell', 'cmd', 'statusbar', 'add-tile', component)
+        open_tile('断开', '增强模式 / rule')
+        fixture.app('是否断开连接？')
+        fixture.click('取消')
+        fixture.app('VPN 已连接')
+        # SystemUI collapses asynchronously. Return through the notification and
+        # wait for the connected home surface before expanding the next shade.
+        check_vpn_notification('rule', open_home=True)
+        open_tile('断开', '增强模式 / rule')
+        fixture.app('是否断开连接？')
+        fixture.click('断开连接')
+        fixture.app('VPN 已停止')
+        open_tile('连接', '未连接')
+        fixture.app('VPN 已连接')
+        check_vpn_notification('rule', open_home=True)
+        fixture.roundtrip(observe=False)
+        print('SystemUI tile: live rule, cancel, disconnect, reconnect, notification and packet echo verified', flush=True)
+    finally:
+        adb('shell', 'cmd', 'statusbar', 'collapse')
+        adb('shell', 'cmd', 'statusbar', 'remove-tile', component)
+
+
+def launcher_action(description, expected):
+    # Confirming a pin returns to the requesting activity on Launcher3.
+    # Its first page can be full; find the actual RemoteViews on the next page.
+    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'launcher workspace')
+    for page in range(3):
+        for node in fixture.tree():
+            if ('launcher' in node.get('package', '').lower() or node.get('package') == fixture.PACKAGE) and all(
+                    part in node.get('content-desc', '') for part in expected):
+                return node
+        if page < 2:
+            fixture.adb('shell', 'input', 'swipe', '960', '980', '120', '980', '400')
+    raise RuntimeError('Missing ' + description)
+
+
+def exercise_launcher_widget():
+    # Use the launcher confirmation and real RemoteViews, not a view inflated in the test process.
+    open_tools()
+    fixture.click('添加到桌面', scroll=True)
+    add = fixture.wait(lambda n: 'launcher' in n.get('package', '').lower() and
+                       fixture.label(n).lower() in ('add', 'add to home screen', 'add automatically'),
+                       'launcher pin confirmation')
+    fixture.tap(add)
+    evidence = Path('system-controls')
+    evidence.mkdir(exist_ok=True)
+    try:
+        home = launcher_action('offline launcher widget', ('ClashNext，未连接，打开首页',))
+    finally:
+        (evidence / 'widget-offline.png').write_bytes(
+            subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    fixture.tap(home)
+    fixture.app('便携终端')
+    fixture.app('VPN 已停止')
+    print('Launcher widget: pin approved, offline readback and home navigation verified', flush=True)
 
 
 def open_tools():
@@ -82,6 +212,11 @@ def exercise_overrides():
     settings = 'no_backup/runtime-settings.json'
     open_tools()
     click('仅本地端口')
+    app('保存后下次连接生效')
+    click('放弃更改')
+    app('增强模式 / 系统 VPN')
+    click('仅本地端口')
+    click('保存接管方式')
     app('本地端口 / 仅前台')
     click('端口、局域网、日志、嗅探与 TUN')
     for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'VPN MTU',
@@ -180,6 +315,7 @@ def exercise_overrides():
     click('启动本地端口')
     app('HTTP / SOCKS5 · 127.0.0.1:21879')
     click('停止本地端口')
+    click('停止端口')
     app('本地端口 已停止')
     adb('shell', 'am', 'force-stop', fixture.PACKAGE)
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
@@ -291,6 +427,24 @@ def exercise_subscription_guard(scope):
     fixture.app(scope)
     print('subscription live guard: ' + scope, flush=True)
 
+def check_policy_distribution(dark):
+    # Crop to the actual dial: shortcut underlines and the command strip cannot satisfy this check.
+    node = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                        re.fullmatch(r'流量 / [1-9][\d.]* [KMGTPE]?B / 今日，按字节', fixture.label(n)),
+                        'non-empty daily policy dial')
+    bounds = tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+    png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+    with Image.open(io.BytesIO(png)) as image:
+        dial = image.crop(bounds).convert('RGB')
+        pixels = {rgb: count for count, rgb in dial.getcolors(dial.width * dial.height)}
+    # The same actual leaf (DIRECT) was reached both directly and via group A.
+    # A node-based or up/down dial would not show these two policy series.
+    sand, magenta = ('C9A86A', 'E64A8C') if dark else ('A88540', 'D2367A')
+    for color in (sand, magenta):
+        if pixels.get(tuple(bytes.fromhex(color)), 0) < 100:
+            raise RuntimeError(f'Missing policy arc {color} inside {bounds}')
+
+
 def exercise_request_capture():
     fixture.click('请求')
     fixture.app('本地端口 / 请求摘要已关闭')
@@ -359,9 +513,38 @@ def exercise_request_capture():
     fixture.app('等待本次连接的新请求。')
     # Either stale filter would hide the next plaintext, completed response.
     send_request()
+    fixture.click('首页')
+    fixture.click('规则', scroll=True)
+    fixture.app('路由模式 / rule', scroll=True)
+    fixture.click('策略')
+    fixture.click('切换 GLOBAL 的成员')
+    fixture.click('切换 A 的成员', scroll=True)
+    fixture.click('DIRECT')
+    fixture.app('当前成员 DIRECT')
+    fixture.click('请求')
+    send_request()
+    fixture.app('IP-CIDR[0]')
+    fixture.click('策略')
+    fixture.click('显示规则')
+    fixture.click('查看请求')
+    fixture.app('最近请求 / 1 条符合条件')
+    fixture.app('IP-CIDR[0]')
+    fixture.click('规则 No.1 / 移除规则筛选')
+    fixture.app('最近请求 / 2 条符合条件')
     fixture.click('停止并清空')
     fixture.app('本地端口 / 请求摘要已关闭')
     print('private requests UI: consent, cancellation, filters, details and clearing verified', flush=True)
+    for theme, dark in [('浅色', False), ('深色', True)]:
+        open_tools()
+        fixture.click(theme)
+        fixture.click('首页')
+        check_policy_distribution(dark)
+    fixture.tap(fixture.app('本次连接分布 / 已分类'))
+    exercise_traffic_detail()
+    fixture.tap(fixture.app('今日策略流量'))
+    fixture.click('直连', scroll=True)
+    fixture.app('路由模式 / direct', scroll=True)
+    print('daily traffic UI: two live policy arcs verified in both palettes after request history was cleared', flush=True)
 
 
 def exercise_dns(scope):
@@ -408,6 +591,110 @@ def exercise_dns(scope):
     summary = '静态主机 / ' + ('已覆盖 1 项' if override else '跟随订阅')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == summary,
                  summary, scroll=True)
+    fixture.click('首页')
+    dns = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                       re.fullmatch(r'今日 DNS / [1-9]\d*', fixture.label(n)), 'daily DNS count from ' + scope)
+    fixture.tap(dns)
+    fixture.app('缓存条目 / ')
+    title = fixture.app('路由 × 结果')
+    if scope == '本地端口':
+        # The matrix is transposed on phones. Check route and result colours inside it,
+        # including the two series not represented by home shortcuts (mint and slate).
+        # Scroll a short distance at a time. A full swipe can fling the title
+        # off the top; never combine bounds from different viewport positions.
+        bounds = lambda node: tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+        pane = next(n for n in fixture.tree() if n.get('package') == fixture.PACKAGE and
+                    n.get('scrollable') == 'true' and bounds(n)[1] <= bounds(title)[1] < bounds(n)[3])
+        left, top, right, end = bounds(pane)
+        x = str((left + right) // 2)
+        start = (top + end) // 2
+        step = (end - top) // 8
+        for _ in range(8):
+            nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+            title = next((n for n in nodes if '路由 × 结果' in fixture.label(n)), None)
+            bottom = next((n for n in nodes if fixture.label(n).startswith('合计 / 代理 ')), None)
+            if title is not None and bottom is not None:
+                y0 = bounds(title)[3]
+                y1 = bounds(bottom)[3]
+                break
+            direction = 1 if title is None else -1
+            fixture.adb('shell', 'input', 'swipe', x, str(start), x, str(start + direction * step), '500')
+        else:
+            raise RuntimeError('DNS matrix title and total not visible together')
+        png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+        with Image.open(io.BytesIO(png)) as image:
+            matrix = image.crop((0, y0, image.width, y1)).convert('RGB')
+            pixels = {rgb: n for n, rgb in matrix.getcolors(matrix.width * matrix.height)}
+            matrix.save(fixture.OUTPUT / 'dns-matrix-dark.png')
+        for color in ('E64A8C', 'C9A86A', '5BD69A', '2EC4C9', '5A8CFF', '7D8A99', 'FF8A2A'):
+            if pixels.get(tuple(bytes.fromhex(color)), 0) < 30:
+                raise RuntimeError('Missing DNS route or result colour ' + color)
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                 re.match(r'本地 / 代理 .* / 直连 [1-9]\d* / Tailnet .* / 合计 [1-9]\d*', fixture.label(n)),
+                 'Hosts responses in the direct/local cell', scroll=True)
+    fixture.app('缓存命中率', scroll=True)
+    fixture.app('次查询', scroll=True)
+    fixture.app('每次查询只按最后结果计一次', scroll=True)
+
+
+def exercise_traffic_detail():
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                 re.fullmatch(r'流量 / [1-9][\d.]* [KMGTPE]?B / 今日，按字节', fixture.label(n)),
+                 'positive daily policy dial after real traffic')
+    fixture.app('按字节计，上传加下载')
+    fixture.click('流量详情')
+    fixture.app('每小时 / 最高')
+    fixture.click('近 7 天')
+    fixture.app('每天 / 合计')
+    fixture.click('今日')
+    fixture.app('每小时 / 最高')
+    fixture.app('今日按策略', scroll=True)
+    fixture.app('今日流量最多的', scroll=True)
+    fixture.app('今日按出口', scroll=True)
+    fixture.app('没有实测出口的流量计入', scroll=True)
+    fixture.click('关闭流量详情')
+
+
+def check_phone_home(connected):
+    action = '断开 VPN' if connected else '连接 VPN'
+    fixture.app(action)
+    fixture.app('便携终端')
+    fixture.app('订阅 / ')
+    nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+    labels = [fixture.label(n) for n in nodes]
+
+    def box(prefix):
+        n = next(n for n in nodes if fixture.label(n).startswith(prefix))
+        return list(map(int, re.findall(r'\d+', n.get('bounds'))))
+
+    mark, dial = box('便携终端'), box('流量 / ')
+    switch = box(action)
+    if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] + mark[3] - dial[1] - dial[3]) <= 2
+            and 340 <= mark[2] - mark[0] <= 344 and 385 <= dial[2] - dial[0] <= 389
+            and switch[0] >= 540 and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
+        raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
+    if not connected and '流量 / 未采样 / 今日，按字节' not in labels:
+        raise RuntimeError('Offline dial should stay present without implying a sample')
+    if connected and not any(label.startswith('今日策略流量') and '↑' in label and '↓' in label for label in labels):
+        raise RuntimeError('Connected home should report both directions from the daily snapshot')
+    bottom = switch[3]
+    for a, b in [('策略组', '活跃连接'), ('规则', '今日 DNS'), ('节点', '订阅')]:
+        left, right = box(a + ' / '), box(b + ' / ')
+        if not (left[2] < right[0] and left[1] == right[1] and left[3] == right[3] and left[1] > bottom):
+            raise RuntimeError(f'Incorrect shortcut pairing: {left}, {right}')
+        bottom = max(left[3], right[3])
+    tab_bounds = [list(map(int, re.findall(r'\d+', nodes[labels.index(tab)].get('bounds'))))
+                  for tab in ('首页', '策略', '请求', '配置')]
+    if not all(left[2] <= right[0] and left[1] == right[1] and left[1] > bottom
+               for left, right in zip(tab_bounds, tab_bounds[1:])):
+        raise RuntimeError(f'Incorrect bottom navigation: {tab_bounds}')
+    if connected:
+        member = box('策略组 GLOBAL / 当前成员 ') if any(s.startswith('策略组 GLOBAL / 当前成员 ') for s in labels) else box('直连 › DIRECT')
+        if member[3] - member[1] < 40 or member[3] >= tab_bounds[0][1]:
+            raise RuntimeError(f'Current policy is clipped by the tab bar: {member}, {tab_bounds}')
+    if '增强' in labels:
+        raise RuntimeError('Enhancement tab shown without a live capability')
+    print('home: wordmark and byte dial, one switch, six paired shortcuts and gated tabs verified', flush=True)
 
 
 def check_home_width(dp):
@@ -416,7 +703,7 @@ def check_home_width(dp):
     while time.monotonic() < deadline:
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
         labels = [fixture.label(n) for n in nodes]
-        if labels.count('断开 VPN') != 1 or '策略组 / 3' not in labels:
+        if labels.count('断开 VPN') != 1 or '策略组 / 3' not in labels or '便携终端' not in labels:
             continue
         bounds = {fixture.label(n): list(map(int, re.findall(r'\d+', n.get('bounds')))) for n in nodes}
         if dp < 900:
@@ -467,7 +754,9 @@ def main():
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
         print(entry.split('ClashNextVPN: ')[-1], flush=True)
+    adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    exercise_launcher_widget()
     exercise_subscriptions()
     open_tools()
     click('本机证书', scroll=True)
@@ -513,6 +802,7 @@ def main():
     if any('syncsentinel' in fixture.label(n) for n in fixture.tree()):
         raise RuntimeError('Sync credential rendered as cleartext')
     click('关闭同步', scroll=True)
+    app('已关闭同步，当前配置未改变。')
     app('节点 1 · 策略组 2 · 规则 3')
     if any(fixture.label(n) == '关闭同步' or n.get('password') == 'true' for n in fixture.tree()):
         raise RuntimeError('Sync form still visible after cancellation')
@@ -610,10 +900,24 @@ def main():
     click('保留当前配置', scroll=True)
     click('首页')
     app('本次连接分布 / 未采样')
+    check_phone_home(False)
     app('策略组 / 2')
     app('节点 / 1', scroll=True)
     click('规则 / 3', scroll=True)
+    app('规则总数 / 3')
+    click('本地配置')
     app('本地配置')
+    click('首页')
+    click('今日 DNS / 未采样')
+    app('DNS 与 Fake-IP')
+    click('首页')
+    click('全局')
+    app('保存本机路由模式？')
+    click('取消')
+    app('VPN 已停止')
+    click('订阅 / 1')
+    app('配置订阅')
+    click('关闭订阅')
     click('首页')
     click('活跃连接 / 未采样', scroll=True)
     app('连接 VPN 后可查看实时连接')
@@ -622,12 +926,21 @@ def main():
     click('连接 VPN')
     fixture.tap(fixture.consent_button('cancel'))
     app('VPN permission declined')
+    app('已取消 VPN 授权')
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
+                 'consent cancellation restores the normal connect action')
     # The tile preferences action only navigates, even after consent was declined.
     def routing_shortcut():
         adb('shell', 'am', 'start', '-W', '-a', 'android.service.quicksettings.action.QS_TILE_PREFERENCES',
             '-p', fixture.PACKAGE)
         app('路由策略')
 
+    routing_shortcut()
+    # Exported entry points only navigate. Extras cannot restart a declined connection or change mode.
+    adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity',
+        '-a', fixture.NAMESPACE + '.OPEN_CONNECTION', '--ez', 'connect', 'true', '--es', 'mode', 'global')
+    app('便携终端')
+    app('已取消 VPN 授权')
     routing_shortcut()
     click('直连')
     app('跟随订阅 → direct')
@@ -671,10 +984,18 @@ def main():
     click('刷新实际命中', scroll=True)
     app('已读取本次会话的实际命中。')
     app('本地映射 0 / 网址 0')
+    click('关闭', scroll=True)
+    click('增强')
+    click('本次会话重写')
+    app('本次重写已启用')
     click('审阅并重新加载')
     click('取消审阅', scroll=True)
     app('本次重写已启用')
     click('撤销本次授权')
+    app('该功能在当前设备不可用')
+    click('关闭')
+    click('配置')
+    click('本次会话重写')
     app('本次重写未启用')
     click('关闭', scroll=True)
     click('首页')
@@ -682,13 +1003,17 @@ def main():
     print('session rewrite UI: separate consent, refresh, reload cancellation and revoke verified', flush=True)
     exercise_dns('本地端口')
     click('策略')
+    click('路由模式 · direct')
     app('当前运行 / direct / 已生效')
     click('规则')
     app('当前运行 / rule / 待重连 / direct')
     click('首页')
     click('停止本地端口')
-    app('本地端口 已停止')
+    click('停止端口')
+    fixture.tap(app('本地端口 已停止'))
     click('增强模式')
+    click('保存接管方式')
+    app('VPN 已停止')
     click('连接 VPN')
     fixture.tap(fixture.consent_button('ok'))
     app('VPN 已连接')
@@ -699,26 +1024,37 @@ def main():
         raise RuntimeError('Android VPN interface did not take the reviewed MTU')
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
+    details = launcher_action('live VPN widget routing action', ('增强模式 / direct', '打开路由模式'))
+    Path('system-controls/widget-live.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    fixture.tap(details)
+    app('当前运行 / direct / 已生效')
+    print('Launcher widget: live direct mode and routing detail readback verified', flush=True)
     click('首页')
     # The live runtime prepends GLOBAL to the two imported groups, A and B.
     click('策略组 / 3', scroll=True)
-    app('路由模式 · direct')
+    click('路由模式 · direct')
     click('恢复继承')
     app('下次连接 / rule')
     click('确认保存')
     app('当前运行 / direct / 待重连 / rule')
+    check_vpn_notification('direct')
     click('保存当前模式')
     click('确认保存')
     app('本机路由模式 / direct')
     click('恢复继承')
     click('保存并应用')
     app('当前运行 / rule / 已生效')
+    check_vpn_notification('rule', open_home=True)
+    routing_shortcut()
+    app('当前运行 / rule / 已生效')
     print('apply readback: saved mode pending until the live VPN mode matched', flush=True)
     click('直连')
     app('路由模式 · direct')
     app('本机路由模式 / 跟随订阅')
     click('规则')
-    app('路由模式 · rule')
+    click('路由模式 · rule')
+    click('切换 GLOBAL 的成员')
     click('切换 A 的成员', scroll=True)
     click('DIRECT')
     app('当前成员 DIRECT')
@@ -731,27 +1067,106 @@ def main():
     for name, dark in [('浅色', False), ('深色', True)]:
         open_tools()
         click(name)
-        click('策略')
+        click('首页')
+        check_phone_home(True)
+        # The release artifact has an exact file allowlist; validate light without adding an entry.
+        capture('home-' + ('dark' if dark else 'light'), dark, publish=False)
+        click('节点 / 1')
+        app('节点观测 / 1')
+        click('列表')
         app('HTTP(S) 探测 未采样', scroll=True)
+        app('成功率 EWMA 未采样 │ 掉线 未采样', scroll=True)
         app('出口 IP / ASN · 未观测', scroll=True)
         capture('metrics-' + ('dark' if dark else 'light'), dark)
     open_tools()
+    click('工具')
     app('group_selected', scroll=True)
     click('请求')
     app('请求与实时连接')
     app('VPN / 请求摘要已关闭')
     fixture.roundtrip()
+    # Repeat the very same endpoint via direct mode so the published VPN image
+    # also contains two real policy shares, irrespective of prior session history.
     click('首页')
-    app('本次连接分布 / 已分类')
-    for label in ('直连', '代理', '拒绝'):
-        app(label + ' / ')
-    capture('home-live-dark', True)
-    app('路由模式 / rule', scroll=True)
-    app('策略组 GLOBAL / 当前成员 A', scroll=True)
+    click('直连', scroll=True)
+    app('路由模式 / direct', scroll=True)
+    app('直连 › DIRECT', scroll=True)
+    fixture.roundtrip(observe=False)
     click('请求')
     click('首页')
+    click('规则', scroll=True)
+    app('路由模式 / rule', scroll=True)
+    click('策略')
+    click('显示规则')
+    app('命中最多 / No.')
+    click('查看请求')
+    app('规则 No.1 / 移除规则筛选')
+    app('VPN / 请求摘要已关闭')
+    click('规则 No.1 / 移除规则筛选')
+    app('VPN / 请求摘要已关闭')
+    if any('移除规则筛选' in fixture.label(n) for n in fixture.tree()):
+        raise RuntimeError('Rule scope survived removal')
+    click('首页')
+    app('本次连接分布 / 已分类')
+    check_phone_home(True)
+    check_policy_distribution(True)
+    capture('home-live-dark', True)
+    fixture.tap(app('本次连接分布 / 已分类'))
+    exercise_traffic_detail()
+    app('本次流量 / 分母', scroll=True)
+    for direction in ('下载', '上传'):
+        fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
+                                 fixture.label(n).startswith(direction + ' ') and '%' in fixture.label(n), direction, scroll=True))
+        app(direction + ' / ', scroll=True)
+    for label in ('直连', '代理', '拒绝'):
+        app(label + ' / ', scroll=True)
+    page_feedback('今日策略流量')
+    fixture.tap(app('今日策略流量'))
+    app('路由模式 / rule', scroll=True)
+    app('策略组 GLOBAL / 当前成员 A', scroll=True)
+    fixture.tap(app('当前策略'))
+    app('路由模式 · rule')
+    click('首页')
+    click('全局', scroll=True)
+    app('全局 › GLOBAL › A › DIRECT', scroll=True)
+    click('请求')
+    click('首页')
+    click('规则', scroll=True)
+    app('路由模式 / rule', scroll=True)
+    click('追踪其他地址', scroll=True)
+    app('离线路由模拟')
+    click('返回首页')
+    previous_font = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
+    try:
+        adb('shell', 'wm', 'density', '480')  # 360dp phone
+        adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
+        app('便携终端')
+        app('流量 / ')
+        app('断开 VPN')
+        click('设置')
+        click('返回首页')
+        app('VPN 已连接')
+        app('订阅 / ', scroll=True)
+        fixture.tap(app('当前策略', scroll=True))
+        app('路由模式 · rule', scroll=True)
+        click('首页')
+        click('追踪其他地址', scroll=True)
+        app('离线路由模拟')
+        click('返回首页')
+    finally:
+        if previous_font == 'null':
+            adb('shell', 'settings', 'delete', 'system', 'font_scale')
+        else:
+            adb('shell', 'settings', 'put', 'system', 'font_scale', previous_font)
+        adb('shell', 'wm', 'density', '360')
     exercise_breakpoint()
+    exercise_live_tile()
     click('断开 VPN')
+    app('是否断开连接？')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    app('VPN 已连接')
+    click('断开 VPN')
+    click('断开连接')
     app('VPN 已停止')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
                  'normal connect action after disconnect')

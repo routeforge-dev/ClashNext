@@ -90,6 +90,7 @@ impl State {
         self.removing = None;
     }
 
+    pub(super) fn count(&self) -> usize { self.entries.len() }
     pub fn active(&self, pins: &Pins) -> bool { self.current.as_ref() == Some(&pins.scope) }
     pub fn cancel_review(&mut self) {
         if self.review.take().is_some() { self.note = ""; }
@@ -362,8 +363,7 @@ impl Dashboard {
                         self.feeds.current = Some(feed.store.scope.clone());
                         self.feeds.cancel_review();
                         self.feeds.note = "已确认切换，仍处于断开状态。";
-                        self.expire_requests();
-                        self.runtime = replacement.runtime;
+                        self.replace_runtime(replacement.runtime);
                         let review = self.preview.take().unwrap();
                         return self.update(Message::Applied(Ok((review, replacement.config, None))));
                     }

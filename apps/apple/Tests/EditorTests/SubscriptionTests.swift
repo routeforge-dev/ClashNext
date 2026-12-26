@@ -120,6 +120,34 @@ final class SubscriptionTests: XCTestCase {
     }
 
     @MainActor
+    func testSubscriptionNameRejectsURLAndSecretsAndSurvivesAddressRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = await makeStore(root) { _ in throw URLError(.notConnectedToInternet) }
+        let library = store.subscriptions
+        for name in ["https://one.invalid", "one.example.invalid", "private-path", "主力 private-token", "A\nB", String(repeating: "组", count: 25)] {
+            let added = await library.add(Self.firstURL, name: name)
+            XCTAssertFalse(added)
+        }
+        XCTAssertTrue(library.sources.isEmpty)
+        await library.add(Self.firstURL, name: "  主力 01  ")
+        let original = try XCTUnwrap(library.selected)
+        XCTAssertEqual(original.title, "主力 01")
+        library.setActive(false)
+        let reopened = await makeStore(root) { _ in throw URLError(.notConnectedToInternet) }
+        let restored = reopened.subscriptions
+        XCTAssertEqual(restored.selected?.title, "主力 01")
+        XCTAssertFalse(restored.canFetch(original))
+        await restored.add(Self.firstURL)
+        XCTAssertEqual(restored.selected, original)
+        XCTAssertTrue(restored.canFetch(original))
+        let index = try XCTUnwrap(SubscriptionArchive(copy: ManagedClashCopy(root: root)).load().0)
+        for secret in ["private-path", "private-token", "one.example.invalid"] {
+            XCTAssertNil(index.range(of: Data(secret.utf8)))
+        }
+    }
+
+    @MainActor
     func testTwoSourcesStaleConfirmationPrivateRecoveryAndRollback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

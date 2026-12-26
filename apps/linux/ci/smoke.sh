@@ -54,16 +54,23 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
     target.bind(('127.0.0.1', 0))
     target.listen()
     args = [sys.argv[1], '--headless', '--listen', '127.0.0.1:0']
-    env = dict(os.environ, XDG_CONFIG_HOME=tmp)
+    state_root = root / 'private-state'
+    env = dict(os.environ, XDG_CONFIG_HOME=tmp, XDG_STATE_HOME=str(state_root))
     file = ['--profile', str(source)]
     managed = ['--managed-dir', tmp, '--managed-revision', hashlib.sha256(profile).hexdigest()]
-    for launch, code in [(file, 2), (managed, 0), (file, 2)]:
+    history = state_root / 'clashnext-traffic'
+    for launch, code, private in [(file, 2, True), (managed, 0, True), (file, 2, False)]:
+        if not private:
+            history.chmod(0o755)
         with subprocess.Popen(args + launch, env=env, stdout=subprocess.PIPE) as proc:
             try:
                 assert select.select([proc.stdout], [], [], 10)[0], 'no startup snapshot'
                 line = proc.stdout.readline()
                 assert b'Local policy' not in line and os.fsencode(source) not in line
-                port = int(json.loads(line)['takeover']['listen_addr'].split(':')[-1])
+                startup = json.loads(line)
+                assert startup['traffic_history_persisted'] is private and 'traffic' not in startup
+                assert history.stat().st_mode & 0o777 == (0o700 if private else 0o755)
+                port = int(startup['takeover']['listen_addr'].split(':')[-1])
                 with socket.create_connection(('127.0.0.1', port), timeout=3) as client, client.makefile('rb') as stream:
                     client.sendall(b'\x05\x01\x00')
                     assert stream.read(2) == b'\x05\x00'
@@ -76,6 +83,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
                 proc.terminate()
                 proc.wait(timeout=5)
         assert source.read_bytes() == profile
+    history.chmod(0o700)
     source.write_bytes(profile.replace(b'DIRECT, REJECT', b'DIRECT'))
     blocked = subprocess.run(args + file, env=env, capture_output=True, timeout=5)
     assert blocked.returncode != 0 and not blocked.stdout and '手选'.encode() in blocked.stderr
@@ -179,11 +187,13 @@ for theme in light dark; do
   # Always locate the current mapped window of this process, not a stale XID.
   deadline=$((SECONDS + 40))
   while :; do
-    if window=$(xdotool search --all --onlyvisible --limit 1 --pid "$pid" --name 'ClashNext') &&
-       import -window "$window" "$out/$theme.png" &&
+    if window=$(timeout 5 xdotool search --all --onlyvisible --limit 1 --pid "$pid" --name 'ClashNext') &&
+       [[ $window =~ ^[0-9]+$ ]] &&
+       timeout 5 import -window "$window" "$out/$theme.png" &&
        /usr/bin/python3 - "$out/$theme.png" "$theme" <<'PY'
 from collections import Counter
 from PIL import Image
+from math import cos, pi, sin
 import sys
 im = Image.open(sys.argv[1]).convert('RGB')
 a, b, signal = ('f6f5f0', 'ffffff', 'e5df19') if sys.argv[2] == 'light' else ('15161c', '1d1f27', 'd6d119')
@@ -192,10 +202,44 @@ assert im.width >= 900 and im.height >= 600 and len(colors) > 40
 assert all(colors[tuple(bytes.fromhex(x))] > 5000 for x in (a, b))
 assert colors[tuple(bytes.fromhex(signal))] > 1000
 # A solid selected block can pass the palette check even if every label is missing.
-selected = im.crop((18, 94, 160, 134)).convert('L')
-other = im.crop((18, 150, 160, 490)).convert('L')
+selected = im.crop((35, 84, 94, 116)).convert('L')
+other = im.crop((35, 122, 104, 594)).convert('L')
 assert sum(selected.histogram()[:90]) > 45, 'selected navigation label missing'
-assert sum(other.histogram()[160:]) > 300, 'inactive navigation labels missing'
+light = sys.argv[2] == 'light'
+def ink(image):
+    histogram = image.convert('L').histogram()
+    return sum(histogram[:145] if light else histogram[160:])
+assert ink(other) > 300, 'inactive navigation labels missing'
+assert ink(im.crop((12, 44, 104, 70))) > 75, 'ClashNext wordmark missing'
+assert sum(im.crop((42, 8, 73, 29)).convert('L').histogram()[:100]) > 28, 'CN seal lettering missing'
+# The native overview must keep the empty dial, its label and the switch.
+# A generic page using the same palette must not pass the screenshot gate.
+main = im.width - 116
+assert main >= 900, 'expected the wide dashboard in Xvfb'
+cx = 116 + main // 2
+compact = main < 1100
+diameter = 368 if compact else min((main - 72) * .40, 480)
+top = 50 if compact else 70
+cy = round(top + diameter / 2)
+assert ink(im.crop((cx-82, cy-62, cx+82, cy+62))) > 300, 'exit readout missing'
+# The four solid major ticks run from 88 to 96 on a 200-unit dial.
+# Sample their middles, not the antialiased half-unit edge of the 88 orbit.
+r = round(diameter * .46)
+for x,y in [(cx-r,cy), (cx+r,cy), (cx,cy-r), (cx,cy+r)]:
+    pixels = ink(im.crop((x-12,y-12,x+12,y+12)))
+    assert pixels > 12, f'dial orbit missing at {x},{y}: {pixels} ink pixels; window {im.size}'
+# Also require a circular *empty* track, not just four unrelated marks.
+# Its dashes repeat every six degrees at radius 76, independently of theme.
+track = tuple(bytes.fromhex('cfccc0' if light else '3a3e4c'))
+for k in range(12):
+    angle = (k * 30 + 1.125) * pi / 180
+    x = round(cx + diameter * .38 * sin(angle))
+    y = round(cy - diameter * .38 * cos(angle))
+    pixels = Counter(im.crop((x-9,y-9,x+9,y+9)).getdata())[track]
+    assert pixels > 24, f'empty dial track missing at {x},{y}: {pixels} track pixels; window {im.size}'
+sy = round(top + diameter + 6)
+assert ink(im.crop((cx-120, sy, cx+120, sy+52))) > 300, 'connection switch missing'
+assert colors[tuple(bytes.fromhex('33353d' if light else '2c2f3b'))] > 12000, 'command dock missing'
 PY
     then break; fi
     if (( SECONDS >= deadline )); then
@@ -208,3 +252,7 @@ PY
   wait "$pid" || [[ $? == 143 ]]
   trap - EXIT
 done
+
+# Keep the empty-state gates above. Independently exercise both palettes with
+# closed sessions routed by the actual listener, not a rendered test fixture.
+/usr/bin/python3 ci/distribution.py "$binary" "$out"

@@ -56,11 +56,9 @@ export function vpnBlockMessage(key: string): string {
   return `${key} 已关闭，无法启动 VPN。请在「本机覆写」中将「${field.value}」设为「开」，或跟随已开启该项的配置。`;
 }
 
-export function launchFailure(id: string, record: string): string {
-  if (!id) return '';
-  const prefix = id + '\n';
-  if (record.startsWith(prefix)) return vpnBlockMessage(record.slice(prefix.length));
-  return record === id ? 'VPN 启动失败。请检查本机 MTU、配置和已保存的策略选择。' : '';
+export function launchFailure(id: string, reported: string, block: string = ''): string {
+  if (!id || reported !== id) return '';
+  return block ? vpnBlockMessage(block) : 'VPN 启动失败。请检查本机 MTU、配置和已保存的策略选择。';
 }
 
 // "已生效" is a readback from the running session, never an inference from a successful save.

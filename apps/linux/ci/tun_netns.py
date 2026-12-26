@@ -381,6 +381,7 @@ def activate(binary):
                 stack.callback(unit.unlink)
                 out.write(text)
         run("systemctl", "daemon-reload")
+        stack.callback(run, "systemctl", "clean", "--what=state", NAME + "@cleanup.service")
         try:
             run("systemctl", "start", UNIT)
         except subprocess.CalledProcessError:
@@ -463,15 +464,15 @@ def connect(uid=UID, gid=GID):
 
 
 @contextlib.contextmanager
-def worker():
-    with connect() as stream:
+def worker(uid=UID):
+    with connect(uid=uid) as stream:
         assert exact(stream, 4) == b"CNT4"
         unit = run("systemctl", "list-units", "--state=running", "--no-legend", "--plain",
                    NAME + "@*.service").split()[0]
         pid = int(run("systemctl", "show", unit, "-p", "MainPID", "--value"))
         assert pid > 1 and os.path.samefile(f"/proc/{pid}/ns/net", f"/run/netns/{HOST}")
         status = Path(f"/proc/{pid}/status").read_text().splitlines()
-        assert int(next(line for line in status if line.startswith("Uid:")).split()[2]) not in (0, UID)
+        assert int(next(line for line in status if line.startswith("Uid:")).split()[2]) not in (0, uid)
         yield stream, pid
     wait_for(idle)
 
@@ -527,6 +528,10 @@ def diagnostics(stream, log, dns_logs):
     assert dns_counts(upstream) == Counter([2]) and not dns_counts(stub)
     used = snapshot(stream, b"S")["takeover"]["fake_ip_pool"]
     assert used["ipv4_used"] == pool["ipv4_used"] + 1 and used["ipv6_used"] == pool["ipv6_used"]
+    assert dns_query(stream, "", "clear-upstreams")["upstreams_cleared"]
+    cleared = snapshot(stream, b"S")
+    assert cleared["dns_cache_entries"] == 0 and cleared["takeover"]["fake_ip_pool"] == used
+    assert dns_query(stream, fake, "reverse")["domain"] == name
     print("Worker DNS diagnostics: split A/AAAA, read-only Fake-IP and concurrent TUN passed", flush=True)
 
 
@@ -595,11 +600,16 @@ def exercise(log, dns_logs):
             assert response(stream) == b"!session"
         restored(before)
         print(f"TUN MTU {mtu}, sniffer, dual-stack traffic and MTU drift recovery passed", flush=True)
+    recorded = None
     for stop in ("normal", "eof", "bad-control", "lost-route", "kill"):
         with worker() as (stream, pid):
             stream.sendall(request)
             first = snapshot(stream)
             assert not first["capabilities"]["requests"] and not first.get("requests")
+            if recorded:
+                daily = first["traffic"]["daily"]
+                saved = next(day for day in daily["days"] if day["date"] == recorded["date"])
+                assert daily["persisted"] and saved["downloaded"] >= recorded["downloaded"]
             assert first["mode"] == "rule" and first["groups"]["Local policy"]["now"] == "DIRECT"
             assert "tun" in ip("-d", "link", "show", "cnxt0")
             assert json.loads(ip("-j", "link", "show", "cnxt0"))[0]["mtu"] == 1500
@@ -614,6 +624,8 @@ def exercise(log, dns_logs):
                 private_dns(dns_logs)
                 active = snapshot(stream, b"S")
                 assert active["counts"]["direct_connections"] >= 2
+                recorded = active["traffic"]["daily"]
+                assert recorded["persisted"] and recorded["downloaded"] > 0
                 blocked = snapshot(stream, b"M" + frame(b'["Local policy","REJECT"]'))
                 assert blocked["groups"]["Local policy"]["now"] == "REJECT"
                 traffic(log, False)
@@ -643,6 +655,13 @@ def exercise(log, dns_logs):
         if stop in ("normal", "kill"):
             dns_traffic(dns_logs, False)
         print(f"IPv4+IPv6 TCP/UDP and recovery passed: {stop}", flush=True)
+    with worker(UID + 1) as (stream, _):
+        stream.sendall(request)
+        separate = snapshot(stream)["traffic"]["daily"]
+        assert separate["persisted"] and separate["downloaded"] == separate["uploaded"] == 0
+        assert not separate["routes"]
+        stream.sendall(b"X")
+    restored(before)
     dns_faults(request, before, dns_logs)
 
 

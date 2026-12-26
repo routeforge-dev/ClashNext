@@ -26,7 +26,17 @@ public sealed partial class MainWindow
         {
             null => "未观测", >= 400 => $"HTTP 错误 {Status}", _ => $"已观测 {Status}"
         };
-        public string Label => $"{Time:HH:mm:ss}  │  {Protocol} {Method}\n#{Seq}  /  {Observation}";
+        public string Label => $"{Time:HH:mm:ss}  │  {Protocol} {Method}\n#{Seq}  /  {Observation}　{Rule}";
+        // Only parse the allow-listed, anonymized label from the request itself. Never join it
+        // to a live connection, whose host, names and exit IP are outside the private grant.
+        public ulong? RuleIndex
+        {
+            get
+            {
+                int start = Rule.IndexOf('[');
+                return start > 0 && ulong.TryParse(Rule.AsSpan(start + 1, Rule.Length - start - 2), out var index) ? index : null;
+            }
+        }
         public string Details => $"连接 #{Connection}  /  {Protocol} {Method}\n状态：{Observation}" +
             (Reason == null ? "\n" : $" · {Reason}\n") +
             $"连接上传 {Upload:N0} B  /  下载 {Download:N0} B\n规则：{Rule}\n策略链（叶子在前）\n{Chain}";
@@ -105,16 +115,21 @@ public sealed partial class MainWindow
         requestGrant = null;
         recentRequests = [];
         RequestResults.Visibility = Visibility.Collapsed;
+        RequestGrid.Visibility = Visibility.Collapsed;
         RequestRows.SelectedItem = null;
         RequestRows.ItemsSource = null;
         RequestDetail.Text = RequestCount.Text = "";
         ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 0;
+        if (RequestTab.IsChecked == true && sessionRule != null) ClearRuleDrill(ClearRule, null!);
     }
 
     private void PaintCaptureControls(bool live)
     {
         if (!live && requestGrant != null) ClearRequests();
         bool? active = live ? CaptureReading : false;
+        bool supported = !live || sample == null || CaptureReading.HasValue;
+        if (!supported && RequestTab.IsChecked == true) SessionTab.IsChecked = true;
+        RequestTab.Visibility = Show(supported);
         bool visible = active == true && requestGrant == runtime.SessionId;
         RequestTab.Content = active == true ? "请求摘要 / 观测中" : "请求摘要";
         RequestState.Text = active switch { true => "正在观测", false => "请求观测已关闭", null => "观测状态未确认" };
@@ -167,18 +182,31 @@ public sealed partial class MainWindow
         RequestPane.Visibility = requests ? Visibility.Visible : Visibility.Collapsed;
         SessionPane.Visibility = SessionScope.Visibility = requests ? Visibility.Collapsed : Visibility.Visible;
         if (!requests) PaintSessions();
+        PaintRuleChip();
     }
 
-    private void ResizeRequests(object sender, SizeChangedEventArgs e)
+    private void ResizeObservations(bool narrow)
     {
-        bool narrow = e.NewSize.Width < 570;
-        // A wrapped reason or changing counters can resize the row. Only a
-        // width breakpoint change requires laying out the columns again.
-        if (Grid.GetRow(RequestDetail) == (narrow ? 1 : 0)) return;
         RequestTrack.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         RequestGrid.ColumnSpacing = narrow ? 0 : 16;
+        RequestGrid.RowSpacing = narrow ? 8 : 0;
         Grid.SetColumn(RequestDetail, narrow ? 0 : 1);
         Grid.SetRow(RequestDetail, narrow ? 1 : 0);
+        SessionTrack.Width = narrow ? new GridLength(0) : new GridLength(2, GridUnitType.Star);
+        SessionPane.ColumnSpacing = narrow ? 0 : 12;
+        SessionPane.RowSpacing = narrow ? 12 : 0;
+        Grid.SetColumn(SessionDetail, narrow ? 0 : 1);
+        Grid.SetRow(SessionDetail, narrow ? 1 : 0);
+
+        // In a single column the page owns scrolling, including keyboard navigation.
+        void SetViewport(ListView list, double limit)
+        {
+            list.MaxHeight = narrow ? double.PositiveInfinity : limit;
+            ScrollViewer.SetVerticalScrollMode(list, narrow ? ScrollMode.Disabled : ScrollMode.Enabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(list, narrow ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+        }
+        SetViewport(RequestRows, 330);
+        SetViewport(Sessions, 540);
     }
 
     private void FilterRequests(object sender, SelectionChangedEventArgs e)
@@ -189,13 +217,25 @@ public sealed partial class MainWindow
     private void PaintRequests()
     {
         int protocol = ProtocolFilter.SelectedIndex, status = StatusFilter.SelectedIndex;
-        var filtered = protocol == 0 && status == 0 ? recentRequests : recentRequests.Where(r => r.Matches(protocol, status)).ToArray();
+        var filtered = sessionRule == null && protocol == 0 && status == 0 ? recentRequests :
+            recentRequests.Where(r => (sessionRule == null || r.RuleIndex == sessionRule) && r.Matches(protocol, status)).ToArray();
         RequestCount.Text = recentRequests.Length == 0 ? "等待新连接的首条 HTTP 请求或 HTTPS 握手。" :
             filtered.Length == 0 ? "没有符合筛选条件的请求。" : $"显示 {filtered.Length} / {recentRequests.Length} 条，最新在前";
+        // Keep the filters and empty-state message visible, but never measure an empty
+        // ListView inside the page ScrollViewer while the selection is being cleared.
+        if (filtered.Length == 0)
+        {
+            RequestGrid.Visibility = Visibility.Collapsed;
+            RequestRows.SelectedItem = null;
+            RequestRows.ItemsSource = null;
+            RequestDetail.Text = "";
+            return;
+        }
         ulong? selected = (RequestRows.SelectedItem as RequestSummary)?.Seq;
         RequestRows.ItemsSource = filtered;
-        RequestRows.SelectedItem = filtered.FirstOrDefault(row => row.Seq == selected) ?? filtered.FirstOrDefault();
+        RequestRows.SelectedItem = filtered.FirstOrDefault(row => row.Seq == selected) ?? filtered[0];
         RequestDetail.Text = (RequestRows.SelectedItem as RequestSummary)?.Details ?? "";
+        RequestGrid.Visibility = Visibility.Visible;
     }
 
     private void InspectRequest(object sender, SelectionChangedEventArgs e) =>

@@ -282,6 +282,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         // Only this start's explicit option may override the composed profile, never an old VPN preference.
         tunHandle = openedHandle
+        TrafficDirectory.bind { cn_tun_history_dir(openedHandle, $0, $1) }
         let temporaryMode = options?["temporaryMode"] as? String
         if let temporaryMode {
             let requested: UInt32
@@ -393,6 +394,34 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case "snapshot":
             return snapshot(handle, payload)
 
+        case "quick_readout":
+            // Reading a widget must neither replace the app's request observer
+            // nor extend its private capture lifetime.
+            guard payload.count == 1, let raw = cn_tun_snapshot_json(handle) else { return Data() }
+            defer { cn_json_free(raw) }
+            let data = Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none)
+            guard let view = TunnelReadout.project(data) else { return Data() }
+            return (try? JSONEncoder().encode(view)) ?? Data()
+
+        case "shortcut_policy":
+            guard payload.count == 3, let group = payload["group"] as? String, let member = payload["member"] as? String,
+                  (1...256).contains(group.utf8.count), (1...256).contains(member.utf8.count) else { return Data() }
+            let rc = Array(group.utf8).withUnsafeBufferPointer { g in
+                Array(member.utf8).withUnsafeBufferPointer { m in
+                    cn_tun_select_group(handle, g.baseAddress, g.count, m.baseAddress, m.count)
+                }
+            }
+            guard rc == 0, let raw = cn_tun_snapshot_json(handle) else { return Data() }
+            defer { cn_json_free(raw) }
+            let data = Data(bytesNoCopy: raw, count: strlen(raw), deallocator: .none)
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  object["origin"] as? String == "live_runtime", object["status"] as? String == "ok",
+                  let groups = object["groups"] as? [String: [String: Any]],
+                  let entry = groups.first(where: { $0.key.utf8.elementsEqual(group.utf8) })?.value,
+                  entry["kind"] as? String == "select", let now = entry["now"] as? String,
+                  now.utf8.elementsEqual(member.utf8) else { return Data() }
+            return Self.jsonBytes(["confirmed": true])
+
         case TunnelRequestCapture.operation:
             guard capture.apply(payload, handle: handle) else { return Self.jsonBytes(["status": "error"]) }
             captureExpiry?.cancel()
@@ -480,6 +509,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             defer { cn_json_free(owned) }
             return Data(bytes: owned, count: strlen(owned))
+
+        case "clear_dns_cache":
+            return Self.jsonBytes(["status": cn_tun_clear_dns_cache(handle) == 0 ? "ok" : "error"])
 
         case "memory_warning":
             let rc = cn_tun_memory_warning(handle)

@@ -23,16 +23,18 @@ public sealed partial class MainWindow
         {
             var (theme, commit, output) = (args[3], args[4], args[5]);
             if (!Regex.IsMatch(commit, "^[0-9a-f]{40}$")) throw new ArgumentException();
-            Surface.RequestedTheme = tray.Root.RequestedTheme = theme switch
+            ThemeChoice.SelectedIndex = theme switch
             {
-                "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => throw new ArgumentException()
+                "light" => 1, "dark" => 2, _ => throw new ArgumentException()
             };
             await PickProfile(args[2]);
+            ExerciseReadingBoundaries();
             await ExerciseSyncReview(args[2], theme);
             await ExerciseSourceEdit(args[2]);
             await ExerciseModuleLibrary(args[2]);
             await ExerciseSubscriptionSelections(args[2], theme, commit, output);
             await ExerciseSessionHealth(args[2], theme, commit, output);
+            await ExercisePolicySeries(args[2], theme, commit, output);
             await ExercisePrivateRequests(theme, commit, output);
             await ExerciseManagedCopy(args[2]);
             await ExerciseManagedReadback();
@@ -73,14 +75,50 @@ public sealed partial class MainWindow
                 Route.Text = ClashNext.Windows.Presentation.Trace(await runtime.Trace(Target.Text));
                 if (!Route.Text.Contains("direct") || !Status.Text.Contains("监听中")) throw new InvalidDataException();
                 await SampleLoopbackTraffic();
+                Surface.UpdateLayout();
+                if (Home.Visibility != Visibility.Visible || ExitDial.ActualWidth < 1 || Run.ActualWidth < 1 ||
+                    West.Children.Count != 4 || East.Children.Count != 4 ||
+                    West.Children.Concat(East.Children).OfType<Button>().Any(b => b.ActualWidth <= 0 || !b.IsEnabled))
+                    throw new InvalidDataException("Overview missing its dial, connection control or data wings");
+                AssertOverviewLayout();
                 await Capture(Surface, "console", theme, commit, output);
                 tray.ShowAtTray();
                 await Capture(tray.Root, "flyout", theme, commit, output);
+                await ExerciseTrayRefresh(theme);
                 tray.AppWindow.Hide();
+                await ExerciseDailyDashboard(theme, commit, output);
+                await CaptureOverviewWidths(theme, commit, output);
+                // ExitCard can already be stacked before the HWND has processed the resize.
+                // Wait for the actual client area AND its arranged XAML toolbar, in the same units.
+                double oldWidth = Surface.ActualWidth;
                 AppWindow.Resize(new global::Windows.Graphics.SizeInt32(500, 720));
-                for (int i = 0; i < 30 && Grid.GetRow(ExitCard) != 3; i++) await Task.Delay(100);
-                if (Grid.GetRow(ExitCard) != 3) throw new InvalidDataException("Compact dashboard did not reflow");
-                await Capture(Surface, "compact", theme, commit, output);
+                bool CompactReady()
+                {
+                    Surface.UpdateLayout();
+                    double client = AppWindow.ClientSize.Width / Surface.XamlRoot.RasterizationScale;
+                    return client > 0 && client < 720 && Surface.ActualWidth < oldWidth &&
+                        Math.Abs(Surface.ActualWidth - client) <= 1 && RailTrack.ActualWidth == 0 &&
+                        Grid.GetRow(ExitCard) == 3 && Grid.GetRow(QuickReadings) == 1 &&
+                        QuickReadings.TransformToVisual(ActionViewport).TransformPoint(default).Y >= ActionViewport.ActualHeight - 0.5;
+                }
+                for (int i = 0; i < 30 && !CompactReady(); i++) await Task.Delay(100);
+                if (!CompactReady()) throw new InvalidDataException($"Compact dashboard did not reflow: {oldWidth} → {Surface.ActualWidth} DIP, toolbar row {Grid.GetRow(QuickReadings)}");
+                var appearance = QuickAppearance.TransformToVisual(Surface).TransformPoint(default);
+                var status = QuickState.TransformToVisual(Surface).TransformPoint(default);
+                if (Grid.GetRow(QuickReadings) != 1 || QuickState.ActualWidth <= 0 || QuickAppearance.ActualWidth <= 0 ||
+                    status.X < 0 || status.X + QuickState.ActualWidth > appearance.X ||
+                    appearance.X + QuickAppearance.ActualWidth > Surface.ActualWidth + 0.5 ||
+                    status.Y < 0 || status.Y + QuickState.ActualHeight > Surface.ActualHeight + 0.5 ||
+                    appearance.Y < 0 || appearance.Y + QuickAppearance.ActualHeight > Surface.ActualHeight + 0.5 ||
+                    QuickAppearance.Children.OfType<RadioButton>().Any(b => b.ActualWidth <= 0))
+                    throw new InvalidDataException("Compact toolbar clipped the active state or theme control");
+                AssertOverviewLayout();
+                await Capture(Surface, "compact", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);
+                Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
+                for (int i = 0; i < 30 && Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight; i++) await Task.Delay(30);
+                Surface.UpdateLayout();
+                if (Scroller.VerticalOffset < 1 || Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight)
+                    throw new InvalidDataException("Compact dashboard cannot reach the final panel above the dock");
             }
             else throw new InvalidOperationException();
         }
@@ -344,6 +382,15 @@ public sealed partial class MainWindow
         await StartVerified(true);
         if (ClashNext.Windows.Runtime.HealthProbes(sample) != false || endpoint.Pending() || !PeriodicStatus.Text.Contains("未开启"))
             throw new InvalidDataException("Ordinary reconnect inherited probe consent");
+        await ActivateReading(destinations["nodes"]);
+        await ActivateReading(MapViewTab);
+        if (NodeCards.Children.Count != 1) throw new InvalidDataException("Loopback node missing from exit map");
+        await ActivateReading((Button)NodeCards.Children[0]);
+        if (!InventoryReading.Text.Contains("成功率 EWMA 未采样") || !InventoryReading.Text.Contains("掉线 未采样") ||
+            InventoryName.Text.Contains("local-node") || !InventoryReading.Text.Contains("未核验"))
+            throw new InvalidDataException("Unprobed loopback node or alias displayed as measured");
+        await Capture(Surface, "nodes", theme, commit, output);
+        await ActivateReading(GridViewTab);
         await StopConnection();
         if (!await Preview(fixture, confirm: Yes)) throw new InvalidDataException("Health fixture not restored");
         Console.WriteLine($"session-health/{theme}: missing capability, empty group, cancel, stale grant, loopback probe, revoke and reconnect passed");
@@ -471,8 +518,10 @@ public sealed partial class MainWindow
         CheckReason(418, "secret", "客户端请求错误");
         CheckReason(599, null, "服务端错误");
         Console.WriteLine($"request-reasons/{theme}: HTTP 400/404, transport allowlist, redaction and unobserved filters passed");
+        await ExerciseRuleDrill(true);
         RequestRows.SelectedIndex = 1;
         await Capture(Surface, "requests", theme, commit, output);
+        Console.WriteLine($"request-layout/{theme}: selected HTTP error captured");
         ProtocolFilter.SelectedIndex = StatusFilter.SelectedIndex = 1;
         await ChangeCapture(Unexpected);
         RequireCleared();
@@ -491,11 +540,23 @@ public sealed partial class MainWindow
         await ChangeCapture(Yes);
         await Exchange(200);
         await Refresh();
+        await ExerciseRequestLayout(theme);
         OpenPage(0);
+        var dailyBefore = (await runtime.Snapshot())["traffic"]?["daily"] ?? throw new InvalidDataException("Missing daily traffic");
+        if ((bool?)dailyBefore["persisted"] != true || (ulong?)dailyBefore["downloaded"] is not > 0 ||
+            !dailyBefore["routes"]!.AsArray().Any(row => (ulong?)row?["downloaded"] > 0))
+            throw new InvalidDataException("No persisted distribution for real HTTP traffic");
+        using var child = System.Diagnostics.Process.GetProcessById(runtime.Pid);
+        _ = child.SafeHandle; // Retain the exit code across the host's Dispose.
         await StopConnection();
         RequireCleared();
+        if (!child.HasExited || child.ExitCode != 0) throw new InvalidDataException("History writer did not exit cleanly");
         await StartVerified(true);
         if (CaptureReading != false) throw new InvalidDataException("Restart inherited consent");
+        var restored = (await runtime.Snapshot())["traffic"]!;
+        var saved = restored["daily"]!["days"]!.AsArray().Single(day => (string?)day?["date"] == (string?)dailyBefore["date"]);
+        if ((ulong?)restored["bytes_downloaded"] != 0 || (ulong)saved!["downloaded"]! < (ulong)dailyBefore["downloaded"]!)
+            throw new InvalidDataException("Daily traffic reset or leaked into the new session counters");
         await ChangeCapture(async () =>
         {
             await StopConnection();
@@ -506,6 +567,62 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Late confirmation applied to another child");
         await StopConnection();
         Console.WriteLine($"private-requests/{theme}: consent, 399/400, HTTPS, unanswered, anonymized details, stop and stale confirmation passed");
+    }
+
+    private async Task ExerciseRequestLayout(string theme)
+    {
+        // The hosted desktop caps the physical window at its display bounds. Exercise
+        // the real XAML layout in DIPs, independently of display size and DPI scaling.
+        var original = Surface.Width;
+        async Task Resize(double width)
+        {
+            Surface.Width = width;
+            Surface.UpdateLayout();
+            for (int i = 0; i < 30 && Math.Abs(Surface.ActualWidth - width) > 0.5; i++) await Task.Delay(50);
+            if (Math.Abs(Surface.ActualWidth - width) > 0.5)
+                throw new InvalidDataException($"Requested {width} DIP but laid out {Surface.ActualWidth} DIP");
+        }
+
+        // Cross the 900 DIP content boundary in both directions with a real HTTP summary.
+        // Keep the initial capture and the immediate stop/re-authorize sequence above intact.
+        foreach (int width in new[] { 1440, 1280, 1180, 1084, 1083, 1024, 1016, 1015, 900, 500, 1084 })
+        {
+            await Resize(width);
+            ProtocolFilter.SelectedIndex = 2;
+            Surface.UpdateLayout();
+            if (RequestRows.Items.Count != 0 || RequestDetail.Text != "" || RequestGrid.Visibility != Visibility.Collapsed ||
+                RequestCount.Text != "没有符合筛选条件的请求。")
+                throw new InvalidDataException($"Empty HTTPS filter retained an HTTP detail at {width} DIP");
+            ProtocolFilter.SelectedIndex = 0;
+            Surface.UpdateLayout();
+            var detail = RequestDetail.TransformToVisual(RequestRows).TransformPoint(default);
+            bool split = width >= 1016; // 116 DIP rail plus 900 DIP content
+            if (RequestGrid.Visibility != Visibility.Visible ||
+                RequestRows.SelectedItem is not RequestSummary { Protocol: "HTTP" } row || RequestDetail.Text != row.Details ||
+                RequestRows.ActualWidth <= 0 || RequestRows.ActualHeight <= 0 || RequestDetail.ActualWidth <= 0 ||
+                (split ? detail.X < RequestRows.ActualWidth : detail.Y < RequestRows.ActualHeight))
+                throw new InvalidDataException($"Request selection or layout lost at {width} DIP");
+        }
+        Surface.Width = original;
+        Surface.UpdateLayout();
+        Console.WriteLine($"request-layout/{theme}: live filter, selection and list/detail bounds across 900 DIP passed");
+    }
+
+    private async Task ExerciseTrayRefresh(string theme)
+    {
+        var expander = (Expander)tray.Root.FindName("MemberExpander");
+        expander.IsExpanded = true;
+        var choices = (StackPanel)expander.Content;
+        if (choices.Children.FirstOrDefault() is not Button member) throw new InvalidDataException("No tray member for live group");
+        for (int i = 0; i < 30 && (!member.IsLoaded || member.ActualWidth <= 0); i++) await Task.Delay(50);
+        if (!member.Focus(FocusState.Keyboard)) throw new InvalidDataException("Tray member not keyboard accessible");
+        var previous = sample;
+        await Action(Refresh, false);
+        tray.Root.UpdateLayout();
+        if (sample == null || ReferenceEquals(previous, sample) || !member.IsLoaded || member.FocusState == FocusState.Unfocused || !member.IsEnabled)
+            throw new InvalidDataException("Live refresh lost focused tray member");
+        expander.IsExpanded = false;
+        Console.WriteLine($"tray-layout/{theme}: expanded member retained keyboard focus across live refresh");
     }
 
     private async Task ExerciseManagedSelections()
@@ -1560,7 +1677,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory)
+    private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory,
+        int? outerWidth = null, int? outerHeight = null)
     {
         for (int i = 0; i < 40 && (!element.IsLoaded || element.ActualWidth < 1); i++) await Task.Delay(100);
         element.UpdateLayout();
@@ -1578,7 +1696,8 @@ public sealed partial class MainWindow
         using var file = File.Create(Path.Combine(directory, name + ".png"));
         using var read = memory.AsStreamForRead(); await read.CopyToAsync(file);
         await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new
-        { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, source = "WinUI RenderTargetBitmap",
+        { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, outerWidth, outerHeight,
+            scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery", _ => "live_runtime" } }));
     }
 }

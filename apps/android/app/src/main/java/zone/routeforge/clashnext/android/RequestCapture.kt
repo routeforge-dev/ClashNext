@@ -1,5 +1,11 @@
 package zone.routeforge.clashnext.android
 
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -46,6 +52,8 @@ internal class RequestRecord(
         else -> RequestStatus.Observed
     }
     val summary get() = "#$connection / $protocol ${method ?: "—"} / ${kind.label}${status?.let { " $it" }.orEmpty()}"
+    // The anonymous wire label has a validated, zero-based rule index, never the operand.
+    val ruleIndex = rule?.substringAfter('[', "")?.substringBefore(']')?.toLongOrNull()
 
     fun matches(transport: RequestProtocol?, outcome: RequestStatus?) =
         (transport == null || transport == protocol) && (outcome == null || outcome == kind)
@@ -117,11 +125,11 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     }
 }
 
-@Composable internal fun RequestPanel(capture: RequestCapture) {
+@Composable internal fun RequestPanel(capture: RequestCapture, rule: Long?) {
     var confirming by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = if (capture.session.local) "本地端口" else "VPN"
-    Panel("匿名请求摘要", "REQUEST SUMMARY") {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (capture.pending != null) {
             Reading(if (capture.pending.enabled) "正在确认是否已开启…" else "正在停止并清空…")
         } else {
@@ -130,10 +138,14 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
             if (capture.enabled) {
                 Text("$scope / 仅本次已开启")
                 Action("停止并清空", primary = true) { busy = !Tunnel.changeCapture(capture.session, false) }
-                RecentRequests(capture.rows)
+                key(rule) { RecentRequests(capture.rows, rule) }
             } else {
-                Reading("$scope / 请求摘要已关闭")
-                Action("开启请求摘要") { confirming = true }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("$scope / 请求摘要已关闭", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                    Pill("开启请求摘要", small = true) { confirming = true }
+                }
                 if (confirming) {
                     Dialog(onDismissRequest = { confirming = false }) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -156,7 +168,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     }
 }
 
-@Composable private fun RecentRequests(rows: List<RequestRecord>) {
+@Composable private fun RecentRequests(rows: List<RequestRecord>, rule: Long?) {
     var protocol by remember { mutableStateOf<RequestProtocol?>(null) }
     var outcome by remember { mutableStateOf<RequestStatus?>(null) }
     var limit by remember(protocol, outcome) { mutableIntStateOf(8) }
@@ -173,7 +185,9 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
         Action("未观测", Modifier.weight(1f), selected = outcome == RequestStatus.Unknown) { outcome = RequestStatus.Unknown }
     }
     Reading("HTTP 错误指状态码 ≥ 400。未观测包括等待响应和加密流量，不代表失败。")
-    val matches = if (protocol == null && outcome == null) rows else rows.filter { it.matches(protocol, outcome) }
+    val matches = if (protocol == null && outcome == null && rule == null) rows else rows.filter {
+        (rule == null || it.ruleIndex == rule) && it.matches(protocol, outcome)
+    }
     if (matches.isEmpty()) {
         Reading(if (rows.isEmpty()) "等待本次连接的新请求。" else "没有符合筛选条件的请求。")
         return
@@ -182,7 +196,13 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
     for (i in 0 until minOf(matches.size, limit)) {
         val record = matches[i]
         key(record.seq) {
-            Action(record.summary, Modifier.fillMaxWidth()) { selected = record.seq }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { selected = record.seq }
+                .padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(record.summary, fontWeight = FontWeight.Bold)
+                Reading("${record.rule ?: "未观测"}　下行 ${byteLabel(record.download)}")
+                record.chain?.let { Reading(it) }
+            }
         }
     }
     if (matches.size > limit) Action("显示更多请求") { limit += 8 }

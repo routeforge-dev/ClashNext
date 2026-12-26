@@ -11,12 +11,255 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   SETTINGS_CONFLICT, OVERRIDES, LOG_LEVELS, checkedMtu, vpnObservation, vpnBlockMessage, launchFailure,
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
+import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
 import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
+import { DnsMatrix, TrafficChart, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
+  pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
+  policyColor, protocolColor, regionColor, routeSeries, dataPaint } from '../entry/src/main/ets/DailyStats.ts';
+
+const startOfSample = new Date(2026, 11, 23, 8, 20).getTime();
+const sampledAt = new Date(2026, 11, 23, 10, 30).getTime();
+const dailyCounters = {
+  date: '2026-12-23', from_unix_ms: startOfSample, uploaded: 20, downloaded: 80,
+  hourly: Array.from({ length: 24 }, (_, h) => ({ uploaded: h === 8 ? 20 : 0, downloaded: h === 10 ? 80 : 0 })),
+  days: [{ date: '2026-12-17', uploaded: 1, downloaded: 2 }, { date: '2026-12-23', uploaded: 20, downloaded: 80 }],
+  routes: [
+    { policy: '视频', node: '新加坡 04', country_code: 'hk', uploaded: 10, downloaded: 40 },
+    { policy: '视频', node: '日本 01', country_code: null, uploaded: 5, downloaded: 10 },
+    { policy: '自动', node: '新加坡 04', country_code: 'HK', uploaded: 5, downloaded: 10 },
+    { policy: null, node: 'DIRECT', country_code: null, uploaded: 0, downloaded: 10 }
+  ]
+};
+
+test('history warnings distinguish session-only startup from a later failed save and clear on recovery', () => {
+  assert.match(historyNotice(false, dailyCounters), /仅统计本次会话/);
+  assert.match(historyNotice(true, { ...dailyCounters, persisted: false }), /未保存/);
+  assert.equal(historyNotice(true, { ...dailyCounters, persisted: true }), '');
+  assert.equal(historyNotice(true, dailyCounters), '');
+});
+
+test('traffic shares use the day, merge repeated routes and never guess an exit from the node or DIRECT', () => {
+  const policy = trafficRing('policy', dailyCounters, sampledAt);
+  assert.match(policy.legend(), /08:20:00–10:30:00.*分母 100 B/);
+  assert.deepEqual(policy.segments.map(s => [s.key, s.share]), [['视频', '65.0%'], ['', '20.0%'], ['自动', '15.0%']]);
+  assert.equal(policy.segments.at(-1).end, 360);
+  assert.deepEqual(trafficRing('exit', dailyCounters, sampledAt).segments.map(s => [s.label, s.value]),
+    [['香港', 65], ['出口未确认', 35]]);
+  assert.equal(trafficRing('node', dailyCounters, sampledAt).segments.find(s => s.key === '新加坡 04').value, 65);
+  assert.equal(trafficRing('policy').total, undefined);
+  const zero = trafficRing('policy', { ...dailyCounters, uploaded: 0, downloaded: 0, routes: [] }, sampledAt);
+  assert.equal(zero.total, 0);
+  assert.deepEqual(zero.segments, []);
+});
+
+test('a populated snapshot keeps policy, protocol, path, exit and DNS colors distinct in both themes', () => {
+  const policies = ['流媒体', '节点选择', 'DIRECT', 'Apple', 'AI 服务', '漏网之鱼', '自动选择'];
+  const regions = ['TW', 'US', null, 'KR', 'HK', 'JP', 'SG'];
+  const daily = { ...dailyCounters, uploaded: 7, downloaded: 28,
+    routes: policies.map((policy, i) => ({ policy, country_code: regions[i], node: `节点 ${i}`, uploaded: 1, downloaded: i + 1 })) };
+  const policy = trafficRing('policy', daily, sampledAt);
+  const exits = trafficRing('exit', daily, sampledAt);
+  const hits = rulePolicies(hitRanking(Object.fromEntries(policies.map((_, i) => [i, 7 - i]))), policies);
+  assert.deepEqual(policy.segments.map(s => s.color), ['violet', 'orange', 'magenta', 'slate', 'sand', 'steel', 'teal']);
+  assert.deepEqual(exits.segments.map(s => s.color), ['mint', 'violet', 'orange', 'magenta', 'slate', 'steel', 'teal']);
+  for (const segment of policy.segments) {
+    assert.equal(hits.segments.find(s => s.key === segment.key).color, segment.color);
+    assert.equal(routeSeries(['叶节点', '中转', segment.key]), segment.color);
+  }
+  assert.equal(routeSeries(['REJECT', '流媒体']), 'slate');
+  assert.equal(policyColor('REJECT'), 'slate');
+  assert.deepEqual(['ss', 'trojan', 'vless', 'hysteria2', 'unknown'].map(protocolColor),
+    ['teal', 'steel', 'violet', 'orange', 'slate']);
+  assert.deepEqual(['metro', 'backbone', 'premium', 'international', 'entry', 'exit'].map(pathColor),
+    ['sand', 'steel', 'teal', 'violet', 'ink', 'orange']);
+  assert.equal(regionColor(claimedRegion('新加坡 04')), 'mint');
+  assert.equal(mapColor('JP', '已核验', true), 'orange');
+  assert.equal(mapColor('JP', '已过期', false), 'violet');
+  assert.equal(mapColor('JP', '核验失败', false), 'slate');
+  const matrix = new DnsMatrix({ proxy: { fake_ip: 12, cache: 4, blocked: 1, failed: 2 }, direct: { upstream: 2, local: 3 },
+    tailnet: { cache: 3 } }, sampledAt);
+  assert.deepEqual(matrix.ring.segments.map(s => s.color), ['magenta', 'teal', 'sand', 'steel', 'slate', 'orange']);
+  assert.deepEqual(DNS_ROUTES.map(route => route.color), ['magenta', 'sand', 'mint']);
+  const tones = new Set([...policy.segments, ...exits.segments, ...matrix.ring.segments].map(s => s.color));
+  const order = ['teal', 'magenta', 'orange', 'steel', 'mint', 'violet', 'sand', 'slate'];
+  assert.deepEqual(tones, new Set(order));
+  for (const theme of ['base', 'dark']) {
+    const url = new URL(`../entry/src/main/resources/${theme}/element/color.json`, import.meta.url);
+    const colors = Object.fromEntries(JSON.parse(readFileSync(url, 'utf8')).color.map(c => [c.name, c.value]));
+    const painted = order.map(tone => dataPaint(tone, colors));
+    assert.equal(new Set([...tones].map(tone => dataPaint(tone, colors))).size, 8);
+    assert.deepEqual(painted, theme === 'base' ?
+      ['#1A9A9F', '#D2367A', '#D9701A', '#3E7BFA', '#2E9E68', '#8457F0', '#A88540', '#6E7A88'] :
+      ['#2EC4C9', '#E64A8C', '#FF8A2A', '#5A8CFF', '#5BD69A', '#9B6BFF', '#C9A86A', '#7D8A99']);
+  }
+});
+
+test('line mix only marks a silent tail interrupted and keeps subscription labels separate', () => {
+  const paths = {
+    a: { verdict: { kind: 'optimized' }, silent_hops: 1, silent_tail_from: null },
+    b: { verdict: { kind: 'ordinary' }, silent_tail_from: 5 },
+    c: { verdict: { kind: 'subscription' }, silent_tail_from: null }
+  };
+  assert.deepEqual(lineMix(paths, 5).map(row => [row.label, row.color, row.count]), [
+    ['优化线路', 'teal', 1], ['订阅标注', 'violet', 1], ['探测中断', 'orange', 1], ['未探测', 'slate', 2]
+  ]);
+});
+
+test('hourly coverage distinguishes real zeros from gaps and a sparse week stays sparse', () => {
+  const hours = new TrafficChart(dailyCounters, sampledAt, false);
+  assert.equal(hours.bars[7].detail, '未采样');
+  assert.equal(hours.bars[8].covered, true);
+  assert.match(hours.bars[9].detail, /^0 B/);
+  assert.equal(hours.bars[10].current, true);
+  assert.equal(hours.bars[11].detail, '还没到');
+  assert.match(hours.caption, /10 时.*80 B/);
+  const week = new TrafficChart(dailyCounters, sampledAt, true);
+  assert.deepEqual(week.bars.map(b => [b.label, b.value]), [['12-17', 3], ['12-23', 100]]);
+  assert.match(week.caption, /103 B/);
+});
+
+test('DNS counts each final result once and keeps missing cells, cache zeros and static hosts separate', () => {
+  const matrix = new DnsMatrix({ proxy: { cache: 0, fake_ip: 3, failed: 2 }, direct: { cache: 3, local: 1 },
+    tailnet: { upstream: 1 } }, sampledAt);
+  assert.deepEqual(matrix.routes, [5, 4, 1]);
+  assert.deepEqual(matrix.rows.find(row => row.label === '缓存').cells, [0, 3, undefined]);
+  assert.equal(matrix.rows.find(row => row.label === '规则拦截').total, undefined);
+  assert.equal(matrix.ring.total, 10);
+  assert.equal(matrix.cacheRate, '30.0%');
+  assert.equal(matrix.ring.segments.find(s => s.key === 'local').share, '10.0%');
+  assert.equal(new DnsMatrix().ring.total, undefined);
+  const quiet = new DnsMatrix({ direct: { cache: 0 } }, sampledAt);
+  assert.equal(quiet.ring.total, 0);
+  assert.deepEqual(quiet.ring.segments, []);
+  assert.equal(quiet.cacheRate, '未采样');
+});
+
+test('rule drill uses the recorded index, including zero, without restoring stripped request fields', () => {
+  assert.deepEqual(hitRanking({ 3: 0, 12: 9, 0: 9, 1: 2 }).map(hit => ruleNumber(hit.index)), ['No.01', 'No.13', 'No.02']);
+  assert.equal(matchesRule(0, 'DIRECT', 0), true);
+  assert.equal(matchesRule(0, 'MATCH[0]', 1), false);
+  assert.equal(matchesRule(1, 'DOMAIN[10]'), false);
+  assert.equal(matchesRule(1, 'DOMAIN[1]'), true);
+  assert.equal(matchesRule(1, 'GLOBAL'), false);
+  assert.equal(matchesRule(-1, ''), true);
+  const policies = rulePolicies(hitRanking({ 0: 9, 1: 1, 2: 2 }), { 0: 'A', 2: 'A' });
+  assert.deepEqual(policies.segments.map(s => [s.label, s.value]), [['A', 11], ['策略未确认', 1]]);
+});
+
+test('health marks measured zero, expiry and newer failures distinctly; ambiguous names cannot imply a mismatch', () => {
+  const observation = { observed_unix_ms: sampledAt };
+  assert.equal(exitState(observation, null, sampledAt), '已核验');
+  assert.equal(exitState(observation, null, sampledAt + 86400000), '已过期');
+  assert.equal(exitState(null, sampledAt, sampledAt), '核验失败');
+  assert.equal(exitState(null, null, sampledAt), '未核验');
+  assert.equal(claimedRegion('新加坡 04'), 'SG');
+  assert.equal(claimedRegion('新加坡 → 香港'), '');
+  assert.equal(successRate(null), '未采样');
+  assert.equal(successRate(0), '0.0%');
+  assert.equal(successRate(975000), '97.5%');
+  assert.equal(pathLabel(undefined), '未探测');
+  assert.match(pathLabel({ hops: 4, segments: [{ asn: 4134 }], verdict: { kind: 'subscription', label: 'IEPL' } }),
+    /4 跳.*AS4134.*订阅标注 IEPL/);
+});
+
+test('an unrelated runtime capability never adds an enhancement tab', () => {
+  const disabled = { modules: false, rewrite: false, scripts: false, mitm: false, requests: true };
+  assert.equal(hasEnhancements(undefined), false);
+  assert.equal(hasEnhancements(disabled), false);
+  for (const flag of ['modules', 'rewrite', 'scripts', 'mitm']) assert.equal(hasEnhancements({ ...disabled, [flag]: true }), true);
+});
+
+test('card policy uses the running mode and keeps credentials and network addresses off the desktop', () => {
+  assert.equal(cardPolicy('direct', '节点选择', 'unused'), '直连');
+  assert.equal(cardPolicy('rule', '节点选择', '自动选择'), '规则 / 节点选择→自动选择');
+  assert.equal(cardPolicy('global', '', ''), '全局');
+  assert.equal(cardPolicy('follow', '节点选择', 'unused'), '未采样');
+  for (const sensitive of ['https://private.example/key', 'alice:secret', '192.0.2.1', '2001:db8::1', 'A\n已连接']) {
+    assert.equal(cardPolicy('rule', '组', sensitive), '规则 / 组→已隐藏');
+    const legacy = { sampled: 123, phase: '已连接', policy: sensitive, up: sensitive, down: '0 B/s' };
+    const display = cardDisplay(legacy, 124);
+    assert.deepEqual([display.policy, display.up, display.down], ['已隐藏', '未采样', '0 B/s']);
+    assert.equal(JSON.stringify(display).includes(sensitive), false);
+  }
+});
+
+test('wide card restores only sampled aggregate counts and clears them on every non-live transition', () => {
+  const sample = { sampled: 100000, phase: '已连接', policy: '直连', up: '0 B/s', down: '2.5 MiB/s',
+    active: 0, rules: 52, groups: 2, nodes: 17, connections: [{ host: 'secret' }], session: 'private' };
+  const counts = data => [data.activeCount, data.ruleCount, data.groupCount, data.nodeCount];
+  const restored = cardDisplay(JSON.parse(JSON.stringify(sample)), 101000);
+  assert.deepEqual(counts(restored), ['0', '52', '2', '17']);
+  assert.doesNotMatch(JSON.stringify(restored), /secret|private/);
+  const missing = Array(4).fill('未采样');
+  assert.deepEqual(counts(cardDisplay({ ...sample, active: -1, rules: 0.5, groups: null, nodes: undefined }, 101000)), missing);
+  for (const phase of ['正在连接', '正在断开', '未连接', '连接失败', '断开失败']) {
+    assert.deepEqual(counts(cardDisplay({ ...sample, phase }, 101000)), missing);
+  }
+  assert.deepEqual(counts(cardDisplay(sample, sample.sampled + MAX_AGE + 1)), missing);
+  assert.deepEqual(counts(cardDisplay(sample, sample.sampled, true)), missing);
+});
+
+test('the service card never extends a sample on refresh or carries rates into failure and expiry', () => {
+  const sampled = 100000;
+  const frame = { sampled, phase: '已连接', policy: 'rule / 自动→A', up: '1 KiB/s', down: '2 KiB/s',
+    session: 'private', reply: 'secret' };
+  const last = cardDisplay(frame, sampled + MAX_AGE);
+  assert.equal(last.phase, '已连接');
+  assert.equal(last.checked, sampled + MAX_AGE);
+  assert.equal(last.validUntil, cardDisplay(frame, sampled).validUntil);
+  assert.equal(last.validUntil, sampled + MAX_AGE);
+  assert.equal(last.policy, frame.policy);
+  assert.equal(last.down, frame.down);
+  assert.doesNotMatch(JSON.stringify(last), /private|secret/);
+  const stale = cardDisplay(frame, sampled + MAX_AGE + 1);
+  assert.equal(stale.phase, '采样已过期');
+  assert.equal(stale.validUntil, 0);
+  const failed = cardDisplay({ ...frame, phase: '连接失败' }, sampled);
+  const teardown = cardDisplay({ ...frame, phase: '断开失败' }, sampled);
+  assert.equal(failed.phase, '连接失败');
+  assert.equal(teardown.phase, '断开失败');
+  const unreadable = cardDisplay(null, sampled, true);
+  assert.equal(unreadable.phase, '读取失败');
+  for (const state of [failed, teardown, stale, unreadable]) {
+    assert.deepEqual([state.policy, state.up, state.down], ['未采样', '未采样', '未采样']);
+  }
+  for (const invalid of [null, { ...frame, phase: '已授权' }, { ...frame, sampled: sampled + 1 },
+    { ...frame, sampled: String(sampled) }, { ...frame, up: null }]) {
+    assert.equal(cardDisplay(invalid, sampled).phase, '未采样');
+  }
+});
+
+test('a submitted VPN request is not takeover; teardown requires a matching explicit terminal result', () => {
+  const sampled = 100000;
+  const live = { session: 'session', launchId: 'launch', sampled, phase: '已连接', mode: 'rule', groups: [], connections: [] };
+  const reply = (action, target, record, now = sampled) =>
+    vpnReply(action, target, record, record ? publicationPhase(record, now) : '未连接');
+  const start = (record, now) => reply('正在连接', 'launch', record, now);
+  const stop = (record, now) => reply('正在断开', 'session', record, now);
+  assert.equal(start(null), '');
+  assert.equal(start({ ...live, phase: '正在连接' }), '');
+  assert.equal(start({ ...live, phase: undefined }), '');
+  assert.equal(start({ ...live, phase: '已授权' }), '');
+  assert.equal(start({ ...live, launchId: 'other' }), '');
+  assert.equal(start(live, sampled + MAX_AGE), '已连接');
+  assert.equal(start(live, sampled + MAX_AGE + 1), '');
+  assert.equal(publicationPhase(live, sampled + MAX_AGE + 1), '采样已过期');
+  assert.equal(publicationPhase(live, sampled - 1), '状态未确认');
+  assert.equal(stop(null), '');
+  assert.equal(stop(live, sampled + MAX_AGE + 1), '');
+  assert.equal(stop({ ...live, phase: '正在断开' }), '');
+  assert.equal(stop({ ...live, phase: '未连接', session: 'other' }), '');
+  assert.equal(stop({ ...live, phase: releasePhase(false, true) }, sampled + MAX_AGE + 1), '未连接');
+  assert.equal(start({ ...live, phase: releasePhase(true, true) }), '连接失败');
+  assert.equal(start({ ...live, phase: '未连接' }), '连接失败');
+  assert.equal(stop({ ...live, phase: releasePhase(false, false) }), '断开失败');
+  assert.equal(start({ ...live, phase: releasePhase(true, false) }), '断开失败');
+});
 
 test('HarmonyOS session health probes: one-use VPN consent, capability readback, refusal and stop', () => {
   const probes = new ProbeConsent();
@@ -1216,7 +1459,7 @@ for (const key of Object.keys(routeDefaults)) {
       assert.ok(message.includes(key));
       assert.match(message, /已关闭，无法启动 VPN.*本机覆写.*「开」/);
       assert.doesNotMatch(message, /已生效|secret-token/);
-      assert.equal(launchFailure('current', `current\n${key}`), message);
+      assert.equal(launchFailure('current', 'current', key), message);
     };
     const staged = value => stagedVpnBlock(JSON.stringify({ ...report, settings: { ...report.settings,
       [key]: { source: 'inherited', value } } }));
@@ -1248,8 +1491,8 @@ test('HarmonyOS TUN_ROUTE_GATE: defaults, ordered refusals and launch-scoped err
   assert.equal(block(), 'allow-lan');
   effective['allow-lan'] = false;
   assert.equal(block(), '');
-  assert.equal(launchFailure('current', 'old\ntun.auto-route'), '');
-  assert.equal(launchFailure('current', 'current\ntun.auto-route\nsecret-token'), '');
+  assert.equal(launchFailure('current', 'old', 'tun.auto-route'), '');
+  assert.equal(launchFailure('current', 'current', 'tun.auto-route\nsecret-token'), '');
   assert.match(launchFailure('current', 'current'), /VPN 启动失败/);
 });
 

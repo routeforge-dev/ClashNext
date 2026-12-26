@@ -1,0 +1,297 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using global::Windows.Foundation;
+using static ClashNext.Windows.Presentation;
+
+namespace ClashNext.Instrument;
+
+public sealed partial class MainWindow
+{
+    private const string Unsampled = "未采样";
+    private static string ReadingOf(JsonNode? value) => value == null ? Unsampled : Number(value);
+    private static string RateOf(JsonNode? value) => (ulong?)value is ulong bytes ? HumanBytes(bytes) + "/s" : Unsampled;
+    private static string HumanBytes(decimal bytes) => bytes switch
+    {
+        >= 1_000_000_000_000 => $"{bytes / 1_000_000_000_000:0.00} TB",
+        >= 1_000_000_000 => $"{bytes / 1_000_000_000:0.00} GB",
+        >= 1_000_000 => $"{bytes / 1_000_000:0.00} MB",
+        >= 1000 => $"{bytes / 1000:0.00} KB",
+        _ => $"{bytes:0} B"
+    };
+
+    private static Point DialPoint(double radius, double degrees)
+    {
+        double angle = degrees * Math.PI / 180;
+        return new Point(100 + radius * Math.Sin(angle), 100 - radius * Math.Cos(angle));
+    }
+
+    private void BuildDial()
+    {
+        var ticks = new PathGeometry();
+        for (int i = 0; i < 40; i += 4)
+        {
+            if (i % 10 == 0) continue;
+            var line = new PathFigure { StartPoint = DialPoint(88, i * 9) };
+            line.Segments.Add(new LineSegment { Point = DialPoint(92, i * 9) });
+            ticks.Figures.Add(line);
+        }
+        DialMarks.Data = ticks;
+        ColorSeries();
+        Surface.ActualThemeChanged += (_, _) =>
+        {
+            seriesBrushes.Clear();
+            ColorSeries(); ColorDial(); PaintDaily(themeChanged: true); PaintDnsToday(); PaintNodes(); PaintGroupRows(); PaintLiveRows(); PaintSessions();
+            if (currentPage is "rules" or "advanced") PaintRules();
+        };
+    }
+
+    private enum Verification { None, Verified, Stale, Failed }
+    private Verification ExitState(JsonNode? node)
+    {
+        var obs = node?["exit_observation"];
+        if (node?["exit_failed_unix_ms"] != null || node?["exit_error"] != null || (string?)node?["exit_status"] == "failed") return Verification.Failed;
+        if (!IPAddress.TryParse((string?)obs?["exit_ip"], out _) || (long?)obs?["observed_unix_ms"] is not long observedAt)
+            return Verification.None;
+        long age = (long)sample!["sampled_unix_ms"]! - observedAt;
+        if (age < 0) return Verification.None;
+        return age >= 86_400_000 ? Verification.Stale : Verification.Verified;
+    }
+
+    private static string ExitLabel(Verification status) => status switch
+    {
+        Verification.Verified => "已核验", Verification.Stale => "已过期", Verification.Failed => "核验失败", _ => "未核验"
+    };
+
+    private static string RegionOf(JsonNode? node) => CountryCode((string?)node?["exit_observation"]?["country_code"]);
+
+    private static string RegionName(string code) => code switch
+    {
+        "JP" => "日本", "HK" => "香港", "TW" => "台湾", "US" => "美国", "SG" => "新加坡", "KR" => "韩国",
+        "CN" => "中国大陆", "" => "出口未确认", _ => code
+    };
+
+    // An explicit region in the subscription can disagree with a measurement. It is never
+    // a source of a measured country, nor a reason to label a node as unreachable.
+    private static string? RegionClaim(string name)
+    {
+        string? result = null;
+        foreach (string code in KnownClaims)
+        {
+            if (!name.Contains(RegionName(code), StringComparison.Ordinal)) continue;
+            if (result != null) return null;
+            result = code;
+        }
+        return result;
+    }
+    private static readonly string[] KnownClaims = ["JP", "HK", "TW", "US", "SG", "KR", "CN"];
+
+    private Dictionary<string, decimal> distribution = new();
+    private readonly List<(string Code, Path Arc, Button Legend, TextBlock Label)> slices = new();
+    private decimal measuredBytes;
+    private string verified = "";
+    private string? highlighted;
+
+    private readonly global::Windows.UI.ViewManagement.AccessibilitySettings contrast = new();
+    private readonly Dictionary<int, Brush> seriesBrushes = new();
+    private Brush SeriesBrush(string code)
+    {
+        if (contrast.HighContrast) return DialLabel.Foreground;
+        var (light, dark) = code switch
+        {
+            "JP" or "violet" => (0x8457F0, 0x9B6BFF), "HK" or "orange" => (0xD9701A, 0xFF8A2A),
+            "TW" or "teal" => (0x1A9A9F, 0x2EC4C9), "US" or "steel" => (0x3E7BFA, 0x5A8CFF),
+            "SG" or "mint" => (0x2E9E68, 0x5BD69A), "KR" or "magenta" => (0xD2367A, 0xE64A8C),
+            "CN" or "sand" => (0xA88540, 0xC9A86A), _ => (0x6E7A88, 0x7D8A99)
+        };
+        int color = Surface.ActualTheme == ElementTheme.Dark ? dark : light;
+        if (!seriesBrushes.TryGetValue(color, out var brush))
+            seriesBrushes[color] = brush = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, (byte)(color >> 16), (byte)(color >> 8), (byte)color));
+        return brush;
+    }
+
+    private void ColorSeries()
+    {
+        Upload.Stroke = UpMark.Background = SeriesBrush("steel");
+        DownloadArea.Fill = Download.Stroke = DownMark.Background = SeriesBrush("teal");
+        foreach (var (id, pair) in wingValues)
+        {
+            string color = id switch
+            {
+                "policies" => "steel", "requests" => "teal", "rules" => "sand", "dns" => "magenta",
+                "nodes" => "orange", "subscriptions" => "violet", "trace" => "mint", _ => "slate"
+            };
+            ((Border)((Grid)pair.Button.Content).Children[3]).Background = SeriesBrush(color);
+        }
+    }
+
+    private void ColorDial()
+    {
+        foreach (var (code, arc, legend, _) in slices)
+        {
+            arc.Stroke = SeriesBrush(code);
+            ((Border)((StackPanel)legend.Content).Children[0]).Background = arc.Stroke;
+        }
+    }
+
+    private void HighlightRegion(string? code)
+    {
+        highlighted = code;
+        foreach (var slice in slices) slice.Arc.Opacity = code == null || slice.Code == code ? 1 : 0.25;
+        if (code != null && distribution.TryGetValue(code, out decimal value))
+        {
+            DialLabel.Text = RegionName(code);
+            DialValue.Text = HumanBytes(value);
+            DialValue.FontSize = 16;
+            DialUnit.Text = "";
+            DialSub.Text = $"占 {value / measuredBytes:P1}";
+            return;
+        }
+        DialLabel.Text = "实测出口";
+        DialValue.Text = slices.Count == 0 ? daily == null ? Unsampled : "暂无流量" : slices.Count(x => x.Code != "").ToString();
+        DialValue.FontSize = slices.Count == 0 ? 22 : 30;
+        DialUnit.Text = slices.Count == 0 ? "" : "个地区";
+        DialSub.Text = verified;
+    }
+
+    private void AddSlice(string code)
+    {
+        var arc = new Path { StrokeThickness = 15, Stroke = SeriesBrush(code) };
+        if (code.Length == 0) arc.StrokeDashArray = new DoubleCollection { 0.2, 0.067 };
+        var label = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        row.Children.Add(new Border { Width = 9, Height = 9, Background = arc.Stroke });
+        row.Children.Add(label);
+        var legend = new Button { Content = row, Style = ConsoleStyle("HubLink"), Padding = new Thickness(3), HorizontalAlignment = HorizontalAlignment.Center };
+        arc.PointerEntered += (_, _) => HighlightRegion(code);
+        arc.PointerExited += (_, _) => HighlightRegion(null);
+        legend.PointerEntered += (_, _) => HighlightRegion(code);
+        legend.PointerExited += (_, _) => HighlightRegion(null);
+        legend.GotFocus += (_, _) => HighlightRegion(code);
+        legend.LostFocus += (_, _) => HighlightRegion(null);
+        legend.Click += (_, _) => SelectPage("trace");
+        int index = slices.Count;
+        if (index % 2 == 0) ExitLegend.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(legend, index / 2);
+        Grid.SetColumn(legend, index % 2);
+        slices.Add((code, arc, legend, label));
+        DialArcs.Children.Add(arc);
+        ExitLegend.Children.Add(legend);
+    }
+
+    private void PaintDial()
+    {
+        measuredBytes = daily?.Total.Bytes ?? 0;
+        distribution = measuredBytes > 0 ? daily!.Exits : [];
+        if (slices.Count != distribution.Count || slices.Any(s => !distribution.ContainsKey(s.Code)))
+        {
+            highlighted = null;
+            slices.Clear(); DialArcs.Children.Clear(); ExitLegend.Children.Clear(); ExitLegend.RowDefinitions.Clear();
+            foreach (var item in distribution.OrderByDescending(p => p.Value)) AddSlice(item.Key);
+        }
+        ExitBasis.Text = daily == null ? "今日实测出口流量未采样" :
+            $"{daily.Window} │ 分母 {HumanBytes(measuredBytes)} │ 上传加下载，斜纹为出口未确认";
+        decimal start = 0;
+        foreach (var (code, arc, legend, label) in slices)
+        {
+            decimal share = distribution[code] / measuredBytes;
+            arc.Data = Segment(start, share);
+            label.Text = $"{RegionName(code)}  {share:P1}";
+            AutomationProperties.SetName(legend, $"{label.Text}，{HumanBytes(distribution[code])}，查看出口核验");
+            start += share;
+        }
+        HighlightRegion(highlighted);
+    }
+
+    private void PaintHub()
+    {
+        UpdateDestinations();
+        var nodes = sample?["nodes"] as JsonObject;
+        int ok = 0, stale = 0, failed = 0, comparable = 0, mismatch = 0, healthy = 0, tested = 0, unhealthy = 0;
+        var observed = new List<string>();
+        int timeouts = 0, silent = 0;
+        var lines = new Dictionary<string, int>();
+        if (nodes != null)
+        {
+            foreach (var (name, node) in nodes)
+            {
+                if (node?["probe_rtt_ms"] != null || (node?["last_sample_unix_ms"] != null && (bool?)node?["healthy"] == false))
+                {
+                    tested++;
+                    if ((bool?)node?["healthy"] == false) unhealthy++;
+                    else if (node?["probe_rtt_ms"] != null) healthy++;
+                }
+                if (TimedOut(node)) timeouts++;
+                if (node?["path"] is JsonObject path)
+                {
+                    string line = LineLabel(path);
+                    lines[line] = lines.GetValueOrDefault(line) + 1;
+                    if (path["silent_tail_from"] != null) silent++;
+                }
+                var state = ExitState(node);
+                if (state == Verification.None) continue;
+                if (state == Verification.Verified) ok++;
+                else if (state == Verification.Stale) stale++;
+                else failed++;
+                string region = RegionOf(node);
+                bool differs = false;
+                if (state == Verification.Verified && region.Length != 0 && RegionClaim(name) is string claimed)
+                {
+                    comparable++;
+                    if (claimed != region) { mismatch++; differs = true; }
+                }
+                if (observed.Count < 8 || differs)
+                    observed.Add($"{Alias(name, "Node")} │ {ExitLabel(state)}{(differs ? " / 出口不符" : "")}\n{RegionName(region)} │ {EndpointObservation(node)}");
+            }
+        }
+        verified = nodes is { Count: > 0 } ? $"已核验 {ok} / {nodes.Count}" : "";
+        ExitCounts.Text = nodes is { Count: > 0 } ? $"已核验 {ok} │ 已过期 {stale} │ 核验失败 {failed} │ 未核验 {nodes.Count - ok - stale - failed}" : "出口核验未采样";
+        ExitList.Text = observed.Count > 0 ? string.Join("\n", observed) : "有出口观测后，这里会显示地区、IP 与 ASN。";
+        SetWing("policies", sample?["group_order"]?.AsArray().Count.ToString("N0") ?? Unsampled);
+        SetWing("requests", HeroConnections.Text);
+        SetWing("rules", HeroRules.Text);
+        PaintDnsToday();
+        LineCounts.Text = lines.Count == 0 ? "线路分布 │ 未探测" : "线路分布 │ " +
+            string.Join("　", lines.Select(line => $"{line.Key} {line.Value}")) + $"\n路径末段无响应 {silent} 个，不等同于节点故障。";
+        SetNodeFilters(nodes?.Count, timeouts, mismatch, ok);
+        SetWing("nodes", tested > 0 ? $"{healthy}/{nodes!.Count}" : Unsampled);
+        SetWing("trace", comparable > 0 ? mismatch.ToString("N0") : Unsampled);
+        PaintDaily();
+        var active = sample?["connections"] as JsonArray;
+        bool complete = active != null && (ulong?)sample?["counts"]?["active_connections"] == (ulong)active.Count;
+        TcpCount.Text = complete ? active!.Count(c => string.Equals((string?)c?["network"], "tcp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled;
+        UdpCount.Text = complete ? active!.Count(c => string.Equals((string?)c?["network"], "udp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled;
+        PaintLiveRows();
+        int warnings = (unhealthy > 0 ? 1 : 0) + (failed > 0 ? 1 : 0);
+        SetWing("diag", sample == null ? Unsampled : warnings.ToString());
+        HealthReadings.Text = $"01　内核 │ {(runtime.Running ? "运行中" : "未连接")}\n02　节点 │ {(tested > 0 ? $"{tested} 个有样本，{unhealthy} 个异常" : "未测试")}\n03　出口 │ {ExitCounts.Text}\n04　规则 │ {HeroRules.Text}";
+        EventTimeline.Text = sample?["events"] is JsonArray { Count: > 0 } events ? string.Join("\n", events.OfType<JsonObject>().Reverse().Take(12)
+            .Select(item => $"{DateTimeOffset.FromUnixTimeMilliseconds((long)item["unix_ms"]!).ToLocalTime():HH:mm:ss} │ {EventName((string?)item["kind"])}")) : "还没有本次连接的事件。";
+        if (sample == null)
+        {
+            TracePath.Text = "未探测";
+            PaintPath(TraceStrip, null);
+            inventoryKey = null;
+            rulePage = 0;
+            SessionSearch.Text = "";
+            SessionDestination.SelectedIndex = 0;
+            if (sessionRule != null) ClearRuleDrill(ClearRule, null!);
+        }
+        if (sample == null || currentPage is "rules" or "advanced") PaintRules();
+    }
+
+    private static string EventName(string? kind) => kind switch
+    {
+        "mode_changed" => "模式切换", "group_selected" => "策略切换", "profile_reloaded" => "重载配置",
+        "rules_updated" => "规则更新", "node_failure" => "节点错误", "probe_completed" => "探测完成",
+        "dns_error" => "DNS 错误", "memory_warning" => "内存提醒", _ => "内核运行事件"
+    };
+
+}

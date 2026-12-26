@@ -9,6 +9,18 @@ struct ClashNextApp: App {
 
     #if os(macOS)
     @AppStorage("client.menuRate") private var menuRate = false
+
+    private var menuStatus: String {
+        let selected = "ClashNext / \(store.takeoverMethod.title) / \(store.connectionPhase.label)"
+        // A shortcut can bring up the VPN independently of the selected local listener.
+        if store.takeoverMethod != .tun, let status = store.vpnStatus {
+            let tunnel = TunnelPhase(status: status)
+            if tunnel.isActive || tunnel == .disconnecting {
+                return "\(selected) / 系统 VPN / \(tunnel.title)"
+            }
+        }
+        return selected
+    }
     #endif
 
     var body: some Scene {
@@ -18,7 +30,7 @@ struct ClashNextApp: App {
                 .preferredColorScheme(appearance.scheme)
         }
         #if os(macOS)
-        .defaultSize(width: 1080, height: 720)
+        .defaultSize(width: 1440, height: 990)
         #endif
         // Aggregate all windows so an inactive secondary scene cannot cancel the foreground sync.
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -31,9 +43,8 @@ struct ClashNextApp: App {
                 .preferredColorScheme(appearance.scheme)
                 .tint(.primary)
         } label: {
-            let running = store.isSystemTunnelConnected || store.isLocalRuntimeRunning
-            let rate = InstrumentFormat.rate(store.snapshot?.traffic.down_bps)
-            let status = running ? "ClashNext / 代理运行中" : "ClashNext / 代理未运行"
+            let rate = menuRate ? store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样" : ""
+            let status = menuStatus
             Image("RouteStatus")
                 .renderingMode(.template)
                 .accessibilityLabel(menuRate ? "\(status) / 下载 \(rate)" : status)

@@ -50,11 +50,13 @@ internal object NativeProfile {
     external fun receive(handle: Long, packet: ByteArray): Int
     external fun snapshot(handle: Long): ByteArray?
     external fun setRequestCapture(handle: Long, enabled: Boolean): Int
+    external fun historyDir(handle: Long, local: Boolean, directory: ByteArray): Int
     external fun healthProbes(handle: Long, local: Boolean, enabled: Boolean): Int
     external fun dnsQuery(handle: Long, name: ByteArray, kind: Int): ByteArray?
     external fun mode(handle: Long, value: Int): Int
     external fun select(handle: Long, group: ByteArray, member: ByteArray): Int
-    external fun observed(handle: Long, id: Long): ByteArray?
+    external fun observed(handle: Long, local: Boolean, id: Long): ByteArray?
+    external fun clearDnsCache(handle: Long, local: Boolean): Int
     external fun trim(handle: Long)
 }
 
@@ -571,6 +573,19 @@ internal class ProfileInspector internal constructor(application: Application, p
         null
     }
 
+    // Read the mode inherited from the current file off the UI thread. This is not a live readback.
+    suspend fun offlineMode(): String? {
+        val snapshot = saved ?: return null
+        val source = profile ?: return snapshot.value.routingMode
+        return try {
+            withContext(Dispatchers.IO) { preferences.effectiveMode(source, snapshot) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: LossyConversion) { null }
+        catch (_: IllegalStateException) { null }
+        catch (_: org.json.JSONException) { null }
+        catch (_: LinkageError) { null }
+    }
+
     // Never rebase a pending confirmation on another writer's settings.
     suspend fun refreshSettings() {
         if (busy || consentPending || modePreview != null) return
@@ -727,14 +742,16 @@ internal class ProfileInspector internal constructor(application: Application, p
                 if (session.stopping) return@launch
                 val handle = session.adoptHandle(NativeProfile.localOpen(runtime.format, runtime.bytes,
                     runtime.dnsEnabled, runtime.localPort, runtime.selections.data), runtime)
+                session.bindHistory(context.noBackupFilesDir)
                 var pending: Command? = null
+                var trace: String? = null
                 while (!session.stopping) {
                     monitor.refresh(android.os.SystemClock.elapsedRealtime())
                     val snapshot = NativeProfile.localSnapshot(handle).contract(2, "live_runtime")
                     val takeover = snapshot.getJSONObject("takeover")
                     check(!takeover.getBoolean("tun_active") && takeover.getBoolean("proxy_listening"))
                     if (session.startupNetwork == null) session.verifyStartup(runtime, snapshot)
-                    Tunnel.publish(session, snapshot, null, note, pending)
+                    Tunnel.publish(session, snapshot, trace, note, pending)
                     val cmd = session.commands.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                     pending = cmd
                     note = when (cmd) {
@@ -743,7 +760,10 @@ internal class ProfileInspector internal constructor(application: Application, p
                         is Command.Mode -> modeNote(NativeProfile.localMode(handle, cmd.index))
                         is Command.Select -> if (NativeProfile.localSelect(handle, cmd.group.encodeToByteArray(),
                             cmd.member.encodeToByteArray()) == 0) "" else "策略组切换失败"
-                        is Command.Trace -> "本地端口模式不支持连接追踪。"
+                        is Command.Trace -> {
+                            trace = session.observed(cmd.id)
+                            ""
+                        }
                         else -> ""
                     }
                 }
@@ -781,7 +801,7 @@ internal class ProfileInspector internal constructor(application: Application, p
     private var candidate: Profile? = null
     var estimate by mutableStateOf<String?>(null)
         private set
-    var feedback by mutableStateOf("Choose a Clash YAML, Surge conf or sing-box JSON file (up to 8 MiB).")
+    var feedback by mutableStateOf("选择 Clash YAML、Surge conf 或 sing-box JSON 文件，最大 8 MiB。")
     var busy by mutableStateOf(false)
         private set
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Android clears the first task of a manifest shortcut. Keep that away from the in-memory profile. -->
+    <shortcut android:shortcutId="connection" android:shortcutShortLabel="@string/connection_shortcut"
+        android:icon="@mipmap/ic_launcher">
+        <intent android:action="zone.routeforge.clashnext.android.OPEN_CONNECTION"
+            android:targetPackage="zone.routeforge.clashnext.android"
+            android:targetClass="zone.routeforge.clashnext.android.ConnectionWidgetActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="routing" android:shortcutShortLabel="@string/routing_shortcut"
+        android:icon="@drawable/ic_routing_shortcut">
+        <intent android:action="android.service.quicksettings.action.QS_TILE_PREFERENCES"
+            android:targetPackage="zone.routeforge.clashnext.android"
+            android:targetClass="zone.routeforge.clashnext.android.ConnectionWidgetActivity" />
+    </shortcut>
+</shortcuts>

@@ -36,7 +36,14 @@ gdbus wait --session --timeout 30 "$watcher"
 settings="$work/config/clashnext/dns-overrides.json"
 mkdir -p "$(dirname "$settings")"
 printf '%s\n' '{"ipv6":false}' > "$settings"
-XDG_CONFIG_HOME="$work/config" "$binary" &
+# Keep the real GNOME proxy backend in a private keyfile, never the runner's
+# desktop. The panel itself remains LXQt and exports the native D-Bus menu.
+proxy_env=(env XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state"
+  XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile)
+proxy_journal="$work/state/clashnext/system-proxy.json"
+proxy_mode() { "${proxy_env[@]}" gsettings get org.gnome.system.proxy mode; }
+"${proxy_env[@]}" gsettings set org.gnome.system.proxy mode "'none'"
+"${proxy_env[@]}" "$binary" &
 app=$!
 trap 'kill "$app" "$panel" "$wm" 2>/dev/null || true' EXIT
 if ! window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1); then
@@ -45,26 +52,37 @@ if ! window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" 
   ps -p "$app" -o pid,stat,comm >&2 || true
   exit 1
 fi
-for attempt in {1..60}; do
-  items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
-    --method org.freedesktop.DBus.Properties.Get "$watcher" RegisteredStatusNotifierItems)
-  [[ $items == *clashnext* ]] && break
-  sleep .25
-done
-echo "$items"
-[[ $items == *clashnext* ]]
+find_tray() {
+  for attempt in {1..60}; do
+    items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
+      --method org.freedesktop.DBus.Properties.Get "$watcher" RegisteredStatusNotifierItems)
+    tray_id=$(sed -n "s|.*'\\([^']*/[^']*clashnext\\)'.*|\\1|p" <<< "$items")
+    if [[ -n $tray_id && $tray_id != "${1:-}" ]]; then
+      tray_bus=${tray_id%%/*}
+      tray_path=/${tray_id#*/}
+      menu_path=$(gdbus call --session --dest "$tray_bus" --object-path "$tray_path" \
+        --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierItem Menu | cut -d "'" -f2)
+      return
+    fi
+    sleep .25
+  done
+  echo "Missing StatusNotifierItem: $items" >&2
+  exit 1
+}
+find_tray
 # Click the desktop Settings rail entry and verify its distinctive content in pixels.
-# Scroll to the final destination, then scan the lower rail in steps smaller
-# than the 52px button. Confirm the destination by its content, not its color.
+# Default profile: 13 destinations, no active rewrite or MITM session.
+# Brand (75), four groups (129 each), separator (5) and half of Settings (20).
+rail=13
 xdotool windowactivate --sync "$window"
 height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
-xdotool mousemove --window "$window" 58 300 click --repeat 6 5
+y=$((75 + 4*129 + 5 + 20))
 text=''
-for ((y=height-90; y>=300; y-=24)); do
+for attempt in {1..12}; do
   xdotool mousemove --window "$window" 58 "$y" click 1
   sleep .35
   import -window "$window" "$work/settings.png"
-  text=$(convert "$work/settings.png" -crop "2000x$((height-160))+184+58" +repage -resize 150% png:- | \
+  text=$(convert "$work/settings.png" -crop "2000x$((height-60))+116+0" +repage -resize 150% png:- | \
     tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
   echo "rail y=$y: $text"
   [[ $text == *SETTINGS* && $text == *接管方式* && $text == *DNS* ]] && break
@@ -108,6 +126,19 @@ for attempt in {1..15}; do
 done
 [[ $text == *ROUTING* && $text == *TAKEOVER* ]]
 cp "$work/quick.png" "$out/tray-quick.png"
+# Confirm actual panel pixels, not CSS source or the system-drawn Qt menu.
+check_panel() {
+  /usr/bin/python3 - "$1" "$2" <<'PY'
+from PIL import Image
+import sys
+colors = set(Image.open(sys.argv[1]).convert('RGB').getdata())
+expected = {'light': ['f6f5f0', '33353d', 'e5df19', '3e7bfa', '1a9a9f'],
+            'dark': ['15161c', '2c2f3b', 'd6d119', '5a8cff', '2ec4c9']}
+for color in expected[sys.argv[2]]:
+    assert tuple(bytes.fromhex(color)) in colors, f'Missing {color} in {sys.argv[1]}'
+PY
+}
+check_panel "$work/quick.png" light
 # The panel focuses its last button (open window). Wrap to rule, then global.
 xdotool key --delay 160 Tab Tab space
 for attempt in {1..32}; do
@@ -119,21 +150,130 @@ xdotool key Escape
 sleep .4
 if xdotool search --onlyvisible --name '^ClashNext / ' >/dev/null; then exit 1; fi
 
-# Disconnect through the first overview action, after the six navigation targets.
-xdotool windowmap --sync "$window" windowactivate --sync "$window"
+# Observe the menu exported by the running tray, not a separate test model.
+menu_click() {
+  /usr/bin/python3 - "$tray_bus" "$menu_path" "$1" <<'PY'
+from gi.repository import Gio, GLib
+import sys
+bus, path, label = sys.argv[1:]
+connection = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(method, args):
+    return connection.call_sync(bus, path, 'com.canonical.dbusmenu', method, args,
+                                None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+def walk(node):
+    index, props, children = node
+    if props.get('label') == label and props.get('enabled', True) and props.get('visible', True):
+        yield index
+    for child in children:
+        yield from walk(child)
+_, root = call('GetLayout', GLib.Variant('(iias)', (0, -1, ['label', 'enabled', 'visible'])))
+index, = walk(root)
+call('Event', GLib.Variant('(isvu)', (index, 'clicked', GLib.Variant('i', 0), 0)))
+PY
+}
+expect_menu() {
+  local layout
+  for attempt in {1..48}; do
+    layout=$(gdbus call --session --dest "$tray_bus" --object-path "$menu_path" \
+      --method com.canonical.dbusmenu.GetLayout -- 0 -1 "['label']")
+    [[ $layout != *'Local policy'* ]] || { echo 'Private policy leaked into the system menu' >&2; exit 1; }
+    if [[ $layout == *"$1"* && $layout == *"$2"* ]]; then return; fi
+    sleep .25
+  done
+  echo "Tray did not report $1 and $2" >&2
+  exit 1
+}
+focus_action() {
+  local -a keys=()
+  local i
+  for ((i=0; i<$1; i++)); do keys+=(Tab); done
+  echo "Keyboard action: $1 tabs"
+  xdotool key --delay 100 "${keys[@]}" space
+  sleep .4
+}
+after_rail() { focus_action "$((rail + $1))"; }
+# Wide overview: four west and four east metrics precede the one switch.
+# The full-width confirmation band starts with Cancel, then Disconnect.
+disconnect() {
+  after_rail 9
+  focus_action 2
+}
+request_proxy() {
+  # Use the same visible menu row. From 打开主窗口, traverse backwards via
+  # 断开 to 系统代理. The isolated desktop has no privileged TUN socket.
+  xdotool mousemove 16 18 click 3
+  sleep .4
+  xdotool mousemove --sync "$x" "$y" click 1
+  xdotool windowactivate --sync "$(timeout 15 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)"
+  xdotool key --delay 150 shift+Tab shift+Tab space
+  expect_menu '系统代理待确认' '已连接 / 仅本地端口 / global'
+  [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+  xdotool windowmap --sync "$window" windowactivate --sync "$window"
+}
+expect_menu '已保存 / global' '已连接 / 仅本地端口 / global'
+# A page beyond the six legacy slots must restore the window to that page.
+menu_click 流量
+for attempt in {1..24}; do
+  if xdotool search --all --onlyvisible --pid "$app" --name '^ClashNext$' >/dev/null &&
+     import -window "$window" "$work/from-tray.png" &&
+     tesseract "$work/from-tray.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]' | grep -qi TRAFFIC; then
+    break
+  fi
+  sleep .25
+done
+tesseract "$work/from-tray.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]' | grep -qi TRAFFIC
+xdotool windowminimize "$window"
+request_proxy
+xdotool key Escape
+expect_menu '已取消系统代理请求' '已连接 / 仅本地端口 / global'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+request_proxy
+# The pending takeover is pinned before the instruments. No write before Space.
+after_rail 1
+expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+[[ $(proxy_mode) == "'manual'" ]]
+jq -e '.active == true and .backend == "gnome"' "$proxy_journal" >/dev/null
+[[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'127.0.0.1'" ]]
+# A tray disconnect opens the same decision as the overview. Escape must
+# leave the listener, desktop proxy and recovery journal untouched.
+menu_click '启停窗口本地核心 / 断开连接'
+expect_menu '断开连接待确认' '已连接 / 系统代理 / global'
+[[ $(proxy_mode) == "'manual'" && -e $proxy_journal ]]
+xdotool windowactivate --sync "$window" key Escape
+expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+[[ $(proxy_mode) == "'manual'" && -e $proxy_journal ]]
+# Click the switch below the 368 px dial in the default 1160 x 760 window.
+# Cancel via Escape before committing by keyboard; the proxy must stay live.
 xdotool key alt+1
 sleep .4
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
-sleep 1
+xdotool mousemove --window "$window" 638 450 click 1
+sleep .4
+import -window "$window" "$out/disconnect-confirm.png"
+/usr/bin/python3 - "$out/disconnect-confirm.png" <<'PY'
+from PIL import Image
+import sys
+with Image.open(sys.argv[1]) as image:
+    x, y = image.width // 2, image.height // 2
+    title = image.crop((x-90, y-60, x+90, y-30)).convert('L')
+    assert sum(title.histogram()[:100]) > 100, 'disconnect title must use dark ink on the light confirmation band'
+PY
+convert "$out/disconnect-confirm.png" -resize 200% png:- | \
+  tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]' > "$work/disconnect.txt"
+grep -q '是否断开连接' "$work/disconnect.txt"
+xdotool key Escape
+sleep .4
+expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+[[ $(proxy_mode) == "'manual'" ]]
+disconnect
+expect_menu '未连接 / 未接管 / global' '已恢复原来的系统代理设置'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+echo 'LXQt tray request, keyboard cancel, GNOME readback and dashboard disconnect passed.'
 xdotool key alt+6
 sleep .4
 xdotool mousemove --window "$window" 470 350 click --repeat 3 5
 # Navigation and theme choices precede the overrides tab, reload and Edit Hosts.
 # The editor takes focus when opened; closing it removes the focused input.
-open_hosts() {
-  xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
-  sleep .4
-}
+open_hosts() { after_rail 6; }
 expect_hosts() {
   local hosts=$1
   for attempt in {1..24}; do
@@ -156,29 +296,22 @@ xdotool type --delay 30 ',"two.test":"192.0.2.2"}'
 xdotool key Return
 expect_hosts '{"hosts":{"one.test":"192.0.2.1","two.test":"192.0.2.2"}}'
 # The next keyboard action after Edit Hosts removes just this override.
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab Tab space
+after_rail 7
 expect_hosts '{}'
 
-# Routing: navigation (6), mode and preference actions (6), reload choices,
+# Routing: navigation, mode and preference actions (6), reload choices,
 # GLOBAL save/expand (2), then Local policy save/expand. Global mode enables undo.
 xdotool key alt+2
 sleep .4
 pins="$(dirname "$settings")/selection-$(printf 'builtin\0' | sha256sum | cut -d' ' -f1).json"
-focus_action() {
-  local -a keys=()
-  for ((i=0; i<$1; i++)); do keys+=(Tab); done
-  echo "Keyboard action: $1 tabs"
-  xdotool key --delay 100 "${keys[@]}" space
-  sleep .4
-}
-focus_action 17
+after_rail 11
 # Select DIRECT temporarily. Collapsing the list removes the focused member.
 focus_action 2
 test ! -e "$pins"
-focus_action 16
+after_rail 10
 test ! -e "$pins"
 # While the decision is open only the rail, Cancel and Confirm precede the list.
-focus_action 8
+after_rail 2
 for attempt in {1..24}; do
   [[ -f $pins ]] && jq -e '. == {"Local policy":"DIRECT"}' "$pins" >/dev/null && break
   sleep .25
@@ -187,9 +320,9 @@ jq -e '. == {"Local policy":"DIRECT"}' "$pins" >/dev/null
 [[ $(stat -c %a "$pins") == 600 ]]
 sleep .4
 # The offline Clear button is now enabled directly after Reload.
-focus_action 14
+after_rail 8
 test -f "$pins"
-focus_action 8
+after_rail 2
 for attempt in {1..24}; do
   [[ ! -e $pins ]] && break
   sleep .25
@@ -201,8 +334,8 @@ expect_hosts '{}'
 # through the visible native control, then use keyboard navigation as for Hosts.
 xdotool key alt+6
 sleep .5
-focus_action 10
-focus_action 12
+after_rail 4
+after_rail 6
 xdotool type --delay 50 '18173'
 xdotool key Return
 sleep 1
@@ -211,27 +344,80 @@ xdotool key Return
 expect_hosts '{"mixed-port":18173}'
 # Follow the subscription. While reviewing only navigation, appearance and the
 # decision buttons are enabled before the rest of the page.
-focus_action 13
+after_rail 7
 expect_hosts '{"mixed-port":18173}'
-focus_action 10
+after_rail 4
 expect_hosts '{}'
 # Only the alternative LAN policy is focusable, directly after the port editor.
 # Selecting it previews the change; the next decision commits just that key.
-focus_action 13
+after_rail 7
 expect_hosts '{}'
-focus_action 10
+after_rail 4
 expect_hosts '{"allow-lan":false}'
-focus_action 13
+after_rail 7
 expect_hosts '{"allow-lan":false}'
-focus_action 10
+after_rail 4
 expect_hosts '{}'
 echo 'LXQt LAN: local-only preview, save and return to subscription passed.'
 # The 10 runtime editors follow reload. Save a choice, not a system lease.
-focus_action 22
+after_rail 16
 preference="$(dirname "$settings")/takeover-preference"
 [[ $(<"$preference") == system-proxy && $(stat -c %a "$preference") == 600 ]]
 expect_hosts '{}'
 echo 'LXQt runtime preview, port save, inheritance and independent system-proxy preference passed.'
+
+# Restart with the same settings and a real bind conflict. The saved system
+# proxy preference must not acquire a lease, even after a successful retry.
+kill "$app"
+wait "$app" || [[ $? == 143 ]]
+previous_tray=$tray_id
+coproc HOLD_PORT { exec /usr/bin/python3 -u -c '
+import socket, sys
+with socket.socket() as held:
+    held.bind(("127.0.0.1", 0))
+    held.listen()
+    print(held.getsockname()[1])
+    sys.stdin.readline()
+'; }
+held_pid=$HOLD_PORT_PID
+read -r port <&"${HOLD_PORT[0]}"
+"${proxy_env[@]}" "$binary" --dark --listen "127.0.0.1:$port" &
+app=$!
+find_tray "$previous_tray"
+expect_menu '连接失败 / 未接管 / global' '重试连接'
+menu_click 快捷控制
+quick=$(timeout 15 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)
+xdotool windowactivate --sync "$quick"
+for attempt in {1..15}; do
+  import -window "$quick" "$work/dark.png"
+  text=$(tesseract "$work/dark.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:space:]')
+  [[ $text == *ROUTING* && $text == *TAKEOVER* ]] && break
+  sleep .3
+done
+[[ $text == *ROUTING* && $text == *TAKEOVER* ]]
+check_panel "$work/dark.png" dark
+cp "$work/dark.png" "$out/tray-quick-dark-error.png"
+printf '\n' >&"${HOLD_PORT[1]}"
+wait "$held_pid"
+xdotool key --delay 150 shift+Tab space
+expect_menu '已连接 / 仅本地端口 / global' '断开连接'
+[[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
+/usr/bin/python3 - "$port" <<'PY'
+import socket, sys
+with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3) as client:
+    client.sendall(b'\x05\x01\x00')
+    assert client.makefile('rb').read(2) == b'\x05\x00'
+PY
+xdotool key Escape
+# A stale tray edit cannot overwrite an external writer or claim a new live
+# mode. Reload is explicit and obtains the external choice from the runtime.
+printf '%s\n' '{"ipv6":false,"mode":"rule"}' > "$settings"
+menu_click 保存直连
+expect_menu '设置版本冲突' '已连接 / 仅本地端口 / global'
+jq -e '. == {"ipv6":false,"mode":"rule"}' "$settings" >/dev/null
+menu_click 重新读取
+expect_menu '已保存 / rule' '已连接 / 仅本地端口 / rule'
+echo 'Tray route, disconnect cancellation, dark restart, listener retry and mode conflict recovery passed.'
 
 # Managed profile: both editor entries must show a file replaced outside the
 # window, and a draft opened before a second replacement must not be saved.
@@ -253,6 +439,9 @@ expect_text() {
   local want missing
   for attempt in {1..20}; do
     text=$(ocr_window | tr -d '[:space:]')
+    if (( attempt % 2 == 0 )); then
+      text+=$(ocr_controls | tr -d '[:space:]')
+    fi
     missing=''
     for want in "$@"; do [[ $text == *"$want"* ]] || missing=$want; done
     if [[ -z $missing ]]; then
@@ -261,14 +450,25 @@ expect_text() {
     fi
     sleep .4
   done
+  cp "$work/page.png" "$out/missing-action.png"
   echo "Missing $missing: $text" >&2
   exit 1
+}
+# Preserve screen coordinates but isolate the work area from the navigation
+# rail and use Chinese-only OCR when the mixed model reads pills as Latin.
+ocr_controls() {
+  convert "$work/page.png" -fill white -draw 'rectangle 0,0 115,699' -resize 200% png:- | \
+    tesseract stdin stdout -l chi_sim --psm 11 "$@" 2>/dev/null
 }
 # Click the visible label, including when OCR joins it with its neighbours.
 click_label() {
   local x y
   for attempt in {1..10}; do
-    ocr_window tsv > "$work/page.tsv"
+    if (( attempt % 2 )); then
+      ocr_window tsv > "$work/page.tsv"
+    else
+      ocr_controls tsv > "$work/page.tsv"
+    fi
     if read -r x y < <(awk -F '\t' -v want="$1" '
       $1 == 5 {
         key = $2 ":" $3 ":" $4 ":" $5
@@ -290,13 +490,14 @@ click_label() {
     fi
     sleep .4
   done
+  cp "$work/page.png" "$out/missing-action.png"
   echo "Label $1 not found: $(cut -f12 "$work/page.tsv" | tr -d '[:space:]')" >&2
   exit 1
 }
 # Tesseract can lose the entire light-on-dark label. Anchor the primary
 # button to its adjacent panel button; the file and UI checks verify the action.
 save_reviewed() {
-  click_label 校验并比较 0 106 保存并应用
+  click_label 放弃编辑 0 240 保存并应用
 }
 # State captions are next to the variable profile digest and OCR is unstable.
 # Check the actual enabled bit before and after each decision instead.
@@ -304,7 +505,7 @@ expect_review() {
   expect_text MODULES SHA256 消审阅
 }
 confirm_module() {
-  click_label 消审阅 0 96 "${1:-确认保存模块}"
+  click_label 消审阅 0 110 "${1:-确认保存模块}"
 }
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
@@ -320,7 +521,7 @@ xdotool windowactivate --sync "$window"
 cmp "$managed/last-applied.yaml" default.yaml
 xdotool key alt+1
 sleep .4
-xdotool key --delay 100 Tab Tab Tab Tab Tab Tab Tab space
+disconnect
 sleep 1
 xdotool key alt+4
 sleep .4
@@ -330,14 +531,36 @@ replace_managed "$(sed '/^mode:/d' default.yaml)"
 click_label 选择配置字段
 expect_text FIELDS 局域网
 click_label 开启
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 save_reviewed
-expect_text 重试应用 恢复上次生效版
+expect_text 配置已保存 未生效 恢复上次生效版
 grep -qx 'allow-lan: true' "$managed/profile.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
-click_label 重试应用
-expect_text 恢复上次生效版
+# The full-page OCR mixes the capsule outline into the Chinese letters. Locate
+# the enabled yellow primary control, read only its text and click that control.
+cp "$work/page.png" "$out/managed-retry.png"
+read -r retry_x retry_y < <(/usr/bin/python3 - "$work/page.png" "$out/retry-label.png" <<'PY'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert('RGB')
+left = 116
+body = image.crop((left, 0, image.width, image.height - 60))
+from PIL import ImageChops
+mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lambda delta: 255 if delta > 150 else 0)
+x0, y0, x1, y1 = mask.getbbox()
+assert 90 <= x1 - x0 <= 110 and 36 <= y1 - y0 <= 44, 'expected one enabled retry pill'
+x, y = (x0 + x1) // 2, (y0 + y1) // 2
+# Pressable lays out panel captions 16 px from the left, reserving 30 px
+# on the right for the circle. Keep a margin outside both text edges.
+label = body.crop((x0+9, y-14, x1-24, y+14)).convert('L')
+label.resize((label.width*4, label.height*4)).save(sys.argv[2])
+print(left+x, y)
+PY
+)
+tesseract "$out/retry-label.png" stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]' | grep -q '重试应用'
+xdotool mousemove --window "$window" "$retry_x" "$retry_y" click 1
+expect_text 恢复上次生效版 未生效
 grep -qx 'allow-lan: true' "$managed/profile.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
 cp "$work/page.png" "$out/managed-pending.png"
@@ -355,11 +578,21 @@ click_label REPLACED
 xdotool type --delay 30 draft
 replace_managed 'mixed-port: 7911' "$(tail -n +3 default.yaml)"
 cp "$managed/profile.yaml" "$work/second.yaml"
-click_label 校验并比较
+# Source editor: discard, compare and apply are adjacent, with 8 px gaps.
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 save_reviewed
-expect_text 重新打开
+# Read the warning as one Chinese line, separate from the YAML above it.
+for attempt in {1..12}; do
+  import -window "$window" "$work/page.png"
+  warning=$(convert "$work/page.png" -crop 996x38+140+530 +repage -resize 300% png:- | \
+    tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
+  [[ $warning == *草稿未保存*重新打开* ]] && break
+  sleep .4
+done
+echo "Source conflict: $warning"
 cp "$work/page.png" "$out/managed-conflict.png"
+[[ $warning == *草稿未保存*重新打开* ]]
 cmp "$managed/profile.yaml" "$work/second.yaml"
 cmp "$managed/last-applied.yaml" default.yaml
 click_label 放弃编辑
@@ -371,7 +604,7 @@ cp "$work/page.png" "$out/managed-fields.png"
 # A save over the current file is checkpointed only after the kernel accepts it.
 click_label 65535
 xdotool type --delay 30 7912
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 save_reviewed
 for attempt in {1..24}; do
@@ -411,7 +644,7 @@ xdotool type --delay 35 'MATCH,REJECT'
 # The leading glyph is unstable under Tesseract. The suffix uniquely identifies this action.
 click_label 换规则
 expect_text REJECT
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 grep -qx '  - MATCH,Local policy' "$managed/profile.yaml"
 save_reviewed
@@ -462,7 +695,7 @@ click_label 生成离线候选
 expect_review
 cmp "$library" "$work/enabled-modules.json"
 confirm_module 确认生成候选
-click_label 校验并比较
+click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 click_label 放弃编辑
 cmp "$managed/profile.yaml" "$work/before-modules.yaml"
@@ -487,12 +720,12 @@ expect_text 刷新订阅 审阅已确认版
 [[ $text != *offline.test* ]]
 click_label 审阅已确认版
 expect_text SHA256 保留当前配置 CNRB
-click_label 保留当前配置 0 106 确认切换
+click_label 保留当前配置 0 138 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅
 # The first glyph of 取消移除 may merge into the button border. The suffix
 # identifies the same control; verify the adjacent destructive action on disk.
-click_label 消移除 0 96 确认移除
+click_label 消移除 0 110 确认移除
 # OCR joins the start of the receipt to the adjacent navigation button.
 # Verify its session outcome, the missing row and the actual cache removal.
 expect_text 会话未变
@@ -516,8 +749,13 @@ window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --nam
 xdotool windowactivate --sync "$window"
 expect_text 局域网 无法启动
 focus_action 1
-expect_text 预览
+# Read the decision itself, not the same phrase in the warning above it.
+expect_text 保存后适用于所有订阅 不修改订阅原文
 cp "$work/page.png" "$out/lan-recovery.png"
+preview=$(convert "$out/lan-recovery.png" -crop 544x24+28+156 +repage -resize 400% png:- | \
+  tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
+echo "LAN override: $preview"
+[[ $preview == *预览*仅本机*保存后* ]]
 test ! -e "$settings"
 python3 - "$port" <<'PY'
 import socket, sys
@@ -538,12 +776,12 @@ PY
 # Disconnect and try to remove the only restriction on this subscription.
 xdotool key alt+1
 sleep .4
-focus_action 7
+disconnect
 sleep 1
 xdotool key alt+6
 sleep .5
-focus_action 10
-focus_action 13
+after_rail 4
+after_rail 7
 xdotool mousemove --window "$window" 470 350
 for attempt in {1..12}; do
   text=$(ocr_window | tr -d '[:space:]')

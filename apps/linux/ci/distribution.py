@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Exercise the shipped Linux UI with real, completed loopback transfers in Xvfb."""
+from collections import Counter
+from contextlib import ExitStack
+from pathlib import Path
+from PIL import Image
+import faulthandler
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+POLICIES = ['流媒体', '节点选择', '直连', 'Apple', 'AI 服务', '漏网之鱼', '自动选择', 'Office']
+PALETTES = {
+    'light': '1a9a9f d2367a d9701a 3e7bfa 2e9e68 8457f0 a88540 6e7a88',
+    'dark': '2ec4c9 e64a8c ff8a2a 5a8cff 5bd69a 9b6bff c9a86a 7d8a99',
+}
+
+
+def listen():
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    sock.settimeout(5)
+    sock.listen()
+    return sock
+
+
+def transfer(proxy, origin, number):
+    # The target, the client and the Mixed listener are local. No credentials,
+    # Internet requests, test UI modes, or injected history/exit observations.
+    with socket.create_connection(proxy, timeout=5) as client, client.makefile('rb') as stream:
+        client.sendall(b'\x05\x01\x00')
+        assert stream.read(2) == b'\x05\x00'
+        client.sendall(b'\x05\x01\x00\x01\x7f\x00\x00\x01' + struct.pack('!H', origin.getsockname()[1]))
+        header = stream.read(4)
+        assert header[:3] == b'\x05\x00\x00', header
+        stream.read({1: 4, 4: 16}[header[3]] + 2)
+        with origin.accept()[0] as peer:
+            peer.settimeout(5)
+            request = b'payload' * 128
+            client.sendall(request)
+            assert peer.recv(len(request), socket.MSG_WAITALL) == request
+            payload = bytes([number]) * (number * 1024)
+            peer.sendall(payload)
+            assert stream.read(len(payload)) == payload
+
+
+def capture(window, out, theme, page, accept, y=None):
+    if y is not None:
+        subprocess.run(['xdotool', 'mousemove', '--window', window, '55', str(y), 'click', '1',
+                        'mousemove', '--window', window, '125', '50'], check=True)
+    path = out / f'{page}-{theme}.png'
+    palette = [tuple(bytes.fromhex(c)) for c in PALETTES[theme].split()]
+    end = time.monotonic() + 10
+    while True:
+        subprocess.run(['import', '-window', window, path], check=True, timeout=5)
+        with Image.open(path) as shot:
+            im = shot.convert('RGB')
+        # Exclude the rail and command bar. Require actual series in the body.
+        counts = Counter(im.crop((116, 0, im.width, im.height - 60)).getdata())
+        pixels = [counts[color] for color in palette]
+        signal = tuple(bytes.fromhex('e5df19' if theme == 'light' else 'd6d119'))
+        selected = y is None or Counter(im.crop((8, y-10, 100, y+10)).getdata())[signal] > 300
+        if selected and accept(pixels):
+            print(f'{page} {theme}: series pixels {pixels}', flush=True)
+            return
+        if time.monotonic() >= end:
+            raise AssertionError(f'{path.name}: missing data series {pixels}')
+        if page == 'policy-wheel':
+            # Scroll over the page gutter, not either independently scrolling panel.
+            subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '440', 'click', '5'], check=True)
+        time.sleep(.2)
+
+
+def exercise(binary, out, theme):
+    with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+        origins = [stack.enter_context(listen()) for _ in POLICIES]
+        profile = Path(root) / 'loopback.yaml'
+        groups = ''.join(f'  - {{name: "{p}", type: select, proxies: [DIRECT, REJECT]}}\n' for p in POLICIES)
+        rules = ''.join(f'  - "DST-PORT,{sock.getsockname()[1]},{p}"\n' for sock, p in zip(origins, POLICIES))
+        profile.write_text('mode: rule\nallow-lan: false\ndns:\n  enable: true\n'
+                           '  nameserver: ["127.0.0.1:53"]\nproxy-groups:\n' + groups + 'rules:\n' + rules + '  - MATCH,REJECT\n')
+        with listen() as available:
+            proxy = available.getsockname()
+        args = [binary, '--profile', profile, '--listen', f'{proxy[0]}:{proxy[1]}']
+        if theme == 'dark':
+            args.append('--dark')
+        env = dict(os.environ, XDG_CONFIG_HOME=root, XDG_STATE_HOME=root)
+        app = subprocess.Popen(args, env=env)
+        try:
+            # Iced replaces its first mapped XID during startup. Wait for a drawable
+            # application window rather than handing a destroyed XID to ImageMagick.
+            deadline = time.monotonic() + 20
+            while True:
+                mapped = subprocess.run(['xdotool', 'search', '--all', '--onlyvisible', '--limit', '1',
+                                         '--pid', str(app.pid), '--name', '^ClashNext$'],
+                                        stdout=subprocess.PIPE, timeout=3, text=True)
+                window = mapped.stdout.strip()
+                if window.isdecimal() and subprocess.run(['import', '-window', window, 'null:'], timeout=5).returncode == 0:
+                    break
+                if app.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f'No drawable {theme} application window')
+                time.sleep(.2)
+            print(f'{theme}: listener ready, sending loopback traffic', flush=True)
+            for number, sock in enumerate(origins, 1):
+                transfer(proxy, sock, number)
+            # No exit probe ran: every completed connection must stay hatched
+            # slate, never take its policy's colour on the measured exit dial.
+            capture(window, out, theme, 'closed-exits', lambda p: p[7] > 8000 and max(p[:7]) < 1000)
+            capture(window, out, theme, 'policy-wheel', lambda p: min(p) > 50)
+            # Traffic, DNS and Rules are fixed destinations in the first two
+            # groups. Visit DNS between the ledgers so no previous frame can pass.
+            capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
+                    and sum(n > 40 for n in p) >= 4, 180)
+            capture(window, out, theme, 'dns-matrix', lambda p: p[3] < 30 and sum(n >= 40 for n in p) == 7, 309)
+            # Every policy must have a nonempty hit bar, not just a legend key.
+            capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
+        finally:
+            app.terminate()
+            app.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    for appearance in PALETTES:
+        faulthandler.dump_traceback_later(90, exit=True)
+        exercise(sys.argv[1], Path(sys.argv[2]), appearance)
+        faulthandler.cancel_dump_traceback_later()

@@ -145,17 +145,23 @@ final class ProfileSubscriptions {
     }
 
     @discardableResult
-    func add(_ text: String) async -> Bool {
+    func add(_ text: String, name: String? = nil) async -> Bool {
         guard canManage, let foreground else { return false }
         guard let url = try? SubscriptionDownload.address(text) else {
             notice = SubscriptionProblem.address.message
+            return false
+        }
+        let trimmed = name?.trimmingCharacters(in: .whitespaces)
+        let label = trimmed?.isEmpty == true ? nil : trimmed
+        if let label, !SubscriptionSource.permits(label, for: url) {
+            notice = "名称限 24 个字，可用文字、数字、空格、连字符和下划线。请勿填写地址或密钥。"
             return false
         }
         if let existing = sources.first(where: { $0.matches(url) }) {
             select(existing.id)
             sessionAddresses[existing.id] = url
             problems[existing.id] = nil
-            notice = "已匹配原订阅，未重复添加。"
+            notice = label != nil && label != existing.name ? "已匹配原订阅，保留原名称。" : "已匹配原订阅，未重复添加。"
             return true
         }
         guard sources.count < Self.maximumSources else {
@@ -168,7 +174,7 @@ final class ProfileSubscriptions {
         let stored = await Task.detached { [keychain] in keychain.save(url, id: id) }.value
         do {
             guard self.foreground == foreground, !Task.isCancelled else { throw SubscriptionProblem.stale }
-            let source = SubscriptionSource(id: id, addressHash: SubscriptionSource.fingerprint(url, id: id), inKeychain: stored)
+            let source = SubscriptionSource(id: id, addressHash: SubscriptionSource.fingerprint(url, id: id), inKeychain: stored, name: label)
             try publish(sources + [source])
             if !stored { sessionAddresses[id] = url }
             selectedID = id

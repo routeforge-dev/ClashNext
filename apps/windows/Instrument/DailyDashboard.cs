@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using static ClashNext.Windows.Presentation;
+
+namespace ClashNext.Instrument;
+
+public sealed partial class MainWindow
+{
+    private readonly record struct Volume(ulong Up, ulong Down)
+    {
+        public decimal Bytes => (decimal)Up + Down;
+        public string Directions => $"↑ 上传 {HumanBytes(Up)}　↓ 下载 {HumanBytes(Down)}";
+        public static Volume? Read(JsonNode? row) => (ulong?)row?["uploaded"] is ulong up &&
+            (ulong?)row?["downloaded"] is ulong down ? new Volume(up, down) : null;
+    }
+
+    private sealed record Share(string Label, decimal Value, string Color, string? Via = null);
+    private sealed record DayReport(string Date, Volume Total, string Window, int FirstHour, int LastHour,
+        Dictionary<string, decimal> Exits, Share[] Policies, Share[] Nodes);
+
+    private static string CountryCode(string? code) =>
+        code is { Length: 2 } && code.All(char.IsAsciiLetter) ? code.ToUpperInvariant() : "";
+
+    private static string PolicyColor(string key) => key switch
+    {
+        "DIRECT" or "直连" => "sand", "流媒体" => "teal", "节点选择" => "steel", "AI 服务" or "AI" => "magenta",
+        "漏网之鱼" => "orange", "自动选择" => "violet", "Apple" or "REJECT" or "REJECT-DROP" or "" => "slate",
+        _ => PolicyColors[key.Aggregate(0, (color, ch) => (color * 31 + ch) % PolicyColors.Length)]
+    };
+    private static readonly string[] PolicyColors = ["teal", "steel", "magenta", "violet", "orange", "mint"];
+
+    private static DayReport? SummarizeDay(JsonNode? day, JsonNode? sampled, DayReport? unchanged = null)
+    {
+        if (Volume.Read(day) is not Volume total || day?["routes"] is not JsonArray routes ||
+            (string?)day["date"] is not string date || (long?)day["from_unix_ms"] is not long start || (long?)sampled is not long end)
+            return null;
+        var from = DateTimeOffset.FromUnixTimeMilliseconds(start).ToLocalTime();
+        var until = DateTimeOffset.FromUnixTimeMilliseconds(end).ToLocalTime();
+        string scope = (bool?)day["persisted"] == false ? "仅本次连接 │ " : "";
+        string window = $"{scope}{date}　{from:HH:mm:ss}–{until:HH:mm:ss}";
+        if (unchanged != null) return unchanged with { Window = window, LastHour = until.Hour };
+        var policies = new Dictionary<string, decimal>();
+        var nodes = new Dictionary<string, decimal>();
+        var exits = new Dictionary<string, decimal>();
+        var via = new Dictionary<string, HashSet<string>>();
+        var countries = new Dictionary<string, string>();
+        foreach (var row in routes)
+        {
+            if (Volume.Read(row) is not Volume value || value.Bytes == 0) continue;
+            string policy = (string?)row!["policy"] ?? "";
+            string node = (string?)row["node"] ?? "";
+            // Attribution is frozen by the core. Neither the current selection nor a name is a measurement.
+            string code = CountryCode((string?)row["country_code"]);
+            exits[code] = exits.GetValueOrDefault(code) + value.Bytes;
+            policies[policy] = policies.GetValueOrDefault(policy) + value.Bytes;
+            nodes[node] = nodes.GetValueOrDefault(node) + value.Bytes;
+            if (!via.TryGetValue(node, out var sources)) via[node] = sources = [];
+            sources.Add(policy);
+            countries[node] = countries.TryGetValue(node, out var earlier) && earlier != code ? "" : code;
+        }
+        static string PolicyName(string key) => key.Length == 0 ? "其它策略" : Alias(key, "Group");
+        return new DayReport(date, total, window, from.Hour, until.Hour, exits,
+            policies.OrderByDescending(p => p.Value).Select(p => new Share(PolicyName(p.Key), p.Value, PolicyColor(p.Key))).ToArray(),
+            nodes.OrderByDescending(n => n.Value).Select(n => new Share(n.Key == "" ? "节点未确认" : Alias(n.Key, "Node"),
+                n.Value, n.Key == "DIRECT" ? "sand" : countries[n.Key], string.Join("、", via[n.Key].Select(PolicyName)))).ToArray());
+    }
+
+    private DayReport? daily;
+    private bool HasHistory => (bool?)sample?["capabilities"]?["traffic_history"] == true;
+    private JsonNode? renderedDay;
+    private void PaintDaily(bool themeChanged = false)
+    {
+        var raw = sample?["traffic"]?["daily"];
+        // Keep a reference only to this snapshot (the private ring has already been detached).
+        // Idle polling still advances the sampling window without rehashing names or rebuilding legends.
+        bool same = daily != null && JsonNode.DeepEquals(renderedDay, raw);
+        int? previousHour = daily?.LastHour;
+        renderedDay = raw;
+        daily = SummarizeDay(raw, sample?["sampled_unix_ms"], same ? daily : null);
+        TotalBytes.Text = daily == null ? Unsampled : HumanBytes(daily.Total.Bytes);
+        DailyDirections.Text = daily?.Total.Directions ?? "";
+        PaintDial();
+        DailyBasis.Text = PolicyBasis.Text = daily == null ? "今日流量未采样" :
+            $"{daily.Window} │ 分母 {TotalBytes.Text} │ 按上传与下载字节计，含已结束的连接";
+        if (same && !themeChanged)
+        {
+            if (currentPage == "traffic" && previousHour != daily?.LastHour) PaintBars();
+            return;
+        }
+        PaintDistribution(PolicyRing, PolicyLeaders, daily?.Policies ?? [], daily?.Total.Bytes ?? 0, true);
+        PaintLeaders(NodeLeaders, daily?.Nodes ?? []);
+        if (currentPage == "traffic" || daily == null) PaintBreakdown();
+    }
+
+    private void PaintBreakdown()
+    {
+        var raw = sample?["traffic"]?["daily"];
+        decimal total = daily?.Total.Bytes ?? 0;
+        FlowBar.Visibility = Show(total > 0);
+        if (daily != null && total > 0)
+        {
+            UpShare.Width = new GridLength((double)(daily.Total.Up / total), GridUnitType.Star);
+            DownShare.Width = new GridLength((double)(daily.Total.Down / total), GridUnitType.Star);
+            UpFill.Background = SeriesBrush("steel");
+            DownFill.Background = SeriesBrush("teal");
+        }
+        string Ledger(Share[] rows) => total == 0 ? daily == null ? Unsampled : "今日暂无流量" :
+            string.Join("\n", rows.Select(s => $"{s.Label}　{HumanBytes(s.Value)}　{s.Value / total:P1}" +
+                (s.Via == null ? "" : $"\n来自 {s.Via}"))) + $"\n合计　{HumanBytes(total)}";
+        PolicyBytes.Text = Ledger(daily?.Policies ?? []);
+        NodeBytes.Text = Ledger(daily?.Nodes ?? []);
+        PaintMix(PolicyMix, daily?.Policies ?? [], total);
+        PaintMix(NodeMix, daily?.Nodes ?? [], total);
+        var days = raw?["days"] as JsonArray;
+        int count = daily == null ? 0 : days?.Count ?? 0;
+        while (DateStrip.Children.Count > count) DateStrip.Children.RemoveAt(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (i == DateStrip.Children.Count)
+            {
+                var stack = new StackPanel { Spacing = 6 };
+                stack.Children.Add(new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                stack.Children.Add(new TextBlock { FontSize = 16, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right,
+                    FontFamily = (FontFamily)Application.Current.Resources["HubFont"], FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                DateStrip.Children.Add(new Border { Padding = new Thickness(8), BorderThickness = new Thickness(0, 4, 0, 0), Child = stack });
+            }
+            var card = (Border)DateStrip.Children[i];
+            var body = (StackPanel)card.Child;
+            var date = (string)days![i]!["date"]!;
+            bool today = date == daily!.Date;
+            card.BorderBrush = today ? SeriesBrush("teal") : HubFoot.BorderBrush;
+            card.Background = today ? Dock.Background : RulePanel.Background;
+            var title = (TextBlock)body.Children[0];
+            var amount = (TextBlock)body.Children[1];
+            title.Foreground = amount.Foreground = today ? QuickState.Foreground : DialLabel.Foreground;
+            title.Text = today ? "今日" : date[5..];
+            amount.Text = Volume.Read(days[i]) is Volume value ? HumanBytes(value.Bytes) : Unsampled;
+            AutomationProperties.SetName(card, $"{date}，{amount.Text}");
+        }
+        LayoutGrid(DateStrip, Math.Clamp((int)(DateStrip.ActualWidth / 110), 1, 7));
+        PeriodTools.Visibility = Show(daily != null && HasHistory);
+        PaintBars();
+    }
+
+    private void PaintMix(Grid mix, Share[] rows, decimal total)
+    {
+        int count = total > 0 ? rows.Length : 0;
+        mix.Visibility = Show(count > 0);
+        while (mix.Children.Count > count)
+        {
+            mix.Children.RemoveAt(count);
+            mix.ColumnDefinitions.RemoveAt(count);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (mix.Children.Count == i)
+            {
+                var piece = new Border();
+                Grid.SetColumn(piece, i);
+                mix.ColumnDefinitions.Add(new ColumnDefinition());
+                mix.Children.Add(piece);
+            }
+            var segment = (Border)mix.Children[i];
+            var item = rows[i];
+            decimal share = item.Value / total;
+            mix.ColumnDefinitions[i].Width = new GridLength((double)share, GridUnitType.Star);
+            segment.Background = SeriesBrush(item.Color);
+            string hint = $"{item.Label} │ {HumanBytes(item.Value)} │ {share:P1}";
+            ToolTipService.SetToolTip(segment, hint);
+            AutomationProperties.SetName(segment, hint);
+        }
+    }
+
+    private static void LayoutGrid(Grid grid, int columns)
+    {
+        int rows = (grid.Children.Count + columns - 1) / columns;
+        while (grid.ColumnDefinitions.Count > columns) grid.ColumnDefinitions.RemoveAt(columns);
+        while (grid.ColumnDefinitions.Count < columns) grid.ColumnDefinitions.Add(new ColumnDefinition());
+        while (grid.RowDefinitions.Count > rows) grid.RowDefinitions.RemoveAt(rows);
+        while (grid.RowDefinitions.Count < rows) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < grid.Children.Count; i++)
+        {
+            Grid.SetColumn((FrameworkElement)grid.Children[i], i % columns);
+            Grid.SetRow((FrameworkElement)grid.Children[i], i / columns);
+        }
+    }
+
+    private void ResizeDates(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width != e.PreviousSize.Width) LayoutGrid((Grid)sender, Math.Clamp((int)(e.NewSize.Width / 110), 1, 7));
+    }
+    private int? selectedPeriod;
+    private void ChangePeriod(object sender, RoutedEventArgs e)
+    {
+        selectedPeriod = null;
+        PaintBars();
+    }
+
+    private void PaintBars()
+    {
+        bool week = WeekRange.IsChecked == true;
+        var rows = daily == null || !HasHistory ? null : sample?["traffic"]?["daily"]?[week ? "days" : "hourly"] as JsonArray;
+        if (rows == null || (week ? rows.Count == 0 : rows.Count != 24))
+        {
+            selectedPeriod = null;
+            PeriodBars.Children.Clear(); PeriodBars.ColumnDefinitions.Clear();
+            PeriodSummary.Text = PeriodDetail.Text = "";
+            return;
+        }
+        if (PeriodBars.Children.Count != rows.Count)
+        {
+            PeriodBars.Children.Clear(); PeriodBars.ColumnDefinitions.Clear();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var stack = new StackPanel { Spacing = 4 };
+                var bar = new Grid { Height = 118 };
+                bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom });
+                bar.Children.Add(new Rectangle { StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 }, Opacity = 0.6 });
+                stack.Children.Add(bar);
+                stack.Children.Add(new TextBlock { FontSize = 11, TextAlignment = TextAlignment.Center });
+                var button = new Button { Style = ConsoleStyle("HubLink"), Content = stack, Padding = new Thickness(0), MinWidth = 0,
+                    Tag = i, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                button.Click += (_, _) => { selectedPeriod = (int)button.Tag; PaintBars(); };
+                PeriodBars.ColumnDefinitions.Add(new ColumnDefinition());
+                Grid.SetColumn(button, i);
+                PeriodBars.Children.Add(button);
+            }
+        }
+        decimal sum = 0, max = 0;
+        int peak = 0;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (Volume.Read(rows[i]) is not Volume value) continue;
+            sum += value.Bytes;
+            if (value.Bytes > max) { max = value.Bytes; peak = i; }
+        }
+        PeriodSummary.Text = week ? $"每天 │ 已记录 {rows.Count} 天，合计 {HumanBytes(sum)}" :
+            $"每小时 │ {(max == 0 ? "尚无流量" : $"最高 {peak} 时 {HumanBytes(max)}")} │ 虚线为未覆盖或未到时段";
+        int selected = selectedPeriod is int index && index < rows.Count ? index : week ? rows.Count - 1 : daily!.LastHour;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var button = (Button)PeriodBars.Children[i];
+            var stack = (StackPanel)button.Content;
+            var grid = (Grid)stack.Children[0];
+            var fill = (Border)grid.Children[0];
+            var outline = (Rectangle)grid.Children[1];
+            var value = Volume.Read(rows[i]);
+            string time = week ? (string)rows[i]!["date"]! : $"{i:00} 时";
+            bool future = !week && i > daily!.LastHour;
+            bool missing = !value.HasValue || (!week && i < daily!.FirstHour && value.Value.Bytes == 0);
+            bool blank = future || missing;
+            fill.Height = blank || max == 0 ? 0 : (double)(118 * value!.Value.Bytes / max);
+            fill.Background = DialLabel.Foreground;
+            fill.Opacity = selected == i ? 1 : 0.42;
+            outline.Stroke = HubFoot.BorderBrush;
+            outline.Visibility = Show(blank);
+            ((TextBlock)stack.Children[1]).Text = week ? time[5..] : i % 3 == 0 ? $"{i:00}" : "";
+            string detail = $"{time} │ " + (future ? "还没到" : missing ? Unsampled : $"{HumanBytes(value!.Value.Bytes)} │ {value.Value.Directions}");
+            ToolTipService.SetToolTip(button, detail);
+            AutomationProperties.SetName(button, detail);
+            if (selected == i) PeriodDetail.Text = detail;
+        }
+    }
+}

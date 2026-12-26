@@ -181,12 +181,37 @@ struct TrafficSampleV2: Codable, Sendable, Equatable {
     let down_bps: UInt64
 }
 
+struct TrafficAmount: Codable, Sendable, Equatable {
+    let uploaded, downloaded: UInt64
+    var bytes: Double { Double(uploaded) + Double(downloaded) }
+}
+
+struct TrafficDay: Codable, Sendable, Equatable {
+    let date: String
+    let uploaded, downloaded: UInt64
+}
+
+struct TrafficRoute: Codable, Sendable, Equatable {
+    let policy, node, country_code: String?
+    let uploaded, downloaded: UInt64
+}
+
+struct DailyTraffic: Codable, Sendable, Equatable {
+    let date: String
+    let from_unix_ms, uploaded, downloaded: UInt64
+    let hourly: [TrafficAmount]
+    let days: [TrafficDay]
+    let routes: [TrafficRoute]
+    let persisted: Bool?
+}
+
 struct TrafficSnapshotV2: Codable, Sendable, Equatable {
     let up_bps: UInt64
     let down_bps: UInt64
     let bytes_uploaded: UInt64
     let bytes_downloaded: UInt64
     let history: [TrafficSampleV2]
+    var daily: DailyTraffic? = nil
 }
 
 struct CountsSnapshotV2: Codable, Sendable, Equatable {
@@ -227,6 +252,10 @@ struct RuntimeNodeSnapshotV2: Codable, Sendable, Equatable, Identifiable {
     let last_error: String?
     let last_sample_unix_ms: UInt64?
     let exit_observation: ExitObservationV2?
+    var path: RoutingPath? = nil
+    var success_ewma_ppm: UInt32? = nil
+    var disconnect_count: UInt64? = nil
+    var exit_failed_unix_ms: UInt64? = nil
 
     var id: String { name }
 
@@ -246,6 +275,8 @@ struct RuntimeNodeSnapshotV2: Codable, Sendable, Equatable, Identifiable {
         case last_error
         case last_sample_unix_ms
         case exit_observation
+        case path
+        case success_ewma_ppm, disconnect_count, exit_failed_unix_ms
     }
 }
 
@@ -262,6 +293,9 @@ struct ConnectionSnapshotV2: Codable, Sendable, Equatable, Identifiable {
     let rule_kind: String?
     let dns_status: String?
     let chains: [String]
+    var selected_node: String? = nil
+    var fallback_reason: String? = nil
+    var exit_observation: ExitObservationV2? = nil
     let upload: UInt64
     let download: UInt64
     let upload_bps: UInt64
@@ -388,6 +422,11 @@ struct RuntimeSnapshotV2: Decodable, Sendable, Equatable {
     let takeover: TakeoverSnapshotV2
     let capabilities: RuntimeCapabilities?
     let traffic: TrafficSnapshotV2
+    var dns_today: [String: [String: UInt64]]? = nil
+    var dns_cache_entries: Int? = nil
+    var rule_hits: [String: UInt64]? = nil
+    var rule_kinds: [String: String]? = nil
+    var rule_targets: [String: String]? = nil
     let counts: CountsSnapshotV2
     let groups: [String: GroupSnapshotV2]
     let group_order: [String]

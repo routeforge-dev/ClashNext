@@ -122,8 +122,7 @@ impl Dashboard {
                 match committed {
                     Err(note) => self.sync.note = note,
                     Ok((op, prepared)) => {
-                        self.expire_requests();
-                        self.runtime = prepared.replacement.runtime.clone();
+                        self.replace_runtime(prepared.replacement.runtime.clone());
                         let task = self.update(Message::Applied(Ok((review, prepared.replacement.config.clone(), None))));
                         self.sync.note = match op {
                             Operation::Undo => "已离线回退，远端和同步基线未变。下次同步将比较本地修改。",

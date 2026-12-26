@@ -100,7 +100,10 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertEqual(store.localProxyPort, port)
         XCTAssertEqual(store.takeoverMethod, .localPort)
         XCTAssertNil(store.vpnStatus)
-        await store.stopLocalRuntime()
+        await store.activateConnectionSwitch(phase: .on, method: .localPort)
+        XCTAssertFalse(store.isLocalRuntimeRunning)
+        XCTAssertEqual(store.connectionPhase, .off, "A successful stop must not replay the previous takeover failure")
+        XCTAssertNil(store.errorBanner)
         XCTAssertEqual(try Data(contentsOf: source), original)
         print("CN_APPLE_TUN_ROUTE_REQUIREMENTS before-authorization priority mixed-preserved")
     }
@@ -403,6 +406,16 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertEqual(local.takeoverMethod, .localPort)
         await local.startLocalRuntime()
         let port = local.localProxyPort
+        XCTAssertEqual(local.connectionPhase, .on)
+        await local.activateConnectionSwitch(phase: .off, method: .localPort)
+        XCTAssertEqual(local.localProxyPort, port, "An old Connect button must not disconnect a newer session")
+        await local.activateConnectionSwitch(phase: .on, method: .tun)
+        XCTAssertEqual(local.localProxyPort, port, "An action for a different takeover must be ignored")
+        await Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            await local.activateConnectionSwitch(phase: .on, method: .localPort)
+        }.value
+        XCTAssertEqual(local.localProxyPort, port, "Cancelling before dispatch must leave the listener running")
         await local.saveTakeoverMethod(.tun)
         XCTAssertTrue(local.isLocalRuntimeRunning)
         XCTAssertEqual(local.localProxyPort, port)

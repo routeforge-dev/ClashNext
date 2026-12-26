@@ -1,6 +1,4 @@
-import Combine
 import Foundation
-import NetworkExtension
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -84,16 +82,41 @@ struct ClashNextRootView: View {
             #endif
             await store.bootstrapIfNeeded()
         }
+        #if DEBUG && (os(macOS) || targetEnvironment(simulator))
+        .onChange(of: store.connectionPhase == .on && store.snapshot?.takeover.proxy_listening == true ? colorScheme : nil, initial: true) { _, scheme in
+            if let scheme, ProcessInfo.processInfo.arguments.contains("--review-page") {
+                let theme = scheme == .dark ? "Dark" : "Light"
+                FileHandle.standardOutput.write(Data("CN_REVIEW_READY \(theme)\n".utf8))
+                FileHandle.standardOutput.write(Data("CN_PORT \(store.localProxyPort)\n".utf8))
+                #if os(macOS)
+                if store.selectedSection == .overview,
+                   let log = ProcessInfo.processInfo.environment["CN_REVIEW_LOG"] {
+                    Task { @MainActor in
+                        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+                        let original = window.frame
+                        defer { window.setFrame(original, display: true) }
+                        for width in [1440, 1280, 1180, 1024, 900] {
+                            let size = NSSize(width: CGFloat(width), height: 960)
+                            window.setContentSize(size)
+                            window.contentView?.layoutSubtreeIfNeeded()
+                            try await Task.sleep(for: .milliseconds(400))
+                            guard let actual = window.contentView?.bounds.width, abs(actual - size.width) < 1 else { return }
+                            FileHandle.standardOutput.write(Data("CN_WIDTH \(width)\n".utf8))
+                            for _ in 0..<100 {
+                                if FileManager.default.fileExists(atPath: "\(log).\(width)") { break }
+                                try await Task.sleep(for: .milliseconds(100))
+                            }
+                        }
+                    }
+                }
+                #endif
+            }
+        }
+        #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await store.refreshTunnelPreferences() }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange).receive(on: RunLoop.main)) { _ in
-            store.updateTunnelStatus()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NEVPNConfigurationChange).receive(on: RunLoop.main)) { _ in
-            Task { await store.refreshTunnelPreferences() }
         }
     }
 
@@ -103,232 +126,7 @@ struct ClashNextRootView: View {
     }
 }
 
-// MARK: - Workbench and command bar
-
-@MainActor
-struct DesktopWorkbenchView: View {
-    @AppStorage("client.appearance") private var appearance = ClientAppearance.system
-    @Bindable var store: ClashNextStore
-    let onOpenProfile: () -> Void
-    let onOpenDiffFile: () -> Void
-    let onExportDiagnostics: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let palette = InstrumentPalette(isDark: colorScheme == .dark)
-        VStack(spacing: 0) {
-            TopSignalHeaderView(store: store, onOpenProfile: onOpenProfile)
-            HStack(spacing: 0) {
-                sidebarRail
-                    .frame(width: 186)
-                    .background(palette.plane)
-                palette.hairline.frame(width: 1).accessibilityHidden(true)
-                if store.selectedSection == .overview {
-                    OverviewConsole(store: store)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            InstrumentHeading(eyebrow: store.selectedSection.eyebrow, title: store.selectedSection.title, page: true)
-                            StatusBannersView(store: store)
-                            PendingDiffBannerView(store: store)
-                            sectionContent
-                        }
-                        .frame(maxWidth: store.selectedSection.isWide ? 1100 : InstrumentLayout.readingWidth, alignment: .leading)
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 24)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .id(store.selectedSection)
-                }
-            }
-            InstrumentRule()
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    modeAndTools
-                    Spacer(minLength: 0)
-                    runtimeReadout.fixedSize()
-                    Spacer(minLength: 0)
-                    appearancePicker
-                }
-                VStack(spacing: 4) {
-                    HStack { modeAndTools; Spacer(); appearancePicker }
-                    runtimeReadout
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(palette.plane)
-        }
-        .frame(minWidth: 640, minHeight: 440)
-    }
-
-    private var modeAndTools: some View {
-        HStack {
-            RoutingModeSelectorStrip(store: store)
-            Button { store.selectedSection = .advanced } label: {
-                Label("追踪与诊断", systemImage: "wrench.and.screwdriver")
-                    .labelStyle(.iconOnly)
-            }
-            .buttonStyle(InstrumentButtonStyle(selected: store.selectedSection == .advanced))
-            .help("追踪与诊断")
-        }
-        .fixedSize()
-    }
-
-    private var runtimeReadout: some View {
-        let traffic = store.snapshot?.traffic
-        return Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
-            .font(.caption.monospacedDigit())
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .overlay(Rectangle().strokeBorder(InstrumentPalette(isDark: colorScheme == .dark).hairline))
-            .accessibilityIdentifier("workbench-runtime-readout")
-    }
-
-    private var appearancePicker: some View {
-        Picker("外观", selection: $appearance) {
-            ForEach(ClientAppearance.allCases, id: \.self) { option in
-                Text(option.rawValue).tag(option)
-            }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
-    }
-
-    @ViewBuilder private var sectionContent: some View {
-        switch store.selectedSection {
-        case .overview:
-            EmptyView()
-        case .policies:
-            PolicyGroupsPlaneView(store: store)
-        case .connections:
-            LiveConnectionsPlaneView(store: store)
-        case .profiles:
-            ProfileControlPlaneView(store: store, onOpenProfile: onOpenProfile)
-            ProfileDiffPlaneView(store: store, onOpenDiffFile: onOpenDiffFile)
-        case .advanced:
-            RouteTracePlaneView(store: store)
-            DNSDiagnosticsPlane(store: store)
-            DoctorDiagnosticsPlaneView(store: store, onExportDiagnostics: onExportDiagnostics)
-        case .settings:
-            #if CN_NATIVE_SCRIPTS
-            ClientSettingsView(store: store, isScriptSettingsSelected: { store.selectedSection == .settings })
-            #else
-            ClientSettingsView(store: store)
-            #endif
-        }
-    }
-
-    private var sidebarRail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach([WorkbenchSection.overview, .connections, .policies, .profiles, .advanced, .settings]) { section in
-                    if let group = section.groupHeading {
-                        Text(group).font(.caption.bold()).foregroundStyle(.secondary)
-                            .padding(.leading, 9).padding(.top, 10)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    let selected = section == store.selectedSection
-                    Button {
-                        store.selectedSection = section
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: section.symbol).frame(width: 18)
-                            Text(section == .connections ? "请求" : section.rawValue)
-                            Spacer(minLength: 2)
-                            if section == .connections, let count = store.snapshot?.counts.active_connections, count > 0 {
-                                Text("\(count)").monospacedDigit()
-                            }
-                        }
-                    }
-                    .buttonStyle(InstrumentButtonStyle(treatment: .navigation, selected: selected, horizontalPadding: 9))
-                    .accessibilityIdentifier(section == .advanced ? "更多" : (section == .connections ? "请求" : section.rawValue))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    InstrumentRule()
-                }
-            }
-            .padding(12)
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-}
-
-private extension WorkbenchSection {
-    var groupHeading: String? {
-        switch self {
-        case .overview: "运行"
-        case .connections: nil
-        case .policies: "路由"
-        case .profiles: "配置"
-        case .advanced: "工具"
-        case .settings: "设置"
-        }
-    }
-    var isWide: Bool { self == .overview || self == .connections }
-    var title: String { self == .overview ? "运行总览" : (self == .connections ? "请求与实时连接" : rawValue) }
-    var eyebrow: String {
-        switch self {
-        case .overview: "OVERVIEW"
-        case .policies: "POLICIES"
-        case .connections: "REQUESTS"
-        case .profiles: "PROFILES"
-        case .advanced: "ADVANCED"
-        case .settings: "SETTINGS"
-        }
-    }
-}
-
-@MainActor
-struct TopSignalHeaderView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let store: ClashNextStore
-    var onOpenProfile: (() -> Void)? = nil
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Text("ClashNext")
-                .font(.headline.weight(.heavy).width(.expanded))
-                .tracking(0)
-                .lineLimit(1)
-                .foregroundStyle(InstrumentPalette.commandInk)
-                .layoutPriority(1)
-            Spacer(minLength: 0)
-            HStack(spacing: 6) {
-                Rectangle().fill(running ? InstrumentPalette(isDark: colorScheme == .dark).signal : Color.clear)
-                    .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.75)))
-                    .frame(width: 10, height: 10).accessibilityHidden(true)
-                Text(status)
-            }
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .foregroundStyle(InstrumentPalette.commandInk)
-            #if os(macOS)
-            if let onOpenProfile {
-                Button(action: onOpenProfile) {
-                    Label("打开配置…", systemImage: "folder")
-                }
-                .buttonStyle(InstrumentButtonStyle(treatment: .command))
-                .keyboardShortcut("o", modifiers: .command)
-                .accessibilityIdentifier("header-open-profile-button")
-            }
-            #endif
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .frame(minHeight: InstrumentLayout.minimumTarget)
-        .background { InstrumentPalette(isDark: colorScheme == .dark).command }
-        .environment(\.colorScheme, .dark)
-        .overlay(alignment: .bottom) { InstrumentPalette.commandRule.frame(height: 1).allowsHitTesting(false) }
-    }
-
-    private var running: Bool { store.isSystemTunnelConnected || store.isLocalRuntimeRunning }
-    private var status: String {
-        if store.isSystemTunnelConnected { return "系统隧道已连接" }
-        if store.isLocalRuntimeRunning { return "本地代理运行中" }
-        return "代理未运行"
-    }
-}
+// MARK: - Shared routing and session controls
 
 @MainActor
 struct RoutingModeSelectorStrip: View {
@@ -377,68 +175,10 @@ struct RoutingModeSelectorStrip: View {
 
 
 
-// MARK: - Runtime console
-
-@MainActor
-struct OverviewConsole: View {
-    let store: ClashNextStore
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        GeometryReader { area in
-            if area.size.width >= 900 && !typeSize.isAccessibilitySize {
-                HStack(alignment: .top, spacing: 16) {
-                    pane("连接控制", id: "overview-controls") { controls }
-                    pane("流量与运行状态", id: "overview-readings") { readings }
-                }
-                .frame(maxWidth: 1100)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 24)
-                .frame(maxWidth: .infinity)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        InstrumentHeading(eyebrow: WorkbenchSection.overview.eyebrow, title: WorkbenchSection.overview.title, page: true)
-                        controls
-                        readings
-                    }
-                    .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    private func pane<Content: View>(_ title: String, id: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) { content() }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    @ViewBuilder private var controls: some View {
-        CoreStatusCard(store: store, inlineMode: false)
-        StatusBannersView(store: store)
-        PendingDiffBannerView(store: store)
-        TakeoverControlPlaneView(store: store)
-        Button("查看策略组") { store.selectedSection = .policies }
-            .buttonStyle(InstrumentButtonStyle())
-    }
-
-    @ViewBuilder private var readings: some View {
-        ThroughputCard(store: store)
-        RuntimeSummaryCard(store: store)
-    }
-}
-
 @MainActor
 struct QuickTakeoverMenu: View {
     let store: ClashNextStore
+    var compact = false
 
     var body: some View {
         Menu {
@@ -456,7 +196,11 @@ struct QuickTakeoverMenu: View {
                 }
             }
         } label: {
-            Label(store.takeoverMethod.title, systemImage: "arrow.left.arrow.right")
+            if compact {
+                Text(store.takeoverMethod == .tun ? "增强模式 TUN" : store.takeoverMethod.title)
+            } else {
+                Label(store.takeoverMethod.title, systemImage: "arrow.left.arrow.right")
+            }
         }
         .disabled(!store.canChangeTakeover)
         .accessibilityLabel("接管方式，" + store.takeoverMethod.title)
@@ -465,65 +209,7 @@ struct QuickTakeoverMenu: View {
 }
 
 @MainActor
-struct CoreStatusCard: View {
-    let store: ClashNextStore
-    let inlineMode: Bool
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let palette = InstrumentPalette(isDark: scheme == .dark)
-        let running = store.isLocalRuntimeRunning
-        let phase = store.connectionPhase
-        InstrumentPlane(strongRule: true, padding: 16) {
-            InstrumentEyebrow("CONNECTION")
-            Text(phase.label)
-                .font(.title2.bold())
-                .foregroundStyle(palette.inkPrimary)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("connection-state")
-            QuickTakeoverMenu(store: store)
-                .font(.subheadline.weight(.semibold))
-                .frame(minHeight: InstrumentLayout.minimumTarget)
-            if running {
-                Text("LISTENING 127.0.0.1:\(store.localProxyPort)")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(palette.inkSecondary)
-                    .accessibilityIdentifier("local-runtime-active-badge")
-            }
-            if case .failed(let reason) = phase {
-                Text(reason).font(.caption).foregroundStyle(palette.inkSecondary)
-            }
-            // One connection action shared by all takeover choices.
-            Button(Self.switchTitle(phase)) {
-                Task { await store.toggleConnection() }
-            }
-            .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-            .disabled(!store.canToggleConnection)
-            .accessibilityIdentifier(store.takeoverMethod == .localPort ? "toggle-local-runtime" : "connection-switch")
-
-            InstrumentRule()
-            VStack(alignment: .leading, spacing: 5) {
-                Text("路由模式").font(.subheadline.weight(.semibold))
-                if inlineMode { RoutingModeSelectorStrip(store: store) }
-                Text("MODE: \(store.activeMode?.upperLabel ?? "—")")
-                    .font(.caption.weight(.semibold).width(.expanded))
-                    .foregroundStyle(palette.inkSecondary)
-                    .accessibilityIdentifier("active-mode-readout")
-                if store.activeMode != .direct, let group = store.snapshot?.orderedGroups.first {
-                    Text("首个策略组 / \(group.name) → \(group.now)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.inkSecondary)
-                }
-            }
-            if let session = store.localRewriteSession {
-                LocalRewriteControl(store: store, session: session).id(session)
-            }
-        }
-    }
-}
-
-@MainActor
-private struct LocalRewriteControl: View {
+struct LocalRewriteControl: View {
     let store: ClashNextStore
     let session: UUID
     @State private var presented = false
@@ -671,15 +357,37 @@ private struct LocalRewriteSheet: View {
     }
 }
 
-extension CoreStatusCard {
-    static func switchTitle(_ phase: ConnectionPhase) -> String {
-        switch phase {
+@MainActor
+struct ConnectionSwitch: View {
+    let store: ClashNextStore
+    var hub = false
+    @State private var pendingDisconnect: TakeoverMethod?
+
+    var body: some View {
+        let phase = store.connectionPhase
+        let method = store.takeoverMethod
+        let enabled = store.canToggleConnection
+        let title = switch phase {
         case .off: "连接"
-        case .connecting: "正在连接…"
-        case .on: "断开"
+        case .connecting: enabled ? "取消连接" : "正在连接…"
+        case .on: "断开连接"
         case .stopping: "正在断开…"
-        case .failed: "重试"
+        case .failed: "重试连接"
         }
+        Button(title) {
+            if phase == .on { pendingDisconnect = method }
+            else { Task { await store.activateConnectionSwitch(phase: phase, method: method) } }
+        }
+        .confirmationDialog("是否断开连接？", isPresented: Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }), titleVisibility: .visible, presenting: pendingDisconnect) { chosen in
+            Button("断开连接") { Task { await store.activateConnectionSwitch(phase: .on, method: chosen) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("断开后，流量不再经过 ClashNext。") }
+        .onChange(of: phase) { _, value in if value != .on { pendingDisconnect = nil } }
+        .onChange(of: method) { _, _ in pendingDisconnect = nil }
+        .buttonStyle(SignalPill(primary: true, hub: hub, busy: phase == .connecting || phase == .stopping))
+        .disabled(!enabled)
+        .accessibilityValue("\(method.title)，\(phase.label)")
+        .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
     }
 }
 
@@ -698,7 +406,7 @@ struct ThroughputCard: View {
                 InstrumentFigure(label: "上传速率", value: InstrumentFormat.rate(traffic?.up_bps), prominent: true)
             }
             InstrumentRule()
-            LabeledContent("累计下载 / 上传", value: "\(InstrumentFormat.bytes(traffic?.bytes_downloaded)) / \(InstrumentFormat.bytes(traffic?.bytes_uploaded))")
+            LabeledContent("本次连接下载 / 上传", value: "\(InstrumentFormat.bytes(traffic?.bytes_downloaded)) / \(InstrumentFormat.bytes(traffic?.bytes_uploaded))")
                 .font(.caption.monospacedDigit())
             LabeledContent("活跃连接", value: store.snapshot.map { String($0.counts.active_connections) } ?? "—")
                 .font(.caption.monospacedDigit())
@@ -1286,8 +994,9 @@ struct ProfileControlPlaneView: View {
 }
 
 @MainActor
-private struct LocalModuleEditor: View {
+struct LocalModuleEditor: View {
     let store: ClashNextStore
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var current: LocalModules.Report?
@@ -1311,7 +1020,7 @@ private struct LocalModuleEditor: View {
         }
         .padding(18)
         #if os(macOS)
-        .frame(width: 580, height: 560)
+        .frame(width: embedded ? nil : 580, height: embedded ? nil : 560)
         #endif
         .disabled(busy)
         .interactiveDismissDisabled(busy || editing || review != nil)
@@ -1328,7 +1037,9 @@ private struct LocalModuleEditor: View {
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel("放弃草稿并重新读取").help("放弃草稿并重新读取")
                     .accessibilityIdentifier("modules-reload")
-                Button { dismiss() } label: { Image(systemName: "xmark") }
+                Button {
+                    if embedded { store.selectedSection = .profiles } else { dismiss() }
+                } label: { Image(systemName: "xmark") }
                     .accessibilityLabel("关闭").help("关闭")
             }.buttonStyle(InstrumentButtonStyle())
             InstrumentRule()
@@ -1533,7 +1244,10 @@ private struct LocalModuleEditor: View {
         defer { busy = false }
         do {
             try await store.confirmModules(review)
-            if review.render { dismiss(); return }
+            if review.render {
+                if embedded { store.selectedSection = .profiles } else { dismiss() }
+                return
+            }
             await load()
             if current != nil { message = "模块库已保存，当前配置未修改。" }
         } catch ClashNextStore.ModuleComparison.unchanged {
@@ -1857,22 +1571,20 @@ struct NodeFourMetricRow: View {
 @MainActor
 struct LiveConnectionsPlaneView: View {
     @Bindable var store: ClashNextStore
+    var paneHeight: CGFloat? = nil
     @State private var selectedID: UInt64?
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         RequestCapturePlane(store: store).id(store.snapshot?.captureTicket)
-        if typeSize.isAccessibilitySize {
-            stackedConnections
+        if let paneHeight, !typeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView { connectionList }.accessibilityLabel("实时连接列表")
+                ScrollView { connectionDetail }.accessibilityLabel("路由详情")
+            }.frame(height: paneHeight)
         } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 14) {
-                    connectionList.frame(minWidth: 410)
-                    connectionDetail.frame(width: 235)
-                }
-                stackedConnections
-            }
+            stackedConnections
         }
     }
 
@@ -1891,8 +1603,11 @@ struct LiveConnectionsPlaneView: View {
                 InstrumentRule()
                 LabeledContent("协议", value: conn.network.uppercased())
                 LabeledContent("规则", value: conn.rule)
-                Text(conn.chains.joined(separator: " → ")).foregroundStyle(.secondary)
-                let observation = conn.chains.reversed().compactMap { store.snapshot?.nodes[$0]?.exit_observation }.first
+                Text(conn.chains.reversed().joined(separator: " › ")).foregroundStyle(.secondary)
+                LabeledContent("选中节点", value: conn.selected_node ?? "未采样")
+                LabeledContent("实际出站", value: conn.chains.first ?? "未采样")
+                if let reason = conn.fallback_reason { LabeledContent("回退原因", value: reason == "candidate_failed" ? "首选节点不可用" : reason) }
+                let observation = conn.exit_observation
                 LabeledContent("节点观测出口", value: observation?.exit_ip ?? "未观测")
                 LabeledContent("ASN", value: observation?.asn ?? "未观测")
                 Button("追踪此连接") {
@@ -1975,7 +1690,7 @@ struct LiveConnectionsPlaneView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("#\(conn.id) / \(conn.network.uppercased())").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Text(conn.displayDestination).font(.subheadline.bold()).textSelection(.enabled)
-                Text("规则 \(conn.rule) │ 链路 \(conn.chains.joined(separator: " → ")) │ DNS \(conn.dns_status ?? "passthrough")")
+                Text("规则 \(conn.rule) │ 链路 \(conn.chains.reversed().joined(separator: " › ")) │ DNS \(conn.dns_status ?? "未采样")")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("上传 \(InstrumentFormat.rate(conn.upload_bps)) / 下载 \(InstrumentFormat.rate(conn.download_bps)) / 总计 \(InstrumentFormat.bytes(conn.upload + conn.download))")
                     .font(.caption.monospacedDigit())
@@ -1996,8 +1711,6 @@ struct LiveConnectionsPlaneView: View {
 struct RouteTracePlaneView: View {
     @Bindable var store: ClashNextStore
     @Environment(\.dynamicTypeSize) private var typeSize
-
-    private let presets = ["video.sample.example", "ads.sample.example", "intranet.sample.example", "192.168.1.1"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -2022,21 +1735,10 @@ struct RouteTracePlaneView: View {
                         Task { await store.runTrace() }
                     }
                     .buttonStyle(InstrumentButtonStyle(treatment: .primary))
-                    .disabled(store.isTracing || (store.currentProfile == nil && !store.isLocalRuntimeRunning && !store.isSystemTunnelConnected))
+                    .disabled(store.isTracing || store.traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (store.currentProfile == nil && !store.isLocalRuntimeRunning && !store.isSystemTunnelConnected))
                     .accessibilityIdentifier("run-trace-button")
                     Toggle("UDP", isOn: $store.traceIsUDP).toggleStyle(InstrumentToggleStyle())
-                }
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(presets, id: \.self) { sample in
-                            Button(sample) {
-                                store.traceTarget = sample
-                                Task { await store.runTrace() }
-                            }
-                            .buttonStyle(InstrumentButtonStyle())
-                        }
-                    }
-                    .padding(2)
                 }
             }
 
@@ -2217,15 +1919,6 @@ struct ClientSettingsView: View {
     let store: ClashNextStore
     #if CN_NATIVE_SCRIPTS
     let isScriptSettingsSelected: @MainActor () -> Bool
-    private var reviewScriptsFirst: Bool {
-        #if os(macOS)
-        let args = ProcessInfo.processInfo.arguments
-        guard let flag = args.firstIndex(of: "--review-page"), args.indices.contains(flag + 1) else { return false }
-        return args[flag + 1] == "scripts"
-        #else
-        return false
-        #endif
-    }
     #endif
     @AppStorage("client.appearance") private var appearance = ClientAppearance.system
     #if os(macOS)
@@ -2234,14 +1927,6 @@ struct ClientSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            #if CN_NATIVE_SCRIPTS
-            if reviewScriptsFirst && isScriptSettingsSelected() {
-                EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
-                    .onAppear {
-                        FileHandle.standardOutput.write(Data("CN_SCRIPT_PANEL_READY\n".utf8))
-                    }
-            }
-            #endif
             InstrumentPlane {
                 InstrumentHeading(eyebrow: "APPEARANCE", title: "外观")
                 InstrumentActionRow {
@@ -2264,7 +1949,7 @@ struct ClientSettingsView: View {
             ProfileSyncPlane(store: store)
             TakeoverSettingsPlane(store: store)
             #if CN_NATIVE_SCRIPTS
-            if !reviewScriptsFirst && isScriptSettingsSelected() {
+            if isScriptSettingsSelected() {
                 EndfieldCronSettingsPlane(isSettingsSelected: isScriptSettingsSelected)
             }
             #endif
@@ -2282,7 +1967,7 @@ struct ClientSettingsView: View {
 }
 
 @MainActor
-private struct RuntimeOverridePlane: View {
+struct RuntimeOverridePlane: View {
     let store: ClashNextStore
     @State private var editing = false
 
@@ -2516,7 +2201,7 @@ private struct RuntimeOverrideEditor: View {
 }
 
 @MainActor
-private struct RuntimePreferencesPlane: View {
+struct RuntimePreferencesPlane: View {
     let store: ClashNextStore
     @Environment(\.scenePhase) private var phase
 
@@ -2592,26 +2277,43 @@ struct TakeoverSettingsPlane: View {
     let store: ClashNextStore
     @State private var draft: TakeoverMethod?
     @State private var confirmReconnect = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let current = store.takeoverMethod
         let selected = draft ?? current
-        InstrumentPlane {
-            InstrumentHeading(eyebrow: "TAKEOVER", title: "接管方式")
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        VStack(alignment: .leading, spacing: 3) {
+            Text("接管方式 │ \(store.connectionPhase.label) · \(current.title)").font(.subheadline.bold())
+                .padding(.leading, 8).overlay(alignment: .leading) { palette.inkPrimary.frame(width: 3) }.padding(.vertical, 8)
             ForEach(TakeoverMethod.allCases) { method in
-                Button {
-                    draft = method == current ? nil : method
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(method.title + (method == current ? "（已选择）" : ""))
-                        Text(method.scope).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(InstrumentButtonStyle(selected: selected == method))
+                Button { draft = method == current ? nil : method } label: {
+                    let picked = selected == method
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 20))
+                    layout {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(method.title).font(.headline)
+                            if method == current { Text("正在使用").font(.caption.bold()).padding(3).overlay(Rectangle().strokeBorder()) }
+                            Text(method.scope).font(.subheadline).foregroundStyle(palette.inkSecondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if method != .tun, let addr = store.snapshot?.takeover.listen_addr {
+                            Text("监听地址 " + addr).monospacedDigit().font(.caption)
+                        }
+                        HStack(spacing: 8) {
+                            Image(systemName: picked ? "smallcircle.filled.circle" : "circle.fill").accessibilityHidden(true)
+                            Text(picked ? "已选" : "选择")
+                        }.fixedSize().padding(.horizontal, 20).frame(minHeight: 40)
+                            .foregroundStyle(picked ? InstrumentPalette.onSignal : InstrumentPalette.commandInk)
+                            .background(picked ? palette.signal : palette.command)
+                            .overlay { if picked { SignalContour() } }.clipShape(Capsule())
+                            .overlay { if picked { Capsule().strokeBorder(InstrumentPalette.onSignal, lineWidth: 1.5) } }
+                    }.padding(.horizontal, 20).padding(.vertical, 16).background(palette.plane).contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 .accessibilityAddTraits(selected == method ? .isSelected : [])
                 .accessibilityIdentifier("takeover-\(method.rawValue)")
             }
+            Text("切换接管方式需要保存；已连接时，保存会断开并重新连接。").font(.caption).foregroundStyle(palette.inkSecondary).padding(.vertical, 10)
             if current == .tun && draft == nil {
                 InstrumentRule()
                 #if os(macOS) && CN_MACOS_DIRECT

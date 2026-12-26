@@ -1,6 +1,8 @@
 #include <napi/native_api.h>
 #include "cn_profile.h"
 #include "pump.h"
+#include <errno.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -230,6 +232,20 @@ static napi_value prepare(napi_env env, napi_callback_info info) {
     return napi_get_undefined(env, &result) == napi_ok ? result : NULL;
 }
 
+// The extension awaits this worker before installing routes, starting the pump or closing.
+static napi_value bind_history(napi_env env, napi_callback_info info) {
+    napi_value args[2], result;
+    size_t count = 2, length;
+    char dir[4097];
+    CNTunHandle handle = pump_prepared_handle();
+    bool ok = handle && napi_get_cb_info(env, info, &count, args, NULL, NULL) == napi_ok && count == 1 &&
+        napi_get_value_string_utf8(env, args[0], NULL, 0, &length) == napi_ok && length && length < sizeof(dir) &&
+        napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &length) == napi_ok &&
+        dir[0] == '/' && strlen(dir) == length && (mkdir(dir, 0700) == 0 || errno == EEXIST) &&
+        cn_tun_history_dir(handle, (const uint8_t *)dir, length) == 0;
+    return napi_get_boolean(env, ok, &result) == napi_ok ? result : NULL;
+}
+
 static napi_value start(napi_env env, napi_callback_info info) {
     napi_value arg, result;
     size_t count = 1;
@@ -332,6 +348,14 @@ static void dns_complete(napi_env env, napi_status status, void *data) {
     free(job);
 }
 
+static napi_value clear_dns_cache(napi_env env, napi_callback_info info) {
+    (void)info;
+    napi_value result;
+    CNTunHandle handle = pump_running_handle();
+    bool ok = handle && cn_tun_clear_dns_cache(handle) == 0;
+    return napi_get_boolean(env, ok, &result) == napi_ok ? result : NULL;
+}
+
 static napi_value dns_query(napi_env env, napi_callback_info info) {
     napi_value args[3], label, promise;
     size_t count = 3, length;
@@ -381,6 +405,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "sample", .method = sample },
         { .utf8name = "trace", .method = trace },
         { .utf8name = "prepare", .method = prepare },
+        { .utf8name = "bindHistory", .method = bind_history },
         { .utf8name = "start", .method = start },
         { .utf8name = "snapshot", .method = snapshot },
         { .utf8name = "setRequestCapture", .method = set_request_capture },
@@ -388,6 +413,7 @@ static napi_value init(napi_env env, napi_value exports) {
         { .utf8name = "selectGroup", .method = select_group },
         { .utf8name = "traceConnection", .method = trace_connection },
         { .utf8name = "dnsQuery", .method = dns_query },
+        { .utf8name = "clearDnsCache", .method = clear_dns_cache },
         { .utf8name = "stop", .method = stop },
     };
     return napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods) == napi_ok

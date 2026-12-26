@@ -1,0 +1,210 @@
+//! Local-day counters are independent of the live connection list and of the
+//! lifetime totals. Missing calendar days are not observations of zero bytes.
+use super::*;
+use cn_client::DailyTraffic;
+use iced::widget::{canvas::Canvas, column, mouse_area, tooltip};
+use instruments::{meter, Bar, Readout};
+
+pub(super) fn local_clock(ms: u64) -> Option<(usize, i32, i32)> {
+    let t = libc::time_t::try_from(ms / 1000).ok()?;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: localtime_r initializes the caller's exclusive storage on success.
+    let tm = unsafe {
+        if libc::localtime_r(&t, tm.as_mut_ptr()).is_null() { return None; }
+        tm.assume_init()
+    };
+    Some((tm.tm_hour as usize, tm.tm_min, tm.tm_sec))
+}
+
+pub(super) fn clock(ms: u64) -> String {
+    local_clock(ms).map(|(h,m,s)| format!("{h:02}:{m:02}:{s:02}"))
+        .unwrap_or_else(|| format!("{ms} ms UTC"))
+}
+
+pub(super) fn window(day: &DailyTraffic, now: u64) -> String {
+    let scope = if day.persisted { "今日" } else { "今日（仅本次运行）" };
+    format!("{scope} {}  {}–{}", day.date, clock(day.from_unix_ms), clock(now))
+}
+
+pub(super) fn total(day: &DailyTraffic) -> u64 { day.uploaded.saturating_add(day.downloaded) }
+
+#[derive(Clone, Copy)]
+pub(super) enum Group { Policy, Node, Country }
+
+// Keep None a separate bucket: a node may literally be called “出口未确认”.
+pub(super) fn ranked(day: &DailyTraffic, group: Group) -> Vec<(Option<&str>, u64)> {
+    let mut bins = BTreeMap::new();
+    for route in &day.routes {
+        let volume = route.uploaded.saturating_add(route.downloaded);
+        if volume == 0 { continue; }
+        let key = match group {
+            Group::Policy => route.policy.as_deref(),
+            Group::Node => route.node.as_deref(),
+            Group::Country => route.country_code.as_deref(),
+        };
+        let value = bins.entry(key).or_insert(0u64);
+        *value = value.saturating_add(volume);
+    }
+    let mut rows: Vec<_> = bins.into_iter().collect();
+    rows.sort_unstable_by(|a,b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    rows
+}
+
+fn bar(label: String, note: String, share: Option<f32>, current: bool) -> Element<'static, Message> {
+    let plot = Canvas::new(Bar { share, current }).width(Length::Fill).height(120);
+    tooltip(column![plot, text(label).size(11)].spacing(4).align_x(Center).width(Length::Fill),
+        container(text(note).size(13)).padding(8).style(ui::board), tooltip::Position::Top).into()
+}
+
+fn chart(day: &DailyTraffic, week: bool, now: u64) -> Element<'static, Message> {
+    let mut bars = row![].spacing(4).width(Length::Fill);
+    let mut body = column![row![
+        action("今日", Tone::PanelChoice(!week), Some(Message::TrafficWeek(false))),
+        action("近 7 天", Tone::PanelChoice(week), Some(Message::TrafficWeek(true))),
+    ].spacing(6)];
+    if week {
+        if day.days.is_empty() { return panel(body.push(empty("近 7 天未采样。"))); }
+        let peak = day.days.iter().map(|d| d.uploaded.saturating_add(d.downloaded)).max().unwrap_or(0).max(1);
+        let mut sum = 0u64;
+        for d in &day.days {
+            let size = d.uploaded.saturating_add(d.downloaded);
+            sum = sum.saturating_add(size);
+            let note = format!("{}  {} │ ↑ {}  ↓ {}", d.date, bytes(size), bytes(d.uploaded), bytes(d.downloaded));
+            bars = bars.push(bar(d.date.get(5..).unwrap_or(&d.date).to_owned(), note,
+                Some(size as f32 / peak as f32), d.date == day.date));
+        }
+        body = body.push(title(format!("每天 │ 合计 {} │ 仅含有记录的 {} 天", bytes(sum), day.days.len()), 16));
+    } else {
+        let first = local_clock(day.from_unix_ms).map(|t| t.0);
+        let current = local_clock(now).map(|t| t.0);
+        let mut peak = (0, 0u64);
+        for (hour, bucket) in day.hourly.iter().enumerate() {
+            let size = bucket.uploaded.saturating_add(bucket.downloaded);
+            if size > peak.1 { peak = (hour, size); }
+        }
+        for (h, bucket) in day.hourly.iter().enumerate() {
+            let size = bucket.uploaded.saturating_add(bucket.downloaded);
+            let future = current.is_some_and(|now| h > now);
+            let sampled = size > 0 || (!future && first.is_some_and(|start| h >= start) && current.is_some());
+            let note = if sampled {
+                format!("{h:02} 时  {} │ ↑ {}  ↓ {}", bytes(size), bytes(bucket.uploaded), bytes(bucket.downloaded))
+            } else if future { format!("{h:02} 时，还没到") } else { format!("{h:02} 时，未采样") };
+            let label = if h % 3 == 0 { format!("{h:02}") } else { String::new() };
+            bars = bars.push(bar(label, note, sampled.then(|| size as f32 / peak.1.max(1) as f32), current == Some(h)));
+        }
+        let description = if peak.1 == 0 { "这个时段还没有流量".into() }
+            else { format!("最高 {:02} 时  {}", peak.0, bytes(peak.1)) };
+        body = body.push(title(format!("每小时 │ {description} │ 虚线格为未覆盖或未来时段"), 16));
+    }
+    panel(body.push(bars))
+}
+
+fn date_strip(day: &DailyTraffic) -> Element<'_, Message> {
+    let mut days = row![].spacing(8);
+    for d in &day.days {
+        let current = d.date == day.date;
+        let stripe = container(Space::new(Length::Fill, 4)).style(move |theme| {
+            let p = ui::palette(theme);
+            container::Style { background: Some(if current { p.data[0] } else { p.rule }.into()), ..Default::default() }
+        });
+        let figures = column![title(d.date.get(5..).unwrap_or(&d.date), 15),
+            display(bytes(d.uploaded.saturating_add(d.downloaded)), 16)].spacing(8);
+        days = days.push(container(column![stripe, container(figures).padding(8)]).width(Length::Fill)
+            .style(move |theme| if current { ui::command(theme) } else { ui::board(theme) }));
+    }
+    days.into()
+}
+
+fn distribution<'a>(day: &'a DailyTraffic, now: u64, show_dial: bool) -> Column<'a, Message> {
+    let sum = total(day);
+    let mut body = column![caption(format!("{} │ 分母 {} │ 按字节计，上传加下载", window(day, now), bytes(sum)))].spacing(8);
+    if sum == 0 { return body.push(empty("今日尚无流量。")); }
+    let policies = ranked(day, Group::Policy);
+    if show_dial && !policies.is_empty() {
+        let slices = policies.iter().map(|&(name, amount)| {
+            let label = name.unwrap_or("策略未确认");
+            Segment { slot: policy_slot(label), share: amount as f32 / sum as f32, unknown: name.is_none(), label, amount }
+        }).collect();
+        let center = Readout { label: "今日流量", value: bytes(sum), note: format!("{} 个策略", policies.len()) };
+        let wheel = instruments::policy_wheel(slices, center);
+        body = body.push(container(mouse_area(wheel).on_press(Message::Page(Page::Traffic))).center_x(Length::Fill));
+    }
+    for (i,(policy, size)) in policies.into_iter().enumerate() {
+        let name = policy.unwrap_or("策略未确认");
+        body = body.push(row![swatch(policy_slot(name)), display(format!("{:02}", i+1), 13),
+            text(name).size(14).width(Length::Fill), display(bytes(size), 16),
+            caption(format!("{:.1}%", 100.0 * size as f64 / sum as f64))].spacing(8).align_y(Center)).push(ui::rule());
+    }
+    body = body.push(title(format!("合计  {}", bytes(sum)), 16));
+    let nodes = ranked(day, Group::Node);
+    let peak = nodes.first().map_or(0, |n| n.1);
+    body = body.push(title(if show_dial { "按节点 │ 今日流量前五" } else { "按节点" }, 15));
+    for (name, amount) in nodes.into_iter().take(if show_dial { 5 } else { usize::MAX }) {
+        let name = name.unwrap_or("节点未确认");
+        body = body.push(row![text(name).size(14).width(Length::Fill),
+            meter(amount, peak, if name == "DIRECT" { 6 } else { 3 }, None), display(bytes(amount), 14),
+            caption(format!("{:.1}%", 100.0 * amount as f64 / sum as f64))].spacing(8).align_y(Center));
+    }
+    body
+}
+
+impl Dashboard {
+    pub(super) fn policy_distribution(&self) -> Column<'_, Message> {
+        match &self.sample.traffic.daily {
+            Some(day) => distribution(day, self.sample.sampled_unix_ms, self.available(Page::Traffic)),
+            None => column![empty("今日流量未采样。")],
+        }
+    }
+
+    pub(super) fn traffic(&self) -> Column<'_, Message> {
+        let Some(day) = &self.sample.traffic.daily else {
+            return column![empty("今日和近 7 天流量未采样。"), self.flow()].spacing(16);
+        };
+        let now = self.sample.sampled_unix_ms;
+        let sum = total(day);
+        let mut split = row![title(format!("今日 {}", bytes(sum)), 20)].spacing(12).align_y(Center);
+        if sum > 0 { split = split.push(meter(day.uploaded, sum, 3, Some(0))); }
+        split = split.push(swatch(3)).push(text(format!("上传 {}", bytes(day.uploaded))).size(14))
+            .push(swatch(0)).push(text(format!("下载 {}", bytes(day.downloaded))).size(14));
+        let mut route_table = column![title("按出口", 18), caption("今日 │ 实际节点 / 来自策略 / 实测出口 / 流量")];
+        for route in &day.routes {
+            let size = route.uploaded.saturating_add(route.downloaded);
+            if size == 0 { continue; }
+            let country = route.country_code.as_deref().unwrap_or("出口未确认");
+            let policy = route.policy.as_deref().unwrap_or("策略未确认");
+            route_table = route_table.push(record(row![swatch(region_slot(country)),
+                column![title(route.node.as_deref().unwrap_or("节点未确认"), 14),
+                    row![policy_key(policy), caption(format!("{policy} │ {}", region(country)))].spacing(4).align_y(Center)]
+                    .width(Length::Fill),
+                display(bytes(size), 15), caption(format!("{:.1}%", size as f64 * 100.0 / sum as f64))].spacing(8).align_y(Center)));
+        }
+        route_table = route_table.push(title(format!("合计  {}", bytes(sum)), 16));
+        let left = panel(column![title("按策略", 18), distribution(day, now, false)]);
+        let height = (self.viewport.height - 196.0).min(300.0 + 58.0 * day.routes.len() as f32);
+        column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now),
+            self.pair("distribution", left, "egress", panel(route_table), height), self.flow()].spacing(16)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_ledger_uses_measured_routes_even_if_all_connections_ended() {
+        let day: DailyTraffic = serde_json::from_value(serde_json::json!({
+            "date":"2026-12-23", "from_unix_ms":1, "uploaded":4, "downloaded":16,
+            "hourly": vec![serde_json::json!({"uploaded":0,"downloaded":0}); 24],
+            "days":[{"date":"2026-12-23","uploaded":4,"downloaded":16}],
+            "routes":[
+                {"node":"日本","policy":"自动","country_code":"HK","uploaded":4,"downloaded":5},
+                {"node":"日本","policy":"自动","country_code":null,"uploaded":0,"downloaded":7},
+                {"node":"DIRECT","policy":"DIRECT","country_code":null,"uploaded":0,"downloaded":4}
+            ]
+        })).unwrap();
+        assert_eq!(ranked(&day, Group::Country), [(None,11),(Some("HK"),9)]);
+        assert_eq!(ranked(&day, Group::Node), [(Some("日本"),16),(Some("DIRECT"),4)]);
+        assert_eq!(ranked(&day, Group::Policy), [(Some("自动"),16),(Some("DIRECT"),4)]);
+        assert_eq!(total(&day), 20);
+    }
+}

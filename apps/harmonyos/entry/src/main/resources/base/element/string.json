@@ -1,0 +1,8 @@
+{
+  "string": [
+    {
+      "name": "connection_card_description",
+      "value": "查看系统 VPN 状态、运行策略和上传下载速率。刷新只读取最近的采样；连接和授权请在应用首页操作。"
+    }
+  ]
+}

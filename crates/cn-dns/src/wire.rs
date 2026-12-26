@@ -31,7 +31,7 @@ pub fn handle<'a>(
     synthesize: bool,
 ) -> Result<Action<'a>, QueryError> {
     let request = parse_request(wire)?;
-    handle_policy(wire, &request, classifier, pool, true, |_| synthesize)
+    handle_policy(wire, &request, classifier, pool, synthesize)
 }
 
 pub(crate) fn parse_request(wire: &[u8]) -> Result<Message, QueryError> {
@@ -57,46 +57,43 @@ pub(crate) fn parse_request(wire: &[u8]) -> Result<Message, QueryError> {
     Ok(request)
 }
 
-pub(crate) fn handle_policy<'a>(wire: &'a [u8], request: &Message, classifier: &DnsClassifier, pool: &mut FakeIpAllocator, ipv6: bool, synthesize: impl FnOnce(&str) -> bool) -> Result<Action<'a>, QueryError> {
-    let question = request
-        .queries()
-        .first()
-        .ok_or(QueryError::InvalidMessage)?;
-    let name = question.name().to_ascii();
-    let route = classifier.classify_suffix(&name.trim_end_matches('.').to_ascii_lowercase());
-    let forward = Action::Forward(route, wire);
-    if !ipv6 && question.query_type() == RecordType::AAAA && question.query_class() == DNSClass::IN
-    {
-        let mut response = Message::new();
-        response
-            .set_id(request.id())
-            .set_message_type(MessageType::Response)
-            .set_recursion_desired(request.recursion_desired())
-            .set_recursion_available(true)
-            .add_query(question.clone());
-        return response
-            .to_vec()
-            .map(Action::Reply)
-            .map_err(|_| QueryError::Encoding);
+pub(crate) fn handle_policy<'a>(
+    wire: &'a [u8],
+    request: &Message,
+    classifier: &DnsClassifier,
+    pool: &mut FakeIpAllocator,
+    synthesize: bool,
+) -> Result<Action<'a>, QueryError> {
+    let mut name = request.queries()[0].name().to_ascii();
+    name.make_ascii_lowercase();
+    let name = name.trim_end_matches('.');
+    let route = classifier.classify_suffix(name);
+    if synthesize && route == DnsRoute::Upstream {
+        if let Some(reply) = fake_reply(wire, request, name, pool)? {
+            return Ok(Action::Reply(reply));
+        }
     }
-    if !synthesize(&name)
-        || route != DnsRoute::Upstream
-        || question.query_class() != DNSClass::IN
-        || wire[10..12] != [0, 0]
-        || wire[2] & !1 != 0
-        || wire[3] != 0
+    Ok(Action::Forward(route, wire))
+}
+
+pub(crate) fn fake_reply(
+    wire: &[u8],
+    request: &Message,
+    name: &str,
+    pool: &mut FakeIpAllocator,
+) -> Result<Option<Vec<u8>>, QueryError> {
+    let question = &request.queries()[0];
+    if question.query_class() != DNSClass::IN || wire[10..12] != [0, 0]
+        || wire[2] & !1 != 0 || wire[3] != 0
     {
-        return Ok(forward);
+        return Ok(None);
     }
     let family = match question.query_type() {
         RecordType::A => IpFamily::V4,
         RecordType::AAAA => IpFamily::V6,
-        _ => return Ok(forward),
+        _ => return Ok(None),
     };
-    if crate::normalize_domain(&name).is_err() { return Ok(forward); }
-    let ip = pool
-        .allocate(&name, family)
-        .map_err(|_| QueryError::InvalidName)?;
+    let Ok(ip) = pool.allocate(name, family) else { return Ok(None) };
     let data = match ip {
         IpAddr::V4(v) => RData::A(A(v)),
         IpAddr::V6(v) => RData::AAAA(AAAA(v)),
@@ -112,7 +109,7 @@ pub(crate) fn handle_policy<'a>(wire: &'a [u8], request: &Message, classifier: &
     reply.add_answer(Record::from_rdata(question.name().clone(), 0, data));
     reply
         .to_vec()
-        .map(Action::Reply)
+        .map(Some)
         .map_err(|_| QueryError::Encoding)
 }
 

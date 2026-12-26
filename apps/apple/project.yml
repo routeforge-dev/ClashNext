@@ -24,7 +24,7 @@ targetTemplates:
         com.apple.ApplicationGroups.iOS: { enabled: 1 }
         com.apple.NetworkExtensions.iOS: { enabled: 1 }
     type: app-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift, Sources/Intents/TunnelReadout.swift]
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -43,6 +43,8 @@ targetTemplates:
     sources:
       - Widgets/ClashNextWidgets.swift
       - Sources/Intents/TunnelControl.swift
+      - Sources/Intents/TunnelReadout.swift
+      - Fonts
       - Sources/RuntimePreferences.swift
       - Sources/Intents/ConnectionIntents.swift
     dependencies:
@@ -72,6 +74,8 @@ targetTemplates:
         CNKeychainGroup: $(AppIdentifierPrefix)zone.routeforge.clashnext.tunnel
         CNSubscriptionKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         CNAppGroup: group.zone.routeforge.clashnext
+        UIAppFonts: [Saira.ttf]
+        ATSApplicationFontsPath: .
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
@@ -118,13 +122,14 @@ targets:
         embed: true
     type: application
     platform: iOS
-    sources: [Sources, Assets.xcassets]
+    sources: [Sources, Assets.xcassets, Fonts]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_NSCameraUsageDescription: "扫描配置或订阅二维码，确认导入前不会连接。"
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
@@ -138,7 +143,7 @@ targets:
         embed: true
     type: application
     platform: macOS
-    sources: [Sources, Assets.xcassets]
+    sources: [Sources, Assets.xcassets, Fonts]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext
@@ -147,7 +152,7 @@ targets:
   ClashNext-macOS-Direct:
     templates: [DirectMac]
     type: application
-    sources: [Sources, Assets.xcassets]
+    sources: [Sources, Assets.xcassets, Fonts]
     dependencies:
       - sdk: SystemExtensions.framework
       - sdk: SystemConfiguration.framework
@@ -161,6 +166,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CNProviderBundleIdentifier: io.routeforge.clashnext.direct.tunnel
+        ATSApplicationFontsPath: .
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
@@ -171,7 +177,7 @@ targets:
   io.routeforge.clashnext.direct.tunnel:
     templates: [DirectMac]
     type: system-extension
-    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift, Tunnel/SystemExtension/main.swift]
+    sources: [Tunnel/PacketTunnelProvider.swift, Sources/NetworkPathContext.swift, Sources/RuntimePreferences.swift, Sources/DNSQuery.swift, Sources/TunnelRequestCapture.swift, Sources/Intents/TunnelReadout.swift, Tunnel/SystemExtension/main.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.direct.tunnel

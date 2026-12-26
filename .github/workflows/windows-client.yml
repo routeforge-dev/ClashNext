@@ -115,6 +115,7 @@ jobs:
             }
           }
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: windows-ui-${{ github.sha }}
           path: ${{ runner.temp }}/screens

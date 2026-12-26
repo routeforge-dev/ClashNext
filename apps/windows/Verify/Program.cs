@@ -178,8 +178,12 @@ try
         }
         catch (EndOfStreamException) { }
         Require(!blocked.Running && blocked.Listener == null, "failed bind published listener");
-        using var automatic = new Runtime();
+        var unavailable = Path.Combine(directory, "TrafficHistory");
+        await File.WriteAllTextAsync(unavailable, "not a directory");
+        using var automatic = new Runtime { TrafficHistoryRoot = directory };
         await automatic.Start(profile, sandbox: true, port: 0, settingsFile: settingsPath);
+        Require((bool?)(await automatic.Snapshot())["traffic"]?["daily"]?["persisted"] == false &&
+            await File.ReadAllTextAsync(unavailable) == "not a directory", "invalid history path must leave proxy session-only");
         var actual = IPEndPoint.Parse(automatic.Listener!);
         Require(IPAddress.IsLoopback(actual.Address) && actual.Port > 0 && actual.Port != fixedPort,
             "explicit automatic port must override busy preference");

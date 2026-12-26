@@ -52,8 +52,9 @@ def check_project():
     page, = load(MAIN / f'resources/base/profile/{profile}.json')['src']
     ui = (MAIN / f'ets/{page}.ets').read_text()
     assert f"loadContent('{page}')" in entry and '@Entry' in ui and '@Component' in ui
-    tabs = re.findall(r"\.tabBar\(this\.tab\((\d), '([^']+)', '[^']+'\)\)", ui)
-    assert tabs == list(zip('0123', ['首页', '策略', '请求', '配置']))
+    tabs = re.findall(r"\.tabBar\(this\.tab\((\d|this\.profileTab), '([^']+)', '[^']+'\)\)", ui)
+    assert tabs == [('0', '首页'), ('1', '策略'), ('2', '请求'), ('3', '增强'), ('this.profileTab', '配置')]
+    assert re.search(r'if \(this\.profileTab === 4\) \{\s*TabContent\(\) \{\s*Scroll\(\) \{ this\.enhancementPage\(\)', ui)
     assert 'this.tools()' in ui and 'this.showTools = true' in ui and 'this.connections()' in ui
     live = (MAIN / 'ets/Live.ets').read_text()
     assert 'this.requestPanel()' in ui and 'view.requestCapture = captureState(s)' in live
@@ -69,7 +70,7 @@ def check_project():
     assert wide.count('Scroll()') == 2 and narrow.count('Scroll()') == 1
     for section in ('this.homeControls()', 'this.homeReadings()'):
         assert wide.count(section) == narrow.count(section) == 1
-    assert all(f'this.active = {index};' in ui for index in (1, 2, 3))
+    assert all(f'this.active = {index};' in ui for index in ('1', '2', 'this.profileTab'))
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']
     colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui))
@@ -98,7 +99,7 @@ def check_project():
     calls = set(re.findall(r'\bcore\.(\w+)\(', ui + service + worker))
     decls = set(re.findall(r'export const (\w+):', (package_path / package['types']).read_text()))
     registered = set(re.findall(r'\.utf8name = "(\w+)"', (CPP / 'binding.c').read_text()))
-    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'manageCa', 'sample', 'trace', 'prepare', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery'}
+    assert calls == decls == registered == {'inspect', 'selectionPreview', 'runtimeProfile', 'settingsProfile', 'diff', 'fields', 'patch', 'saveProfile', 'moduleLibrary', 'moduleRemote', 'syncProfile', 'manageCa', 'sample', 'trace', 'prepare', 'bindHistory', 'start', 'stop', 'snapshot', 'setRequestCapture', 'setHealthProbes', 'selectGroup', 'traceConnection', 'dnsQuery', 'clearDnsCache'}
     assert (service.index('readSelections(this.context.filesDir, this.selectionScope)')
             < service.index('verifiedLaunch(saved.launch(), expectedSelections, revisionOf)')
             < service.index('checkedMtu(this.mtu)') < service.index('core.prepare(profile, selections, this.mtu)')
@@ -169,7 +170,10 @@ def check_project():
     assert 'offset != (size_t)offset' in binding and binding.count('length > 262144') >= 2
     assert 'fields: (draft: ArrayBuffer, offset: number) => string' in (package_path / package['types']).read_text()
     assert 'this.edit.resolve(apply, apply && this.offline()' in ui
-    assert 'this.editing || this.sampleOnly || !this.imported' in ui
+    switch = ui.split('  private switchEnabled()', 1)[1].split('  private reviewVpn()', 1)[0]
+    assert 'this.disconnecting() || (this.imported && !this.sampleOnly && !this.editing)' in switch
+    assert launch.index('!this.switchEnabled()') < launch.index('startVpnExtensionAbility(want)')
+    assert launch.index('reviewedSession !== this.observedSession') < launch.index('stopVpnExtensionAbility(VPN_WANT)')
     assert 'this.accept(data, false, true)' in ui and 'this.accept(data, save, !save)' in ui
     print('Stage entry, ArkUI tabs, VPN scope and N-API registration agree')
 

@@ -384,6 +384,42 @@ final class SourceEditTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: baseline), Data([2]))
     }
 
+    func testWidgetUsesOnlyLiveTunnelModeAndRatesWithoutRequestData() throws {
+        let sample = #"{"schema_version":3,"origin":"live_runtime","status":"ok","mode":"rule","sampled_unix_ms":987,"traffic":{"up_bps":12,"down_bps":45},"takeover":{"tun_active":true},"connections":[{"host":"private.example"}],"ticket":"private"}"#
+        let reading = try XCTUnwrap(TunnelReadout.project(Data(sample.utf8)))
+        XCTAssertEqual(reading.title, "规则")
+        XCTAssertEqual(reading.down_bps, 45)
+        XCTAssertEqual(reading.up_bps, 12)
+        let json = String(decoding: try JSONEncoder().encode(reading), as: UTF8.self)
+        XCTAssertFalse(json.contains("private"))
+        XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "true", with: "false").utf8)))
+        XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "live_runtime", with: "offline_profile").utf8)))
+    }
+
+    func testWidgetActionKeepsItsDirectionAndRejectsUnconfirmedReadback() throws {
+        let start = try XCTUnwrap(TunnelPhase(status: .disconnected).widgetAction)
+        let stop = try XCTUnwrap(TunnelPhase(status: .connected).widgetAction)
+        // A shortcut may have completed the action since the widget was rendered.
+        XCTAssertTrue(start.matches(.connected))
+        XCTAssertTrue(stop.matches(.disconnected))
+        XCTAssertFalse(start.matches(.disconnected))
+        XCTAssertFalse(stop.matches(.connected))
+        XCTAssertTrue(start.matches(.connecting))
+        XCTAssertFalse(start.matches(.disconnecting))
+        XCTAssertTrue(stop.matches(.disconnecting))
+        for phase in [TunnelPhase.connecting, .reasserting] {
+            let cancel = try XCTUnwrap(phase.widgetAction)
+            XCTAssertTrue(cancel.matches(.disconnected))
+            XCTAssertFalse(cancel.matches(phase))
+        }
+        XCTAssertNil(TunnelPhase.disconnecting.widgetAction)
+        for phase in [TunnelPhase.notConfigured, .disabled, .unavailable, .invalid] {
+            XCTAssertNil(phase.widgetAction)
+            XCTAssertFalse(start.matches(phase))
+            XCTAssertFalse(stop.matches(phase))
+        }
+    }
+
     func testExplicitOnDemandAndRemovalOfDormantRules() {
         let manager = NETunnelProviderManager()
         manager.isEnabled = true

@@ -1,7 +1,8 @@
-//! Lock-free session counters, per-outbound 4-metric health/error telemetry,
+//! Lock-free session counters, per-outbound health/error telemetry,
 //! bounded live connection table with per-session bandwidth rates, redacted
 //! runtime event timeline, 60s traffic ring buffer, and the bounded HTTP request log.
 
+use crate::daily::{Ledger, Route};
 use crate::http_head::RequestContext;
 use crate::Reply;
 pub use cn_client::{
@@ -81,6 +82,61 @@ pub(crate) fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Decay both sums so simultaneous dials carry equal weight and an idle
+/// interval does not itself imply any failed attempts.
+#[derive(Debug, Default)]
+struct SuccessEwma {
+    last: Option<Instant>,
+    successes: f64,
+    attempts: f64,
+}
+
+impl SuccessEwma {
+    fn observe(&mut self, success: bool, now: Instant) {
+        const HALF_LIFE_SECONDS: f64 = 300.0;
+        if let Some(last) = self.last.replace(now) {
+            let elapsed = now.saturating_duration_since(last).as_secs_f64();
+            let decay = (-elapsed / HALF_LIFE_SECONDS).exp2();
+            self.successes *= decay;
+            self.attempts *= decay;
+        }
+        self.attempts += 1.0;
+        if success {
+            self.successes += 1.0;
+        }
+    }
+
+    fn ppm(&self) -> Option<u32> {
+        self.last.map(|_| (self.successes / self.attempts * 1_000_000.0).round() as u32)
+    }
+}
+
+#[derive(Debug, Default)]
+struct NodeOutcomes {
+    last_error: Option<FailureKind>,
+    success: SuccessEwma,
+    disconnect_count: Option<u64>,
+}
+
+impl NodeOutcomes {
+    fn observe(&mut self, error: Option<FailureKind>) {
+        self.last_error = error;
+        // Active probes share the dialer (including nested dialer-proxy hops)
+        // but are not samples of user traffic.
+        if crate::prober::ACTIVE_PROBE.try_with(|_| ()).is_err() {
+            self.success.observe(error.is_none(), Instant::now());
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+enum ExitCheck {
+    #[default]
+    Unchecked,
+    Verified(ExitObservation),
+    Failed(u64),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct NodeMetrics {
     active_connections: AtomicUsize,
@@ -97,8 +153,8 @@ pub(crate) struct NodeMetrics {
     probe_rtt_ms: AtomicU64,
     has_sample_time: AtomicBool,
     last_sample_unix_ms: AtomicU64,
-    last_error: RwLock<Option<FailureKind>>,
-    exit_observation: RwLock<Option<ExitObservation>>,
+    outcomes: Mutex<NodeOutcomes>,
+    exit: RwLock<ExitCheck>,
 }
 
 impl NodeMetrics {
@@ -153,6 +209,12 @@ impl NodeMetrics {
         let has_hs = self.has_handshake_rtt.load(Ordering::Relaxed);
         let has_probe = self.has_probe_rtt.load(Ordering::Relaxed);
         let has_sample = self.has_sample_time.load(Ordering::Relaxed);
+        let (exit_observation, exit_failed_unix_ms) = match &*self.exit.read() {
+            ExitCheck::Unchecked => (None, None),
+            ExitCheck::Verified(observation) => (Some(observation.clone()), None),
+            ExitCheck::Failed(at) => (None, Some(*at)),
+        };
+        let outcomes = self.outcomes.lock();
         NodeSnapshot {
             active_connections: self.active_connections.load(Ordering::Relaxed),
             success_count: self.success_count.load(Ordering::Relaxed),
@@ -162,10 +224,13 @@ impl NodeMetrics {
             probe_rtt_ms: has_probe.then(|| self.probe_rtt_ms.load(Ordering::Relaxed)),
             last_rtt_ms: has_rtt.then(|| self.last_rtt_ms.load(Ordering::Relaxed)),
             ewma_rtt_ms: has_rtt.then(|| self.ewma_rtt_us.load(Ordering::Relaxed) / 1000),
-            last_error: *self.last_error.read(),
+            success_ewma_ppm: outcomes.success.ppm(),
+            disconnect_count: outcomes.disconnect_count,
+            last_error: outcomes.last_error,
             last_sample_unix_ms: has_sample
                 .then(|| self.last_sample_unix_ms.load(Ordering::Relaxed)),
-            exit_observation: self.exit_observation.read().clone(),
+            exit_observation,
+            exit_failed_unix_ms,
         }
     }
 }
@@ -180,9 +245,12 @@ pub struct NodeSnapshot {
     pub probe_rtt_ms: Option<u64>,
     pub last_rtt_ms: Option<u64>,
     pub ewma_rtt_ms: Option<u64>,
+    pub success_ewma_ppm: Option<u32>,
+    pub disconnect_count: Option<u64>,
     pub last_error: Option<FailureKind>,
     pub last_sample_unix_ms: Option<u64>,
     pub exit_observation: Option<ExitObservation>,
+    pub exit_failed_unix_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -213,6 +281,9 @@ pub struct ConnectionSnapshot {
     pub dns_status: Option<String>,
     #[serde(default)]
     pub group_hops: Vec<TraceGroupHopV2>,
+    pub selected_node: Option<String>,
+    pub fallback_reason: Option<String>,
+    pub exit_observation: Option<ExitObservation>,
     pub chains: Vec<String>,
     pub upload: u64,
     pub download: u64,
@@ -245,6 +316,7 @@ struct ConnectionMeta {
     rule_index: Option<usize>,
     rule_kind: Option<String>,
     dns_status: Option<String>,
+    exit_observation: Option<ExitObservation>,
     group_hops: Vec<TraceGroupHopV2>,
     chains: Vec<String>,
 }
@@ -261,6 +333,7 @@ impl Default for ConnectionMeta {
             rule_index: None,
             rule_kind: None,
             dns_status: None,
+            exit_observation: None,
             group_hops: Vec::new(),
             chains: Vec::new(),
         }
@@ -285,7 +358,12 @@ struct LiveConnection {
 impl LiveConnection {
     fn snapshot(&self) -> ConnectionSnapshot {
         let meta = self.meta.read();
+        let actual = meta.chains.first();
+        let selected = meta.group_hops.last().map(|hop| &hop.selected).or(actual);
         ConnectionSnapshot {
+            selected_node: selected.cloned(),
+            fallback_reason: (selected != actual).then(|| "candidate_failed".to_owned()),
+            exit_observation: meta.exit_observation.clone(),
             id: self.id,
             started_unix_ms: self.started_unix_ms,
             network: meta.network.clone(),
@@ -393,6 +471,7 @@ pub struct Telemetry {
     nodes: RwLock<BTreeMap<String, Arc<NodeMetrics>>>,
     connections: RwLock<BTreeMap<u64, Arc<LiveConnection>>>,
     traffic_ring: Mutex<TrafficRingState>,
+    daily: Arc<Ledger>,
     events: Mutex<VecDeque<RuntimeEvent>>,
     // Odd epochs accept requests. Each connection keeps its original epoch.
     request_epoch: AtomicU64,
@@ -556,6 +635,13 @@ impl Telemetry {
         self.nodes.read().get(name).map(|m| m.snapshot())
     }
 
+    pub(crate) fn node_exit(&self, name: &str) -> Option<ExitObservation> {
+        self.nodes.read().get(name).and_then(|m| match &*m.exit.read() {
+            ExitCheck::Verified(observation) => Some(observation.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn enter_session(self: &Arc<Self>) -> SessionGuard {
         let request_epoch = self.request_epoch.load(Ordering::Acquire);
         let id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
@@ -596,6 +682,7 @@ impl Telemetry {
             telemetry: Arc::clone(self),
             leases: Vec::new(),
             live: tracked,
+            route: std::sync::OnceLock::new(),
             conn_up,
             conn_down,
             cancel_rx,
@@ -773,7 +860,7 @@ impl Telemetry {
         metrics.success_count.fetch_add(1, Ordering::Relaxed);
         metrics.observe_handshake_rtt(rtt);
         metrics.observe_rtt(rtt);
-        *metrics.last_error.write() = None;
+        metrics.outcomes.lock().observe(None);
         metrics.active_connections.fetch_add(1, Ordering::Relaxed);
         NodeLease(metrics)
     }
@@ -786,12 +873,18 @@ impl Telemetry {
     pub fn record_probe_rtt(&self, name: &str, rtt: Duration) {
         let metrics = self.node(name);
         metrics.observe_probe_rtt(rtt);
-        *metrics.last_error.write() = None;
+        metrics.outcomes.lock().last_error = None;
     }
 
     pub fn record_exit_observation(&self, name: &str, observation: ExitObservation) {
         let metrics = self.node(name);
-        *metrics.exit_observation.write() = Some(observation);
+        *metrics.exit.write() = ExitCheck::Verified(observation);
+        metrics.touch_sample_time();
+    }
+
+    pub(crate) fn record_exit_failure(&self, name: &str) {
+        let metrics = self.node(name);
+        *metrics.exit.write() = ExitCheck::Failed(now_unix_ms());
         metrics.touch_sample_time();
     }
 
@@ -800,7 +893,7 @@ impl Telemetry {
         metrics.failure_count.fetch_add(1, Ordering::Relaxed);
         metrics.consecutive_failures.fetch_add(1, Ordering::Relaxed);
         metrics.healthy.store(false, Ordering::Relaxed);
-        *metrics.last_error.write() = Some(kind);
+        metrics.outcomes.lock().observe(Some(kind));
         metrics.touch_sample_time();
         self.record_event(RuntimeEventKind::NodeFailure, name, kind.as_str());
     }
@@ -842,10 +935,24 @@ impl Telemetry {
             global_down: Arc::clone(&self.bytes_downloaded),
             session_up: None,
             session_down: None,
+            daily: Arc::clone(&self.daily),
+            route: Arc::default(),
         }
     }
 
-    pub(crate) fn add_traffic(&self, uploaded: u64, downloaded: u64) {
+    pub(crate) fn enable_history(&self, dir: &std::path::Path) -> io::Result<()> {
+        self.daily.enable(dir)
+    }
+
+    pub(crate) fn daily_traffic(&self) -> cn_client::DailyTraffic {
+        self.daily.snapshot()
+    }
+
+    pub(crate) fn add_traffic(&self, uploaded: u64, downloaded: u64, policy: &str, node: &str) {
+        if uploaded == 0 && downloaded == 0 { return; }
+        let exit = self.node_exit(node);
+        let route = Route::new(policy, node, exit.as_ref().and_then(|v| v.country_code.as_deref()));
+        self.daily.record(&Arc::new(route), uploaded, downloaded);
         if uploaded > 0 {
             self.bytes_uploaded.fetch_add(uploaded, Ordering::Relaxed);
         }
@@ -909,6 +1016,7 @@ impl Telemetry {
     /// Advances the global 60s traffic ring and updates per-connection `upload_bps` / `download_bps`
     /// using the delta over elapsed milliseconds since the previous tick (or instantaneous delta on first tick).
     pub fn tick_traffic_sample(&self) -> TrafficWindowSnapshot {
+        self.daily.checkpoint();
         let now_inst = Instant::now();
         let unix_sec = now_unix_ms() / 1000;
         let cur_up = self.bytes_uploaded.load(Ordering::Relaxed);
@@ -1054,6 +1162,84 @@ impl Drop for NodeLease {
     }
 }
 
+/// Observe only the outbound half: a client reset, relay cancellation, or an
+/// orderly EOF is not evidence that the node dropped the connection.
+pub(crate) struct ObservedUpstream<'a, S> {
+    inner: S,
+    leaf: Option<&'a NodeLease>,
+    cancel: &'a watch::Receiver<bool>,
+}
+
+impl<S> ObservedUpstream<'_, S> {
+    fn track<T>(&mut self, result: &Poll<io::Result<T>>) {
+        let Poll::Ready(Err(error)) = result else { return };
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::TimedOut
+        ) || *self.cancel.borrow() {
+            return;
+        }
+        if let Some(leaf) = self.leaf.take() {
+            let mut outcomes = leaf.0.outcomes.lock();
+            let count = outcomes.disconnect_count.get_or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for ObservedUpstream<'_, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        self.track(&result);
+        result
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for ObservedUpstream<'_, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.track(&result);
+        result
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        self.track(&result);
+        result
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        self.track(&result);
+        result
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 pub(crate) struct SessionGuard {
     request_epoch: u64,
     pub(crate) src_ip: Option<std::net::IpAddr>,
@@ -1062,6 +1248,7 @@ pub(crate) struct SessionGuard {
     telemetry: Arc<Telemetry>,
     leases: Vec<NodeLease>,
     live: Option<Arc<LiveConnection>>,
+    route: std::sync::OnceLock<Arc<Route>>,
     conn_up: Arc<AtomicU64>,
     conn_down: Arc<AtomicU64>,
     cancel_rx: watch::Receiver<bool>,
@@ -1074,6 +1261,16 @@ impl SessionGuard {
 
     pub(crate) fn attach_leases(&mut self, leases: Vec<NodeLease>) {
         self.leases.extend(leases);
+    }
+
+    pub(crate) fn observe_upstream<S>(&self, inner: S) -> ObservedUpstream<'_, S> {
+        // Dialer-proxy leases precede the actual leaf. A stream error cannot
+        // identify a failed intermediate hop, so never charge the entire chain.
+        let leaf = self.leases.last();
+        if let Some(lease) = leaf {
+            lease.0.outcomes.lock().disconnect_count.get_or_insert(0);
+        }
+        ObservedUpstream { inner, leaf, cancel: &self.cancel_rx }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1117,8 +1314,16 @@ impl SessionGuard {
         group_hops: Vec<TraceGroupHopV2>,
         chains: Vec<String>,
     ) {
+        // Capture routing even if the bounded live table is full. A later
+        // group switch or exit check must not reassign an established flow.
+        let node = chains.first().map(String::as_str).unwrap_or_default();
+        let policy = chains.last().map(String::as_str).unwrap_or_default();
+        let exit = self.telemetry.node_exit(node);
+        self.route.get_or_init(|| Arc::new(Route::new(policy, node,
+            exit.as_ref().and_then(|v| v.country_code.as_deref()))));
         if let Some(live) = &self.live {
             let mut meta = live.meta.write();
+            meta.exit_observation = exit;
             meta.network = network.to_owned();
             meta.source_port = source_port;
             meta.destination_ip = destination_ip.map(|ip| ip.to_string());
@@ -1162,6 +1367,8 @@ impl SessionGuard {
             global_down: Arc::clone(&self.telemetry.bytes_downloaded),
             session_up: Some(Arc::clone(&self.conn_up)),
             session_down: Some(Arc::clone(&self.conn_down)),
+            daily: Arc::clone(&self.telemetry.daily),
+            route: self.route.get().cloned().unwrap_or_default(),
         }
     }
 }
@@ -1184,6 +1391,8 @@ pub(crate) struct CountingStream<S> {
     global_down: Arc<AtomicU64>,
     session_up: Option<Arc<AtomicU64>>,
     session_down: Option<Arc<AtomicU64>>,
+    daily: Arc<Ledger>,
+    route: Arc<Route>,
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<S> {
@@ -1198,6 +1407,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<S> {
             let delta = buf.filled().len().saturating_sub(before) as u64;
             if delta > 0 {
                 self.global_up.fetch_add(delta, Ordering::Relaxed);
+                self.daily.record(&self.route, delta, 0);
                 if let Some(su) = &self.session_up {
                     su.fetch_add(delta, Ordering::Relaxed);
                 }
@@ -1218,6 +1428,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
             let delta = *n as u64;
             if delta > 0 {
                 self.global_down.fetch_add(delta, Ordering::Relaxed);
+                self.daily.record(&self.route, 0, delta);
                 if let Some(sd) = &self.session_down {
                     sd.fetch_add(delta, Ordering::Relaxed);
                 }
@@ -1313,6 +1524,58 @@ mod tests {
         assert_eq!(telemetry.requests_snapshot().last().unwrap().seq, 257);
         telemetry.set_request_log_capacity(2);
         assert_eq!(telemetry.requests_snapshot().len(), 2);
+    }
+
+    #[test]
+    fn passive_success_weights_recent_connections_without_aging_into_failure() {
+        let mut ewma = SuccessEwma::default();
+        let start = Instant::now();
+        assert_eq!(ewma.ppm(), None);
+        ewma.observe(false, start);
+        assert_eq!(ewma.ppm(), Some(0));
+        ewma.observe(true, start + Duration::from_secs(300));
+        assert_eq!(ewma.ppm(), Some(666_667));
+        ewma.observe(false, start + Duration::from_secs(300));
+        assert_eq!(ewma.ppm(), Some(400_000));
+        ewma.observe(true, start + Duration::from_secs(86_400));
+        assert_eq!(ewma.ppm(), Some(1_000_000));
+    }
+
+    #[tokio::test]
+    async fn only_unexpected_upstream_loss_counts_once_on_the_actual_leaf() {
+        let telemetry = Arc::new(Telemetry::new());
+        let open = || {
+            let mut guard = telemetry.enter_session();
+            guard.attach_leases(vec![
+                telemetry.record_node_success("carrier", Duration::ZERO),
+                telemetry.record_node_success("leaf", Duration::ZERO),
+            ]);
+            guard
+        };
+        let drops = |name| telemetry.node_snapshot(name).unwrap().disconnect_count;
+        let guard = open();
+        assert_eq!(drops("leaf"), None);
+        let (stream, peer) = tokio::io::duplex(32);
+        let mut upstream = guard.observe_upstream(stream);
+        drop(peer);
+        assert_eq!(upstream.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(drops("leaf"), Some(0));
+        assert!(telemetry.close_connection(guard.id()));
+        assert!(upstream.write_all(b"cancelled").await.is_err());
+        assert_eq!(drops("leaf"), Some(0));
+
+        let guard = open();
+        let (stream, peer) = tokio::io::duplex(32);
+        let mut upstream = guard.observe_upstream(stream);
+        drop(peer);
+        for _ in 0..2 {
+            assert_eq!(upstream.write_all(b"data").await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        }
+        assert_eq!(drops("leaf"), Some(1));
+        assert_eq!(drops("carrier"), None);
+        drop(upstream);
+        drop(guard);
+        assert_eq!(drops("leaf"), Some(1));
     }
 
     #[tokio::test]

@@ -1,0 +1,323 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using static ClashNext.Windows.Presentation;
+
+namespace ClashNext.Instrument;
+
+public sealed partial class MainWindow
+{
+    private IEnumerable<string> AllNodeKeys() => sample?["nodes"] is JsonObject nodes
+        ? nodes.Select(pair => pair.Key) : Enumerable.Empty<string>();
+
+    private void UpdateProbeButton()
+    {
+        Probe.Content = currentPage switch { "nodes" => "测试全部", "speed" => "开始测速", _ => "测试组内节点" };
+        Probe.IsEnabled = !busy && sample != null && (currentPage == "nodes" ? AllNodeKeys().Any() : GroupNodes().Length > 0);
+        InventoryTest.IsEnabled = !busy && inventoryKey != null && sample?["nodes"]?[inventoryKey] != null;
+    }
+
+    private static string Rtt(JsonNode? n) => n == null ? Unsampled : Number(n) + " ms";
+
+    private static string ProtocolColor(JsonNode node) => (string?)node["protocol"] switch
+    {
+        "ss" or "ss2022" => "teal", "trojan" => "steel", "vless" => "violet", "hysteria2" => "orange", _ => "slate"
+    };
+    private static bool TimedOut(JsonNode? node) => (string?)node?["last_error"] == "timed_out";
+    private static string SuccessRate(JsonNode node) => (uint?)node["success_ewma_ppm"] is uint ppm and <= 1_000_000
+        ? $"{ppm / 1_000_000m:P1}" : Unsampled;
+    private static string EndToEnd(JsonNode node) => TimedOut(node) ? "超时" : Rtt(node["probe_rtt_ms"]);
+    private static string NodeMetrics(JsonNode node) =>
+        $"握手 {Rtt(node["handshake_rtt_ms"])} │ 端到端 {EndToEnd(node)} │ EWMA RTT {Rtt(node["ewma_rtt_ms"])}\n" +
+        $"成功率 EWMA {SuccessRate(node)} │ 掉线 {ReadingOf(node["disconnect_count"])}";
+
+    private bool Mismatch(string key, JsonNode node) => ExitState(node) == Verification.Verified &&
+        RegionClaim(key) is string claimed && RegionOf(node) is { Length: > 0 } actual && actual != claimed;
+
+    private string NodeExit(string key, JsonNode data)
+    {
+        var state = ExitState(data);
+        string status = ExitLabel(state);
+        if (state == Verification.Failed && (long?)data["exit_failed_unix_ms"] is long failed)
+            return $"{status} │ {DateTimeOffset.FromUnixTimeMilliseconds(failed).ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        if (state is not (Verification.Verified or Verification.Stale)) return status;
+        string warning = Mismatch(key, data) ? $"出口不符（标称{RegionName(RegionClaim(key)!)}） │ " : "";
+        return $"{warning}{status} │ {RegionName(RegionOf(data))} │ {EndpointObservation(data)}";
+    }
+
+    private static string LineLabel(JsonNode path)
+    {
+        string? label = (string?)path["verdict"]?["label"];
+        return (string?)path["verdict"]?["kind"] switch
+        {
+            "optimized" => $"优化线路 {label}", "ordinary" => $"普通线路 {label}",
+            "subscription" => $"订阅标注 {label}", _ => "线路未确认"
+        };
+    }
+
+    private void PaintPath(Grid strip, JsonNode? path)
+    {
+        var segments = path?["segments"] as JsonArray;
+        int count = segments is { Count: > 0 } ? segments.Count + 1 : 0;
+        strip.Visibility = Show(count > 0);
+        while (strip.Children.Count > count)
+        {
+            strip.Children.RemoveAt(count);
+            strip.ColumnDefinitions.RemoveAt(count);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            bool tunnel = i == count - 1;
+            var segment = tunnel ? null : segments![i];
+            if (i == strip.Children.Count)
+            {
+                var bar = new Border { Height = 13 };
+                strip.Children.Add(bar); strip.ColumnDefinitions.Add(new ColumnDefinition());
+                Grid.SetColumn(bar, i);
+            }
+            var part = (Border)strip.Children[i];
+            int hops = (int?)segment?["hops"] ?? 1;
+            strip.ColumnDefinitions[i].Width = tunnel ? new GridLength(64) : new GridLength(hops, GridUnitType.Star);
+            string line = (string?)segment?["class"] switch
+            {
+                "metro" => "sand", "backbone" => "steel", "premium" => "teal", "international" => "violet", _ => "slate"
+            };
+            part.Background = tunnel ? null : SeriesBrush(line);
+            if (tunnel && part.Child == null)
+            {
+                var hatches = new Canvas { IsHitTestVisible = false };
+                for (int x = 0; x <= 48; x += 6)
+                    hatches.Children.Add(new Microsoft.UI.Xaml.Shapes.Line { X1 = x, X2 = x + 13, Y1 = 13, Y2 = 0,
+                        Stroke = SeriesBrush("slate"), StrokeThickness = 1.5 });
+                part.Child = hatches;
+            }
+            else if (!tunnel) part.Child = null;
+            string hint = tunnel ? "加密隧道，看不到中间跳" : $"AS{segment?["asn"]} │ {hops} 跳";
+            ToolTipService.SetToolTip(part, hint); AutomationProperties.SetName(part, hint);
+        }
+    }
+
+    private static string PathReading(JsonNode? path, bool details = false)
+    {
+        if (path == null) return "未探测";
+        var text = new StringBuilder($"{Number(path["hops"])} 跳");
+        if (path["segments"] is JsonArray { Count: > 0 } segments)
+            text.Append(" │ ").AppendJoin(" › ", segments.Select(s => $"AS{(uint?)s?["asn"]} × {Number(s?["hops"])}"));
+        text.Append(" │ ").Append(LineLabel(path));
+        if ((ulong?)path["silent_tail_from"] is ulong start) text.Append($"\n第 {start} 跳起无响应，不能据此判定节点故障。");
+        if (details && path["details"] is JsonArray hops)
+        {
+            text.Append("\n跳 / 地址 / ASN / 网络 / 类型 / RTT");
+            foreach (var hop in hops)
+            {
+                text.Append($"\n{Number(hop?["ttl"])}　");
+                if (hop?["addr"] == null) { text.Append("* * *"); continue; }
+                text.Append($"{hop["addr"]} / {((uint?)hop["asn"] is uint asn ? $"AS{asn}" : "—")} / {(string?)hop["name"] ?? "—"} / {hop["class"]} / ");
+                text.Append((double?)hop["rtt_ms"] is double rtt ? $"{rtt:0.0} ms" : Unsampled);
+            }
+            text.Append("\n仅显示到节点入口的探测结果，入口后的加密隧道不可见。");
+        }
+        return text.ToString();
+    }
+
+    private string? inventoryKey;
+    private int nodePage;
+    private const int NodePageSize = 90;
+
+    private void SetNodeFilters(int? count, int timedOut, int mismatch, int verifiedCount)
+    {
+        string[] labels = ["全部", "超时", "出口不符", "出口未确认"];
+        int?[] counts = [count, timedOut, mismatch, count - verifiedCount];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            if (NodeFilter.Items.Count == i) NodeFilter.Items.Add(new ComboBoxItem());
+            string text = count.HasValue ? $"{labels[i]}　{counts[i]:N0}" : labels[i];
+            var item = (ComboBoxItem)NodeFilter.Items[i];
+            if ((string?)item.Content != text) item.Content = text;
+        }
+        if (NodeFilter.SelectedIndex < 0) NodeFilter.SelectedIndex = 0;
+    }
+
+    private void NodeViewChanged(object sender, RoutedEventArgs e) => ResetInventory();
+    private void FilterInventory(object sender, SelectionChangedEventArgs e) => ResetInventory();
+    private void ResetInventory()
+    {
+        nodePage = 0;
+        PaintNodes();
+        if (NodeViewport?.IsLoaded == true) NodeViewport.ChangeView(null, 0, null, true);
+    }
+    private void TurnNodes(object sender, RoutedEventArgs e)
+    {
+        nodePage += sender == NodeNext ? 1 : -1;
+        PaintNodes();
+        NodeViewport.ChangeView(null, 0, null, true);
+        if (!splitContent) ScrollTo(NodePanel);
+    }
+
+    private void PaintInventory()
+    {
+        bool inventory = currentPage == "nodes";
+        bool map = inventory && MapViewTab.IsChecked == true;
+        bool grid = inventory && (map || GridViewTab.IsChecked == true);
+        var names = inventory ? AllNodeKeys() : GroupNodes();
+        string query = Search.Text.Trim();
+        int filter = inventory ? NodeFilter.SelectedIndex : 0;
+        var nodes = names.Select(k => (Key: k, Data: sample!["nodes"]![k]!)).Where(n => filter switch
+        {
+            1 => TimedOut(n.Data), 2 => Mismatch(n.Key, n.Data), 3 => ExitState(n.Data) != Verification.Verified, _ => true
+        });
+        if (query.Length != 0)
+            nodes = nodes.Where(n => $"{Alias(n.Key, "Node")} {n.Data["protocol"]} {RegionName(RegionOf(n.Data))}"
+                .Contains(query, StringComparison.OrdinalIgnoreCase));
+        if (Sort.IsChecked == true) nodes = nodes.OrderBy(n => TimedOut(n.Data) ? ulong.MaxValue : (ulong?)n.Data["probe_rtt_ms"] ?? ulong.MaxValue);
+        else if (map) nodes = nodes.OrderByDescending(n => Mismatch(n.Key, n.Data));
+        var visible = nodes.ToArray();
+        nodePage = Math.Clamp(nodePage, 0, Math.Max(0, (visible.Length - 1) / NodePageSize));
+        int offset = nodePage * NodePageSize;
+        int count = Math.Min(visible.Length - offset, NodePageSize);
+        NodeCount.Text = sample == null ? "导入配置并连接后，这里会列出节点和延迟。" : count == 0 ? "没有符合条件的节点。" :
+            visible.Length > count ? $"{offset + 1}–{offset + count} / {visible.Length} 个节点" : $"{count} 个节点";
+        NodePrev.Visibility = NodeNext.Visibility = Show(visible.Length > NodePageSize);
+        NodePrev.IsEnabled = offset > 0; NodeNext.IsEnabled = offset + count < visible.Length;
+        bool inspect = grid && count > 0;
+        bool paired = inspect && splitContent;
+        InspectorTrack.Width = new GridLength(paired ? 310 : 0);
+        InventoryBody.ColumnSpacing = paired ? 16 : 0;
+        InventoryBody.RowSpacing = inspect && !paired ? 16 : 0;
+        Grid.SetColumn(InspectorViewport, paired ? 1 : 0); Grid.SetRow(InspectorViewport, paired ? 0 : 1);
+        InspectorViewport.Visibility = Show(inspect);
+        if (inspect && !visible.Skip(offset).Take(count).Any(n => n.Key == inventoryKey)) inventoryKey = visible[offset].Key;
+        int columns = grid ? Math.Max(1, (int)((Surface.ActualWidth - RailTrack.ActualWidth - (paired ? 436 : 86)) / 154)) : 1;
+        while (NodeCards.Children.Count > count) NodeCards.Children.RemoveAt(count);
+        string? current = Groups.SelectedItem is Choice group ? (string?)sample?["groups"]?[group.Key]?["now"] : null;
+        for (int i = 0; i < count; i++)
+        {
+            if (i == NodeCards.Children.Count)
+            {
+                var face = new Grid();
+                face.Children.Add(new Border());
+                face.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Stretch = Microsoft.UI.Xaml.Media.Stretch.Fill,
+                    Opacity = 0.18, StrokeThickness = 1, IsHitTestVisible = false });
+                var body = new StackPanel { Spacing = 5, Margin = new Thickness(10), VerticalAlignment = VerticalAlignment.Center };
+                body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                body.Children.Add(new Border { Padding = new Thickness(7, 0, 0, 0), BorderThickness = new Thickness(5, 0, 0, 0),
+                    Child = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap } });
+                body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 22 });
+                face.Children.Add(body);
+                var cell = new Button { Content = face, Padding = new Thickness(0), CornerRadius = new CornerRadius(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+                cell.Click += PickNodeCard;
+                NodeCards.Children.Add(cell);
+            }
+            var button = (Button)NodeCards.Children[i];
+            var (key, data) = visible[offset + i];
+            button.Tag = key;
+            string label = Alias(key, "Node");
+            var state = ExitState(data);
+            string region = state is Verification.Verified or Verification.Stale ? RegionOf(data) : "";
+            bool mismatch = Mismatch(key, data);
+            string exit = region == "" ? ExitLabel(state) : $"{RegionName(region)} / {ExitLabel(state)}";
+            string chosen = current == key ? " / 当前" : "";
+            string flag = mismatch ? " / 出口不符" : TimedOut(data) ? " / 超时" : "";
+            bool selected = grid && inventoryKey == key;
+            button.BorderThickness = grid ? new Thickness(selected ? 2 : 0, 5, selected ? 2 : 0, selected ? 2 : 0) : new Thickness(0, 1, 0, 0);
+            string? claimed = RegionClaim(key);
+            button.BorderBrush = SeriesBrush(map ? mismatch ? "orange" : region : claimed ?? "");
+            button.MinHeight = map ? 112 : grid ? 96 : 0;
+            var surface = (Grid)button.Content;
+            var background = (Border)surface.Children[0];
+            background.Background = button.BorderBrush;
+            background.Opacity = map ? mismatch ? 0.42 : 0.24 : selected ? 0.10 : 0;
+            var hatch = (Microsoft.UI.Xaml.Shapes.Path)surface.Children[1];
+            bool unsampled = map ? state != Verification.Verified : data["last_sample_unix_ms"] == null;
+            hatch.Visibility = Show(grid && unsampled);
+            hatch.Stroke = NodeCount.Foreground;
+            if (grid && unsampled && hatch.Data == null) hatch.Data = CellHatching();
+            var content = (StackPanel)surface.Children[2];
+            ((TextBlock)content.Children[0]).Text = label + chosen;
+            var protocol = (Border)content.Children[1];
+            protocol.BorderBrush = SeriesBrush(ProtocolColor(data));
+            ((TextBlock)protocol.Child).Text = $"{data["protocol"]}{flag}" + (!map && claimed != null ? $" │ 标称{RegionName(claimed)}" : "");
+            ((TextBlock)content.Children[2]).Text = grid ? map ? exit : EndToEnd(data) : $"{NodeExit(key, data)}\n{NodeMetrics(data)}";
+            AutomationProperties.SetName(button, $"{label}{chosen}，{data["protocol"]}{flag}，{(map ? exit : EndToEnd(data))}");
+            AutomationProperties.SetItemStatus(button, selected ? "已选中，查看读数" : grid ? "查看读数" : "查看详情");
+        }
+        LayoutGrid(NodeCards, columns);
+        if (inspect && inventoryKey is string selectedKey && sample?["nodes"]?[selectedKey] is JsonObject node)
+        {
+            InventoryName.Text = $"{Alias(selectedKey, "Node")}　{node["protocol"]}";
+            InventoryRtt.Text = EndToEnd(node);
+            InventoryReading.Text = $"{NodeMetrics(node)}\n出口 │ {NodeExit(selectedKey, node)}\n路径 │ {PathReading(node["path"])}";
+            PaintPath(InventoryPath, node["path"]);
+            var memberships = sample["groups"]?.AsObject().Where(g => g.Value?["all"]?.AsArray().Any(v => (string?)v == selectedKey) == true)
+                .Select(g => Alias(g.Key, "Group")) ?? Enumerable.Empty<string>();
+            InventoryGroups.Text = "所在策略组 │ " + string.Join("、", memberships.DefaultIfEmpty("没有"));
+            InventoryTest.Tag = InventoryDetails.Tag = selectedKey;
+            InventoryTest.IsEnabled = !busy;
+        }
+    }
+
+    private static Microsoft.UI.Xaml.Media.PathGeometry CellHatching()
+    {
+        var geometry = new Microsoft.UI.Xaml.Media.PathGeometry();
+        for (int x = 8; x < 200; x += 8)
+        {
+            var line = new Microsoft.UI.Xaml.Media.PathFigure { StartPoint = new global::Windows.Foundation.Point(Math.Max(x - 100, 0), Math.Min(100, x)) };
+            line.Segments.Add(new Microsoft.UI.Xaml.Media.LineSegment { Point = new global::Windows.Foundation.Point(Math.Min(100, x), Math.Max(x - 100, 0)) });
+            geometry.Figures.Add(line);
+        }
+        return geometry;
+    }
+
+    private void PickNodeCard(object sender, RoutedEventArgs e)
+    {
+        if (currentPage != "nodes" || (GridViewTab.IsChecked != true && MapViewTab.IsChecked != true))
+        {
+            InspectNode(sender, e);
+            return;
+        }
+        inventoryKey = (string)((Button)sender).Tag;
+        PaintNodes();
+        if (!splitContent) ScrollTo(InspectorViewport);
+    }
+
+    private async void TestSelectedNode(object sender, RoutedEventArgs e)
+    {
+        if (busy || quitting || InventoryTest.Tag is not string key || sample?["nodes"]?[key] == null) return;
+        await Action(async () => { await runtime.Probe(key); await Refresh(); });
+    }
+
+    private async void InspectNode(object sender, RoutedEventArgs e)
+    {
+        var key = (string)((Button)sender).Tag;
+        if (sample?["nodes"]?[key] is not JsonObject data) return;
+        var session = runtime.SessionId;
+        var selected = Groups.SelectedItem as Choice;
+        bool canSelect = !busy && currentPage == "policies" && selected != null &&
+            ((string?)sample["groups"]?[selected.Key]?["kind"] is "select" or "selector") && Members.Items.OfType<Choice>().Any(m => m.Key == key);
+        string samples = (ulong?)data["success_count"] > 0 || (ulong?)data["failure_count"] > 0
+            ? $"{Number(data["success_count"])} / {Number(data["failure_count"])}" : Unsampled;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = Alias(key, "Node"),
+            Content = new ScrollViewer { Content = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 24,
+                Text = $"01　协议 │ {data["protocol"]}\n02　延迟与稳定性\n{NodeMetrics(data)}\n" +
+                       $"03　成功 / 失败 │ {samples}\n04　出口 │ {NodeExit(key, data)}\n" +
+                       $"05　网络路径 │ {PathReading(data["path"], details: true)}" } },
+            PrimaryButtonText = "测试", SecondaryButtonText = canSelect ? "临时选用" : "", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+        };
+        var result = await dialog.ShowAsync();
+        if (busy || quitting || session != runtime.SessionId || sample?["nodes"]?[key] == null) return;
+        if (result == ContentDialogResult.Primary)
+            await Action(async () => { await runtime.Probe(key); await Refresh(); });
+        else if (result == ContentDialogResult.Secondary && canSelect && Groups.SelectedItem is Choice group && group == selected &&
+                 Members.Items.OfType<Choice>().Any(m => m.Key == key))
+            await TrayMember(group.Key, key);
+    }
+}

@@ -1,20 +1,10 @@
 import fs from '@ohos.file.fs';
 import { formBindingData, formProvider } from '@kit.FormKit';
-import { fresh } from '../Live';
+import { cardDisplay, CardFrame } from '../ConnectionState';
 
 export const FRAME: string = '/connection-card.json';
-export const EMPTY: string = '未采样';
 const DIR: string = '/connection-forms';
 const ID: RegExp = new RegExp('^[0-9]{1,20}$');
-
-export class CardFrame {
-  sampled: number = 0;
-  phase: string = EMPTY;
-  policy: string = EMPTY;
-  up: string = EMPTY;
-  down: string = EMPTY;
-  stamp: string = '点此刷新';
-}
 
 // One empty marker file per placed card, so the VPN extension knows which ids to push to.
 export function subscribe(filesDir: string, id: string): void {
@@ -38,56 +28,51 @@ export function unsubscribe(filesDir: string, id: string): void {
   }
 }
 
-function two(n: number): string {
-  return n < 10 ? '0' + n : n.toString();
-}
-
-// Expired or missing frames render as "未采样", never as "disconnected".
-export function readCard(cacheDir: string): formBindingData.FormBindingData {
-  const data = new CardFrame();
+export function readCard(cacheDir: string, wide?: boolean): formBindingData.FormBindingData {
+  const path = cacheDir + FRAME;
+  let saved: CardFrame | null = null;
+  let readFailed = false;
   try {
-    const saved = JSON.parse(fs.readTextSync(cacheDir + FRAME)) as CardFrame;
-    if (Number.isSafeInteger(saved.sampled) && fresh(saved.sampled, Date.now()) &&
-      typeof saved.phase === 'string' && typeof saved.policy === 'string' &&
-      typeof saved.up === 'string' && typeof saved.down === 'string') {
-      const date = new Date(saved.sampled);
-      data.sampled = saved.sampled;
-      data.stamp = two(date.getHours()) + ':' + two(date.getMinutes()) + ':' + two(date.getSeconds());
-      data.phase = saved.phase;
-      data.policy = saved.policy;
-      data.up = saved.up;
-      data.down = saved.down;
-    }
+    if (fs.accessSync(path)) saved = JSON.parse(fs.readTextSync(path)) as CardFrame;
   } catch (_) {
-    // A missing cache is not evidence of disconnection.
+    readFailed = true;
   }
-  return formBindingData.createFormBindingData(JSON.stringify(data));
+  const display = cardDisplay(saved, Date.now(), readFailed);
+  if (wide !== undefined) display.wide = wide;
+  return formBindingData.createFormBindingData(JSON.stringify(display));
 }
 
-export async function updateOne(cacheDir: string, id: string): Promise<void> {
-  if (!ID.test(id)) return;
+async function deliver(id: string, data: formBindingData.FormBindingData): Promise<void> {
   try {
-    await formProvider.updateForm(id, readCard(cacheDir));
+    await formProvider.updateForm(id, data);
   } catch (_) {
     // The host can throttle updates. Only onRemoveForm unsubscribes.
   }
 }
 
-let pushing: boolean = false;
-let pending: boolean = false;
+export async function updateOne(cacheDir: string, id: string): Promise<void> {
+  if (ID.test(id)) await deliver(id, readCard(cacheDir));
+}
 
-export async function updateAll(filesDir: string, cacheDir: string): Promise<void> {
-  if (pushing) {
-    pending = true;
-    return;
-  }
+let pushing: boolean = false;
+let pendingFailure: boolean | undefined;
+
+export async function updateAll(filesDir: string, cacheDir: string, failed: boolean): Promise<void> {
+  pendingFailure = failed;
+  if (pushing) return;
   pushing = true;
   try {
-    do {
-      pending = false;
-      const ids = fs.listFileSync(filesDir + DIR);
-      await Promise.all(ids.map((id: string): Promise<void> => updateOne(cacheDir, id)));
-    } while (pending);
+    // Coalesce overlapping pushes. Each batch uses one read and one expiry for
+    // both sizes. A failed replace must not re-publish a previous live frame.
+    while (pendingFailure !== undefined) {
+      const unavailable = pendingFailure;
+      pendingFailure = undefined;
+      const ids = fs.listFileSync(filesDir + DIR).filter((id: string): boolean => ID.test(id));
+      if (ids.length === 0) continue;
+      const data = unavailable ? formBindingData.createFormBindingData(JSON.stringify(cardDisplay(null, Date.now(), true))) :
+        readCard(cacheDir);
+      await Promise.all(ids.map((id: string): Promise<void> => deliver(id, data)));
+    }
   } catch (_) {
     // A device without cards has no registry directory.
   } finally {

@@ -13,19 +13,20 @@ use iced::{
 
 use super::Message;
 
-const ON_SIGNAL: Color = color!(0x161616);
+pub(super) const ON_SIGNAL: Color = color!(0x161616);
 pub(super) const COMMAND_INK: Color = color!(0xECEDEF);
 const CUT: u16 = 5;
 
-struct Palette {
-    command: Color,
-    signal: Color,
-    paper: Color,
-    panel: Color,
-    ink: Color,
-    quiet: Color,
-    rule: Color,
-    chip: Color,
+pub(super) struct Palette {
+    pub command: Color,
+    pub signal: Color,
+    pub paper: Color,
+    pub panel: Color,
+    pub ink: Color,
+    pub quiet: Color,
+    pub rule: Color,
+    pub chip: Color,
+    pub data: [Color; 8],
 }
 
 const LIGHT: Palette = Palette {
@@ -37,6 +38,8 @@ const LIGHT: Palette = Palette {
     quiet: color!(0x5E5A60),
     rule: color!(0xCFCCC0),
     chip: color!(0xECEAE2),
+    data: [color!(0x1A9A9F), color!(0xD2367A), color!(0xD9701A), color!(0x3E7BFA),
+        color!(0x2E9E68), color!(0x8457F0), color!(0xA88540), color!(0x6E7A88)],
 };
 const DARK: Palette = Palette {
     command: color!(0x2C2F3B),
@@ -47,6 +50,8 @@ const DARK: Palette = Palette {
     quiet: color!(0xA9ADB8),
     rule: color!(0x3A3E4C),
     chip: color!(0x262935),
+    data: [color!(0x2EC4C9), color!(0xE64A8C), color!(0xFF8A2A), color!(0x5A8CFF),
+        color!(0x5BD69A), color!(0x9B6BFF), color!(0xC9A86A), color!(0x7D8A99)],
 };
 
 pub(super) const CJK: Font = Font::with_name("Noto Sans CJK SC");
@@ -54,7 +59,10 @@ const TITLE: Font = Font {
     weight: iced::font::Weight::Bold,
     ..CJK
 };
-const LETTERS: Font = TITLE;
+pub(super) const DISPLAY: Font = Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..Font::with_name("Saira")
+};
 const FIGURES: Font = Font {
     weight: iced::font::Weight::Bold,
     ..Font::MONOSPACE
@@ -84,7 +92,7 @@ pub(super) fn theme(dark: bool) -> Theme {
     }
 }
 
-fn palette(theme: &Theme) -> &'static Palette {
+pub(super) fn palette(theme: &Theme) -> &'static Palette {
     if theme.palette().background == DARK.paper {
         &DARK
     } else {
@@ -124,11 +132,7 @@ pub(super) fn figure<'a>(value: impl Into<Cow<'a, str>>) -> Text<'a> {
 }
 
 fn eyebrow(value: &str) -> Text<'static> {
-    text(format!("// {value}")).font(LETTERS).size(11)
-}
-
-pub(super) fn command_label(value: &str) -> Text<'static> {
-    eyebrow(value).color(COMMAND_INK)
+    text(format!("// {value}")).font(TITLE).size(11)
 }
 
 pub(super) fn heading<'a>(english: &str, chinese: &'a str, size: u16) -> Column<'a, Message> {
@@ -141,7 +145,7 @@ pub(super) fn heading<'a>(english: &str, chinese: &'a str, size: u16) -> Column<
     .spacing(3)
 }
 
-fn rule<'a>() -> Element<'a, Message> {
+pub(super) fn rule<'a>() -> Element<'a, Message> {
     container(Space::new(Length::Fill, 1))
         .style(|theme| container::Style {
             background: Some(palette(theme).rule.into()),
@@ -150,21 +154,26 @@ fn rule<'a>() -> Element<'a, Message> {
         .into()
 }
 
+pub(super) fn board(theme: &Theme) -> container::Style {
+    let p = palette(theme);
+    container::Style {
+        background: Some(p.panel.into()),
+        text_color: Some(p.ink),
+        border: Border::default().color(p.rule).width(1),
+        ..Default::default()
+    }
+}
+
+pub(super) fn tab<'a>() -> Element<'a, Message> {
+    container(Space::new(88, 4)).style(|theme| container::Style {
+        background: Some(palette(theme).ink.into()),
+        ..Default::default()
+    }).into()
+}
+
 pub(super) fn panel<'a>(content: Column<'a, Message>) -> Element<'a, Message> {
-    column![
-        rule(),
-        container(content.spacing(10))
-            .padding([14, 16])
-            .width(Length::Fill)
-            .style(|theme| {
-                container::Style {
-                    background: Some(palette(theme).panel.into()),
-                    ..Default::default()
-                }
-            })
-    ]
-    .width(Length::Fill)
-    .into()
+    container(column![tab(), container(content.spacing(10)).padding([12, 16]).width(Length::Fill)])
+        .width(Length::Fill).style(board).into()
 }
 
 pub(super) fn record<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -222,14 +231,23 @@ pub(super) enum Tone {
     Panel,
     PanelChoice(bool),
     Destination(bool),
+    Bank(bool),
+    Node { selected: bool, tint: Option<usize> },
+    Switch,
+    Dock(bool),
+    Tool(bool),
+    Flat,
 }
 
 impl Tone {
     fn colors(self, theme: &Theme, enabled: bool) -> (Color, Color, Color) {
         let p = palette(theme);
         match self {
-            Self::Destination(false) => (p.command, COMMAND_INK, COMMAND_INK),
-            Self::Destination(true) | Self::Primary if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
+            Self::Destination(false) | Self::Bank(_) | Self::Flat => (p.panel, p.ink, p.ink),
+            Self::Node { tint, .. } => (tint.map_or(p.panel, |slot| mix(p.panel, p.data[slot], 0.24)), p.ink, p.ink),
+            Self::Tool(false) | Self::Dock(false) => (p.command, COMMAND_INK, COMMAND_INK),
+            Self::Dock(true) => (COMMAND_INK, p.command, p.command),
+            Self::Destination(true) | Self::Tool(true) | Self::Switch | Self::Primary if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
             Self::PanelChoice(true) if enabled => (p.ink, p.paper, p.ink),
             _ => (p.chip, if enabled { p.ink } else { p.quiet }, p.ink),
         }
@@ -241,36 +259,20 @@ pub(super) fn action<'a>(
     tone: Tone,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
-    Element::new(Pressable {
-        label: title(label, 14).into(),
-        tone,
-        on_press,
-        width: Length::Shrink,
-        height: 44,
-    })
+    press(title(label, 14), tone, on_press, Length::Shrink, 44)
 }
 
-pub(super) fn destination(
-    english: &str,
-    chinese: &str,
-    selected: bool,
-    message: Message,
-) -> Element<'static, Message> {
-    let title_text = if selected {
-        format!("{chinese}  /  当前")
+pub(super) fn segment(label: &'static str, selected: bool, message: Option<Message>, dock: bool) -> Element<'static, Message> {
+    if dock {
+        press(title(label, 13), Tone::Dock(selected), message, Length::Shrink, 36)
     } else {
-        chinese.to_owned()
-    };
-    Element::new(Pressable {
-        label: text(format!("{english}\n{title_text}"))
-            .font(TITLE)
-            .size(13)
-            .into(),
-        tone: Tone::Destination(selected),
-        on_press: Some(message),
-        width: Length::Fill,
-        height: 52,
-    })
+        action(label, Tone::PanelChoice(selected), message)
+    }
+}
+
+pub(super) fn press<'a>(label: impl Into<Element<'a, Message>>, tone: Tone, on_press: Option<Message>,
+    width: Length, height: u16) -> Element<'a, Message> {
+    Element::new(Pressable { label: label.into(), tone, on_press, width, height })
 }
 
 struct Pressable<'a> {
@@ -330,7 +332,15 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
     ) -> layout::Node {
         let height = Length::Fixed(f32::from(self.height));
         let limits = limits.width(self.width).height(height);
-        let padding = Size::new(28.0, 8.0);
+        let inset = match self.tone {
+            Tone::Bank(_) => 19.0,
+            Tone::Destination(_) | Tone::Dock(_) => 10.0,
+            Tone::Tool(_) | Tone::Flat | Tone::Node { .. } => 6.0,
+            Tone::Switch => 46.0,
+            Tone::Panel | Tone::Primary => 23.0,
+            _ => 14.0,
+        };
+        let padding = Size::new(inset * 2.0, 8.0);
         let child = self.label.as_widget().layout(
             &mut tree.children[0],
             renderer,
@@ -345,7 +355,12 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             ),
         );
         let top = (size.height - child.size().height) / 2.0;
-        layout::Node::with_children(size, vec![child.move_to(Point::new(12.0, top))])
+        let left = match self.tone {
+            Tone::Switch => size.width - child.size().width - inset,
+            Tone::Panel | Tone::Primary => 16.0,
+            _ => inset,
+        };
+        layout::Node::with_children(size, vec![child.move_to(Point::new(left, top))])
     }
 
     fn operate(
@@ -373,7 +388,14 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<PressState>();
         let enabled = self.on_press.is_some();
-        let (mut fill, text_color, focus) = self.tone.colors(theme, enabled);
+        let (mut fill, mut text_color, mut focus) = self.tone.colors(theme, enabled);
+        let highlighted = enabled && (state.focused || cursor.is_over(bounds))
+            && matches!(self.tone, Tone::Bank(_) | Tone::Flat);
+        if highlighted {
+            fill = palette(theme).signal;
+            text_color = ON_SIGNAL;
+            focus = ON_SIGNAL;
+        }
         if enabled {
             let down = state.mouse_down || state.key_down || state.finger.is_some();
             let shade = if down {
@@ -385,7 +407,63 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             };
             fill = mix(fill, text_color, shade);
         }
-        if state.focused && enabled {
+        let focused = state.focused && enabled;
+        match self.tone {
+            Tone::Bank(reverse) => {
+                if highlighted { paint_bank(renderer, bounds, reverse, focus); }
+                let inset = if !highlighted { 0.0 } else if focused { 3.0 } else { 2.0 };
+                let area = Rectangle { x: bounds.x + inset, y: bounds.y + inset,
+                    width: bounds.width - 2.0 * inset, height: bounds.height - 2.0 * inset };
+                paint_bank(renderer, area, reverse, fill);
+            }
+            Tone::Panel | Tone::Primary => {
+                let edge = if focused { 3.0 } else if matches!(self.tone, Tone::Primary) { 1.5 } else { 1.0 };
+                let line = if focused || matches!(self.tone, Tone::Primary) { focus } else { palette(theme).rule };
+                plate(renderer, bounds, fill, 24.0, line, edge);
+                let x = bounds.x + bounds.width - 15.0;
+                let y = bounds.center_y();
+                plate(renderer, Rectangle { x: x-7.0, y: y-7.0, width: 14.0, height: 14.0 }, fill, 7.0, text_color, 1.5);
+                plate(renderer, Rectangle { x: x-3.0, y: y-3.0, width: 6.0, height: 6.0 }, text_color, 3.0, text_color, 0.0);
+            }
+            Tone::Switch => {
+                plate(renderer, bounds, fill, 28.0, focus, if focused { 4.0 } else { 1.6 });
+                let y = bounds.center_y();
+                let x = bounds.x + bounds.width - 23.0;
+                plate(renderer, Rectangle { x: x - 12.0, y: y - 12.0, width: 24.0, height: 24.0 },
+                    fill, 12.0, text_color, 2.0);
+                plate(renderer, Rectangle { x: x - 5.0, y: y - 5.0, width: 10.0, height: 10.0 },
+                    text_color, 5.0, text_color, 0.0);
+                let to = layout.children().next().unwrap().bounds().x;
+                plate(renderer, Rectangle { x: bounds.x + 16.0, y, width: (to - bounds.x - 26.0).max(0.0), height: 1.0 },
+                    mix(fill, text_color, 0.35), 0.0, text_color, 0.0);
+            }
+            Tone::Destination(selected) | Tone::Tool(selected) | Tone::Dock(selected) => {
+                let signal = selected && !matches!(self.tone, Tone::Dock(_));
+                if signal {
+                    let shadow = Rectangle { x: bounds.x + 2.0, y: bounds.y + 2.0, ..bounds };
+                    plate(renderer, shadow, ON_SIGNAL, 0.0, ON_SIGNAL, 0.0);
+                }
+                let edge = if focused { 3.0 } else if signal { 1.5 }
+                    else if matches!(self.tone, Tone::Dock(_)) { 0.8 } else { 0.0 };
+                let stroke = if signal || focused { focus } else { mix(fill, text_color, 0.20) };
+                plate(renderer, bounds, fill, 0.0, stroke, edge);
+                if signal {
+                    for i in 0..6 {
+                        for j in 0..32 {
+                            let x = bounds.x + bounds.width - 3.0 - (i * 5 + j / 2) as f32;
+                            if x <= bounds.x + 2.0 { break; }
+                            plate(renderer, Rectangle { x, y: bounds.y + 2.0 + j as f32, width: 1.0, height: 1.0 },
+                                mix(fill, ON_SIGNAL, 0.13), 0.0, focus, 0.0);
+                        }
+                    }
+                }
+            }
+            Tone::Node { selected, .. } => {
+                let edge = if focused { 3.0 } else if selected || cursor.is_over(bounds) { 2.0 } else { 0.0 };
+                plate(renderer, bounds, fill, 0.0, focus, edge);
+            }
+            Tone::Flat => plate(renderer, bounds, fill, 0.0, focus, if focused { 3.0 } else if highlighted { 1.5 } else { 0.0 }),
+            _ if focused => {
             paint_cut(renderer, bounds, focus);
             paint_cut(
                 renderer,
@@ -397,11 +475,11 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                 },
                 fill,
             );
-        } else {
-            paint_cut(renderer, bounds, fill);
+            }
+            _ => paint_cut(renderer, bounds, fill),
         }
         if enabled && bounds.width >= 36.0 && bounds.height >= 24.0
-            && matches!(self.tone, Tone::Primary | Tone::Destination(_) | Tone::PanelChoice(true))
+            && matches!(self.tone, Tone::PanelChoice(true))
         {
             let inner = Rectangle {
                 x: bounds.x + 3.0, y: bounds.y + 3.0,
@@ -520,6 +598,23 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
         a.g + (b.g - a.g) * amount,
         a.b + (b.b - a.b) * amount,
     )
+}
+
+fn plate(renderer: &mut Renderer, bounds: Rectangle, fill: Color, radius: f32, stroke: Color, width: f32) {
+    renderer.fill_quad(renderer::Quad {
+        bounds, border: Border::default().rounded(radius).width(width).color(stroke),
+        shadow: iced::Shadow::default(),
+    }, fill);
+}
+
+fn paint_bank(renderer: &mut Renderer, bounds: Rectangle, reverse: bool, fill: Color) {
+    let slant = 16.0;
+    for i in 0..bounds.height as u16 {
+        let offset = slant * f32::from(i) / bounds.height;
+        let x = bounds.x + if reverse { offset } else { slant - offset };
+        plate(renderer, Rectangle { x, y: bounds.y + f32::from(i), width: bounds.width - slant, height: 1.0 },
+            fill, 0.0, fill, 0.0);
+    }
 }
 
 fn paint_cut(renderer: &mut Renderer, bounds: Rectangle, fill: Color) {

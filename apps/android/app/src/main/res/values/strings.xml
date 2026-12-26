@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ClashNext Instrument</string>
+    <string name="connection_shortcut">连接管理</string>
+    <string name="routing_shortcut">路由策略</string>
 </resources>

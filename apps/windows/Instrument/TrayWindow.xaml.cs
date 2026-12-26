@@ -1,16 +1,22 @@
 using System;
-using System.Linq;
-using Microsoft.UI.Xaml.Controls;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Windowing;
 using global::Windows.Graphics;
 using Forms = System.Windows.Forms;
+using static ClashNext.Windows.Presentation;
 
 namespace ClashNext.Instrument;
 
 public sealed partial class TrayWindow : Window
 {
     private readonly MainWindow owner;
+    private string? displayedMode, displayedGroup;
+    private ContentDialog? confirmation;
     internal FrameworkElement Root => Surface;
     internal TrayWindow(MainWindow owner)
     {
@@ -19,57 +25,295 @@ public sealed partial class TrayWindow : Window
         presenter.SetBorderAndTitleBar(true, false); presenter.IsResizable = false;
         presenter.IsAlwaysOnTop = true;
         AppWindow.IsShownInSwitchers = false;
-        AppWindow.Closing += (_, e) => { e.Cancel = true; AppWindow.Hide(); };
-        Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) AppWindow.Hide(); };
+        AppWindow.Closing += (_, e) => { e.Cancel = true; HideTray(); };
+        Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) HideTray(); };
+        PageExpander.Expanding += (_, _) => owner.PaintTrayPages(PageSections);
+        QuickStats.SizeChanged += (_, e) => owner.ArrangeTrayStats(QuickStats, e.NewSize.Width);
     }
+
+    private void HideTray()
+    {
+        confirmation?.Hide();
+        AppWindow.Hide();
+    }
+
+    private void Dismiss(object sender, RoutedEventArgs args) => HideTray();
+    private void TrayKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != global::Windows.System.VirtualKey.Escape || confirmation != null) return;
+        args.Handled = true;
+        HideTray();
+    }
+
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetDpiForWindow")]
     private static extern uint SystemDpi(IntPtr window);
     internal void ShowAtTray()
     {
         var area = Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;
         var scale = (double)SystemDpi(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96;
-        int width = Math.Min(area.Width - 16, (int)(400 * scale));
-        int height = Math.Min(area.Height - 16, (int)(540 * scale));
+        int width = Math.Min(area.Width - 16, (int)(432 * scale));
+        int height = Math.Min(area.Height - 16, (int)(664 * scale));
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
+        owner.PaintTray();
         AppWindow.Show(); Activate();
     }
-    internal void Update(string summary, bool live, string phase, bool busy, bool chosen)
+
+    internal void Connection(string phase, string profile, string reading, string integration, object action, bool enabled)
     {
-        Reading.Text = summary;
-        PhaseReading.Text = phase;
-        RuntimeButton.Content = live ? "断开" : "连接";
-        RuntimeButton.IsEnabled = chosen && !busy;
+        if (PhaseReading.Text != phase) PhaseReading.Text = phase;
+        ProfileTitle.Text = profile;
+        Reading.Text = reading;
+        Takeover.Text = integration;
+        RuntimeButton.Content = action;
+        RuntimeButton.IsEnabled = enabled;
+        AutomationProperties.SetName(RuntimeButton, action is "断开连接" ? "断开" : (string)action);
+        AutomationProperties.SetItemStatus(RuntimeButton, phase);
         ProxyButton.Content = owner.QuickTakeoverTitle;
         ProxyButton.IsEnabled = owner.CanToggleProxy;
         TunButton.Content = owner.TunTitle;
         TunButton.IsEnabled = owner.CanToggleTun;
+        if (PageExpander.IsExpanded) owner.PaintTrayPages(PageSections);
     }
-    internal void Routing(string? mode, string? group, (string Key, string Label)[] members, bool enabled)
+
+    internal void Traffic(string up, string down, Brush upColor, Brush downColor, string total, string directions, decimal? uploadShare)
+    {
+        UpKey.Background = upColor;
+        DownKey.Background = downColor;
+        UploadRate.Text = up;
+        DownloadRate.Text = down;
+        DayReading.Text = "今日流量 │ " + total;
+        DailyFigures.Text = directions;
+        DailyFigures.Visibility = directions.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DailyBar.Visibility = uploadShare == null ? Visibility.Collapsed : Visibility.Visible;
+        if (uploadShare is decimal fraction)
+        {
+            UpPart.Width = new GridLength((double)fraction, GridUnitType.Star);
+            DownPart.Width = new GridLength((double)(1 - fraction), GridUnitType.Star);
+        }
+    }
+
+    internal void Stat(int index, string id, string title, string value, Brush series)
+    {
+        if (index == QuickStats.Children.Count)
+        {
+            var face = new StackPanel { Spacing = 2 };
+            face.Children.Add(new TextBlock { Text = title, Style = (Style)Application.Current.Resources["Caption"], FontSize = 12 });
+            face.Children.Add(new TextBlock { Style = (Style)Application.Current.Resources["HubNumber"], FontSize = 17, TextWrapping = TextWrapping.Wrap });
+            face.Children.Add(new Border { Height = 3, Width = 32, HorizontalAlignment = HorizontalAlignment.Left });
+            var item = new Button { Tag = id, Content = face, HorizontalAlignment = HorizontalAlignment.Stretch,
+                Style = (Style)Application.Current.Resources["HubLink"], UseSystemFocusVisuals = true, Padding = new Thickness(4) };
+            AutomationProperties.SetAutomationId(item, "tray-stat-" + id);
+            item.Click += PageClick;
+            QuickStats.Children.Add(item);
+        }
+        var button = (Button)QuickStats.Children[index];
+        var row = (StackPanel)button.Content;
+        ((Border)row.Children[2]).Background = series;
+        var number = (TextBlock)row.Children[1];
+        if (number.Text == value) return;
+        number.Text = value;
+        AutomationProperties.SetName(button, $"{title}，{value}");
+    }
+
+    internal void Routing(string? mode, string status, bool enabled)
     {
         SaveCurrent.IsEnabled = owner.CanSaveCurrentMode;
+        ModeState.Text = status;
         ModeFeedback.Text = owner.ModeMessage;
-        foreach (Button button in ModeButtons.Children.OfType<Button>())
+        ModeFeedback.Visibility = owner.ModeMessage.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        foreach (Button button in ModeButtons.Children)
         {
-            var current = (string)button.Tag == mode;
-            button.Style = (Style)Application.Current.Resources[current ? "PrimaryButton" : "CutButton"];
             button.IsEnabled = enabled;
-            button.Content = (current ? "✓ " : "") + ((string)button.Tag switch { "rule" => "规则", "global" => "全局", _ => "直连" });
+            if (mode == displayedMode) continue;
+            string id = (string)button.Tag;
+            bool current = id == mode;
+            button.Style = (Style)Application.Current.Resources[current ? "DockCurrent" : "DockAction"];
+            button.Content = (current ? "✓ " : "") + (id switch { "rule" => "规则", "global" => "全局", _ => "直连" });
+            AutomationProperties.SetItemStatus(button, current ? "当前模式" : "");
         }
-        Choices.Children.Clear();
-        if (group == null) return;
-        foreach (var member in members.Take(8))
-        {
-            var button = new Button { Content = member.Label, IsEnabled = enabled, Style = (Style)Application.Current.Resources["CutButton"] };
-            button.Click += async (_, _) => await owner.TrayMember(group, member.Key);
-            Choices.Children.Add(button);
-        }
+        displayedMode = mode;
     }
+
+    internal void Group(string? key, string reading, Brush? color, int count)
+    {
+        if (GroupReading.Text != reading) GroupReading.Text = reading;
+        GroupKey.Background = color;
+        if (key != displayedGroup)
+        {
+            displayedGroup = key;
+            Choices.Children.Clear();
+            MemberFeedback.Visibility = Visibility.Collapsed;
+        }
+        int shown = Math.Min(count, 8);
+        while (Choices.Children.Count > shown) Choices.Children.RemoveAt(shown);
+        MemberExpander.Visibility = shown == 0 ? Visibility.Collapsed : Visibility.Visible;
+        AllMembers.Visibility = count > shown ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void Member(int index, string key, string label, bool selected, bool enabled)
+    {
+        // Keep the same button focused when a periodic snapshot briefly disables actions.
+        if (index == Choices.Children.Count)
+        {
+            var item = new Button { AllowFocusWhenDisabled = true, HorizontalAlignment = HorizontalAlignment.Stretch };
+            item.Click += MemberClick;
+            Choices.Children.Add(item);
+        }
+        var button = (Button)Choices.Children[index];
+        button.IsEnabled = enabled;
+        var style = (Style)Application.Current.Resources[selected ? "PrimaryButton" : "CutButton"];
+        if (button.Tag as string == key && button.Style == style) return;
+        button.Tag = key;
+        button.Style = style;
+        button.Content = selected ? "✓ " + label : label;
+        AutomationProperties.SetName(button, label);
+        AutomationProperties.SetItemStatus(button, selected ? "当前成员" : "");
+    }
+
+    private async void MemberClick(object sender, RoutedEventArgs args)
+    {
+        if (displayedGroup is not string group) return;
+        string key = (string)((Button)sender).Tag;
+        MemberFeedback.Visibility = Visibility.Collapsed;
+        await owner.TrayMember(group, key);
+        if (group != displayedGroup) return;
+        MemberFeedback.Text = owner.TraySelected(group, key) ? "已核对当前成员，仅本次连接生效。" : "切换未确认，请打开策略页核对后重试。";
+        MemberFeedback.Visibility = Visibility.Visible;
+    }
+
     private async void ModeClick(object sender, RoutedEventArgs args) => await owner.SwitchMode((string)((Button)sender).Tag);
     private void SaveModeClick(object sender, RoutedEventArgs args) => owner.SaveCurrentMode(sender, args);
-    private void PageClick(object sender, RoutedEventArgs args) { AppWindow.Hide(); owner.OpenPage(int.Parse((string)((Button)sender).Tag)); }
-    private async void ExitClick(object sender, RoutedEventArgs args) { OpenConsole(sender, args); await owner.Quit(); }
-    private void OpenConsole(object sender, RoutedEventArgs args) { AppWindow.Hide(); owner.AppWindow.Show(); owner.Activate(); }
-    private void Toggle(object sender, RoutedEventArgs args) => owner.ToggleRuntime(sender, args);
-    private void SystemToggle(object sender, RoutedEventArgs args) { OpenConsole(sender, args); owner.ToggleSystem(sender, args); }
-    private void TunToggle(object sender, RoutedEventArgs args) { OpenConsole(sender, args); owner.ToggleTun(sender, args); }
+    internal void PageClick(object sender, RoutedEventArgs args)
+    {
+        HideTray();
+        owner.OpenTrayPage((string)((Button)sender).Tag);
+    }
+    private async void ExitClick(object sender, RoutedEventArgs args) { OpenConsole(); await owner.Quit(); }
+    internal void OpenConsole() { HideTray(); owner.AppWindow.Show(); owner.Activate(); }
+    private void Toggle(object sender, RoutedEventArgs args) => owner.ToggleFromTray(sender, args);
+    private void SystemToggle(object sender, RoutedEventArgs args) { OpenConsole(); owner.ToggleSystem(sender, args); }
+    private void TunToggle(object sender, RoutedEventArgs args) { OpenConsole(); owner.ToggleTun(sender, args); }
+
+    internal async Task<bool> ConfirmDisconnect()
+    {
+        if (confirmation != null) return false;
+        confirmation = new ContentDialog
+        {
+            XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = "是否断开连接？",
+            Content = "断开后，流量不再经过 ClashNext。", PrimaryButtonText = "断开连接", CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        try { return await confirmation.ShowAsync() == ContentDialogResult.Primary; }
+        finally { confirmation = null; }
+    }
+}
+
+// The notification icon is owned by Windows. Project only the console's reviewed readings
+// and public navigation into the WinUI window; never mirror request details or raw names.
+public sealed partial class MainWindow
+{
+    internal void PaintTray()
+    {
+        string integration = !hadRuntime && !guard.Active ? $"{TakeoverReading.Text}\n{Integration.Text}" : Integration.Text;
+        string status = Notice.Text == "本地内核已退出。" && !hadRuntime ? Notice.Text + Status.Text : Status.Text;
+        tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{status}", integration, Run.Content, Run.IsEnabled);
+        tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), TotalBytes.Text,
+            DailyDirections.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
+        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, SeriesBrush("teal"));
+        tray.Stat(1, "rules", "规则", HeroRules.Text, SeriesBrush("sand"));
+        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, SeriesBrush("magenta"));
+        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, SeriesBrush("orange"));
+        tray.Routing((string?)sample?["mode"], ModeReading.Text, !busy && sample != null);
+        var group = Groups.SelectedItem as Choice;
+        var data = group == null ? null : sample?["groups"]?[group.Key];
+        bool manual = (string?)data?["kind"] is "select" or "selector";
+        string? current = (string?)data?["now"];
+        string reading = group == null ? "当前策略 │ 未采样" :
+            $"{(manual ? "当前选择" : "自动组 / 只读")} │ {group.Label} → {Alias(current, "Node")}";
+        int count = manual ? Members.Items.Count : 0;
+        tray.Group(group?.Key, reading, group == null ? null : SeriesBrush(PolicyColor(group.Key)), count);
+        for (int i = 0; i < Math.Min(count, 8); i++)
+        {
+            var member = (Choice)Members.Items[i];
+            tray.Member(i, member.Key, member.Label, member.Key == current, !busy);
+        }
+    }
+
+    internal bool TraySelected(string group, string key) => (string?)sample?["groups"]?[group]?["now"] == key;
+    internal void ArrangeTrayStats(Grid stats, double width) => LayoutGrid(stats, width < 340 ? 2 : 4);
+
+    internal async void ToggleFromTray(object sender, RoutedEventArgs args)
+    {
+        if (!Run.IsEnabled) return;
+        if (hadRuntime)
+        {
+            var session = runtime.SessionId;
+            if (!await tray.ConfirmDisconnect() || !hadRuntime || runtime.SessionId != session || !Run.IsEnabled) return;
+        }
+        // The WinINet consent dialog belongs to the main window, which may be hidden.
+        else if (SystemProxyTakeover && !smoke) tray.OpenConsole();
+        ToggleRuntime(sender, args);
+    }
+
+    internal void OpenTrayPage(string id)
+    {
+        AppWindow.Show(); Activate();
+        if (id == "requests") SessionTab.IsChecked = true;
+        SelectPage(id);
+    }
+
+    internal void PaintTrayPages(StackPanel host)
+    {
+        if (host.Children.Count == 0)
+        {
+            int lastGroup = -1;
+            foreach (var (id, title, english, group) in Pages)
+            {
+                if (group != lastGroup)
+                {
+                    var section = new Grid { ColumnSpacing = 6, RowSpacing = 4 };
+                    section.ColumnDefinitions.Add(new ColumnDefinition());
+                    section.ColumnDefinitions.Add(new ColumnDefinition());
+                    host.Children.Add(section);
+                    lastGroup = group;
+                }
+                var label = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+                var face = new Grid { ColumnSpacing = 6 };
+                face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                face.ColumnDefinitions.Add(new ColumnDefinition());
+                face.Children.Add(IconFor(id, 20));
+                Grid.SetColumn(label, 1);
+                face.Children.Add(label);
+                var item = new Button { Tag = id, Content = face, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                AutomationProperties.SetName(item, AutomationProperties.GetName(destinations[id]));
+                AutomationProperties.SetAutomationId(item, "tray-" + id);
+                ToolTipService.SetToolTip(item, title + " / " + english);
+                item.Click += tray.PageClick;
+                ((Grid)host.Children[host.Children.Count - 1]).Children.Add(item);
+            }
+        }
+        foreach (Grid section in host.Children)
+        {
+            int index = 0;
+            foreach (Button item in section.Children)
+            {
+                string id = (string)item.Tag;
+                item.Visibility = destinations[id].Visibility;
+                if (item.Visibility == Visibility.Collapsed) continue;
+                var style = ConsoleStyle(id == currentPage ? "PrimaryButton" : "CutButton");
+                if (item.Style != style)
+                {
+                    item.Style = style;
+                    AutomationProperties.SetItemStatus(item, id == currentPage ? "当前页面" : "");
+                }
+                if (index / 2 == section.RowDefinitions.Count) section.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(item, index / 2);
+                Grid.SetColumn(item, index % 2);
+                index++;
+            }
+            while (section.RowDefinitions.Count > (index + 1) / 2) section.RowDefinitions.RemoveAt(section.RowDefinitions.Count - 1);
+            section.Visibility = Show(index > 0);
+        }
+    }
 }

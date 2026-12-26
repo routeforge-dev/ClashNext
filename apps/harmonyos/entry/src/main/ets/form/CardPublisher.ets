@@ -1,10 +1,11 @@
 import fs from '@ohos.file.fs';
-import { fresh, View } from '../Live';
+import { Group, View } from '../Live';
+import { cardPolicy, CardFrame, EMPTY, fresh } from '../ConnectionState';
 import { replaceFile } from '../Profile';
-import { CardFrame, EMPTY, FRAME, updateAll } from './CardStore';
+import { FRAME, updateAll } from './CardStore';
 
 // Rates come only from two valid byte counters of the same VPN session.
-function speed(before: number | undefined, after: number | undefined, ms: number): string {
+export function speed(before: number | undefined, after: number | undefined, ms: number): string {
   if (before === undefined || after === undefined || !Number.isSafeInteger(before) ||
     !Number.isSafeInteger(after) || before < 0 || after < before || ms <= 0) return EMPTY;
   const bps = (after - before) * 1000 / ms;
@@ -14,14 +15,12 @@ function speed(before: number | undefined, after: number | undefined, ms: number
 }
 
 function policyOf(view: View): string {
-  let label = typeof view.mode === 'string' ? view.mode.trim() : '';
-  for (const g of view.groups) {
-    if (typeof g.name !== 'string' || typeof g.now !== 'string' || !g.name.trim() || !g.now.trim()) continue;
-    if (label.length > 0) label += ' · ';
-    label += g.name + '→' + g.now;
-    if (label.length > 96) return label.slice(0, 96) + '…';
-  }
-  return label.length > 0 ? label : EMPTY;
+  // Match the app's current group. Other selections are neither a route nor
+  // evidence of which node served a request, and stay inside the app.
+  if (view.mode === 'direct') return cardPolicy(view.mode, '', '');
+  const group = view.groups.find((g: Group): boolean => view.mode === 'global' ?
+    g.name.toUpperCase() === 'GLOBAL' : g.name === '节点选择') ?? view.groups[0];
+  return cardPolicy(view.mode, group?.name ?? '', group?.now ?? '');
 }
 
 /** Called by the VPN extension; writes the card frame and pushes it at most every 5 s. */
@@ -36,7 +35,7 @@ export class CardPublisher {
   private hadDown: boolean = false;
 
   private save(filesDir: string, cacheDir: string, frame: CardFrame, push: boolean): void {
-    let shouldPush: boolean = push;
+    let failed = false;
     try {
       replaceFile(cacheDir + FRAME, JSON.stringify(frame));
     } catch (_) {
@@ -45,31 +44,36 @@ export class CardPublisher {
       } catch (_) {
         // Expiry is also enforced on every read.
       }
-      shouldPush = true;
+      this.pushed = 0;
+      failed = true;
     }
-    if (shouldPush) updateAll(filesDir, cacheDir);
+    if (push || failed) updateAll(filesDir, cacheDir, failed);
   }
 
-  state(filesDir: string, cacheDir: string, phase: string): void {
+  state(filesDir: string, cacheDir: string, phase: string, sampled: number = Date.now()): void {
     this.session = '';
     this.at = 0;
     this.pushed = 0;
     const frame = new CardFrame();
     frame.phase = phase;
-    if (phase !== EMPTY) frame.sampled = Date.now();
+    frame.sampled = sampled;
     this.save(filesDir, cacheDir, frame, true);
   }
 
   sample(filesDir: string, cacheDir: string, view: View): void {
     const now = Date.now();
-    if (!Number.isSafeInteger(view.sampled) || !fresh(view.sampled, now)) {
-      this.state(filesDir, cacheDir, EMPTY);
+    if (view.phase !== '已连接' || !view.session || !fresh(view.sampled, now)) {
+      this.state(filesDir, cacheDir, EMPTY, view.sampled);
       return;
     }
     const frame = new CardFrame();
     frame.phase = '已连接';
     frame.sampled = view.sampled;
     frame.policy = policyOf(view);
+    frame.groups = view.groups.length;
+    frame.active = view.active;
+    frame.rules = view.rules;
+    frame.nodes = view.nodeCount;
     if (view.session === this.session && this.at > 0 && fresh(this.at, view.sampled)) {
       const ms = view.sampled - this.at;
       frame.up = speed(this.uploaded, view.uploaded, ms);

@@ -10,11 +10,32 @@ mod tun_service;
 mod tun_client;
 
 use cn_dataplane::{runtime::ProxyRuntime, Limits, MixedServer};
-use std::{env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{env, error::Error, fs, io, net::SocketAddr, os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf}, sync::Arc};
 use tokio::signal::unix::{signal, SignalKind};
 
 const USAGE: &str =
     "clashnext-linux [--profile PATH | --managed-dir DIR --managed-revision SHA256] [--listen 127.0.0.1:PORT] [--headless] [--dark]";
+
+fn bind_history(runtime: &ProxyRuntime, dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    // The shared store checks ownership, permissions and file type even for an existing directory.
+    runtime.enable_traffic_history(dir)
+}
+
+fn enable_history(runtime: &ProxyRuntime, tun_uid: Option<u32>) {
+    let absolute = |key| env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    let dir = match tun_uid {
+        // DynamicUser + ProtectHome: never ask the desktop for a path or share another UID's totals.
+        Some(uid) => absolute("STATE_DIRECTORY").map(|root| root.join(uid.to_string())),
+        None => absolute("XDG_STATE_HOME")
+            .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+            .map(|root| root.join("clashnext-traffic")),
+    };
+    if !dir.is_some_and(|path| bind_history(runtime, &path).is_ok()) {
+        eprintln!("流量历史不可用，仅统计本次会话。");
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     if env::args_os().len() == 2 {
@@ -97,6 +118,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // The managed revision and checkpoint always attest to the reviewed source.
         document.checkpoint(&profile::parse(format, &bytes)?)?;
     }
+    enable_history(&runtime, None);
     if headless {
         executor.block_on(async {
             let mut term = signal(SignalKind::terminate())?;
@@ -110,6 +132,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "capabilities": sample.capabilities,
                     "origin": sample.origin,
                     "mode": sample.mode,
+                    "traffic_history_persisted": sample.traffic.daily.is_some_and(|daily| daily.persisted),
                     "takeover": sample.takeover,
                 })
             );
@@ -124,4 +147,30 @@ fn main() -> Result<(), Box<dyn Error>> {
         dashboard::run(runtime, listener, path, (format, Arc::new(bytes)), dark, managed, settings, config, pins)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+    #[tokio::test]
+    async fn history_refuses_redirected_or_shared_storage_without_changing_permissions() {
+        let ir = profile::parse("clash", profile::DEFAULT).unwrap();
+        let runtime = ProxyRuntime::from_profile(&ir).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("clashnext-traffic");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let alias = root.path().join("alias");
+        symlink(&dir, &alias).unwrap();
+        assert!(bind_history(&runtime, &alias).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(bind_history(&runtime, &dir).is_err());
+        assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let own = root.path().join("state/clashnext-traffic");
+        bind_history(&runtime, &own).unwrap();
+        assert_eq!(own.metadata().unwrap().mode() & 0o777, 0o700);
+        assert!(runtime.snapshot_v2_typed(false).traffic.daily.unwrap().persisted);
+    }
 }

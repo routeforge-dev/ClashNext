@@ -3,9 +3,10 @@ package zone.routeforge.clashnext.android
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,15 +16,28 @@ import android.system.OsConstants
 import java.io.FileDescriptor
 import java.util.concurrent.ArrayBlockingQueue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal enum class Phase { Offline, Starting, Live, Stopping }
+internal enum class ConnectionPrompt(val label: String, val detail: String) {
+    Review("待确认", "请在首页核对配置和接管方式后连接。"),
+    Permission("待授权", "请在首页连接并授权系统 VPN。"),
+    Declined("已取消", "已取消 VPN 授权。VPN permission declined. Offline inspection is available."),
+    Cancelled("已取消", "已取消连接。"),
+    Revoked("授权已撤销", "系统已撤销 VPN 授权，连接已停止。"),
+}
 internal data class VpnState(val phase: Phase = Phase.Offline, val snapshot: JSONObject? = null,
                              val observed: String? = null, val note: String = "", val capture: RequestCapture? = null,
-                             val probes: HealthProbes? = null)
+                             val probes: HealthProbes? = null, val prompt: ConnectionPrompt? = null,
+                             val sessionId: String? = null, val historyNote: String = "")
 internal class HealthProbes(val session: Session, val enabled: Boolean, val pending: Command.Probes? = null,
                             val failed: Boolean = false)
 private class ProbeAuthorizationFailure : Exception()
@@ -39,6 +53,7 @@ internal sealed interface Command {
     data object Trim : Command
 }
 internal const val MODE_REJECTED = "路由模式切换未生效，仍在使用原模式。"
+internal const val MODE_UNCONFIRMED = "路由模式切换后回读不一致，请核对当前模式。"
 // The status only says whether the core took the command. The mode in use still comes from the next snapshot.
 internal fun modeNote(status: Int) = if (status == 0) "" else MODE_REJECTED
 internal enum class DnsKind(val code: Int, val label: String) { A(1, "A"), AAAA(28, "AAAA"), Reverse(12, "反查") }
@@ -72,8 +87,13 @@ internal fun dnsSummary(kind: DnsKind, result: JSONObject): String {
 }
 
 internal class Session(val profile: Profile, val local: Boolean = false) {
+    // PendingIntents can outlive both a connection and its process.
+    val id = java.util.UUID.randomUUID().toString()
+    var stopPrompt: ConnectionPrompt? = null
     val commands = ArrayBlockingQueue<Command>(32)
     @Volatile var startupNetwork: RuntimeSettings? = null
+        private set
+    @Volatile var verifiedAt: Long? = null
         private set
     @Volatile var savedMode: String? = null
     @Volatile var stopping = false
@@ -87,6 +107,29 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         check(handle != 0L)
         nativeHandle = handle
         return handle
+    }
+
+    private var historyBound = false
+
+    // Both modes share one owner-only directory, never the profile or subscription location.
+    @Synchronized fun bindHistory(root: java.io.File) {
+        val dir = java.io.File(root, "traffic-history").path
+        try {
+            Os.mkdir(dir, OsConstants.S_IRWXU)
+        } catch (error: ErrnoException) {
+            // Rust rejects non-directories, links and unsafe ownership or permissions.
+            if (error.errno != OsConstants.EEXIST) return
+        }
+        historyBound = try {
+            NativeProfile.historyDir(nativeHandle, local, dir.encodeToByteArray()) == 0
+        } catch (_: UnsatisfiedLinkError) { false }
+    }
+
+    fun historyNote(snapshot: JSONObject): String = when {
+        !historyBound -> "流量历史不可用，仅统计本次会话。"
+        snapshot.optJSONObject("traffic")?.optJSONObject("daily")?.opt("persisted") == false ->
+            "最新流量统计未保存，断开后可能丢失。"
+        else -> ""
     }
 
     // Only the handle-owning worker runs commands and samples their readback, in order.
@@ -106,6 +149,19 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         nativeHandle = 0L
         if (handle != 0L) {
             if (local) NativeProfile.localClose(handle) else NativeProfile.close(handle)
+        }
+    }
+
+    fun observed(id: Long): String = try {
+        "Connection #$id\n" + NativeProfile.observed(nativeHandle, local, id).contract(2, "live_runtime").also {
+            check(it.getJSONObject("input").getLong("connection_id") == id)
+        }.traceSummary()
+    } catch (_: org.json.JSONException) { "无法读取连接链路。" }
+      catch (_: IllegalStateException) { "这条连接已结束。" }
+
+    suspend fun clearDnsCache(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(this@Session) {
+            !stopping && nativeHandle != 0L && NativeProfile.clearDnsCache(nativeHandle, local) == 0
         }
     }
 
@@ -179,6 +235,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
             throw SelectionFailure()
         startupNetwork = runtime.networkSettings
         savedMode = runtime.mode
+        verifiedAt = SystemClock.elapsedRealtime()
     }
 }
 
@@ -193,10 +250,22 @@ internal object Tunnel {
     @Synchronized fun begin(profile: Profile, local: Boolean = false): Session? {
         if (session != null) return null
         generation++
-        return Session(profile, local).also { session = it; state.value = VpnState(Phase.Starting) }
+        return Session(profile, local).also { session = it; state.value = VpnState(Phase.Starting, sessionId = it.id) }
     }
     @Synchronized fun stop(s: Session) {
-        if (s === session) { s.stopping = true; state.value = VpnState(Phase.Stopping) }
+        if (s !== session || s.stopping) return
+        if (state.value.phase == Phase.Starting) s.stopPrompt = ConnectionPrompt.Cancelled
+        s.stopping = true
+        state.value = VpnState(Phase.Stopping, sessionId = s.id)
+    }
+    @Synchronized fun stopFromShortcut(expected: Phase, sessionId: String?) {
+        val active = session ?: return
+        if (active.id == sessionId && state.value.phase == expected) stop(active)
+    }
+    @Synchronized fun revoke(s: Session) {
+        if (s !== session || s.stopping) return
+        stop(s)
+        s.stopPrompt = ConnectionPrompt.Revoked
     }
     @Synchronized fun changeProbes(s: Session, enabled: Boolean): Boolean {
         val current = state.value
@@ -243,12 +312,18 @@ internal object Tunnel {
         val capture = RequestCapture(s, enabled, rows = if (enabled) recentRequests(rows) else emptyList(),
             failed = if (change != null) change.enabled != enabled || note.isNotEmpty() else previous?.failed == true)
         val feedback = when {
+            command is Command.Mode && note.isEmpty() && routingMode(snapshot.opt("mode")) != routingModes.getOrNull(command.index) ->
+                MODE_UNCONFIRMED
             command is Command.Select && snapshot.currentMember(command.group) != command.member ->
                 "策略组切换后回读不一致，请核对当前成员。"
             change != null || probeChange != null -> ""
             else -> note
         }
-        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture, probes)
+        state.value = VpnState(Phase.Live, snapshot, trace, feedback, capture, probes, sessionId = s.id,
+            historyNote = s.historyNote(snapshot))
+    }
+    @Synchronized fun prompt(prompt: ConnectionPrompt) {
+        if (session == null) state.value = VpnState(prompt = prompt)
     }
     @Synchronized fun reject(note: String) {
         if (session == null) state.value = VpnState(note = note)
@@ -257,48 +332,100 @@ internal object Tunnel {
         if (session == null && state.value.note == note) state.value = VpnState()
     }
     @Synchronized fun finish(s: Session, note: String) {
-        if (s === session) { session = null; state.value = VpnState(note = note) }
+        if (s !== session) return
+        session = null
+        state.value = if (s.stopPrompt != null) VpnState(prompt = s.stopPrompt) else VpnState(note = note)
     }
+}
+
+internal const val TUNNEL_CHANNEL = "tunnel"
+internal const val CONNECTION_FEEDBACK_ID = 2
+
+// Keep the standard Android notification template. SystemUI owns layout, font scale and tint.
+internal fun connectionNotice(context: Context, status: ConnectionStatus): Notification {
+    val offline = status.phase == Phase.Offline
+    val text = when {
+        status.failed -> "连接失败，请打开应用查看原因。"
+        status.phase == Phase.Live && status.scope == null -> status.summary
+        status.phase == Phase.Live -> "${status.label} / ${status.summary}"
+        else -> status.label
+    }
+    val public = Notification.Builder(context, TUNNEL_CHANNEL).setSmallIcon(R.drawable.ic_connection_tile)
+        .setContentTitle("ClashNext").setContentText("打开应用查看连接状态").build()
+    val builder = Notification.Builder(context, TUNNEL_CHANNEL).setSmallIcon(R.drawable.ic_connection_tile)
+        .setContentTitle("ClashNext").setContentText("系统 VPN · $text")
+        .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
+        .setCategory(Notification.CATEGORY_SERVICE).setShowWhen(false)
+        .setContentIntent(openConnection(context)).setOngoing(!offline).setAutoCancel(offline)
+    if (!offline) {
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        builder.addAction(0, "路由模式", openRouting(context))
+    }
+    if (!offline || status.failed) {
+        connectionActionIntent(context, status)?.let { intent ->
+            val action = Notification.Action.Builder(null, status.action, connectionAction(context, intent))
+            if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true)
+            builder.addAction(action.build())
+        }
+    }
+    return builder.build()
 }
 
 class InstrumentVpnService : VpnService() {
     companion object {
         const val START = "zone.routeforge.clashnext.android.START"
-        const val STOP = "zone.routeforge.clashnext.android.STOP"
     }
     private val main = Handler(Looper.getMainLooper())
+    private val notices = MainScope()
     @Volatile private var owner: Session? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val s = Tunnel.session
-        if (s == null || s.local) { stopSelf(startId); return START_NOT_STICKY }
-        if (intent?.action == STOP) { Tunnel.stop(s); return START_NOT_STICKY }
+        if (s == null || s.local || intent == null || intent.identifier != s.id) {
+            if (owner == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (owner != null) return START_NOT_STICKY
-        if (intent?.action != START || prepare(this) != null) {
-            Tunnel.finish(s, "VPN permission required."); stopSelf(startId); return START_NOT_STICKY
+        val approved = try { prepare(this) == null } catch (_: RuntimeException) { false }
+        if (intent.action != START || !approved) {
+            Tunnel.finish(s, "VPN 授权不可用，请重新授权。"); stopSelf(startId); return START_NOT_STICKY
         }
         owner = s
         try {
-            val channel = "tunnel"
             checkNotNull(getSystemService(NotificationManager::class.java)).createNotificationChannel(
-                NotificationChannel(channel, "VPN connection", NotificationManager.IMPORTANCE_LOW))
-            startForeground(1, connectionNotice("正在连接"))
+                NotificationChannel(TUNNEL_CHANNEL, "VPN connection", NotificationManager.IMPORTANCE_LOW))
+            val initial = connectionStatus(Tunnel.state.value)
+            startForeground(1, connectionNotice(this, initial))
+            notices.launch {
+                // The first Live value follows both establish() and successful Tunnel.publish().
+                Tunnel.state.map(::connectionStatus).distinctUntilChanged().collect { status ->
+                    if (status.sessionId == s.id && status != initial) notifyStatus(1, status)
+                }
+            }
             Thread({ serve(s) }, "cn-android-tun").start()
         } catch (_: RuntimeException) {
-            Tunnel.finish(s, "Foreground VPN could not start."); stopSelf()
+            finishConnection(s, "无法启动前台 VPN 服务。")
         }
         return START_NOT_STICKY
     }
 
-    private fun connectionNotice(status: String): Notification {
-        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
-        val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP), flags)
-        return Notification.Builder(this, "tunnel").setSmallIcon(R.drawable.ic_connection_tile)
-            .setContentTitle("ClashNext / 增强模式").setContentText("系统 VPN · $status")
-            .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(open).setOngoing(true).addAction(0, "路由模式", openRouting(this))
-            .addAction(0, "断开", stop).build()
+    private fun notifyStatus(id: Int, status: ConnectionStatus) {
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(id, connectionNotice(this, status))
+        } catch (_: SecurityException) {
+            // The user can disable notifications without revoking VPN consent.
+        }
+    }
+
+    private fun finishConnection(s: Session, note: String) {
+        notices.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        Tunnel.finish(s, note)
+        val result = Tunnel.state.value
+        if (result.phase == Phase.Offline && (result.note.isNotEmpty() || result.prompt != null)) {
+            notifyStatus(CONNECTION_FEEDBACK_ID, connectionStatus(result))
+        }
     }
 
     private fun serve(s: Session) {
@@ -312,6 +439,7 @@ class InstrumentVpnService : VpnService() {
             underlay.refresh(SystemClock.elapsedRealtime())
             val mtu = runtime.vpnMtu
             val handle = s.adoptHandle(NativeProfile.open(this, runtime.bytes, mtu, runtime.selections.data), runtime)
+            s.bindHistory(noBackupFilesDir)
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(mtu).setBlocking(false)
@@ -321,11 +449,6 @@ class InstrumentVpnService : VpnService() {
             if (s.stopping) return
             checkNotNull(builder.establish()).use { tun ->
                 if (s.stopping) return
-                try {
-                    getSystemService(NotificationManager::class.java)?.notify(1, connectionNotice("已连接"))
-                } catch (_: SecurityException) {
-                    // Notification permission can change while the VPN is establishing.
-                }
                 Tunnel.publish(s, first, null, "")
                 pump(s, handle, tun.fileDescriptor, underlay, mtu)
             }
@@ -341,11 +464,7 @@ class InstrumentVpnService : VpnService() {
         finally {
             underlay.stop()
             s.closeHandle()
-            main.post {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                Tunnel.finish(s, note)
-            }
+            main.post { finishConnection(s, note) }
         }
     }
 
@@ -369,11 +488,7 @@ class InstrumentVpnService : VpnService() {
                     is Command.Probes -> note = s.applyProbes(cmd)
                     is Command.Mode -> note = modeNote(NativeProfile.mode(h, cmd.index))
                     is Command.Select -> if (NativeProfile.select(h, cmd.group.encodeToByteArray(), cmd.member.encodeToByteArray()) != 0) note = "策略组切换失败"
-                    is Command.Trace -> trace = try {
-                        "Connection #${cmd.id}\n" + NativeProfile.observed(h, cmd.id).contract(2, "live_runtime").also {
-                            check(it.getJSONObject("input").getLong("connection_id") == cmd.id)
-                        }.traceSummary()
-                    } catch (_: Exception) { "Connection no longer available" }
+                    is Command.Trace -> trace = s.observed(cmd.id)
                     Command.Trim -> NativeProfile.trim(h)
                 }
                 nextSample = 0
@@ -407,6 +522,6 @@ class InstrumentVpnService : VpnService() {
         if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) 0 else throw e
     }
     override fun onTrimMemory(level: Int) { super.onTrimMemory(level); owner?.commands?.offer(Command.Trim) }
-    override fun onRevoke() { owner?.let(Tunnel::stop); super.onRevoke() }
-    override fun onDestroy() { owner?.let(Tunnel::stop); super.onDestroy() }
+    override fun onRevoke() { owner?.let(Tunnel::revoke); super.onRevoke() }
+    override fun onDestroy() { notices.cancel(); owner?.let(Tunnel::stop); super.onDestroy() }
 }

@@ -165,7 +165,29 @@ struct SubscriptionSource: Codable, Sendable, Identifiable, Equatable {
     var confirmed: SubscriptionVersion?
     var previous: SubscriptionVersion?
 
-    var title: String { "订阅 \(id.uuidString.prefix(6))" }
+    var name: String?
+    var title: String { name ?? "订阅 \(id.uuidString.prefix(6))" }
+
+    // The private index is not a credential store. Never derive a display
+    // name from the URL, or accept a pasted URL, query, path or token as one.
+    static func validName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 96, name.count <= 24,
+              name == name.trimmingCharacters(in: .whitespaces) else { return false }
+        return name.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "-" || $0 == "_"
+        }
+    }
+
+    static func permits(_ name: String, for url: URL) -> Bool {
+        guard validName(name) else { return false }
+        func contains(_ value: String) -> Bool {
+            !value.isEmpty && (value.caseInsensitiveCompare(name) == .orderedSame ||
+                (value.count >= 4 && name.localizedCaseInsensitiveContains(value)))
+        }
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              !url.pathComponents.contains(where: contains) else { return false }
+        return !(parts.queryItems ?? []).contains { contains($0.name) || contains($0.value ?? "") }
+    }
     var selectionID: String { PolicySelections.sourceID("subscription:" + id.uuidString) }
 
     // Only the same address can reattach a foreground-only source, never a new credential or host.
@@ -189,6 +211,7 @@ struct SubscriptionArchive: Sendable {
         guard let data = try index().privateDocument(limit: Self.indexLimit) else { return (nil, []) }
         let list = try JSONDecoder().decode([SubscriptionSource].self, from: data)
         guard Set(list.map(\.id)).count == list.count, list.allSatisfy({ source in
+            if let name = source.name, !SubscriptionSource.validName(name) { return false }
             if let previous = source.previous, source.confirmed == nil || previous.id == source.confirmed?.id { return false }
             let keys = [source.addressHash, source.confirmed?.digest, source.previous?.digest].compactMap { $0 }
             return keys.allSatisfy { $0.utf8.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }

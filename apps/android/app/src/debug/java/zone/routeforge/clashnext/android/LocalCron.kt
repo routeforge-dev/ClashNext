@@ -127,7 +127,10 @@ private fun Context.deliverCron(id: Int, notice: JSONObject) {
         .setContentTitle(notice.optString("title").take(128))
         .setSubText(notice.optString("subtitle").take(128))
         .setContentText(notice.optString("body").take(512))
-        .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setPublicVersion(Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_connection_tile)
+            .setContentTitle("ClashNext").setContentText("本地定时脚本通知").build())
+        .build()
     manager.notify(channel, id, message)
 }
 

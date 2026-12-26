@@ -1,9 +1,63 @@
 //! Ephemeral view of the running listener OR the current TUN socket, never both.
 use super::{action, caption, empty, heading, panel, record, title, Dashboard, Message, Tone};
 use crate::tun_client;
-use cn_client::{RequestSnapshotV2 as Request, RuntimeSnapshotV2};
+use cn_client::{ConnectionSnapshotV2 as Live, RequestSnapshotV2 as Request, RuntimeSnapshotV2};
 use iced::widget::{column, row, Column};
 use iced::{Alignment, Length};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route { All, Proxy, Direct, Reject }
+
+pub(super) const ROUTES: [(&str, Route); 4] = [
+    ("全部", Route::All), ("代理", Route::Proxy), ("直连", Route::Direct), ("拦截", Route::Reject),
+];
+
+impl Route {
+    pub(super) fn matches(self, c: &Live, query: &str, rule: Option<usize>) -> bool {
+        if rule.is_some() && c.rule_index != rule { return false; }
+        let route = match c.chains.first().map(String::as_str) {
+            Some("DIRECT") => Self::Direct,
+            Some("REJECT" | "REJECT-DROP") => Self::Reject,
+            Some(_) => Self::Proxy,
+            None => Self::All,
+        };
+        (self == Self::All || route == self) && (query.is_empty() || c.host.to_lowercase().contains(query)
+            || c.rule.to_lowercase().contains(query) || c.chains.iter().any(|s| s.to_lowercase().contains(query))
+            || c.selected_node.as_ref().is_some_and(|s| s.to_lowercase().contains(query)))
+    }
+}
+
+pub(super) fn route_line(c: &Live) -> String {
+    let chain = c.chains.iter().rev().map(String::as_str).collect::<Vec<_>>().join(" › ");
+    let rule = c.rule_index.map(|i| format!("No.{:02} ", i+1)).unwrap_or_default();
+    format!("规则 {rule}{} │ 策略链 {}", c.rule, if chain.is_empty() { "未记录" } else { &chain })
+}
+
+pub(super) fn outcome_line(c: &Live) -> String {
+    let selected = c.selected_node.as_deref().unwrap_or("未记录");
+    let used = c.chains.first().map_or("未记录", String::as_str);
+    let exit = c.exit_observation.as_ref().map(|o| o.country_code.as_deref().unwrap_or(&o.exit_ip)).unwrap_or("出口未确认");
+    let why = match c.fallback_reason.as_deref() {
+        Some("candidate_failed") => "候选失败，已回退",
+        Some("selection_changed") => "之后改过选择",
+        _ => "—",
+    };
+    format!("选中 {selected} │ 实际 {used} │ 回退 / 变更 {why} │ {exit}")
+}
+
+pub(super) fn live_detail(c: &Live) -> String {
+    use std::fmt::Write;
+    let t = c.started_unix_ms / 1000;
+    let mut detail = format!("连接 #{} │ {:02}:{:02}:{:02} UTC\n地址 {}:{} │ {}\n解析 {}\n{}\n{}\n上传 {} B │ 下载 {} B",
+        c.id, t/3600%24, t/60%60, t%60, c.host, c.destination_port, c.network,
+        c.dns_status.as_deref().unwrap_or("未记录"), route_line(c), outcome_line(c), c.upload, c.download);
+    if let Some(o) = &c.exit_observation {
+        let _ = write!(detail, "\n实测出口 {} │ {} │ {}", o.exit_ip, o.country_code.as_deref().unwrap_or("地区未采样"),
+            o.asn.as_deref().unwrap_or("ASN 未采样"));
+    }
+    if let Ok(raw) = serde_json::to_string_pretty(c) { let _ = write!(detail, "\n\n// SNAPSHOT\n{raw}"); }
+    detail
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Protocol { Http, Https }
@@ -66,6 +120,11 @@ fn rule_label(rule: &str) -> &str {
         }
     }
     "未观测"
+}
+
+fn rule_index(item: &Request) -> Option<usize> {
+    let (_, index) = rule_label(&item.rule).strip_suffix(']')?.split_once('[')?;
+    index.parse().ok()
 }
 
 fn anonymous(label: &str) -> bool {
@@ -141,6 +200,20 @@ impl State {
         *self = Self { epoch: self.epoch.wrapping_add(1), shown: self.shown, ..Self::default() };
     }
 
+    pub(super) fn drill(&mut self, index: usize, sample: &RuntimeSnapshotV2) {
+        self.leave();
+        self.protocol = None;
+        self.outcome = None;
+        self.selected = None;
+        self.shown = sample.capabilities.requests && self.pending.is_none()
+            && !sample.connections.iter().any(|c| c.rule_index == Some(index))
+            && sample.requests.iter().any(|item| rule_index(item) == Some(index));
+    }
+
+    pub(super) fn show_live(&mut self) {
+        self.leave();
+        self.shown = false;
+    }
     pub(super) fn leave(&mut self) {
         if self.reviewing { self.reset(); }
     }
@@ -209,7 +282,7 @@ impl State {
         }
     }
 
-    fn rows(&self, sample: &RuntimeSnapshotV2) -> Column<'static, Message> {
+    fn rows(&self, sample: &RuntimeSnapshotV2, rule: Option<usize>) -> Column<'static, Message> {
         let send = |a| Some(Message::Requests(self.event(a)));
         let protocol = |label: &'static str, value| action(label, Tone::PanelChoice(self.protocol == value), send(Action::Protocol(value)));
         let outcome = |label: &'static str, value| action(label, Tone::PanelChoice(self.outcome == value), send(Action::Outcome(value)));
@@ -221,6 +294,7 @@ impl State {
         ].spacing(8);
         let mut matched = false;
         for item in sample.requests.iter().rev().take(64) {
+            if rule.is_some() && rule_index(item) != rule { continue; }
             let Some(protocol) = self.matches(item) else { continue; };
             matched = true;
             let selected = self.selected == Some(item.seq);
@@ -295,7 +369,12 @@ impl Dashboard {
         if state.pending.unwrap_or(active) {
             tabs = tabs.push(action("停止并清空", Tone::Primary, Some(send(Action::Stop))));
         }
-        let page = column![tabs].spacing(12);
+        let mut page = column![tabs].spacing(12);
+        if let Some(index) = self.rule_filter {
+            let scope = if state.shown { "本次授权期间 │ 最近 64 条摘要" } else { "当前活动连接" };
+            page = page.push(row![title(format!("规则 No.{:02} │ {scope}", index+1), 14),
+                action("清除筛选", Tone::Panel, Some(Message::RuleRequests(None)))].spacing(8).align_y(Alignment::Center));
+        }
         if !state.shown { return page.push(self.live_connections()); }
         let scope = if self.tun.is_some() { "增强模式" } else { "本机 Mixed 端口" };
         let mut body = column![heading("RECENT REQUESTS", "最近请求", 20),
@@ -304,7 +383,7 @@ impl Dashboard {
         if state.pending.is_some() {
             body = body.push(empty("正在等待增强模式服务回读。"));
         } else if active {
-            body = body.push(state.rows(&self.sample));
+            body = body.push(state.rows(&self.sample, self.rule_filter));
         } else if state.reviewing {
             body = body.push(title(format!("仅为当前{scope}记录匿名摘要？"), 16))
                 .push(caption("仅记录获授权流量的协议、方法、状态、连接号、字节、规则类型与匿名策略链。不保存网址、请求头或正文，不解密 HTTPS。停止、切换配置或断开后清空。"))
@@ -382,6 +461,25 @@ mod tests {
         assert_eq!(state.matches(&item), None);
         item.protocol = "private".into();
         assert!(State::default().matches(&item).is_none());
+    }
+
+    #[tokio::test]
+    async fn drill_uses_recorded_rule_and_never_activates_capture() {
+        let mut sample = runtime().snapshot_v2_typed(false);
+        sample.requests.push(serde_json::from_value(serde_json::json!({
+            "seq":1,"unix_ms":2,"connection_id":9,"protocol":"https","url":"","rule":"MATCH[12]"
+        })).unwrap());
+        let mut state = State::default();
+        state.drill(12, &sample);
+        assert!(!state.shown && !state.reviewing && state.pending.is_none());
+        sample.capabilities.requests = true;
+        state.drill(1, &sample);
+        assert!(!state.shown);
+        state.drill(12, &sample);
+        assert!(state.shown);
+        sample.requests[0].rule = "private[12]".into();
+        state.drill(12, &sample);
+        assert!(!state.shown);
     }
 
     #[test]

@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+mod cache;
 pub mod configured;
+mod daily;
 pub mod resolver;
 #[doc(hidden)]
 pub mod test_pki;
