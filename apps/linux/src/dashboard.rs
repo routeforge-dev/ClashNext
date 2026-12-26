@@ -2819,26 +2819,17 @@ impl Dashboard {
             }
             let saved = self.pins.saved().and_then(|map| map.get(&group.name));
             let save = ready && self.pins.persistent() && saved != Some(&group.now);
-            groups = groups.push(record(
-                row![
-                    column![row![hub::policy_key(&group.name), text(summary)].spacing(6).align_y(iced::Alignment::Center),
-                        caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))]
-                        .spacing(4).width(Length::Fill),
-                    action("保存当前组", Tone::Panel, save.then(|| Message::EditPins(
-                        PinEdit::Save(group.name.clone(), group.now.clone())))),
-                    action(
-                        if expanded {
-                            "收起成员"
-                        } else {
-                            "选择成员"
-                        },
-                        Tone::Panel,
-                        ready.then(|| Message::ToggleGroup(group.name.clone()))
-                    ),
-                ]
-                .spacing(12)
-                .align_y(iced::Alignment::Center),
-            ));
+            // A wrapping policy chain must not push the member action under the pane scrollbar.
+            let details = column![row![hub::policy_key(&group.name), text(summary).width(Length::Fill)]
+                .spacing(6).align_y(iced::Alignment::Center),
+                caption(format!("已保存 / {}", saved.map_or("无", String::as_str)))].spacing(4);
+            let actions = row![
+                action("保存当前组", Tone::Panel, save.then(|| Message::EditPins(
+                    PinEdit::Save(group.name.clone(), group.now.clone())))),
+                action(if expanded { "收起成员" } else { "选择成员" }, Tone::Panel,
+                    ready.then(|| Message::ToggleGroup(group.name.clone()))),
+            ].spacing(8);
+            groups = groups.push(record(column![details, actions].spacing(6)));
             if expanded {
                 let mut members = column![caption("临时切换成员")].spacing(4);
                 for member in &group.all {
