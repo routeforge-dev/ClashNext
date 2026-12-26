@@ -1,6 +1,6 @@
 //! Periodic probes are a separate, revocable grant for the current Mixed
 //! listener. Downloading or reviewing a subscription never grants it.
-use super::{action, caption, heading, panel, Dashboard, Message, Page, Tone};
+use super::{action, caption, panel, Dashboard, Message, Page, Tone};
 use iced::{widget::{column, row}, Element};
 
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +75,7 @@ impl Dashboard {
         let active = self.tun.is_none() && self.sample.capabilities.health_probes;
         let send = |a| Message::Health(self.health.event(a));
         let mut body = column![
-            heading("SESSION PROBES", "本次定期测速", 20),
+            Page::Speed.heading("SESSION PROBES", "本次定期测速", 20),
             caption("仅当前 Mixed 连接。只测 URL-Test、Fallback、LoadBalance 和 Smart 自动组。"),
             caption("授权后立即访问配置指定的测速地址，之后每 300 秒一次。地址可能指向第三方或局域网，仅对可信配置开启。断开或重载后需重新授权。"),
         ];

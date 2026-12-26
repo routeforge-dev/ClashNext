@@ -5,7 +5,7 @@ use super::super::input;
 use cn_rules::asn::{LineClass, LineVerdict};
 
 pub(super) fn path_summary(node: &RuntimeNodeSnapshotV2) -> Column<'_, Message> {
-    let mut view = column![title("网络路径", 15)].spacing(6);
+    let mut view = column![Page::Advanced.tint(title("网络路径", 15))].spacing(6);
     let Some(path) = &node.path else { return view.push(caption("未探测")); };
     let line = match &path.verdict {
         LineVerdict::Optimized(label) => format!("优化线路 {label}"),

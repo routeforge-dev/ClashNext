@@ -8,7 +8,7 @@ mod store;
 #[path = "feed_tests.rs"]
 mod tests;
 
-use super::{action, caption, compare_source, dns, heading, input, panel, record, sync, ui,
+use super::{action, caption, compare_source, dns, input, panel, record, sync, ui,
     Dashboard, Message, Page, Pins, ProxyRuntime, Review, Scope, Source, Tone};
 use iced::{widget::{column, row, Column}, Task};
 use reqwest::Url;
@@ -380,7 +380,7 @@ impl Dashboard {
         let send = |enabled: bool, event| enabled.then_some(Message::Feeds(event));
         if let (Some(review), Some(ticket)) = (&self.preview, &self.feeds.review) {
             return column![panel(column![
-                heading("SUBSCRIPTION REVIEW", "审阅订阅", 20),
+                Page::Subscriptions.heading("SUBSCRIPTION REVIEW", "审阅订阅", 20),
                 caption(format!("订阅 {} / {} / SHA256 {}", ticket.id, ticket.slot.label(), ticket.version.digest)),
                 caption("确认将切换本次窗口配置并保存私有副本，不会连接。请核对路由，默认策略可能直连。"),
                 self.pin_actions(&review.pins, true),
@@ -394,7 +394,7 @@ impl Dashboard {
         let mut field = input("HTTPS 订阅地址", &self.feeds.input).secure(true);
         if ready { field = field.on_input(|v| Message::Feeds(Event::Input(sync::Field(v)))); }
         let mut body = column![
-            heading("SUBSCRIPTIONS", "配置订阅", 20),
+            Page::Subscriptions.heading("SUBSCRIPTIONS", "配置订阅", 20),
             caption("完整 Clash YAML，公网 HTTPS / 443。刷新不使用系统代理，不跟随重定向。"),
             caption("未接入密钥环：地址和自动更新仅本次窗口有效。确认后私有目录保留两版明文配置，重启后重新添加原地址可恢复。"),
             row![ui::with_submit(field, add.clone()), action("添加订阅", Tone::Panel, add)].align_y(iced::Alignment::Center).spacing(8),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::dashboard::{action, caption, heading, input, mono, panel, record, Tone};
+use crate::dashboard::{action, caption, input, mono, panel, record, Tone};
 use iced::{widget::{column, row, Column}, Element};
 
 impl Dashboard {
@@ -154,7 +154,7 @@ impl Dashboard {
         let start = |op: Operation| action(op.label(), Tone::Panel,
             (ready && !(form.builtin && op == Operation::Push)).then_some(Message::Sync(Event::Start(op))));
         let mut body = column![
-            heading("PROFILE SYNC", "手动同步", 20),
+            Page::Profile.heading("PROFILE SYNC", "手动同步", 20),
             caption("远端加密，本机保留两版明文。离开配置页清除凭据。断开后可同步，不会自动连接。"),
             caption(if form.builtin { "未选择本地原文。可直接拉取，或先预览并应用本地 Clash YAML。".to_owned() }
                 else if self.source.0 != "clash" || form.generated { "请先打开 Clash YAML 原文，合成配置不能同步。".to_owned() }
@@ -194,7 +194,7 @@ impl Dashboard {
             _ => ("远端候选", "确认后才保存副本及基线。原始文件不会改写。"),
         };
         let mut body = column![
-            heading("SYNC REVIEW", label, 20),
+            Page::Profile.heading("SYNC REVIEW", label, 20),
             caption(format!("{} · {}", candidate.tx.target.label, &candidate.tx.target.id[..12])),
             caption(format!("当前来源：{}。{note}", self.pins.scope.label)),
         ];

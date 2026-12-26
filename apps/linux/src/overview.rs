@@ -3,39 +3,31 @@
 use super::*;
 use iced::widget::column;
 
-fn wordmark() -> Element<'static, Message> {
-    // Outline the same shaped CJK glyphs with a one-pixel overprint on paper.
-    let layer = |x, y, hollow| {
-        container(title("控制台", 42).line_height(text::LineHeight::Relative(1.06))
-            .style(move |theme| text::Style { color: Some(if hollow { ui::palette(theme).paper } else { ui::palette(theme).ink }) }))
-            .padding(Padding { left: x, right: 2.0-x, top: y, bottom: 2.0-y })
-    };
-    column![title("工业", 42).line_height(text::LineHeight::Relative(1.06)),
-        stack![layer(0.0,1.0,false), layer(1.0,0.0,false), layer(2.0,1.0,false), layer(1.0,2.0,false), layer(1.0,1.0,true)]]
-        .width(Length::Fill).into()
-}
-
-fn rate(label: &'static str, value: Option<u64>) -> Element<'static, Message> {
+fn capsule(label: &'static str, value: Option<u64>, ink: Color) -> Element<'static, Message> {
     let val: Element<'static, Message> = match value {
-        Some(n) => display(format!("{:.2} MB/s", n as f64 / 1e6), 16).color(ui::COMMAND_INK).into(),
+        Some(n) => {
+            let reading = rate(n);
+            let size = if reading.len() > 10 { 13 } else { 15 };
+            display(reading, size).color(ink).into()
+        }
         None => title("未采样", 14).into(),
     };
-    container(row![text(label).size(12), container(val).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(5).align_y(Center))
+    container(row![text(label).size(12).color(ink), container(val).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(5).align_y(Center))
         .padding([0,10]).width(Length::Fill).center_y(40).style(|theme| container::Style {
             border: Border::default().color(Color { a: 0.78, ..Color::WHITE }).rounded(24).width(1),
             ..ui::command(theme)
         }).into()
 }
 
-fn board<'a>(label: &'static str, link: &'static str, page: Page, body: Column<'a, Message>) -> Element<'a, Message> {
-    let head = row![title(label, 16).width(Length::Fill),
-        ui::press(text(link).size(12), Tone::Flat, jump(page), Length::Shrink, 28)].align_y(Center);
+fn board<'a>(label: &'static str, category: Page, link: &'static str, page: Page, body: Column<'a, Message>) -> Element<'a, Message> {
+    let head = row![category.tint(title(label, 16)).width(Length::Fill),
+        ui::press(page.tint(text(link).size(12)), Tone::Flat, jump(page), Length::Shrink, 28)].align_y(Center);
     container(column![ui::tab(), container(column![head, ui::rule(), body].spacing(6)).padding([6,16])])
         .style(ui::board).width(Length::Fill).into()
 }
 
 fn metric(value: usize, label: &'static str) -> Column<'static, Message> {
-    column![display(value.to_string(), 34), caption(label)].width(Length::Fill)
+    column![display(value.to_string(), 34), Page::Connections.tint(title(label, 13))].width(Length::Fill)
 }
 
 impl Dashboard {
@@ -70,8 +62,9 @@ impl Dashboard {
                 }
                 None => text("未采样").size(13).into(),
             };
-            let tag = column![title(label, 14), display(page.label().1, 11)].width(Length::Fill);
-            let content = row![icon(page, false, if compact { 24 } else { 32 }), tag, value]
+            let tag = column![page.tint(title(label, 15)), page.tint(display(page.label().1, 11))]
+                .spacing(2).width(Length::Fill);
+            let content = row![icon(page, if compact { 24 } else { 32 }), tag, value]
                 .align_y(Center).spacing(if compact { 8 } else { 14 });
             let button = ui::press(content, Tone::Bank((i >= 2) != east), jump(page), Length::Fill,
                 if narrow { 60 } else if compact { 66 } else { 76 });
@@ -109,7 +102,7 @@ impl Dashboard {
             }
         } else { key = key.push(caption("今日实测出口流量未采样。")); }
         let value = if day.is_none() { "未采样".into() } else if total == 0 { "今日暂无流量".into() }
-            else { format!("{known} 个地区") };
+            else if known == 0 { "出口未确认".into() } else { format!("{known} 个地区") };
         let note = if s.nodes.is_empty() { "未配置节点".into() } else { format!("已核验 {checked} / {}", s.nodes.len()) };
         let center = instruments::Readout { label: "实测出口", value, note };
         (dial(segments, diameter, center, false), container(key).center_x(Length::Fill).into())
@@ -144,8 +137,10 @@ impl Dashboard {
         let diameter = if compact { 368.0 } else { ((self.main_width() - 72.0) * 0.40).min(480.0) };
         let (ring, key) = self.exits(diameter);
         let sampled = !t.history.is_empty();
-        let rates = row![rate("↑ 上传", sampled.then_some(t.up_bps)), rate("↓ 下载", sampled.then_some(t.down_bps))]
+        let rates = row![capsule("↑ 上传", sampled.then_some(t.up_bps), ui::UPLOAD),
+            capsule("↓ 下载", sampled.then_some(t.down_bps), ui::DOWNLOAD)]
             .spacing(8).width(Length::Fill);
+        let rates = container(rates).max_width(392);
         let mut hub = column![].spacing(6).width(Length::Fill);
         let confirming = self.proxy_confirm || self.tun_confirm;
         if confirming { hub = hub.push(self.takeover_panel()); }
@@ -158,22 +153,24 @@ impl Dashboard {
             // the flex row can negotiate a different extent than the readout.
             let inset = if compact { 30.0 } else { 42.0 };
             let side = |header: Element<'static, Message>, east| {
-                column![container(header).height(94).width(Length::Fill),
+                column![container(header).center_y(94).width(Length::Fill),
                     container(self.bank(east)).center_y(diameter + inset - 94.0)].width(Length::Fill)
             };
             let core = column![Space::new(1, inset), ring].width(diameter);
-            hub = hub.push(row![side(wordmark(), false), core, side(rates.into(), true)].width(Length::Fill));
+            hub = hub.push(row![side(instruments::wordmark(), false), core, side(rates.into(), true)].width(Length::Fill));
         } else {
-            hub = hub.push(row![wordmark(), rates].align_y(Center)).push(container(ring).center_x(Length::Fill));
+            hub = hub.push(row![instruments::wordmark(), container(rates).width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)].spacing(24).align_y(Center))
+                .push(container(ring).center_x(Length::Fill));
         }
         hub = hub.push(self.switch());
         if !wide { hub = hub.push(row![self.bank(false), self.bank(true)].spacing(12)); }
         let name = self.pins.scope.label.split(" / ").next().unwrap_or_default();
-        let profile = ui::press(row![icon(Page::Profile, false, 28), column![title(name, 15),
+        let profile = ui::press(row![icon(Page::Profile, 24), column![Page::Profile.tint(title(name, 15)),
             text(format!("内核 {} │ {}", self.sample.engine, self.connection_state())).size(11)]]
             .align_y(Center).spacing(10), Tone::Flat, jump(Page::Profile), Length::Shrink, 60);
         let value = t.daily.as_ref().map(|day| bytes(daily::total(day))).unwrap_or_else(|| "未采样".into());
-        let total = row![text("今日流量").size(13), display(value, 22)]
+        let total = row![Page::Traffic.tint(title("今日流量", 13)), display(value, 22)]
             .spacing(8).align_y(Center);
         let flow: Element<'_, Message> = if self.available(Page::Traffic) {
             ui::press(total.push(text("↗").size(14)), Tone::Flat, jump(Page::Traffic), Length::Shrink, 60)
@@ -191,7 +188,7 @@ impl Dashboard {
     fn summary(&self) -> Column<'_, Message> {
         let s = &self.sample;
         let count = |network: &str| s.connections.iter().filter(|c| c.network.eq_ignore_ascii_case(network)).count();
-        let active = board("活动连接", "全部请求", Page::Connections, column![
+        let active = board("活动连接", Page::Connections, "全部请求", Page::Connections, column![
             row![metric(s.counts.active_connections, "当前连接"), metric(count("tcp"), "TCP"), metric(count("udp"), "UDP")],
             self.dns_results()].spacing(18));
         let mut picks = column![].spacing(4);
@@ -204,7 +201,7 @@ impl Dashboard {
         if s.groups.is_empty() { picks = picks.push(empty("导入包含策略组的配置后，这里会显示当前选择。")); }
         picks = picks.push(caption(format!("路由模式 {} │ 已保存 / {}", s.mode, self.saved_mode())))
             .push(caption(format!("CNRB 映像 {} B", self.runtime.rules().as_cnrb_bytes().len())));
-        self.pair("active", active, "chosen", board("当前选择", "切换", Page::Routing, picks), 316.0)
+        self.pair("active", active, "chosen", board("当前选择", Page::Routing, "切换", Page::Routing, picks), 316.0)
     }
 
     fn live_boards(&self) -> Column<'_, Message> {
@@ -229,9 +226,9 @@ impl Dashboard {
         let height = (150.0 + 105.0 * recent.len() as f32).max(if has_dial { 440.0 } else { 300.0 })
             .min(self.viewport.height - 176.0);
         let body = self.policy_distribution();
-        let policies = if self.available(Page::Traffic) { board("今日按策略", "流量详情", Page::Traffic, body) }
-            else { panel(column![title("今日按策略", 16), body]) };
-        self.pair("recent", board("实时连接", "全部请求", Page::Connections, rows), "policies", policies, height)
+        let policies = if self.available(Page::Traffic) { board("今日按策略", Page::Routing, "流量详情", Page::Traffic, body) }
+            else { panel(column![Page::Routing.tint(title("今日按策略", 16)), body]) };
+        self.pair("recent", board("实时连接", Page::Connections, "全部请求", Page::Connections, rows), "policies", policies, height)
     }
 
     fn route_boards(&self) -> Column<'_, Message> {
@@ -244,7 +241,7 @@ impl Dashboard {
                 route = route.push(caption("该节点最近的路径探测，非连接发生时快照。")).push(inventory::path_summary(node));
             }
         } else { route = route.push(empty("有活动连接时将在此显示最近的路由。")); }
-        self.pair("route", board("路由说明", "追踪其他地址", Page::Advanced, route), "exits", self.exit_board(), 380.0)
+        self.pair("route", board("路由说明", Page::Advanced, "追踪其他地址", Page::Advanced, route), "exits", self.exit_board(), 380.0)
     }
 
     pub(super) fn exit_board(&self) -> Element<'_, Message> {
@@ -258,6 +255,6 @@ impl Dashboard {
             body = body.push(record(column![title(node.name.as_str(), 14), node_tags(node, s.sampled_unix_ms),
                 caption(exit_label(node, s.sampled_unix_ms))].spacing(4)));
         }
-        board("出口核验", "节点测量", Page::Speed, body)
+        board("出口核验", Page::Advanced, "节点测量", Page::Speed, body)
     }
 }

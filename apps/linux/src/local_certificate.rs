@@ -1,4 +1,4 @@
-use super::{action, caption, heading, mono, panel, title, Message, Tone};
+use super::{action, caption, mono, panel, title, Message, Page, Tone};
 use cn_dataplane::mitm::manage_ca;
 use iced::{widget::{column, row}, Element, Task};
 use serde_json::{json, Value};
@@ -173,7 +173,7 @@ impl Manager {
     pub(super) fn view(&self) -> Element<'_, Message> {
         let event = |a| Message::Certificate(Event(self.revision, a));
         let mut body = column![
-            heading("LOCAL CERTIFICATE", "本机证书", 20),
+            Page::Mitm.heading("LOCAL CERTIFICATE", "本机证书", 20),
             caption("仅保存在本机。创建不会安装或启用证书；撤销不会移除系统或浏览器中的信任。"),
         ];
         let mut buttons = row![action("刷新状态", Tone::Panel,

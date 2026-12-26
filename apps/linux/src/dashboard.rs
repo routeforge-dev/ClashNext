@@ -6,7 +6,7 @@ use cn_client::RuntimeSnapshotV2;
 use cn_dataplane::runtime::ProxyRuntime;
 use cn_ir::edit::{clash_patch, clash_rules, EditError, RulePlan, EDIT_LIMIT};
 use cn_ir::model::RoutingMode;
-use iced::widget::{column, container, row, scrollable, text, text_editor, Column};
+use iced::widget::{column, container, row, scrollable, text_editor, Column};
 use iced::{Element, Font, Length, Size, Task};
 #[path = "dashboard_ui.rs"]
 mod ui;
@@ -23,7 +23,7 @@ mod requests;
 #[path = "health.rs"]
 mod health;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use ui::{action, caption, empty, figure, heading, input, panel, record, title, Tone, CJK};
+use ui::{action, caption, empty, figure, heading, input, panel, record, text, title, Tone, CJK};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
@@ -44,14 +44,9 @@ enum Page {
     Diagnostics,
 }
 
-const PAGES: [(Page, &str, &str); 6] = [
-    (Page::Status, "OVERVIEW", "首页"),
-    (Page::Routing, "ROUTING", "策略"),
-    (Page::Connections, "CONNECTIONS", "连接"),
-    (Page::Profile, "PROFILES", "配置"),
-    (Page::Advanced, "ADVANCED", "高级功能"),
-    (Page::Settings, "SETTINGS", "设置"),
-];
+// Keep the published numeric shortcuts independent of the visible rail order.
+const PAGES: [Page; 6] = [Page::Status, Page::Routing, Page::Connections,
+    Page::Profile, Page::Advanced, Page::Settings];
 type Source = (&'static str, Arc<Vec<u8>>);
 
 #[derive(Clone)]
@@ -699,6 +694,8 @@ impl DnsQuery {
 // The dashboard needs a live runtime. Offer only the relevant settings while
 // startup is blocked, then reopen through the normal profile and pin checks.
 struct LanRecovery {
+    appearance: Appearance,
+    dark: bool,
     source: Source,
     settings: dns::Settings,
     note: &'static str,
@@ -707,17 +704,25 @@ struct LanRecovery {
 }
 
 pub(crate) fn recover_lan(settings: dns::Settings, source: Source, dark: bool) -> iced::Result {
-    let dark = dark || Appearance::load() == Appearance::Dark;
+    let appearance = if dark { Appearance::Dark } else { Appearance::load() };
     iced::application("ClashNext / 运行覆写", LanRecovery::update, LanRecovery::view)
+        .font(desktop::DISPLAY_FONT)
+        .font(desktop::UI_FONT)
         .default_font(CJK)
         .window(iced::window::Settings {
             size: Size::new(600.0, 340.0),
             min_size: Some(Size::new(460.0, 300.0)),
             ..Default::default()
         })
-        .theme(move |_: &LanRecovery| ui::theme(dark))
+        .theme(|state: &LanRecovery| ui::theme(state.dark))
         .subscription(|_| subscriptions())
-        .run_with(move || (LanRecovery { source, settings, note: "", busy: false, preview: None }, Task::none()))
+        .run_with(move || {
+            let read_theme = if appearance == Appearance::System {
+                Task::perform(desktop::system_dark(), Message::SystemDark)
+            } else { Task::none() };
+            (LanRecovery { appearance, dark: appearance == Appearance::Dark, source, settings,
+                note: "", busy: false, preview: None }, read_theme)
+        })
 }
 
 impl LanRecovery {
@@ -725,7 +730,7 @@ impl LanRecovery {
         let (label, next) = if self.preview.is_some() { ("保存并重新启动", Message::DnsSave) }
             else { ("仅本机", Message::PreviewOverride) };
         let body = column![
-            heading("SETTINGS", "运行覆写", 24),
+            Page::Settings.heading("SETTINGS", "运行覆写", 24),
             panel(column![title("局域网访问 / 跟随订阅", 16), caption(dns::LAN_BLOCKED),
                 caption(if self.note.is_empty() { self.preview.as_deref().unwrap_or_default() } else { self.note }),
                 row![action(label, Tone::Primary, (!self.busy).then_some(next)),
@@ -740,6 +745,10 @@ impl LanRecovery {
             Message::Focus(true) => return iced::widget::focus_previous(),
             Message::Focus(false) => return iced::widget::focus_next(),
             Message::Quit => return iced::exit(),
+            Message::Feeds(feeds::Event::Focus(true)) if self.appearance == Appearance::System => {
+                return Task::perform(desktop::system_dark(), Message::SystemDark);
+            }
+            Message::SystemDark(dark) => self.dark = dark,
             Message::PreviewOverride | Message::DnsSave if !self.busy => {
                 let save = matches!(message, Message::DnsSave);
                 if save != self.preview.is_some() { return Task::none(); }
@@ -890,7 +899,8 @@ pub fn run(
 ) -> iced::Result {
     let size = Size::new(1160.0, 760.0);
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
-        .font(&include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"))[..])
+        .font(desktop::DISPLAY_FONT)
+        .font(desktop::UI_FONT)
         .default_font(CJK)
         .window(iced::window::Settings {
             size,
@@ -1227,7 +1237,7 @@ impl Dashboard {
                             iced::window::gain_focus(id),
                         ])
                     }));
-                    key.parse::<usize>().ok().and_then(|i| PAGES.get(i)).map(|p| p.0)
+                    key.parse::<usize>().ok().and_then(|i| PAGES.get(i)).copied()
                         .or_else(|| hub::tray_routes().find(|route| route.3 == key).map(|route| route.1))
                         .map(Message::Page)
                 }
@@ -2773,7 +2783,7 @@ impl Dashboard {
         let s = &self.sample;
         let ready = self.can_save_mode();
         let mut groups = column![
-            heading("ROUTING MODE", "路由模式", 20),
+            Page::Routing.heading("ROUTING MODE", "路由模式", 20),
             caption(format!("当前 / {}   已保存 / {}", s.mode, self.saved_mode())),
             caption(if self.tun.is_some() { "临时切换" } else { "保存并应用" }),
             self.mode_controls(false),
@@ -2793,7 +2803,7 @@ impl Dashboard {
             action("撤销", Tone::Panel, self.mode_undo.filter(|_| ready).map(Message::EditMode)),
         ].spacing(6));
         if !self.mode_note.is_empty() { groups = groups.push(caption(self.mode_note)); }
-        let tools = groups.push(heading("POLICY GROUPS", "策略组", 20));
+        let tools = groups.push(Page::Routing.heading("POLICY GROUPS", "策略组", 20));
         let mut groups = column![self.pin_actions(&self.pins, false)].spacing(10);
         if s.group_order.is_empty() {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
@@ -2877,7 +2887,7 @@ impl Dashboard {
         let can_test = group.map_or(!s.nodes.is_empty(), |g| g.all.iter().any(|m| self.member_node(m).is_some()));
         let probe_all = (can_probe && can_test).then_some(Message::Probe(None));
         let mut measurements = column![
-            heading("NODE MEASUREMENTS", "节点测量", 20),
+            Page::Nodes.heading("NODE MEASUREMENTS", "节点测量", 20),
             caption("测速地址（HTTP 或 HTTPS）"),
             ui::with_submit(
                 input("测速地址", &self.probe_url).on_input(Message::ProbeUrl),
@@ -2976,7 +2986,7 @@ impl Dashboard {
 
     fn live_connections(&self) -> Column<'_, Message> {
         let mut sessions = column![
-            heading("ACTIVE SESSIONS", "实时连接", 20),
+            Page::Connections.heading("ACTIVE SESSIONS", "实时连接", 20),
             caption("已有连接沿用建立时出口")
         ]
         .spacing(8);
@@ -3018,7 +3028,7 @@ impl Dashboard {
             ));
         }
         self.pair("sessions", panel(sessions), "route-details", panel(column![
-                heading("ROUTE DETAILS", "路由详情", 20),
+                Page::Advanced.heading("ROUTE DETAILS", "路由详情", 20),
                 if self.trace.is_empty() {
                     empty("选择活动连接以查看路由详情。")
                 } else {
@@ -3086,7 +3096,7 @@ impl Dashboard {
             }
             let download = (ready && !form.url.is_empty()).then(|| Message::ModulePreview(library.clone(), form.change));
             return column![
-                heading("REMOTE MODULE", "远程模块", 20),
+                Page::Rewrite.heading("REMOTE MODULE", "远程模块", 20),
                 caption(format!("{} │ {}", library.scope.label, form.change.label())),
                 caption(modules::REMOTE_URL_ERROR), url,
                 caption("完整替换参数，留空表示不设置参数。"), args,
@@ -3103,7 +3113,7 @@ impl Dashboard {
             if ready { url = url.on_input(|value| Message::RewriteInput(sync::Field(value))); }
             let summary = if check.pending.is_some() { "正在离线检查…" } else { check.summary.as_str() };
             return column![
-                heading("REWRITE", "重写检查", 20),
+                Page::Rewrite.heading("REWRITE", "重写检查", 20),
                 caption(format!("{} │ 仅已保存并启用的模块 │ 顺序靠后优先", library.scope.label)),
                 title("离线预览，未生效", 16),
                 caption("不发送请求，不读取映射文件，不授权 HTTPS 解密。"),
@@ -3111,7 +3121,7 @@ impl Dashboard {
                 row![action("返回模块库", Tone::Panel, ready.then_some(Message::ModuleCancel)),
                     action("重新检查", Tone::Panel, idle.then_some(Message::RewriteInspect)),
                     action("试匹配", Tone::Primary, test)].spacing(6),
-                record(text(summary).font(CJK).size(15)),
+                record(text(summary).size(15)),
             ].spacing(10);
         }
         let review = draft.review.as_ref();
@@ -3148,7 +3158,7 @@ impl Dashboard {
             list = list.push(record(item));
         }
         let mut body = column![
-            heading("MODULES", "本地模块", 20),
+            Page::Rewrite.heading("MODULES", "本地模块", 20),
             caption(format!("{scope} · {} · 顺序靠后优先 · 仅规则和 Hosts", library.scope.label)),
         ].spacing(8);
         if let Some(pending) = review {
@@ -3162,7 +3172,7 @@ impl Dashboard {
                     return body.push(caption("无法核对来源和摘要，请重新预览。"))
                         .push(action("返回模块库", Tone::Panel, ready.then_some(Message::ModuleCancel)));
                 };
-                body = body.push(record(text(summary).font(CJK).size(15)))
+                body = body.push(record(text(summary).size(15)))
                     .push(caption("确认时会再次下载。来源、内容、参数、模块库或配置变化后须重新预览。保存不会改变当前会话。"));
             }
         }
@@ -3183,7 +3193,7 @@ impl Dashboard {
             }
         } else {
             let mut args = input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &draft.arguments).secure(true);
-            let mut source = text_editor(&draft.content).height(94).font(CJK);
+            let mut source = text_editor(&draft.content).height(94).font(Font::MONOSPACE);
             if ready {
                 args = args.on_input(|value| Message::ModuleArguments(sync::Field(value)));
                 source = source.on_action(|edit| Message::ModuleInput(ModuleInput(edit)));
@@ -3222,7 +3232,7 @@ impl Dashboard {
         let position = if page.total == 0 { "0 / 0".into() } else { format!("{} / {}", index + 1, page.total) };
         let changed = !draft.history.is_empty() && page.bytes != self.edit_base().1;
         column![
-            heading("RULES", "规则列表", 20),
+            Page::Rules.heading("RULES", "规则列表", 20),
             row![action("上一页", Tone::Panel, send(empty && page.offset > 0, RuleAction::Page(page.offset.saturating_sub(32)))),
                 action("下一页", Tone::Panel, page.next.and_then(|n| send(empty, RuleAction::Page(n)))),
                 caption(format!("{position} · {scope}"))].spacing(8).align_y(iced::Alignment::Center),
@@ -3252,7 +3262,7 @@ impl Dashboard {
         let revoke = live.status.as_ref().filter(|s| s.enabled && !self.reading)
             .map(|s| Message::SessionRevoke(s.generation));
         let mut body = column![
-            heading("SESSION REWRITE", state, 20),
+            Page::Rewrite.heading("SESSION REWRITE", state, 20),
             caption(format!("{} │ 仅本机 Mixed 端口的明文 HTTP/1.x", self.pins.scope.label)),
             caption("仅限自有或获授权的流量。不解密 HTTPS，不处理增强模式流量，不读取映射文件。"),
         ];
@@ -3323,7 +3333,7 @@ impl Dashboard {
                     ready.then_some(Message::PickField(i))));
             }
             return column![
-                heading("PROFILE FIELDS", "配置副本 · 字段", 20),
+                Page::Profile.heading("PROFILE FIELDS", "配置副本 · 字段", 20),
                 row![action("上一页", Tone::Panel, (ready && *offset > 0).then(|| Message::LoadFields(offset.saturating_sub(32)))),
                     caption(format!("{}–{} / {}", offset + 1, offset + page.fields.len(), page.total)),
                     action("下一页", Tone::Panel, page.next.filter(|_| ready).map(Message::LoadFields))].spacing(8),
@@ -3335,7 +3345,7 @@ impl Dashboard {
         }
         if let Some(Draft::Setting(_, _)) = &self.draft {
             return column![
-                heading("PROFILE SETTINGS", "配置副本 · 通用设置", 20),
+                Page::Profile.heading("PROFILE SETTINGS", "配置副本 · 通用设置", 20),
                 self.draft_settings(),
                 self.draft_actions(None),
                 caption(if self.reading { "处理中…" } else { scope }),
@@ -3344,10 +3354,10 @@ impl Dashboard {
         }
         if let Some(Draft::Source { content, .. }) = &self.draft {
             return column![
-                heading("SOURCE", "编辑本次配置副本", 20),
+                Page::Profile.heading("SOURCE", "编辑本次配置副本", 20),
                 self.draft_actions(Some(true)),
                 caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 · 256 KiB · {scope}") }),
-                text_editor(content).height(300).font(CJK).on_action(Message::Edit),
+                text_editor(content).height(300).font(Font::MONOSPACE).on_action(Message::Edit),
                 mono(&self.profile_report),
             ].spacing(12);
         }
@@ -3356,7 +3366,7 @@ impl Dashboard {
         let preview = (choose && ready).then_some(Message::Review);
         column![
             panel(column![
-                heading("LOCAL PROFILE", "本地配置", 20),
+                Page::Profile.heading("LOCAL PROFILE", "本地配置", 20),
                 row![
                     action(
                         if self.feeds.active(&self.pins) { "订阅原文受保护" } else if !self.offline() { "断开后可编辑" }
@@ -3414,7 +3424,7 @@ impl Dashboard {
                 .spacing(8),
             ]),
             panel(column![
-                heading("PREVIEW", "配置差异", 20),
+                Page::Profile.heading("PREVIEW", "配置差异", 20),
                 column![].push_maybe(self.preview.as_ref().map(|review| self.pin_actions(&review.pins, true))),
                 column![].push_maybe(self.preview.as_ref().map(|_| {
                     action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit))
@@ -3445,7 +3455,7 @@ impl Dashboard {
         let t = &self.sample.takeover;
         let scope = if t.tun_active { "增强模式" } else if self.tun.is_some() { "增强模式连接中" } else { "本地运行时" };
         panel(column![
-            heading("DNS / FAKE-IP", "DNS 查询与 Fake-IP", 20),
+            Page::Dns.heading("DNS / FAKE-IP", "DNS 查询与 Fake-IP", 20),
             caption(format!("{scope} / DNS {} / 嗅探 {}", enabled(t.dns_enabled), enabled(t.sniff_enabled))),
             row![choice("A", "A"), choice("AAAA", "AAAA"), choice("Fake-IP 反查", "reverse")].spacing(8),
             row![
@@ -3474,7 +3484,7 @@ impl Dashboard {
         let trace = (!self.target.is_empty()).then_some(Message::Trace(None));
         column![
             panel(column![
-                heading("ROUTE SIMULATION", "路由模拟", 20),
+                Page::Advanced.heading("ROUTE SIMULATION", "路由模拟", 20),
                 caption("域名或 IP"),
                 ui::with_submit(
                     input("域名或 IP", &self.target).on_input(Message::Target),
@@ -3498,7 +3508,7 @@ impl Dashboard {
     fn doctor_panel(&self) -> Element<'_, Message> {
         let check = (!self.checking && !self.path.is_empty()).then_some(Message::Doctor);
         panel(column![
-                heading("PROFILE CHECK", "配置体检", 20),
+                Page::Diagnostics.heading("PROFILE CHECK", "配置体检", 20),
                 caption("本地配置文件路径"),
                 ui::with_submit(
                     {
@@ -3733,7 +3743,7 @@ impl Dashboard {
             self.preference_panel(),
             self.certificate.view(),
             panel(column![
-                heading("SAVED SELECTIONS", "策略组手选", 20),
+                Page::Routing.heading("SAVED SELECTIONS", "策略组手选", 20),
                 self.pin_actions(&self.pins, false),
                 action("查看策略组", Tone::Panel, Some(Message::Page(Page::Routing))),
             ]),
@@ -4094,7 +4104,7 @@ fn subscriptions() -> iced::Subscription<Message> {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|i| PAGES.get(i))
-                .map(|(page, _, _)| Message::Page(*page)),
+                .copied().map(Message::Page),
             _ => None,
         }),
     ])

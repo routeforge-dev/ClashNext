@@ -10,15 +10,24 @@ import threading
 
 import gi
 
-# The embedded Saira font is private to this process. Only the standalone
-# binary needs to provide a temporary icon path to the desktop menu host.
-icon_name, font_size, icon_size = sys.argv[1:]
-font = tempfile.TemporaryFile()
-font.write(sys.stdin.buffer.read(int(font_size)))
-font.flush()
+# Both bundled faces stay private to this process. Keep their file descriptors
+# alive for Pango without installing either font in the user's collection.
+icon_name, display_size, ui_size, icon_size = sys.argv[1:]
 fontconfig = ctypes.CDLL('libfontconfig.so.1')
 fontconfig.FcConfigAppFontAddFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-fontconfig.FcConfigAppFontAddFile(None, os.fsencode(f'/proc/self/fd/{font.fileno()}'))
+fonts = []
+for length in (display_size, ui_size):
+    font = tempfile.TemporaryFile()
+    remaining = int(length)
+    while remaining:
+        chunk = sys.stdin.buffer.read(min(remaining, 65536))
+        if not chunk:
+            sys.exit('Incomplete tray font')
+        remaining -= font.write(chunk)
+    font.flush()
+    if not fontconfig.FcConfigAppFontAddFile(None, os.fsencode(f'/proc/self/fd/{font.fileno()}')):
+        sys.exit('Could not load tray font')
+    fonts.append(font)
 if not icon_name:
     icon = tempfile.NamedTemporaryFile(prefix='clashnext-', suffix='.png')
     icon.write(sys.stdin.buffer.read(int(icon_size)))
@@ -46,14 +55,23 @@ colors = (('#1a9a9f', '#d2367a', '#d9701a', '#3e7bfa', '#2e9e68', '#8457f0', '#a
           ('#2ec4c9', '#e64a8c', '#ff8a2a', '#5a8cff', '#5bd69a', '#9b6bff', '#c9a86a', '#7d8a99'))
 style = Gtk.CssProvider()
 style.load_from_data(b'''
-#quick { background: #f6f5f0; color: #1e2027; font-family: Saira, "Noto Sans CJK SC", sans-serif; }
+#quick { background: #f6f5f0; color: #1e2027; font-family: HYTangMeiRen, "HYTangMeiRen 55W", "Noto Sans CJK SC", sans-serif; }
 #quick.dark { background: #15161c; color: #ecedef; }
 #quick viewport, #quick scrolledwindow { background: transparent; color: inherit; }
 #quick label { color: inherit; }
 #quick #command, #quick .rate { background: #33353d; color: #ecedef; font-weight: bold; }
 #quick.dark #command, #quick.dark .rate { background-color: #2c2f3b; }
 #quick #command { padding: 10px 14px; }
-#quick .heading { font-weight: bold; letter-spacing: 1px; }
+#quick .heading, #quick .figure { font-family: Saira, HYTangMeiRen, "HYTangMeiRen 55W", "Noto Sans CJK SC", sans-serif; }
+#quick .heading { font-weight: bold; letter-spacing: 1px; color: #006c71; }
+#quick.dark .heading { color: #56d5d8; }
+#quick #command .heading { color: #ecedef; }
+#quick .heading.policy { color: #2256ae; }
+#quick.dark .heading.policy { color: #90b5ff; }
+#quick .upload { color: #954409; }
+#quick .download { color: #006c71; }
+#quick.dark .upload, #quick .rate.upload { color: #ffaa65; }
+#quick.dark .download, #quick .rate.download { color: #56d5d8; }
 #quick .note { color: #5e5a60; font-size: 0.93em; }
 #quick.dark .note { color: #a9adb8; }
 #quick .rate { border: 1px solid #cfd0d4; border-radius: 30px; padding: 6px 10px;
@@ -188,9 +206,10 @@ connection = reading(controls, kind='note')
 flow = add(controls, Gtk.Box(spacing=8, homogeneous=True))
 flow.set_name('flow')
 rates = []
-for title in ('↑ 上传', '↓ 下载'):
+for title, direction in (('↑ 上传', 'upload'), ('↓ 下载', 'download')):
     capsule = add(flow, Gtk.Box(spacing=6), True)
     mark(capsule, 'rate')
+    mark(capsule, direction)
     reading(capsule, title)
     value = reading(capsule, '未采样', 'figure', True)
     value.set_xalign(1)
@@ -200,8 +219,11 @@ share = add(controls, Gtk.ProgressBar())
 share.get_accessible().set_name('上传占今日流量的比例')
 day_row = add(controls, Gtk.Box(spacing=8, homogeneous=True))
 day_values = [reading(day_row, expand=True) for _ in rates]
+mark(day_values[0], 'upload')
+mark(day_values[1], 'download')
 add(controls, Gtk.Separator())
 routing = reading(controls, '// ROUTING   路由模式', 'heading')
+mark(routing, 'policy')
 buttons(controls, modes, True).get_accessible().set_name('路由模式')
 save_row = buttons(controls, save_modes)
 buttons(controls, mode_actions)
@@ -209,7 +231,7 @@ mode_status = reading(controls, kind='note')
 mode_status.get_accessible().set_role(Atk.Role.STATUSBAR)
 add(controls, Gtk.Separator())
 policy_head = add(controls, Gtk.Box(spacing=6))
-reading(policy_head, '// POLICY   当前选择', 'heading', True)
+mark(reading(policy_head, '// POLICY   当前选择', 'heading', True), 'policy')
 buttons(policy_head, [('查看策略', 'POLICIES')])
 policies = [reading(controls) for _ in range(3)]
 for label in policies:

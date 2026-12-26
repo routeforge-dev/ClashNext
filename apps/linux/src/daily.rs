@@ -138,7 +138,7 @@ fn distribution<'a>(day: &'a DailyTraffic, now: u64, show_dial: bool) -> Column<
     body = body.push(title(format!("合计  {}", bytes(sum)), 16));
     let nodes = ranked(day, Group::Node);
     let peak = nodes.first().map_or(0, |n| n.1);
-    body = body.push(title(if show_dial { "按节点 │ 今日流量前五" } else { "按节点" }, 15));
+    body = body.push(Page::Nodes.tint(title(if show_dial { "按节点 │ 今日流量前五" } else { "按节点" }, 15)));
     for (name, amount) in nodes.into_iter().take(if show_dial { 5 } else { usize::MAX }) {
         let name = name.unwrap_or("节点未确认");
         body = body.push(row![text(name).size(14).width(Length::Fill),
@@ -164,9 +164,9 @@ impl Dashboard {
         let sum = total(day);
         let mut split = row![title(format!("今日 {}", bytes(sum)), 20)].spacing(12).align_y(Center);
         if sum > 0 { split = split.push(meter(day.uploaded, sum, 3, Some(0))); }
-        split = split.push(swatch(3)).push(text(format!("上传 {}", bytes(day.uploaded))).size(14))
-            .push(swatch(0)).push(text(format!("下载 {}", bytes(day.downloaded))).size(14));
-        let mut route_table = column![title("按出口", 18), caption("今日 │ 实际节点 / 来自策略 / 实测出口 / 流量")];
+        split = split.push(swatch(3)).push(ui::upload(text(format!("上传 {}", bytes(day.uploaded))).size(14)))
+            .push(swatch(0)).push(ui::download(text(format!("下载 {}", bytes(day.downloaded))).size(14)));
+        let mut route_table = column![Page::Advanced.tint(title("按出口", 18)), caption("今日 │ 实际节点 / 来自策略 / 实测出口 / 流量")];
         for route in &day.routes {
             let size = route.uploaded.saturating_add(route.downloaded);
             if size == 0 { continue; }
@@ -179,7 +179,7 @@ impl Dashboard {
                 display(bytes(size), 15), caption(format!("{:.1}%", size as f64 * 100.0 / sum as f64))].spacing(8).align_y(Center)));
         }
         route_table = route_table.push(title(format!("合计  {}", bytes(sum)), 16));
-        let left = panel(column![title("按策略", 18), distribution(day, now, false)]);
+        let left = panel(column![Page::Routing.tint(title("按策略", 18)), distribution(day, now, false)]);
         let height = (self.viewport.height - 196.0).min(300.0 + 58.0 * day.routes.len() as f32);
         column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now),
             self.pair("distribution", left, "egress", panel(route_table), height), self.flow()].spacing(16)

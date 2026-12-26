@@ -175,14 +175,15 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as target:
     print('Lossy pending overrides: GUI and headless startup preserved the reason, source and settings.')
 PY
 
-# Capture just the application's mapped X11 window, checking rendered content
-# and the two exact design colors so an empty or stalled surface fails the gate.
+# No supplied profile or persisted state: exercise the real built-in policy,
+# not the service YAML installed for the headless checks above.
 for theme in light dark; do
   args=()
   [[ $theme == light ]] || args+=(--dark)
-  "$binary" "${args[@]}" &
+  home=$(mktemp -d)
+  XDG_CONFIG_HOME="$home/config" XDG_STATE_HOME="$home/state" "$binary" "${args[@]}" &
   pid=$!
-  trap 'kill "$pid" 2>/dev/null || true' EXIT
+  trap 'kill "$pid" 2>/dev/null || true; rm -rf "$home"' EXIT
   # X11 may destroy a transient window during enumeration or before import.
   # Always locate the current mapped window of this process, not a stale XID.
   deadline=$((SECONDS + 40))
@@ -248,9 +249,11 @@ PY
     fi
     sleep .25
   done
+  /usr/bin/python3 ci/overview.py "$window" "$out" "$theme"
   kill "$pid"
   wait "$pid" || [[ $? == 143 ]]
   trap - EXIT
+  rm -rf "$home"
 done
 
 # Keep the empty-state gates above. Independently exercise both palettes with

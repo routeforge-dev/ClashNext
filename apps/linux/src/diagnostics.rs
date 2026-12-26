@@ -113,7 +113,7 @@ impl Dashboard {
             }
         }
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-        let mut body = column![title("时间线", 18), caption("运行事件与当前连接 │ 本地时间，最新在前")];
+        let mut body = column![Page::Diagnostics.tint(title("时间线", 18)), caption("运行事件与当前连接 │ 本地时间，最新在前")];
         if entries.is_empty() { body = body.push(empty("当前没有运行事件。")); }
         for (time, kind, slot, detail) in entries {
             body = body.push(record(row![figure(daily::clock(time)), swatch(slot), title(kind, 14),
@@ -150,7 +150,7 @@ impl Dashboard {
             caption(format!("采样 {} │ {}", daily::clock(self.sample.sampled_unix_ms), self.takeover_scope()))]
             .spacing(8).align_y(Center), caption("报告仅含检查状态和线路统计，保存到主目录。")].spacing(6);
         if !self.diagnostic_note.is_empty() { tools = tools.push(caption(&self.diagnostic_note)); }
-        let mut checks = column![title(format!("检查结果 │ {alerts} 项需要看一眼 │ {missing} 项未测试"), 18)];
+        let mut checks = column![Page::Diagnostics.tint(title(format!("检查结果 │ {alerts} 项需要看一眼 │ {missing} 项未测试"), 18))];
         let cols = if self.wide() { 3 } else { 1 };
         for group in results.chunks(cols) {
             let mut line = row![].spacing(18);

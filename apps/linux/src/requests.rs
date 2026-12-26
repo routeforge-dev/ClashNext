@@ -1,5 +1,5 @@
 //! Ephemeral view of the running listener OR the current TUN socket, never both.
-use super::{action, caption, empty, heading, panel, record, title, Dashboard, Message, Tone};
+use super::{action, caption, empty, panel, record, title, Dashboard, Message, Page, Tone};
 use crate::tun_client;
 use cn_client::{ConnectionSnapshotV2 as Live, RequestSnapshotV2 as Request, RuntimeSnapshotV2};
 use iced::widget::{column, row, Column};
@@ -377,7 +377,7 @@ impl Dashboard {
         }
         if !state.shown { return page.push(self.live_connections()); }
         let scope = if self.tun.is_some() { "增强模式" } else { "本机 Mixed 端口" };
-        let mut body = column![heading("RECENT REQUESTS", "最近请求", 20),
+        let mut body = column![Page::Connections.heading("RECENT REQUESTS", "最近请求", 20),
             caption(format!("{scope}  /  仅本次会话  /  内存中最多保留 64 条，最新在前。"))];
         if !state.note.is_empty() { body = body.push(caption(state.note)); }
         if state.pending.is_some() {

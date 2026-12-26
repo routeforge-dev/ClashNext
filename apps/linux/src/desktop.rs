@@ -127,6 +127,9 @@ impl Drop for TakeoverInbox {
     }
 }
 
+pub const DISPLAY_FONT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"));
+pub const UI_FONT: &[u8] = include_bytes!("../../shared/fonts/HYTangMeiRen55W.ttf");
+
 pub struct Tray {
     pub actions: Receiver<String>,
     status: SyncSender<String>,
@@ -142,11 +145,11 @@ impl Tray {
             let icon = std::env::current_exe().ok()
                 .map(|path| path.with_file_name("clashnext.png")).filter(|path| path.is_file());
             let png: &[u8] = if icon.is_some() { &[] } else { include_bytes!("../clashnext.png") };
-            let font = include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"));
             let Ok(mut child) = Command::new("/usr/bin/python3")
                 .args(["-I", "-u", "-c", include_str!("tray.py")])
                 .arg(icon.unwrap_or_default())
-                .arg(font.len().to_string())
+                .arg(DISPLAY_FONT.len().to_string())
+                .arg(UI_FONT.len().to_string())
                 .arg(png.len().to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -157,7 +160,9 @@ impl Tray {
             let mut input = child.stdin.take().unwrap();
             let output = child.stdout.take().unwrap();
             thread::spawn(move || {
-                if input.write_all(font).and_then(|_| input.write_all(png)).is_err() { return; }
+                for asset in [DISPLAY_FONT, UI_FONT, png] {
+                    if input.write_all(asset).is_err() { return; }
+                }
                 for line in lines {
                     if writeln!(input, "{line}").is_err() {
                         break;

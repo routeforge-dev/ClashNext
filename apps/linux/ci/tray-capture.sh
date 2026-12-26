@@ -131,11 +131,16 @@ check_panel() {
   /usr/bin/python3 - "$1" "$2" <<'PY'
 from PIL import Image
 import sys
-colors = set(Image.open(sys.argv[1]).convert('RGB').getdata())
+panel = Image.open(sys.argv[1]).convert('RGB')
+colors = set(panel.getdata())
 expected = {'light': ['f6f5f0', '33353d', 'e5df19', '3e7bfa', '1a9a9f'],
             'dark': ['15161c', '2c2f3b', 'd6d119', '5a8cff', '2ec4c9']}
 for color in expected[sys.argv[2]]:
     assert tuple(bytes.fromhex(color)) in colors, f'Missing {color} in {sys.argv[1]}'
+for index, ink in enumerate(('ffaa65', '56d5d8')):
+    x = panel.width // 2
+    capsule = panel.crop((index*x, 60, (index+1)*x, 150))
+    assert tuple(bytes.fromhex(ink)) in set(capsule.getdata()), f'Missing {ink} rate in {sys.argv[1]}'
 PY
 }
 check_panel "$work/quick.png" light
