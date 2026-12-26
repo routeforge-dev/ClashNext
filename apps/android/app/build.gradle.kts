@@ -6,6 +6,29 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
 }
 
+// AAPT requires lowercase resource names. Keep the licensed source shared by all
+// clients; only the variant's generated resources contain the Android spelling.
+abstract class PrepareUiFont : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val resources: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        source.get().asFile.copyTo(resources.file("font/hytangmeiren55w.ttf").get().asFile, overwrite = true)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val font = tasks.register<PrepareUiFont>("prepare${variant.name.replaceFirstChar { it.uppercaseChar() }}UiFont") {
+        source.set(layout.projectDirectory.file("../../shared/fonts/HYTangMeiRen55W.ttf"))
+    }
+    variant.sources.res?.addGeneratedSourceDirectory(font, PrepareUiFont::resources)
+}
+
 android {
     namespace = "zone.routeforge.clashnext.android"
     compileSdk = 35

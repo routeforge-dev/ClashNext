@@ -73,7 +73,12 @@ def check_project():
     assert all(f'this.active = {index};' in ui for index in ('1', '2', 'this.profileTab'))
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']
-    colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui))
+    # PR validation runs before the shared face is staged into the HAP module.
+    # A missing asset or a Git LFS pointer must not silently fall back to system UI.
+    for face in (ROOT.parent / 'shared/fonts/HYTangMeiRen55W.ttf', MAIN / 'resources/rawfile/Saira.ttf'):
+        with face.open('rb') as stream:
+            assert stream.read(4) in (b'\x00\x01\x00\x00', b'OTTO', b'true'), f'Invalid font: {face.name}'
+    colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui + card_source))
     for variant in ('base', 'dark'):
         palette = load(MAIN / f'resources/{variant}/element/color.json')['color']
         assert colors <= {item['name'] for item in palette}

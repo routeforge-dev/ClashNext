@@ -103,21 +103,21 @@ private fun lineSeries(kind: String?) = when (kind) {
 }
 
 @Composable internal fun NodeDetails(node: JSONObject, sample: Long?) {
-    Text("01 / 节点", style = EyebrowStyle)
+    PairedLabel("01", "节点", TitleInk.Nodes)
     NodeTags(node)
     Reading("活动连接 ${node.field("active_connections")} │ UDP ${if (node.optBoolean("udp")) "支持" else "不支持"}")
-    Text("02 / 延迟与稳定性", style = EyebrowStyle)
+    PairedLabel("02", "延迟与稳定性", TitleInk.Nodes)
     Reading("握手 RTT ${node.latency("handshake_rtt_ms")} │ 端到端 RTT ${node.latency("probe_rtt_ms")}")
     Reading("最近 ${node.latency("last_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
     Reading(node.reliability())
     Reading("成功率按实际连接加权，掉线按意外断开的次数计。")
-    Text("03 / 最近记录", style = EyebrowStyle)
+    PairedLabel("03", "最近记录", TitleInk.Nodes)
     val sampled = node.countValue("last_sample_unix_ms")
     Reading(if (sampled == null) "未采样" else "${clock(sampled)} │ 成功 ${node.field("success_count")} │ 失败 ${node.field("failure_count")}")
     if (!node.isNull("last_error")) Reading("最近错误 / ${node.field("last_error")}")
-    Text("04 / 出口核验", style = EyebrowStyle)
+    PairedLabel("04", "出口核验", TitleInk.Trace)
     Reading(node.exitLabel(sample))
-    Text("05 / 网络路径", style = EyebrowStyle)
+    PairedLabel("05", "网络路径", TitleInk.Trace)
     Reading(node.pathSummary())
     val path = node.optJSONObject("path") ?: return
     val segments = path.optJSONArray("segments")?.objects().orEmpty()

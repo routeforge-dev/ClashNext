@@ -91,7 +91,9 @@ import org.json.JSONObject
             Text(buildAnnotatedString {
                 append(number)
                 if (' ' in value) withStyle(SpanStyle(fontSize = body)) { append(" ${value.substringAfter(' ')}") }
-            }, style = FigureStyle.copy(fontSize = figure, lineHeight = figure * 1.18f), maxLines = 1)
+            }, style = if (total == null || total == 0L) MaterialTheme.typography.titleMedium.copy(
+                fontSize = figure, lineHeight = figure * 1.25f, fontWeight = FontWeight.Bold)
+            else FigureStyle.copy(fontSize = figure, lineHeight = figure * 1.18f), maxLines = 1)
             Text(sub, color = colors.onSurfaceVariant, fontSize = body, lineHeight = body * 1.3f)
         }
     }
@@ -171,7 +173,10 @@ import org.json.JSONObject
         }
     }
     val bytes = daily.bytes
-    Text("今日 ${byteLabel(bytes.total)}", style = FigureStyle)
+    Text(buildAnnotatedString {
+        append("今日 ")
+        withStyle(FigureStyle.toSpanStyle()) { append(byteLabel(bytes.total)) }
+    }, style = MaterialTheme.typography.titleMedium)
     Canvas(Modifier.fillMaxWidth().height(12.dp)) {
         drawRect(if (bytes.total > 0) teal else colors.surfaceVariant)
         if (bytes.up > 0) drawRect(steel, size = Size(size.width * (bytes.up.toDouble() / bytes.total).toFloat(), size.height))
@@ -198,7 +203,7 @@ import org.json.JSONObject
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
         Column(Modifier.widthIn(max = 536.dp).fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("// TRAFFIC", Modifier.weight(1f), style = EyebrowStyle)
+                Text("// TRAFFIC", Modifier.weight(1f), style = EyebrowStyle, color = TitleInk.Requests.color)
                 Pill("关闭流量详情", small = true, onClick = dismiss)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -207,10 +212,10 @@ import org.json.JSONObject
                     if (snapshot.capabilities.trafficHistory) TrafficHistory(daily)
                     else Reading("今日 ${byteLabel(total)} / 上传 ${byteLabel(daily.bytes.up)} / 下载 ${byteLabel(daily.bytes.down)}")
                 }
-                Panel("今日按策略", "POLICY") {
+                Panel("今日按策略", "POLICY", TitleInk.Policies) {
                     ShareDial(Modifier.size(172.dp).align(Alignment.CenterHorizontally), "流量", byteLabel(total), "今日，按字节", total, daily.policies, selectedPolicy)
                     ShareLegend(daily.window, "按字节计，上传加下载", total, daily.policies, selectedPolicy) { policy = it?.label }
-                    Text("按节点", fontWeight = FontWeight.Bold)
+                    Text("按节点", color = TitleInk.Nodes.color, fontWeight = FontWeight.Bold)
                     Reading("今日流量最多的 ${minOf(5, daily.nodes.size)} 个 / 分母 $total B")
                     for (node in daily.nodes.take(5)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -222,7 +227,7 @@ import org.json.JSONObject
                         }
                     }
                 }
-                Panel("今日按出口", "MEASURED EXITS") {
+                Panel("今日按出口", "MEASURED EXITS", TitleInk.Trace) {
                     ShareDial(Modifier.size(190.dp).align(Alignment.CenterHorizontally), "实测出口", "${daily.exits.count { !it.unconfirmed }} 个地区",
                         if (verified == null) "核验未采样" else "已核验 $verified / ${nodes?.length()}", total, daily.exits, selectedExit)
                     ShareLegend(daily.window, "按字节计；没有实测出口的流量计入“出口未确认”", total, daily.exits, selectedExit) { exit = it?.label }

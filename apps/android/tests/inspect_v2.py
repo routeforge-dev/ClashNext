@@ -1,5 +1,6 @@
 """Run from the repository root with the debug APKs and a disposable API 35 emulator."""
 import ast
+import hashlib
 import io
 import json
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from zipfile import ZipFile
 
 from PIL import Image
 
@@ -16,7 +18,61 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / '.github/scripts'))
 import android_inspect as fixture
 
 
-def capture(name, dark, publish=True):
+SYSTEM_CONTROLS = Path('system-controls')
+
+
+def check_home_ink(frame, nodes, name, dark, density):
+    tiles = ('策略组', '活跃连接', '规则', '今日 DNS', '节点', '订阅')
+    inks = ('90B5FF', '56D5D8', 'FFAA65', 'FF85B7', '78DEAD', 'BEA3FF') if dark else (
+        '2256AE', '006C71', '954409', '9E2058', '176843', '633DA9')
+
+    def bounds(node):
+        return tuple(map(int, re.findall(r'\d+', node.get('bounds'))))
+
+    def pixels(box, color):
+        crop = frame.crop(box)
+        rgb = tuple(bytes.fromhex(color))
+        return next((n for n, pixel in crop.getcolors(crop.width * crop.height) if pixel == rgb), 0)
+
+    def expect(box, color, subject):
+        if pixels(box, color) < 12:
+            raise RuntimeError(f'Missing {color} foreground on {subject} in {name}: {box}')
+
+    for tile, color in zip(tiles, inks):
+        node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
+        left, top, right, bottom = bounds(node)
+        # Split the icon, Latin caption, Chinese title and reading. A colored icon alone,
+        # or a matching series stripe at the bottom, must not satisfy a text assertion.
+        x = left + round(28 * density)
+        y = (top + bottom) // 2 - round(3 * density)
+        end = bottom - round(4 * density)
+        expect((left, top, x, end), color, tile + ' icon')
+        expect((x, top, right, y), color, tile + ' caption')
+        expect((x, y, right, end), color, tile + ' title')
+        if pixels((right - round(20 * density), top, right, end), color):
+            raise RuntimeError(f'Category color leaked into {tile} reading in {name}')
+
+    for tab, color in [('首页', '161616'), ('策略', inks[0]), ('请求', inks[1]), ('配置', inks[5])]:
+        node = next(n for n in nodes if fixture.label(n) == tab)
+        left, top, right, bottom = bounds(node)
+        inset = round(5 * density)
+        middle = (top + bottom) // 2
+        expect((left + inset, top + inset, right - inset, middle), color, tab + ' navigation icon')
+        expect((left + inset, middle, right - inset, bottom - inset), color, tab + ' navigation title')
+        if tab == '首页':
+            expect((left, top, right, bottom), 'D6D119' if dark else 'E5DF19', 'selected tab')
+
+    eyebrow = next(n for n in nodes if fixture.label(n).startswith('// PORTABLE TERMINAL'))
+    expect(bounds(eyebrow), inks[1], 'terminal caption')
+    if not name.startswith('home-empty-'):
+        rate = next(n for n in nodes if fixture.label(n).startswith('↑ ') and 'B/s' in fixture.label(n))
+        expect(bounds(rate), inks[2], 'upload')
+        expect(bounds(rate), inks[1], 'download')
+        address = next(n for n in nodes if fixture.label(n).startswith('TUN · '))
+        expect(bounds(address), 'E0BE82' if dark else '795818', 'interface addresses')
+
+
+def capture(name, dark, output=fixture.OUTPUT, density=2.25):
     colors = [(21, 22, 28), (29, 31, 39)] if dark else [(246, 245, 240), (255, 255, 255)]
     if name.startswith('home-'):
         colors.append((214, 209, 25) if dark else (229, 223, 25))
@@ -26,6 +82,8 @@ def capture(name, dark, publish=True):
             frame = image.convert('RGB')
             histogram = {rgb: count for count, rgb in frame.getcolors(image.width * image.height)}
         if all(histogram.get(rgb, 0) > 10000 for rgb in colors):
+            output.mkdir(exist_ok=True)
+            (output / f'{name}.png').write_bytes(png)
             if name.startswith('home-'):
                 # The command strip and each of the six data underlines must be on the first screen.
                 series = ('5A8CFF', '2EC4C9', 'C9A86A', 'E64A8C', 'FF8A2A', '9B6BFF') if dark else (
@@ -44,9 +102,7 @@ def capture(name, dark, publish=True):
                     pixels = {rgb: count for count, rgb in strip.getcolors(strip.width * strip.height)}
                     if pixels.get(tuple(bytes.fromhex(color)), 0) < (right - left) * 3:
                         raise RuntimeError(f'Missing {color} underline on {tile} in {name}')
-            if publish:
-                fixture.OUTPUT.mkdir(exist_ok=True)
-                (fixture.OUTPUT / f'{name}.png').write_bytes(png)
+                check_home_ink(frame, nodes, name, dark, density)
             return
         time.sleep(.5)
     raise RuntimeError(f'Missing v4 surfaces for {name}')
@@ -74,7 +130,7 @@ def exercise_live_tile():
     # order through the host; writing the legacy secure setting can be ignored.
     adb = fixture.adb
     component = fixture.PACKAGE + '/' + fixture.NAMESPACE + '.ConnectionTileService'
-    evidence = Path('system-controls')
+    evidence = SYSTEM_CONTROLS
     evidence.mkdir(exist_ok=True)
 
     def open_tile(action, reading):
@@ -147,7 +203,7 @@ def exercise_launcher_widget():
                        fixture.label(n).lower() in ('add', 'add to home screen', 'add automatically'),
                        'launcher pin confirmation')
     fixture.tap(add)
-    evidence = Path('system-controls')
+    evidence = SYSTEM_CONTROLS
     evidence.mkdir(exist_ok=True)
     try:
         home = launcher_action('offline launcher widget', ('ClashNext，未连接，打开首页',))
@@ -670,11 +726,14 @@ def check_phone_home(connected):
     mark, dial = box('便携终端'), box('流量 / ')
     switch = box(action)
     if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] + mark[3] - dial[1] - dial[3]) <= 2
-            and 340 <= mark[2] - mark[0] <= 344 and 385 <= dial[2] - dial[0] <= 389
-            and switch[0] >= 540 and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
+            and mark[0] == box('策略组 / ')[0] and dial[2] == box('活跃连接 / ')[2]
+            and 412 <= mark[2] - mark[0] <= 416 and 439 <= dial[2] - dial[0] <= 443
+            and switch[0] == dial[0] and switch[2] == dial[2] and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
         raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
     if not connected and '流量 / 未采样 / 今日，按字节' not in labels:
         raise RuntimeError('Offline dial should stay present without implying a sample')
+    if ('TUN · 192.0.2.2 / 2001:2:0:1::2' in labels) != connected:
+        raise RuntimeError('Only the established VPN should display its interface addresses')
     if connected and not any(label.startswith('今日策略流量') and '↑' in label and '↓' in label for label in labels):
         raise RuntimeError('Connected home should report both directions from the daily snapshot')
     bottom = switch[3]
@@ -722,7 +781,7 @@ def exercise_breakpoint():
         fixture.adb('shell', 'wm', 'density', '320')
         check_home_width(899)
         check_home_width(900)
-        capture('home-wide-live-dark', True)
+        capture('home-wide-live-dark', True, density=2)
         fixture.click('策略组 / 3')
         fixture.app('路由模式 · rule')
         fixture.click('首页')
@@ -732,14 +791,45 @@ def exercise_breakpoint():
         fixture.adb('shell', 'wm', 'density', '360')
 
 
+def exercise_empty_home():
+    # Before instrumentation creates the subscription library: no profile, traffic or sample routes.
+    adb = fixture.adb
+    adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
+    for theme, dark in [('dark', True), ('light', False)]:
+        adb('shell', 'cmd', 'uimode', 'night', 'yes' if dark else 'no')
+        fixture.app('还没有配置，先导入一个才能连接。')
+        fixture.app('订阅 / 0')
+        check_phone_home(False)
+        nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
+        labels = {fixture.label(n) for n in nodes}
+        if any(tile + ' / 未采样' not in labels for tile in ('策略组', '活跃连接', '规则', '今日 DNS', '节点')):
+            raise RuntimeError('Missing samples must not become zero counts on first launch')
+        if next(n for n in nodes if fixture.label(n) == '连接 VPN').get('enabled') != 'false':
+            raise RuntimeError('An empty profile must not enable the connection action')
+        capture('home-empty-' + theme, dark, output=SYSTEM_CONTROLS)
+    fixture.click('节点 / 未采样')
+    fixture.app('启动本地端口或连接 VPN 后显示节点样本。')
+    fixture.click('首页')
+    fixture.tap(fixture.app('导入配置'))
+    fixture.app('导入文件')
+    adb('shell', 'am', 'force-stop', fixture.PACKAGE)
+    print('empty home: both system themes, unmeasured shortcuts, node and import navigation verified', flush=True)
+
+
 def main():
     adb, click, app = fixture.adb, fixture.click, fixture.app
     if adb('shell', 'getprop', 'ro.kernel.qemu').strip() != '1' or adb('shell', 'getprop', 'ro.build.version.sdk').strip() != '35':
         raise RuntimeError('Expected disposable API 35 emulator')
     adb('shell', 'wm', 'size', '1080x2400')
     adb('shell', 'wm', 'density', '360')
+    with ZipFile(fixture.APK) as apk, apk.open('res/font/hytangmeiren55w.ttf') as bundled, \
+            Path('apps/shared/fonts/HYTangMeiRen55W.ttf').open('rb') as source:
+        if hashlib.file_digest(bundled, 'sha256').digest() != hashlib.file_digest(source, 'sha256').digest():
+            raise RuntimeError('APK text face does not match HYTangMeiRen 55W')
     adb('install', '-r', fixture.APK)
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
+    adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
+    exercise_empty_home()
     base, rules = fixture.FIXTURE.split('\nrules: ', 1)
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
         f"  - '{rule}'\n" for rule in ast.literal_eval(rules))
@@ -754,7 +844,6 @@ def main():
         if not entry:
             raise RuntimeError(f'Missing fixture instrumentation result: {marker}')
         print(entry.split('ClashNextVPN: ')[-1], flush=True)
-    adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     adb('shell', 'am', 'start', '-W', '-n', fixture.PACKAGE + '/' + fixture.NAMESPACE + '.MainActivity')
     exercise_launcher_widget()
     exercise_subscriptions()
@@ -966,6 +1055,7 @@ def main():
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
     click('首页')
+    app('inspector-smoke.yaml')
     click('启动本地端口')
     app('HTTP / SOCKS5 · 127.0.0.1:21879')
     exercise_subscription_guard('HTTP / SOCKS5 · 127.0.0.1:21879')
@@ -1025,7 +1115,7 @@ def main():
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
     details = launcher_action('live VPN widget routing action', ('增强模式 / direct', '打开路由模式'))
-    Path('system-controls/widget-live.png').write_bytes(
+    (SYSTEM_CONTROLS / 'widget-live.png').write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.tap(details)
     app('当前运行 / direct / 已生效')
@@ -1069,8 +1159,8 @@ def main():
         click(name)
         click('首页')
         check_phone_home(True)
-        # The release artifact has an exact file allowlist; validate light without adding an entry.
-        capture('home-' + ('dark' if dark else 'light'), dark, publish=False)
+        # Keep the extra live captures out of the exact release allowlist.
+        capture('home-' + ('dark' if dark else 'light'), dark, output=SYSTEM_CONTROLS)
         click('节点 / 1')
         app('节点观测 / 1')
         click('列表')

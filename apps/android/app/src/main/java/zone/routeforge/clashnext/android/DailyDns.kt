@@ -36,7 +36,7 @@ import org.json.JSONObject
 
 @Composable internal fun DailyDns(snapshot: JSONObject?) {
     val dns = remember(snapshot) { DnsToday.read(snapshot) }
-    Panel("路由 × 结果", "DNS TODAY") {
+    Panel("路由 × 结果", "DNS TODAY", TitleInk.Dns) {
         if (dns == null) {
             EmptyState("今日 DNS / 未采样")
             return@Panel

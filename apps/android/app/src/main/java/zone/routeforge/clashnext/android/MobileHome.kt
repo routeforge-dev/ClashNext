@@ -7,6 +7,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -27,10 +29,12 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -70,7 +74,7 @@ internal class SessionBytes private constructor(val up: Long, val down: Long) {
     val ink = MaterialTheme.colorScheme.onSurface.toArgb()
     // Fit the actual CJK ink bounds rather than the fallback font's ascent and line padding.
     Spacer(modifier.semantics { contentDescription = "便携终端"; heading() }.drawWithCache {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, 900, false)
             textSize = size.width / 2
             color = ink
@@ -104,7 +108,8 @@ private enum class Transfer(val label: String, val series: Series) {
 @Composable private fun TrafficLegend(daily: DailyTraffic?, bytes: SessionBytes?, counts: JSONObject?, expanded: Boolean,
                                       toggle: () -> Unit, highlighted: Share?, select: (Share?) -> Unit, details: () -> Unit) {
     val values = remember(counts) { classifiedCounts(counts) }
-    val description = if (daily == null) "今日策略流量 / 未采样" else "今日策略流量　↑ ${byteLabel(daily.bytes.up)}　↓ ${byteLabel(daily.bytes.down)}"
+    val description = if (daily == null) AnnotatedString("今日策略流量 / 未采样") else
+        directionalReading(byteLabel(daily.bytes.up), byteLabel(daily.bytes.down), prefix = "今日策略流量　", separator = "　")
     val distribution = if (values == null) "本次连接分布 / 未采样" else "本次连接分布 / 已分类 ${values.sum()} 次"
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = toggle)
         .clearAndSetSemantics { contentDescription = "$description，$distribution"; stateDescription = if (expanded) "已展开" else "已收起" },
@@ -117,7 +122,8 @@ private enum class Transfer(val label: String, val series: Series) {
                 }, ink)
             }
         }
-        Text(description, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = ink)
+        Text(description, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp,
+            fontFeatureSettings = "tnum"), color = ink)
     }
     if (!expanded) return
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -209,29 +215,39 @@ private enum class Transfer(val label: String, val series: Series) {
     val color = series.color
     val colors = MaterialTheme.colorScheme
     val count = remember(value, unavailable) { value?.let { String.format(Locale.ROOT, "%,d", it) } ?: unavailable }
-    Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).background(colors.surface)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val ink = if (focused) CommandInk else icon.ink.color
+    val countInk = when { focused -> CommandInk; value == null -> colors.onSurfaceVariant; else -> colors.onSurface }
+    Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+        .then(if (focused) Modifier.signalPlate() else Modifier.background(colors.surface))
         .drawBehind { drawLine(color, Offset(0f, size.height - 1.5.dp.toPx()), Offset(size.width, size.height - 1.5.dp.toPx()), 3.dp.toPx()) }
-        .clickable(role = Role.Button, onClick = onClick)
+        .clickable(interaction, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Button, onClick = onClick)
         .clearAndSetSemantics { contentDescription = "$accessibleTitle / ${value ?: unavailable}" }
         .padding(horizontal = 6.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
-        val stacked = width.value < 42 + (title.length * 13 + count.length * if (value == null) 13 else 12) * LocalDensity.current.fontScale
+        val textWidth = maxOf(60, icon.english.length * 8) + count.length * if (value == null) 13 else 12
+        val stacked = width.value < 40 + textWidth * LocalDensity.current.fontScale
+        val countLabel: @Composable () -> Unit = {
+            Text(count, textAlign = TextAlign.End, color = countInk,
+                style = if (value != null) FigureStyle else MaterialTheme.typography.bodySmall)
+        }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Glyph(icon)
-                Text(title, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
-                if (!stacked) ShortcutCount(count, value != null)
+                Glyph(icon, ink)
+                Column(Modifier.weight(1f)) {
+                    Text(icon.english, color = ink, style = EyebrowStyle.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = .35.sp))
+                    Text(title, color = ink, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold)
+                }
+                if (!stacked) countLabel()
             }
-            if (stacked) ShortcutCount(count, value != null)
+            if (stacked) countLabel()
         }
     }
 }
 
-@Composable private fun ShortcutCount(value: String, sampled: Boolean) {
-    Text(value, textAlign = TextAlign.End, style = if (sampled) FigureStyle else MaterialTheme.typography.bodySmall,
-        color = if (sampled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+internal enum class PolicySection(val title: String, val icon: MobileIcon) {
+    Groups("策略组", MobileIcon.Policies), Nodes("节点", MobileIcon.Nodes), Rules("规则", MobileIcon.Rules), Dns("DNS", MobileIcon.Dns)
 }
-
-internal enum class PolicySection(val title: String) { Groups("策略组"), Nodes("节点"), Rules("规则"), Dns("DNS") }
 internal val modeNames = listOf("规则", "全局", "直连")
 
 @Composable private fun HomeMode(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit,
@@ -298,7 +314,7 @@ internal val modeNames = listOf("规则", "全局", "直连")
     } else Modifier
     Column(Modifier.fillMaxWidth().background(colors.surface).clickable(role = Role.Button, onClickLabel = "查看策略组", onClick = open).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("// CURRENT POLICY / 当前策略", style = EyebrowStyle, color = colors.onSurfaceVariant)
+        PairedLabel("// CURRENT POLICY", "当前策略", TitleInk.Policies)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (group != null || direct) Spacer(Modifier.size(9.dp).background(policySeries(if (direct) "DIRECT" else group).color))
             Text(headline, label, fontSize = 18.sp, lineHeight = 24.sp)
@@ -340,42 +356,43 @@ internal val modeNames = listOf("规则", "全局", "直连")
     if (details && daily != null && snapshot != null) TrafficDetails(daily, snapshot) { details = false }
     val colors = MaterialTheme.colorScheme
     val date = LocalDate.now()
-    Text(remember(date) { "// PORTABLE TERMINAL / ${date.format(dateFormat)}" }, style = EyebrowStyle, color = colors.onSurfaceVariant)
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        // Keep the two 76dp wordmark lines and 172dp dial independent of the tile grid width.
-        val hero = Modifier.widthIn(max = 352.dp).fillMaxWidth()
-        Row(hero, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.CenterStart) {
-                TerminalMark(Modifier.size(152.dp))
+    Text(remember(date) { "// PORTABLE TERMINAL / ${date.format(dateFormat)}" }, style = EyebrowStyle, color = TitleInk.Requests.color)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Anchor the wordmark and dial to the same outside edges as the two shortcut columns.
+        val half = (maxWidth - 8.dp) / 2
+        val dial = half.coerceAtMost(196.dp)
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                TerminalMark(Modifier.size(half.coerceAtMost(184.dp)))
+                ShareDial(Modifier.size(dial), "流量", daily?.let { byteLabel(it.bytes.total) }.orEmpty(),
+                    "今日，按字节", daily?.bytes?.total, daily?.policies.orEmpty(), highlighted) { legend = !legend }
             }
-            ShareDial(Modifier.weight(1f).aspectRatio(1f), "流量", daily?.let { byteLabel(it.bytes.total) }.orEmpty(),
-                "今日，按字节", daily?.bytes?.total, daily?.policies.orEmpty(), highlighted) { legend = !legend }
-        }
-        Row(hero, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
-                .clearAndSetSemantics {
-                    val phase = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label
-                    contentDescription = "$phase / ${status.label} / ${if (local) "仅本地端口" else "增强模式 TUN"}"
-                    liveRegion = LiveRegionMode.Polite
-                }, verticalArrangement = Arrangement.Center) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(status.label, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 19.sp)
-                    val live = status.scope != null
-                    val ink = if (live) colors.onSurface else colors.onSurfaceVariant
-                    val frame = if (live) Modifier.border(1.dp, ink) else Modifier.drawWithCache {
-                        val stroke = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())))
-                        onDrawBehind { drawRect(ink, style = stroke) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
+                    .clearAndSetSemantics {
+                        val phase = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label
+                        contentDescription = "$phase / ${status.label} / ${if (local) "仅本地端口" else "增强模式 TUN"}"
+                        liveRegion = LiveRegionMode.Polite
+                    }, verticalArrangement = Arrangement.Center) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(status.label, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 19.sp)
+                        val live = status.scope != null
+                        val ink = if (live) colors.onSurface else colors.onSurfaceVariant
+                        val frame = if (live) Modifier.border(1.dp, ink) else Modifier.drawWithCache {
+                            val stroke = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())))
+                            onDrawBehind { drawRect(ink, style = stroke) }
+                        }
+                        Text(if (local) "仅本地端口" else "增强模式 TUN", frame.padding(horizontal = 5.dp, vertical = 2.dp),
+                            color = ink, fontSize = 11.sp, lineHeight = 15.sp)
                     }
-                    Text(if (local) "仅本地端口" else "增强模式 TUN", frame.padding(horizontal = 5.dp, vertical = 2.dp),
-                        color = ink, fontSize = 10.5.sp, lineHeight = 15.sp)
                 }
+                ConnectionSwitch(inspector, vpn, local, Modifier.width(dial), connect, disconnect)
             }
-            ConnectionSwitch(inspector, vpn, local, Modifier.weight(1f), connect, disconnect)
         }
     }
     if (choose) Dialog(onDismissRequest = { choose = false }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Panel("接管方式", "TAKEOVER") {
+            Panel("接管方式", "TAKEOVER", TitleInk.Diagnostics) {
                 TakeoverChoices(inspector, vpn) { choose = false }
                 Action("取消") { choose = false }
             }
@@ -401,7 +418,7 @@ internal val modeNames = listOf("规则", "全局", "直连")
             source != null -> source.title
             profile.sampleOnly -> "示例配置"
             profile.managedRevision != null -> "托管副本"
-            else -> profileFormats[profile.format]
+            else -> profile.documentName ?: profileFormats[profile.format]
         }
         val since = Tunnel.session?.verifiedAt
         val name = if (vpn.phase != Phase.Live || since == null) title else {
@@ -413,15 +430,24 @@ internal val modeNames = listOf("规则", "全局", "直连")
             }
             "$title · $elapsed"
         }
-        val address = snapshot?.optJSONObject("takeover")?.opt("listen_addr") as? String
-        if (local) Reading(if (address.isNullOrBlank()) "仅前台运行 / 不接管系统流量" else "HTTP / SOCKS5 · $address")
+        val takeover = snapshot?.optJSONObject("takeover")?.takeIf { vpn.phase == Phase.Live }
+        val address = takeover?.opt("listen_addr") as? String
+        val endpoint = when {
+            local && !address.isNullOrBlank() -> "HTTP / SOCKS5 · $address"
+            !local && takeover?.optBoolean("tun_active") == true -> "TUN · $TUN_IPV4 / $TUN_IPV6"
+            else -> null
+        }
+        if (endpoint != null) Text(endpoint, color = TitleInk.Trace.color, fontFamily = LabelFace,
+            fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
+        else if (local) Reading("仅前台运行 / 不接管系统流量")
         val up = traffic?.countValue("up_bps")
         val down = traffic?.countValue("down_bps")
-        val rates = if (up == null || down == null) "速率 / 未采样" else "↑ ${byteLabel(up)}/s   ↓ ${byteLabel(down)}/s"
-        val rateStyle = FigureStyle.copy(fontSize = 13.sp, lineHeight = 19.sp)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(name, Modifier.padding(end = 4.dp), fontSize = 13.sp, lineHeight = 19.sp)
-            Text(rates, style = rateStyle)
+            Text(name, Modifier.padding(end = 4.dp), fontSize = 14.sp, lineHeight = 20.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (up == null || down == null) Reading("速率 / 未采样")
+            else Text(directionalReading("${byteLabel(up)}/s", "${byteLabel(down)}/s"),
+                style = FigureStyle.copy(fontSize = 14.sp, lineHeight = 20.sp))
         }
         if (vpn.historyNote.isNotEmpty()) Text(vpn.historyNote, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         TrafficLegend(daily, bytes, counts, legend, { legend = !legend }, highlighted, { policy = it?.label }) { details = true }
@@ -453,8 +479,8 @@ internal val modeNames = listOf("规则", "全局", "直连")
     if (profile != null) {
         FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Column {
-                Text("// ROUTE EXPLAIN", style = EyebrowStyle, color = colors.onSurfaceVariant)
-                Text("这条请求怎么走", fontWeight = FontWeight.Bold)
+                Text("// ROUTE EXPLAIN", style = EyebrowStyle, color = TitleInk.Trace.color)
+                Text("这条请求怎么走", color = TitleInk.Trace.color, fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = tools) { Text("追踪其他地址") }
         }

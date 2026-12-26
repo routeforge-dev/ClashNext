@@ -34,7 +34,10 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
@@ -59,9 +62,39 @@ internal val LabelFace = saira(600, 125f)
 internal val NumberFace = saira(800, 112f)
 private val BrandFace = saira(800, 125f)
 internal val EyebrowStyle = TextStyle(fontFamily = LabelFace, fontWeight = FontWeight.SemiBold,
-    fontSize = 10.5.sp, lineHeight = 15.sp, letterSpacing = 1.35.sp, fontFeatureSettings = "tnum")
+    fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = 1.1.sp, fontFeatureSettings = "tnum")
 internal val FigureStyle = TextStyle(fontFamily = NumberFace, fontWeight = FontWeight.ExtraBold,
     fontSize = 18.sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
+
+// Foreground contrast on paper and panels, independent of the chart and underline palette.
+internal enum class TitleInk(private val light: Color, private val dark: Color) {
+    Policies(Color(0xFF2256AE), Color(0xFF90B5FF)), Requests(Color(0xFF006C71), Color(0xFF56D5D8)),
+    Rules(Color(0xFF954409), Color(0xFFFFAA65)), Dns(Color(0xFF9E2058), Color(0xFFFF85B7)),
+    Nodes(Color(0xFF176843), Color(0xFF78DEAD)), Subscriptions(Color(0xFF633DA9), Color(0xFFBEA3FF)),
+    Trace(Color(0xFF795818), Color(0xFFE0BE82)), Diagnostics(Color(0xFF445668), Color(0xFFB0C0D0));
+
+    val color: Color @Composable get() = if (MaterialTheme.colorScheme.onSurface == CommandText) dark else light
+}
+
+@Composable internal fun PairedLabel(prefix: String, title: String, ink: TitleInk, suffix: String = "") {
+    val latin = EyebrowStyle.toSpanStyle()
+    Text(buildAnnotatedString {
+        withStyle(latin) { append("$prefix / ") }
+        append(title)
+        if (suffix.isNotEmpty()) withStyle(latin) { append(suffix) }
+    }, color = ink.color, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+}
+
+@Composable internal fun directionalReading(up: String, down: String, prefix: String = "", separator: String = "   "): androidx.compose.ui.text.AnnotatedString {
+    val upload = TitleInk.Rules.color
+    val download = TitleInk.Requests.color
+    return buildAnnotatedString {
+        append(prefix)
+        withStyle(SpanStyle(color = upload, fontFamily = NumberFace, fontWeight = FontWeight.ExtraBold)) { append("↑ $up") }
+        append(separator)
+        withStyle(SpanStyle(color = download, fontFamily = NumberFace, fontWeight = FontWeight.ExtraBold)) { append("↓ $down") }
+    }
+}
 
 internal enum class Series(private val light: Color, private val dark: Color) {
     Teal(Color(0xFF1A9A9F), Color(0xFF2EC4C9)), Magenta(Color(0xFFD2367A), Color(0xFFE64A8C)),
@@ -95,6 +128,16 @@ internal enum class MobileIcon(data: String) {
     Tools("M3 20V9 M10 20V4 M17 20v-7 M1 20h22");
 
     val path = PathParser().parsePathString(data).toPath()
+    val english = name.uppercase()
+    val ink: TitleInk get() = when (this) {
+        Home, Requests -> TitleInk.Requests
+        Policies -> TitleInk.Policies
+        Rules, Enhance -> TitleInk.Rules
+        Dns -> TitleInk.Dns
+        Nodes -> TitleInk.Nodes
+        Subscriptions, Profiles -> TitleInk.Subscriptions
+        Settings, Tools -> TitleInk.Diagnostics
+    }
 }
 
 @Composable internal fun Glyph(icon: MobileIcon, color: Color = MaterialTheme.colorScheme.onSurface) {
@@ -218,15 +261,16 @@ internal fun Modifier.hatch(ink: Color) = drawBehind {
     }
 }
 
-@Composable internal fun PageHeader(english: String, title: String, description: String, trailing: @Composable RowScope.() -> Unit) {
+@Composable internal fun PageHeader(icon: MobileIcon, title: String, description: String, trailing: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val ink = icon.ink.color
     Column(Modifier.fillMaxWidth().background(colors.background)) {
         BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
             val titleBlock: @Composable () -> Unit = {
                 Column(Modifier.clearAndSetSemantics { heading(); contentDescription = description }) {
-                    Text("// $english", style = EyebrowStyle, color = colors.onSurfaceVariant)
-                    Text(title, fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+                    Text("// ${icon.english}", style = EyebrowStyle, color = ink)
+                    Text(title, color = ink, fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
                 }
             }
             if (maxWidth < 100.dp + 190.dp * LocalDensity.current.fontScale) {

@@ -6,7 +6,9 @@
     <color name="widget_signal">#E5DF19</color>
     <color name="widget_panel">#FFFFFF</color>
     <color name="widget_rule">#CFCCC0</color>
-    <color name="widget_upload">#3E7BFA</color>
-    <color name="widget_download">#1A9A9F</color>
+    <color name="widget_upload">#954409</color>
+    <color name="widget_download">#006C71</color>
+    <color name="widget_policy_ink">#2256AE</color>
+    <color name="widget_trace_ink">#795818</color>
     <color name="widget_shadow">#E6121212</color>
 </resources>

@@ -190,7 +190,7 @@ internal fun LocalCronPanel() {
             delay(1000)
         }
     }
-    Panel("本地定时脚本", "LOCAL SCRIPTS") {
+    Panel("本地定时脚本", "LOCAL SCRIPTS", TitleInk.Rules) {
         Reading("默认离线 / 仅前台 / 离页停止")
         OutlinedTextField(schedule, { if (it.length <= 1024) schedule = it }, Modifier.fillMaxWidth(),
             label = { Text("五字段 cron") }, singleLine = true, enabled = current == null)

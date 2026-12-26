@@ -8,6 +8,7 @@
         <item name="android:gravity">center_vertical</item>
         <item name="android:importantForAccessibility">no</item>
         <item name="android:textColor">@color/widget_ink</item>
+        <item name="android:fontFamily">@font/hytangmeiren55w</item>
         <item name="android:includeFontPadding">false</item>
         <item name="android:maxLines">1</item>
         <item name="android:ellipsize">end</item>

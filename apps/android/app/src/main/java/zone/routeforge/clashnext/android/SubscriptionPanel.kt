@@ -46,7 +46,7 @@ import java.util.Date
         var adding by remember { mutableStateOf(false) }
         key(review, adding) {
             Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())) {
-                Panel(if (review != null) "审阅${review.source.title}" else "配置订阅", "SUBSCRIPTIONS") {
+                Panel(if (review != null) "审阅${review.source.title}" else "配置订阅", "SUBSCRIPTIONS", TitleInk.Subscriptions) {
                     if (library.message.isNotEmpty()) Text(library.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     when {
                         review != null -> SubscriptionComparison(inspector, review)

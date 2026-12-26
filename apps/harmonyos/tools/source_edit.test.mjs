@@ -20,7 +20,7 @@ import { captureState, RequestInspector, requestDetail, requestReply, requestSta
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
 import { DnsMatrix, TrafficChart, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
   pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
-  policyColor, protocolColor, regionColor, routeSeries, dataPaint } from '../entry/src/main/ets/DailyStats.ts';
+  policyColor, protocolColor, regionColor, routeSeries, dataPaint, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
 
 const startOfSample = new Date(2026, 11, 23, 8, 20).getTime();
 const sampledAt = new Date(2026, 11, 23, 10, 30).getTime();
@@ -56,6 +56,39 @@ test('traffic shares use the day, merge repeated routes and never guess an exit 
   assert.equal(zero.total, 0);
   assert.deepEqual(zero.segments, []);
 });
+
+function contrast(fg, bg) {
+  const luminance = hex => {
+    const [r, g, b] = hex.slice(1).match(/../g).map(pair => parseInt(pair, 16) / 255)
+      .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return r * 0.2126 + g * 0.7152 + b * 0.0722;
+  };
+  const a = luminance(fg), b = luminance(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+for (const theme of ['base', 'dark']) {
+  test(`${theme}: an empty terminal has distinct, readable shortcuts and keeps focus legible`, () => {
+    const url = new URL(`../entry/src/main/resources/${theme}/element/color.json`, import.meta.url);
+    const colors = Object.fromEntries(JSON.parse(readFileSync(url, 'utf8')).color.map(c => [c.name, c.value]));
+    const roles = ['POLICY', 'REQUESTS', 'RULES', 'DNS', 'NODES', 'SUBS', 'TRACE', 'DIAGNOSTICS'];
+    const inks = roles.map(key => terminalPaint(key, colors));
+    assert.deepEqual(inks, theme === 'base' ?
+      ['#2256AE', '#006C71', '#954409', '#9E2058', '#176843', '#633DA9', '#795818', '#445668'] :
+      ['#90B5FF', '#56D5D8', '#FFAA65', '#FF85B7', '#78DEAD', '#BEA3FF', '#E0BE82', '#B0C0D0']);
+    for (const key of [...roles, 'HOME', 'ENHANCE', 'PROFILE', 'SETTINGS', 'TOOLS']) {
+      const ink = terminalPaint(key, colors);
+      assert.ok(contrast(ink, colors.surface) >= 4.5 && contrast(ink, colors.launch_bg) >= 4.5, key);
+      assert.ok(contrast(terminalPaint(key, colors, true), colors.accent) >= 7, `focused ${key}`);
+    }
+    assert.deepEqual(['HOME', 'POLICY', 'REQUESTS', 'ENHANCE', 'PROFILE'].map(key => terminalPaint(key, colors)),
+      [inks[1], inks[0], inks[1], inks[2], inks[5]]);
+    assert.deepEqual(['TRAFFIC', 'SPEED', 'MITM', 'SETTINGS', 'TOOLS'].map(key => terminalPaint(key, colors)),
+      [inks[1], inks[4], inks[3], inks[7], inks[7]]);
+    assert.deepEqual([colors.command_up, colors.command_down], ['#FFAA65', '#56D5D8']);
+    for (const ink of [colors.command_up, colors.command_down]) assert.ok(contrast(ink, colors.graphite) >= 4.5);
+  });
+}
 
 test('a populated snapshot keeps policy, protocol, path, exit and DNS colors distinct in both themes', () => {
   const policies = ['流媒体', '节点选择', 'DIRECT', 'Apple', 'AI 服务', '漏网之鱼', '自动选择'];

@@ -31,6 +31,27 @@ const POLICY_COLORS: Record<string, string> = { '流媒体': 'teal', '节点选�
   'REJECT': 'slate', 'REJECT-DROP': 'slate', '代理': 'steel', 'PROXY': 'steel' };
 const PALETTE = ['teal', 'steel', 'violet', 'orange', 'mint', 'sand', 'magenta'];
 
+// Labels describe destinations, not samples. In particular, the node label is
+// green even when the node chart is empty and its shortcut stripe is orange.
+export interface TerminalPalette<T> {
+  policies_text: T; requests_text: T; rules_text: T; dns_text: T;
+  nodes_text: T; subscriptions_text: T; trace_text: T; diagnostics_text: T; command: T;
+}
+
+export function terminalPaint<T>(key: string, palette: TerminalPalette<T>, selected: boolean = false): T {
+  if (selected) return palette.command;
+  switch (key) {
+    case 'POLICY': return palette.policies_text;
+    case 'RULES': case 'ENHANCE': return palette.rules_text;
+    case 'DNS': case 'MITM': return palette.dns_text;
+    case 'NODES': case 'SPEED': return palette.nodes_text;
+    case 'SUBS': case 'PROFILE': return palette.subscriptions_text;
+    case 'TRACE': return palette.trace_text;
+    case 'DIAGNOSTICS': case 'SETTINGS': case 'TOOLS': return palette.diagnostics_text;
+    default: return palette.requests_text;
+  }
+}
+
 // Resolve semantic series to the same named slots for ArkUI resources and decoded palettes.
 export interface ProductPalette<T> {
   request_series: T; dns_series: T; node_series: T; proxy_series: T;

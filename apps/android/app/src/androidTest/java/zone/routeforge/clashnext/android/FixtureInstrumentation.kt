@@ -718,6 +718,12 @@ class FixtureInstrumentation : Instrumentation() {
                 val downKey = view.requireViewById<View>(R.id.widget_down_key)
                 check((upKey.visibility == View.VISIBLE) == (reading.up != null))
                 check((downKey.visibility == View.VISIBLE) == (reading.down != null))
+                val quiet = host.getColor(R.color.widget_quiet)
+                val dark = night == Configuration.UI_MODE_NIGHT_YES
+                val upload = android.graphics.Color.parseColor(if (dark) "#FFAA65" else "#954409")
+                val download = android.graphics.Color.parseColor(if (dark) "#56D5D8" else "#006C71")
+                check(up.currentTextColor == if (reading.up == null) quiet else upload)
+                check(down.currentTextColor == if (reading.down == null) quiet else download)
                 if (reading.up == 0L) check(up.text.toString() == "↑ 0 B/s")
                 if (reading.down == 1500L) check(down.text.toString() == "↓ 1.50 KB/s")
                 val button = view.requireViewById<TextView>(R.id.widget_action)
@@ -748,6 +754,7 @@ class FixtureInstrumentation : Instrumentation() {
                     connectionWidgetViews(host, widgetReading(VpnState(Phase.Stopping, state.snapshot))).reapply(host, view)
                     check(!button.isEnabled && upKey.visibility == View.INVISIBLE && downKey.visibility == View.INVISIBLE)
                     check(up.text.toString() == "↑ 未采样" && down.text.toString() == "↓ 未采样" && "未采样" in exit.text)
+                    check(up.currentTextColor == quiet && down.currentTextColor == quiet)
                 }
             }
         }
