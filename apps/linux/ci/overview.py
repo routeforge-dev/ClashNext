@@ -24,24 +24,28 @@ def pixels(image, box, ink, tolerance=16):
     return sum(maximum.histogram()[:tolerance + 1])
 
 
-def verify_typeface(frame, paper):
-    # Compare actual large title strokes against the shipped face, not a list
-    # of the runner's installed fonts. Discard absolute origin and hinting.
-    reference = Image.new('L', (100, 60))
-    font = ImageFont.truetype('../shared/fonts/HYTangMeiRen55W.ttf', 34)
-    ImageDraw.Draw(reference).text((0, 0), '策略', font=font, fill=255)
-    title = frame.crop((138, 23, 216, 70))
+def verify_caption(title, paper, label, size):
+    # Compare rendered strokes against the shipped face, independent of the
+    # runner's font selection and OCR dictionary. Normalize origin and hinting.
+    font = ImageFont.truetype('../shared/fonts/HYTangMeiRen55W.ttf', size)
+    reference = Image.new('L', ((len(label) + 1) * size, 2 * size))
+    ImageDraw.Draw(reference).text((0, 0), label, font=font, fill=255)
     observed = ImageChops.difference(title, Image.new('RGB', title.size, '#' + paper)).convert('L')
 
     def mask(image, threshold):
         strokes = image.point(lambda p: 255 if p > threshold else 0)
-        assert strokes.getbbox(), 'missing policy heading'
-        return strokes.crop(strokes.getbbox()).resize((64, 32), Image.Resampling.BILINEAR)
+        bounds = strokes.getbbox()
+        assert bounds, f'missing caption: {label}'
+        assert abs(bounds[2] - bounds[0] - len(label) * size) < size, f'clipped caption: {label}'
+        # Downsample tiny captions before comparing: the two rasterizers
+        # can snap the same stem to opposite sides of a pixel boundary.
+        scale = size // 2 if size < 20 else 32
+        return strokes.crop(bounds).resize((len(label) * scale, scale), Image.Resampling.BILINEAR)
 
     actual, expected = mask(observed, 60), mask(reference, 100)
     union = sum(ImageChops.lighter(actual, expected).getdata())
     overlap = sum(ImageChops.darker(actual, expected).getdata()) / union
-    assert overlap > .50, f'policy title does not match bundled HYTangMeiRen: {overlap:.2f}'
+    assert overlap > .50, f'{label} does not match bundled HYTangMeiRen: {overlap:.2f}'
 
 
 def verify_banks(home, light, switch_y):
@@ -126,7 +130,7 @@ def exercise(window, directory, theme):
         assert pixels(page, (36, rail-12, 105, rail+12), '161616', 45) > 8, f'{route}: selected ink'
         assert pixels(page, (38, 14, 76, 19), signal, 5) > 100, 'CN seal damaged on navigation'
         if route == 'policies':
-            verify_typeface(page, paper)
+            verify_caption(page.crop((138, 23, 216, 70)), paper, '策略', 34)
         mouse(55, 100)
         capture('no-profile', lambda im: selected(im, 100) and
                 pixels(im, (138, 66, 153, 111), body, 50) > 25)
