@@ -36,6 +36,7 @@ mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
     use crate::live_cli::{block_on_cli, exit_state, optional_count, success_rate, write_stdout, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, series, truncate_to_cols, Sample};
+    use crate::tui::TitleInk;
     use cn_client::{GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, MoveToColumn, MoveUp, Show},
@@ -188,6 +189,7 @@ mod imp {
 
     mod theme {
         use crate::tui::terminal_ui::Palette;
+        use crate::tui::TitleInk;
         use crossterm::style::Color;
 
         pub(super) type Theme = Palette<Color>;
@@ -198,6 +200,7 @@ mod imp {
             Panel,
             Detail,
             Bar,
+            Heading(TitleInk),
             Current,
             Data(usize),
         }
@@ -212,6 +215,7 @@ mod imp {
                 Tone::Panel => (p.text, p.panel),
                 Tone::Detail => (p.muted, p.paper),
                 Tone::Bar => (p.command_text, p.command),
+                Tone::Heading(ink) => (p.command_title[ink as usize], p.command),
                 Tone::Current => (p.signal_text, p.signal),
                 Tone::Data(i) => (p.data[i], p.paper),
             }
@@ -823,7 +827,7 @@ mod imp {
             let order = ordered_group_names(&self.snapshot);
             if h >= 2 {
                 let title = format!("// GROUPS 策略组 │ {}", groups.len());
-                rows.push(row(Tone::Bar, &title, w));
+                rows.push(row(Tone::Heading(TitleInk::Policies), &title, w));
             }
             let n = h - rows.len();
             let start = viewport(groups.len(), self.group_cursor, n);
@@ -960,12 +964,12 @@ mod imp {
             let mut rows = Vec::new();
             if w >= 72 && h > 1 {
                 let mut title = member_columns(
-                    Tone::Bar,
+                    Tone::Heading(TitleInk::Nodes),
                     w,
                     "成员",
                     ["握手 RTT", "端到端 RTT", "EWMA 成功率", "掉线/次"],
                 );
-                title.push((Tone::Bar, field("出口", EXIT_WIDTH)));
+                title.push((Tone::Heading(TitleInk::Trace), field("出口", EXIT_WIDTH)));
                 rows.push(title);
             }
             if members.is_empty() && rows.len() < h {
@@ -996,7 +1000,7 @@ mod imp {
                     "// RULES 规则 {} │ 本次加载以来 │ 编号即比对顺序",
                     self.snapshot.rule_count
                 );
-                lines.push(row(Tone::Bar, &title, w));
+                lines.push(row(Tone::Heading(TitleInk::Rules), &title, w));
             }
             if page.entries.is_empty() && self.snapshot.rule_kinds.is_empty() && (h >= 4 || page.len == 0) {
                 lines.push(row(Tone::Body, "规则明细：未采样", w));
@@ -1039,10 +1043,10 @@ mod imp {
             }
             let mut lines = Vec::new();
             if h >= 4 {
-                let pane = if self.focus == CuiFocus::Groups {
-                    "GROUPS"
+                let (pane, ink) = if self.focus == CuiFocus::Groups {
+                    ("GROUPS", TitleInk::Policies)
                 } else {
-                    "NODES"
+                    ("NODES", TitleInk::Nodes)
                 };
                 let title = format!(
                     " // CLASHNEXT  [{pane}]  │  {}  │  {}  │  {} ",
@@ -1050,7 +1054,7 @@ mod imp {
                     self.snapshot.engine,
                     self.endpoint
                 );
-                lines.push(row(Tone::Bar, &title, w));
+                lines.push(row(Tone::Heading(ink), &title, w));
             }
             let members = self.filtered_candidates();
             if h >= 6 {
@@ -1100,7 +1104,7 @@ mod imp {
             }
             if h >= 7 {
                 let label = if w >= 56 { format!(" // STATUS │ {}", self.status_note) } else { self.status_note.clone() };
-                lines.push(row(Tone::Bar, &label, w));
+                lines.push(row(Tone::Heading(TitleInk::Requests), &label, w));
             }
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
@@ -1242,7 +1246,7 @@ mod imp {
             if reviewing {
                 let w = usize::from(cols.saturating_sub(1));
                 let h = usize::from(rows.saturating_sub(1));
-                let mut lines = vec![row(Tone::Bar, " // REVIEW │ 确认保存", w)];
+                let mut lines = vec![row(Tone::Heading(TitleInk::Diagnostics), " // REVIEW │ 确认保存", w)];
                 if let Some(parts) = review_rows(&model.status_note, w, h.saturating_sub(2)) {
                     lines.extend(parts.iter().map(|s| row(Tone::Panel, s, w)));
                     lines.push(row(Tone::Current, " [y] 保存   [Esc] 取消", w));

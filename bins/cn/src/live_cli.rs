@@ -1,3 +1,4 @@
+use crate::tui::TitleInk;
 use crate::{load_ir, load_root_store, profile_bytes, read_profile, Format};
 use clap::ValueEnum;
 use cn_client::DailyTraffic;
@@ -935,10 +936,70 @@ impl Breakdown {
     }
 }
 
-pub(crate) fn daily_summary(daily: Option<&DailyTraffic>) -> String {
-    match daily {
-        Some(d) => format!("今日流量 ↑{} ↓{}", format_bytes(d.uploaded), format_bytes(d.downloaded)),
-        None => format!("今日流量 {UNSAMPLED}"),
+// Pad the visible label, not its ANSI representation. The CLI never paints
+// the terminal background except for the command banner and selection.
+struct CliLabel<'a> {
+    text: &'a str,
+    #[cfg(not(target_os = "ios"))]
+    fg: Option<crossterm::style::Color>,
+}
+
+impl std::fmt::Display for CliLabel<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[cfg(not(target_os = "ios"))]
+        if let Some(color) = self.fg {
+            use crossterm::style::{Color, SetForegroundColor};
+            write!(f, "{}", SetForegroundColor(color))?;
+            f.pad(self.text)?;
+            return write!(f, "{}", SetForegroundColor(Color::Reset));
+        }
+        f.pad(self.text)
+    }
+}
+
+struct CliTheme {
+    #[cfg(not(target_os = "ios"))]
+    palette: Option<crate::tui::terminal_ui::Palette<crossterm::style::Color>>,
+}
+
+impl CliTheme {
+    fn detect() -> Self {
+        #[cfg(not(target_os = "ios"))]
+        let palette = {
+            use crate::tui::terminal_ui::Palette;
+            use crossterm::style::Color;
+            use std::io::IsTerminal;
+            if std::io::stdout().is_terminal() {
+                Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue)
+            } else {
+                None
+            }
+        };
+        Self {
+            #[cfg(not(target_os = "ios"))]
+            palette,
+        }
+    }
+
+    fn label<'a>(&self, _ink: TitleInk, text: &'a str) -> CliLabel<'a> {
+        CliLabel {
+            text,
+            #[cfg(not(target_os = "ios"))]
+            fg: self.palette.as_ref().map(|p| p.title[_ink as usize]),
+        }
+    }
+
+    fn combined_traffic(&self) -> String {
+        format!("{}+{}", self.label(TitleInk::UPLOAD, "上传"), self.label(TitleInk::DOWNLOAD, "下载"))
+    }
+
+    fn daily_summary(&self, daily: Option<&DailyTraffic>) -> String {
+        let heading = self.label(TitleInk::Requests, "今日流量");
+        match daily {
+            Some(d) => format!("{heading} {}{} {}{}", self.label(TitleInk::UPLOAD, "↑"),
+                format_bytes(d.uploaded), self.label(TitleInk::DOWNLOAD, "↓"), format_bytes(d.downloaded)),
+            None => format!("{heading} {UNSAMPLED}"),
+        }
     }
 }
 
@@ -947,7 +1008,7 @@ pub(crate) fn daily_window(d: &DailyTraffic) -> String {
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
         .unwrap_or_else(|| UNSAMPLED.into());
-    format!("{} {start} 起 │ 上传+下载 {}", d.date, format_total(u128::from(d.uploaded) + u128::from(d.downloaded)))
+    format!("{} {start} 起", d.date)
 }
 
 pub(crate) fn traffic_chart(d: &DailyTraffic, week: bool) -> Vec<String> {
@@ -965,7 +1026,7 @@ pub(crate) fn traffic_chart(d: &DailyTraffic, week: bool) -> Vec<String> {
     }
     let hours = d.hourly.map(|h| u128::from(h.uploaded) + u128::from(h.downloaded));
     let peak = hours.iter().copied().max().unwrap_or(0);
-    let mut rows = vec!["今日每小时 │ 上传+下载".to_string()];
+    let mut rows = Vec::new();
     if peak > 0 {
         let bars: String = hours.iter().map(|&n| {
             ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(n * 8).div_ceil(peak) as usize]
@@ -1340,59 +1401,60 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
         "disabled".to_string()
     };
 
+    let theme = CliTheme::detect();
     let mut buf = String::new();
     #[cfg(not(target_os = "ios"))]
-    {
-        use crate::tui::terminal_ui::Palette;
-        use crossterm::style::{Color, Stylize};
-        use std::io::IsTerminal;
-        if std::io::stdout().is_terminal() {
-            if let Some(p) = Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue) {
-                let brand = " // CLASHNEXT ".with(p.command_text).on(p.command).bold();
-                let page = " [STATUS] ".with(p.signal_text).on(p.signal).bold();
-                buf.push_str(&format!("{brand}{page}  Runtime Status [OBSERVED / 已观测]\n"));
-            }
-        }
+    if let Some(p) = &theme.palette {
+        use crossterm::style::Stylize;
+        let brand = " // CLASHNEXT ".with(p.command_text).on(p.command).bold();
+        let page = " [STATUS] ".with(p.signal_text).on(p.signal).bold();
+        buf.push_str(&format!("{brand}{page}  "));
     }
     if buf.is_empty() {
-        buf.push_str("ClashNext Runtime Status [OBSERVED / 已观测]\n");
+        buf.push_str("ClashNext ");
     }
+    buf.push_str(&format!("{} [OBSERVED / 已观测]\n", theme.label(TitleInk::Requests, "Runtime Status")));
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
-        "Mode:",
+        theme.label(TitleInk::Policies, "Mode:"),
         snap["mode"].as_str().unwrap_or("-"),
-        "Engine:",
+        theme.label(TitleInk::Diagnostics, "Engine:"),
         snap["engine"].as_str().unwrap_or("-")
     ));
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
-        "Proxy Listener:", listen_desc, "TUN Stack:", tun_desc
+        theme.label(TitleInk::Diagnostics, "Proxy Listener:"), listen_desc,
+        theme.label(TitleInk::Diagnostics, "TUN Stack:"), tun_desc
     ));
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
-        "DNS Takeover:",
+        theme.label(TitleInk::Dns, "DNS Takeover:"),
         dns_desc,
-        "Scope:",
+        theme.label(TitleInk::Diagnostics, "Scope:"),
         takeover["network_scope"].as_str().unwrap_or("-")
     ));
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
-        "Rules Loaded:",
+        theme.label(TitleInk::Rules, "Rules Loaded:"),
         snap["rule_count"].as_u64().unwrap_or(0),
-        "Fake-IP Pool:",
+        theme.label(TitleInk::Dns, "Fake-IP Pool:"),
         fake_desc
     ));
     buf.push_str(&format!(
-        "  {:<16} up {:<11} down {:<11} (total ↑ {} / ↓ {})\n",
-        "Traffic:",
+        "  {:<16} {} {:<11} {} {:<11} (total {} {} / {} {})\n",
+        theme.label(TitleInk::Requests, "Traffic:"),
+        theme.label(TitleInk::UPLOAD, "up"),
         format_rate(traffic["up_bps"].as_u64().unwrap_or(0)),
+        theme.label(TitleInk::DOWNLOAD, "down"),
         format_rate(traffic["down_bps"].as_u64().unwrap_or(0)),
+        theme.label(TitleInk::UPLOAD, "↑"),
         format_bytes(traffic["bytes_uploaded"].as_u64().unwrap_or(0)),
+        theme.label(TitleInk::DOWNLOAD, "↓"),
         format_bytes(traffic["bytes_downloaded"].as_u64().unwrap_or(0)),
     ));
     buf.push_str(&format!(
         "  {:<16} active={} total={} direct={} proxied={} rejected={}\n",
-        "Connections:",
+        theme.label(TitleInk::Requests, "Connections:"),
         counts["active_connections"].as_u64().unwrap_or(0),
         counts["total_connections"].as_u64().unwrap_or(0),
         counts["direct_connections"].as_u64().unwrap_or(0),
@@ -1402,27 +1464,32 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
 
     let daily: Option<DailyTraffic> = serde_json::from_value(snap["traffic"]["daily"].take())
         .map_err(|e| e.to_string())?;
-    buf.push_str(&format!("  {}\n", daily_summary(daily.as_ref())));
+    buf.push_str(&format!("  {}\n", theme.daily_summary(daily.as_ref())));
     let dns: Option<DnsCounts> = serde_json::from_value(snap["dns_today"].take())
         .map_err(|e| e.to_string())?;
     let report = dns_report(dns.as_ref(), snap["dns_cache_entries"].as_u64(), usize::MAX);
     for row in report.table.into_iter().chain(report.legend) {
-        buf.push_str(&format!("  {row}\n"));
+        if row.starts_with("DNS ") || row.starts_with("今日 DNS ") {
+            buf.push_str(&format!("  {}\n", theme.label(TitleInk::Dns, &row)));
+        } else {
+            buf.push_str(&format!("  {row}\n"));
+        }
     }
+    let rules = theme.label(TitleInk::Rules, "规则命中");
     if let Some(hits) = snap["rule_hits"].as_object() {
         let total: u128 = hits.values().filter_map(Value::as_u64).map(u128::from).sum();
-        buf.push_str(&format!("  规则命中 {total} 次（本次规则集加载以来）"));
+        buf.push_str(&format!("  {rules} {total} 次（本次规则集加载以来）"));
         if let Some((index, n)) = hits.iter().filter_map(|(i, n)| Some((i.parse::<usize>().ok()?, n.as_u64()?)))
             .max_by_key(|&(i, n)| (n, std::cmp::Reverse(i))) {
             buf.push_str(&format!(" │ 最多 No.{:04} {n} 次", index + 1));
         }
         buf.push('\n');
     } else {
-        buf.push_str("  规则命中 未采样\n");
+        buf.push_str(&format!("  {rules} 未采样\n"));
     }
     if let Some(events) = snap["events"].as_array() {
         if !events.is_empty() {
-            buf.push_str("\nRecent Events:\n");
+            buf.push_str(&format!("\n{}\n", theme.label(TitleInk::Diagnostics, "Recent Events:")));
             buf.push_str(&format!(
                 "  {:<6} {:<10} {:<18} {:<20} {}\n",
                 "SEQ", "AGE", "KIND", "SUBJECT", "DETAIL"
@@ -2369,68 +2436,63 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
         .map(|s| s["down_bps"].as_u64().unwrap_or(0))
         .collect();
 
-    let mut buf = String::new();
-    buf.push_str("ClashNext Live Traffic [OBSERVED / 已观测]\n");
+    let theme = CliTheme::detect();
+    let mut buf = format!("{} [OBSERVED / 已观测]\n", theme.label(TitleInk::Requests, "ClashNext Live Traffic"));
     buf.push_str(&format!(
         "  {:<18} {} ({up_bps} B/s)\n",
-        "Upload Rate:",
+        theme.label(TitleInk::UPLOAD, "Upload Rate:"),
         format_rate(up_bps)
     ));
     buf.push_str(&format!(
         "  {:<18} {} ({down_bps} B/s)\n",
-        "Download Rate:",
+        theme.label(TitleInk::DOWNLOAD, "Download Rate:"),
         format_rate(down_bps)
     ));
     buf.push_str(&format!(
         "  {:<18} {} ({up_tot} B)\n",
-        "Total Uploaded:",
+        theme.label(TitleInk::UPLOAD, "Total Uploaded:"),
         format_bytes(up_tot)
     ));
     buf.push_str(&format!(
         "  {:<18} {} ({down_tot} B)\n",
-        "Total Downloaded:",
+        theme.label(TitleInk::DOWNLOAD, "Total Downloaded:"),
         format_bytes(down_tot)
     ));
     buf.push_str(&format!(
         "  {:<18} {}\n",
-        "60s Up Sparkline:",
+        theme.label(TitleInk::UPLOAD, "60s Up Sparkline:"),
         sparkline(&up_series)
     ));
     buf.push_str(&format!(
         "  {:<18} {}\n",
-        "60s Down Spark:",
+        theme.label(TitleInk::DOWNLOAD, "60s Down Spark:"),
         sparkline(&down_series)
     ));
 
     let daily: Option<DailyTraffic> = serde_json::from_value(daily).map_err(|e| e.to_string())?;
-    buf.push_str(&format!("\n{}\n", daily_summary(daily.as_ref())));
+    buf.push_str(&format!("\n{}\n", theme.daily_summary(daily.as_ref())));
     if let Some(d) = daily {
-        buf.push_str(&format!("{}\n", daily_window(&d)));
+        let total = u128::from(d.uploaded) + u128::from(d.downloaded);
+        let combined = theme.combined_traffic();
+        buf.push_str(&format!("{} │ {combined} {}\n", daily_window(&d), format_total(total)));
         if history_available {
+            buf.push_str(&format!("  {} │ {combined}\n", theme.label(TitleInk::Requests, "今日每小时")));
             for week in [false, true] {
-                for row in traffic_chart(&d, week) {
-                    buf.push_str(&format!("  {row}\n"));
+                for (index, row) in traffic_chart(&d, week).into_iter().enumerate() {
+                    if week && index == 0 {
+                        buf.push_str(&format!("  {}\n", theme.label(TitleInk::Requests, &row)));
+                    } else {
+                        buf.push_str(&format!("  {row}\n"));
+                    }
                 }
             }
         }
-        let total = u128::from(d.uploaded) + u128::from(d.downloaded);
         if total != 0 {
-            #[cfg(not(target_os = "ios"))]
-            let palette = {
-                use crate::tui::terminal_ui::Palette;
-                use crossterm::style::Color;
-                use std::io::IsTerminal;
-                if std::io::stdout().is_terminal() {
-                    Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue)
-                } else {
-                    None
-                }
-            };
             for by in [Breakdown::Policy, Breakdown::Node, Breakdown::Exit] {
-                buf.push_str(&format!("{} │ 分母 {total} B\n", by.title()));
+                buf.push_str(&format!("{} │ 分母 {total} B\n", theme.label(TitleInk::breakdown(by), by.title())));
                 for (label, n, _country) in by.rows(&d) {
                     #[cfg(not(target_os = "ios"))]
-                    if let Some(p) = &palette {
+                    if let Some(p) = &theme.palette {
                         use crate::tui::terminal_ui::series;
                         use crossterm::style::Stylize;
                         let index = series::breakdown(by, label, _country);
@@ -2442,10 +2504,10 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
         }
     }
     if !history.is_empty() {
-        buf.push_str("\nRecent Samples:\n");
+        buf.push_str(&format!("\n{}\n", theme.label(TitleInk::Requests, "Recent Samples:")));
         buf.push_str(&format!(
             "  {:<14} {:<16} {}\n",
-            "UNIX_SEC", "UP_RATE", "DOWN_RATE"
+            "UNIX_SEC", theme.label(TitleInk::UPLOAD, "UP_RATE"), theme.label(TitleInk::DOWNLOAD, "DOWN_RATE")
         ));
         let start = history.len().saturating_sub(10);
         for s in &history[start..] {

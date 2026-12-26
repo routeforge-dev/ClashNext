@@ -405,6 +405,46 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
         time.sleep(0.05)
 
 
+# Expected text on paper, graphite and the xterm-256 cube, respectively.
+# Do not derive these from the application palette: this checks the rendered cells.
+LIGHT_INK = dict(policy="2256ae", requests="006c71", rules="954409", dns="9e2058",
+                 nodes="176843", config="633da9", trace="795818", diagnostics="445668")
+DARK_INK = dict(policy="90b5ff", requests="56d5d8", rules="ffaa65", dns="ff85b7",
+                nodes="78dead", config="bea3ff", trace="e0be82", diagnostics="b0c0d0")
+INDEXED_INK = dict(policy="87afff", requests="5fd7d7", rules="ffaf5f", dns="ff87af",
+                   nodes="87d7af", config="afafff", trace="d7af87", diagnostics="afafd7")
+
+
+def label_cell(screen, label):
+    # String offsets are not terminal columns after a wide glyph.
+    for y in range(screen.lines):
+        row = screen.buffer[y]
+        cells = [row[x] for x in range(screen.columns) if row[x].data]
+        start = "".join(cell.data for cell in cells).find(label)
+        if start >= 0:
+            return cells[start]
+    raise AssertionError(f"Missing terminal label {label!r}")
+
+
+def check_ink(screen, expected, labels, *, graphite=False):
+    palette = DARK_INK if graphite or expected == "d6d119" else LIGHT_INK
+    if expected == "d7d700":
+        palette = INDEXED_INK
+    seen = {}
+    for label, role in labels.items():
+        actual = label_cell(screen, label).fg
+        target = "default" if expected == "default" else palette[role]
+        # ConPTY may reduce truecolor to host ANSI slots. In that case check
+        # consistent roles and visible separation, not the host's choice of RGB.
+        if sys.platform != "win32":
+            assert actual == target, (label, target, actual)
+        assert seen.setdefault(role, actual) == actual, (label, role, seen)
+    if expected == "default":
+        assert len(set(seen.values())) == 1, seen
+    elif len(seen) > 1:
+        assert len(set(seen.values())) > 1, seen
+
+
 def main() -> None:
     cn = os.environ["CLASHNEXT_TEST_CN"]
     stop_event = threading.Event()
@@ -521,20 +561,66 @@ rules:
                 if sys.platform != "win32":
                     cli = spawn_pty(status, colors=colors)
                     try:
-                        banner = "ClashNext Runtime Status" if expected == "default" else "[STATUS]"
-                        screen = wait_screen(cli, banner)
+                        screen = wait_screen(cli, "规则命中")
+                        check_ink(screen, expected, {
+                            "Runtime Status": "requests", "Mode:": "policy", "Engine:": "diagnostics",
+                            "Rules Loaded:": "rules", "DNS Takeover:": "dns", "规则命中": "rules",
+                            "up ": "rules", "down ": "requests", "↑": "rules", "↓": "requests",
+                        })
                         if expected != "default":
-                            header = next(y for y, line in enumerate(screen.display) if banner in line)
-                            col = screen.display[header].index(banner)
-                            assert screen.buffer[header][col].bg == expected
+                            assert label_cell(screen, "[STATUS]").bg == expected
+                        else:
+                            assert "ClashNext Runtime Status" in screen.display[0]
                         assert cli.wait_exit() == 0
                         if expected in ("e5df19", "d6d119"):
                             capture("status-" + expected, cli, screen)
                     finally:
                         cli.close()
+                    traffic = spawn_pty([cn, "traffic", "--control", ctrl_addr], colors=colors)
+                    try:
+                        screen = wait_screen(traffic, "今日流量")
+                        check_ink(screen, expected, {
+                            "Upload Rate:": "rules", "Download Rate:": "requests",
+                            "Total Uploaded:": "rules", "Total Downloaded:": "requests",
+                        })
+                        assert traffic.wait_exit() == 0
+                    finally:
+                        traffic.close()
+                empty = spawn_pty([cn, "tui", "--control", ctrl_addr], colors=colors)
+                try:
+                    screen = wait_screen(empty, "网络路径")
+                    label_cell(screen, "No matching connection")
+                    check_ink(screen, expected, {
+                        "实时连接": "requests", "今日按策略": "policy", "路由说明": "trace",
+                        "出口核验": "trace", "网络路径": "trace", "节点 可用/总": "nodes",
+                        "UP ": "rules", "DOWN ": "requests",
+                    })
+                    check_ink(screen, expected, {
+                        "2:策略": "policy", "3:连接": "requests", "4:配置": "config",
+                        "5:高级功能": "trace", "6:设置": "diagnostics",
+                    }, graphite=True)
+                    selected = label_cell(screen, "[1:首页]")
+                    if sys.platform != "win32":
+                        assert selected.bg == expected, selected
+                        if expected == "default":
+                            assert selected.reverse, selected
+                        else:
+                            assert selected.fg == ("121212" if expected == "d7d700" else "161616"), selected
+                    if expected in ("e5df19", "d6d119"):
+                        capture("tui-empty-" + expected, empty, screen)
+                    empty.send(b"5")
+                    screen = wait_screen(empty, "DNS enabled:")
+                    check_ink(screen, expected, {"Runtime diagnostics": "diagnostics", "DNS enabled:": "dns"})
+                    empty.send(b"q")
+                    assert empty.wait_exit() == 0
+                finally:
+                    empty.close()
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
                 try:
                     screen = wait_screen(cui_cancel, "… 未采样", cols=114)
+                    check_ink(screen, expected, {
+                        "[NODES]": "nodes", "// GROUPS": "policy", "握手 RTT": "nodes", "出口": "trace",
+                    }, graphite=True)
                     heading = next(y for y, line in enumerate(screen.display) if "握手 RTT" in line)
                     focus = next(y for y, line in enumerate(screen.display) if "> [ACTIVE]" in line)
                     assert first_name in "\n".join(screen.display)
@@ -547,7 +633,8 @@ rules:
                     if expected in ("e5df19", "d6d119"):
                         capture("cui-" + expected, cui_cancel, screen)
                     cui_cancel.send(b"\t")
-                    wait_screen(cui_cancel, ">*", cols=114)
+                    screen = wait_screen(cui_cancel, ">*", cols=114)
+                    check_ink(screen, expected, {"[GROUPS]": "policy", "成员": "nodes"}, graphite=True)
                     cui_cancel.send(b"\t")
                     wait_screen(cui_cancel, "> [ACTIVE]", cols=114)
                     cui_cancel.send(b"\x1b")
@@ -623,7 +710,11 @@ rules:
                             assert series_colors("█") == {"1a9a9f", "6e7a88"}, screen.display
                             assert series_colors("▪") == series_colors("█"), screen.display
                     tui_sess.send(b"v")
-                    wait_screen(tui_sess, "今日每小时")
+                    screen = wait_screen(tui_sess, "今日每小时 │ 上传+下载")
+                    check_ink(screen, "e5df19", {
+                        "TRAFFIC 流量": "requests", "↑": "rules", "↓": "requests",
+                        "上传+": "rules", "下载": "requests",
+                    })
                     tui_sess.send(b"w")
                     wait_screen(tui_sess, "近 7 天")
                     tui_sess.send(b"b")

@@ -28,6 +28,33 @@ pub(crate) fn run(_args: TuiArgs) -> Result<Option<Value>, String> {
     Err("interactive TUI is not supported on iOS; use controller API".into())
 }
 
+// Text identifies a destination even before there are any samples to plot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleInk {
+    Policies,
+    Requests,
+    Rules,
+    Dns,
+    Nodes,
+    Subscriptions,
+    Trace,
+    Diagnostics,
+}
+
+impl TitleInk {
+    pub(crate) const UPLOAD: Self = Self::Rules;
+    pub(crate) const DOWNLOAD: Self = Self::Requests;
+
+    pub(crate) fn breakdown(by: crate::live_cli::Breakdown) -> Self {
+        use crate::live_cli::Breakdown;
+        match by {
+            Breakdown::Policy => Self::Policies,
+            Breakdown::Node => Self::Nodes,
+            Breakdown::Exit => Self::Trace,
+        }
+    }
+}
+
 // The inline picker and the fullscreen dashboard use different terminal backends,
 // but must agree on display cells, light/dark detection and indexed colors.
 #[cfg(not(target_os = "ios"))]
@@ -263,10 +290,12 @@ pub(crate) mod terminal_ui {
         pub command_text: C,
         pub signal: C,
         pub signal_text: C,
+        pub title: [C; 8],
+        pub command_title: [C; 8],
         pub data: [C; 8],
     }
 
-    impl<C> Palette<C> {
+    impl<C: Copy> Palette<C> {
         pub fn detect(rgb: fn(u8, u8, u8) -> C, indexed: fn(u8) -> C) -> Option<Self> {
             if std::env::var_os("NO_COLOR").is_some()
                 || std::env::var("TERM").as_deref() == Ok("dumb")
@@ -314,6 +343,19 @@ pub(crate) mod terminal_ui {
                         .unwrap_or(16),
                 )
             };
+            // TitleInk order. Graphite bars stay dark even on light paper.
+            let command_title = [
+                (144, 181, 255), (86, 213, 216), (255, 170, 101), (255, 133, 183),
+                (120, 222, 173), (190, 163, 255), (224, 190, 130), (176, 192, 208),
+            ].map(color);
+            let title = if light {
+                [
+                    (34, 86, 174), (0, 108, 113), (149, 68, 9), (158, 32, 88),
+                    (23, 104, 67), (99, 61, 169), (121, 88, 24), (68, 86, 104),
+                ].map(color)
+            } else {
+                command_title
+            };
             // Teal, steel, sand, slate, magenta, orange, violet, mint.
             let data = if light {
                 [
@@ -336,6 +378,8 @@ pub(crate) mod terminal_ui {
                 // signal-frame.css is the final layer after endfield.css §15.
                 signal: color(if light { (229, 223, 25) } else { (214, 209, 25) }),
                 signal_text: color((22, 22, 22)),
+                title,
+                command_title,
                 data: data.map(color),
             }
         }
@@ -345,9 +389,9 @@ pub(crate) mod terminal_ui {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::terminal_ui::{column, query_tail, review_rows, rule_line, series, Palette, Sample};
-    use super::{TuiArgs, NON_TTY_TUI_HINT};
+    use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
-        block_on_cli, daily_summary, daily_window, dns_report, exit_state, format_age_ms,
+        block_on_cli, daily_window, dns_report, exit_state, format_age_ms,
         format_bytes, format_rate, format_total, optional_count, share, sparkline, success_rate,
         traffic_chart, Breakdown, LiveClient, UNSAMPLED as NA,
     };
@@ -397,6 +441,17 @@ mod imp {
     ];
 
     impl TuiPane {
+        fn ink(self) -> TitleInk {
+            match self {
+                Self::Home | Self::Traffic | Self::Connections | Self::Requests => TitleInk::Requests,
+                Self::Groups => TitleInk::Policies,
+                Self::Nodes => TitleInk::Nodes,
+                Self::Config => TitleInk::Subscriptions,
+                Self::TraceEvents | Self::Advanced => TitleInk::Trace,
+                Self::Settings => TitleInk::Diagnostics,
+            }
+        }
+
         fn page(self) -> usize {
             match self {
                 Self::Home | Self::Traffic => 0,
@@ -931,7 +986,7 @@ mod imp {
     }
 
     mod theme {
-        use super::Palette;
+        use super::{Palette, TitleInk};
         use ratatui::style::{Color, Modifier, Style};
 
         pub(super) struct Theme {
@@ -940,10 +995,20 @@ mod imp {
             pub muted: Style,
             pub command: Style,
             pub selected: Style,
+            title: [Style; 8],
+            command_title: [Style; 8],
             pub data: [Style; 8],
         }
 
         impl Theme {
+            pub(super) fn title(&self, ink: TitleInk) -> Style {
+                self.title[ink as usize]
+            }
+
+            pub(super) fn bar(&self, ink: TitleInk) -> Style {
+                self.command_title[ink as usize]
+            }
+
             pub(super) fn detect() -> Self {
                 Self::build(Palette::detect(Color::Rgb, Color::Indexed))
             }
@@ -958,6 +1023,8 @@ mod imp {
                         muted: base,
                         command: bold,
                         selected: bold.add_modifier(Modifier::REVERSED),
+                        title: [base; 8],
+                        command_title: [bold; 8],
                         data: [base; 8],
                     };
                 };
@@ -967,6 +1034,8 @@ mod imp {
                     muted: base.fg(p.muted),
                     command: bold.bg(p.command).fg(p.command_text),
                     selected: bold.bg(p.signal).fg(p.signal_text),
+                    title: p.title.map(|color| base.fg(color)),
+                    command_title: p.command_title.map(|color| bold.bg(p.command).fg(color)),
                     data: p.data.map(|color| base.fg(color)),
                 }
             }
@@ -1004,7 +1073,7 @@ mod imp {
         if area.width >= 68 {
             tabs.push(Span::styled(" // CLASHNEXT   ", state.theme.command));
         }
-        for (i, (_, name)) in PAGES.iter().enumerate() {
+        for (i, (pane, name)) in PAGES.iter().enumerate() {
             let active = i == state.pane.page();
             if !active && area.width < 28 {
                 continue;
@@ -1012,9 +1081,9 @@ mod imp {
             let (text, style) = if active {
                 (format!("[{}:{name}]", i + 1), state.theme.selected)
             } else if area.width < 52 {
-                (format!(" {} ", i + 1), state.theme.command)
+                (format!(" {} ", i + 1), state.theme.bar(pane.ink()))
             } else {
-                (format!(" {}:{name} ", i + 1), state.theme.command)
+                (format!(" {}:{name} ", i + 1), state.theme.bar(pane.ink()))
             };
             tabs.push(Span::styled(text, style));
         }
@@ -1101,35 +1170,34 @@ mod imp {
                 .count()
                 .to_string()
         };
-        let nodes = format!(
-            " 规则 {} │ 节点 可用/总 {available}/{}",
-            s.rule_count,
-            s.nodes.len()
-        );
-        let connections = format!(
-            "活动连接 {}  TCP {tcp} / UDP {udp}",
-            s.counts.active_connections
-        );
+        let theme = &state.theme;
+        let mut counts = Line::from(vec![
+            Span::styled(" 规则", theme.title(TitleInk::Rules)),
+            Span::raw(format!(" {} │ ", s.rule_count)),
+            Span::styled("节点", theme.title(TitleInk::Nodes)),
+            Span::raw(format!(" 可用/总 {available}/{}", s.nodes.len())),
+        ]);
         let mut lines = Vec::with_capacity(3);
         if rect.width < 58 {
-            lines.push(Line::from(nodes));
-            lines.push(Line::from(format!(" {connections}")));
+            lines.push(counts);
+            counts = Line::from(" ");
         } else {
-            lines.push(Line::from(format!("{nodes} │ {connections}")));
+            counts.push_span(" │ ");
         }
-        let mut traffic = format!(" {}", daily_summary(s.traffic.daily.as_ref()));
+        counts.push_span(Span::styled("活动连接", theme.title(TitleInk::Requests)));
+        counts.push_span(format!(" {}  TCP {tcp} / UDP {udp}", s.counts.active_connections));
+        lines.push(counts);
+        let mut traffic = daily_line(state, " 今日流量").style(theme.muted);
         if rect.width >= 58 {
-            traffic.push_str(&format!(
-                " │ UP {}  DOWN {}",
-                format_rate(s.traffic.up_bps),
-                format_rate(s.traffic.down_bps)
-            ));
+            traffic.push_span(" │ ");
+            traffic.push_span(Span::styled(format!("UP {}", format_rate(s.traffic.up_bps)), theme.title(TitleInk::UPLOAD)));
+            traffic.push_span(Span::styled(format!("  DOWN {}", format_rate(s.traffic.down_bps)), theme.title(TitleInk::DOWNLOAD)));
             let history: Vec<u64> = s.traffic.history.iter().map(|p| p.down_bps).collect();
             if !history.is_empty() {
-                traffic.push_str(&format!("  {}", sparkline(&history)));
+                traffic.push_span(format!("  {}", sparkline(&history)));
             }
         }
-        lines.push(Line::styled(traffic, state.theme.muted));
+        lines.push(traffic);
         frame.render_widget(Paragraph::new(lines).style(state.theme.panel), rect);
     }
 
@@ -1348,7 +1416,7 @@ mod imp {
         [a, b, c, d, path]
     }
 
-    fn panel(frame: &mut Frame<'_>, r: Rect, name: &str, mut lines: Rows, page: usize) {
+    fn panel(frame: &mut Frame<'_>, r: Rect, name: &str, ink: Style, mut lines: Rows, page: usize) {
         if r.height == 0 || r.width == 0 {
             return;
         }
@@ -1363,10 +1431,10 @@ mod imp {
         } else {
             format!(" // {name} ")
         };
-        let block = Block::default().borders(Borders::TOP).title(title);
+        let block = Block::default().borders(Borders::TOP).title(Span::styled(title, ink));
         let visible: Rows = lines.into_iter().skip(p * size).take(size).collect();
         if r.height == 1 {
-            let mut line = Line::from(format!("{name} │ "));
+            let mut line = Line::from(Span::styled(format!("{name} │ "), ink));
             if let Some(value) = visible.into_iter().next() {
                 line.spans.extend(value.spans);
             }
@@ -1448,12 +1516,24 @@ mod imp {
         }
     }
 
+    fn combined_traffic(theme: &Theme, heading: Span<'static>) -> Line<'static> {
+        Line::from(vec![
+            heading,
+            Span::raw(" │ "),
+            Span::styled("上传", theme.title(TitleInk::UPLOAD)),
+            Span::raw("+"),
+            Span::styled("下载", theme.title(TitleInk::DOWNLOAD)),
+        ])
+    }
+
     fn distribution(state: &TuiState, show_ring: bool) -> Rows {
         let Some(d) = &state.snapshot.traffic.daily else {
             return vec![Line::from(NA)];
         };
-        let mut rows = vec![Line::from(daily_window(d))];
         let total = u128::from(d.uploaded) + u128::from(d.downloaded);
+        let mut window = combined_traffic(&state.theme, Span::raw(daily_window(d)));
+        window.push_span(format!(" {}", format_total(total)));
+        let mut rows = vec![window];
         if total == 0 {
             rows.push(Line::from("今日暂无流量"));
             return rows;
@@ -1478,24 +1558,49 @@ mod imp {
         rows
     }
 
+    fn daily_line(state: &TuiState, heading: &'static str) -> Line<'static> {
+        let theme = &state.theme;
+        let mut line = Line::from(Span::styled(heading, theme.title(TitleInk::Requests)));
+        if let Some(d) = &state.snapshot.traffic.daily {
+            line.push_span(Span::styled(format!(" ↑{}", format_bytes(d.uploaded)), theme.title(TitleInk::UPLOAD)));
+            line.push_span(Span::styled(format!(" ↓{}", format_bytes(d.downloaded)), theme.title(TitleInk::DOWNLOAD)));
+        } else {
+            line.push_span(format!(" {NA}"));
+        }
+        line
+    }
+
     fn traffic_rows(state: &TuiState, rect: Rect) -> Rows {
         let t = &state.snapshot.traffic;
+        let upload = state.theme.title(TitleInk::UPLOAD);
+        let download = state.theme.title(TitleInk::DOWNLOAD);
         let mut rows = vec![
-            Line::from(daily_summary(t.daily.as_ref())),
-            Line::from(format!("本次运行 ↑{} ↓{} │ 实时 ↑{} ↓{}", format_bytes(t.bytes_uploaded),
-                format_bytes(t.bytes_downloaded), format_rate(t.up_bps), format_rate(t.down_bps))),
+            daily_line(state, "今日流量"),
+            Line::from(vec![
+                Span::raw("本次运行"),
+                Span::styled(format!(" ↑{}", format_bytes(t.bytes_uploaded)), upload),
+                Span::styled(format!(" ↓{}", format_bytes(t.bytes_downloaded)), download),
+                Span::raw(" │ 实时"),
+                Span::styled(format!(" ↑{}", format_rate(t.up_bps)), upload),
+                Span::styled(format!(" ↓{}", format_rate(t.down_bps)), download),
+            ]),
         ];
         if let Some(d) = &t.daily {
             let total = u128::from(d.uploaded) + u128::from(d.downloaded);
             if total != 0 && rect.width >= 42 {
                 let up = ((u128::from(d.uploaded) * 24 + total / 2) / total) as usize;
                 rows.push(Line::from(vec![
-                    Span::raw("上传 "), Span::styled("█".repeat(up), state.theme.data[series::STEEL]),
-                    Span::styled("█".repeat(24 - up), state.theme.data[series::TEAL]), Span::raw(" 下载"),
+                    Span::styled("上传 ", upload), Span::styled("█".repeat(up), state.theme.data[series::STEEL]),
+                    Span::styled("█".repeat(24 - up), state.theme.data[series::TEAL]), Span::styled(" 下载", download),
                 ]));
             }
-            for row in traffic_chart(d, state.week) {
-                if let Some(i) = row.find(['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']) {
+            if !state.week {
+                rows.push(combined_traffic(&state.theme, Span::styled("今日每小时", download)));
+            }
+            for (index, row) in traffic_chart(d, state.week).into_iter().enumerate() {
+                if state.week && index == 0 {
+                    rows.push(Line::styled(row, state.theme.title(TitleInk::Requests)));
+                } else if let Some(i) = row.find(['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']) {
                     let (text, bars) = row.split_at(i);
                     rows.push(Line::from(vec![Span::raw(text.to_owned()),
                         Span::styled(bars.to_owned(), state.theme.data[series::TEAL])]));
@@ -1503,7 +1608,7 @@ mod imp {
                     rows.push(Line::from(row));
                 }
             }
-            rows.push(Line::styled(state.breakdown.title(), state.theme.command));
+            rows.push(Line::styled(state.breakdown.title(), state.theme.bar(TitleInk::breakdown(state.breakdown))));
             let fits = rect.width >= 64 && usize::from(rect.height) >= rows.len() + 8;
             rows.extend(distribution(state, fits));
         }
@@ -1521,34 +1626,36 @@ mod imp {
             .enumerate()
             .map(|(i, c)| {
                 let mark = if i == state.conn_idx { '>' } else { ' ' };
-                let label = format!(
-                    "{mark} #{} {}:{}  {}  ↓{}",
-                    c.id,
-                    c.host,
-                    c.destination_port,
-                    c.network,
-                    format_rate(c.download_bps)
-                );
+                let label = format!("{mark} #{} {}:{}  {}", c.id, c.host, c.destination_port, c.network);
                 let color = c.chains.last().map_or(series::SLATE, |name| series::policy(name));
-                let style = if i == state.conn_idx { state.theme.selected } else { Style::default() };
-                Line::from(vec![Span::styled("▪ ", state.theme.data[color]), Span::styled(label, style)])
+                let selected = i == state.conn_idx;
+                let style = if selected { state.theme.selected } else { Style::default() };
+                let rate = if selected { style } else { state.theme.title(TitleInk::DOWNLOAD) };
+                Line::from(vec![
+                    Span::styled("▪ ", state.theme.data[color]),
+                    Span::styled(label, style),
+                    Span::styled(format!("  ↓{}", format_rate(c.download_bps)), rate),
+                ])
             })
             .collect();
         if rows.is_empty() {
             rows.push(Line::from("No matching connection"));
         }
-        panel(frame, live, "实时连接", rows, page);
+        let theme = &state.theme;
+        panel(frame, live, "实时连接", theme.title(TitleInk::Requests), rows, page);
         let fits = daily.width >= 48 && daily.height >= 8;
-        panel(frame, daily, state.breakdown.title(), distribution(state, fits), page);
+        panel(frame, daily, state.breakdown.title(), theme.title(TitleInk::breakdown(state.breakdown)),
+            distribution(state, fits), page);
         let mut route_lines = Vec::new();
         if let Some(c) = selected {
             route_lines.push(Line::from(format!(" #{} {} │ {}:{} │ {}", c.id, c.rule, c.host, c.destination_port, c.network)));
             route_lines.extend(route_rows(c, &state.theme));
         }
-        panel(frame, route, "路由说明", route_lines, page);
-        panel(frame, exit, "出口核验", exit_rows(state, node), page);
+        let trace = theme.title(TitleInk::Trace);
+        panel(frame, route, "路由说明", trace, route_lines, page);
+        panel(frame, exit, "出口核验", trace, exit_rows(state, node), page);
         let (title, rows) = path_rows(state, node);
-        panel(frame, path, &title, rows, page);
+        panel(frame, path, &title, trace, rows, page);
     }
 
     fn request_rows(state: &TuiState) -> Rows {
@@ -1627,18 +1734,22 @@ mod imp {
                 return;
             }
             TuiPane::Home => return overview(frame, rect, state),
-            TuiPane::Traffic => return panel(frame, rect, "TRAFFIC 流量", traffic_rows(state, rect), state.overview_page),
+            TuiPane::Traffic => return panel(frame, rect, "TRAFFIC 流量", state.theme.title(TitleInk::Requests),
+                traffic_rows(state, rect), state.overview_page),
             TuiPane::Requests => {
                 let mut title = format!("REQUESTS 最近 {} 条请求", snap.requests.len());
                 if let Some(i) = state.request_rule {
                     title.push_str(&format!(" │ 规则 No.{:04} [r清除]", i + 1));
                 }
-                return panel(frame, rect, &title, request_rows(state), state.request_page);
+                return panel(frame, rect, &title, state.theme.title(TitleInk::Requests), request_rows(state), state.request_page);
             }
             TuiPane::Config => {
                 let mut rows = vec![
-                    Line::from(format!("Loaded rules: {}", snap.rule_count)),
-                    Line::from(format!("Policy groups: {}   Nodes: {}", snap.groups.len(), snap.nodes.len())),
+                    Line::styled(format!("Loaded rules: {}", snap.rule_count), state.theme.title(TitleInk::Rules)),
+                    Line::from(vec![
+                        Span::styled(format!("Policy groups: {}", snap.groups.len()), state.theme.title(TitleInk::Policies)),
+                        Span::styled(format!("   Nodes: {}", snap.nodes.len()), state.theme.title(TitleInk::Nodes)),
+                    ]),
                     Line::from(format!("Routing mode: {}", snap.mode)),
                 ];
                 let sampled = state.raw["rule_hits"].is_object();
@@ -1650,7 +1761,7 @@ mod imp {
                 } else {
                     title.push_str(" │ 命中未采样");
                 }
-                rows.push(Line::styled(title, state.theme.command));
+                rows.push(Line::styled(title, state.theme.bar(TitleInk::Rules)));
                 let count = snap.rule_count as usize;
                 let visible = usize::from(rect.height).saturating_sub(rows.len() + 1).max(1);
                 let first = state.rule_idx.saturating_sub(visible - 1);
@@ -1660,12 +1771,14 @@ mod imp {
                     let color = snap.rule_targets.get(&i).map_or(series::SLATE, |target| series::policy(target));
                     rows.push(Line::from(vec![Span::styled("▪ ", state.theme.data[color]), Span::styled(label, style)]));
                 }
-                return panel(frame, rect, "Active configuration", rows, 0);
+                return panel(frame, rect, "Active configuration", state.theme.title(TitleInk::Subscriptions), rows, 0);
             }
             TuiPane::Advanced => {
-                let mut rows = vec![Line::from(format!(
-                    "DNS enabled: {}   Sniffing: {}", snap.takeover.dns_enabled, snap.takeover.sniff_enabled
-                ))];
+                let dns = state.theme.title(TitleInk::Dns);
+                let mut rows = vec![Line::from(vec![
+                    Span::styled(format!("DNS enabled: {}", snap.takeover.dns_enabled), dns),
+                    Span::raw(format!("   Sniffing: {}", snap.takeover.sniff_enabled)),
+                ])];
                 if let Some(pool) = &snap.takeover.fake_ip_pool {
                     rows.push(Line::from(format!("Fake-IP usage: IPv4 {}/{}   IPv6 {}/{}",
                         pool.ipv4_used, pool.ipv4_capacity, pool.ipv6_used, pool.ipv6_capacity)));
@@ -1677,7 +1790,12 @@ mod imp {
                         else if text.starts_with("Tailnet ") { Some(series::MINT) }
                         else { None };
                     let marker = color.map_or_else(|| Span::raw("  "), |i| Span::styled("▪ ", state.theme.data[i]));
-                    Line::from(vec![marker, Span::raw(text)])
+                    let label = if text.starts_with("DNS ") || text.starts_with("今日 DNS ") {
+                        Span::styled(text, dns)
+                    } else {
+                        Span::raw(text)
+                    };
+                    Line::from(vec![marker, label])
                 }));
                 let colors = [series::MAGENTA, series::TEAL, series::SAND, series::STEEL, series::SLATE, series::ORANGE];
                 let present = report.results.iter().zip(colors).filter_map(|(n, i)| n.map(|_| i));
@@ -1692,11 +1810,11 @@ mod imp {
                     ring(&mut legend, total, segments);
                 }
                 rows.extend(legend);
-                rows.push(Line::from(format!("Recent events: {}", snap.events.len())));
+                rows.push(Line::styled(format!("Recent events: {}", snap.events.len()), state.theme.title(TitleInk::Diagnostics)));
                 rows.extend(snap.events.iter().rev().map(|ev| {
                     Line::from(format!("#{} {:?} {} - {}", ev.seq, ev.kind, ev.subject, ev.detail))
                 }));
-                return panel(frame, rect, "Runtime diagnostics", rows, state.diagnostics_page);
+                return panel(frame, rect, "Runtime diagnostics", state.theme.title(TitleInk::Diagnostics), rows, state.diagnostics_page);
             }
             TuiPane::Settings => (
                 "Controller settings",
@@ -1718,17 +1836,17 @@ mod imp {
                 .wrap(Wrap { trim: true })
                 .block(
                     Block::default()
-                        .title(format!(" // {title} "))
+                        .title(Span::styled(format!(" // {title} "), state.theme.title(state.pane.ink())))
                         .borders(Borders::TOP),
                 ),
             rect,
         );
     }
 
-    fn pane_block(title: String, focused: bool) -> Block<'static> {
+    fn pane_block(title: String, focused: bool, ink: Style) -> Block<'static> {
         let mark = if focused { '>' } else { ' ' };
         Block::default()
-            .title(format!("{mark} // {title} "))
+            .title(Span::styled(format!("{mark} // {title} "), ink))
             .borders(Borders::TOP)
             .border_style(border_style(focused))
     }
@@ -1761,7 +1879,7 @@ mod imp {
                 ]))
             })
             .collect();
-        let block = pane_block(format!("GROUPS  /  {}", groups.len()), focused);
+        let block = pane_block(format!("GROUPS  /  {}", groups.len()), focused, state.theme.title(TitleInk::Policies));
         frame.render_widget(List::new(items).block(block), rect);
     }
 
@@ -1875,7 +1993,7 @@ mod imp {
                 title.push_str(name);
             }
         }
-        let block = pane_block(title, focused);
+        let block = pane_block(title, focused, state.theme.title(TitleInk::Nodes));
         frame.render_widget(List::new(items).block(block), rect);
     }
 
@@ -1935,7 +2053,7 @@ mod imp {
         } else {
             format!("CONNECTIONS  /  {}  /  sort={}  /  {filter_label}", conns.len(), state.sort.label())
         };
-        let block = pane_block(title, focused);
+        let block = pane_block(title, focused, state.theme.title(TitleInk::Requests));
         frame.render_widget(List::new(items).block(block), rect);
     }
 
@@ -1964,7 +2082,7 @@ mod imp {
         }) {
             lines.push(Line::styled(
                 format!("[OBSERVED {}] Route Trace", tr.origin),
-                Style::default().add_modifier(Modifier::BOLD),
+                state.theme.title(TitleInk::Trace).add_modifier(Modifier::BOLD),
             ));
             if let Some(inp) = &tr.input {
                 let c_id = inp.connection_id.map(|id| id.to_string()).unwrap_or_else(|| NA.into());
@@ -2018,7 +2136,7 @@ mod imp {
     fn render_trace_events_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let mut lines = trace_rows(state);
         let focused = state.pane == TuiPane::TraceEvents;
-        let block = pane_block("Route inspector".into(), focused);
+        let block = pane_block("Route inspector".into(), focused, state.theme.title(TitleInk::Trace));
         let offset = if focused { state.trace_scroll } else { 0 };
         lines.drain(..offset.min(lines.len().saturating_sub(1)));
         frame.render_widget(
@@ -2072,7 +2190,7 @@ mod imp {
                     Span::raw(format!(" RECONNECTING ({err})")),
                 ])
             } else {
-                Line::from(vec![Span::raw(" // LIVE │ "), Span::raw(state.status_note.as_str())])
+                Line::from(vec![Span::styled(" // LIVE │ ", state.theme.bar(TitleInk::Requests)), Span::raw(state.status_note.as_str())])
             };
             lines.push(status);
         }
@@ -2087,7 +2205,7 @@ mod imp {
             usize::from(area.height.saturating_sub(2)),
         );
         let fits = rows.is_some();
-        let mut lines = vec![Line::styled(" // REVIEW │ 确认保存", state.theme.command)];
+        let mut lines = vec![Line::styled(" // REVIEW │ 确认保存", state.theme.bar(TitleInk::Diagnostics))];
         if let Some(rows) = rows {
             lines.extend(rows.into_iter().map(Line::from));
             lines.push(Line::styled(" [y] 保存   [Esc] 取消", state.theme.selected));
