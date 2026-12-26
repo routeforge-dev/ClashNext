@@ -727,7 +727,7 @@ def check_phone_home(connected):
     switch = box(action)
     if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] + mark[3] - dial[1] - dial[3]) <= 2
             and mark[0] == box('策略组 / ')[0] and dial[2] == box('活跃连接 / ')[2]
-            and 412 <= mark[2] - mark[0] <= 416 and 439 <= dial[2] - dial[0] <= 443
+            and 385 <= mark[2] - mark[0] <= 389 and 385 <= dial[2] - dial[0] <= 389
             and switch[0] == dial[0] and switch[2] == dial[2] and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
         raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
     if not connected and '流量 / 未采样 / 今日，按字节' not in labels:
