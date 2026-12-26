@@ -221,10 +221,10 @@ public sealed partial class MainWindow
         tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{status}", integration, Run.Content, Run.IsEnabled);
         tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), TotalBytes.Text,
             DayUp.Text, DayDown.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
-        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, SeriesBrush("teal"), destinations["requests"].Foreground);
-        tray.Stat(1, "rules", "规则", HeroRules.Text, SeriesBrush("sand"), destinations["rules"].Foreground);
-        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, SeriesBrush("magenta"), destinations["dns"].Foreground);
-        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, SeriesBrush("orange"), destinations["nodes"].Foreground);
+        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, SeriesBrush("teal"), DestinationInk("requests"));
+        tray.Stat(1, "rules", "规则", HeroRules.Text, SeriesBrush("sand"), DestinationInk("rules"));
+        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, SeriesBrush("magenta"), DestinationInk("dns"));
+        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, SeriesBrush("orange"), DestinationInk("nodes"));
         tray.Routing((string?)sample?["mode"], ModeReading.Text, !busy && sample != null);
         var group = Groups.SelectedItem as Choice;
         var data = group == null ? null : sample?["groups"]?[group.Key];
@@ -305,7 +305,7 @@ public sealed partial class MainWindow
                 if (item.Visibility == Visibility.Collapsed) continue;
                 var style = ConsoleStyle(id == currentPage ? "PrimaryButton" : "CutButton");
                 if (id == currentPage) item.ClearValue(Control.ForegroundProperty);
-                else item.Foreground = destinations[id].Foreground;
+                else item.Foreground = DestinationInk(id);
                 if (item.Style != style)
                 {
                     item.Style = style;

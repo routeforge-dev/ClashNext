@@ -219,7 +219,7 @@ public sealed partial class MainWindow
     private static void AssertInk(Brush actual, Brush expected, string name)
     {
         if (actual is not SolidColorBrush a || expected is not SolidColorBrush b || !a.Color.Equals(b.Color))
-            throw new InvalidDataException($"Wrong ink on {name}: {actual} instead of {expected}");
+            throw new InvalidDataException($"Wrong ink on {name}: {(actual as SolidColorBrush)?.Color} instead of {(expected as SolidColorBrush)?.Color}");
     }
 
     private static void AssertGlyph(UIElement icon, TextBlock caption, Brush expected)
@@ -351,8 +351,9 @@ public sealed partial class MainWindow
         foreach (var item in destinations.Values.Where(d => d.Visibility == Visibility.Visible))
         {
             var row = (StackPanel)item.Content;
-            AssertGlyph(row.Children[0], (TextBlock)row.Children[1],
-                item.IsChecked == true ? (Brush)Palette["OnAccentBrush"] : DestinationInk((string)item.Tag));
+            var expected = item.IsChecked == true ? (Brush)Palette["OnAccentBrush"] : DestinationInk((string)item.Tag);
+            AssertInk(item.Foreground, expected, $"rail {item.Tag} ({Surface.ActualTheme})");
+            AssertGlyph(row.Children[0], (TextBlock)row.Children[1], expected);
             var pos = item.TransformToVisual(Rail).TransformPoint(default);
             if (item.ActualWidth < 1 || pos.X < -0.5 || pos.X + item.ActualWidth > Rail.ActualWidth + 0.5)
                 throw new InvalidDataException($"Navigation clipped {item.Tag} at {Surface.ActualWidth} DIP");

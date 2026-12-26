@@ -72,12 +72,15 @@ public sealed partial class MainWindow
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     }];
 
+    private void PaintDestination(RadioButton item) => item.Foreground = item.IsChecked == true
+        ? (Brush)Palette["OnAccentBrush"] : DestinationInk((string)item.Tag);
+
     private void RefreshPalette()
     {
         seriesBrushes.Clear();
-        foreach (var (id, item) in destinations) item.Foreground = DestinationInk(id);
-        Heading.Foreground = PageLabel.Foreground = destinations[currentPage].Foreground;
-        RateHeading.Foreground = destinations[currentPage == "traffic" ? "traffic" : "policies"].Foreground;
+        foreach (var item in destinations.Values) PaintDestination(item);
+        Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
+        RateHeading.Foreground = DestinationInk(currentPage == "traffic" ? "traffic" : "policies");
         ColorSeries(); ColorDial(); PaintDaily(themeChanged: true); PaintDnsToday(); PaintNodes(); PaintGroupRows(); PaintLiveRows(); PaintSessions();
         if (currentPage is "rules" or "advanced") PaintRules();
         if (tray.AppWindow.IsVisible) PaintTray();
@@ -151,16 +154,7 @@ public sealed partial class MainWindow
     {
         Upload.Stroke = SeriesBrush("steel");
         DownloadArea.Fill = Download.Stroke = SeriesBrush("teal");
-        foreach (var (id, pair) in wingValues)
-        {
-            string color = id switch
-            {
-                "policies" => "steel", "requests" => "teal", "rules" => "sand", "dns" => "magenta",
-                "nodes" => "orange", "subscriptions" => "violet", "trace" => "mint", _ => "slate"
-            };
-            pair.Button.Foreground = destinations[id].Foreground;
-            ((Border)((Grid)pair.Button.Content).Children[2]).Background = SeriesBrush(color);
-        }
+        foreach (var (id, pair) in wingValues) pair.Button.Foreground = DestinationInk(id);
     }
 
     private void ColorDial()
