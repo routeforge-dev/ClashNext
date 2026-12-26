@@ -35,5 +35,7 @@ final class ActiveTrafficTests: XCTestCase {
         XCTAssertEqual(metrics.tcp, 2)
         XCTAssertEqual(metrics.udp, 1)
         XCTAssertTrue(DailyBreakdown(nil).exits.isEmpty)
+        XCTAssertEqual(DailyBreakdown(nil).exitReading, .notSampled)
+        XCTAssertEqual(metrics.exitReading, .regions(1))
     }
 }
