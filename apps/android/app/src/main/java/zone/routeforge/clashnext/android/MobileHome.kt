@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -108,22 +107,24 @@ private enum class Transfer(val label: String, val series: Series) {
 @Composable private fun TrafficLegend(daily: DailyTraffic?, bytes: SessionBytes?, counts: JSONObject?, expanded: Boolean,
                                       toggle: () -> Unit, highlighted: Share?, select: (Share?) -> Unit, details: () -> Unit) {
     val values = remember(counts) { classifiedCounts(counts) }
-    val description = if (daily == null) AnnotatedString("今日策略流量 / 未采样") else
-        directionalReading(byteLabel(daily.bytes.up), byteLabel(daily.bytes.down), prefix = "今日策略流量　", separator = "　")
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val description = if (daily == null) buildAnnotatedString {
+        append("今日策略流量")
+        withStyle(SpanStyle(color = muted)) { append(" / 未采样") }
+    } else directionalReading(byteLabel(daily.bytes.up), byteLabel(daily.bytes.down), prefix = "今日策略流量　", separator = "　")
     val distribution = if (values == null) "本次连接分布 / 未采样" else "本次连接分布 / 已分类 ${values.sum()} 次"
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = toggle)
         .clearAndSetSemantics { contentDescription = "$description，$distribution"; stateDescription = if (expanded) "已展开" else "已收起" },
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        val ink = MaterialTheme.colorScheme.onSurfaceVariant
         Canvas(Modifier.size(8.dp)) {
             rotate(if (expanded) 90f else 0f) {
                 drawPath(androidx.compose.ui.graphics.Path().apply {
                     moveTo(0f, 0f); lineTo(size.width, center.y); lineTo(0f, size.height); close()
-                }, ink)
+                }, muted)
             }
         }
         Text(description, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp,
-            fontFeatureSettings = "tnum"), color = ink)
+            fontFeatureSettings = "tnum"), color = TitleInk.Policies.color)
     }
     if (!expanded) return
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -405,9 +406,14 @@ internal val modeNames = listOf("规则", "全局", "直连")
     vpn.prompt?.let { Text(it.detail, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     if (inspector.takeoverFeedback.isNotEmpty()) Text(inspector.takeoverFeedback)
     if (profile == null) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("还没有配置，先导入一个才能连接。", Modifier.weight(1f), color = TitleInk.Subscriptions.color, fontSize = 13.sp)
-            TextButton(onClick = profilePage) { Text("去导入", Modifier.clearAndSetSemantics { contentDescription = "导入配置" }) }
+        val flag = Signal
+        Row(Modifier.fillMaxWidth().background(colors.surface).drawBehind {
+            drawRect(flag, size = size.copy(width = 4.dp.toPx()))
+        }.padding(start = 10.dp, end = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("还没有配置，先导入一个才能连接。", Modifier.weight(1f), color = TitleInk.Subscriptions.color,
+                fontSize = 13.sp, lineHeight = 19.sp)
+            Pill("去导入", small = true, description = "导入配置", onClick = profilePage)
         }
     } else if (vpn.phase == Phase.Offline && (inspector.comparison != null || profile.sampleOnly || inspector.draft != null)) {
         Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
