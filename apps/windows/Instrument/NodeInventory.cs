@@ -50,18 +50,18 @@ public sealed partial class MainWindow
         $"握手 {Rtt(node["handshake_rtt_ms"])} │ 端到端测速 {EndToEnd(node)}\n" +
         $"连接成功率 EWMA {SuccessRate(node)} │ 掉线 {ReadingOf(node["disconnect_count"])}";
 
-    private bool Mismatch(string key, JsonNode node) => ExitState(node) == Verification.Verified &&
-        RegionClaim(key) is string claimed && RegionOf(node) is { Length: > 0 } actual && actual != claimed;
+    private string NodeExit(string key, JsonNode data) => ExitDetail(ExitFor(key, data), data);
 
-    private string NodeExit(string key, JsonNode data)
+    private static string ExitDetail(ExitEvidence exit, JsonNode data)
     {
-        var state = ExitState(data);
-        string status = ExitLabel(state);
-        if (state == Verification.Failed && (long?)data["exit_failed_unix_ms"] is long failed)
+        string status = $"{exit.ClaimLabel} │ {exit.Label}";
+        if (exit.State == Verification.Failed && (long?)data["exit_failed_unix_ms"] is long failed)
             return $"{status} │ {DateTimeOffset.FromUnixTimeMilliseconds(failed).ToLocalTime():yyyy-MM-dd HH:mm:ss}";
-        if (state is not (Verification.Verified or Verification.Stale)) return status;
-        string warning = Mismatch(key, data) ? $"出口不符（标称{RegionName(RegionClaim(key)!)}） │ " : "";
-        return $"{warning}{status} │ {RegionName(RegionOf(data))} │ {EndpointObservation(data)}";
+        if (exit.State == Verification.Stale)
+            return $"{status} │ 历史观测：{RegionName(exit.Region ?? "")} │ {EndpointObservation(data)} │ " +
+                $"{DateTimeOffset.FromUnixTimeMilliseconds((long)data["exit_observation"]!["observed_unix_ms"]!).ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        if (exit.State != Verification.Verified) return status;
+        return $"{status}{(exit.Mismatch == true ? " │ 出口不符" : "")} │ {EndpointObservation(data)}";
     }
 
     private static string LineLabel(JsonNode path)
@@ -143,14 +143,14 @@ public sealed partial class MainWindow
     private int nodePage;
     private const int NodePageSize = 90;
 
-    private void SetNodeFilters(int? count, int timedOut, int mismatch, int verifiedCount)
+    private void SetNodeFilters(int? count, int timedOut, ExitTotals exits)
     {
         string[] labels = ["全部", "超时", "出口不符", "出口未确认"];
-        int?[] counts = [count, timedOut, mismatch, count - verifiedCount];
+        int?[] counts = [count, timedOut, exits.Mismatches, count - exits.Located];
         for (int i = 0; i < labels.Length; i++)
         {
             if (NodeFilter.Items.Count == i) NodeFilter.Items.Add(new ComboBoxItem());
-            string text = count.HasValue ? $"{labels[i]}　{counts[i]:N0}" : labels[i];
+            string text = count.HasValue ? $"{labels[i]}　{counts[i]?.ToString("N0") ?? Unsampled}" : labels[i];
             var item = (ComboBoxItem)NodeFilter.Items[i];
             if ((string?)item.Content != text) item.Content = text;
         }
@@ -181,15 +181,19 @@ public sealed partial class MainWindow
         var names = inventory ? AllNodeKeys() : GroupNodes();
         string query = Search.Text.Trim();
         int filter = inventory ? NodeFilter.SelectedIndex : 0;
-        var nodes = names.Select(k => (Key: k, Data: sample!["nodes"]![k]!)).Where(n => filter switch
+        var nodes = names.Select(k =>
         {
-            1 => TimedOut(n.Data), 2 => Mismatch(n.Key, n.Data), 3 => ExitState(n.Data) != Verification.Verified, _ => true
+            var data = sample!["nodes"]![k]!;
+            return (Key: k, Data: data, Exit: ExitFor(k, data));
+        }).Where(n => filter switch
+        {
+            1 => TimedOut(n.Data), 2 => n.Exit.Mismatch == true, 3 => n.Exit.Measured == null, _ => true
         });
         if (query.Length != 0)
-            nodes = nodes.Where(n => $"{Alias(n.Key, "Node")} {n.Data["protocol"]} {RegionName(RegionOf(n.Data))}"
+            nodes = nodes.Where(n => $"{Alias(n.Key, "Node")} {n.Data["protocol"]} {n.Exit.ClaimLabel} {RegionName(n.Exit.Measured ?? "")}"
                 .Contains(query, StringComparison.OrdinalIgnoreCase));
         if (Sort.IsChecked == true) nodes = nodes.OrderBy(n => TimedOut(n.Data) ? ulong.MaxValue : (ulong?)n.Data["probe_rtt_ms"] ?? ulong.MaxValue);
-        else if (map) nodes = nodes.OrderByDescending(n => Mismatch(n.Key, n.Data));
+        else if (map) nodes = nodes.OrderByDescending(n => n.Exit.Mismatch == true);
         var visible = nodes.ToArray();
         nodePage = Math.Clamp(nodePage, 0, Math.Max(0, (visible.Length - 1) / NodePageSize));
         int offset = nodePage * NodePageSize;
@@ -198,6 +202,7 @@ public sealed partial class MainWindow
             sample["nodes"] is not JsonObject snapshotNodes ? "节点列表未采样。" : snapshotNodes.Count == 0 ? "当前配置没有节点。" :
             count == 0 ? "没有符合条件的节点。" :
             visible.Length > count ? $"{offset + 1}–{offset + count} / {visible.Length} 个节点" : $"{count} 个节点";
+        if (grid && count > 0) NodeCount.Text += map ? " │ 顶条：实测出口" : " │ 顶条：标称地区";
         NodePrev.Visibility = NodeNext.Visibility = Show(visible.Length > NodePageSize);
         NodePrev.IsEnabled = offset > 0; NodeNext.IsEnabled = offset + count < visible.Length;
         bool inspect = grid && count > 0;
@@ -225,6 +230,8 @@ public sealed partial class MainWindow
                     Child = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap } });
                 body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 22,
                     FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] });
+                body.Children.Add(new Border { HorizontalAlignment = HorizontalAlignment.Left, BorderThickness = new Thickness(6, 0, 0, 0),
+                    Padding = new Thickness(6, 0, 0, 0), Child = new TextBlock { Text = "出口不符", FontSize = 13 } });
                 face.Children.Add(body);
                 var cell = new Button { Content = face, Padding = new Thickness(0), CornerRadius = new CornerRadius(0),
                     HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
@@ -233,39 +240,37 @@ public sealed partial class MainWindow
                 NodeCards.Children.Add(cell);
             }
             var button = (Button)NodeCards.Children[i];
-            var (key, data) = visible[offset + i];
+            var (key, data, exit) = visible[offset + i];
             button.Tag = key;
             string label = Alias(key, "Node");
-            var state = ExitState(data);
-            string region = state is Verification.Verified or Verification.Stale ? RegionOf(data) : "";
-            bool mismatch = Mismatch(key, data);
-            string exit = region == "" ? ExitLabel(state) : $"{RegionName(region)} / {ExitLabel(state)}";
             string chosen = current == key ? " / 当前" : "";
-            string flag = mismatch ? " / 出口不符" : "";
             bool selected = grid && inventoryKey == key;
-            button.BorderThickness = grid ? new Thickness(selected ? 2 : 0, 5, selected ? 2 : 0, selected ? 2 : 0) : new Thickness(0, 1, 0, 0);
-            string? claimed = RegionClaim(key);
-            button.BorderBrush = SeriesBrush(state == Verification.Verified ? region : "");
+            button.BorderThickness = grid ? new Thickness(selected ? 2 : 0, 6, selected ? 2 : 0, selected ? 2 : 0) : new Thickness(0, 1, 0, 0);
+            button.BorderBrush = SeriesBrush(exit.Slot(map));
             button.MinHeight = map ? 112 : grid ? 96 : 0;
             var surface = (Grid)button.Content;
             var background = (Border)surface.Children[0];
             background.Background = button.BorderBrush;
-            background.Opacity = selected ? 0.10 : 0;
+            background.Opacity = HighContrast ? 0 : map && exit.Measured != null ? (selected ? 0.24 : 0.14) : selected ? 0.10 : 0;
             var hatch = (Microsoft.UI.Xaml.Shapes.Path)surface.Children[1];
-            bool unsampled = map ? state != Verification.Verified : MeasuredHealth(data) == null;
+            bool unsampled = map ? exit.Measured == null : exit.Claim == null || MeasuredHealth(data) == null;
             hatch.Visibility = Show(grid && unsampled);
             hatch.Stroke = NodeCount.Foreground;
             if (grid && unsampled && hatch.Data == null) hatch.Data = CellHatching();
             var content = (StackPanel)surface.Children[2];
             ((TextBlock)content.Children[0]).Text = label + chosen;
             var protocol = (Border)content.Children[1];
-            protocol.BorderBrush = SeriesBrush((string?)data["protocol"]);
-            string metadata = $"{data["protocol"]}{flag}" + (!map && claimed != null ? $" │ 标称{RegionName(claimed)}" : "");
+            protocol.BorderBrush = SeriesBrush(ProtocolColor((string?)data["protocol"]));
+            string metadata = $"{data["protocol"]}" + (grid ? $" │ {exit.ClaimLabel}" : "");
             ((TextBlock)protocol.Child).Text = metadata;
-            string reading = !grid ? $"{NodeExit(key, data)}\n{NodeMetrics(data)}" : map ? $"{exit}\n状态 {HealthLabel(data)}" :
-                $"状态 {HealthLabel(data)} │ 测速 {EndToEnd(data)}\n{exit}";
+            string reading = !grid ? $"{ExitDetail(exit, data)}\n{NodeMetrics(data)}" : map ? $"{exit.Label}\n状态 {HealthLabel(data)}" :
+                $"状态 {HealthLabel(data)} │ 测速 {EndToEnd(data)}\n{exit.Label}";
             ((TextBlock)content.Children[2]).Text = reading;
-            AutomationProperties.SetName(button, $"{label}{chosen}，{metadata}，{reading}");
+            var flag = (Border)content.Children[3];
+            bool alert = grid && exit.Mismatch == true;
+            flag.Visibility = Show(alert);
+            if (alert) flag.BorderBrush = SeriesBrush("orange");
+            AutomationProperties.SetName(button, $"{label}{chosen}，{metadata}，{reading}{(alert ? "，出口不符" : "")}");
             AutomationProperties.SetItemStatus(button, selected ? "已选中，查看读数" : grid ? "查看读数" : "查看详情");
         }
         LayoutGrid(NodeCards, columns);

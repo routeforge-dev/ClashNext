@@ -338,7 +338,7 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBox x:Name="Search" PlaceholderText="搜索节点别名或协议" AutomationProperties.Name="搜索节点别名或协议" TextChanged="FilterNodes"/>
+              <TextBox x:Name="Search" PlaceholderText="搜索节点别名、地区或协议" AutomationProperties.Name="搜索节点别名、地区或协议" TextChanged="FilterNodes"/>
               <ToggleButton Grid.Column="1" x:Name="Sort" Content="延迟排序" Style="{StaticResource CutToggle}" Click="SortNodes"/>
               <Button Grid.Column="2" x:Name="Probe" Content="测试组内节点" Style="{StaticResource CutButton}" Click="ProbeNodes"/>
             </Grid>
