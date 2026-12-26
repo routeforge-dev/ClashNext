@@ -1,7 +1,8 @@
 //! The tray and Alt+1…6 use PAGES. Visual order is independent of those IDs.
 use super::{action, caption, empty, figure, heading, ms, panel, record, spark, text, title, ui,
     Dashboard, Message, Page, ProxyLease, Tone};
-use cn_client::{ConnectionSnapshotV2, RuntimeNodeSnapshotV2};
+use cn_client::series::{policy as policy_slot, region as region_slot};
+use cn_client::{series, ConnectionSnapshotV2, RuntimeNodeSnapshotV2};
 use iced::{Alignment::Center, Border, Color, Element, Length, Padding, Task};
 use iced::widget::{column, container, row, scrollable, stack, Column, Space};
 use std::collections::BTreeMap;
@@ -121,17 +122,6 @@ fn swatch<'a>(slot: usize) -> Element<'a, Message> {
     }).into()
 }
 
-fn policy_slot(name: &str) -> usize {
-    match name {
-        "流媒体" | "Streaming" => 0, "AI 服务" | "AI" => 1, "漏网之鱼" | "Final" => 2,
-        "节点选择" | "Proxy" => 3, "自动选择" | "Auto" => 5, "DIRECT" | "直连" | "Direct" => 6,
-        "Apple" | "REJECT" | "REJECT-DROP" | "策略未确认" | "策略未记录" | "" => 7,
-        // A profile's own series should not all collapse to the same grey.
-        // Keep the mapping independent of sort order, traffic and theme.
-        _ => name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b))) as usize % 8,
-    }
-}
-
 pub(super) fn policy_key(name: &str) -> Element<'static, Message> { swatch(policy_slot(name)) }
 
 fn tag(label: &str, slot: usize) -> Element<'_, Message> {
@@ -143,11 +133,7 @@ fn tag(label: &str, slot: usize) -> Element<'_, Message> {
 }
 
 pub(super) fn protocol_tag(protocol: &str) -> Element<'_, Message> {
-    let slot = match protocol {
-        "ss" | "ss2022" => 0, "trojan" => 3, "vless" | "vless-reality" => 5,
-        "hysteria2" | "hy2" => 2, _ => 7,
-    };
-    tag(protocol, slot)
+    tag(protocol, series::protocol(protocol))
 }
 
 pub(super) fn status_chip(label: &str, warn: bool) -> Element<'_, Message> {
@@ -164,7 +150,7 @@ pub(super) fn status_chip(label: &str, warn: bool) -> Element<'_, Message> {
 
 pub(super) fn live_tag(c: &ConnectionSnapshotV2) -> Element<'_, Message> {
     let policy = c.chains.last().map_or("策略未记录", String::as_str);
-    let mut tags = row![tag(policy, policy_slot(policy))].align_y(Center).spacing(6);
+    let mut tags = row![tag(policy, series::route(&c.chains))].align_y(Center).spacing(6);
     if let Some(code) = c.exit_observation.as_ref().and_then(|o| o.country_code.as_deref()) {
         tags = tags.push(tag(region(code), region_slot(code)));
     }
@@ -187,12 +173,6 @@ pub(super) fn node_tags(node: &RuntimeNodeSnapshotV2, now: u64) -> Element<'_, M
 
 fn country(node: &RuntimeNodeSnapshotV2) -> Option<&str> {
     node.exit_observation.as_ref()?.country_code.as_deref().filter(|s| !s.is_empty())
-}
-
-fn region_slot(code: &str) -> usize {
-    match code {
-        "TW" => 0, "KR" => 1, "HK" => 2, "US" => 3, "SG" => 4, "JP" => 5, "CN" | "DIRECT" => 6, _ => 7,
-    }
 }
 
 fn region(code: &str) -> &str {
@@ -355,7 +335,7 @@ impl Dashboard {
     fn dock(&self) -> Element<'_, Message> {
         let compact = self.main_width() <= 940.0;
         let labels = self.main_width() > 1100.0;
-        let eyebrow = |s| text(s).size(11).color(ui::DOWNLOAD);
+        let eyebrow = |s| text(s).size(11).color(ui::COMMAND_INK);
         let mut dock = row![].align_y(Center).spacing(if compact { 6 } else { 12 });
         if labels { dock = dock.push(eyebrow("MODE / 模式")); }
         dock = dock.push(self.mode_controls(true));

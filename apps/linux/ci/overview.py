@@ -85,6 +85,15 @@ def verify_banks(home, light, switch_y):
                           ((8, rail-12, 32, rail+12), 'rail icon'),
                           ((36, rail-12, 105, rail+12), 'rail title')]:
             assert pixels(home, box, color, 36) >= 6, f'{route}: missing {color} {role}'
+        # Independent from the colored label: a dimmed reading must not pass
+        # merely because the destination icon rendered correctly.
+        if not stacked and home.width == 1440:
+            end = (home.width + 116)//2 - 240 if i < 4 else home.width - pad
+            if outer == (i >= 4):
+                end -= offset
+            measured = route not in ('nodes', 'trace')
+            ink = ('1e2027' if light else 'ecedef') if measured else ('5e5a60' if light else 'a9adb8')
+            assert pixels(home, (end-80, y-20, end-12, y+20), ink, 42) >= 6, f'{route}: missing readout ink'
 
 
 def exercise(window, directory, theme):

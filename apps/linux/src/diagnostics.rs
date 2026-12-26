@@ -43,14 +43,14 @@ fn save_report(report: &str) -> io::Result<std::path::PathBuf> {
 impl Dashboard {
     pub(super) fn health_checks(&self) -> [(&'static str, Option<bool>); 8] {
         let s = &self.sample;
-        let tested = s.nodes.values().any(|n| n.last_sample_unix_ms.is_some());
+        let health = s.nodes.values().filter_map(RuntimeNodeSnapshotV2::observed_health).reduce(|a, b| a && b);
         let exits = s.nodes.values().any(|n| n.exit_observation.is_some() || n.exit_failed_unix_ms.is_some());
         let mut comparisons = s.nodes.values().filter_map(mismatch).peekable();
         let consistent = comparisons.peek().is_some().then(|| !comparisons.any(|diff| diff));
         [ ("监听端口", self.listener.state.borrow().as_ref().map_or(Some(false), |addr| addr.map(|_| true))),
           ("接管回读", Some(self.proxy != ProxyLease::Unconfirmed && !s.takeover.kill_switch_tripped)),
           ("策略手选", Some(!self.pins.blocked())),
-          ("节点健康", tested.then(|| s.nodes.values().all(|n| n.last_sample_unix_ms.is_none() || n.healthy))),
+          ("已采样节点健康", health),
           ("接管偏好", Some(self.preference.is_ok())),
           ("系统 DNS 接管", s.takeover.tun_active.then_some(s.takeover.dns_enabled)),
           ("出口核验", exits.then(|| s.nodes.values().all(|n| !matches!(Exit::of(n, s.sampled_unix_ms), Exit::Stale | Exit::Failed)))),

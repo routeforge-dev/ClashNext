@@ -10,7 +10,7 @@ fn capsule(label: &'static str, value: Option<u64>, ink: Color) -> Element<'stat
             let size = if reading.len() > 10 { 13 } else { 15 };
             display(reading, size).color(ink).into()
         }
-        None => title("未采样", 14).into(),
+        None => title("未采样", 14).color(ink).into(),
     };
     container(row![text(label).size(12).color(ink), container(val).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(5).align_y(Center))
         .padding([0,10]).width(Length::Fill).center_y(40).style(|theme| container::Style {
@@ -36,11 +36,9 @@ impl Dashboard {
         let narrow = self.main_width() <= 940.0;
         let compact = self.main_width() <= 1100.0;
         let entries = if east {
-            let tested = s.nodes.values().any(|n| n.probe_rtt_ms.is_some() || n.last_sample_unix_ms.is_some());
-            let measured = s.nodes.values().filter(|n| n.healthy && (n.probe_rtt_ms.is_some() || n.last_sample_unix_ms.is_some())).count();
             let mut comparisons = s.nodes.values().filter_map(mismatch).peekable();
             let conflicts = comparisons.peek().is_some().then(|| comparisons.filter(|&flag| flag).count().to_string());
-            [(Page::Nodes, "可用节点", tested.then(|| format!("{measured}/{}", s.nodes.len()))),
+            [(Page::Nodes, "可用节点", s.available_nodes().map(|n| format!("{n}/{}", s.nodes.len()))),
              (Page::Subscriptions, "订阅", Some(self.feeds.count().to_string())),
              (Page::Advanced, "出口不符", conflicts),
              (Page::Diagnostics, "诊断提醒", Some(self.health_checks().iter().filter(|x| x.1 == Some(false)).count().to_string()))]
@@ -60,7 +58,9 @@ impl Dashboard {
                     let size = if value.len() > 7 { 15 } else if compact { 19 } else { 24 };
                     display(value, size).into()
                 }
-                None => text("未采样").size(13).into(),
+                None => text("未采样").size(13).style(|theme: &iced::Theme| iced::widget::text::Style {
+                    color: Some(if theme.palette().text == ui::ON_SIGNAL { ui::ON_SIGNAL } else { ui::palette(theme).quiet }),
+                }).into(),
             };
             let tag = column![page.tint(title(label, 15)), page.tint(display(page.label().1, 11))]
                 .spacing(2).width(Length::Fill);
