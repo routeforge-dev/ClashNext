@@ -26,6 +26,7 @@ struct ClashNextApp: App {
     var body: some Scene {
         WindowGroup("ClashNext", id: "main") {
             ClashNextRootView(store: store)
+                .font(InstrumentType.text(.body))
                 .tint(.primary)
                 .preferredColorScheme(appearance.scheme)
         }
@@ -40,6 +41,7 @@ struct ClashNextApp: App {
         #if os(macOS)
         MenuBarExtra {
             MacRouteStatusMenu(store: store)
+                .font(InstrumentType.text(.body))
                 .preferredColorScheme(appearance.scheme)
                 .tint(.primary)
         } label: {

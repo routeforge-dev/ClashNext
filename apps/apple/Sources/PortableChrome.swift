@@ -50,6 +50,21 @@ enum PortableIcon: String, Shape {
         return p.applying(.init(scaleX: rect.width / 24, y: rect.height / 24))
     }
 
+    var section: WorkbenchSection {
+        switch self {
+        case .home: .overview
+        case .policies: .policies
+        case .requests: .connections
+        case .enhance: .modules
+        case .profiles: .profiles
+        case .rules: .rules
+        case .dns: .dns
+        case .nodes: .nodes
+        case .subs: .subscriptions
+        case .settings, .tools: .settings
+        }
+    }
+
     @MainActor var glyph: some View {
         stroke(style: StrokeStyle(lineWidth: 1.5, lineJoin: .round)).frame(width: 20, height: 20).accessibilityHidden(true)
     }
@@ -62,13 +77,14 @@ extension InstrumentPalette {
 struct PortableEyebrow: View {
     var text: String
     var slash = true
+    var section: WorkbenchSection = .overview
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 10.5
 
     var body: some View {
         Text(verbatim: (slash ? "// " : "") + text)
             .font(InstrumentPalette.saira(size, weight: 600)).tracking(size * 0.14)
-            .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkSecondary)
+            .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).ink(section))
     }
 }
 
@@ -82,10 +98,10 @@ struct PortableSectionTitle: View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 3) {
                 PortableEyebrow(text: en, slash: false).accessibilityHidden(true)
-                Text(title).font(.headline.bold()).accessibilityAddTraits(.isHeader)
+                Text(title).font(InstrumentType.text(.headline).bold()).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
-            Text(detail).font(.footnote.weight(.semibold)).monospacedDigit()
+            Text(detail).font(InstrumentType.text(.footnote).weight(.semibold)).monospacedDigit()
         }
         .padding(.bottom, 6)
         .overlay(alignment: .bottom) { InstrumentPalette(isDark: scheme == .dark).inkPrimary.frame(height: 1) }
@@ -139,7 +155,7 @@ struct PortablePillStyle: ButtonStyle {
         let fontSize = small ? size * 0.8 : size
         return HStack(spacing: 6) {
             Rectangle().opacity(0.32).frame(minWidth: 10, maxWidth: expands ? .infinity : 12, minHeight: 1, maxHeight: 1)
-            configuration.label.font(.system(size: fontSize, weight: primary ? .heavy : .semibold))
+            configuration.label.font(InstrumentType.fixed(fontSize, weight: primary ? .heavy : .semibold))
                 .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
             Circle().strokeBorder(lineWidth: 2).overlay { Circle().frame(width: fontSize * 0.55) }
                 .frame(width: fontSize * 1.25, height: fontSize * 1.25).accessibilityHidden(true)
@@ -183,9 +199,9 @@ struct PortableDisconnectConfirmation: View {
 
     private func band(_ layout: AnyLayout) -> some View {
         VStack(spacing: 12) {
-            Text("断开后，流量不再经过 ClashNext。").font(.headline).foregroundStyle(InstrumentPalette.onSignal)
+            Text("断开后，流量不再经过 ClashNext。").font(InstrumentType.text(.headline)).foregroundStyle(InstrumentPalette.onSignal)
                 .accessibilityAddTraits(.isHeader)
-            Text("是否断开连接？").font(.subheadline).foregroundStyle(Color(white: 0.33))
+            Text("是否断开连接？").font(InstrumentType.text(.subheadline)).foregroundStyle(Color(white: 0.33))
             layout {
                 Button("取消") { dismiss() }.buttonStyle(PortablePillStyle(expands: true))
                     .keyboardShortcut(.cancelAction)
@@ -232,7 +248,7 @@ struct PortableSegment<Value: Hashable>: View {
             ForEach(options, id: \.self) { value in
                 let selected = value == current
                 Button { choose(value) } label: {
-                    Text(label(value)).font(.subheadline.weight(.semibold))
+                    Text(label(value)).font(InstrumentType.text(.subheadline).weight(.semibold))
                         .foregroundStyle(selected ? palette.canvas : palette.inkPrimary)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(selected ? palette.inkPrimary : Color.clear)
@@ -282,9 +298,9 @@ struct PortableTabBar: View {
         return Button { action(index) } label: {
             VStack(spacing: 4) {
                 icon.glyph
-                Text(title).font(.footnote.weight(selected ? .heavy : .medium))
+                Text(title).font(InstrumentType.text(.footnote).weight(selected ? .heavy : .medium))
             }
-            .foregroundStyle(selected ? InstrumentPalette.onSignal : palette.inkSecondary)
+            .foregroundStyle(selected ? InstrumentPalette.onSignal : palette.ink(icon.section))
             .padding(.horizontal, 4).frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
             .background { if selected { PortablePlate(shape: InstrumentCut()) } }
         }
@@ -327,8 +343,8 @@ struct PortableHeader: View {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
                 VStack(alignment: .leading, spacing: 3) {
-                    PortableEyebrow(text: pair.0).accessibilityHidden(true)
-                    Text(pair.1).font(.title3.weight(.heavy)).accessibilityAddTraits(.isHeader)
+                    PortableEyebrow(text: pair.0, section: pair.2).accessibilityHidden(true)
+                    Text(pair.1).font(InstrumentType.text(.title3).weight(.heavy)).foregroundStyle(palette.ink(pair.2)).accessibilityAddTraits(.isHeader)
                 }
                 switch index {
                 case 1:
@@ -346,7 +362,7 @@ struct PortableHeader: View {
                             }.background(palette.canvas).presentationDetents([.medium, .large])
                         }
                 case 2:
-                    Text(store.snapshot.map { "\($0.counts.active_connections) 个活动连接" } ?? "活动连接未采样").font(.footnote)
+                    Text(store.snapshot.map { "\($0.counts.active_connections) 个活动连接" } ?? "活动连接未采样").font(InstrumentType.text(.footnote))
                 case 3:
                     Button("工具与设置") { store.selectedSection = .advanced }
                         .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("更多")
@@ -358,7 +374,7 @@ struct PortableHeader: View {
                             .buttonStyle(PortablePillStyle(small: true)).keyboardShortcut(.cancelAction)
                     }
                 default:
-                    Text(capabilities.summary).font(.footnote)
+                    Text(capabilities.summary).font(InstrumentType.text(.footnote))
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
@@ -376,13 +392,13 @@ struct PortableHeader: View {
         .buttonStyle(PortablePress()).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var title: (String, String) {
+    private var title: (String, String, WorkbenchSection) {
         switch index {
-        case 1: ("POLICIES", "策略")
-        case 2: ("REQUESTS", "请求")
-        case 3: ("PROFILES", "配置")
-        case 4: ("TOOLS", "设置与工具")
-        default: ("ENHANCE", "增强")
+        case 1: ("POLICIES", "策略", .policies)
+        case 2: ("REQUESTS", "请求", .connections)
+        case 3: ("PROFILES", "配置", .profiles)
+        case 4: ("TOOLS", "设置与工具", .settings)
+        default: ("ENHANCE", "增强", .modules)
         }
     }
 }

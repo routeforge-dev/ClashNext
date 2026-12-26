@@ -14,7 +14,7 @@ struct DailyBars: View {
         HStack(spacing: 5) {
             palette.series(color).frame(width: 10, height: 10)
             Text(title + " " + InstrumentFormat.bytes(bytes)).monospacedDigit()
-        }.font(.caption)
+        }.font(InstrumentType.text(.caption))
     }
     var body: some View {
         let values = rows
@@ -22,13 +22,13 @@ struct DailyBars: View {
         let current = Calendar.current.component(.hour, from: Date())
         let total = Double(daily.uploaded) + Double(daily.downloaded)
         InstrumentPlane {
-            Text("今日流量 │ " + DailyBreakdown.amount(total)).font(.title3.bold())
-            if daily.persisted == false { Text("未能保存流量历史，本次统计可能在重启后丢失。").font(.footnote) }
-            Text("从 " + routingDate(daily.from_unix_ms) + " 起，按本地日期统计").font(.caption)
+            Text("今日流量 │ " + DailyBreakdown.amount(total)).font(InstrumentType.text(.title3).bold())
+            if daily.persisted == false { Text("未能保存流量历史，本次统计可能在重启后丢失。").font(InstrumentType.text(.footnote)) }
+            Text("从 " + routingDate(daily.from_unix_ms) + " 起，按本地日期统计").font(InstrumentType.text(.caption))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 90))], spacing: 6) {
                 ForEach(daily.days, id: \.date) { day in
                     VStack {
-                        Text(day.date.suffix(5)).font(.caption)
+                        Text(day.date.suffix(5)).font(InstrumentType.text(.caption))
                         Text(DailyBreakdown.amount(Double(day.uploaded) + Double(day.downloaded))).monospacedDigit().bold()
                     }.padding(8).frame(maxWidth: .infinity).background(palette.canvas)
                         .overlay(alignment: .top) { (day.date == daily.date ? palette.series("teal") : palette.hairline).frame(height: 3) }
@@ -47,7 +47,7 @@ struct DailyBars: View {
             }
             Picker("时间范围", selection: $week) { Text("今日").tag(false); Text("近 7 天").tag(true) }
                 .pickerStyle(.segmented).onChange(of: week) { _, _ in selected = nil }
-            Text(week ? "每天 │ 合计 " + DailyBreakdown.amount(values.reduce(0) { $0 + $1.bytes }) : "每小时 │ 虚线为未到的时段").font(.headline)
+            Text(week ? "每天 │ 合计 " + DailyBreakdown.amount(values.reduce(0) { $0 + $1.bytes }) : "每小时 │ 虚线为未到的时段").font(InstrumentType.text(.headline))
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(values.indices, id: \.self) { index in
                     let value = values[index]
@@ -68,14 +68,14 @@ struct DailyBars: View {
                                 }
                             }.frame(height: 112).overlay { if selected == index { Rectangle().strokeBorder(palette.inkPrimary, lineWidth: 2) } }
                             Text(week ? String(daily.days[index].date.suffix(2)) : (index % 3 == 0 ? String(index) : " "))
-                                .font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+                                .font(InstrumentType.text(.caption2)).lineLimit(1).minimumScaleFactor(0.6)
                         }.frame(maxWidth: .infinity)
                     }.buttonStyle(.plain).disabled(future).accessibilityLabel(label(index))
                         .accessibilityValue(future ? "未到" : DailyBreakdown.amount(value.bytes))
                 }
             }.onChange(of: daily.date) { _, _ in selected = nil }
             if let i = selected, values.indices.contains(i) {
-                Text("\(label(i)) │ ↑ \(InstrumentFormat.bytes(values[i].uploaded)) ↓ \(InstrumentFormat.bytes(values[i].downloaded))").font(.callout)
+                Text("\(label(i)) │ ↑ \(InstrumentFormat.bytes(values[i].uploaded)) ↓ \(InstrumentFormat.bytes(values[i].downloaded))").font(InstrumentType.text(.callout))
             }
         }
     }
@@ -107,7 +107,7 @@ struct DNSResultLegend: View {
     let values: DNSDistribution
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        Text("今日 │ 分母 \(values.total) 次查询，每次只计最终结果").font(.caption)
+        Text("今日 │ 分母 \(values.total) 次查询，每次只计最终结果").font(InstrumentType.text(.caption))
         ForEach(values.results) { item in
             HStack {
                 InstrumentPalette(isDark: scheme == .dark).series(item.color).frame(width: 10, height: 10)
@@ -129,7 +129,7 @@ struct DNSMatrix: View {
         if let matrix = store.snapshot?.dns_today {
             let values = DNSDistribution(matrix)
             InstrumentPlane {
-                Text("路由 × 结果").font(.headline)
+                Text("路由 × 结果").font(InstrumentType.text(.headline))
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
                     GridRow {
                         Text("结果")
@@ -146,11 +146,11 @@ struct DNSMatrix: View {
                             }
                         }
                     }
-                }.font(.footnote.monospacedDigit())
-                Text("— 表示该路由不适用，不等于零次。").font(.caption).foregroundStyle(palette.inkSecondary)
+                }.font(InstrumentType.text(.footnote).monospacedDigit())
+                Text("— 表示该路由不适用，不等于零次。").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
             }
             InstrumentPlane {
-                Text("结果分布").font(.headline)
+                Text("结果分布").font(InstrumentType.text(.headline))
                 if values.total > 0 { ring(values) }
                 DNSResultLegend(values: values)
                 InstrumentRule()
@@ -164,7 +164,7 @@ struct DNSMatrix: View {
                         clearing = false
                     }
                 }.buttonStyle(SignalPill(primary: false)).disabled(clearing || !store.canQueryDNS || store.snapshot?.dns_cache_entries == nil)
-                if !message.isEmpty { Text(message).font(.footnote) }
+                if !message.isEmpty { Text(message).font(InstrumentType.text(.footnote)) }
             }
         } else { InstrumentEmpty(message: "等待当前连接的 DNS 查询统计。") }
     }
@@ -188,9 +188,9 @@ struct DNSMatrix: View {
                 }
             }
             VStack {
-                Text(item?.label ?? "DNS 查询").font(.caption.bold())
+                Text(item?.label ?? "DNS 查询").font(InstrumentType.text(.caption).bold())
                 Text((item?.count ?? values.total).formatted()).font(InstrumentPalette.saira(24, weight: 800, width: 112))
-                Text(item.map { values.percent($0.count) } ?? "今日").font(.caption)
+                Text(item.map { values.percent($0.count) } ?? "今日").font(InstrumentType.text(.caption))
             }.frame(width: 120).minimumScaleFactor(0.6).lineLimit(1)
         }.frame(width: 200, height: 200).frame(maxWidth: .infinity).accessibilityHidden(true)
     }

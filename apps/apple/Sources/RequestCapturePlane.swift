@@ -29,7 +29,7 @@ struct RequestCapturePlane: View {
                     RecentRequests(rows: store.snapshot?.requests ?? []).id(ticket)
                 } else {
                     Text("默认关闭。确认后仅在本机内存保留最近 64 条匿名摘要，停止或重载配置时清空。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 }
             } else {
                 Text(store.isSystemTunnelConnected || store.isLocalRuntimeRunning
@@ -37,7 +37,7 @@ struct RequestCapturePlane: View {
                     .foregroundStyle(.secondary)
             }
             if let feedback = store.captureFeedback {
-                Text(feedback).font(.subheadline)
+                Text(feedback).font(InstrumentType.text(.subheadline))
             }
         }
         .alert("仅为本次连接开启请求观测？", isPresented: Binding(
@@ -76,13 +76,13 @@ struct RecentRequests: View {
             showAll = false
         }
         Text("HTTP 错误指状态码 ≥ 400。未观测仅表示未取得状态码，不代表失败；已知的传输错误见详情。")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         let matches = filter.recent(rows)
         if matches.isEmpty {
             InstrumentEmpty(message: rows.isEmpty ? "等待本次连接的新请求。" : "没有符合筛选条件的请求。")
         } else {
             Text("匹配 \(matches.count) / \(rows.count) 条，最新在前")
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
             ForEach(matches.prefix(showAll ? matches.count : 8)) { row in
                 InstrumentRule()
                 DisclosureGroup(isExpanded: Binding(
@@ -92,9 +92,9 @@ struct RecentRequests: View {
                 } label: {
                     InstrumentActionRow {
                         Text(Date(timeIntervalSince1970: Double(row.unix_ms) / 1000), style: .time)
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
                         Text(row.scheme.rawValue.uppercased() + (row.method.map { " " + $0 } ?? ""))
-                            .font(.subheadline.bold())
+                            .font(InstrumentType.text(.subheadline).bold())
                         InstrumentBadge(label: row.statusLabel, tone: row.outcome == .error ? .blocked : .neutral,
                                         showDot: row.outcome == .error)
                     }
@@ -132,7 +132,7 @@ struct RecentRequests: View {
             Text(row.chains.isEmpty ? "未观测" : row.chains.joined(separator: " → "))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(.subheadline.monospacedDigit())
+        .font(InstrumentType.text(.subheadline).monospacedDigit())
         .padding(.vertical, 6)
     }
 }

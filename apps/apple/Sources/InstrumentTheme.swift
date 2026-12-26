@@ -49,6 +49,23 @@ struct InstrumentPalette: Sendable {
         }
     }
 
+    // Series colors identify measured data. These higher-contrast inks label
+    // destinations even when there is no profile, history, or live session.
+    func ink(_ section: WorkbenchSection) -> Color {
+        switch section {
+        case .policies: Self.hex(isDark ? 0x90B5FF : 0x2256AE)
+        case .overview, .connections, .traffic: Self.hex(isDark ? 0x56D5D8 : 0x006C71)
+        case .rules, .modules, .scripts, .rewrite: Self.hex(isDark ? 0xFFAA65 : 0x954409)
+        case .dns, .mitm: Self.hex(isDark ? 0xFF85B7 : 0x9E2058)
+        case .nodes, .speed: Self.hex(isDark ? 0x78DEAD : 0x176843)
+        case .subscriptions, .profiles: Self.hex(isDark ? 0xBEA3FF : 0x633DA9)
+        case .advanced: Self.hex(isDark ? 0xE0BE82 : 0x795818)
+        case .diagnostics, .settings: Self.hex(isDark ? 0xB0C0D0 : 0x445668)
+        }
+    }
+
+    func rateInk(upload: Bool) -> Color { ink(upload ? .rules : .traffic) }
+
     private static func hex(_ value: UInt32) -> Color {
         Color(.sRGB, red: Double(value >> 16 & 0xFF) / 255,
               green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255, opacity: 1)
@@ -93,7 +110,7 @@ struct InstrumentEyebrow: View {
         Text("// \(title)")
             .font(InstrumentPalette.saira(size, weight: 600))
             .tracking(size * 0.14)
-            .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkSecondary)
+            .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(.overview))
             .accessibilityHidden(true)
     }
 }
@@ -109,7 +126,7 @@ struct InstrumentHeading: View {
         VStack(alignment: .leading, spacing: 3) {
             InstrumentEyebrow(eyebrow)
             Text(title)
-                .font(page ? .largeTitle.bold() : .title3.bold())
+                .font(InstrumentType.text(page ? .largeTitle : .title3).bold())
                 .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkPrimary)
                 .accessibilityAddTraits(.isHeader)
         }
@@ -144,7 +161,7 @@ struct InstrumentButtonStyle: ButtonStyle {
         let fill = accented ? palette.signal
             : (command ? InstrumentPalette.commandRule : (treatment == .navigation ? Color.clear : palette.recessed))
         return configuration.label
-            .font(.subheadline.weight(selected ? .bold : .semibold))
+            .font(InstrumentType.text(.subheadline).weight(selected ? .bold : .semibold))
             .foregroundStyle(foreground)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 4)
@@ -264,8 +281,8 @@ struct InstrumentEmpty: View {
             .clipped()
             .accessibilityHidden(true)
             Text(message)
-                .font(.subheadline)
-                .foregroundStyle(palette.inkSecondary)
+                .font(InstrumentType.text(.subheadline))
+                .foregroundStyle(palette.ink(.overview))
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -283,9 +300,9 @@ struct InstrumentFigure: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: colorScheme == .dark)
         VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.caption.weight(.semibold)).foregroundStyle(palette.inkSecondary)
+            Text(label).font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(palette.inkSecondary)
             Text(value)
-                .font((prominent ? Font.title2 : .headline).weight(.bold).width(.expanded))
+                .font(InstrumentType.text(prominent ? .title2 : .headline).bold())
                 .monospacedDigit()
                 .foregroundStyle(palette.inkPrimary)
         }
@@ -417,7 +434,7 @@ struct InstrumentBadge: View {
         HStack(spacing: 6) {
             if showDot {
                 Image(systemName: tone == .healthy ? "checkmark" : tone == .neutral ? "minus" : "exclamationmark")
-                    .font(.caption2.weight(.bold))
+                    .font(InstrumentType.text(.caption2).weight(.bold))
                     .accessibilityHidden(true)
             }
             if let textIdentifier {
@@ -434,7 +451,7 @@ struct InstrumentBadge: View {
 
     private var badgeText: some View {
         Text(label)
-            .font(.caption.weight(.semibold).width(.expanded))
+            .font(InstrumentType.text(.caption).weight(.semibold).width(.expanded))
             .monospacedDigit()
     }
 }
@@ -456,7 +473,7 @@ struct SignalWaveformView: View {
                 Text("↓ 下载 ━")
                 Text("↑ 上传 ┄")
             }
-            .font(.caption)
+            .font(InstrumentType.text(.caption))
             .foregroundStyle(palette.inkSecondary)
             if history.isEmpty {
                 InstrumentEmpty(message: "采集到流量后，这里会显示上传和下载速率。")

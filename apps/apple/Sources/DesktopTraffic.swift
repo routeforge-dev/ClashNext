@@ -153,18 +153,18 @@ struct DesktopExitRing: View {
 
     private func center(_ scale: CGFloat) -> some View {
         VStack(spacing: 4 * scale) {
-            Text(selected.map { RoutingRegion.label($0.id) } ?? "实测出口").font(.system(size: 11 * scale, weight: .bold))
+            Text(selected.map { RoutingRegion.label($0.id) } ?? "实测出口").font(InstrumentType.fixed(11 * scale, weight: .bold))
             if let selected {
                 Text(selected.amount).font(InstrumentPalette.saira(22 * scale, weight: 800, width: 112))
                 Text("占 " + selected.percent).font(InstrumentPalette.saira(10 * scale))
             } else if metrics.total > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
                     Text(String(metrics.exits.lazy.filter { $0.id != DailyBreakdown.unknown }.count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
-                    Text("个地区").font(.system(size: 11 * scale, weight: .bold))
+                    Text("个地区").font(InstrumentType.fixed(11 * scale, weight: .bold))
                 }
-                Text("已核验 \(metrics.verified) / \(nodeCount)").font(.system(size: 10 * scale))
+                Text("已核验 \(metrics.verified) / \(nodeCount)").font(InstrumentType.fixed(10 * scale))
             } else {
-                Text("今日暂无流量").font(.system(size: 10 * scale))
+                Text("今日暂无流量").font(InstrumentType.fixed(10 * scale))
             }
         }.accessibilityElement(children: .combine)
     }
@@ -191,14 +191,14 @@ struct DesktopTraffic: View {
                     }
                 } second: {
                     InstrumentPlane {
-                        Text("按出口 │ 来自策略").font(.headline)
+                        Text("按出口 │ 来自策略").font(InstrumentType.text(.headline))
                         ForEach(Array(daily.routes.enumerated()), id: \.offset) { _, route in
                             InstrumentRule()
                             HStack {
                                 Rectangle().fill(InstrumentPalette(isDark: scheme == .dark).series(RoutingRegion.series(route.country_code))).frame(width: 10, height: 10)
                                 VStack(alignment: .leading) {
                                     Text(route.node ?? "其他").bold()
-                                    Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(.caption)
+                                    Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(InstrumentType.text(.caption))
                                 }
                                 Spacer(); RoutingSwatch(name: route.policy ?? "其他")
                                 Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).monospacedDigit()
@@ -219,8 +219,8 @@ struct DesktopPolicyDistribution: View {
     @FocusState private var focused: String?
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     var body: some View {
-        Text("按策略").font(.headline)
-        Text("今日 │ 上传 + 下载，按字节统计，含已结束连接").font(.caption).foregroundStyle(palette.inkSecondary)
+        Text("按策略").font(InstrumentType.text(.headline))
+        Text("今日 │ 上传 + 下载，按字节统计，含已结束连接").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
         if metrics.policies.isEmpty {
             InstrumentEmpty(message: "今天产生流量后，这里会显示策略和节点占比。")
         } else {
@@ -235,7 +235,7 @@ struct DesktopPolicyDistribution: View {
                 }.buttonStyle(.plain).focused($focused, equals: slice.id)
                     .onHover { over in highlight = over ? slice.id : nil }
             }
-            Text("按节点 │ 流量最多的 \(min(5, metrics.nodes.count)) 个").font(.headline)
+            Text("按节点 │ 流量最多的 \(min(5, metrics.nodes.count)) 个").font(InstrumentType.text(.headline))
             ForEach(metrics.nodes.prefix(5)) { node in
                 HStack {
                     Text(node.id).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -266,14 +266,14 @@ struct DesktopPolicyDistribution: View {
                         .overlay(plate.stroke(palette.inkPrimary, lineWidth: k))
                         .overlay(DialArc(radius: 233 / 600, start: a + 1, end: b - 1).stroke(color, lineWidth: 7 * k))
                         .contentShape(plate).onHover { inside in highlight = inside ? item.id : nil }.onTapGesture(perform: open)
-                    Text(item.id).font(.system(size: 18 * k, weight: .bold)).lineLimit(1).frame(width: 100 * k)
+                    Text(item.id).font(InstrumentType.fixed(18 * k, weight: .bold)).lineLimit(1).frame(width: 100 * k)
                         .foregroundStyle(current?.id == item.id ? InstrumentPalette.onSignal : palette.inkPrimary)
                         .offset(x: 258 * k * sin(mid * .pi / 180), y: -258 * k * cos(mid * .pi / 180)).allowsHitTesting(false)
                 }
                 VStack {
-                    Text(current?.id ?? "今日流量").font(.caption.bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
+                    Text(current?.id ?? "今日流量").font(InstrumentType.text(.caption).bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
                     Text(current?.amount ?? DailyBreakdown.amount(metrics.total)).font(InstrumentPalette.saira(36 * k, weight: 800))
-                    Text(current?.percent ?? "\(items.count) 个策略").font(.caption)
+                    Text(current?.percent ?? "\(items.count) 个策略").font(InstrumentType.text(.caption))
                 }.frame(width: 260 * k).lineLimit(1).minimumScaleFactor(0.6)
             }
         }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 320).frame(maxWidth: .infinity).accessibilityHidden(true)

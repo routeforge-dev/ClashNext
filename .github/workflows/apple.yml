@@ -82,6 +82,11 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$widgets")" = "$host_id.widgets"
           test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$widgets")" = com.apple.widgetkit-extension
           test "$(plutil -extract CNProviderBundleIdentifier raw "$widgets")" = "$host_id.tunnel"
+          for plist in "$info" "$widgets"; do
+            resources=$(dirname "$plist")
+            if [[ "$scheme" == ClashNext-macOS ]]; then resources="$resources/Resources"; fi
+            cmp apps/shared/fonts/HYTangMeiRen55W.ttf "$resources/HYTangMeiRen55W.ttf"
+          done
           group=$(plutil -extract CNKeychainGroup raw "$info")
           test -n "$group"
           test "$group" = "$(plutil -extract CNKeychainGroup raw "$ext")"
@@ -119,6 +124,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/macos-screens"
           for theme in Light Dark; do
             case "$theme" in Light) appearance=浅色;; Dark) appearance=深色;; esac
+            "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" & pid=$!
+            trap 'kill "$pid" 2>/dev/null || true' EXIT
+            window=$(swift .github/scripts/app-window.swift "$pid")
+            sleep 1
+            screencapture -x -o -l "$window" "$RUNNER_TEMP/macos-screens/empty-$theme.png"
+            kill "$pid"
+            wait "$pid" || true
+            trap - EXIT
             for page in home policy connections traffic rules dns profiles subscriptions nodes advanced speed diag settings scripts; do
               log="$RUNNER_TEMP/macos-screens/$page-$theme.log"
               CN_REVIEW_LOG="$log" "$installed/Contents/MacOS/ClashNext-macOS" -client.appearance "$appearance" --load-sample --start-local-runtime --review-page "$page" > "$log" 2>&1 & pid=$!
@@ -177,6 +190,9 @@ jobs:
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$RUNNER_TEMP/screens/$family"
             for theme in light dark; do
               xcrun simctl ui "$device" appearance "$theme"
+              xcrun simctl launch --terminate-running-process "$device" io.routeforge.clashnext
+              sleep 2
+              xcrun simctl io "$device" screenshot "$RUNNER_TEMP/screens/$family/empty-$theme.png"
               xcrun simctl launch --terminate-running-process "$device" io.routeforge.clashnext --load-sample --start-local-runtime
               sleep 2
               xcrun simctl io "$device" screenshot "$RUNNER_TEMP/screens/$family/$theme.png"

@@ -1,11 +1,22 @@
 import CNProfile
+import CoreText
 import Darwin
 import Network
 import NetworkExtension
+import UIKit
 import XCTest
 @testable import ClashNext_iOS
 
 final class SourceEditTests: XCTestCase {
+    @MainActor
+    func testOrdinaryChineseTextResolvesToBundledFace() throws {
+        let face = try XCTUnwrap(UIFont(name: InstrumentType.family, size: 15))
+        let sample = Array("配置策略连接节点请求诊断".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: sample.count)
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(face as CTFont, sample, &glyphs, sample.count))
+        XCTAssertFalse(glyphs.contains(0))
+    }
+
     @MainActor
     func testGroupSelectionFollowsConfirmedFileAcrossReloadButNotAnotherSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

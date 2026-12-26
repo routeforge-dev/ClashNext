@@ -64,9 +64,9 @@ struct RoutingPathView: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 8) {
-            Text(path.summary).font(.subheadline.bold()).monospacedDigit()
+            Text(path.summary).font(InstrumentType.text(.subheadline).bold()).monospacedDigit()
             if let ttl = path.silent_tail_from {
-                Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(.caption.bold())
+                Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(InstrumentType.text(.caption).bold())
             }
             if path.hops > 0, !path.segments.isEmpty {
                 // Keep the TTL scale independent of how the text wraps. Silent
@@ -99,7 +99,7 @@ struct RoutingPathView: View {
                             if let name = segment.name { Text(verbatim: name) }
                             Text("\(segment.hops) 跳 │ \(kind.0)")
                         }
-                        .font(.caption).padding(.horizontal, 6).padding(.vertical, 8)
+                        .font(InstrumentType.text(.caption)).padding(.horizontal, 6).padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(palette.canvas)
                     }
@@ -127,9 +127,9 @@ struct RoutingPathView: View {
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(palette.canvas)
                 .overlay(alignment: .top) { palette.series(exit == nil ? "slate" : "orange").frame(height: 4) }
-            }.font(.caption)
+            }.font(InstrumentType.text(.caption))
             if expanded {
-                Text("逐跳").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("逐跳").font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                 hopDetails
             } else {
                 DisclosureGroup("查看逐跳路径") { hopDetails }
@@ -165,7 +165,7 @@ struct RoutingPathView: View {
                     InstrumentRule()
                 }
             }
-        }.font(.caption.monospacedDigit())
+        }.font(InstrumentType.text(.caption).monospacedDigit())
     }
 
     private func latency(_ hop: RoutingPath.Hop) -> String {

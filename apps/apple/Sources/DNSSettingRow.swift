@@ -42,8 +42,8 @@ struct DNSSettingRow: View {
         let inline = field == .servers && store.runtimeSettings.servers == nil
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text(field.title).font(.subheadline.bold())
-                Text(summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(field.title).font(InstrumentType.text(.subheadline).bold())
+                Text(summary).font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
                     .accessibilityIdentifier("dns-\(field.rawValue)-summary")
             }
             Spacer(minLength: 6)
@@ -61,7 +61,7 @@ struct DNSSettingRow: View {
         }
         if saved {
             Text(store.settingsAdoption.savedLabel)
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 .accessibilityIdentifier("dns-\(field.rawValue)-saved")
         }
     }
@@ -86,7 +86,7 @@ struct DNSSettingRow: View {
             draft?.text = value
             failure = nil
         })
-        Text(field.hint).font(.caption).foregroundStyle(.secondary)
+        Text(field.hint).font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         TextField(field.rawValue, text: input, axis: .vertical)
             .lineLimit(1...6).autocorrectionDisabled().privacySensitive()
             #if os(iOS)
@@ -98,7 +98,7 @@ struct DNSSettingRow: View {
             .accessibilityIdentifier("dns-\(field.rawValue)")
             .disabled(stale)
         if let message = stale ? DNSDraft.Problem.stale.message : failure {
-            Label(message, systemImage: "exclamationmark.square").font(.subheadline)
+            Label(message, systemImage: "exclamationmark.square").font(InstrumentType.text(.subheadline))
                 .accessibilityIdentifier("dns-\(field.rawValue)-error")
         }
         InstrumentActionRow {

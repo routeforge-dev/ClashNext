@@ -54,7 +54,7 @@ struct DNSDiagnosticsPlane: View {
             .disabled(!canSubmit)
             .accessibilityIdentifier("run-dns-query")
             if let failure = lookup.failure {
-                Label(failure, systemImage: "exclamationmark.square").font(.subheadline)
+                Label(failure, systemImage: "exclamationmark.square").font(InstrumentType.text(.subheadline))
             } else if let report = lookup.report {
                 result(report)
             }
@@ -80,7 +80,7 @@ struct DNSDiagnosticsPlane: View {
             if let elapsed = report.elapsed_ms { LabeledContent("耗时", value: "\(elapsed) ms") }
             if report.type != nil { LabeledContent("已有 Fake-IP", value: report.fake_ip ?? "无映射") }
         }
-        .font(.subheadline.monospacedDigit())
+        .font(InstrumentType.text(.subheadline).monospacedDigit())
         .textSelection(.enabled)
     }
 }

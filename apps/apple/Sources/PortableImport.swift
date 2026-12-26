@@ -50,14 +50,14 @@ struct PortableImport: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if source == .starter {
                         Text("此模板没有代理节点。连接后，规则模式会拦截以下广告域名及其子域名，其余流量全部直连。")
-                            .font(.subheadline.bold())
+                            .font(InstrumentType.text(.subheadline).bold())
                         Text(verbatim: Self.starter).font(.footnote.monospaced()).textSelection(.enabled)
                         importButton(Data(Self.starter.utf8), name: "入门模板.yaml")
                     } else if link || source == .link {
                         addressForm
                     } else if let profile {
                         let format = ProfileFormat.infer(from: URL(fileURLWithPath: source.rawValue), data: profile)
-                        Text("配置文本 │ \(format.label) │ \(profile.count) 字节").font(.headline)
+                        Text("配置文本 │ \(format.label) │ \(profile.count) 字节").font(InstrumentType.text(.headline))
                         Text("只导入可信来源的配置。将先在本机校验，替换现有配置前可以查看差异。")
                         importButton(profile, name: source == .qr ? "二维码配置" : "剪贴板配置")
                     } else if source == .qr {
@@ -67,7 +67,7 @@ struct PortableImport: View {
                             .buttonStyle(PortablePillStyle())
                     }
                     if !message.isEmpty {
-                        Text(message).font(.callout).accessibilityIdentifier("profile-import-feedback")
+                        Text(message).font(InstrumentType.text(.callout)).accessibilityIdentifier("profile-import-feedback")
                     }
                     if busy || reading { ProgressView(busy ? "正在校验并导入…" : "正在识别二维码…") }
                 }.frame(maxWidth: .infinity, alignment: .leading).disabled(busy)
@@ -102,7 +102,7 @@ struct PortableImport: View {
     private var addressForm: some View {
         let library = store.subscriptions
         return VStack(alignment: .leading, spacing: 12) {
-            Text("订阅或配置文件的链接").font(.headline)
+            Text("订阅或配置文件的链接").font(InstrumentType.text(.headline))
             SecureField("https://", text: $address)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .instrumentField().accessibilityLabel("HTTPS 配置地址").accessibilityIdentifier("profile-import-address")
@@ -114,9 +114,9 @@ struct PortableImport: View {
             }
             TextField("订阅名称（可选）", text: $name).autocorrectionDisabled().instrumentField()
                 .accessibilityIdentifier("profile-import-name")
-            Text("名称将保存在本机，请勿包含账号或密钥。").font(.footnote)
+            Text("名称将保存在本机，请勿包含账号或密钥。").font(InstrumentType.text(.footnote))
             Text("只接受 HTTPS。地址保存在本机钥匙串；钥匙串不可用时仅在本次前台保留。添加后在订阅页手动刷新并审阅，不会自动连接。")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.footnote)).foregroundStyle(.secondary)
             Button("导入订阅") {
                 let text = address
                 let title = name
@@ -131,14 +131,14 @@ struct PortableImport: View {
                 .disabled(address.isEmpty || !library.canManage || store.isCheckingProfile)
                 .accessibilityIdentifier("profile-import-add")
             if !library.loaded {
-                Text(library.notice).font(.footnote)
+                Text(library.notice).font(InstrumentType.text(.footnote))
                 Button("重新载入") { library.reload() }.buttonStyle(PortablePillStyle(small: true))
             }
         }
     }
 
     @ViewBuilder private func importButton(_ bytes: Data, name: String) -> some View {
-        Text("仅导入，不会自动连接。").font(.footnote).foregroundStyle(.secondary)
+        Text("仅导入，不会自动连接。").font(InstrumentType.text(.footnote)).foregroundStyle(.secondary)
         if !store.canImportProfile { Text("请先完成当前操作，并断开系统隧道、关闭按需连接。") }
         Button("确认导入") {
             busy = true
@@ -205,7 +205,7 @@ struct PortableImport: View {
                     guard let result, result.count == 1 else { message = "请选择只含一个清晰二维码的照片。"; return }
                     receive(result.first)
                 }
-        }.font(.subheadline)
+        }.font(InstrumentType.text(.subheadline))
     }
 
     private func startCamera() async {
