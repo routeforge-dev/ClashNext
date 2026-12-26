@@ -83,10 +83,18 @@ def exercise(binary, out, theme):
     with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         origins = [stack.enter_context(listen()) for _ in POLICIES]
         profile = Path(root) / 'loopback.yaml'
-        groups = ''.join(f'  - {{name: "{p}", type: select, proxies: [DIRECT, REJECT]}}\n' for p in POLICIES)
+        # Rule mode retains only reachable nodes. Keep DIRECT selected on every route.
+        claims = ('日本 01', '新加坡 02', '日本 / 香港')
+        groups = ''.join(f'  - {{name: "{p}", type: select, proxies: [DIRECT, REJECT, "{claims[i % len(claims)]}"]}}\n'
+                         for i, p in enumerate(POLICIES))
         rules = ''.join(f'  - "DST-PORT,{sock.getsockname()[1]},{p}"\n' for sock, p in zip(origins, POLICIES))
+        # These configured loopback endpoints are never selected or probed.
+        # Their names can colour the grid but cannot establish exit evidence.
+        nodes = ''.join(f'  - {{name: "{name}", type: socks5, server: 127.0.0.1, port: {sock.getsockname()[1]}}}\n'
+                        for name, sock in zip(claims, origins))
         profile.write_text('mode: rule\nallow-lan: false\ndns:\n  enable: true\n'
-                           '  nameserver: ["127.0.0.1:53"]\nproxy-groups:\n' + groups + 'rules:\n' + rules + '  - MATCH,REJECT\n')
+                           '  nameserver: ["127.0.0.1:53"]\nproxies:\n' + nodes + '\nproxy-groups:\n' + groups +
+                           'rules:\n' + rules + '  - MATCH,REJECT\n')
         with listen() as available:
             proxy = available.getsockname()
         args = [binary, '--profile', profile, '--listen', f'{proxy[0]}:{proxy[1]}']
@@ -123,6 +131,12 @@ def exercise(binary, out, theme):
             capture(window, out, theme, 'dns-matrix', lambda p: p[5] < 30 and sum(n >= 40 for n in p) == 7, 309)
             # Every policy must have a nonempty hit bar, not just a legend key.
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
+            # The two unambiguous claims get mint/violet strips, the relay
+            # gets slate. All three must become slate on the measured map.
+            capture(window, out, theme, 'node-grid', lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
+            subprocess.run(['xdotool', 'mousemove', '--window', window, '305', '105', 'click', '1',
+                            'mousemove', '--window', window, '125', '50'], check=True)
+            capture(window, out, theme, 'node-map', lambda p: p[7] > 1200 and max(p[:7]) < 100)
         finally:
             app.terminate()
             app.wait(timeout=5)

@@ -52,17 +52,19 @@ impl NodeFilter {
         match self {
             Self::All => true,
             Self::Timeout => node.last_error.as_deref() == Some("timed_out"),
-            Self::Mismatch => mismatch(node) == Some(true),
-            Self::Unverified => Exit::of(node, now) != Exit::Verified,
+            Self::Mismatch => mismatch(node, now) == Some(true),
+            Self::Unverified => Exit::of(node, now).country().is_none(),
         }
     }
 }
 
 fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now: u64) -> Element<'a, Message> {
     let state = Exit::of(node, now);
-    let code = if view == NodeView::Map { country(node) } else { claim(node) };
-    let conflict = mismatch(node) == Some(true);
-    let slot = if view == NodeView::Map && conflict { 2 } else { code.map(region_slot).unwrap_or(7) };
+    let current = state.country();
+    let nominal = claim(node);
+    let code = if view == NodeView::Map { current.as_deref() } else { nominal };
+    let conflict = nominal.zip(current.as_deref()).is_some_and(|(a, b)| a != b);
+    let slot = code.map_or(series::SLATE, region_slot);
     let key = container(Space::new(Length::Fill, 5)).style(move |theme| container::Style {
         background: Some(ui::palette(theme).data[slot].into()), ..Default::default()
     });
@@ -71,17 +73,19 @@ fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now
             ms(node.probe_rtt_ms), reliability(node), exit_label(node, now)),
         NodeView::Grid if NodeFilter::Timeout.matches(node, now) => "超时".into(),
         NodeView::Grid => ms(node.probe_rtt_ms),
-        NodeView::Map if state != Exit::Verified => state.label().into(),
-        NodeView::Map => code.map(region).unwrap_or("出口未确认").to_owned(),
+        NodeView::Map => code.map_or_else(|| state.map_label().to_owned(), |cc| format!("实测 {}", region(cc))),
     };
     let mut label = column![title(node.name.as_str(), 14)].spacing(4);
     if view == NodeView::List {
         label = label.push(node_tags(node, now));
-    } else if conflict {
-        label = label.push(status_chip("出口不符", true));
-    } else if view == NodeView::Map && state != Exit::Verified {
-        label = label.push(hatch());
-    } else { label = label.push(protocol_tag(&node.protocol)); }
+    } else {
+        if conflict { label = label.push(mismatch_chip()); }
+        else if code.is_none() { label = label.push(hatch()); }
+        else { label = label.push(protocol_tag(&node.protocol)); }
+        if view == NodeView::Grid {
+            label = label.push(text(format!("标称 {}", nominal.map(region).unwrap_or("未确认"))).size(12));
+        }
+    }
     label = label.push(text(output).size(13));
     let tint = (view == NodeView::Map).then_some(slot);
     column![key, ui::press(label, Tone::Node { selected, tint },
@@ -107,24 +111,35 @@ impl Dashboard {
         let now = self.sample.sampled_unix_ms;
         let visible = |node: &RuntimeNodeSnapshotV2| self.node_filter.matches(node, now) && (query.is_empty()
             || node.name.to_lowercase().contains(&query) || node.protocol.to_lowercase().contains(&query)
-            || country(node).is_some_and(|code| code.eq_ignore_ascii_case(&query) || region(code).to_lowercase().contains(&query)));
+            || Exit::of(node, now).country().is_some_and(|code| code.eq_ignore_ascii_case(&query) || region(&code).contains(&query)));
+        let counts = self.exit_counts();
+        let total = self.sample.nodes.len();
+        let timeouts = self.sample.nodes.values().filter(|node| NodeFilter::Timeout.matches(node, now)).count();
         let mut filters = row![].spacing(6).align_y(Center);
-        for (mode, label) in [(NodeFilter::All, "全部"), (NodeFilter::Timeout, "超时"),
-            (NodeFilter::Mismatch, "出口不符"), (NodeFilter::Unverified, "出口未确认")] {
-            let n = self.sample.nodes.values().filter(|node| mode.matches(node, now)).count();
-            filters = filters.push(ui::press(title(format!("{label} {n}"), 13), Tone::PanelChoice(self.node_filter == mode),
+        for (mode, label, count) in [(NodeFilter::All, "全部", Some(total)), (NodeFilter::Timeout, "超时", Some(timeouts)),
+            (NodeFilter::Mismatch, "出口不符", counts.mismatches), (NodeFilter::Unverified, "出口未确认", Some(total - counts.confirmed_regions))] {
+            let reading = count.map_or_else(|| format!("{label} —"), |n| format!("{label} {n}"));
+            filters = filters.push(ui::press(title(reading, 13), Tone::PanelChoice(self.node_filter == mode),
                 Some(Message::NodeFilter(mode)), Length::Shrink, 36));
         }
         let test = if self.can_probe_node() && !self.sample.nodes.is_empty() { Some(Message::Probe(None)) } else { None };
         filters = filters.push(action("测试全部", Tone::Panel, test));
         let map = self.node_view == NodeView::Map;
-        let mut nodes = self.sample.nodes.values().filter(|node| !map || mismatch(node) == Some(true))
-            .chain(self.sample.nodes.values().take(if map { usize::MAX } else { 0 }).filter(|node| mismatch(node) != Some(true)))
+        let mut nodes = self.sample.nodes.values().filter(|node| !map || mismatch(node, now) == Some(true))
+            .chain(self.sample.nodes.values().take(if map { usize::MAX } else { 0 }).filter(|node| mismatch(node, now) != Some(true)))
             .filter(|node| visible(node)).peekable();
-        let mut page = column![controls, filters, caption(self.exit_counts())].spacing(12);
+        let legend = match self.node_view {
+            NodeView::Grid => "顶条表示名称中的标称地区，斜纹表示标称不明。",
+            NodeView::Map => "顶条和底色表示 24 小时内的实测地区，斜纹表示地区未确认。",
+            NodeView::List => "历史出口不参与比较。",
+        };
+        let mut page = column![controls, filters, caption(counts.label()),
+            caption(format!("{legend}橙色标记表示出口不符，— 表示无法比较。"))].spacing(12);
         if !self.routing_note.is_empty() { page = page.push(caption(&self.routing_note)); }
         let Some(&first) = nodes.peek() else { return page.push(empty(if self.sample.nodes.is_empty() {
             "导入配置或订阅后，所有节点会列在这里。"
+        } else if self.node_filter == NodeFilter::Mismatch && counts.mismatches.is_none() {
+            "暂无同时具备明确标称地区和有效实测地区的节点。"
         } else { "没有符合条件的节点。" })); };
         let selected = self.selected_node.as_ref().and_then(|name| self.sample.nodes.get(name))
             .filter(|node| visible(node))
@@ -148,6 +163,7 @@ impl Dashboard {
         let dial = stack![instruments::rtt_ticks(), container(column![caption("端到端"), title(reading, 21)]
             .align_x(Center)).center_x(148).center_y(148)];
         let mut readout = column![title(selected.name.as_str(), 20), node_tags(selected, now),
+            caption(format!("标称地区 │ {}", claim(selected).map(region).unwrap_or("未确认"))),
             container(dial).center_x(Length::Fill),
             caption(format!("握手 RTT  {}", ms(selected.handshake_rtt_ms))),
             caption(format!("EWMA RTT  {}", ms(selected.ewma_rtt_ms))),
@@ -163,7 +179,7 @@ impl Dashboard {
             Some(Message::Probe(Some(selected.name.clone())))
         } else { jump(Page::Speed) }));
         if self.wide() {
-            let height = (self.viewport.height - 320.0).max(200.0);
+            let height = (self.viewport.height - 350.0).max(200.0);
             page = page.push(row![scrollable(grid).width(Length::Fill).height(height).id(scrollable::Id::new("inventory")),
                 scrollable(panel(readout)).width(300).height(height).id(scrollable::Id::new("node-reader"))].spacing(16));
         } else { page = page.push(grid).push(panel(readout)); }
