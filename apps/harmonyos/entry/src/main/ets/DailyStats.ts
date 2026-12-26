@@ -112,9 +112,10 @@ export function claimedRegion(name: string): string {
 }
 
 export function exitState(observation: ExitObservation | null, failed: number | null | undefined, at: number): string {
-  if (failed !== undefined && failed !== null && failed <= at && (!observation || failed >= observation.observed_unix_ms)) return '核验失败';
-  if (!observation || observation.observed_unix_ms > at) return '未核验';
-  return at - observation.observed_unix_ms >= 86400000 ? '已过期' : '已核验';
+  const observed = observation && observation.observed_unix_ms <= at ? observation.observed_unix_ms : undefined;
+  if (failed !== undefined && failed !== null && failed <= at && (observed === undefined || failed >= observed)) return '核验失败';
+  if (observed === undefined) return '未核验';
+  return at - observed >= 86400000 ? '已过期' : '已核验';
 }
 
 export function successRate(ppm?: number | null): string {
@@ -260,9 +261,8 @@ export function nodeColor(name: string): string {
   return name === 'DIRECT' ? 'sand' : regionColor(claimedRegion(name));
 }
 
-export function mapColor(code: string, state: string, mismatch: boolean): string {
-  if (state !== '已核验' && state !== '已过期') return 'slate';
-  return mismatch ? 'orange' : regionColor(code);
+export function mapColor(code: string, state: string): string {
+  return state === '已核验' ? regionColor(code) : 'slate';
 }
 
 export function trafficRing(kind: string, daily?: DailyTraffic, sampled: number = 0): Ring {

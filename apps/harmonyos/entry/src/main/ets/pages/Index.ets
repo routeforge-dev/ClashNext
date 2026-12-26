@@ -2127,7 +2127,7 @@ struct Index {
     if (this.exitMap) visible.sort((a: Member, b: Member): number => Number(!!b.mismatch) - Number(!!a.mismatch));
     if (this.nodeFilter === 'timeout') return visible.filter((m: Member): boolean => m.timeout === true);
     if (this.nodeFilter === 'mismatch') return visible.filter((m: Member): boolean => m.mismatch === true);
-    if (this.nodeFilter === 'unknown') return visible.filter((m: Member): boolean => m.verified !== '已核验');
+    if (this.nodeFilter === 'unknown') return visible.filter((m: Member): boolean => m.mismatch === undefined);
     return visible;
   }
 
@@ -2617,7 +2617,7 @@ struct Index {
     Row() {
       TrafficDial({ reading: ring, dialSize: 184,
         center: `${ring.segments.filter((s: Slice): boolean => !!s.key).length} 个地区`,
-        note: `已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)}` })
+        note: `当前 IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)}` })
     }.width('100%').justifyContent(FlexAlign.Center)
     this.ringLegend({ ring: ring })
   }
@@ -2826,7 +2826,14 @@ struct Index {
   }
 
   private exitReading(member: Member): string {
-    return (member.mismatch ? '出口不符 │ ' : '') + (member.verified ?? '未核验') + (member.exit ? ' │ ' + member.exit : '');
+    const state = member.verified === '已核验' ? 'IP 已核验' : member.verified ?? '未核验';
+    const verdict = member.mismatch ? '出口不符 │ ' : !member.claimed ? '标称不明 │ ' : '';
+    return verdict + state + (member.exit ? ' │ ' + member.exit : '');
+  }
+
+  private measuredLabel(member: Member): string {
+    if (member.verified !== '已核验') return member.verified ?? '未核验';
+    return member.measured ? '实测 ' + region(member.measured) : '地区未知';
   }
 
   @Builder
@@ -2834,14 +2841,16 @@ struct Index {
     if (member && member.protocol) {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
         seriesTag(member.protocol, protocolColor(member.protocol))
-        if (member.claimed) { seriesTag('名称：' + region(member.claimed), regionColor(member.claimed)) }
+        if (member.claimed) { seriesTag('标称：' + region(member.claimed), regionColor(member.claimed)) }
         if (member.measured) { seriesTag('实测：' + region(member.measured), regionColor(member.measured)) }
-        if (member.verified === '核验失败' || member.mismatch) {
-          Text(member.mismatch ? '出口不符' : '核验失败').fontFamily(BODY).fontSize(11).padding(3).fontWeight(FontWeight.Bold)
+        if (member.mismatch) { seriesTag('出口不符', 'orange') }
+        if (member.verified === '核验失败') {
+          Text('核验失败').fontFamily(BODY).fontSize(11).padding(3).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.command')).backgroundColor($r('app.color.accent'))
             .border({ width: 1.5, color: $r('app.color.command') })
         } else {
-          Text(member.verified ?? '未核验').fontFamily(BODY).fontSize(11).padding(3).fontColor($r('app.color.ink'))
+          Text(member.verified === '已核验' ? 'IP 已核验' : member.verified ?? '未核验')
+            .fontFamily(BODY).fontSize(11).padding(3).fontColor($r('app.color.ink'))
             .border({ width: 1, color: $r('app.color.outline'), style: member.verified === '已核验' ? BorderStyle.Solid : BorderStyle.Dashed })
         }
       }.width('100%')
@@ -3084,7 +3093,7 @@ struct Index {
   @Builder
   policyLayout() {
     Row({ space: 8 }) {
-      Text(this.policyPage === 'groups' ? '已选策略 · 端到端 RTT' : `${quantity(this.view?.nodeCount)} 节点 · ${quantity(this.view?.mismatchCount)} 出口不符`)
+      Text(this.policyPage === 'groups' ? '已选策略 · 端到端 RTT' : `${quantity(this.view?.nodeCount)} 节点`)
         .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink')).layoutWeight(1)
       Row() {
         this.layoutButton(true, '格子', false)
@@ -3099,8 +3108,10 @@ struct Index {
         this.segment('出口不符', () => this.nodeFilter === 'mismatch', () => { this.nodeFilter = 'mismatch'; })
         this.segment('未确认', () => this.nodeFilter === 'unknown', () => { this.nodeFilter = 'unknown'; })
       }.width('100%').border({ width: 1, color: $r('app.color.ink') })
-      Detail({ value: `已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)} │ ` +
-        (this.exitMap ? '按实测地区着色，橙色实心为出口不符，斜纹为非当前核验。' : '顶边为名称地区，不代表实测出口') })
+      Detail({ value: `IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)} │ ` +
+        (this.view?.comparedCount ? `地区可比 ${quantity(this.view.comparedCount)} │ 出口不符 ${quantity(this.view.mismatchCount)}` : '暂无可比地区') })
+      Detail({ value: (this.exitMap ? '底色和顶边按当前实测地区着色，斜纹表示实测地区未知。' : '顶边按标称地区着色，不代表实测出口。') +
+        '橙色方标表示出口不符。未确认包括标称不明或没有当前实测地区的节点。' })
     }
     if (!this.inspecting && this.reply) { Detail({ value: this.reply }) }
     if (this.probes.message) { Detail({ value: this.probes.message }) }
@@ -3180,9 +3191,9 @@ struct Index {
   memberCard(member: Member, group: Group | null, selected: boolean) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
-        if (selected || member.mismatch || member.timeout) {
+        if (selected || member.timeout) {
           Row() {
-            Text((selected ? '已选 ' : '') + (member.mismatch ? '出口不符' : member.timeout ? '超时' : ''))
+            Text((selected ? '已选 ' : '') + (member.timeout ? '超时' : ''))
               .fontFamily(BODY).fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.command'))
               .padding({ left: 5, right: 5, top: 1, bottom: 1 }).backgroundColor($r('app.color.accent'))
               .border({ width: 1, color: $r('app.color.command') })
@@ -3196,6 +3207,8 @@ struct Index {
               .fill(Color.Transparent).stroke($r('app.color.secondary')).strokeWidth(1).opacity(0.45).accessibilityLevel('no')
           }
           if (this.gridMembers) {
+            if (member.mismatch) { seriesTag('出口不符', 'orange') }
+            Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(12).fontColor($r('app.color.ink')).textAlign(TextAlign.End)
             seriesTag(member.protocol, protocolColor(member.protocol))
             Text(`EWMA ${successRate(member.success)}`).fontFamily(DISPLAY).fontSize(11).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
             Text(this.latency(member.probe)).fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize(17)
@@ -3311,21 +3324,17 @@ struct Index {
   measuredCell(member: Member, color: string) {
     Button({ type: ButtonType.Normal }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
-        Row().width('100%').height('100%').backgroundColor(series(color)).opacity(member.mismatch ? 1 : 0.24)
+        Row().width('100%').height('100%').backgroundColor(series(color)).opacity(0.24)
         Column({ space: 4 }) {
-          if (member.verified !== '已核验') {
+          if (!member.measured) {
             Path({ width: 50, height: 12, commands: pixelPath('M0 12 L12 0 M6 12 L18 0 M12 12 L24 0 M18 12 L30 0 M24 12 L36 0 M30 12 L42 0 M36 12 L48 0') })
-              .fill(Color.Transparent).stroke(member.mismatch ? $r('app.color.command') : $r('app.color.ink')).opacity(0.5)
+              .fill(Color.Transparent).stroke($r('app.color.ink')).opacity(0.5)
               .strokeWidth(1.5).accessibilityLevel('no')
           }
-          if (member.mismatch) {
-            Text('出口不符').fontFamily(BODY).fontWeight(FontWeight.Bold).fontSize(12).fontColor($r('app.color.command'))
-          }
+          if (member.mismatch) { seriesTag('出口不符', 'orange') }
           Text(member.name).fontFamily(BODY).fontSize(13).fontWeight(FontWeight.Bold).textAlign(TextAlign.End)
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .fontColor(member.mismatch ? $r('app.color.command') : $r('app.color.ink'))
-          Text(member.verified === '已核验' ? region(member.measured ?? '') : member.verified ?? '未核验')
-            .fontFamily(BODY).fontSize(13).fontColor(member.mismatch ? $r('app.color.command') : $r('app.color.ink'))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink'))
+          Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
         }.alignItems(HorizontalAlign.End).padding(8).width('100%')
       }.width('100%').height(112)
     }.width('100%').padding(0).borderRadius(0).backgroundColor($r('app.color.surface'))
@@ -3340,7 +3349,7 @@ struct Index {
       ForEach(rows, (member: Member) => {
         Column() {
           if (!group && this.exitMap) {
-            this.measuredCell(member, mapColor(member.measured ?? '', member.verified ?? '', !!member.mismatch))
+            this.measuredCell(member, mapColor(member.measured ?? '', member.verified ?? ''))
           } else {
             this.memberCard(member, group, member.name === group?.now)
           }
