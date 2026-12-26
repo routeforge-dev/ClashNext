@@ -16,6 +16,15 @@ namespace ClashNext.Instrument;
 public sealed partial class MainWindow
 {
     private const string Unsampled = "未采样";
+    // Keep status words in regular TangMeiRen instead of synthesizing bold Chinese in a numeric readout.
+    internal static bool SetReadout(TextBlock value, string text)
+    {
+        if (value.Text == text) return false;
+        value.Text = text;
+        value.FontWeight = text.Length > 0 && char.IsAsciiDigit(text[0])
+            ? Microsoft.UI.Text.FontWeights.ExtraBold : Microsoft.UI.Text.FontWeights.Normal;
+        return true;
+    }
     private static string ReadingOf(JsonNode? value) => value == null ? Unsampled : Number(value);
     private static string RateOf(JsonNode? value) => (ulong?)value is ulong bytes ? HumanBytes(bytes) + "/s" : Unsampled;
     private static string HumanBytes(decimal bytes) => bytes switch
@@ -173,7 +182,7 @@ public sealed partial class MainWindow
         if (code != null && distribution.TryGetValue(code, out decimal value))
         {
             DialLabel.Text = RegionName(code);
-            DialValue.Text = HumanBytes(value);
+            SetReadout(DialValue, HumanBytes(value));
             DialValue.FontSize = 16;
             DialUnit.Text = "";
             DialSub.Text = $"占 {value / measuredBytes:P1}";
@@ -181,8 +190,8 @@ public sealed partial class MainWindow
         }
         DialLabel.Text = "实测出口";
         int confirmedRegions = slices.Count(x => x.Code != "");
-        DialValue.Text = confirmedRegions > 0 ? confirmedRegions.ToString() :
-            daily == null ? Unsampled : measuredBytes == 0 ? "今日暂无流量" : "出口未确认";
+        SetReadout(DialValue, confirmedRegions > 0 ? confirmedRegions.ToString() :
+            daily == null ? Unsampled : measuredBytes == 0 ? "今日暂无流量" : "出口未确认");
         DialValue.FontSize = confirmedRegions > 0 ? 30 : 11;
         DialUnit.Text = confirmedRegions > 0 ? "个地区" : "";
         DialSub.Text = verified;
@@ -239,11 +248,32 @@ public sealed partial class MainWindow
         HighlightRegion(highlighted);
     }
 
+    private struct NodeAvailability
+    {
+        private int total, available;
+        public int Unavailable { get; private set; }
+        public readonly int Observed => available + Unavailable;
+        public readonly string Reading => Observed == 0 ? Unsampled : $"{available}/{total}";
+        public readonly string Summary => Observed == 0 ? $"共 {total} 个节点 │ 可用性未采样" :
+            $"实测可用 {available} / 全部 {total} │ 不可用 {Unavailable} │ 未采样 {total - Observed}";
+
+        public void Add(JsonNode? node)
+        {
+            total++;
+            switch (MeasuredHealth(node))
+            {
+                case true: available++; break;
+                case false: Unavailable++; break;
+            }
+        }
+    }
+
     private void PaintHub()
     {
         UpdateDestinations();
         var nodes = sample?["nodes"] as JsonObject;
-        int ok = 0, stale = 0, failed = 0, comparable = 0, mismatch = 0, healthy = 0, tested = 0, unhealthy = 0;
+        int ok = 0, stale = 0, failed = 0, comparable = 0, mismatch = 0;
+        var availability = new NodeAvailability();
         var observed = new List<string>();
         int timeouts = 0, silent = 0;
         var lines = new Dictionary<string, int>();
@@ -251,12 +281,7 @@ public sealed partial class MainWindow
         {
             foreach (var (name, node) in nodes)
             {
-                if (node?["probe_rtt_ms"] != null || (node?["last_sample_unix_ms"] != null && (bool?)node?["healthy"] == false))
-                {
-                    tested++;
-                    if ((bool?)node?["healthy"] == false) unhealthy++;
-                    else if (node?["probe_rtt_ms"] != null) healthy++;
-                }
+                availability.Add(node);
                 if (TimedOut(node)) timeouts++;
                 if (node?["path"] is JsonObject path)
                 {
@@ -290,17 +315,26 @@ public sealed partial class MainWindow
         LineCounts.Text = lines.Count == 0 ? "线路分布 │ 未探测" : "线路分布 │ " +
             string.Join("　", lines.Select(line => $"{line.Key} {line.Value}")) + $"\n路径末段无响应 {silent} 个，不等同于节点故障。";
         SetNodeFilters(nodes?.Count, timeouts, mismatch, ok);
-        SetWing("nodes", tested > 0 ? $"{healthy}/{nodes!.Count}" : Unsampled);
+        SetWing("nodes", availability.Reading);
+        string summary = nodes == null ? Unsampled : availability.Summary;
+        if (NodeHealthSummary.Text != summary)
+        {
+            NodeHealthSummary.Text = summary;
+            var button = wingValues["nodes"].Button;
+            AutomationProperties.SetHelpText(button, summary);
+            ToolTipService.SetToolTip(button, summary);
+        }
+        NodeHealthSummary.Visibility = Show(nodes is { Count: > 0 });
         SetWing("trace", comparable > 0 ? mismatch.ToString("N0") : Unsampled);
         PaintDaily();
         var active = sample?["connections"] as JsonArray;
         bool complete = active != null && (ulong?)sample?["counts"]?["active_connections"] == (ulong)active.Count;
-        TcpCount.Text = complete ? active!.Count(c => string.Equals((string?)c?["network"], "tcp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled;
-        UdpCount.Text = complete ? active!.Count(c => string.Equals((string?)c?["network"], "udp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled;
+        SetReadout(TcpCount, complete ? active!.Count(c => string.Equals((string?)c?["network"], "tcp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled);
+        SetReadout(UdpCount, complete ? active!.Count(c => string.Equals((string?)c?["network"], "udp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled);
         PaintLiveRows();
-        int warnings = (unhealthy > 0 ? 1 : 0) + (failed > 0 ? 1 : 0);
-        SetWing("diag", sample == null ? Unsampled : warnings.ToString());
-        HealthReadings.Text = $"01　内核 │ {(runtime.Running ? "运行中" : "未连接")}\n02　节点 │ {(tested > 0 ? $"{tested} 个有样本，{unhealthy} 个异常" : "未测试")}\n03　出口 │ {ExitCounts.Text}\n04　规则 │ {HeroRules.Text}";
+        int warnings = (availability.Unavailable > 0 ? 1 : 0) + (failed > 0 ? 1 : 0);
+        SetWing("diag", availability.Observed == 0 && ok + stale + failed == 0 ? Unsampled : warnings.ToString());
+        HealthReadings.Text = $"01　内核 │ {(runtime.Running ? "运行中" : "未连接")}\n02　节点 │ {summary}\n03　出口 │ {ExitCounts.Text}\n04　规则 │ {HeroRules.Text}";
         EventTimeline.Text = sample?["events"] is JsonArray { Count: > 0 } events ? string.Join("\n", events.OfType<JsonObject>().Reverse().Take(12)
             .Select(item => $"{DateTimeOffset.FromUnixTimeMilliseconds((long)item["unix_ms"]!).ToLocalTime():HH:mm:ss} │ {EventName((string?)item["kind"])}")) : "还没有本次连接的事件。";
         if (sample == null)

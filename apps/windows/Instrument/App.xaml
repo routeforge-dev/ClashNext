@@ -83,6 +83,7 @@
       <FontFamily x:Key="CodeFont">Consolas, ms-appx:///Fonts/HYTangMeiRen55W.ttf#HYTangMeiRen, Microsoft YaHei UI</FontFamily>
       <Style TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
       </Style>
       <Style TargetType="ContentDialog">
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
@@ -132,7 +133,7 @@
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
         <Setter Property="FontSize" Value="16"/>
-        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="FontWeight" Value="Normal"/>
         <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
         <Setter Property="Margin" Value="0,12,0,8"/>
       </Style>
@@ -246,7 +247,6 @@
                     <VisualState x:Name="Checked"><VisualState.Setters>
                       <Setter Target="RailActive.Visibility" Value="Visible"/>
                       <Setter Target="RailLabel.Foreground" Value="{ThemeResource OnAccentBrush}"/>
-                      <Setter Target="RailLabel.FontWeight" Value="Bold"/>
                     </VisualState.Setters></VisualState>
                   </VisualStateGroup>
                 </VisualStateManager.VisualStateGroups>
@@ -298,7 +298,7 @@
       <Style x:Key="DockCurrent" TargetType="Button" BasedOn="{StaticResource DockAction}">
         <Setter Property="Foreground" Value="{ThemeResource CommandChipBrush}"/>
         <Setter Property="Background" Value="{ThemeResource CommandInkBrush}"/>
-        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="FontWeight" Value="Normal"/>
       </Style>
       <Style x:Key="DockTheme" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
@@ -357,7 +357,7 @@
       <Style x:Key="Section" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="FontSize" Value="20"/>
-        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="FontWeight" Value="Normal"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
         <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
@@ -425,7 +425,7 @@
         <Setter Property="Template" Value="{StaticResource CutButtonTemplate}"/>
         <Setter Property="Background" Value="{ThemeResource ChipBrush}"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontWeight" Value="Normal"/>
         <Setter Property="MinHeight" Value="44"/>
         <Setter Property="Padding" Value="13,6,16,6"/>
         <Setter Property="UseSystemFocusVisuals" Value="True"/>
@@ -445,7 +445,7 @@
         <Setter Property="Template" Value="{StaticResource CutButtonTemplate}"/>
         <Setter Property="Background" Value="{ThemeResource ChipBrush}"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontWeight" Value="Normal"/>
         <Setter Property="MinHeight" Value="44"/>
         <Setter Property="Padding" Value="13,6,16,6"/>
         <Setter Property="UseSystemFocusVisuals" Value="True"/>

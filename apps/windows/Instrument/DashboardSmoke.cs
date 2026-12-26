@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
@@ -130,6 +131,7 @@ public sealed partial class MainWindow
                 if (i < 0 || daily.Policies[i].Value < 1024 || ring.Arcs.Children[i] is not Microsoft.UI.Xaml.Shapes.Path arc ||
                     arc.Stroke is not SolidColorBrush brush || (!HighContrast && !colors.Add(brush.Color)))
                     throw new InvalidDataException("Independent policy transfers must have distinct rendered series");
+                AssertInk(brush, SeriesBrush(PolicyColor(name)), $"daily policy {name}");
             }
             ScrollTo(RateCard);
             await Task.Yield();
@@ -138,7 +140,10 @@ public sealed partial class MainWindow
             if (RuleHits.Children.Count != policies.Length) throw new InvalidDataException("Port-specific policy counts disagree");
             await Capture(Surface, "rule-series", theme, commit, output);
             await ActivateReading(destinations["nodes"]);
-            if (NodeCards.Children.Count != KnownClaims.Length) throw new InvalidDataException("Missing local inventory");
+            if (NodeCards.Children.Count != KnownClaims.Length || wingValues["nodes"].Value.Text != Unsampled ||
+                NodeHealthSummary.Text != $"共 {KnownClaims.Length} 个节点 │ 可用性未采样" ||
+                NodeCards.Children.OfType<Button>().Any(cell => !AutomationProperties.GetName(cell).Contains("状态 未采样")))
+                throw new InvalidDataException("Unprobed nodes must be counted without reporting availability");
             await Capture(Surface, "node-series", theme, commit, output);
             await StopConnection();
         }
@@ -194,6 +199,48 @@ public sealed partial class MainWindow
 
     private static void ExerciseReadingBoundaries()
     {
+        (string? Name, string Slot)[] policies =
+        [
+            ("Streaming", "teal"), ("AI", "magenta"), ("Final", "orange"), ("代理", "steel"), ("Proxy", "steel"),
+            ("PROXY", "steel"), ("GLOBAL", "steel"), ("Auto", "violet"), ("Direct", "sand"), ("DIRECT", "sand"),
+            ("Apple", "slate"), ("其他", "slate"), ("其他策略", "slate"), ("策略未记录", "slate"), ("策略未确认", "slate"),
+            (null, "slate"), ("", "slate"), ("proxy", "magenta"), ("Main", "steel"), ("A", "orange"),
+            ("Office-3", "mint"), ("上海", "orange"), ("𠮷", "magenta")
+        ];
+        foreach (var (name, slot) in policies)
+            if (PolicyColor(name) != slot) throw new InvalidDataException($"Wrong policy slot: {name} should be {slot}");
+        if (PolicyColor(RoutePolicy(JsonNode.Parse("""{"chains":["DIRECT","Auto","Streaming"]}""")!)) != "teal" ||
+            PolicyColor(RoutePolicy(JsonNode.Parse("""{"chains":["REJECT","Streaming"]}""")!)) != "slate" ||
+            PolicyColor(RoutePolicy(JsonNode.Parse("""{"chains":["REJECT-DROP","AI"]}""")!)) != "slate" ||
+            PolicyColor(RoutePolicy(new JsonObject())) != "slate")
+            throw new InvalidDataException("Request did not use the outer policy or respect rejection");
+        if (ProtocolColor("Shadowsocks 2022") != "teal" || ProtocolColor("shadowsocks-2022") != "teal" ||
+            ProtocolColor("SS2022") != "teal" || ProtocolColor("Trojan") != "steel" || ProtocolColor("VLESS Reality") != "violet" ||
+            ProtocolColor("vLess-Reality") != "violet" || ProtocolColor("HY2") != "orange" || ProtocolColor("Hysteria2") != "orange" ||
+            ProtocolColor("other") != "slate" || ProtocolColor(null) != "slate")
+            throw new InvalidDataException("Protocol legends lost a mixed-case alias or colored an unknown type");
+
+        var health = new NodeAvailability();
+        if (health.Reading != Unsampled) throw new InvalidDataException("Empty inventory has an availability ratio");
+        health.Add(JsonNode.Parse("""{"healthy":true,"success_count":0,"failure_count":0}"""));
+        health.Add(JsonNode.Parse("""{"healthy":true,"handshake_rtt_ms":0,"last_sample_unix_ms":1}"""));
+        health.Add(JsonNode.Parse("""{"healthy":true,"exit_observation":{"exit_ip":"192.0.2.1","observed_unix_ms":1},"last_sample_unix_ms":1}"""));
+        health.Add(JsonNode.Parse("""{"healthy":false,"exit_failed_unix_ms":1,"last_sample_unix_ms":1}"""));
+        if (health.Reading != Unsampled || health.Observed != 0)
+            throw new InvalidDataException("Initial routing state, handshake or exit check counted as node health");
+        var failure = JsonNode.Parse("""{"healthy":false,"failure_count":1,"last_error":"timed_out","success_ewma_ppm":0}""")!;
+        health.Add(failure);
+        if (health.Reading != "0/5" || !TimedOut(failure) || SuccessRate(failure) == Unsampled)
+            throw new InvalidDataException("Failure-only readings require a measured zero, not a missing value");
+        var probe = JsonNode.Parse("""{"healthy":true,"probe_rtt_ms":0,"success_count":0,"failure_count":0}""")!;
+        health.Add(probe);
+        if (health.Reading != "1/6" || EndToEnd(probe) != "0 ms" || SuccessRate(probe) != Unsampled || HasOutcomes(probe))
+            throw new InvalidDataException("Zero-latency probe lost or credited as a connection success");
+        health.Add(JsonNode.Parse("""{"healthy":true,"last_rtt_ms":0}"""));
+        health.Add(JsonNode.Parse("""{"healthy":true,"success_count":1}"""));
+        health.Add(JsonNode.Parse("""{"healthy":false,"probe_rtt_ms":12,"success_count":2,"failure_count":1}"""));
+        if (health.Reading != "3/9" || health.Unavailable != 2 || !health.Summary.Contains("未采样 4"))
+            throw new InvalidDataException("Partial node coverage lost the denominator or overrode current health with historical RTT");
         var input = JsonNode.Parse("""
             {"date":"2026-01-04","from_unix_ms":1767484800000,"uploaded":30,"downloaded":70,"routes":[
              {"policy":"private/one","node":"日本 secret","country_code":"sg","uploaded":30,"downloaded":0},
@@ -243,6 +290,10 @@ public sealed partial class MainWindow
             var id = (string)item.Tag;
             AssertInk(((TextBlock)face.Children[0]).Foreground, DestinationInk(id), $"tray {id}");
             AssertInk(((TextBlock)face.Children[1]).Foreground, (Brush)Palette["InkBrush"], $"tray {id} reading");
+            if (id == "nodes" && (((TextBlock)face.Children[1]).Text != wingValues[id].Value.Text ||
+                AutomationProperties.GetHelpText(item) != NodeHealthSummary.Text ||
+                AutomationProperties.GetHelpText(wingValues[id].Button) != NodeHealthSummary.Text))
+                throw new InvalidDataException("Tray and overview disagree on node availability or unmeasured nodes");
         }
     }
 

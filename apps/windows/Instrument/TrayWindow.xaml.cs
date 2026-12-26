@@ -79,8 +79,8 @@ public sealed partial class TrayWindow : Window
     {
         UpKey.Background = upColor;
         DownKey.Background = downColor;
-        UploadRate.Text = up;
-        DownloadRate.Text = down;
+        MainWindow.SetReadout(UploadRate, up);
+        MainWindow.SetReadout(DownloadRate, down);
         DayReading.Text = "今日流量 │ " + total;
         DayUp.Text = dayUp;
         DayDown.Text = dayDown;
@@ -93,7 +93,7 @@ public sealed partial class TrayWindow : Window
         }
     }
 
-    internal void Stat(int index, string id, string title, string value, Brush series, Brush ink)
+    internal void Stat(int index, string id, string title, string value, Brush ink, string? detail = null)
     {
         if (index == QuickStats.Children.Count)
         {
@@ -110,11 +110,14 @@ public sealed partial class TrayWindow : Window
         var button = (Button)QuickStats.Children[index];
         var row = (StackPanel)button.Content;
         ((TextBlock)row.Children[0]).Foreground = ink;
-        ((Border)row.Children[2]).Background = series;
+        ((Border)row.Children[2]).Background = ink;
+        if (detail != null && AutomationProperties.GetHelpText(button) != detail)
+        {
+            AutomationProperties.SetHelpText(button, detail);
+            ToolTipService.SetToolTip(button, detail);
+        }
         var number = (TextBlock)row.Children[1];
-        if (number.Text == value) return;
-        number.Text = value;
-        AutomationProperties.SetName(button, $"{title}，{value}");
+        if (MainWindow.SetReadout(number, value)) AutomationProperties.SetName(button, $"{title}，{value}");
     }
 
     internal void Routing(string? mode, string status, bool enabled)
@@ -221,10 +224,10 @@ public sealed partial class MainWindow
         tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{status}", integration, Run.Content, Run.IsEnabled);
         tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), TotalBytes.Text,
             DayUp.Text, DayDown.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
-        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, SeriesBrush("teal"), DestinationInk("requests"));
-        tray.Stat(1, "rules", "规则", HeroRules.Text, SeriesBrush("sand"), DestinationInk("rules"));
-        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, SeriesBrush("magenta"), DestinationInk("dns"));
-        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, SeriesBrush("orange"), DestinationInk("nodes"));
+        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, DestinationInk("requests"));
+        tray.Stat(1, "rules", "规则", HeroRules.Text, DestinationInk("rules"));
+        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, DestinationInk("dns"));
+        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, DestinationInk("nodes"), NodeHealthSummary.Text);
         tray.Routing((string?)sample?["mode"], ModeReading.Text, !busy && sample != null);
         var group = Groups.SelectedItem as Choice;
         var data = group == null ? null : sample?["groups"]?[group.Key];
