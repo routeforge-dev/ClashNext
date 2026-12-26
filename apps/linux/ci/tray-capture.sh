@@ -693,10 +693,16 @@ xdotool mousemove "$toggle_x" "$toggle_y" click 1
 # OCR can miss the first glyph on the inverse button; the suffix is unique.
 expect_review
 click_label 消审阅
-expect_text MODULES 移除 生成离线候选
+expect_text MODULES 移除
 cmp "$library" "$work/enabled-modules.json"
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
-click_label 生成离线候选
+# The ring and the adjacent rollback control merge into the last label in
+# full-page OCR. Read just the caption inside its pill before clicking it.
+render=$(convert "$work/page.png" -crop 92x26+489+491 +repage -resize 400% png:- | \
+  tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
+echo "Module render: $render"
+[[ $render == *生成离线候选* ]]
+xdotool mousemove --window "$window" 535 504 click 1
 expect_review
 cmp "$library" "$work/enabled-modules.json"
 confirm_module 确认生成候选
