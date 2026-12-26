@@ -189,14 +189,18 @@ jobs:
             xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$RUNNER_TEMP/screens/$family"
             for theme in light dark; do
+              # XCTest captures after the import action is hittable or a listener is reported.
+              frames="$RUNNER_TEMP/screens/$family"
+              for state in empty sample; do
+                png=$(jq -er --arg prefix "$state-${theme}_" '
+                  [.[] | .attachments[] | select(.suggestedHumanReadableName | startswith($prefix)) | .exportedFileName]
+                  | if length == 1 then .[0] else error("Missing or ambiguous capture: " + $prefix) end' "$frames/manifest.json")
+                target="$theme.png"
+                if [[ "$state" == empty ]]; then target="empty-$theme.png"; fi
+                cp "$frames/$png" "$frames/$target"
+              done
               xcrun simctl ui "$device" appearance "$theme"
-              xcrun simctl launch --terminate-running-process "$device" io.routeforge.clashnext
-              sleep 2
-              xcrun simctl io "$device" screenshot "$RUNNER_TEMP/screens/$family/empty-$theme.png"
-              xcrun simctl launch --terminate-running-process "$device" io.routeforge.clashnext --load-sample --start-local-runtime
-              sleep 2
-              xcrun simctl io "$device" screenshot "$RUNNER_TEMP/screens/$family/$theme.png"
-              python3 -I .github/scripts/apple-series.py --simulator "$RUNNER_TEMP/screens/$family" "$theme" "$device"
+              python3 -I .github/scripts/apple-series.py --simulator "$frames" "$theme" "$device"
             done
             xcrun simctl shutdown "$device"
           done

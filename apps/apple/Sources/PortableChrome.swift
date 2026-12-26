@@ -78,12 +78,14 @@ struct PortableEyebrow: View {
     var text: String
     var slash = true
     var section: WorkbenchSection = .overview
+    var caption: String = ""
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 10.5
 
     var body: some View {
-        Text(verbatim: (slash ? "// " : "") + text)
+        let key = Text(verbatim: (slash ? "// " : "") + text + (caption.isEmpty ? "" : " / "))
             .font(InstrumentPalette.saira(size, weight: 600)).tracking(size * 0.14)
+        (key + Text(verbatim: caption).font(InstrumentType.text(.caption).bold()))
             .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).ink(section))
     }
 }
@@ -91,14 +93,16 @@ struct PortableEyebrow: View {
 struct PortableSectionTitle: View {
     let en: String
     let title: String
+    let section: WorkbenchSection
     var detail: String = ""
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 3) {
-                PortableEyebrow(text: en, slash: false).accessibilityHidden(true)
-                Text(title).font(InstrumentType.text(.headline).bold()).accessibilityAddTraits(.isHeader)
+                PortableEyebrow(text: en, slash: false, section: section).accessibilityHidden(true)
+                Text(title).font(InstrumentType.text(.headline).bold())
+                    .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).ink(section)).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
             Text(detail).font(InstrumentType.text(.footnote).weight(.semibold)).monospacedDigit()
@@ -332,7 +336,8 @@ struct PortableHeader: View {
                     .buttonStyle(PortablePillStyle(small: true, expands: true)).frame(width: typeSize.isAccessibilitySize ? 128 : 100)
                     .accessibilityIdentifier("home-settings")
             }
-            .padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 4).background(palette.command)
+            .padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 4)
+            .background(palette.command, ignoresSafeAreaEdges: [])
             HStack(spacing: 0) {
                 Color(red: 1, green: 0, blue: 240/255)
                 palette.signal
@@ -353,7 +358,7 @@ struct PortableHeader: View {
                         .sheet(isPresented: $probeSheet) {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 14) {
-                                    PortableSectionTitle(en: "SPEED TEST", title: "自动组测速")
+                                    PortableSectionTitle(en: "SPEED TEST", title: "自动组测速", section: .speed)
                                     SessionHealthProbes(store: store)
                                     Button("完成") { probeSheet = false }
                                         .buttonStyle(PortablePillStyle(primary: true, expands: true))
@@ -386,7 +391,7 @@ struct PortableHeader: View {
         let selected = (store.selectedSection == .settings) == (section == .settings)
         return Button { store.selectedSection = section } label: {
             icon.glyph.frame(width: 44, height: 44)
-                .foregroundStyle(selected ? InstrumentPalette.onSignal : InstrumentPalette(isDark: scheme == .dark).inkSecondary)
+                .foregroundStyle(selected ? InstrumentPalette.onSignal : InstrumentPalette(isDark: scheme == .dark).ink(section))
                 .background { if selected { PortablePlate(shape: Rectangle()) } }
         }
         .buttonStyle(PortablePress()).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])

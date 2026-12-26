@@ -39,6 +39,7 @@ struct PortableHome: View {
                     Text("还没有配置，先导入一个才能连接。").font(InstrumentType.text(.footnote)).foregroundStyle(palette.ink(.profiles))
                     Spacer(minLength: 0)
                     Button("去导入") { store.selectedSection = .profiles }.buttonStyle(PortablePillStyle(small: true))
+                        .accessibilityIdentifier("home-import-profile")
                 }
                 .padding(.leading, 10).padding(.trailing, 6).background(palette.plane)
                 .overlay(alignment: .leading) { palette.signal.frame(width: 4) }.padding(.bottom, 8)
@@ -68,7 +69,7 @@ struct PortableHome: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             if let daily = store.snapshot?.traffic.daily {
-                PortableSectionTitle(en: "TRAFFIC", title: "流量明细", detail: daily.date)
+                PortableSectionTitle(en: "TRAFFIC", title: "流量明细", section: .traffic, detail: daily.date)
                 if store.snapshot?.capabilities?.traffic_history == true { DailyBars(daily: daily) }
                 PortableTrafficDetail(readings: readings)
             }
@@ -106,7 +107,8 @@ struct PortableHome: View {
                     .onChange(of: store.snapshot?.traffic.daily?.date) { _, _ in highlighted = nil }
                 PortableConnection(store: store)
             }
-            .frame(maxWidth: large ? .infinity : 172).frame(maxWidth: .infinity)
+            .frame(maxWidth: large ? .infinity : 172)
+            .frame(maxWidth: .infinity, alignment: large ? .center : .trailing)
         }
     }
 
@@ -146,7 +148,7 @@ struct PortableHome: View {
                 transfer(up: InstrumentFormat.rate(traffic.up_bps), down: InstrumentFormat.rate(traffic.down_bps))
                     .fontWeight(.bold).layoutPriority(1)
             } else {
-                transfer(up: "", down: "未采样")
+                Text("速率 / 未采样").foregroundStyle(palette.inkSecondary)
             }
         }.font(InstrumentType.text(.footnote))
     }
@@ -264,7 +266,7 @@ struct PortableHome: View {
         let chain = group.flatMap { snapshot?.portableChain(from: $0.name) } ?? []
         return Button { showPolicy(.groups) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                PortableEyebrow(text: "CURRENT POLICY / 当前策略")
+                PortableEyebrow(text: "CURRENT POLICY", section: .policies, caption: "当前策略")
                 if store.activeMode == .direct { Text("直连  ›  DIRECT").font(InstrumentType.text(.headline)) }
                 else if let group {
                     Text(verbatim: chain.joined(separator: "  ›  ")).font(InstrumentType.text(.headline))
@@ -284,7 +286,7 @@ struct PortableHome: View {
 
     private var routeExplanation: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PortableSectionTitle(en: "ROUTE EXPLAIN", title: "这条请求怎么走")
+            PortableSectionTitle(en: "ROUTE EXPLAIN", title: "这条请求怎么走", section: .advanced)
             if let trace = store.lastTrace {
                 Text(trace.originBadgeText).font(InstrumentType.text(.caption))
                 if let input = trace.input { Text(verbatim: input.target).font(InstrumentType.text(.headline)) }

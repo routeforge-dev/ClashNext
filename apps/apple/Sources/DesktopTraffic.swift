@@ -167,6 +167,7 @@ struct DesktopExitRing: View {
     private func center(_ scale: CGFloat) -> some View {
         VStack(spacing: 4 * scale) {
             Text(selected.map { RoutingRegion.label($0.id) } ?? "实测出口").font(InstrumentType.fixed(11 * scale, weight: .bold))
+                .foregroundStyle(palette.ink(.advanced))
             if let selected {
                 Text(selected.amount).font(InstrumentPalette.saira(22 * scale, weight: 800, width: 112))
                 Text("占 " + selected.percent).font(InstrumentPalette.saira(10 * scale))
@@ -214,6 +215,7 @@ struct DesktopTraffic: View {
                 } second: {
                     InstrumentPlane {
                         Text("按出口 │ 来自策略").font(InstrumentType.text(.headline))
+                            .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).ink(.advanced))
                         ForEach(Array(daily.routes.enumerated()), id: \.offset) { _, route in
                             InstrumentRule()
                             HStack {
@@ -241,7 +243,7 @@ struct DesktopPolicyDistribution: View {
     @FocusState private var focused: String?
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     var body: some View {
-        Text("按策略").font(InstrumentType.text(.headline))
+        Text("按策略").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.policies))
         Text("今日 │ 上传 + 下载，按字节统计，含已结束连接").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
         if metrics.policies.isEmpty {
             InstrumentEmpty(message: "今天产生流量后，这里会显示策略和节点占比。")
@@ -257,7 +259,7 @@ struct DesktopPolicyDistribution: View {
                 }.buttonStyle(.plain).focused($focused, equals: slice.id)
                     .onHover { over in highlight = over ? slice.id : nil }
             }
-            Text("按节点 │ 流量最多的 \(min(5, metrics.nodes.count)) 个").font(InstrumentType.text(.headline))
+            Text("按节点 │ 流量最多的 \(min(5, metrics.nodes.count)) 个").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.nodes))
             ForEach(metrics.nodes.prefix(5)) { node in
                 HStack {
                     Text(node.id).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)

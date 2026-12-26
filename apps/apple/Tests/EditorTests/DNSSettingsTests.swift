@@ -339,9 +339,32 @@ final class RuntimeOverrideTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyStartCannotSelectTheTeachingProfileOrOpenAListener() async throws {
+        let root = try temporaryRoot()
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(TakeoverMethod.localPort.rawValue, forKey: "client.takeover")
+        let store = ClashNextStore(managedRoot: root, preferencesFile: root.appendingPathComponent("settings.json"), defaults: defaults)
+        XCTAssertFalse(store.canToggleConnection)
+        await store.activateConnectionSwitch(phase: .off, method: .localPort)
+        await store.startLocalRuntime()
+        XCTAssertNil(store.currentProfile)
+        XCTAssertNil(store.snapshot)
+        XCTAssertEqual(store.localProxyPort, 0)
+        XCTAssertEqual(store.connectionPhase, .off)
+        await store.loadSampleProfile()
+        XCTAssertEqual(store.currentProfile?.sourceName, SampleProfiles.primaryName)
+        XCTAssertTrue(store.canToggleConnection)
+        XCTAssertEqual(store.connectionPhase, .off)
+        XCTAssertEqual(store.localProxyPort, 0)
+    }
+
+    @MainActor
     func testPortConflictFailsClosedAndRestartBindsRequestedLoopbackWithSniffing() async throws {
         let root = try temporaryRoot()
         let owner = ClashNextStore(preferencesFile: root.appendingPathComponent("owner.json"))
+        await owner.loadSampleProfile()
         await owner.startLocalRuntime()
         let port = owner.localProxyPort
         XCTAssertNotEqual(port, 0)
@@ -353,12 +376,14 @@ final class RuntimeOverrideTests: XCTestCase {
         let result = await store.previewOverrides(draft)
         let accepted = await store.saveOverrides(try XCTUnwrap(result))
         XCTAssertTrue(accepted)
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         XCTAssertFalse(store.isLocalRuntimeRunning)
         XCTAssertEqual(store.localProxyPort, 0)
         XCTAssertNotNil(store.errorBanner)
         await owner.stopLocalRuntime()
         let restarted = ClashNextStore(preferencesFile: file)
+        await restarted.loadSampleProfile()
         await restarted.startLocalRuntime()
         XCTAssertTrue(restarted.isLocalRuntimeRunning, restarted.errorBanner ?? "")
         XCTAssertEqual(restarted.localProxyPort, port)
@@ -404,6 +429,7 @@ final class RuntimeOverrideTests: XCTestCase {
         await reopened.saveTakeoverMethod(.localPort)
         let local = ClashNextStore(preferencesFile: file, defaults: defaults)
         XCTAssertEqual(local.takeoverMethod, .localPort)
+        await local.loadSampleProfile()
         await local.startLocalRuntime()
         let port = local.localProxyPort
         XCTAssertEqual(local.connectionPhase, .on)
@@ -714,6 +740,7 @@ final class DNSSettingsTests: XCTestCase {
         XCTAssertEqual(store.settingsAdoption, .offline)
         XCTAssertEqual(store.settingsAdoption.savedLabel, "已保存到本机。")
 
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         XCTAssertTrue(store.isLocalRuntimeRunning)
         XCTAssertEqual(store.settingsAdoption, .applied)
@@ -748,6 +775,7 @@ final class DNSSettingsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         let running = try XCTUnwrap(store.currentProfile)
         let rules = try XCTUnwrap(store.snapshot?.rule_count)

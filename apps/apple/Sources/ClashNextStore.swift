@@ -1989,13 +1989,9 @@ final class ClashNextStore {
 
     var canToggleConnection: Bool {
         guard !changingTakeover else { return false }
-        switch takeoverMethod {
-        case .localPort: return !isLocalRuntimeBusy && (isLocalRuntimeRunning || profileReadyToStart)
-        #if os(macOS) && CN_MACOS_DIRECT
-        case .systemProxy: return !isLocalRuntimeBusy && (isLocalRuntimeRunning || profileReadyToStart)
-        #endif
-        case .tun: return canStopSystemTunnel || canStartSystemTunnel
-        }
+        // An installed tunnel can still be stopped after the host relaunches.
+        if takeoverMethod == .tun { return canStopSystemTunnel || canStartSystemTunnel }
+        return !isLocalRuntimeBusy && (isLocalRuntimeRunning || (currentProfile != nil && profileReadyToStart))
     }
 
     /// A click on a stale menu or window must not reverse another surface's change.
@@ -2106,10 +2102,6 @@ final class ClashNextStore {
     }
 
     func startLocalRuntime() async {
-        guard !isLocalRuntimeBusy, !isLocalRuntimeRunning, profileReadyToStart else { return }
-        if currentProfile == nil {
-            await loadSampleProfile()
-        }
         guard !isLocalRuntimeBusy, !isLocalRuntimeRunning, profileReadyToStart,
               let profile = currentProfile else { return }
 

@@ -29,7 +29,7 @@ struct PortableProfiles: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let profile = store.currentProfile {
-                PortableSectionTitle(en: "PROFILES", title: "配置文件", detail: "1 个")
+                PortableSectionTitle(en: "PROFILES", title: "配置文件", section: .profiles, detail: "1 个")
                 HStack(alignment: .top, spacing: 12) {
                     Text("No.01").font(InstrumentPalette.saira(12, width: 112))
                         .padding(.horizontal, 7).padding(.vertical, 2).foregroundStyle(InstrumentPalette.onSignal)
@@ -56,10 +56,10 @@ struct PortableProfiles: View {
                     }.buttonStyle(PortablePillStyle(small: true))
                 }
                 InstrumentRule()
-                PortableSectionTitle(en: "SUBSCRIPTIONS", title: "订阅", detail: library.loaded ? "\(library.sources.count) 个" : "未采样")
+                PortableSectionTitle(en: "SUBSCRIPTIONS", title: "订阅", section: .subscriptions, detail: library.loaded ? "\(library.sources.count) 个" : "未采样")
                 subscriptionButton
                 subscriptionRows
-                PortableSectionTitle(en: "NODES", title: "节点", detail: profile.report.counts.map { "\($0.nodes) 个" } ?? "未采样")
+                PortableSectionTitle(en: "NODES", title: "节点", section: .nodes, detail: profile.report.counts.map { "\($0.nodes) 个" } ?? "未采样")
                 Button(action: showNodes) {
                     HStack {
                         Text("查看节点与延迟").font(InstrumentType.text(.subheadline).bold())
@@ -67,7 +67,7 @@ struct PortableProfiles: View {
                         Image(systemName: "chevron.right")
                     }.padding(12).frame(minHeight: 44).background(palette.plane)
                 }.buttonStyle(PortablePress())
-                PortableSectionTitle(en: "IMPORT", title: "导入")
+                PortableSectionTitle(en: "IMPORT", title: "导入", section: .profiles)
                 importActions
             } else {
                 VStack(alignment: .leading, spacing: 14) {
@@ -79,7 +79,7 @@ struct PortableProfiles: View {
                 }.padding(16).background(palette.canvas).padding(12).background { PortableHatch() }
                     .overlay(Rectangle().strokeBorder(palette.hairline))
                 VStack(alignment: .leading, spacing: 8) {
-                    PortableEyebrow(text: "STARTER TEMPLATE / 入门模板")
+                    PortableEyebrow(text: "STARTER TEMPLATE", section: .profiles, caption: "入门模板")
                     Text("直连与广告拦截").font(InstrumentType.text(.headline))
                     Text("不含代理节点。查看规则并确认后才会导入，不会自动连接。").font(InstrumentType.text(.caption))
                     Button("使用入门模板") { importing = .starter }
@@ -87,7 +87,7 @@ struct PortableProfiles: View {
                         .disabled(!store.canImportProfile).accessibilityIdentifier("profile-import-starter")
                 }.padding(12).background(palette.plane).overlay(Rectangle().strokeBorder(palette.hairline))
                 VStack(alignment: .leading, spacing: 8) {
-                    PortableEyebrow(text: "SAMPLE PROFILE / 示例配置")
+                    PortableEyebrow(text: "SAMPLE PROFILE", section: .profiles, caption: "示例配置")
                     Text("离线查看规则与策略").font(InstrumentType.text(.headline))
                     Text("示例节点是虚构的。加载示例不会自动连接。").font(InstrumentType.text(.caption))
                     sampleButton.buttonStyle(PortablePillStyle(primary: true, expands: true))
@@ -218,12 +218,12 @@ struct PortableEnhance: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if capabilities.modules {
-                PortableSectionTitle(en: "MODULES", title: "模块")
+                PortableSectionTitle(en: "MODULES", title: "模块", section: .modules)
                 Button("管理本机模块") { edit = true }.buttonStyle(PortablePillStyle(small: true))
                 Button("查看配置") { store.selectedSection = .profiles }.buttonStyle(PortablePillStyle(small: true))
             }
             if let session = store.localRewriteSession {
-                PortableSectionTitle(en: "REWRITE", title: "改写")
+                PortableSectionTitle(en: "REWRITE", title: "改写", section: .rewrite)
                 if let status = store.localRewriteStatus {
                     Text(status.counts.summary).font(InstrumentType.text(.subheadline))
                     Text(status.hits.summary).font(InstrumentType.text(.caption).monospacedDigit())
@@ -232,12 +232,12 @@ struct PortableEnhance: View {
             }
             #if CN_NATIVE_SCRIPTS
             if capabilities.scripts {
-                PortableSectionTitle(en: "SCRIPTS", title: "脚本")
+                PortableSectionTitle(en: "SCRIPTS", title: "脚本", section: .scripts)
                 EndfieldCronSettingsPlane(isSettingsSelected: { store.selectedCompactTab == 5 })
             }
             #endif
             if capabilities.mitm {
-                PortableSectionTitle(en: "MITM", title: "HTTPS 解密")
+                PortableSectionTitle(en: "MITM", title: "HTTPS 解密", section: .mitm)
                 LocalCertificatePlane()
             }
         }

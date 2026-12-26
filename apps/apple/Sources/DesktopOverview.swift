@@ -157,11 +157,12 @@ struct DesktopOverview: View {
     private func rate(upload: Bool, _ bytes: UInt64?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(upload ? "↑ 上传" : "↓ 下载")
-                .foregroundStyle(InstrumentPalette(isDark: true).rateInk(upload: upload))
-            Text(bytes.map { String(format: "%.2f", Double($0) / 1_000_000) } ?? "未采样")
-                .font(InstrumentPalette.saira(bytes == nil ? 13 : 20, weight: 800, width: 112)).monospacedDigit()
-            if bytes != nil { Text("MB/s").font(InstrumentPalette.saira(12, weight: 500, width: 112)) }
-        }.font(InstrumentType.fixed(12)).foregroundStyle(InstrumentPalette.commandInk)
+            if let bytes {
+                Text(InstrumentFormat.rate(bytes)).font(InstrumentPalette.saira(18, weight: 800, width: 112)).monospacedDigit()
+            } else {
+                Text("未采样").font(InstrumentType.fixed(13, weight: .semibold))
+            }
+        }.font(InstrumentType.fixed(12)).foregroundStyle(InstrumentPalette(isDark: true).rateInk(upload: upload))
             .padding(.horizontal, 20).padding(.vertical, 4).background(palette.command)
             .overlay {
                 Canvas { ctx, size in
@@ -252,7 +253,10 @@ struct DesktopOverview: View {
                     Text(endpoint).accessibilityLabel("LISTENING " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
                 }
             }
-            if store.takeoverMethod == .localPort { Text("仅手动填写此地址的应用经过 ClashNext。") }
+            if store.currentProfile == nil && store.connectionPhase == .off {
+                Button("先导入配置才能连接") { store.selectedSection = .profiles }
+                    .buttonStyle(.plain).foregroundStyle(palette.ink(.profiles)).underline()
+            } else if store.takeoverMethod == .localPort { Text("仅手动填写此地址的应用经过 ClashNext。") }
         }.font(InstrumentType.fixed(13)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -270,7 +274,7 @@ struct DesktopOverview: View {
                             Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionPhase.label)").font(InstrumentType.fixed(11))
                         }.multilineTextAlignment(.leading)
                     }.padding(.horizontal, 16).padding(.vertical, 12)
-                }.buttonStyle(HubStyle()).frame(maxWidth: available * (single ? 1 : stacked ? 0.6 : 0.3), alignment: .leading)
+                }.buttonStyle(HubStyle(destination: .profiles)).frame(maxWidth: available * (single ? 1 : stacked ? 0.6 : 0.3), alignment: .leading)
                 if !stacked { legend(metrics) }
                 else if !single { Spacer(minLength: 0) }
                 Button { store.selectedSection = .traffic } label: {
@@ -283,7 +287,7 @@ struct DesktopOverview: View {
                             Text(verbatim: String(parts[1]) + " ↗")
                         } else { Text("未采样") }
                     }.font(InstrumentType.fixed(13, weight: .bold)).padding(.horizontal, 16).padding(.vertical, 12)
-                }.buttonStyle(HubStyle()).disabled(store.snapshot?.capabilities?.traffic_history == false)
+                }.buttonStyle(HubStyle(destination: .traffic)).disabled(store.snapshot?.capabilities?.traffic_history == false)
             }
         }.fixedSize(horizontal: false, vertical: true)
     }
@@ -340,7 +344,7 @@ struct DesktopOverview: View {
             if paired { Text(title).accessibilityIdentifier(id) } else { Text(title) }
             Spacer()
             Button(link) { store.selectedSection = page }.buttonStyle(.plain).font(InstrumentType.text(.caption)).underline()
-        }.font(InstrumentType.text(.headline))
+        }.font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(page))
     }
 
     private func activity(_ metrics: DailyBreakdown) -> some View {

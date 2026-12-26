@@ -109,7 +109,7 @@ private struct RoutingRequests: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            InstrumentHeading(eyebrow: "REQUESTS", title: "请求")
+            InstrumentHeading(eyebrow: "REQUESTS", section: .connections, title: "请求")
             if store.sessionRevision != drill.session {
                 InstrumentEmpty(message: "配置已变化，请重新选择规则。")
             } else if let ticket = drill.ticket ?? grantedTicket {

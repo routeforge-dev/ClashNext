@@ -92,7 +92,7 @@ struct PortablePolicies: View {
             DNSMatrix(store: store)
             DNSDiagnosticsPlane(store: store)
         }
-        PortableSectionTitle(en: "ROUTING MODE", title: "路由模式")
+        PortableSectionTitle(en: "ROUTING MODE", title: "路由模式", section: .policies)
         PortableMode(store: store)
             .sheet(item: $selectedNode) { selection in
                 RoutingNodeDetail(store: store, name: selection.name).privacySensitive()
@@ -154,7 +154,8 @@ private struct PortableGroup: View {
         let tiles = grid && !typeSize.isAccessibilitySize
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                PortableEyebrow(text: "\(group.kind.uppercased()) / \(group.isSelectable ? "手选" : "自动") / \(group.all.count)", slash: false)
+                PortableEyebrow(text: group.kind.uppercased(), slash: false, section: .policies,
+                                caption: "\(group.isSelectable ? "手选" : "自动") / \(group.all.count)")
                 Text(group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -327,7 +328,7 @@ private struct PortableRules: View {
         let profile = store.currentProfile
         let counts = profile?.report.counts
         let total = store.snapshot.map { Int($0.rule_count) } ?? counts?.rules
-        PortableSectionTitle(en: "RULES", title: "规则", detail: total.map { "共 \($0) 条" } ?? "未采样")
+        PortableSectionTitle(en: "RULES", title: "规则", section: .rules, detail: total.map { "共 \($0) 条" } ?? "未采样")
         if let counts { PortableProfileCounts(counts: counts) }
         VStack(alignment: .leading, spacing: 8) {
             if phase == .active, let page, loaded == offset {

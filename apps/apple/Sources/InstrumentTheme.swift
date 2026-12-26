@@ -8,7 +8,7 @@ import AppKit
 import UIKit
 #endif
 
-// Endfield v4: yellow / warm / tight / hatch / compact / calm, then signal-frame.css.
+// Endfield v6: retain the final signal-frame plates; use separate inks for category labels.
 struct InstrumentPalette: Sendable {
     let isDark: Bool
 
@@ -102,15 +102,18 @@ struct InstrumentEyebrow: View {
     let title: String
     @Environment(\.colorScheme) private var colorScheme
 
-    init(_ title: String) {
+    let section: WorkbenchSection
+
+    init(_ title: String, section: WorkbenchSection) {
         self.title = title
+        self.section = section
     }
 
     var body: some View {
         Text("// \(title)")
             .font(InstrumentPalette.saira(size, weight: 600))
             .tracking(size * 0.14)
-            .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(.overview))
+            .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(section))
             .accessibilityHidden(true)
     }
 }
@@ -119,15 +122,15 @@ struct InstrumentEyebrow: View {
 struct InstrumentHeading: View {
     @Environment(\.colorScheme) private var colorScheme
     let eyebrow: String
+    let section: WorkbenchSection
     let title: String
-    var page = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            InstrumentEyebrow(eyebrow)
+            InstrumentEyebrow(eyebrow, section: section)
             Text(title)
-                .font(InstrumentType.text(page ? .largeTitle : .title3).bold())
-                .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkPrimary)
+                .font(InstrumentType.text(.title3).bold())
+                .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(section))
                 .accessibilityAddTraits(.isHeader)
         }
     }
@@ -470,8 +473,8 @@ struct SignalWaveformView: View {
             HStack {
                 Text("最近采样")
                 Spacer()
-                Text("↓ 下载 ━")
-                Text("↑ 上传 ┄")
+                Text("↑ 上传 ━").foregroundStyle(palette.rateInk(upload: true))
+                Text("↓ 下载 ┄").foregroundStyle(palette.rateInk(upload: false))
             }
             .font(InstrumentType.text(.caption))
             .foregroundStyle(palette.inkSecondary)
@@ -497,8 +500,8 @@ struct SignalWaveformView: View {
                     baseline.move(to: CGPoint(x: 0, y: size.height - 1))
                     baseline.addLine(to: CGPoint(x: size.width, y: size.height - 1))
                     context.stroke(baseline, with: .color(palette.hairline))
-                    plot(history.map(\.down_bps), color: palette.inkPrimary)
-                    plot(history.map(\.up_bps), color: palette.inkSecondary, dash: [4, 3])
+                    plot(history.map(\.up_bps), color: palette.series("steel"))
+                    plot(history.map(\.down_bps), color: palette.series("teal"), dash: [4, 3])
                 }
                 .frame(height: 50)
                 .accessibilityLabel("流量峰值 \(InstrumentFormat.rate(peak))")

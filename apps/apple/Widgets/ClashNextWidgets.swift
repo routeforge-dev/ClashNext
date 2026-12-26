@@ -85,16 +85,19 @@ struct TunnelStatusView: View {
     @Environment(\.colorScheme) private var scheme
     let entry: TunnelEntry
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     private var phase: TunnelPhase { entry.phase ?? .disconnected }
-    private var ink: Color { WidgetPalette.foreground(scheme) }
+    private var fullColor: Bool { renderingMode == .fullColor }
+    private var ink: Color { fullColor ? WidgetPalette.foreground(scheme) : .primary }
 
     private func rate(_ bytes: UInt64, upload: Bool) -> some View {
         let label = upload ? "上传" : "下载"
         let value = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .decimal) + "/s"
         return HStack(spacing: 4) {
-            WidgetPalette.data(scheme, upload: upload).frame(width: 9, height: 9)
-            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit().foregroundStyle(WidgetPalette.data(scheme, upload: upload))
+            if fullColor { WidgetPalette.data(scheme, upload: upload).frame(width: 9, height: 9) }
+            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit()
+                .foregroundStyle(fullColor ? WidgetPalette.data(scheme, upload: upload) : ink)
         }.font(InstrumentType.text(.caption2)).accessibilityElement(children: .ignore).accessibilityLabel(label + value)
     }
 
@@ -134,11 +137,12 @@ struct TunnelStatusView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("// CLASHNEXT")
                     .font(.custom("Saira", size: 11, relativeTo: .caption2).weight(.bold).width(.expanded)).tracking(1.4)
-                    .foregroundStyle(WidgetPalette.data(scheme, upload: false))
+                    .foregroundStyle(fullColor ? WidgetPalette.data(scheme, upload: false) : ink)
+                    .widgetAccentable()
                 HStack(spacing: 8) {
                     Rectangle()
-                        .fill(phase == .connected ? WidgetPalette.accent(scheme) : Color.clear)
-                        .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
+                        .fill(phase == .connected ? (fullColor ? WidgetPalette.accent(scheme) : ink) : Color.clear)
+                        .overlay(Rectangle().strokeBorder(ink, lineWidth: 1.5))
                         .frame(width: 12, height: 12)
                     Text(phase.title).font(InstrumentType.text(.headline))
                 }
@@ -168,24 +172,30 @@ struct TunnelStatusView: View {
         case nil:
             Text("打开 App")
                 .font(InstrumentType.text(.footnote).weight(.semibold))
-                .foregroundStyle(WidgetPalette.foreground(scheme))
+                .foregroundStyle(ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
+                .overlay(Rectangle().strokeBorder(ink, lineWidth: 1.5))
                 .accessibilityLabel("打开 ClashNext")
         }
     }
 
     private func actionLabel(_ title: String, primary: Bool) -> some View {
-        let ink = primary ? WidgetPalette.onSignal : WidgetPalette.foreground(scheme)
+        // A solid plate and its caption are both tinted white in accented mode.
+        let foreground = fullColor && primary ? WidgetPalette.onSignal : ink
         return HStack(spacing: 5) {
             Rectangle().frame(minWidth: 5, maxWidth: 32, minHeight: 1, maxHeight: 1).opacity(0.32)
             Text(title).font(InstrumentType.text(.footnote).bold()).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
             Circle().strokeBorder(lineWidth: 1.5).frame(width: 16, height: 16).overlay(Circle().frame(width: 7, height: 7))
-        }.foregroundStyle(ink).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
-            .background(primary ? WidgetPalette.accent(scheme) : WidgetPalette.paper(scheme), in: Capsule())
-            .overlay(Capsule().strokeBorder(ink, lineWidth: 1.5))
-            .background { if primary { Capsule().fill(WidgetPalette.onSignal).offset(x: 2, y: 2) } }
+        }.foregroundStyle(foreground).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
+            .background {
+                if fullColor {
+                    Capsule().fill(primary ? WidgetPalette.accent(scheme) : WidgetPalette.paper(scheme))
+                        .background { if primary { Capsule().fill(WidgetPalette.onSignal).offset(x: 2, y: 2) } }
+                }
+            }
+            .overlay(Capsule().strokeBorder(foreground, lineWidth: 1.5))
+            .widgetAccentable(primary)
     }
 
     #if os(iOS)

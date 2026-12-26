@@ -17,7 +17,7 @@ struct SubscriptionPlane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "SUBSCRIPTIONS", title: review != nil ? "审阅订阅" : "配置订阅")
+                InstrumentHeading(eyebrow: "SUBSCRIPTIONS", section: .subscriptions, title: review != nil ? "审阅订阅" : "配置订阅")
                 Spacer()
                 Button {
                     if embedded { store.selectedSection = .profiles } else { dismiss() }

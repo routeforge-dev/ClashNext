@@ -7,7 +7,7 @@ struct RequestCapturePlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "RECENT REQUESTS", title: "最近请求")
+            InstrumentHeading(eyebrow: "RECENT REQUESTS", section: .connections, title: "最近请求")
             if store.changingCapture {
                 Text("正在核对本次连接的观测状态…").foregroundStyle(.secondary)
             } else if let ticket = store.snapshot?.captureTicket, let enabled = store.snapshot?.captureEnabled {

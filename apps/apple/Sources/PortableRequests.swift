@@ -128,7 +128,7 @@ struct PortableRequests: View {
             let recent = (snapshot.requests ?? []).suffix(64)
             let matches: [RequestSummaryV2] = recent.filter { $0.rule?.hasSuffix("[\(ruleIndex)]") == true }
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "RECENT REQUESTS", title: "最近请求")
+                InstrumentHeading(eyebrow: "RECENT REQUESTS", section: .connections, title: "最近请求")
                 Text("规则 No.\(ruleIndex + 1) │ 最近 \(recent.count) 条匿名摘要").font(InstrumentType.text(.caption).monospacedDigit())
                 Button("停止并清空") { Task { await store.setRequestCapture(false, ticket: ticket) } }
                     .buttonStyle(InstrumentButtonStyle()).disabled(!store.canChangeCapture)
@@ -148,7 +148,7 @@ struct PortableRequests: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    InstrumentHeading(eyebrow: "ROUTE DETAILS", title: "路由详情")
+                    InstrumentHeading(eyebrow: "ROUTE DETAILS", section: .advanced, title: "路由详情")
                     Spacer()
                     Button("关闭") { detail = nil }.buttonStyle(PortablePillStyle(small: true)).keyboardShortcut(.cancelAction)
                 }
