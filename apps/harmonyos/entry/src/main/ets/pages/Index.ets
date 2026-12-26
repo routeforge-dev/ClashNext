@@ -10,7 +10,8 @@ import { CardPublisher, speed } from '../form/CardPublisher';
 import { Bar, DailyTraffic, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
   byteSummary, byteTotal, bytesLabel, clock, hasEnhancements, hitRanking, localDate, matchesRule, pathLabel, regionColor,
   ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, DnsRoute, SeriesCount, lineMix, mapColor,
-  pathColor, policyColor, protocolColor, region, routeSeries, ProductPalette, dataPaint, TerminalPalette, terminalPaint } from '../DailyStats';
+  pathColor, policyColor, protocolColor, region, routeSeries, ProductPalette, dataPaint, TerminalPalette,
+  terminalEnglish, terminalPaint } from '../DailyStats';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
@@ -71,7 +72,8 @@ function iconPath(key: string): string {
     case 'ENHANCE': return 'M14 2 L4 14 h7 l-1 8 10-13 h-7 z';
     case 'PROFILE': return 'M5 2 h9 l5 5 v15 H5 z M13 2 v6 h6 M8 12 h8 M8 16 h6';
     case 'RULES': return 'M2 6 l2 2 4 -5 M11 6 h11 M2 16 l2 2 4 -5 M11 16 h11';
-    case 'DNS': return 'M2 12 C2 -1.33 22 -1.33 22 12 C22 25.33 2 25.33 2 12 Z M2 12 h20 M12 2 Q3 12 12 22 Q21 12 12 2';
+    // Each arc spans exactly 180°. Zero rotation and flags stay zero through pixelPath.
+    case 'DNS': return 'M2 12 A10 10 0 0 0 22 12 A10 10 0 0 0 2 12 M2 12 h20 M12 2 Q3 12 12 22 Q21 12 12 2';
     case 'NODES': return 'M9 2 h6 v6 H9 z M2 16 h6 v6 H2 z M16 16 h6 v6 h-6 z M5 16 v-4 h14 v4 M12 8 v4';
     case 'SUBS': return 'M3 18 h4 v4 H3 z M3 11 q10 0 10 11 M3 4 q17 0 17 18';
     case 'SETTINGS': return 'M2 6 h6 m4 0 h10 M2 17 h12 m4 0 h4 M8 3 h4 v6 H8 z M14 14 h4 v6 h-4 z';
@@ -95,7 +97,8 @@ interface Legend { ring: Ring }
 
 @Builder function terminalIcon(icon: IconState) {
   Path({ width: 20, height: 20, commands: pixelPath(iconPath(icon.key), 20 / 24) })
-    .fill(Color.Transparent).stroke(labelInk(icon.key, icon.selected)).strokeWidth(1.5).accessibilityLevel('no')
+    .fill(Color.Transparent).stroke(labelInk(icon.key, icon.selected)).strokeWidth(1.5)
+    .strokeLineJoin(LineJoinStyle.Round).accessibilityLevel('no')
 }
 
 @Builder function contours() {
@@ -467,7 +470,7 @@ struct Index {
   @State routingMessage: string = '';
   @State routingSaved: boolean = false;
   private titles: string[] = ['首页', '策略', '请求', '增强', '配置'];
-  private sections: string[] = ['HOME', 'POLICIES', 'REQUESTS', 'ENHANCE', 'PROFILES'];
+  private sections: string[] = ['HOME', 'POLICY', 'REQUESTS', 'ENHANCE', 'PROFILE'];
   @State imported: boolean = false;
   @State sampleOnly: boolean = false;
   @State managed: boolean = false;
@@ -2345,24 +2348,22 @@ struct Index {
   }
 
   private pageCategory(): string {
-    if (this.active === this.profileTab) return 'PROFILE';
-    if (this.active === 1) return 'POLICY';
-    return this.sections[this.active];
+    return this.sections[this.active === this.profileTab ? 4 : this.active];
   }
 
   @Builder
   pageTop() {
-    Row({ space: 12 }) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
       Column({ space: 2 }) {
-        eyebrow({ label: this.sections[this.active === this.profileTab ? 4 : this.active], category: this.pageCategory() })
+        eyebrow({ label: terminalEnglish(this.pageCategory()), category: this.pageCategory() })
         Text(this.titles[this.active === this.profileTab ? 4 : this.active]).fontFamily(BODY)
-          .fontSize(19).fontWeight(FontWeight.Bold).fontColor(labelInk(this.pageCategory()))
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          .fontSize(18).fontWeight(FontWeight.Bold).fontColor(labelInk(this.pageCategory()))
+      }.alignItems(HorizontalAlign.Start).margin({ right: 12 })
       if (this.active === 1 && this.probes.enabled !== undefined && (this.probes.enabled || this.probes.eligible)) {
         this.smallAction(this.probes.enabled ? '停止本次测速' : '定期测速', () => this.changeProbes())
       } else if (this.active === 2) {
         Text(this.view ? `${quantity(this.view.active)} 个活动连接` : '活动连接 / 未采样')
-          .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary')).textAlign(TextAlign.End).layoutWeight(1)
+          .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
       } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules) {
         this.smallAction('工具与设置', () => this.openTools())
       }
@@ -2385,7 +2386,7 @@ struct Index {
 
   private sessionLabel(): string {
     const profile = this.view && !this.boundToLive() ? '运行配置' : this.profileLabel();
-    if (!this.view) return `${profile} · ${TUN_V4}`;
+    if (!this.view) return profile;
     const start = this.view.startedAt;
     if (!start || start > this.view.sampled) return profile;
     const seconds = Math.floor((this.view.sampled - start) / 1000);
@@ -2430,8 +2431,8 @@ struct Index {
 
   @Builder
   displayWord(word: string, color: Resource, x: number, y: number) {
-    Text(word).fontFamily(BODY).fontSize(`${this.wordSize()}vp`).lineHeight(`${this.wordSize()}vp`)
-      .fontWeight(FontWeight.Bolder).maxLines(1).fontColor(color).offset({ x: x, y: y })
+    Text(word).fontFamily('HarmonyOS Sans').fontSize(`${this.wordSize()}vp`).lineHeight(`${this.wordSize()}vp`)
+      .fontWeight(900).maxLines(1).fontColor(color).offset({ x: x, y: y })
       .accessibilityLevel('no')
   }
 
@@ -2458,12 +2459,12 @@ struct Index {
   }
 
   @Builder
-  homeNotice(flag: string, message: string) {
+  homeNotice(flag: string, message: string, ink: Resource) {
     Row({ space: 8 }) {
       Text(flag).fontFamily(BODY).fontSize(12).fontWeight(FontWeight.Bold).padding(4)
         .backgroundColor($r('app.color.accent')).fontColor($r('app.color.command'))
         .border({ width: 1, color: $r('app.color.command') })
-      Text(message).fontFamily(BODY).layoutWeight(1).fontSize(13).fontColor($r('app.color.ink'))
+      Text(message).fontFamily(BODY).layoutWeight(1).fontSize(13).fontColor(ink)
     }.width('100%').constraintSize({ minHeight: 48 }).padding(8).backgroundColor($r('app.color.surface'))
       .border({ width: 1, color: $r('app.color.ink') }).accessibilityGroup(true)
   }
@@ -2481,20 +2482,18 @@ struct Index {
   @Builder
   transferPair(pair: Transfers) {
     Text() {
-      Span('↑ ').fontColor($r('app.color.rules_text'))
-      Span(pair.up).fontColor(pair.up === EMPTY ? $r('app.color.secondary') : $r('app.color.rules_text'))
-      Span('　↓ ').fontColor($r('app.color.requests_text'))
-      Span(pair.down).fontColor(pair.down === EMPTY ? $r('app.color.secondary') : $r('app.color.requests_text'))
+      Span(`↑ ${pair.up}`).fontColor($r('app.color.rules_text'))
+      Span(`　↓ ${pair.down}`).fontColor($r('app.color.requests_text'))
     }.fontFamily(DISPLAY).fontSize(13).fontWeight(FontWeight.Bold).accessibilityText(`上传 ${pair.up}，下载 ${pair.down}`)
   }
 
   @Builder
   hero() {
     Column({ space: 4 }) {
-      Text(`// PORTABLE TERMINAL / ${this.today}`).fontFamily(DISPLAY).letterSpacing(1.65)
+      Text(`// PORTABLE TERMINAL / ${this.today}`).fontFamily(DISPLAY).letterSpacing(1.1)
         .fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.requests_text'))
       Row({ space: 8 }) {
-        Column({ space: 12 }) {
+        Column({ space: 2 }) {
           this.wordmark()
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             Text(this.vpnStatus()).fontFamily(BODY).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
@@ -2517,12 +2516,12 @@ struct Index {
         const size = Math.floor((Number(area.width) - 8) / 2);
         if (size > 0) this.terminalSize = Math.min(187, size);
       })
-      if (this.vpnError) { this.homeNotice('出错', this.vpnError) }
+      if (this.vpnError) { this.homeNotice('出错', this.vpnError, $r('app.color.ink')) }
       if (this.view?.historyNote) { Detail({ value: this.view.historyNote }) }
       if (!this.view && (!this.imported || this.sampleOnly || this.editing)) {
         Button({ type: ButtonType.Normal }) {
           this.homeNotice('提示', this.editing ? '配置编辑中。返回编辑' :
-            this.sampleOnly ? '示例配置仅供预览。去导入' : '还没有配置，先导入一个才能连接。去导入')
+            this.sampleOnly ? '示例配置仅供预览。去导入' : '还没有配置，先导入一个才能连接。去导入', labelInk('PROFILE'))
         }.width('100%').constraintSize({ minHeight: 48 }).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText(this.editing ? '配置编辑中，返回编辑' : '去导入 Clash YAML 配置')
           .onClick(() => this.goProfile(false))
@@ -2717,19 +2716,21 @@ struct Index {
   @Builder
   metric(key: string, label: string, value: () => string, color: Resource, action: () => void) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 4 }) {
-        terminalIcon({ key: key, selected: this.focusedShortcut === key })
-        Column() {
-          Text(key === 'POLICY' ? 'POLICIES' : key).fontFamily(DISPLAY).letterSpacing(0.7)
-            .minFontSize('8vp').maxFontSize(10).maxLines(1).fontWeight(FontWeight.Bold)
-            .fontColor(labelInk(key, this.focusedShortcut === key))
-          Text(label).fontFamily(BODY).minFontSize('11vp').maxFontSize(13).maxLines(1).fontWeight(FontWeight.Bold)
-            .fontColor(labelInk(key, this.focusedShortcut === key))
-        }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '48%' })
-        Text(value()).fontFamily(DISPLAY).fontWeight(value() === EMPTY ? FontWeight.Medium : FontWeight.Bolder)
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center }) {
+        Row({ space: 4 }) {
+          terminalIcon({ key: key, selected: this.focusedShortcut === key })
+          Column() {
+            Text(terminalEnglish(key)).fontFamily(DISPLAY).letterSpacing(0.35)
+              .fontSize(9.5).fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_ALL)
+              .fontColor(labelInk(key, this.focusedShortcut === key))
+            Text(label).fontFamily(BODY).fontSize(14).fontWeight(FontWeight.Bold)
+              .fontColor(labelInk(key, this.focusedShortcut === key))
+          }.alignItems(HorizontalAlign.Start).flexShrink(1)
+        }.padding({ right: 4 }).flexGrow(1)
+        Text(value()).fontFamily(value() === EMPTY ? BODY : DISPLAY).fontWeight(value() === EMPTY ? FontWeight.Medium : FontWeight.Bolder)
           .fontColor(this.focusedShortcut === key ? $r('app.color.command') :
             value() === EMPTY ? $r('app.color.secondary') : $r('app.color.ink')).textAlign(TextAlign.End)
-          .minFontSize('10vp').maxFontSize(value() === EMPTY ? 12 : 18).maxLines(1).layoutWeight(1)
+          .fontSize(value() === EMPTY ? 12 : 18).wordBreak(WordBreak.BREAK_ALL)
       }.width('100%').padding({ top: 6, bottom: 6, left: 6, right: 6 })
     }.id('home-' + key).layoutWeight(1).constraintSize({ minHeight: 48 }).padding(0).borderRadius(0)
       .backgroundColor(this.focusedShortcut === key ? $r('app.color.accent') : $r('app.color.surface'))
@@ -2918,7 +2919,7 @@ struct Index {
     Column({ space: 12 }) {
       if (this.featureNotice) {
         Button({ type: ButtonType.Normal }) {
-          this.homeNotice('提示', this.featureNotice + '　知道了')
+          this.homeNotice('提示', this.featureNotice + '　知道了', $r('app.color.ink'))
         }.width('100%').padding(0).backgroundColor(Color.Transparent)
           .accessibilityText(this.featureNotice + '，知道了').onClick(() => { this.featureNotice = ''; })
       }
@@ -4913,7 +4914,7 @@ struct Index {
             Scroll(this.profileScroller) { this.profilePage() }.align(Alignment.Top)
           }
         }.tabBar(this.tab(this.profileTab, '配置', 'PROFILE'))
-      }.layoutWeight(1).barMode(BarMode.Fixed).barHeight(60).animationDuration(0)
+      }.layoutWeight(1).barMode(BarMode.Fixed).barHeight(44 + px2vp(fp2px(16))).animationDuration(0)
         .barBackgroundColor($r('app.color.surface')).divider({ strokeWidth: 1, color: $r('app.color.edge') })
         .onChange((index: number) => {
           this.active = index;

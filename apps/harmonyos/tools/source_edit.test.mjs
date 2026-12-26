@@ -20,7 +20,7 @@ import { captureState, RequestInspector, requestDetail, requestReply, requestSta
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
 import { DnsMatrix, TrafficChart, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
   pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
-  policyColor, protocolColor, regionColor, routeSeries, dataPaint, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
+  policyColor, protocolColor, regionColor, routeSeries, dataPaint, terminalEnglish, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
 
 const startOfSample = new Date(2026, 11, 23, 8, 20).getTime();
 const sampledAt = new Date(2026, 11, 23, 10, 30).getTime();
@@ -57,6 +57,11 @@ test('traffic shares use the day, merge repeated routes and never guess an exit 
   assert.deepEqual(zero.segments, []);
 });
 
+test('home shortcuts and page headings use full English labels for compact navigation keys', () => {
+  assert.deepEqual(['POLICY', 'REQUESTS', 'RULES', 'DNS', 'NODES', 'SUBS', 'PROFILE', 'ENHANCE'].map(terminalEnglish),
+    ['POLICIES', 'REQUESTS', 'RULES', 'DNS', 'NODES', 'SUBSCRIPTIONS', 'PROFILES', 'ENHANCE']);
+});
+
 function contrast(fg, bg) {
   const luminance = hex => {
     const [r, g, b] = hex.slice(1).match(/../g).map(pair => parseInt(pair, 16) / 255)
@@ -79,7 +84,9 @@ for (const theme of ['base', 'dark']) {
     for (const key of [...roles, 'HOME', 'ENHANCE', 'PROFILE', 'SETTINGS', 'TOOLS']) {
       const ink = terminalPaint(key, colors);
       assert.ok(contrast(ink, colors.surface) >= 4.5 && contrast(ink, colors.launch_bg) >= 4.5, key);
-      assert.ok(contrast(terminalPaint(key, colors, true), colors.accent) >= 7, `focused ${key}`);
+      const selected = terminalPaint(key, colors, true);
+      assert.equal(selected, '#161616', `selected ${key}`);
+      assert.ok(contrast(selected, colors.accent) >= 7, `focused ${key}`);
     }
     assert.deepEqual(['HOME', 'POLICY', 'REQUESTS', 'ENHANCE', 'PROFILE'].map(key => terminalPaint(key, colors)),
       [inks[1], inks[0], inks[1], inks[2], inks[5]]);
