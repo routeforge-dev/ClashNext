@@ -174,7 +174,7 @@
         <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
       </Style>
       <Style x:Key="HubWord" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, Microsoft YaHei, Segoe UI"/>
         <Setter Property="FontSize" Value="44"/>
         <Setter Property="FontWeight" Value="Black"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>

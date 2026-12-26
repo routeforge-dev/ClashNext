@@ -30,17 +30,21 @@ public sealed partial class MainWindow
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
     private static Style ConsoleStyle(string key) => (Style)Application.Current.Resources[key];
-    private static Viewbox IconFor(string id, int size)
+    private static Binding ForegroundOf(DependencyObject source) =>
+        new() { Source = source, Path = new PropertyPath("Foreground"), Mode = BindingMode.OneWay };
+
+    private static Viewbox IconFor(string id, int size, RadioButton? destination = null)
     {
         var path = (Path)((DataTemplate)Application.Current.Resources["icon-" + id]).LoadContent();
-        // Bind after template attachment. A detached TextBlock initially inherits black,
-        // and changes to its inherited foreground do not notify the stroke binding.
-        path.Loaded += (_, _) =>
+        // The rail uses one explicit brush for text and icon, including when
+        // the theme changes without the current radio button being rechecked.
+        if (destination != null) path.SetBinding(Shape.StrokeProperty, ForegroundOf(destination));
+        else path.Loaded += (_, _) =>
         {
             DependencyObject parent = path;
             while (parent is not ContentPresenter)
                 parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent);
-            path.SetBinding(Shape.StrokeProperty, new Binding { Source = parent, Path = new PropertyPath("Foreground"), Mode = BindingMode.OneWay });
+            path.SetBinding(Shape.StrokeProperty, ForegroundOf(parent));
         };
         var frame = new Canvas { Width = 24, Height = 24, IsHitTestVisible = false };
         frame.Children.Add(path);
@@ -55,12 +59,15 @@ public sealed partial class MainWindow
         {
             var label = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center };
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(IconFor(id, 20));
-            row.Children.Add(label);
             var item = new RadioButton { Content = row, GroupName = "Destination", Tag = id, Style = ConsoleStyle("RailItem") };
+            label.SetBinding(TextBlock.ForegroundProperty, ForegroundOf(item));
+            row.Children.Add(IconFor(id, 20, item));
+            row.Children.Add(label);
             AutomationProperties.SetName(item, id switch { "overview" => "首页", "requests" => "连接", "profiles" => "配置", _ => title });
             AutomationProperties.SetAutomationId(item, id);
             ToolTipService.SetToolTip(item, title + " / " + english);
+            item.Checked += (_, _) => PaintDestination(item);
+            item.Unchecked += (_, _) => PaintDestination(item);
             item.Checked += Navigate;
             destinations.Add(id, item);
             Nav.Children.Add(item);
@@ -109,10 +116,6 @@ public sealed partial class MainWindow
         face.Children.Add(labels);
         var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.ExtraBold,
             FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] };
-        var seriesMark = new Border { Height = 3, Width = 32, VerticalAlignment = VerticalAlignment.Bottom,
-            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, -3) };
-        Grid.SetColumn(seriesMark, 1);
-        face.Children.Add(seriesMark);
         // Mirror only the plate. The two presenters retain their LTR order and independent ink.
         var button = new Button { Content = face, Tag = value, Style = ConsoleStyle("Wing"),
             FlowDirection = (bank == West) != (bank.Children.Count < 2) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight };
@@ -296,7 +299,7 @@ public sealed partial class MainWindow
         HomeDaily.Visibility = Show(currentPage != "traffic");
         TrafficDetails.Visibility = Show(HasHistory && currentPage != "traffic");
         RateHeading.Text = currentPage == "traffic" ? "本次连接累计" : "今日按策略";
-        RateHeading.Foreground = destinations[currentPage == "traffic" ? "traffic" : "policies"].Foreground;
+        RateHeading.Foreground = DestinationInk(currentPage == "traffic" ? "traffic" : "policies");
         Config.Visibility = Show(currentPage is "profiles" or "subscriptions" or "modules" or "rewrite");
         ProfilePanel.Visibility = Show(currentPage != "subscriptions");
         SubscriptionPanel.Visibility = Show(currentPage is "profiles" or "subscriptions");
@@ -310,7 +313,7 @@ public sealed partial class MainWindow
         PageHeading.Visibility = Show(currentPage != "overview");
         Heading.Text = page.Title;
         PageLabel.Text = "// " + page.English;
-        Heading.Foreground = PageLabel.Foreground = destinations[currentPage].Foreground;
+        Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
         if (currentPage is not ("settings" or "mitm")) ResetCertificateReview();
         if (currentPage is "policies" or "settings") ReopenDns();
         foreach (Button tool in DockTools.Children)
