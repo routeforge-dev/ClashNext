@@ -772,13 +772,13 @@ mod imp {
                     .iter()
                     .position(|s| s == name)
                     .map(|i| format!("{:02}", i + 1))
-                    .unwrap_or_else(blank);
+                    .unwrap_or_else(|| MISSING.to_owned());
                 let detail = self
                     .snapshot
                     .groups
                     .get(name)
                     .map(|g| format!("{} -> {}", g.kind, g.now))
-                    .unwrap_or_else(blank);
+                    .unwrap_or_else(|| MISSING.to_owned());
                 let label = format!("{mark}{number} {name} ({detail})");
                 let tone = if focused { Tone::Current } else { Tone::Body };
                 if w >= 12 {
