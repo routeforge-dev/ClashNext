@@ -114,7 +114,31 @@ final class InspectorTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(min(left.frame.height, right.frame.height), 44)
                 previous = max(left.frame.maxY, right.frame.maxY)
             }
-            let empty = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            let screen = XCUIScreen.main.screenshot()
+            let pixels = try XCTUnwrap(screen.image.cgImage)
+            let scale = CGFloat(pixels.width) / app.frame.width
+            let strips: [(String, Int, Int)] = [
+                ("策略组", 0x3E7BFA, 0x5A8CFF), ("活跃连接", 0x1A9A9F, 0x2EC4C9),
+                ("规则", 0xA88540, 0xC9A86A), ("今日 DNS", 0xD2367A, 0xE64A8C),
+                ("节点", 0xD9701A, 0xFF8A2A), ("订阅", 0x8457F0, 0x9B6BFF)
+            ]
+            // Sample the center of each 3 pt rule, not the higher-contrast glyph above it.
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            for (title, light, dark) in strips {
+                let frame = app.buttons["home-" + title].firstMatch.frame
+                let area = CGRect(x: floor(frame.midX * scale), y: floor((frame.maxY - 1.5) * scale), width: 1, height: 1)
+                let pixel = try XCTUnwrap(pixels.cropping(to: area))
+                sample.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let rgb = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+                let expected = name == "light" ? light : dark
+                for channel in 0..<3 {
+                    let value = (expected >> (16 - channel * 8)) & 255
+                    XCTAssertLessThanOrEqual(abs(Int(rgb[channel]) - value), 5, "\(name) \(title) channel \(channel)")
+                }
+            }
+            let empty = XCTAttachment(screenshot: screen)
             empty.name = "empty-" + name
             empty.lifetime = .keepAlways
             add(empty)

@@ -1509,7 +1509,7 @@ struct PolicyGroupsPlaneView: View {
                     }
                     ForEach(nodes) { node in
                         InstrumentRule()
-                        NodeFourMetricRow(node: node)
+                        NodeFourMetricRow(node: node, sampledAt: snapshot.sampled_unix_ms)
                     }
                 } else {
                     InstrumentEmpty(message: "配置生效并启动代理后，这里会显示节点延迟、连接计数和观测出口。")
@@ -1533,6 +1533,7 @@ struct PolicyGroupsPlaneView: View {
 @MainActor
 struct NodeFourMetricRow: View {
     let node: RuntimeNodeSnapshotV2
+    let sampledAt: UInt64
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -1568,9 +1569,9 @@ struct NodeFourMetricRow: View {
     private var probe: some View { InstrumentFigure(label: "探测 RTT", value: InstrumentFormat.rtt(node.probe_rtt_ms)) }
     private var average: some View { InstrumentFigure(label: "EWMA", value: InstrumentFormat.rtt(node.ewma_rtt_ms ?? node.last_rtt_ms)) }
     private var exit: some View {
-        let observation = node.exit_observation
-        let value = observation.map { info in info.exit_ip + (info.country_code.map { " \($0)" } ?? "") } ?? "未观测"
-        return InstrumentFigure(label: "观测出口", value: value)
+        let reading = NodeExitReading(node, at: sampledAt)
+        let value = reading.current.map { info in info.exit_ip + (reading.country.map { " \($0)" } ?? "") } ?? reading.state.rawValue
+        return InstrumentFigure(label: "观测出口", value: value).privacySensitive()
     }
 }
 
@@ -2387,7 +2388,10 @@ struct RuntimeSummaryCard: View {
     var body: some View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "RUNTIME SNAPSHOT", section: .overview, title: "运行时快照")
-            let exit = store.snapshot?.nodes.values.compactMap(\.exit_observation).max { $0.observed_unix_ms < $1.observed_unix_ms }
+            let exit = store.snapshot.flatMap { snapshot in
+                snapshot.nodes.values.lazy.filter { $0.verification(at: snapshot.sampled_unix_ms) == .verified }
+                    .compactMap(\.exit_observation).max { $0.observed_unix_ms < $1.observed_unix_ms }
+            }
             LabeledContent("运行引擎", value: store.snapshot?.engine ?? "等待快照")
             InstrumentRule()
             LabeledContent("已保存的设置", value: store.settingsAdoption.sessionLabel)

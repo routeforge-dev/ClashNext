@@ -56,6 +56,43 @@ final class RoutingPresentationTests: XCTestCase {
         XCTAssertTrue(mixed.summary.contains("2 个未采样"))
     }
 
+    func testCurrentExitRequiresAnOrderedSampleAndComparableRegions() {
+        let observed = ExitObservationV2(exit_ip: "192.0.2.1", country_code: " jp ", asn: nil, observed_unix_ms: 7)
+        var relay = node("新加坡 01", exit: observed)
+        XCTAssertNil(NodeExitReading(relay, at: 6).current)
+        relay.exit_failed_unix_ms = 6
+        XCTAssertEqual(relay.verification(at: 6), .failed)
+        XCTAssertTrue(relay.routingMatches("日本", at: 7))
+        XCTAssertEqual(NodeExitCounts([relay], at: 86_400_006).mismatches, 1)
+        let expired = NodeExitReading(relay, at: 86_400_007)
+        XCTAssertEqual(expired.state, .stale)
+        XCTAssertNil(expired.current)
+        XCTAssertFalse(relay.routingMatches("日本", at: 86_400_007))
+        XCTAssertNil(NodeExitCounts([relay], at: 86_400_007).mismatches)
+        relay.exit_failed_unix_ms = 9
+        XCTAssertEqual(NodeExitReading(relay, at: 8).country, "JP")
+        for time: UInt64 in [7, 9] {
+            relay.exit_failed_unix_ms = time
+            let failed = NodeExitReading(relay, at: 9)
+            XCTAssertEqual(failed.state, .failed)
+            XCTAssertNil(failed.current)
+            XCTAssertNil(failed.mismatch(relay.name))
+        }
+        let match = node("日本", exit: observed)
+        let ambiguous = node("日本经新加坡", exit: observed)
+        XCTAssertNil(NodeExitCounts([ambiguous], at: 7).mismatches)
+        XCTAssertEqual(NodeExitCounts([match, ambiguous, relay], at: 9).mismatches, 0)
+        for code in ["XX", "zz", "A1", "USA", "ß", ""] {
+            let unknown = node("日本", exit: ExitObservationV2(exit_ip: observed.exit_ip, country_code: code, asn: nil, observed_unix_ms: 7))
+            let counts = NodeExitCounts([unknown], at: 7)
+            XCTAssertEqual(counts.verified, 1)
+            XCTAssertEqual(counts.unconfirmed, 1)
+            XCTAssertNil(counts.mismatches)
+        }
+        let other = node("英国", exit: ExitObservationV2(exit_ip: observed.exit_ip, country_code: "fr", asn: nil, observed_unix_ms: 7))
+        XCTAssertEqual(NodeExitCounts([other], at: 7).mismatches, 1)
+    }
+
     func testPolicyAliasesAndRawUTF16Names() {
         let aliases = ["teal": ["流媒体", "Streaming"], "magenta": ["AI 服务", "AI"],
                        "orange": ["漏网之鱼", "Final"], "steel": ["节点选择", "代理", "Proxy", "PROXY", "GLOBAL"],

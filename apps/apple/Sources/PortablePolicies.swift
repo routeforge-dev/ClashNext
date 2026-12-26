@@ -40,8 +40,8 @@ struct PortablePolicies: View {
             switch self {
             case .all: true
             case .timeout: node.routingTimeout
-            case .mismatch: node.routingMismatch && node.verification(at: time) != .missing
-            case .unverified: node.verification(at: time) != .verified
+            case .mismatch: NodeExitReading(node, at: time).mismatch(node.name) == true
+            case .unverified: NodeExitReading(node, at: time).country == nil
             }
         }
     }
@@ -120,7 +120,7 @@ struct PortablePolicies: View {
             }
         }
         let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { node in
-            node.routingMatches(query) && filter.includes(node, at: snapshot.sampled_unix_ms)
+            node.routingMatches(query, at: snapshot.sampled_unix_ms) && filter.includes(node, at: snapshot.sampled_unix_ms)
         }
         Text("格子顶边按名称标注地区。点按查看实测出口和逐跳路径，不会切换节点。")
             .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
@@ -224,15 +224,8 @@ struct PortableNodeMetrics: View {
             Text("路径  \(path.summary)").font(InstrumentType.text(.caption))
             if let ttl = path.silent_tail_from { Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(InstrumentType.text(.caption)) }
         } else { Text("路径  未探测").font(InstrumentType.text(.caption)) }
-        let state = node.verification(at: snapshot.sampled_unix_ms)
-        InstrumentActionRow {
-            Text("出口  \(state.rawValue)")
-            if let exit = node.exit_observation, state != .missing, state != .failed {
-                Text(verbatim: [exit.country_code.map { RoutingRegion.label($0.uppercased()) }, exit.exit_ip, exit.asn]
-                    .compactMap { $0 }.joined(separator: " │ "))
-                if node.routingMismatch { InstrumentBadge(label: "出口不符", tone: .degraded, showDot: false) }
-            } else if state == .failed, let time = node.exit_failed_unix_ms { Text(routingDate(time)) }
-        }.font(InstrumentType.text(.caption)).privacySensitive()
+        LabeledContent("出口") { RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms) }
+            .font(InstrumentType.text(.caption)).privacySensitive()
     }
 }
 
@@ -248,7 +241,7 @@ private struct PortableMember: View {
 
     var body: some View {
         let region = palette.series(RoutingRegion.series(node.flatMap { RoutingRegion.claim($0.name) }))
-        let mismatch = node?.routingMismatch == true && node?.verification(at: snapshot.sampled_unix_ms) != .missing
+        let mismatch = node.map { NodeExitReading($0, at: snapshot.sampled_unix_ms).mismatch($0.name) == true } ?? false
         let badge = mismatch ? "出口不符" : flag
         let result = name == "DIRECT" ? "直连" : (node?.routingRTT ?? "未采样")
         if grid {
