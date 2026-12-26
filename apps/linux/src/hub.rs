@@ -1,9 +1,9 @@
 //! The tray and Alt+1…6 use PAGES. Visual order is independent of those IDs.
-use super::{action, caption, empty, figure, heading, ms, panel, record, spark, title, ui,
-    Dashboard, Message, Page, ProxyLease, Tone, PAGES};
+use super::{action, caption, empty, figure, heading, ms, panel, record, spark, text, title, ui,
+    Dashboard, Message, Page, ProxyLease, Tone};
 use cn_client::{ConnectionSnapshotV2, RuntimeNodeSnapshotV2};
 use iced::{Alignment::Center, Border, Color, Element, Length, Padding, Task};
-use iced::widget::{column, container, row, scrollable, stack, text, Column, Space};
+use iced::widget::{column, container, row, scrollable, stack, Column, Space};
 use std::collections::BTreeMap;
 
 #[path = "instruments.rs"]
@@ -73,8 +73,8 @@ pub(super) fn top() -> Task<Message> {
     scrollable::snap_to(scrollable::Id::new("dashboard-body"), scrollable::RelativeOffset::START)
 }
 
-fn display(value: impl Into<String>, size: u16) -> iced::widget::Text<'static> {
-    text(value.into()).font(ui::DISPLAY).size(size).shaping(text::Shaping::Advanced)
+fn display(value: impl Into<std::borrow::Cow<'static, str>>, size: u16) -> iced::widget::Text<'static> {
+    text(value.into()).font(ui::DISPLAY).size(size)
 }
 
 fn jump(page: Page) -> Option<Message> { Some(Message::Page(page)) }
@@ -103,12 +103,15 @@ pub(super) fn route_explanation(trace: &cn_client::RouteTraceV2) -> String {
     text
 }
 
-fn bytes(value: u64) -> String {
+fn rate(value: u64) -> String { quantity(value, "/s") }
+fn bytes(value: u64) -> String { quantity(value, "") }
+
+fn quantity(value: u64, suffix: &str) -> String {
     match value {
-        0..=999 => format!("{value} B"),
-        1_000..=999_999 => format!("{:.2} KB", value as f64 / 1e3),
-        1_000_000..=999_999_999 => format!("{:.2} MB", value as f64 / 1e6),
-        _ => format!("{:.2} GB", value as f64 / 1e9),
+        0..=999 => format!("{value} B{suffix}"),
+        1_000..=999_999 => format!("{:.2} KB{suffix}", value as f64 / 1e3),
+        1_000_000..=999_999_999 => format!("{:.2} MB{suffix}", value as f64 / 1e6),
+        _ => format!("{:.2} GB{suffix}", value as f64 / 1e9),
     }
 }
 
@@ -329,14 +332,7 @@ impl Dashboard {
     }
 
     fn rail(&self) -> Element<'_, Message> {
-        let seal = container(display("CN", 19).color(ui::ON_SIGNAL)).center_x(40).center_y(31)
-            .style(|theme| container::Style {
-                background: Some(ui::palette(theme).signal.into()),
-                border: Border::default().width(1.5).color(ui::ON_SIGNAL),
-                shadow: iced::Shadow { color: ui::ON_SIGNAL, offset: iced::Vector::new(2.0, 2.0), blur_radius: 0.0 },
-                ..Default::default()
-            });
-        let brand = column![seal, display("CLASHNEXT", 13)].spacing(4).align_x(Center);
+        let brand = column![instruments::seal(), display("CLASHNEXT", 13)].spacing(4).align_x(Center);
         let mut nav = column![container(brand).center_x(Length::Fill).center_y(75)];
         for &group in NAV {
             let mut items = group.iter().copied().filter(|&page| self.available(page)).peekable();
@@ -346,20 +342,20 @@ impl Dashboard {
                 let current = if self.page == Page::Profile && self.feeds.open { Page::Subscriptions } else { self.page };
                 let selected = current == page;
                 let (name, _) = page.label();
-                let label = if selected { title(name, 14) } else { text(name).size(14) };
-                nav = nav.push(ui::press(row![icon(page, selected, 20), label].align_y(Center).spacing(8),
+                let label = page.tint(title(name, 15));
+                nav = nav.push(ui::press(row![icon(page, 20), label].align_y(Center).spacing(8),
                     Tone::Destination(selected), jump(page), Length::Fill, 40));
             }
             nav = nav.push(Space::new(1, 4));
         }
-        nav = nav.push(ui::rule()).push(container(caption(env!("CARGO_PKG_VERSION"))).center_x(Length::Fill).padding(8));
+        nav = nav.push(ui::rule()).push(container(caption(env!("CARGO_PKG_VERSION")).font(ui::DISPLAY)).center_x(Length::Fill).padding(8));
         container(scrollable(nav).height(Length::Fill)).width(RAIL).height(Length::Fill).style(ui::board).into()
     }
 
     fn dock(&self) -> Element<'_, Message> {
         let compact = self.main_width() < 900.0;
         let labels = self.main_width() >= 1100.0;
-        let eyebrow = |s| text(s).size(11).color(iced::color!(0xB4B7BF));
+        let eyebrow = |s| text(s).size(11).color(ui::DOWNLOAD);
         let mut dock = row![].align_y(Center).spacing(if compact { 6 } else { 12 });
         if labels { dock = dock.push(eyebrow("MODE / 模式")); }
         dock = dock.push(self.mode_controls(true));
@@ -379,10 +375,17 @@ impl Dashboard {
         if compact { dock = dock.push(Space::new(Length::Fill, 1)); }
         else {
             let t = &self.sample.traffic;
-            let rates = if t.history.is_empty() { "未采样".into() }
-                else { format!("↑ {}/s  ↓ {}/s", bytes(t.up_bps), bytes(t.down_bps)) };
-            dock = dock.push(container(text(format!("{} │ {} │ {rates}", self.connection_state(), self.takeover_scope()))
-                .size(12).color(ui::COMMAND_INK)).center_x(Length::Fill));
+            let mut status = row![text(format!("{} │ {} │", self.connection_state(), self.takeover_scope())).size(12)]
+                .align_y(Center).spacing(6);
+            if t.history.is_empty() {
+                status = status.push(text("未采样").size(12));
+            } else {
+                for (arrow, value, ink) in [("↑", t.up_bps, ui::UPLOAD), ("↓", t.down_bps, ui::DOWNLOAD)] {
+                    status = status.push(text(arrow).size(13).color(ink))
+                        .push(display(rate(value), 12).color(ink));
+                }
+            }
+            dock = dock.push(container(status).center_x(Length::Fill));
         }
         if labels { dock = dock.push(eyebrow("THEME / 外观")); }
         container(dock.push(self.theme_controls(true))).width(Length::Fill)
@@ -417,10 +420,9 @@ impl Dashboard {
         let content = if self.page == Page::Status { page } else {
             let active = if self.page == Page::Profile && self.feeds.open { Page::Subscriptions } else { self.page };
             let (zh, en) = active.label();
-            let mut header = row![title(zh, 34), title(en, 13), hatch()].spacing(14).align_y(Center);
-            if let Some((_, old, label)) = PAGES.iter().find(|entry| entry.0 == active && entry.1 != en) {
-                header = header.push(caption(format!("{old} / {label}")));
-            }
+            let mut header = row![active.tint(title(zh, 34))].spacing(14).align_y(Center);
+            if en != zh { header = header.push(active.tint(display(en, 14))); }
+            let header = header.push(hatch());
             column![header, page].spacing(16).padding(if self.wide() { 24 } else { 16 })
         };
         let body = scrollable(content.width(Length::Fill)).id(scrollable::Id::new("dashboard-body"))
@@ -460,7 +462,7 @@ impl Dashboard {
                     top.insert(i, (index, target, n));
                 }
             }
-            let mut most = column![title(format!("命中最多 │ 共 {sum} 次"), 16)].spacing(6).width(Length::Fill);
+            let mut most = column![Page::Rules.tint(title(format!("命中最多 │ 共 {sum} 次"), 16))].spacing(6).width(Length::Fill);
             let peak = top.first().map_or(0, |row| row.2);
             for (index, target, n) in top {
                 let kind = self.sample.rule_kinds.get(&index).map_or("", String::as_str);
@@ -468,7 +470,7 @@ impl Dashboard {
                     instruments::meter(n, peak, policy_slot(target), None), display(n.to_string(), 14)].align_y(Center).spacing(8);
                 most = most.push(ui::press(label, Tone::Flat, Some(Message::RuleRequests(Some(index))), Length::Fill, 30));
             }
-            let mut by_group = column![title("按策略", 16)].spacing(6).width(Length::Fill);
+            let mut by_group = column![Page::Routing.tint(title("按策略", 16))].spacing(6).width(Length::Fill);
             let mut groups: Vec<_> = groups.into_iter().collect();
             groups.sort_unstable_by_key(|row| std::cmp::Reverse(row.1));
             let peak = groups.first().map_or(0, |row| row.1);
@@ -502,14 +504,15 @@ impl Dashboard {
         let t = &self.sample.traffic;
         let mut body = column![heading("THROUGHPUT", "实时速率", 20),
             title(format!("运行累计  {}", bytes(t.bytes_uploaded.saturating_add(t.bytes_downloaded))), 22),
-            caption(format!("已上传 {} B / 已下载 {} B", t.bytes_uploaded, t.bytes_downloaded))];
+            row![ui::upload(text(format!("已上传 {} B", t.bytes_uploaded)).size(13)),
+                ui::download(text(format!("已下载 {} B", t.bytes_downloaded)).size(13))].spacing(12)];
         if t.history.len() >= 2 && self.sample.capabilities.traffic_history {
             let first = t.history.len().saturating_sub(36);
             let history = &t.history[first..];
             body = body.push(caption(format!("最近 {} 个速率样本，分别按峰值缩放", history.len())))
-                .push(caption(format!("上传  {}/s", bytes(t.up_bps))))
+                .push(ui::upload(text(format!("上传  {}/s", bytes(t.up_bps))).size(13)))
                 .push(figure(spark(history.iter().map(|x| x.up_bps))))
-                .push(caption(format!("下载  {}/s", bytes(t.down_bps))))
+                .push(ui::download(text(format!("下载  {}/s", bytes(t.down_bps))).size(13)))
                 .push(figure(spark(history.iter().map(|x| x.down_bps))));
         } else { body = body.push(empty("有足够的采样后将在此显示速率。")); }
         panel(body)

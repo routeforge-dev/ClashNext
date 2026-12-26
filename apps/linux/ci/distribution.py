@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 from PIL import Image
+from overview import verify_banks
 import faulthandler
 import os
 import socket
@@ -66,6 +67,8 @@ def capture(window, out, theme, page, accept, y=None):
         signal = tuple(bytes.fromhex('e5df19' if theme == 'light' else 'd6d119'))
         selected = y is None or Counter(im.crop((8, y-10, 100, y+10)).getdata())[signal] > 300
         if selected and accept(pixels):
+            if page == 'closed-exits':
+                verify_banks(im, theme == 'light')
             print(f'{page} {theme}: series pixels {pixels}', flush=True)
             return
         if time.monotonic() >= end:
@@ -106,6 +109,7 @@ def exercise(binary, out, theme):
                     raise RuntimeError(f'No drawable {theme} application window')
                 time.sleep(.2)
             print(f'{theme}: listener ready, sending loopback traffic', flush=True)
+            subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '50'], check=True)
             for number, sock in enumerate(origins, 1):
                 transfer(proxy, sock, number)
             # No exit probe ran: every completed connection must stay hatched

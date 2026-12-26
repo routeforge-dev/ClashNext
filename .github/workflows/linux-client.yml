@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'apps/linux/**'
+      - 'apps/shared/fonts/**'
       - 'bins/cn/src/takeover.rs'
       - 'bins/cn/src/cui.rs'
       - 'bins/cn/src/tui.rs'

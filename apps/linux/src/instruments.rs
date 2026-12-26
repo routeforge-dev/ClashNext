@@ -25,10 +25,69 @@ fn finish(frame: Frame) -> Vec<Geometry> {
     vec![geometry]
 }
 
-struct Icon(Page, bool);
+// A single glyph contour avoids clipping the left stroke of 控 in a stack of
+// offset text layers. Keep the shape, not the theme colour, across redraws.
+struct Wordmark;
 
-pub(super) fn icon(page: Page, selected: bool, size: u16) -> Element<'static, Message> {
-    Canvas::new(Icon(page, selected)).width(size).height(size).into()
+pub(super) fn wordmark() -> Element<'static, Message> {
+    Canvas::new(Wordmark).width(136).height(94).into()
+}
+
+impl Program<Message> for Wordmark {
+    type State = std::cell::OnceCell<Vec<(Path, bool)>>;
+    fn draw(&self, state: &Self::State, renderer: &Renderer, theme: &Theme, bounds: Rectangle,
+            _: mouse::Cursor) -> Vec<Geometry> {
+        let glyphs = state.get_or_init(|| {
+            let mut paths = Vec::with_capacity(5);
+            for (line, top, hollow) in [("工业", 0.0, false), ("控制台", 44.0, true)] {
+                iced::widget::canvas::Text {
+                    content: line.into(), position: Point::new(3.0, top), size: 42.0.into(),
+                    font: iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::with_name("Noto Sans CJK SC") },
+                    shaping: iced::widget::text::Shaping::Advanced, ..Default::default()
+                }.draw_with(|path, _| paths.push((path, hollow)));
+            }
+            paths
+        });
+        let mut frame = Frame::new(renderer, bounds.size());
+        let ink = ui::palette(theme).ink;
+        for (path, hollow) in glyphs {
+            if *hollow { frame.stroke(path, Stroke::default().with_width(1.4).with_color(ink)); }
+            else { frame.fill(path, ink); }
+        }
+        finish(frame)
+    }
+}
+
+struct Seal;
+
+pub(super) fn seal() -> Element<'static, Message> {
+    Canvas::new(Seal).width(42).height(33).into()
+}
+
+impl Program<Message> for Seal {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle,
+            _: mouse::Cursor) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let size = iced::Size::new(40.0, 31.0);
+        frame.fill_rectangle(Point::new(2.0, 2.0), size, ui::ON_SIGNAL);
+        frame.fill_rectangle(Point::ORIGIN, size, ui::ON_SIGNAL);
+        frame.fill_rectangle(Point::new(1.5, 1.5), iced::Size::new(37.0, 28.0), ui::palette(theme).signal);
+        frame.fill_text(iced::widget::canvas::Text {
+            content: "CN".into(), position: Point::new(20.0, 15.5), font: ui::DISPLAY,
+            size: 19.0.into(), color: ui::ON_SIGNAL,
+            horizontal_alignment: iced::alignment::Horizontal::Center,
+            vertical_alignment: iced::alignment::Vertical::Center,
+            shaping: iced::widget::text::Shaping::Advanced, ..Default::default()
+        });
+        finish(frame)
+    }
+}
+
+struct Icon(Page);
+
+pub(super) fn icon(page: Page, size: u16) -> Element<'static, Message> {
+    Canvas::new(Icon(page)).width(size).height(size).into()
 }
 
 impl Program<Message> for Icon {
@@ -37,7 +96,7 @@ impl Program<Message> for Icon {
             _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let scale = bounds.width / 24.0;
-        let ink = if self.1 { ui::ON_SIGNAL } else { ui::palette(theme).ink };
+        let ink = self.0.ink(theme);
         let point = |x: u8, y: u8| Point::new(x as f32 * scale, y as f32 * scale);
         let lines: &[&[(u8, u8)]] = match self.0 {
             Page::Status => &[
@@ -104,15 +163,19 @@ fn centered(frame: &mut Frame, ink: Color, y: f32, size: f32, text: &str) {
     });
 }
 
-fn readout(frame: &mut Frame, ink: Color, idle: &Readout, hover: Option<&Segment<'_>>, queries: bool) {
+fn readout(frame: &mut Frame, theme: &Theme, idle: &Readout, hover: Option<&Segment<'_>>, page: Page) {
     let scale = frame.width() / 200.0;
+    let ink = ui::palette(theme).ink;
     let draw = |frame: &mut Frame, label: &str, value: &str, note: &str| {
-        centered(frame, ink, -21.0 * scale, (11.0 * scale).max(12.0), label);
-        centered(frame, ink, 0.0, 25.0 * scale, value);
-        centered(frame, ink, 21.0 * scale, (9.0 * scale).max(12.0), note);
+        let offset = (18.0 * scale).max(16.0);
+        let label_ink = if hover.is_some() { ink } else { page.ink(theme) };
+        centered(frame, label_ink, -offset, (11.0 * scale).max(12.0), label);
+        let size = if value.is_ascii() { 20.0 } else { 13.0 };
+        centered(frame, ink, 0.0, (size * scale).max(13.0), value);
+        centered(frame, ink, offset, (8.0 * scale).max(12.0), note);
     };
     if let Some(s) = hover {
-        let value = if queries { format!("{} 次", s.amount) } else { super::bytes(s.amount) };
+        let value = if page == Page::Dns { format!("{} 次", s.amount) } else { super::bytes(s.amount) };
         draw(frame, s.label, &value, &format!("占 {:.1}%", s.share * 100.0));
     } else {
         draw(frame, idle.label, &idle.value, &idle.note);
@@ -228,7 +291,7 @@ impl Program<Message> for Ring<'_> {
                 start = end;
             }
         }
-        readout(&mut frame, p.ink, &self.idle, selected, self.queries);
+        readout(&mut frame, theme, &self.idle, selected, if self.queries { Page::Dns } else { Page::Advanced });
         finish(frame)
     }
 }
@@ -289,7 +352,7 @@ impl Program<Message> for PolicyWheel<'_> {
             frame.stroke(&arc(start + gap/2.0, slice.share-gap, 86.0), stroke(4.0, color));
             start += slice.share;
         }
-        readout(&mut frame, p.ink, &self.1, selected, false);
+        readout(&mut frame, theme, &self.1, selected, Page::Routing);
         finish(frame)
     }
 }

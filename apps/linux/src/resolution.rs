@@ -36,7 +36,7 @@ impl Matrix {
         for (_, label, slot) in RESULTS {
             head = head.push(row![swatch(slot), title(label, 13)].spacing(4).align_y(Center).width(Length::Fill));
         }
-        let mut table = column![title("路由 × 结果", 18),
+        let mut table = column![Page::Dns.tint(title("路由 × 结果", 18)),
             caption(format!("今日共 {} 次查询 │ 每次只按最后结果计一次，重试不重复计。", self.total)),
             head.push(title("合计", 14).width(Length::Fill))];
         for (i, values) in self.rows.iter().chain([&self.columns]).enumerate() {
@@ -52,7 +52,7 @@ impl Matrix {
     }
 
     fn legend(&self, ring: bool) -> Column<'static, Message> {
-        let mut body = column![title("DNS 查询结果", 15),
+        let mut body = column![Page::Dns.tint(title("DNS 查询结果", 15)),
             caption(format!("今日 │ 分母 {} 次查询 │ 每次只计最后结果", self.total))].spacing(6);
         if self.total == 0 { return body.push(caption("今日还没有查询。")); }
         let mut slices = Vec::new();
@@ -87,7 +87,7 @@ impl Dashboard {
     pub(super) fn dns_results(&self) -> Column<'static, Message> {
         match self.sample.dns_today.as_ref() {
             Some(counters) => Matrix::new(counters).legend(false),
-            None => column![title("DNS 查询结果", 15), caption("今日未采样")],
+            None => column![Page::Dns.tint(title("DNS 查询结果", 15)), caption("今日未采样")],
         }
     }
 
@@ -99,7 +99,7 @@ impl Dashboard {
             (empty("今日 DNS 路由与结果未采样。"), self.dns_results(), "未采样".into())
         };
         let entries = self.sample.dns_cache_entries.map(|n| format!("{n} 条")).unwrap_or_else(|| "未采样".into());
-        results = results.push(title("缓存", 15))
+        results = results.push(Page::Dns.tint(title("缓存", 15)))
             .push(record(caption(format!("缓存条目 {entries} │ 命中率 {rate}（命中 ÷ 全部查询）"))))
             .push(caption("清空上游缓存不会清除 Fake-IP 映射。池用量与命中率分别统计。"))
             .push(action("清空缓存", Tone::Panel, self.can_clear_cache().then_some(Message::ClearCache)));

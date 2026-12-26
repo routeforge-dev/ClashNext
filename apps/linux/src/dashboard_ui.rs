@@ -5,13 +5,13 @@ use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{operation, tree, Tree};
 use iced::advanced::{layout, Clipboard, Layout, Shell, Widget};
 use iced::keyboard::{self, key::Named, Key};
-use iced::widget::{column, container, text, text_input, Column, Space, Text, TextInput};
+use iced::widget::{column, container, text as label, text_input, Column, Space, Text, TextInput};
 use iced::{
     color, event, mouse, touch, Border, Color, Element, Event, Font, Length, Point, Rectangle,
     Renderer, Size, Theme,
 };
 
-use super::Message;
+use super::{Message, Page};
 
 pub(super) const ON_SIGNAL: Color = color!(0x161616);
 pub(super) const COMMAND_INK: Color = color!(0xECEDEF);
@@ -54,11 +54,8 @@ const DARK: Palette = Palette {
         color!(0x5BD69A), color!(0x9B6BFF), color!(0xC9A86A), color!(0x7D8A99)],
 };
 
-pub(super) const CJK: Font = Font::with_name("Noto Sans CJK SC");
-const TITLE: Font = Font {
-    weight: iced::font::Weight::Bold,
-    ..CJK
-};
+// fontdb selects the typographic family (name ID 16), not the legacy 55W full name.
+pub(super) const CJK: Font = Font::with_name("HYTangMeiRen");
 pub(super) const DISPLAY: Font = Font {
     weight: iced::font::Weight::ExtraBold,
     ..Font::with_name("Saira")
@@ -70,6 +67,51 @@ const FIGURES: Font = Font {
 
 static LIGHT_THEME: LazyLock<Theme> = LazyLock::new(|| make_theme("Endfield Light", &LIGHT));
 static DARK_THEME: LazyLock<Theme> = LazyLock::new(|| make_theme("Endfield Dark", &DARK));
+// Canvas icons receive the theme but not the inherited text style. Supply the
+// same high-contrast foreground to icons and captions on a highlighted plate.
+static SIGNAL_THEME: LazyLock<Theme> = LazyLock::new(|| make_theme("Endfield Signal", &Palette {
+    ink: ON_SIGNAL, ..LIGHT
+}));
+
+pub(super) const UPLOAD: Color = color!(0xFFAA65);
+pub(super) const DOWNLOAD: Color = color!(0x56D5D8);
+const ORANGE: Color = color!(0x954409);
+const TEAL: Color = color!(0x006C71);
+
+pub(super) fn upload(value: Text<'_>) -> Text<'_> {
+    value.style(|theme| label::Style { color: Some(if palette(theme).paper == DARK.paper { UPLOAD } else { ORANGE }) })
+}
+
+pub(super) fn download(value: Text<'_>) -> Text<'_> {
+    value.style(|theme| label::Style { color: Some(if palette(theme).paper == DARK.paper { DOWNLOAD } else { TEAL }) })
+}
+
+impl Page {
+    // Label inks are distinct from the series colours used for charts and swatches.
+    pub(super) fn ink(self, theme: &Theme) -> Color {
+        let colors = theme.palette();
+        if colors.text == ON_SIGNAL { return ON_SIGNAL; }
+        let (light, dark) = match self {
+            Self::Routing => (color!(0x2256AE), color!(0x90B5FF)),
+            Self::Status | Self::Connections | Self::Traffic => (TEAL, DOWNLOAD),
+            Self::Rules | Self::Rewrite => (ORANGE, UPLOAD),
+            Self::Dns | Self::Mitm => (color!(0x9E2058), color!(0xFF85B7)),
+            Self::Nodes | Self::Speed => (color!(0x176843), color!(0x78DEAD)),
+            Self::Profile | Self::Subscriptions => (color!(0x633DA9), color!(0xBEA3FF)),
+            Self::Advanced => (color!(0x795818), color!(0xE0BE82)),
+            Self::Diagnostics | Self::Settings => (color!(0x445668), color!(0xB0C0D0)),
+        };
+        if colors.background == DARK.paper { dark } else { light }
+    }
+
+    pub(super) fn tint<'a>(self, value: Text<'a>) -> Text<'a> {
+        value.style(move |theme| label::Style { color: Some(self.ink(theme)) })
+    }
+
+    pub(super) fn heading<'a>(self, english: &str, chinese: &'a str, size: u16) -> Column<'a, Message> {
+        column![self.tint(eyebrow(english)), self.tint(title(chinese, size))].spacing(3)
+    }
+}
 
 fn make_theme(name: &str, p: &Palette) -> Theme {
     Theme::custom(
@@ -117,32 +159,37 @@ pub(super) fn command(theme: &Theme) -> container::Style {
     }
 }
 
+pub(super) fn text<'a>(value: impl label::IntoFragment<'a>) -> Text<'a> {
+    // The bundled face covers common Chinese, not every profile name or symbol.
+    label(value).shaping(label::Shaping::Advanced)
+}
+
 pub(super) fn title<'a>(value: impl Into<Cow<'a, str>>, size: u16) -> Text<'a> {
-    text(value.into()).font(TITLE).size(size)
+    let value = value.into();
+    // cosmic-text 0.12 requires an exact weight match. Requesting Bold for
+    // 55W (400) silently replaces it with an unrelated system CJK face.
+    let font = if value.is_ascii() { DISPLAY } else { CJK };
+    text(value).font(font).size(size)
 }
 
 pub(super) fn caption<'a>(value: impl Into<Cow<'a, str>>) -> Text<'a> {
-    text(value.into()).size(13).style(|theme| text::Style {
+    text(value.into()).size(13).style(|theme| label::Style {
         color: Some(palette(theme).quiet),
     })
 }
 
 pub(super) fn figure<'a>(value: impl Into<Cow<'a, str>>) -> Text<'a> {
-    text(value.into()).font(FIGURES).size(15)
+    let value = value.into();
+    let font = if value.is_ascii() { DISPLAY } else { FIGURES };
+    text(value).font(font).size(15)
 }
 
 fn eyebrow(value: &str) -> Text<'static> {
-    text(format!("// {value}")).font(TITLE).size(11)
+    text(format!("// {value}")).font(DISPLAY).size(12)
 }
 
 pub(super) fn heading<'a>(english: &str, chinese: &'a str, size: u16) -> Column<'a, Message> {
-    column![
-        eyebrow(english).style(|theme| text::Style {
-            color: Some(palette(theme).quiet)
-        }),
-        title(chinese, size),
-    ]
-    .spacing(3)
+    column![Page::Status.tint(eyebrow(english)), title(chinese, size)].spacing(3)
 }
 
 pub(super) fn rule<'a>() -> Element<'a, Message> {
@@ -389,8 +436,11 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         let state = tree.state.downcast_ref::<PressState>();
         let enabled = self.on_press.is_some();
         let (mut fill, mut text_color, mut focus) = self.tone.colors(theme, enabled);
-        let highlighted = enabled && (state.focused || cursor.is_over(bounds))
-            && matches!(self.tone, Tone::Bank(_) | Tone::Flat);
+        let highlighted = enabled && match self.tone {
+            Tone::Destination(_) => state.focused,
+            Tone::Bank(_) | Tone::Flat => state.focused || cursor.is_over(bounds),
+            _ => false,
+        };
         if highlighted {
             fill = palette(theme).signal;
             text_color = ON_SIGNAL;
@@ -438,7 +488,12 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                     mix(fill, text_color, 0.35), 0.0, text_color, 0.0);
             }
             Tone::Destination(selected) | Tone::Tool(selected) | Tone::Dock(selected) => {
-                let signal = selected && !matches!(self.tone, Tone::Dock(_));
+                let signal = highlighted || (selected && !matches!(self.tone, Tone::Dock(_)));
+                // Keep the full rail hit target. Inset only the visible plate so
+                // the hard shadow does not cross the divider into the page.
+                let bounds = if matches!(self.tone, Tone::Destination(_)) && signal {
+                    Rectangle { x: bounds.x + 4.0, width: bounds.width - 10.0, ..bounds }
+                } else { bounds };
                 if signal {
                     let shadow = Rectangle { x: bounds.x + 2.0, y: bounds.y + 2.0, ..bounds };
                     plate(renderer, shadow, ON_SIGNAL, 0.0, ON_SIGNAL, 0.0);
@@ -504,7 +559,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         self.label.as_widget().draw(
             &tree.children[0],
             renderer,
-            theme,
+            if text_color == ON_SIGNAL { &SIGNAL_THEME } else { theme },
             &renderer::Style { text_color },
             layout.children().next().unwrap(),
             cursor,
