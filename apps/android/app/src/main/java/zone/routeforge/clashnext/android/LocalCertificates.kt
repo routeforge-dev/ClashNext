@@ -155,7 +155,7 @@ internal class LocalCertificates(private val parent: () -> File?) {
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         key(review) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Panel(review?.before?.action ?: "本机证书", "LOCAL CERTIFICATE") {
+                Panel(review?.before?.action ?: "本机证书", "LOCAL CERTIFICATE", TitleInk.Dns) {
                     val state = review?.before ?: certificates.status
                     Text(when {
                         certificates.busy -> "正在核对本机证书…关闭不会撤回已确认的操作。"

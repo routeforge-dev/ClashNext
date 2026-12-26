@@ -52,6 +52,8 @@ internal sealed interface Command {
     class Probes(val enabled: Boolean) : Command
     data object Trim : Command
 }
+internal const val TUN_IPV4 = "192.0.2.2"
+internal const val TUN_IPV6 = "2001:2:0:1::2"
 internal const val MODE_REJECTED = "路由模式切换未生效，仍在使用原模式。"
 internal const val MODE_UNCONFIRMED = "路由模式切换后回读不一致，请核对当前模式。"
 // The status only says whether the core took the command. The mode in use still comes from the next snapshot.
@@ -443,7 +445,7 @@ class InstrumentVpnService : VpnService() {
             val first = snapshot(handle)
             s.verifyStartup(runtime, first)
             val builder = Builder().setSession("ClashNext").setMtu(mtu).setBlocking(false)
-                .addAddress("192.0.2.2", 24).addAddress("2001:2:0:1::2", 64)
+                .addAddress(TUN_IPV4, 24).addAddress(TUN_IPV6, 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
                 .addDnsServer("192.0.2.53").addDnsServer("2001:2:0:1::53")
             if (s.stopping) return

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'apps/harmonyos/**'
+      - 'apps/shared/fonts/**'
       - '.github/workflows/harmonyos-distribution.yml'
       - '.github/workflows/harmonyos.yml'
       - 'crates/**'

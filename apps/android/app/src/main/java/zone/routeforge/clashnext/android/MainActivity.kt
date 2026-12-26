@@ -55,6 +55,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -179,6 +180,16 @@ class MainActivity : ComponentActivity() {
 }
 
 
+private val applicationTypography = Typography().run {
+    val family = FontFamily(Font(R.font.hytangmeiren55w))
+    fun TextStyle.withFace() = copy(fontFamily = family)
+    copy(displayLarge = displayLarge.withFace(), displayMedium = displayMedium.withFace(), displaySmall = displaySmall.withFace(),
+        headlineLarge = headlineLarge.withFace(), headlineMedium = headlineMedium.withFace(), headlineSmall = headlineSmall.withFace(),
+        titleLarge = titleLarge.withFace(), titleMedium = titleMedium.withFace(), titleSmall = titleSmall.withFace(),
+        bodyLarge = bodyLarge.withFace(), bodyMedium = bodyMedium.withFace(), bodySmall = bodySmall.withFace(),
+        labelLarge = labelLarge.withFace(), labelMedium = labelMedium.withFace(), labelSmall = labelSmall.withFace())
+}
+
 @Composable internal fun EndfieldTheme(dark: Boolean, content: @Composable () -> Unit) {
     val square = CutCornerShape(0.dp)
     val scheme = if (dark) darkColorScheme(
@@ -194,26 +205,23 @@ class MainActivity : ComponentActivity() {
         onSurfaceVariant = Color(0xFF5E5A60), outline = Color(0xFF8E8A86),
         outlineVariant = Color(0xFFCFCCC0), surfaceVariant = Color(0xFFECEAE2), error = CommandInk,
     )
-    MaterialTheme(colorScheme = scheme, shapes = Shapes(square, square, square, square, square), content = content)
+    MaterialTheme(colorScheme = scheme, typography = applicationTypography, shapes = Shapes(square, square, square, square, square), content = content)
 }
 
-@Composable private fun Eyebrow(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
-    Text("// $text", Modifier.clearAndSetSemantics {}, color = color, style = EyebrowStyle)
-}
-
-@Composable private fun SectionTitle(title: String, label: String, large: Boolean = false) {
+@Composable private fun SectionTitle(title: String, label: String, ink: TitleInk = TitleInk.Requests) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        if (label.isNotEmpty()) Eyebrow(label)
-        Text(title, Modifier.semantics { heading() }, fontWeight = FontWeight.Bold,
-            style = if (large) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium)
+        if (label.isNotEmpty()) Text("// $label", Modifier.clearAndSetSemantics {}, color = ink.color, style = EyebrowStyle)
+        Text(title, Modifier.semantics { heading() }, color = ink.color, fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium)
     }
 }
 
-@Composable internal fun Panel(title: String, label: String = "", content: @Composable ColumnScope.() -> Unit) {
+@Composable internal fun Panel(title: String, label: String = "", ink: TitleInk = TitleInk.Requests,
+                               content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionTitle(title, label)
+            SectionTitle(title, label, ink)
             content()
         }
     }
@@ -247,8 +255,8 @@ class MainActivity : ComponentActivity() {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val ink = if (selected) CommandInk else if (enabled) colors.onSurface else colors.onSurfaceVariant
-    val chip = if (selected) Modifier.signalPlate() else Modifier.clip(Cut).background(colors.surfaceVariant)
+    val ink = if (selected || focused) CommandInk else if (enabled) colors.onSurface else colors.onSurfaceVariant
+    val chip = if (selected || focused) Modifier.signalPlate() else Modifier.clip(Cut).background(colors.surfaceVariant)
     Box(modifier.heightIn(min = 48.dp).then(chip)
         .then(if (pressed) Modifier.background(ink.copy(alpha = .12f)) else Modifier)
         .then(if (focused) Modifier.border(2.dp, ink, Cut) else Modifier)
@@ -259,13 +267,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Page(val tab: String, val english: String, val title: String, val icon: MobileIcon) {
-    Home("首页", "HOME", "运行总览", MobileIcon.Home),
-    Policy("策略", "POLICIES", "路由策略", MobileIcon.Policies),
-    Connections("请求", "REQUESTS", "请求与实时连接", MobileIcon.Requests),
-    Enhance("增强", "ENHANCE", "增强", MobileIcon.Enhance),
-    Profile("配置", "PROFILES", "配置管理", MobileIcon.Profiles),
-    More("设置", "SETTINGS", "工具与设置", MobileIcon.Settings),
+private enum class Page(val tab: String, val title: String, val icon: MobileIcon) {
+    Home("首页", "运行总览", MobileIcon.Home),
+    Policy("策略", "路由策略", MobileIcon.Policies),
+    Connections("请求", "请求与实时连接", MobileIcon.Requests),
+    Enhance("增强", "增强", MobileIcon.Enhance),
+    Profile("配置", "配置管理", MobileIcon.Profiles),
+    More("设置", "工具与设置", MobileIcon.Settings),
 }
 
 internal val Phase.label: String get() = when (this) {
@@ -289,8 +297,8 @@ internal val Phase.label: String get() = when (this) {
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
-                val foreground = if (selected) CommandInk else colors.onSurfaceVariant
-                val plate = if (selected) Modifier.signalPlate() else Modifier.clip(Cut)
+                val foreground = if (selected || focused) CommandInk else tab.icon.ink.color
+                val plate = if (selected || focused) Modifier.signalPlate() else Modifier.clip(Cut)
                 Column(Modifier.weight(1f).heightIn(min = 48.dp).then(plate)
                     .then(if (pressed) Modifier.background(foreground.copy(alpha = .12f)) else Modifier)
                     .then(if (focused) Modifier.border(3.dp, foreground, Cut) else Modifier)
@@ -300,7 +308,7 @@ internal val Phase.label: String get() = when (this) {
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
                     Glyph(tab.icon, foreground)
                     Text(tab.tab, color = foreground, fontSize = 13.sp, lineHeight = 17.sp,
-                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Normal, textAlign = TextAlign.Center)
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -353,7 +361,8 @@ internal val Phase.label: String get() = when (this) {
                         Text("该功能在当前设备不可用", Modifier.weight(1f).padding(start = 16.dp))
                         TextButton(onClick = { unavailable = false }) { Text("关闭") }
                     }
-                } else PageHeader(page.english, page.tab, page.title) {
+                } else PageHeader(if (page == Page.Policy) section.icon else page.icon,
+                    if (page == Page.Policy && section != PolicySection.Groups) section.title else page.tab, page.title) {
                     when (page) {
                         Page.Profile -> Pill("工具与设置", small = true) { settings(false) }
                         Page.Policy -> vpn.probes?.let { probes -> ProbeButton(probes) }
@@ -394,18 +403,18 @@ internal val Phase.label: String get() = when (this) {
                         Page.Home, Page.Policy -> Unit
                         Page.Enhance -> if (caps != null && enhance) {
                             if (caps.modules) {
-                                SectionTitle("模块", "MODULES")
+                                SectionTitle("模块", "MODULES", TitleInk.Rules)
                                 Action("本地配置") { navigate(Page.Profile) }
                             }
                             if (caps.rewrite) {
-                                SectionTitle("改写", "REWRITE")
+                                SectionTitle("改写", "REWRITE", TitleInk.Rules)
                                 if (session != null && session.local && !session.stopping) {
                                     key(session) { SessionRewrite(inspector, session) }
                                 } else Reading("当前连接已启用改写。")
                             }
                             if (caps.scripts) LocalCronPanel()
                             if (caps.mitm) {
-                                SectionTitle("HTTPS 解密", "MITM")
+                                SectionTitle("HTTPS 解密", "MITM", TitleInk.Dns)
                                 LocalCertificateSettings()
                             }
                         }
@@ -421,7 +430,7 @@ internal val Phase.label: String get() = when (this) {
                         Page.Profile -> {
                             val current = inspector.profile
                             if (current == null) EmptyState("导入一个配置文件或订阅，就可以开始使用。")
-                            SectionTitle("本地配置", "PROFILES")
+                            SectionTitle("本地配置", "PROFILES", TitleInk.Subscriptions)
                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface)
                             Text(inspector.feedback, style = MaterialTheme.typography.bodySmall)
                             current?.let { profile ->
@@ -439,7 +448,7 @@ internal val Phase.label: String get() = when (this) {
                                     key(session) { SessionRewrite(inspector, session) }
                                 }
                             }
-                            SectionTitle("订阅", "SUBSCRIPTIONS")
+                            SectionTitle("订阅", "SUBSCRIPTIONS", TitleInk.Subscriptions)
                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface)
                             SubscriptionEntry(inspector, vpn, Modifier.fillMaxWidth(), showSubscriptions)
                             if (current != null && inspector.comparison == null) {
@@ -447,7 +456,7 @@ internal val Phase.label: String get() = when (this) {
                                     Text("节点 / ${current.counts.field("nodes")}　›")
                                 }
                             }
-                            SectionTitle("导入", "IMPORT")
+                            SectionTitle("导入", "IMPORT", TitleInk.Subscriptions)
                             Action(if (inspector.profile == null) "导入文件" else "比较新配置", primary = true,
                                 enabled = !inspector.busy && inspector.comparison == null && vpn.phase == Phase.Offline, onClick = open)
                             if (inspector.comparison == null) {
@@ -495,22 +504,22 @@ internal val Phase.label: String get() = when (this) {
                         }
                         Page.More -> if (tools) {
                             Estimate(inspector)
-                            vpn.probes?.let { Panel("测速", "SPEED TEST") { ProbeControls(it) } }
+                            vpn.probes?.let { Panel("测速", "SPEED TEST", TitleInk.Nodes) { ProbeControls(it) } }
                             DnsPanel(vpn)
-                            Panel("脱敏诊断", "REDACTED DIAGNOSTICS") {
+                            Panel("脱敏诊断", "REDACTED DIAGNOSTICS", TitleInk.Diagnostics) {
                                 val report = diagnostics(vpn)
                                 Text(report, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                                 Action("分享诊断") { share(report) }
                             }
                         } else {
-                            Panel("外观与版本", "APPEARANCE") {
+                            Panel("外观与版本", "APPEARANCE", TitleInk.Diagnostics) {
                                 val choices = listOf("浅色", "深色", "跟随系统")
                                 Segments(choices, choices.indexOf(theme)) { setTheme(choices[it]) }
                                 val context = LocalContext.current
                                 val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
                                 Reading("版本 / $version")
                             }
-                            Panel("接管方式", "TAKEOVER") {
+                            Panel("接管方式", "TAKEOVER", TitleInk.Diagnostics) {
                                 TakeoverChoices(inspector, vpn)
                                 Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式 / 系统 VPN")
                                 RuntimeOverrides(inspector, vpn)
@@ -545,7 +554,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
                 .selectable(selected, role = Role.Tab) { change(tool) }
                 .clearAndSetSemantics { contentDescription = if (tool) "工具" else "设置" }, contentAlignment = Alignment.Center) {
                 Glyph(if (tool) MobileIcon.Tools else MobileIcon.Settings,
-                    if (selected) CommandInk else MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (selected) CommandInk else TitleInk.Diagnostics.color)
             }
         }
     }
@@ -556,7 +565,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
     Pill("测速", small = true) { open = true }
     if (open) Dialog(onDismissRequest = { open = false }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Panel("定期测速", "SPEED TEST") {
+            Panel("定期测速", "SPEED TEST", TitleInk.Nodes) {
                 ProbeControls(probes)
                 Action("关闭") { open = false }
             }
@@ -566,7 +575,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
 
 @Composable private fun DnsPanel(vpn: VpnState) {
     val session = Tunnel.session
-    Panel("DNS 与 Fake-IP", "DNS & FAKE-IP") {
+    Panel("DNS 与 Fake-IP", "DNS & FAKE-IP", TitleInk.Dns) {
         val takeover = vpn.snapshot?.getJSONObject("takeover")
         if (takeover == null) EmptyState("启动本地端口或连接 VPN 后，可查询 DNS 和反查 Fake-IP。") else {
             Reading("DNS ${if (takeover.getBoolean("dns_enabled")) "已启用" else "已关闭"} · 嗅探 ${if (takeover.getBoolean("sniff_enabled")) "已启用" else "已关闭"}")
@@ -593,7 +602,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
         var kind by remember { mutableStateOf(DnsKind.A) }
         val keyboard = LocalSoftwareKeyboardController.current
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Panel("DNS 查询", "DNS LOOKUP") {
+            Panel("DNS 查询", "DNS LOOKUP", TitleInk.Dns) {
                 Reading(if (session.local) "本地端口 / 当前 DNS 策略" else "VPN / 当前 DNS 策略")
                 Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DnsKind.entries.forEach { option ->
@@ -646,7 +655,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
     val online = vpn.phase == Phase.Live
     val enabled = !inspector.busy && (online || vpn.phase == Phase.Offline)
     AlertDialog(onDismissRequest = inspector::dismissMode,
-        title = { SectionTitle("保存本机路由模式？", "ROUTING MODE") },
+        title = { SectionTitle("保存本机路由模式？", "ROUTING MODE", TitleInk.Policies) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("$from → $to")
@@ -703,7 +712,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
 }
 
 @Composable private fun RuntimeSettingsPanel(inspector: ProfileInspector, vpn: VpnState) {
-    Panel("本机运行设置", "LOCAL SETTINGS") {
+    Panel("本机运行设置", "LOCAL SETTINGS", TitleInk.Diagnostics) {
         ModePreference(inspector, vpn, quick = false)
         val settings = inspector.runtimeSettings ?: return@Panel
         val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
@@ -756,7 +765,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         val field = editing
         key(field) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Panel(field?.title ?: "本机运行设置", "LOCAL SETTINGS") {
+                Panel(field?.title ?: "本机运行设置", "LOCAL SETTINGS", TitleInk.Diagnostics) {
                     if (settings == null || field == null) {
                         Reading("用于本机所有配置。保存不会连接或更改系统接管方式。")
                         if (settings != null) {
@@ -877,7 +886,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
             }
         }
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Panel(field.title, "DNS") {
+            Panel(field.title, "DNS", TitleInk.Dns) {
                 Reading(field.key)
                 Reading(status)
                 Reading(field.hint)
@@ -933,7 +942,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     val context = LocalContext.current
     val manager = context.getSystemService(android.appwidget.AppWidgetManager::class.java) ?: return
     var unsupported by remember { mutableStateOf(!manager.isRequestPinAppWidgetSupported) }
-    Panel("桌面小组件", "HOME WIDGET") {
+    Panel("桌面小组件", "HOME WIDGET", TitleInk.Diagnostics) {
         Reading("显示连接状态、路由模式、出口样本和实时速率。添加后不会自动连接。")
         if (unsupported) {
             Reading("请长按桌面空白处，在小组件列表中选择 ClashNext。")
@@ -956,7 +965,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     var unavailable by remember { mutableStateOf(false) }
     val settings = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()) { allowed = enabled() }
-    Panel("VPN 通知", "VPN NOTIFICATIONS") {
+    Panel("VPN 通知", "VPN NOTIFICATIONS", TitleInk.Diagnostics) {
         Reading(if (allowed) "已允许通知，可在通知中查看模式或断开 VPN。" else "通知已关闭，不影响 VPN 连接。")
         Action("管理 VPN 通知") {
             val channel = manager.areNotificationsEnabled() && manager.getNotificationChannel(TUNNEL_CHANNEL) != null
@@ -1183,7 +1192,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
         val review = approval
         key(review) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Panel("本次会话重写", "SESSION REWRITES") {
+                Panel("本次会话重写", "SESSION REWRITES", TitleInk.Rules) {
                     Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     if (review != null) {
                         Record("待加载 / 已启用模块 ${review.modules}") {
@@ -1247,7 +1256,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
         pending = false
     }
     LaunchedEffect(Unit) { runCheck(null, 0) }
-    Panel("重写检查", "REWRITE") {
+    Panel("重写检查", "REWRITE", TitleInk.Rules) {
         Reading("仅检查本配置已启用的模块，后者优先。离线未生效，不联网、不读取映射文件、不授权 MITM。启动本地端口后可在配置页审阅本次会话重写。")
         Text(if (pending) "正在检查…" else result, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Reading("单个 HTTP 或 HTTPS 网址，不含用户信息，最多 8192 字节。")
@@ -1303,7 +1312,7 @@ private class ModuleEditor(val index: Int?, val remote: Boolean)
                     return@Column
                 }
                 val remote = target?.remote == true || review?.remoteIndex != null
-                Panel(review?.title ?: if (remote) "远程模块" else "本地模块", if (remote) "REMOTE MODULE" else "LOCAL MODULES") {
+                Panel(review?.title ?: if (remote) "远程模块" else "本地模块", if (remote) "REMOTE MODULE" else "LOCAL MODULES", TitleInk.Rules) {
                     Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     Reading("离线候选只合成规则与主机映射。保存不启用脚本、重写或 MITM。")
                     if (review == null && target != null) {
@@ -1479,7 +1488,7 @@ private class ModuleEditor(val index: Int?, val remote: Boolean)
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionTitle("编辑源文本", "SOURCE")
+                SectionTitle("编辑源文本", "SOURCE", TitleInk.Subscriptions)
                 Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (inspector.canUndoField) {
@@ -1532,7 +1541,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
 }
 
 @Composable internal fun Diff(d: JSONObject) {
-    SectionTitle("导入前差异预览", "IMPORT DIFF")
+    SectionTitle("导入前差异预览", "IMPORT DIFF", TitleInk.Subscriptions)
     Reading("模式 ${d.field("old_mode")} → ${d.field("new_mode")}")
     for (change in settingChanges(d)) Reading(change)
     for (key in listOf("nodes", "groups")) {
@@ -1549,7 +1558,8 @@ internal fun settingChanges(diff: JSONObject): List<String> {
 
 @Composable private fun SnapshotSummary(s: JSONObject) {
     val traffic = s.getJSONObject("traffic"); val counts = s.getJSONObject("counts"); val takeover = s.getJSONObject("takeover")
-    Reading("↑ ${traffic.field("up_bps")} B/s    ↓ ${traffic.field("down_bps")} B/s")
+    Text(directionalReading("${traffic.field("up_bps")} B/s", "${traffic.field("down_bps")} B/s"),
+        style = MaterialTheme.typography.bodyMedium)
     val history = if (s.capabilities.trafficHistory) traffic.getJSONArray("history").objects() else emptyList()
     if (history.isNotEmpty()) {
         val peak = history.maxOf { maxOf(it.getLong("up_bps"), it.getLong("down_bps")) }
@@ -1581,7 +1591,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     val choice = edit.choice
     AlertDialog(onDismissRequest = inspector::dismissSelection,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { SectionTitle(if (choice == null) "清除本订阅的选择？" else "保存当前成员？", "POLICY GROUPS") },
+        title = { SectionTitle(if (choice == null) "清除本订阅的选择？" else "保存当前成员？", "POLICY GROUPS", TitleInk.Policies) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (choice == null) {
@@ -1630,7 +1640,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
     LaunchedEffect(source, vpn.phase) { inspector.refreshSelections() }
     val saved = inspector.selections?.takeIf { it.profile === source }
     val modes: @Composable () -> Unit = {
-        Panel("路由模式", "ROUTING MODE") {
+        Panel("路由模式", "ROUTING MODE", TitleInk.Policies) {
             if (vpn.snapshot != null) {
                 Reading("临时切换 / 仅本次连接")
                 Segments(modeNames, routingModes.indexOf(vpn.liveMode), enabled = !inspector.busy && vpn.phase == Phase.Live) {
@@ -1701,7 +1711,7 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
         }.sortedByDescending { it.optLong("started_unix_ms") }
     }
     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-        leadingIcon = { Text("//", style = EyebrowStyle) }, placeholder = { Text("搜索地址、规则或出口") })
+        leadingIcon = { Text("//", style = EyebrowStyle, color = TitleInk.Requests.color) }, placeholder = { Text("搜索地址、规则或出口") })
     Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Destination.entries.forEach { option ->
             val count = if (option == Destination.All) connections.size else connections.count { it.destination() == option }
@@ -1712,7 +1722,7 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
     if (capture != null && !capture.enabled) key(capture.session) { RequestPanel(capture, rule) }
     vpn.observed?.let { trace ->
         if (rule == null || connections.any { trace.startsWith("Connection #${it.field("id")}\n") }) {
-            Panel("最近观测的链路 · Observed trace") { Reading(trace) }
+            Panel("最近观测的链路 · Observed trace", ink = TitleInk.Trace) { Reading(trace) }
         }
     }
     var shown = 0
@@ -1736,7 +1746,7 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
 @Composable private fun ConnectionRow(c: JSONObject, chain: List<String>, command: (Command) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val data = (if (c.destination() == Destination.Reject) Series.Slate else policySeries(chain.lastOrNull())).color
-    val host = c.optString("host").ifBlank { c.field("destination_ip") }
+    val host = (c.opt("host") as? String)?.takeIf { it.isNotBlank() } ?: c.field("destination_ip")
     val start = c.countValue("started_unix_ms")
     val time = remember(start) { start?.let { requestTime.format(localTime(it)) } }
     Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "查看链路") { command(Command.Trace(c.getLong("id"))) }
@@ -1752,9 +1762,9 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
             Text(c.field("network"), Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
             Text("下行 ${c.countValue("download")?.let(::byteLabel) ?: "未采样"}", fontSize = 12.sp)
         }
-        val address = "$host:${c.field("destination_port")}"
+        val address = (if (':' in host && !host.startsWith('[')) "[$host]" else host) + ":${c.field("destination_port")}"
         Text(address, Modifier.clearAndSetSemantics { contentDescription = "查看链路 / $address" },
-            fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            color = TitleInk.Requests.color, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         Text(c.field("rule"), fontSize = 12.sp, color = colors.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Spacer(Modifier.size(9.dp).background(data))
@@ -1774,13 +1784,13 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
         if (exit == null) SeriesTag(Series.Slate, "出口未确认") else {
             SeriesTag(regionSeries(exit.opt("country_code") as? String), "实测出口 ${exit.field("country_code")} │ ${exit.field("exit_ip")} │ ASN ${exit.field("asn")}")
         }
-        Text("连接 #${c.field("id")} / ↑ ${c.field("upload_bps")} B/s / ↓ ${c.field("download_bps")} B/s",
-            fontSize = 12.sp, color = colors.onSurfaceVariant)
+        Text(directionalReading("${c.field("upload_bps")} B/s", "${c.field("download_bps")} B/s",
+            prefix = "连接 #${c.field("id")} / ", separator = " / "), fontSize = 12.sp, color = colors.onSurfaceVariant)
     }
 }
 
 @Composable private fun Estimate(inspector: ProfileInspector) {
-    Panel("离线路由模拟", "OFFLINE ROUTE SIMULATION") {
+    Panel("离线路由模拟", "OFFLINE ROUTE SIMULATION", TitleInk.Trace) {
         var target by remember { mutableStateOf("") }; var port by remember { mutableStateOf("") }; var udp by remember { mutableStateOf(false) }
         OutlinedTextField(target, { target = it }, Modifier.fillMaxWidth(), label = { Text("域名或 IP") }, singleLine = true)
         OutlinedTextField(port, { port = it }, Modifier.fillMaxWidth(), label = { Text("端口（可选）") }, singleLine = true)

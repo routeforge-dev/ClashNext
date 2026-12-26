@@ -100,7 +100,8 @@ private enum class NodeFilter(val label: String) { All("全部"), Timeout("超�
                 if (leaf != name) Text("› $leaf", fontSize = 12.sp, lineHeight = 16.sp)
                 if (grid) Text("EWMA ${node.successRate()}", fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
             }
-            Text(latency, style = FigureStyle.copy(fontSize = 17.sp))
+            Text(latency, style = if (latency.endsWith(" ms")) FigureStyle.copy(fontSize = 17.sp)
+                else MaterialTheme.typography.titleMedium)
             if (!grid && node != null) NodeFacts(node, sample)
         }
     }
@@ -176,7 +177,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                 TextButton(onClick = { showMode = !showMode }, modifier = Modifier.weight(1f)) {
                     Text("路由模式 · ${vpn.liveMode ?: "未采样"}", fontSize = 13.sp)
                 }
-            } else Text("节点观测 / ${nodes?.length() ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp)
+            } else Text("节点观测 / ${nodes?.length() ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp, color = TitleInk.Nodes.color)
             LayoutSwitch(grid, setGrid)
         }
         BoxWithConstraints(Modifier.weight(1f)) {
@@ -239,7 +240,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
         }
     }
     val selected = detail?.let { nodes?.optJSONObject(it) }
-    if (selected != null) AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected.field("name")) },
+    if (selected != null) AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected.field("name"), color = TitleInk.Nodes.color) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             NodeDetails(selected, sample)
         } }, confirmButton = { Action("关闭") { detail = null } })
@@ -254,8 +255,8 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Spacer(Modifier.width(4.dp).height(36.dp).background(policySeries(name).color))
         Column(Modifier.weight(1f)) {
-            Text("${group.field("kind").uppercase()} / ${if (manual) "手选" else "自动"} / ${members.length()}",
-                style = EyebrowStyle, color = colors.onSurfaceVariant)
+            PairedLabel(group.field("kind").uppercase(), if (manual) "手选" else "自动", TitleInk.Policies,
+                suffix = " / ${members.length()}")
             Text(name, if (manual) Modifier.clearAndSetSemantics { contentDescription = "切换 $name 的成员" } else Modifier,
                 fontWeight = FontWeight.Bold)
         }
@@ -344,7 +345,7 @@ private class RuleRanking(hits: JSONObject, targets: JSONObject?) {
     val maxHits = ranking?.leaders?.firstOrNull()?.second ?: 0L
     val size = total?.toInt() ?: 0
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("规则总数 / ${total ?: "未采样"}", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+        Text("规则总数 / ${total ?: "未采样"}", Modifier.weight(1f), color = TitleInk.Rules.color, fontWeight = FontWeight.Bold)
         Pill("本地配置", small = true, onClick = openProfile)
     }
     if (size > FIELD_PAGE_SIZE) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -374,7 +375,7 @@ private class RuleRanking(hits: JSONObject, targets: JSONObject?) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("No.${index + 1}", style = EyebrowStyle)
+                Text("No.${index + 1}", style = EyebrowStyle, color = TitleInk.Rules.color)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (label != null) Text(label, style = MaterialTheme.typography.bodyMedium)
                     Reading("命中 ${count ?: "未采样"}")

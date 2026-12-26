@@ -98,7 +98,7 @@ internal fun JSONObject.traceSummary(): String = buildList {
 internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject,
     val sampleOnly: Boolean = false, val managedRevision: String? = null, val sourceId: String? = null,
     val managedSourceId: String? = if (managedRevision != null) sourceId else null,
-    val moduleBase: ByteArray? = null)
+    val moduleBase: ByteArray? = null, val documentName: String? = null)
 internal class SelectionEdit(val before: SelectionSnapshot, val choice: Command.Select?, val session: Session?)
 private class InputFailure(val feedback: String) : Exception()
 internal const val LIMIT = 8 * 1024 * 1024
@@ -255,7 +255,8 @@ internal fun editedProfile(old: Profile, source: String): Pair<Profile, JSONObje
     require(bytes.size <= EDIT_LIMIT && !bytes.contentEquals(old.bytes))
     val counts = NativeProfile.inspect(old.format, bytes).contract(1, "offline_profile").getJSONObject("counts")
     val diff = NativeProfile.diff(old.format, old.bytes, old.format, bytes).contract(2, "offline_profile")
-    return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision, old.sourceId, old.managedSourceId) to diff
+    return Profile(old.format, bytes, counts, old.sampleOnly, old.managedRevision, old.sourceId, old.managedSourceId,
+        documentName = old.documentName) to diff
 }
 
 internal val httpsHost = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}")
@@ -838,10 +839,13 @@ internal class ProfileInspector internal constructor(application: Application, p
                 output.toByteArray()
             } ?: throw InputFailure("Document could not be opened.")
             if (bytes.isEmpty()) throw InputFailure("Document is empty.")
-            val extension = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                if (it.moveToFirst()) it.getString(0)?.substringAfterLast('.')?.lowercase() else null
+            // Keep only the picker basename in memory. Never show the document URI or a query string.
+            val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
             }
-            val format = when (extension) {
+            val displayName = fileName?.substringBefore('?')?.substringBefore('#')?.substringAfterLast('/')?.substringAfterLast('\\')
+                ?.trim()?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
+            val format = when (fileName?.substringAfterLast('.')?.lowercase()) {
                 "json" -> 2
                 "conf" -> 1
                 else -> 0
@@ -851,7 +855,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                 android.provider.DocumentsContract.buildDocumentUri(checkNotNull(uri.authority),
                     android.provider.DocumentsContract.getDocumentId(uri))
             } else uri
-            Profile(format, bytes, counts, sourceId = sourceDigest("document", document.toString())) to old?.let {
+            Profile(format, bytes, counts, sourceId = sourceDigest("document", document.toString()), documentName = displayName) to old?.let {
                 NativeProfile.diff(it.format, it.bytes, format, bytes).contract(2, "offline_profile")
             }
         }
@@ -1224,7 +1228,7 @@ internal class ProfileInspector internal constructor(application: Application, p
                     val counts = NativeProfile.inspect(0, bytes).contract(1, "offline_profile").getJSONObject("counts")
                     val diff = NativeProfile.diff(0, source.bytes, 0, bytes).contract(2, "offline_profile")
                     Profile(0, bytes, counts, false, source.managedRevision, source.sourceId, source.managedSourceId,
-                        source.moduleBase ?: source.bytes) to diff
+                        source.moduleBase ?: source.bytes, documentName = source.documentName) to diff
                 }
                 if (connectableProfileIgnoringBusy() !== source) throw SettingsConflict()
                 closeModules()

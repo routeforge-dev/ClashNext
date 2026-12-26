@@ -16,7 +16,7 @@
             android:layout_weight="1" android:orientation="vertical" android:importantForAccessibility="yes"
             android:focusable="true" android:foreground="@drawable/widget_focus" android:accessibilityLiveRegion="polite">
             <TextView style="@style/WidgetLine" android:layout_weight="2" android:text="// CLASHNEXT"
-                android:textColor="@color/widget_quiet" android:fontFamily="@font/saira" android:letterSpacing="0.1"
+                android:textColor="@color/widget_download" android:fontFamily="@font/saira" android:letterSpacing="0.1"
                 android:fontVariationSettings="'wght' 600, 'wdth' 125"
                 android:autoSizeMinTextSize="9dp" android:autoSizeMaxTextSize="12sp" />
             <TextView android:id="@+id/widget_state" style="@style/WidgetLine" android:layout_weight="3"
@@ -26,6 +26,7 @@
             android:layout_marginStart="4dp" android:background="@drawable/widget_switch" android:backgroundTint="@null"
             android:foreground="@drawable/widget_focus" android:stateListAnimator="@null" android:elevation="0dp"
             android:textColor="#161616" android:textStyle="bold" android:gravity="center" android:focusable="true"
+            android:fontFamily="@font/hytangmeiren55w"
             android:paddingLeft="22dp" android:paddingRight="32dp" android:paddingVertical="4dp" android:enabled="false"
             android:includeFontPadding="false" android:maxLines="1" android:ellipsize="end"
             android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12dp"

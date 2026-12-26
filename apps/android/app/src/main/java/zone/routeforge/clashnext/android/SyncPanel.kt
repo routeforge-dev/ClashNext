@@ -59,7 +59,7 @@ import org.json.JSONObject
                 val scroll = rememberScrollState()
                 LaunchedEffect(session.message) { if (session.message.isNotEmpty()) scroll.scrollTo(0) }
                 Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)) {
-                    Panel(title, "PROFILE SYNC") {
+                    Panel(title, "PROFILE SYNC", TitleInk.Subscriptions) {
                         if (session.message.isNotEmpty() && (review == null || inspector.busy)) {
                             Text(session.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }

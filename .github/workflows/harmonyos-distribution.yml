@@ -82,6 +82,7 @@ jobs:
         run: |
           project="$RUNNER_TEMP/harmony-stage"
           cp -R apps/harmonyos "$project"
+          install -D -m 0644 apps/shared/fonts/HYTangMeiRen55W.ttf "$project/entry/src/main/resources/rawfile/HYTangMeiRen55W.ttf"
           install -D -m 0644 "$RUNNER_TEMP/libclashnext.so" "$project/entry/libs/arm64-v8a/libclashnext.so"
           cd "$project"
           # Package the verified prebuilt .so and retain its bytes. The source profile remains CMake-based.

@@ -1,6 +1,7 @@
 // HarmonyOS owns the form frame, placement, focus and VPN consent. The only
 // messages from this view are a readback and a route to the app's policy tab.
 const storage: LocalStorage = new LocalStorage();
+// API 12 ArkTS forms only support HarmonyOS Sans. They do not share the page's font registry.
 
 @Entry(storage)
 @Component
@@ -60,8 +61,8 @@ struct ConnectionCard {
           .accessibilityText('系统 VPN，' + this.status())
         Text(this.awaitingRead() && !this.timedOut ? '刷新中' :
           this.validUntil && this.status() !== '采样已过期' ? 'VPN / ' + this.stamp : '// CLASHNEXT')
-          .fontFamily('Saira').letterSpacing(0.5).minFontSize('9vp').maxFontSize(11)
-          .fontColor($r('app.color.command_muted')).maxLines(1).width('100%').layoutWeight(2)
+          .letterSpacing(0.5).minFontSize('9vp').maxFontSize(11)
+          .fontColor($r('app.color.command_down')).maxLines(1).width('100%').layoutWeight(2)
       }.layoutWeight(1).height('100%').padding({ top: 3, bottom: 4 })
       Button({ type: ButtonType.Normal }) {
         Text(this.refreshLabel()).minFontSize('11vp').maxFontSize(13).maxLines(1).textAlign(TextAlign.Center)
@@ -88,9 +89,9 @@ struct ConnectionCard {
     Stack({ alignContent: Alignment.End }) {
       Image($r('app.media.card_hatch')).width('28%').height('100%').objectFit(ImageFit.Fill).accessibilityLevel('no')
       Row({ space: 2 }) {
-        Row().width(4).height('55%').backgroundColor(value() === '未采样' ? $r('app.color.outline') : color)
-        Text(arrow + value()).layoutWeight(1).minFontSize('9vp').maxFontSize(12).maxLines(1)
-          .fontFamily('Saira').fontWeight(FontWeight.Bold).fontColor($r('app.color.command_text'))
+        Text(arrow).fontSize('12vp').fontWeight(FontWeight.Bold).fontColor(color)
+        Text(value()).layoutWeight(1).minFontSize('9vp').maxFontSize(12).maxLines(1)
+          .fontWeight(FontWeight.Bold).fontColor(value() === '未采样' ? $r('app.color.command_text') : color)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
       }.width('100%').height('100%').padding({ left: 4, right: 3 })
     }.height('100%').layoutWeight(1).backgroundColor($r('app.color.graphite')).borderRadius(32).clip(true)
@@ -109,12 +110,15 @@ struct ConnectionCard {
           .fontColor($r('app.color.ink')).minFontSize('10vp').maxFontSize(13).layoutWeight(1).maxLines(2)
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.surface'))
     } else if (this.status() === '已连接') {
-      Text('运行策略 ' + this.policy).minFontSize('10vp').maxFontSize(13).fontColor($r('app.color.ink'))
-        .width('100%').layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text() {
+        Span('运行策略 ').fontColor($r('app.color.policies_text')).fontWeight(FontWeight.Bold)
+        Span(this.policy).fontColor($r('app.color.ink'))
+      }.minFontSize('10vp').maxFontSize(13).width('100%').layoutWeight(1).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
         .accessibilityText('运行策略 ' + this.policy)
       Row({ space: 3 }) {
-        this.rate('↑', '上传', () => this.up, $r('app.color.proxy_series'))
-        this.rate('↓', '下载', () => this.down, $r('app.color.request_series'))
+        this.rate('↑', '上传', () => this.up, $r('app.color.command_up'))
+        this.rate('↓', '下载', () => this.down, $r('app.color.command_down'))
       }.width('100%').layoutWeight(1)
     } else {
       Text(this.status() === '正在连接' ? '等待系统 VPN 确认' : this.status() === '正在断开' ? '等待系统 VPN 释放' :
@@ -152,15 +156,15 @@ struct ConnectionCard {
   }
 
   @Builder
-  metric(label: string, value: () => string, color: Resource) {
+  metric(label: string, value: () => string, ink: Resource, stripe: Resource) {
     Column() {
       Text(label).width('100%').layoutWeight(2).maxLines(1).minFontSize('9vp').maxFontSize(12)
-        .fontWeight(FontWeight.Medium).fontColor($r('app.color.secondary'))
+        .fontWeight(FontWeight.Bold).fontColor(ink)
       Text(value()).width('100%').layoutWeight(3).maxLines(1).minFontSize('10vp').maxFontSize(value() === '未采样' ? 13 : 20)
-        .fontFamily('Saira').fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        .fontWeight(FontWeight.Bold).fontColor(value() === '未采样' ? $r('app.color.secondary') : $r('app.color.ink'))
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }.layoutWeight(1).height('100%').backgroundColor($r('app.color.surface')).padding(5)
-      .border({ width: { bottom: 3 }, color: value() === '未采样' ? $r('app.color.edge') : color })
+      .border({ width: { bottom: 3 }, color: stripe })
       .accessibilityGroup(true).accessibilityText(label + '，' + value())
   }
 
@@ -176,12 +180,12 @@ struct ConnectionCard {
       if (this.wide) {
         Column({ space: 6 }) {
           Row({ space: 6 }) {
-            this.metric('策略组', () => this.reading(this.groupCount), $r('app.color.proxy_series'))
-            this.metric('活动请求', () => this.reading(this.activeCount), $r('app.color.request_series'))
+            this.metric('策略组', () => this.reading(this.groupCount), $r('app.color.policies_text'), $r('app.color.proxy_series'))
+            this.metric('活动请求', () => this.reading(this.activeCount), $r('app.color.requests_text'), $r('app.color.request_series'))
           }.width('100%').layoutWeight(1)
           Row({ space: 6 }) {
-            this.metric('规则', () => this.reading(this.ruleCount), $r('app.color.direct_series'))
-            this.metric('节点', () => this.reading(this.nodeCount), $r('app.color.node_series'))
+            this.metric('规则', () => this.reading(this.ruleCount), $r('app.color.rules_text'), $r('app.color.direct_series'))
+            this.metric('节点', () => this.reading(this.nodeCount), $r('app.color.nodes_text'), $r('app.color.node_series'))
           }.width('100%').layoutWeight(1)
         }.height('100%').layoutWeight(1).padding({ top: 6, right: 7, bottom: 6 })
       }

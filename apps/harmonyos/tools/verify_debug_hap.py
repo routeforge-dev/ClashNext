@@ -13,6 +13,8 @@ from zipfile import ZipFile
 
 BUNDLE = 'zone.routeforge.clashnext'
 NATIVE = 'libs/arm64-v8a/libclashnext.so'
+ROOT = Path(__file__).resolve().parents[1]
+FONTS = (ROOT.parent / 'shared/fonts/HYTangMeiRen55W.ttf', ROOT / 'entry/src/main/resources/rawfile/Saira.ttf')
 
 
 def require(condition, message):
@@ -43,12 +45,24 @@ def check_profile(profile_path, signer_path):
             'The HAP signer differs from the profile development certificate')
 
 
+def digest_stream(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def check_package(hap_path, native_sha256):
     with ZipFile(hap_path) as hap:
         names = hap.namelist()
         require(len(names) == len(set(names)) and hap.testzip() is None, 'Invalid HAP archive')
         for name in ('module.json', 'ets/modules.abc', 'resources.index', NATIVE):
             require(name in names and hap.getinfo(name).file_size > 0, f'Missing HAP content: {name}')
+        for source in FONTS:
+            name = 'resources/rawfile/' + source.name
+            require(name in names and hap.getinfo(name).file_size > 0, f'Missing HAP font: {name}')
+            with source.open('rb') as original, hap.open(name) as packaged:
+                require(digest_stream(original) == digest_stream(packaged), f'Unexpected HAP font: {name}')
         manifest = json.loads(hap.read('module.json'))
         app, module = manifest['app'], manifest['module']
         require(app['bundleName'] == BUNDLE and app.get('debug') is True,
@@ -58,8 +72,9 @@ def check_package(hap_path, native_sha256):
                 'Expected an installable entry module')
         require(all(name.startswith('libs/arm64-v8a/') for name in names
                     if name.startswith('libs/') and not name.endswith('/')), 'Unexpected native ABI in the HAP')
-        require(hashlib.sha256(hap.read(NATIVE)).hexdigest() == native_sha256,
-                'The packaged libclashnext.so differs from the verified same-commit ARM64 artifact')
+        with hap.open(NATIVE) as native:
+            require(digest_stream(native) == native_sha256,
+                    'The packaged libclashnext.so differs from the verified same-commit ARM64 artifact')
 
 
 def write_proof(hap_path):
@@ -67,11 +82,8 @@ def write_proof(hap_path):
     require(re.fullmatch(r'[a-f0-9]{40}', commit)
             and all(re.fullmatch(r'[1-9][0-9]*', value) for value in (run, attempt)),
             'Invalid GitHub Actions provenance')
-    digest = hashlib.sha256()
     with hap_path.open('rb') as hap:
-        for chunk in iter(lambda: hap.read(1024 * 1024), b''):
-            digest.update(chunk)
-    sha256 = digest.hexdigest()
+        sha256 = digest_stream(hap)
     hap_path.with_name('SHA256SUMS').write_text(f'{sha256}  {hap_path.name}\n')
     proof = {'commit': commit, 'run': run, 'attempt': attempt, 'sha256': sha256}
     hap_path.with_name('hap-proof.json').write_text(json.dumps(proof, indent=2) + '\n')
