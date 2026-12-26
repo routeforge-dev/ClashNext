@@ -15,7 +15,7 @@ import tempfile
 import time
 
 
-POLICIES = ['流媒体', '节点选择', '直连', 'Apple', 'AI 服务', '漏网之鱼', '自动选择', 'Office']
+POLICIES = ['流媒体', '节点选择', '直连', 'Apple', 'AI 服务', '漏网之鱼', '自动选择', 'Office-3']
 PALETTES = {
     'light': '1a9a9f d2367a d9701a 3e7bfa 2e9e68 8457f0 a88540 6e7a88',
     'dark': '2ec4c9 e64a8c ff8a2a 5a8cff 5bd69a 9b6bff c9a86a 7d8a99',
@@ -120,7 +120,7 @@ def exercise(binary, out, theme):
             # groups. Visit DNS between the ledgers so no previous frame can pass.
             capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
                     and sum(n > 40 for n in p) >= 4, 180)
-            capture(window, out, theme, 'dns-matrix', lambda p: p[3] < 30 and sum(n >= 40 for n in p) == 7, 309)
+            capture(window, out, theme, 'dns-matrix', lambda p: p[5] < 30 and sum(n >= 40 for n in p) == 7, 309)
             # Every policy must have a nonempty hit bar, not just a legend key.
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
         finally:

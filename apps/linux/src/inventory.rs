@@ -152,7 +152,7 @@ impl Dashboard {
             caption(format!("握手 RTT  {}", ms(selected.handshake_rtt_ms))),
             caption(format!("EWMA RTT  {}", ms(selected.ewma_rtt_ms))),
             reliability_label(selected),
-            caption(if selected.last_sample_unix_ms.is_some() {
+            caption(if selected.success_count != 0 || selected.failure_count != 0 {
                 format!("成功 {} │ 失败 {}", selected.success_count, selected.failure_count)
             } else { "连接样本未采样".into() }),
             record(caption(exit_label(selected, self.sample.sampled_unix_ms))),

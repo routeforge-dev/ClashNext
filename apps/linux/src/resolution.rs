@@ -9,7 +9,7 @@ const ROUTES: [(&str, &str, usize); 3] = [
 ];
 const RESULTS: [(&str, &str, usize); 6] = [
     ("fake_ip", "Fake IP", 1), ("cache", "缓存", 0), ("upstream", "上游", 6),
-    ("local", "本地", 5), ("blocked", "规则拦截", 7), ("failed", "失败", 2),
+    ("local", "本地", series::STEEL), ("blocked", "规则拦截", 7), ("failed", "失败", 2),
 ];
 
 type Counters = BTreeMap<String, BTreeMap<String, u64>>;
