@@ -7,6 +7,7 @@ pub mod module_library;
 pub mod runtime_config;
 #[cfg(feature = "subscription-fetch")]
 pub mod providers;
+pub mod series;
 pub mod v2;
 pub use v2::*;
 

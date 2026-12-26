@@ -910,6 +910,16 @@ impl Breakdown {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn series(self, label: &str, country: Option<&str>) -> usize {
+        use cn_client::series;
+        match self {
+            Self::Policy => series::policy(label),
+            Self::Node if label == "DIRECT" => series::SAND,
+            Self::Node | Self::Exit => country.map_or(series::SLATE, series::region),
+        }
+    }
+
     pub(crate) fn rows(self, daily: &DailyTraffic) -> Vec<(&str, u128, Option<&str>)> {
         let mut sums = BTreeMap::new();
         for r in &daily.routes {
@@ -1215,7 +1225,8 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     };
 
     let mut buf = String::new();
-    buf.push_str(&format!("Route Trace {badge}\n"));
+    let theme = CliTheme::detect();
+    buf.push_str(&format!("{} {badge}\n", theme.label(TitleInk::Trace, "Route Trace")));
     buf.push_str(&format!("  {:<16} {}\n", "Origin:", origin));
     if let Some(pid) = doc["profile_id"].as_str() {
         let short = &pid[..12.min(pid.len())];
@@ -1250,7 +1261,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     if let Some(rip) = dns["resolved_ip"].as_str() {
         dns_desc.push_str(&format!(" (ip={rip})"));
     }
-    buf.push_str(&format!("  {:<16} {dns_desc}\n", "DNS Step:"));
+    buf.push_str(&format!("  {:<16} {dns_desc}\n", theme.label(TitleInk::Dns, "DNS Step:")));
 
     let rule = &doc["rule_step"];
     let rule_status = rule["status"].as_str().unwrap_or("-");
@@ -1274,7 +1285,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
         ),
         other => other.to_owned(),
     };
-    buf.push_str(&format!("  {:<16} {rule_desc}\n", "Rule Step:"));
+    buf.push_str(&format!("  {:<16} {rule_desc}\n", theme.label(TitleInk::Rules, "Rule Step:")));
     if let Some(steps) = rule["sub_rules"].as_array() {
         for step in steps.iter().filter_map(Value::as_str) {
             buf.push_str(&format!("    Sub-rule: {step}\n"));
@@ -1330,6 +1341,8 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
                     extras.push(proto.to_owned());
                     if let Some(healthy) = h["healthy"].as_bool() {
                         extras.push(if healthy { "healthy" } else { "unhealthy" }.to_owned());
+                    } else if origin == "live_runtime" {
+                        extras.push(UNSAMPLED.to_owned());
                     }
                     if let Some(rtt) = h["rtt_ms"].as_u64() {
                         extras.push(format!("rtt={rtt}ms"));
@@ -2022,29 +2035,50 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
         })));
     }
 
+    let theme = CliTheme::detect();
+    let nodes = snap["nodes"].as_object();
+    let width = |s: &str| {
+        #[cfg(not(target_os = "ios"))]
+        { ratatui::text::Span::raw(s).width() }
+        #[cfg(target_os = "ios")]
+        { s.chars().count() }
+    };
+    // Keep full names but bound the padding a single long profile name adds to every row.
+    let name_cols = nodes.into_iter().flat_map(|m| m.keys()).map(|s| width(s)).max().unwrap_or(0).clamp(18, 48);
     let mut buf = String::new();
     buf.push_str(&format!(
-        "{:<18} {:<10} {:<8} {:<9} {:<10} {:<9} {:<9} {:<18} {:<9} {}\n",
-        "NODE",
-        "PROTO",
-        "HEALTH",
-        "HS_RTT",
-        "PROBE_RTT",
-        "EWMA_RTT",
-        "OK/FAIL",
-        "LAST_ERR",
-        "AGE",
-        "SUCCESS_EWMA  DISCONNECTS  EXIT_STATUS  EXIT_IP / ASN"
+        "{:<name_cols$} {:<10} {:<8} {:<9} {:<10} {:<9} {:<9} {:<18} {:<9} {}\n",
+        theme.label(TitleInk::Nodes, "NODE"),
+        theme.label(TitleInk::Policies, "PROTO"),
+        theme.label(TitleInk::Nodes, "HEALTH"),
+        theme.label(TitleInk::Nodes, "HS_RTT"),
+        theme.label(TitleInk::Nodes, "PROBE_RTT"),
+        theme.label(TitleInk::Nodes, "EWMA_RTT"),
+        theme.label(TitleInk::Diagnostics, "OK/FAIL"),
+        theme.label(TitleInk::Diagnostics, "LAST_ERR"),
+        theme.label(TitleInk::Diagnostics, "AGE"),
+        theme.label(TitleInk::Trace, "SUCCESS_EWMA  DISCONNECTS  EXIT_STATUS  EXIT_IP / ASN")
     ));
 
-    if let Some(nodes_map) = snap["nodes"].as_object() {
+    // Rust format widths count Unicode scalars rather than terminal cells.
+    let pad = |value: &str, cells: usize| value.chars().count() + cells.saturating_sub(width(value));
+    if let Some(nodes_map) = nodes {
         for (name, n) in nodes_map {
             let proto = n["protocol"].as_str().unwrap_or("-");
-            let health = if n["healthy"] == true { "up" } else { "down" };
+            let ok = n["success_count"].as_u64();
+            let fail = n["failure_count"].as_u64();
+            let rtt = n["probe_rtt_ms"].as_u64().or_else(|| n["last_rtt_ms"].as_u64());
+            let health = match n["healthy"].as_bool().and_then(|flag| {
+                cn_client::observed_node_health(flag, rtt, ok.unwrap_or(0), fail.unwrap_or(0))
+            }) {
+                Some(true) => "up",
+                Some(false) => "down",
+                None => UNSAMPLED,
+            };
             let hs = opt_ms(&n["handshake_rtt_ms"]);
             let probe = opt_ms(&n["probe_rtt_ms"]);
             let ewma = opt_ms(&n["ewma_rtt_ms"]);
-            let ok_fail = match (n["success_count"].as_u64(), n["failure_count"].as_u64()) {
+            let ok_fail = match (ok, fail) {
                 (Some(ok), Some(fail)) if ok > 0 || fail > 0 => format!("{ok}/{fail}"),
                 _ => UNSAMPLED.into(),
             };
@@ -2076,9 +2110,9 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
             };
 
             buf.push_str(&format!(
-                "{:<18} {:<10} {:<8} {:<9} {:<10} {:<9} {:<9} {:<18} {:<9} {}\n",
-                name, proto, health, hs, probe, ewma, ok_fail, last_err, age,
-                format_args!("{success:<13} {drops:<12} {verification}  {exit_desc}")
+                "{name:<nw$} {proto:<10} {health:<hw$} {hs:<9} {probe:<10} {ewma:<9} {ok_fail:<ow$} {last_err:<18} {age:<9} {success:<sw$} {drops:<dw$} {verification}  {exit_desc}\n",
+                nw = pad(name, name_cols), hw = pad(health, 8), ow = pad(&ok_fail, 9),
+                sw = pad(&success, 13), dw = pad(&drops, 12),
             ));
         }
     }
@@ -2493,9 +2527,8 @@ pub(crate) fn run_traffic(args: TrafficArgs) -> Result<Option<Value>, String> {
                 for (label, n, _country) in by.rows(&d) {
                     #[cfg(not(target_os = "ios"))]
                     if let Some(p) = &theme.palette {
-                        use crate::tui::terminal_ui::series;
                         use crossterm::style::Stylize;
-                        let index = series::breakdown(by, label, _country);
+                        let index = by.series(label, _country);
                         buf.push_str(&format!(" {}", "▪".with(p.data[index])));
                     }
                     buf.push_str(&format!("  {}  {}  {label}\n", share(n, total), format_total(n)));

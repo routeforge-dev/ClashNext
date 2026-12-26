@@ -336,6 +336,16 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     let ctrl_str = ready["control"].as_str().unwrap().to_owned();
     let http_str = format!("http://{}", ready["http_controller"].as_str().unwrap());
 
+    // Initially routable does not mean measured. A route lookup isn't a probe.
+    let before = run_cn_json(&["trace", "stream.corp.test", "--control", &ctrl_str, "--json"]);
+    let chain = before["outbound_chain"].as_array().unwrap();
+    assert_eq!(chain.len(), 2);
+    assert!(chain.iter().all(|hop| hop.get("healthy") == Some(&Value::Null)));
+    let readings = || String::from_utf8(run_cn(&["nodes", "--control", &ctrl_str]).stdout).unwrap();
+    let nodes = readings();
+    assert!(!nodes.contains('\x1b'));
+    assert_eq!(nodes.lines().skip(1).filter(|line| line.split_whitespace().nth(2) == Some("未采样")).count(), 2);
+
     // 4. `cn latency` with `--exit-url` against the live daemon, recording 4-metric health into `cn nodes`!
     let probe_url = format!("http://{origin_addr}/generate_204");
     let exit_url = format!("http://{origin_addr}/exit-json");
@@ -400,6 +410,9 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     // A successful active probe is not a sample of passive connection health.
     assert!(s2_node["success_ewma_ppm"].is_null());
     assert!(s2_node["disconnect_count"].is_null());
+    let measured = readings();
+    let row = measured.lines().find(|row| row.starts_with("s2-chained")).unwrap();
+    assert_eq!(row.split_whitespace().nth(2), Some("up"));
 
     // 5. Open a live SOCKS5 stream through `proxy_addr` -> `Main` -> `s2-chained` (via `s1-entry`) -> `origin_addr`
     let mut held = TcpStream::connect_timeout(&proxy_addr, WAIT).unwrap();

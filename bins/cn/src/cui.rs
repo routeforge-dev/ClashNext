@@ -35,9 +35,9 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
     use crate::live_cli::{block_on_cli, exit_state, optional_count, success_rate, write_stdout, LiveClient};
-    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, series, truncate_to_cols, Sample};
+    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
-    use cn_client::{GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
+    use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, MoveToColumn, MoveUp, Show},
         event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -276,7 +276,11 @@ mod imp {
     }
 
     fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> (String, String) {
-        let health = if node.healthy { "UP" } else { "DOWN" };
+        let health = match node.observed_health() {
+            Some(true) => "UP",
+            Some(false) => "DOWN",
+            None => MISSING,
+        };
         let hs = format_opt_ms(node.handshake_rtt_ms);
         let probe = format_opt_ms(node.probe_rtt_ms);
         let ewma = format_opt_ms(node.ewma_rtt_ms);
