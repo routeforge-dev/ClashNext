@@ -1,5 +1,12 @@
 import SwiftUI
 
+private extension TrafficRoute {
+    var policyLabel: String {
+        guard let policy, !policy.isEmpty else { return "其他" }
+        return policy
+    }
+}
+
 // app.js ringSpec: sum measured daily buckets, never reassign bytes when a
 // node changes its exit or a connection disappears from the live table.
 struct DailyBreakdown {
@@ -40,10 +47,9 @@ struct DailyBreakdown {
             let bytes = Double(bucket.uploaded) + Double(bucket.downloaded)
             guard bytes > 0 else { continue }
             let node = bucket.node ?? "其他"
-            let policy = bucket.policy ?? "其他"
-            let region = bucket.country_code ?? Self.unknown
+            let region = bucket.country_code?.uppercased() ?? Self.unknown
             regions[region, default: 0] += bytes
-            routes[policy, default: 0] += bytes
+            routes[bucket.policyLabel, default: 0] += bytes
             usage[node, default: 0] += bytes
             sum += bytes
         }
@@ -224,7 +230,7 @@ struct DesktopTraffic: View {
                                     Text(route.node ?? "其他").bold()
                                     Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(InstrumentType.text(.caption))
                                 }
-                                Spacer(); RoutingSwatch(name: route.policy ?? "其他")
+                                Spacer(); RoutingSwatch(name: route.policyLabel)
                                 Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).monospacedDigit()
                             }
                         }
@@ -253,8 +259,7 @@ struct DesktopPolicyDistribution: View {
                 InstrumentRule()
                 Button(action: open) {
                     HStack {
-                        Rectangle().fill(palette.series(DailyBreakdown.color(slice.id, region: false))).frame(width: 10, height: 10)
-                        Text(slice.id); Spacer(); Text(slice.amount).bold(); Text(slice.percent)
+                        RoutingSwatch(name: slice.id); Spacer(); Text(slice.amount).bold(); Text(slice.percent)
                     }.monospacedDigit().padding(.vertical, 6).contentShape(Rectangle())
                 }.buttonStyle(.plain).focused($focused, equals: slice.id)
                     .onHover { over in highlight = over ? slice.id : nil }

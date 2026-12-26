@@ -1,0 +1,110 @@
+import XCTest
+@testable import ClashNext_iOS
+
+final class RoutingPresentationTests: XCTestCase {
+    private func node(_ name: String, protocolName: String = "ss", healthy: Bool = true,
+                      handshake: UInt64? = nil, probe: UInt64? = nil, lastRTT: UInt64? = nil,
+                      success: UInt64 = 0, failure: UInt64 = 0, ppm: UInt32? = nil,
+                      sampledAt: UInt64? = nil, exit: ExitObservationV2? = nil) -> RuntimeNodeSnapshotV2 {
+        RuntimeNodeSnapshotV2(name: name, protocolName: protocolName, udp: true, dialer_proxy: nil,
+                              active_connections: 0, success_count: success, failure_count: failure,
+                              healthy: healthy, handshake_rtt_ms: handshake, probe_rtt_ms: probe,
+                              last_rtt_ms: lastRTT, ewma_rtt_ms: nil, last_error: nil,
+                              last_sample_unix_ms: sampledAt, exit_observation: exit, success_ewma_ppm: ppm)
+    }
+
+    func testRoutingDefaultHandshakeAndExitAreNotHealthSamples() {
+        let exit = ExitObservationV2(exit_ip: "192.0.2.1", country_code: "CN", asn: nil, observed_unix_ms: 7)
+        let nodes = [node("default"), node("no sample", healthy: false), node("time", sampledAt: 8),
+                     node("handshake", handshake: 12, sampledAt: 8), node("exit", sampledAt: 8, exit: exit)]
+        XCTAssertEqual(nodes.last?.verification(at: 8), .verified)
+        for item in nodes { XCTAssertEqual(item.routingHealth, .unsampled, item.name) }
+        let health = RoutingAvailability(nodes)
+        XCTAssertNil(health.ratio)
+        XCTAssertEqual(health.summary, "可用性未采样")
+        XCTAssertEqual(health.unavailable, 0)
+        XCTAssertNil(RoutingAvailability([]).ratio)
+    }
+
+    func testProbeAndLastRTTAcceptZeroWithoutInventingConnectionSuccess() {
+        let probe = node("测速", probe: 0)
+        XCTAssertEqual(probe.routingHealth, .available)
+        XCTAssertEqual(probe.routingRTT, "0 ms")
+        XCTAssertNil(probe.routingSuccess)
+        let last = node("上次 RTT", lastRTT: 0)
+        XCTAssertEqual(last.routingHealth, .available)
+        XCTAssertEqual(last.routingRTT, "未采样")
+        XCTAssertNil(last.routingSuccess)
+        XCTAssertEqual(node("旧探测", healthy: false, probe: 13).routingHealth, .unavailable)
+    }
+
+    func testConnectionOutcomesAndMixedInventoryUseAllNodesAsDenominator() {
+        let success = node("成功", success: 1, ppm: 1_000_000)
+        let failure = node("失败", healthy: false, failure: 1, ppm: 0)
+        XCTAssertEqual(success.routingHealth, .available)
+        XCTAssertEqual(success.routingSuccess, 1)
+        XCTAssertEqual(failure.routingHealth, .unavailable)
+        XCTAssertEqual(failure.routingSuccess, 0)
+        XCTAssertEqual(RoutingAvailability([failure]).ratio, "0/1")
+        let recovered = node("已恢复", probe: 5, failure: 1, ppm: 0)
+        XCTAssertEqual(recovered.routingHealth, .available)
+        XCTAssertEqual(recovered.routingSuccess, 0)
+        let mixed = RoutingAvailability([success, failure, recovered, node("未测"), node("仅握手", handshake: 1)])
+        XCTAssertEqual(mixed.ratio, "2/5")
+        XCTAssertEqual(mixed.unavailable, 1)
+        XCTAssertEqual(mixed.unsampled, 2)
+        XCTAssertTrue(mixed.summary.contains("2 个未采样"))
+    }
+
+    func testPolicyAliasesAndRawUTF16Names() {
+        let aliases = ["teal": ["流媒体", "Streaming"], "magenta": ["AI 服务", "AI"],
+                       "orange": ["漏网之鱼", "Final"], "steel": ["节点选择", "代理", "Proxy", "PROXY", "GLOBAL"],
+                       "violet": ["自动选择", "Auto"], "sand": ["直连", "DIRECT", "Direct"],
+                       "slate": ["Apple", "REJECT", "REJECT-DROP", "", "其他", "其他策略", "策略未记录", "策略未确认"]]
+        for (color, names) in aliases {
+            for name in names { XCTAssertEqual(RoutingSwatch.policy(name), color, name) }
+        }
+        XCTAssertEqual(RoutingSwatch.policy(nil), "slate")
+        let custom = ["Main": "steel", "A": "orange", "Office-3": "mint", "上海": "orange", "𠮷": "magenta",
+                      "proxy": "magenta", "AI ": "steel", String(repeating: "A", count: 256): "steel"]
+        for (name, color) in custom {
+            XCTAssertEqual(DailyBreakdown.color(name, region: false), color, name)
+        }
+    }
+
+    func testRecordedOutermostPolicyAndRejectedChains() {
+        func request(_ chains: [String]) -> ConnectionSnapshotV2 {
+            ConnectionSnapshotV2(id: 1, started_unix_ms: 1, network: "tcp", source_port: 4433,
+                                 destination_ip: nil, destination_port: 443, host: "one.example", rule: "MATCH",
+                                 rule_index: nil, rule_kind: nil, dns_status: nil, chains: chains,
+                                 upload: 0, download: 0, upload_bps: 0, download_bps: 0)
+        }
+        let direct = request(["DIRECT", "Auto", "Office-3"])
+        XCTAssertEqual(direct.routingSeries, "mint")
+        XCTAssertEqual(direct.routingChain, "Office-3 › Auto › DIRECT")
+        XCTAssertEqual(request(["DIRECT"]).routingSeries, "sand")
+        XCTAssertEqual(request(["REJECT", "Streaming"]).routingSeries, "slate")
+        XCTAssertEqual(request(["REJECT-DROP", "Auto", "Proxy"]).routingSeries, "slate")
+        XCTAssertEqual(request([]).routingSeries, "slate")
+        XCTAssertEqual(request([]).routingChain, "未采样")
+    }
+
+    func testRegionProtocolAndLocalDNSLegends() {
+        let regions = ["CN": "sand", "TW": "teal", "US": "steel", "KR": "magenta", "HK": "orange",
+                       "JP": "violet", "SG": "mint", "ZZ": "slate"]
+        for (code, color) in regions { XCTAssertEqual(DailyBreakdown.color(code, region: true), color, code) }
+        XCTAssertEqual(RoutingRegion.series(nil), "slate")
+        let protocols = ["teal": ["SS", "SS2022", "Shadowsocks", "Shadowsocks 2022", "shadowsocks-2022"],
+                         "violet": ["vless", "VLESS Reality", "vless-reality"], "steel": ["Trojan"],
+                         "orange": ["HY2", "hysteria2"], "slate": ["unknown"]]
+        for (color, names) in protocols {
+            for name in names { XCTAssertEqual(node("节点", protocolName: name).routingProtocolColor, color, name) }
+        }
+        let dns = DNSDistribution(["direct": ["local": 2, "cache": 1], "proxy": ["local": 3]])
+        let local = dns.results.first { $0.id == "local" }
+        XCTAssertEqual(local?.color, "steel")
+        XCTAssertEqual(local?.count, 5)
+        XCTAssertEqual(dns.total, 6)
+        XCTAssertEqual(DNSDistribution([:]).percent(0), "未采样")
+    }
+}

@@ -57,7 +57,8 @@ struct PortablePolicies: View {
             InstrumentActionRow {
                 if page == .nodes, let snapshot = store.snapshot {
                     let mismatched = snapshot.nodes.values.lazy.filter { NodeFilter.mismatch.includes($0, at: snapshot.sampled_unix_ms) }.count
-                    Text("\(snapshot.nodes.count) 节点 │ \(mismatched) 出口不符").font(InstrumentType.text(.footnote))
+                    let health = RoutingAvailability(snapshot.nodes.values)
+                    Text("\(health.total) 节点 │ \(health.summary) │ \(mismatched) 出口不符").font(InstrumentType.text(.footnote))
                 } else { Text(page == .groups ? "已选策略 · 端到端 RTT" : "节点 · 端到端 RTT").font(InstrumentType.text(.footnote)) }
                 HStack(spacing: 0) {
                     layoutButton(true, "格子")
@@ -156,7 +157,7 @@ private struct PortableGroup: View {
             VStack(alignment: .leading, spacing: 4) {
                 PortableEyebrow(text: group.kind.uppercased(), slash: false, section: .policies,
                                 caption: "\(group.isSelectable ? "手选" : "自动") / \(group.all.count)")
-                Text(group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
+                RoutingSwatch(name: group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle()).onTapGesture { toggle(visible) }
@@ -202,8 +203,8 @@ private struct PortableGroup: View {
 
 private extension RuntimeNodeSnapshotV2 {
     var portableSuccess: String {
-        guard let value = success_ewma_ppm else { return "未采样" }
-        return (Double(value) / 1_000_000).formatted(.percent.precision(.fractionLength(0...1)))
+        guard let value = routingSuccess else { return "未采样" }
+        return value.formatted(.percent.precision(.fractionLength(0...1)))
     }
 }
 
@@ -213,6 +214,7 @@ struct PortableNodeMetrics: View {
 
     var body: some View {
         InstrumentActionRow {
+            Text("可用性：\(node.routingHealthLabel)")
             Text("握手 RTT \(node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")")
             Text("端到端 RTT \(node.routingRTT)")
             Text("成功率 EWMA \(node.portableSuccess)")
@@ -257,18 +259,20 @@ private struct PortableMember: View {
                     if let node {
                         if node.name != name { Text("› \(node.name)").font(InstrumentType.text(.caption2)) }
                         Text("EWMA \(node.portableSuccess)").font(InstrumentType.text(.caption2)).foregroundStyle(palette.inkSecondary)
-                        if node.routingTimeout { Text("超时").font(InstrumentType.text(.caption).bold()) }
+                        Text(node.routingHealthLabel).font(InstrumentType.text(.caption))
+                            .accessibilityLabel("可用性：\(node.routingHealthLabel)")
                     }
                     Text(result).font(InstrumentType.text(.headline).bold()).monospacedDigit()
+                        .accessibilityLabel(node == nil ? result : "端到端 RTT：\(result)")
                 }.padding(6).padding(.top, 16)
             }
             .background {
                 palette.plane
-                if node != nil && node?.success_ewma_ppm == nil { PortableHatch() }
+                if let node, node.routingSuccess == nil { PortableHatch() }
             }
             .overlay(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 0) {
-                    region.frame(height: 4)
+                    region.frame(height: 4).accessibilityHidden(true)
                     if let badge {
                         Text(badge).font(InstrumentType.text(.caption2).bold()).padding(.horizontal, 6).padding(.vertical, 1)
                             .foregroundStyle(InstrumentPalette.onSignal).background(palette.signal)
@@ -299,12 +303,11 @@ private struct PortableMember: View {
                 }
                 if let node {
                     InstrumentActionRow {
-                        Text(node.protocolName.uppercased())
+                        RoutingProtocol(node: node)
                         if node.udp { Text("支持 UDP") }
                         if let via = node.dialer_proxy { Text("经由 \(via)") }
-                        if node.routingTimeout { Text("超时").bold() }
                         Text("活跃 \(node.active_connections)")
-                        if node.routingSuccess != nil { Text("成功 \(node.success_count) / 失败 \(node.failure_count)") }
+                        if node.hasConnectionSamples { Text("成功 \(node.success_count) / 失败 \(node.failure_count)") }
                     }.font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     PortableNodeMetrics(node: node, snapshot: snapshot)
                 } else { Text(result).font(InstrumentType.text(.caption)) }

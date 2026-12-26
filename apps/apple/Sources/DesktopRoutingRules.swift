@@ -28,7 +28,7 @@ private struct RoutingHits {
             let kind = (snapshot.rule_kinds?[key]).map { " " + $0 } ?? ""
             let label = "No.\(RoutingRule.number(index))\(kind)"
             rules.append(Entry(index: index, label: label, policy: policy, count: count))
-            policies[policy ?? "策略未采样", default: 0] += count
+            policies[policy ?? "", default: 0] += count
             total += count
         }
         self.counts = counts
@@ -190,7 +190,7 @@ private struct RoutingRequests: View {
             LabeledContent("连接号", value: String(row.id))
             LabeledContent("命中规则", value: row.rule.isEmpty ? "未采样" : row.rule)
             LabeledContent("DNS", value: row.dns_status ?? "未采样")
-            LabeledContent("请求时链路", value: row.chains.isEmpty ? "未采样" : row.chains.reversed().joined(separator: " › "))
+            LabeledContent("请求时链路") { RoutingSwatch(connection: row) }
             LabeledContent("选中节点", value: row.selected_node ?? "未采样")
             LabeledContent("实际出站", value: row.chains.first ?? "未采样")
             if let reason = row.fallback_reason {
@@ -393,7 +393,7 @@ struct DesktopRules: View {
                         }.buttonStyle(.plain).accessibilityLabel("查看命中 \(item.label) 的请求")
                     } else { RoutingSwatch(name: item.label).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading) }
                     RoutingHitBar(value: item.count, maximum: values.first?.count ?? 1,
-                                  color: palette.series(RoutingSwatch.policy(item.policy ?? "")))
+                                  color: palette.series(RoutingSwatch.policy(item.policy)))
                     Text(String(item.count)).font(InstrumentPalette.saira(13, width: 112)).monospacedDigit()
                 }.font(InstrumentType.text(.subheadline)).privacySensitive()
             }
