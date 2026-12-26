@@ -66,7 +66,7 @@ private enum class NodeFilter(val label: String) { All("全部"), Timeout("超�
 @Composable private fun PolicyCell(name: String, node: JSONObject?, current: Boolean, grid: Boolean,
                                    modifier: Modifier, sample: Long?, pick: (() -> Unit)?, details: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
-    val series = (if (node == null) policySeries(name) else regionSeries(nominalRegion(node.opt("name") as? String))).color
+    val series = (if (node?.opt("name") == name) regionSeries(nominalRegion(name)) else policySeries(name)).color
     val unknown = node != null && node.isNull("success_ewma_ppm")
     val tap = when {
         pick != null -> Modifier.selectable(current, role = Role.RadioButton, onClick = pick)
@@ -76,7 +76,7 @@ private enum class NodeFilter(val label: String) { All("全部"), Timeout("超�
     val outlined = if (current) Modifier.border(2.dp, colors.onSurface) else Modifier
     val latency = when (name) {
         "DIRECT" -> "直连"
-        "REJECT" -> "拒绝"
+        "REJECT", "REJECT-DROP" -> "拒绝"
         else -> node?.latency("probe_rtt_ms") ?: "未采样"
     }
     Column(modifier.background(colors.surface).then(if (unknown) Modifier.hatch(colors.outline.copy(alpha = .18f)) else Modifier)
@@ -283,7 +283,7 @@ private class RuleRanking(hits: JSONObject, targets: JSONObject?) {
                 leaders.add(position, index to count)
                 if (leaders.size > 6) leaders.removeAt(6)
             } else if (leaders.size < 6) leaders.add(index to count)
-            val target = (targets?.opt(key) as? String) ?: continue
+            val target = (targets?.opt(key) as? String).orEmpty()
             byPolicy[target] = (byPolicy[target] ?: 0L) + count
         }
     }
@@ -303,7 +303,7 @@ private class RuleRanking(hits: JSONObject, targets: JSONObject?) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "查看请求") { showRequests(index) },
             verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.size(9.dp).background(policySeries(target).color))
-            Text("No.${index + 1} ${kind.orEmpty()} › ${target ?: "未采样"}", Modifier.weight(1f).padding(start = 6.dp))
+            Text("No.${index + 1} ${kind.orEmpty()} › ${target.orEmpty().ifEmpty { "策略未确认" }}", Modifier.weight(1f).padding(start = 6.dp))
             Reading("$count 次")
         }
     }
@@ -312,7 +312,7 @@ private class RuleRanking(hits: JSONObject, targets: JSONObject?) {
         val maximum = ranking.byPolicy.values.max()
         for ((target, count) in ranking.byPolicy.entries.sortedByDescending { it.value }) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(target, Modifier.weight(1f))
+                Text(target.ifEmpty { "策略未确认" }, Modifier.weight(1f))
                 Box(Modifier.weight(1f).height(6.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
                     Spacer(Modifier.fillMaxHeight().fillMaxWidth(count.toFloat() / maximum).background(policySeries(target).color))
                 }
@@ -371,7 +371,7 @@ private class RuleRanking(hits: JSONObject, targets: JSONObject?) {
             val kind = kinds?.opt(index.toString()) as? String
             val target = targets?.opt(index.toString()) as? String
             val label = current?.takeIf { it.total == size }?.rows?.getOrNull(i)
-                ?: kind?.let { "$it › ${target ?: "未采样"}" }
+                ?: kind?.let { "$it › ${target.orEmpty().ifEmpty { "策略未确认" }}" }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {

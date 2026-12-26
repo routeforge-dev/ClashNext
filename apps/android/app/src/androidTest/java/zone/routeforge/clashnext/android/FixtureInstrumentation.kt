@@ -461,6 +461,29 @@ class FixtureInstrumentation : Instrumentation() {
     }
 
     private fun exerciseDailyStats() {
+        fun policies(expected: Series, vararg names: String?) {
+            for (name in names) {
+                check(policySeries(name) == expected) { "Unexpected policy series for $name" }
+                check(routeSeries("DIRECT", name) == expected) { "Unexpected request series for $name" }
+            }
+        }
+        policies(Series.Teal, "流媒体", "Streaming")
+        policies(Series.Magenta, "AI 服务", "AI", "𠮷", "proxy")
+        policies(Series.Orange, "漏网之鱼", "Final", "A", "上海")
+        policies(Series.Steel, "节点选择", "代理", "Proxy", "PROXY", "GLOBAL", "Main")
+        policies(Series.Mint, "Office-3")
+        policies(Series.Violet, "自动选择", "Auto")
+        policies(Series.Sand, "直连", "DIRECT", "Direct")
+        policies(Series.Slate, "Apple", "REJECT", "REJECT-DROP", "", null, "其他", "其他策略", "策略未记录", "策略未确认")
+        check(routeSeries("REJECT", "Streaming") == Series.Slate && routeSeries("REJECT-DROP", "A") == Series.Slate)
+        check(routeSeries(null, null) == Series.Slate && routeSeries("A", "A") == Series.Orange)
+        check(listOf("CN", "TW", "US", "KR", "HK", "JP", "SG", "DE", null).map(::regionSeries) ==
+            listOf(Series.Sand, Series.Teal, Series.Steel, Series.Magenta, Series.Orange, Series.Violet, Series.Mint, Series.Slate, Series.Slate))
+        check(regionSeries(nominalRegion("中国大陆 01")) == Series.Sand && regionSeries("cn") == Series.Sand)
+        check(listOf("ss", "SS2022", "Shadowsocks", "Shadowsocks 2022", "SHADOWSOCKS-2022").all { protocolSeries(it) == Series.Teal })
+        check(listOf("VLESS", "VLESS Reality", "vless-reality").all { protocolSeries(it) == Series.Violet })
+        check(protocolSeries("Trojan") == Series.Steel && protocolSeries("unknown") == Series.Slate)
+        check(protocolSeries("HY2") == Series.Orange && protocolSeries("Hysteria2") == Series.Orange)
         val snapshot = org.json.JSONObject("""{
             "sampled_unix_ms":1798070400000,
             "traffic":{"bytes_uploaded":1000,"bytes_downloaded":9000}
@@ -480,6 +503,13 @@ class FixtureInstrumentation : Instrumentation() {
         val bytes = checkNotNull(DailyTraffic.read(snapshot))
         check(bytes.bytes.total == 16L && bytes.days.map { it.bytes.total } == listOf(5L, 16L) && bytes.hourly[8].total == 16L)
         check(bytes.policies.first().label == "A" && bytes.policies.first().value == 13L && bytes.policies.sumOf { it.value } == 16L)
+        check(bytes.policies.map { it.series } == listOf(Series.Orange, Series.Sand))
+        val routes = daily.getJSONArray("routes")
+        routes.getJSONObject(0).put("policy", "𠮷")
+        routes.getJSONObject(1).put("policy", "")
+        routes.getJSONObject(2).remove("policy")
+        check(checkNotNull(DailyTraffic.read(snapshot)).policies == listOf(
+            Share("𠮷", 9L, Series.Magenta), Share("其他策略", 7L, Series.Slate)))
         check(bytes.nodes.first().value == 9L && bytes.exits.single { it.unconfirmed }.value == 7L)
         check(bytes.exits.single { !it.unconfirmed }.series == Series.Orange)
         daily.put("downloaded", Long.MAX_VALUE)
@@ -489,8 +519,20 @@ class FixtureInstrumentation : Instrumentation() {
         check(dns.total == 7L && dns.resultTotal(DnsResult.Cache) == 1L && dns.routeTotal(DnsRoute.Direct) == 3L)
         check(dns[DnsRoute.Direct, DnsResult.Cache] == 0L && dns[DnsRoute.Direct, DnsResult.Fake] == null)
         check(dns.routeTotal(DnsRoute.Tailnet) == null && dns.results.sumOf { it.value } == 7L)
+        check(dns.results.single { it.label == "本地" }.series == Series.Steel)
         val node = org.json.JSONObject("""{"name":"新加坡 04","ewma_rtt_ms":32}""")
         check(node.successRate() == "未采样" && node.exitState(10) == ExitState.Unknown && !node.exitMismatch())
+        node.put("healthy", true).put("success_count", 0).put("failure_count", 0)
+            .put("last_sample_unix_ms", 1).put("handshake_rtt_ms", 0)
+        check(node.connectionRecord() == "未采样")
+        node.put("exit_observation", org.json.JSONObject("""{"observed_unix_ms":1,"country_code":"SG"}"""))
+        check(node.connectionRecord() == "未采样" && node.exitState(10) == ExitState.Verified)
+        node.put("probe_rtt_ms", 0).put("last_rtt_ms", 0)
+        check(node.connectionRecord() == "未采样" && node.latency("probe_rtt_ms") == "0 ms" && node.successRate() == "未采样")
+        node.put("success_count", 1)
+        check(node.connectionRecord().endsWith("成功 1 │ 失败 0") && node.successRate() == "未采样")
+        node.put("success_count", 0).put("failure_count", 1).remove("last_sample_unix_ms")
+        check(node.connectionRecord() == "成功 0 │ 失败 1")
         node.put("success_ewma_ppm", 0).put("disconnect_count", 0).put("exit_failed_unix_ms", 2)
         check(node.successRate() == "0.0%" && "掉线 0 次" in node.reliability() && node.exitState(10) == ExitState.Failed)
         node.put("exit_observation", org.json.JSONObject("""{"observed_unix_ms":3,"country_code":"HK"}"""))
@@ -568,6 +610,7 @@ class FixtureInstrumentation : Instrumentation() {
         val unknown = records.single { it.matches(RequestProtocol.HTTPS, RequestStatus.Unknown) }
         check(unknown.summary == "#42 / HTTPS — / 未观测" && !unknown.matches(null, RequestStatus.Error))
         check(unknown.chain == "NODE-0aacb123 → GROUP-a123abcd" && unknown.rule == "DOMAIN[7]")
+        check(error.series == Series.Sand && ok.series == Series.Slate && unknown.series == policySeries("GROUP-a123abcd"))
         check(unknown.upload == 13L && unknown.download == 24L && records.none { "private-sentinel" in it.summary })
         check(error.reason == "请求无效" && ok.reason == null && unknown.reason == null)
         fun reason(status: Int?, failure: String?): RequestRecord {

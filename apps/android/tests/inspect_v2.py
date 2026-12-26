@@ -495,8 +495,8 @@ def check_policy_distribution(dark):
         pixels = {rgb: count for count, rgb in dial.getcolors(dial.width * dial.height)}
     # The same actual leaf (DIRECT) was reached both directly and via group A.
     # A node-based or up/down dial would not show these two policy series.
-    sand, magenta = ('C9A86A', 'E64A8C') if dark else ('A88540', 'D2367A')
-    for color in (sand, magenta):
+    sand, orange = ('C9A86A', 'FF8A2A') if dark else ('A88540', 'D9701A')
+    for color in (sand, orange):
         if pixels.get(tuple(bytes.fromhex(color)), 0) < 100:
             raise RuntimeError(f'Missing policy arc {color} inside {bounds}')
 

@@ -12,7 +12,7 @@ internal fun localTime(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.system
 internal fun clock(ms: Long) = timeFormat.format(localTime(ms))
 internal fun percent(n: Long, total: Long) = String.format(Locale.ROOT, "%.1f%%", 100.0 * n / total)
 
-internal fun regionSeries(country: String?) = when (country) {
+internal fun regionSeries(country: String?) = when (country?.uppercase(Locale.ROOT)) {
     "HK" -> Series.Orange; "JP" -> Series.Violet; "SG" -> Series.Mint
     "TW" -> Series.Teal; "US" -> Series.Steel; "KR" -> Series.Magenta
     "CN" -> Series.Sand
@@ -20,21 +20,33 @@ internal fun regionSeries(country: String?) = when (country) {
 }
 
 internal fun policySeries(name: String?) = when (name) {
-    "流媒体" -> Series.Teal
-    "节点选择", "GLOBAL" -> Series.Steel
-    "直连", "DIRECT" -> Series.Sand
+    "流媒体", "Streaming" -> Series.Teal
+    "节点选择", "代理", "Proxy", "PROXY", "GLOBAL" -> Series.Steel
+    "直连", "DIRECT", "Direct" -> Series.Sand
     "AI 服务", "AI" -> Series.Magenta
-    "漏网之鱼" -> Series.Orange
-    "自动选择" -> Series.Violet
-    "Apple", "REJECT", "REJECT-DROP", null -> Series.Slate
-    else -> Series.entries[Math.floorMod(name.hashCode(), Series.entries.size)]
+    "漏网之鱼", "Final" -> Series.Orange
+    "自动选择", "Auto" -> Series.Violet
+    null -> Series.Slate
+    "Apple", "REJECT", "REJECT-DROP", "", "其他", "其他策略", "策略未记录", "策略未确认" -> Series.Slate
+    else -> {
+        // Fold UTF-16 units before overflow; the last palette slot is reserved for unconfirmed data.
+        var slot = 0
+        for (unit in name) slot = (31 * slot + unit.code) % 7
+        Series.entries[slot]
+    }
+}
+
+// Both live and anonymous chains are leaf first. A rejected leaf overrides the outer group.
+internal fun routeSeries(leaf: String?, outer: String?) = when (leaf) {
+    "REJECT", "REJECT-DROP" -> Series.Slate
+    else -> policySeries(outer)
 }
 
 internal fun protocolSeries(protocol: String) = when (protocol.lowercase(Locale.ROOT)) {
-    "ss", "shadowsocks 2022" -> Series.Teal
+    "ss", "ss2022", "shadowsocks", "shadowsocks 2022", "shadowsocks-2022" -> Series.Teal
     "trojan" -> Series.Steel
-    "vless", "vless reality" -> Series.Violet
-    "hysteria2" -> Series.Orange
+    "vless", "vless reality", "vless-reality" -> Series.Violet
+    "hy2", "hysteria2" -> Series.Orange
     else -> Series.Slate
 }
 
@@ -96,7 +108,7 @@ internal class DailyTraffic private constructor(
                 if (value > remaining) return null
                 remaining -= value
                 fun add(map: MutableMap<String?, Long>, key: String?) { map[key] = (map[key] ?: 0L) + value }
-                add(policies, (route.opt("policy") as? String)?.takeIf { it.isNotBlank() })
+                add(policies, (route.opt("policy") as? String)?.takeIf { it.isNotEmpty() })
                 add(nodes, (route.opt("node") as? String)?.takeIf { it.isNotBlank() })
                 // Never resolve a historical route against a node's current name or observation.
                 val code = (route.opt("country_code") as? String)?.uppercase(Locale.ROOT)

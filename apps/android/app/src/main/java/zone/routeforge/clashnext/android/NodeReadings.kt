@@ -35,6 +35,7 @@ private val regionHints = mapOf(
     "TW" to "台湾|台灣|台北|Taiwan",
     "US" to "美国|美國|洛杉矶|United States",
     "KR" to "韩国|韓國|首尔|Korea|Seoul",
+    "CN" to "中国大陆|中國大陸|Mainland China",
 ).map { (code, names) ->
     val indicators = buildString { code.forEach { appendCodePoint(0x1f1e6 + (it - 'A')) } }
     code to Regex("$names|$indicators|(?<![A-Za-z])$code(?![A-Za-z])", RegexOption.IGNORE_CASE)
@@ -62,6 +63,15 @@ internal fun JSONObject.successRate(): String = countValue("success_ewma_ppm")?.
     ?.let { percent(it, 1_000_000L) } ?: "未采样"
 
 internal fun JSONObject.reliability() = "成功率 EWMA ${successRate()} │ 掉线 ${countValue("disconnect_count")?.let { "$it 次" } ?: "未采样"}"
+
+internal fun JSONObject.connectionRecord(): String {
+    val success = countValue("success_count")
+    val failure = countValue("failure_count")
+    // Handshakes, probes and exit checks also update last_sample_unix_ms.
+    if ((success ?: 0L) == 0L && (failure ?: 0L) == 0L) return "未采样"
+    val time = countValue("last_sample_unix_ms")?.let { "${clock(it)} │ " }.orEmpty()
+    return "${time}成功 ${success ?: "未采样"} │ 失败 ${failure ?: "未采样"}"
+}
 
 internal fun JSONObject.pathSummary(): String {
     val path = optJSONObject("path") ?: return "路径 / 未探测"
@@ -105,15 +115,14 @@ private fun lineSeries(kind: String?) = when (kind) {
 @Composable internal fun NodeDetails(node: JSONObject, sample: Long?) {
     PairedLabel("01", "节点", TitleInk.Nodes)
     NodeTags(node)
-    Reading("活动连接 ${node.field("active_connections")} │ UDP ${if (node.optBoolean("udp")) "支持" else "不支持"}")
+    Reading("活动连接 ${node.countValue("active_connections") ?: "未采样"} │ UDP ${if (node.optBoolean("udp")) "支持" else "不支持"}")
     PairedLabel("02", "延迟与稳定性", TitleInk.Nodes)
     Reading("握手 RTT ${node.latency("handshake_rtt_ms")} │ 端到端 RTT ${node.latency("probe_rtt_ms")}")
     Reading("最近 ${node.latency("last_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
     Reading(node.reliability())
     Reading("成功率按实际连接加权，掉线按意外断开的次数计。")
     PairedLabel("03", "最近记录", TitleInk.Nodes)
-    val sampled = node.countValue("last_sample_unix_ms")
-    Reading(if (sampled == null) "未采样" else "${clock(sampled)} │ 成功 ${node.field("success_count")} │ 失败 ${node.field("failure_count")}")
+    Reading(node.connectionRecord())
     if (!node.isNull("last_error")) Reading("最近错误 / ${node.field("last_error")}")
     PairedLabel("04", "出口核验", TitleInk.Trace)
     Reading(node.exitLabel(sample))
