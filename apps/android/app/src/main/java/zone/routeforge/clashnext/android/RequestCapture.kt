@@ -43,9 +43,12 @@ internal class RequestRecord(
     val upload: Long,
     val download: Long,
     val rule: String?,
-    val chain: String?,
+    chains: JSONArray?,
     val reason: String?,
 ) {
+    val chain = chains?.policyChain()
+    val series = if (chains == null || chain == null) Series.Slate else
+        routeSeries(chains.getString(0), chains.getString(chains.length() - 1))
     val kind = when {
         status == null -> RequestStatus.Unknown
         status >= 400 -> RequestStatus.Error
@@ -119,7 +122,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
             add(RequestRecord(row.counter("seq") ?: continue, row.counter("connection_id") ?: continue, protocol,
                 (row.opt("method") as? String)?.takeIf(methods::contains), status,
                 row.counter("upload") ?: continue, row.counter("download") ?: continue,
-                (row.opt("rule") as? String)?.takeIf(ruleLabel::matches), row.optJSONArray("chains")?.policyChain(),
+                (row.opt("rule") as? String)?.takeIf(ruleLabel::matches), row.optJSONArray("chains"),
                 requestReason(status, if (row.isNull("status")) row.opt("failure") else null)))
         }
     }
@@ -201,7 +204,7 @@ internal fun recentRequests(rows: JSONArray?): List<RequestRecord> {
                 .padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(record.summary, fontWeight = FontWeight.Bold)
                 Reading("${record.rule ?: "未观测"}　下行 ${byteLabel(record.download)}")
-                record.chain?.let { Reading(it) }
+                record.chain?.let { SeriesTag(record.series, it) }
             }
         }
     }

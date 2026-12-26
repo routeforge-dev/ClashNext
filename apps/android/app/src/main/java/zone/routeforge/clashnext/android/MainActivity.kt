@@ -366,7 +366,8 @@ internal val Phase.label: String get() = when (this) {
                     when (page) {
                         Page.Profile -> Pill("工具与设置", small = true) { settings(false) }
                         Page.Policy -> vpn.probes?.let { probes -> ProbeButton(probes) }
-                        Page.Connections -> Reading("${vpn.snapshot?.optJSONObject("counts")?.countValue("active_connections") ?: "未采样"} 个活动连接")
+                        Page.Connections -> Reading(vpn.snapshot?.optJSONObject("counts")?.countValue("active_connections")
+                            ?.let { "$it 个活动连接" } ?: "活动连接 / 未采样")
                         Page.Enhance -> if (caps != null) Reading(enhancementNames(caps))
                         Page.More -> {
                             SettingsTabs(tools) { tools = it }
@@ -1740,12 +1741,12 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
         EmptyState("这条规则当前没有活动连接。历史命中不代表仍有连接，匿名摘要需单独授权。")
         Action("移除规则筛选", onClick = clearRule)
     } else if (shown == 0) EmptyState(if (connections.isEmpty()) "观测到的连接将显示在这里。" else "没有匹配的连接，请换一个搜索词。")
-    Reading("活跃连接 / ${snapshot.getJSONObject("counts").field("active_connections")} · 已有连接沿用建立时出口。")
+    Reading("活跃连接 / ${snapshot.optJSONObject("counts")?.countValue("active_connections") ?: "未采样"} · 已有连接沿用建立时出口。")
 }
 
 @Composable private fun ConnectionRow(c: JSONObject, chain: List<String>, command: (Command) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val data = (if (c.destination() == Destination.Reject) Series.Slate else policySeries(chain.lastOrNull())).color
+    val data = routeSeries(chain.firstOrNull(), chain.lastOrNull()).color
     val host = (c.opt("host") as? String)?.takeIf { it.isNotBlank() } ?: c.field("destination_ip")
     val start = c.countValue("started_unix_ms")
     val time = remember(start) { start?.let { requestTime.format(localTime(it)) } }
@@ -1768,11 +1769,11 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
         Text(c.field("rule"), fontSize = 12.sp, color = colors.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Spacer(Modifier.size(9.dp).background(data))
-            Text(chain.asReversed().joinToString(" › ").ifEmpty { "未采样" }, fontSize = 13.sp)
+            Text(chain.asReversed().joinToString(" › ") { it.ifEmpty { "策略未确认" } }.ifEmpty { "未采样" }, fontSize = 13.sp)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("选中 / ${(c.opt("selected_node") as? String) ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp)
-            Text("实际 / ${chain.firstOrNull() ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp)
+            Text("实际 / ${chain.firstOrNull().orEmpty().ifEmpty { "未采样" }}", Modifier.weight(1f), fontSize = 13.sp)
         }
         val reason = when (c.opt("fallback_reason")) {
             "candidate_failed" -> "回退 / 候选节点连接失败"
