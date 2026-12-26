@@ -5,7 +5,7 @@ import WidgetKit
 // Endfield palette: paper / ink, one accent used only as a fill.
 private enum WidgetPalette {
     static func data(_ scheme: ColorScheme, upload: Bool) -> Color {
-        upload ? rgb(scheme == .dark ? 0x5A8CFF : 0x3E7BFA) : rgb(scheme == .dark ? 0x2EC4C9 : 0x1A9A9F)
+        upload ? rgb(scheme == .dark ? 0xFFAA65 : 0x954409) : rgb(scheme == .dark ? 0x56D5D8 : 0x006C71)
     }
     static func foreground(_ scheme: ColorScheme) -> Color { rgb(scheme == .dark ? 0xECEDEF : 0x1E2027) }
     static let onSignal = Color(.sRGB, white: 0.086, opacity: 1)
@@ -94,8 +94,8 @@ struct TunnelStatusView: View {
         let value = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .decimal) + "/s"
         return HStack(spacing: 4) {
             WidgetPalette.data(scheme, upload: upload).frame(width: 9, height: 9)
-            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit()
-        }.font(.caption2).accessibilityElement(children: .ignore).accessibilityLabel(label + value)
+            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit().foregroundStyle(WidgetPalette.data(scheme, upload: upload))
+        }.font(InstrumentType.text(.caption2)).accessibilityElement(children: .ignore).accessibilityLabel(label + value)
     }
 
     var body: some View {
@@ -112,7 +112,7 @@ struct TunnelStatusView: View {
                         HStack {
                             Text(reading.title)
                             Text(Date(timeIntervalSince1970: Double(reading.sampled_unix_ms) / 1000), style: .time)
-                        }.font(.caption).foregroundStyle(ink)
+                        }.font(InstrumentType.text(.caption)).foregroundStyle(ink)
                         rate(reading.up_bps, upload: true)
                         rate(reading.down_bps, upload: false)
                     }
@@ -134,16 +134,16 @@ struct TunnelStatusView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("// CLASHNEXT")
                     .font(.custom("Saira", size: 11, relativeTo: .caption2).weight(.bold).width(.expanded)).tracking(1.4)
-                    .foregroundStyle(ink.opacity(0.78))
+                    .foregroundStyle(WidgetPalette.data(scheme, upload: false))
                 HStack(spacing: 8) {
                     Rectangle()
                         .fill(phase == .connected ? WidgetPalette.accent(scheme) : Color.clear)
                         .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
                         .frame(width: 12, height: 12)
-                    Text(phase.title).font(.headline)
+                    Text(phase.title).font(InstrumentType.text(.headline))
                 }
             }
-            Text(phase.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
+            Text(phase.title).font(InstrumentType.text(.headline)).lineLimit(2).minimumScaleFactor(0.8)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("ClashNext 系统隧道")
@@ -167,7 +167,7 @@ struct TunnelStatusView: View {
                 .accessibilityLabel(cancelling ? "取消 ClashNext 系统隧道连接" : "断开 ClashNext 系统隧道")
         case nil:
             Text("打开 App")
-                .font(.footnote.weight(.semibold))
+                .font(InstrumentType.text(.footnote).weight(.semibold))
                 .foregroundStyle(WidgetPalette.foreground(scheme))
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -180,7 +180,7 @@ struct TunnelStatusView: View {
         let ink = primary ? WidgetPalette.onSignal : WidgetPalette.foreground(scheme)
         return HStack(spacing: 5) {
             Rectangle().frame(minWidth: 5, maxWidth: 32, minHeight: 1, maxHeight: 1).opacity(0.32)
-            Text(title).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+            Text(title).font(InstrumentType.text(.footnote).bold()).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
             Circle().strokeBorder(lineWidth: 1.5).frame(width: 16, height: 16).overlay(Circle().frame(width: 7, height: 7))
         }.foregroundStyle(ink).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
             .background(primary ? WidgetPalette.accent(scheme) : WidgetPalette.paper(scheme), in: Capsule())
@@ -194,10 +194,10 @@ struct TunnelStatusView: View {
             Image(systemName: phase == .connected ? "network.badge.shield.half.filled" : "network")
             ViewThatFits {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("ClashNext").font(.caption2)
-                    Text(phase.title).font(.headline)
+                    Text("ClashNext").font(InstrumentType.text(.caption2))
+                    Text(phase.title).font(InstrumentType.text(.headline))
                 }
-                Text(phase.title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(phase.title).font(InstrumentType.text(.headline)).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }

@@ -246,7 +246,7 @@ struct RoutingSuccess: View {
                     .overlay { if ratio < 0.6 { Rectangle().strokeBorder(InstrumentPalette.onSignal) } }
             }
         } else {
-            Text("未采样").font(.caption).foregroundStyle(palette.inkSecondary).padding(3)
+            Text("未采样").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary).padding(3)
                 .overlay(Rectangle().strokeBorder(palette.inkSecondary, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
         }
     }
@@ -282,7 +282,7 @@ struct RoutingColumns: View {
             Text("观测出口").frame(maxWidth: .infinity, alignment: .leading)
             if actionWidth > 0 { Text("操作").frame(width: actionWidth, alignment: .trailing) }
         }
-        .font(.caption.weight(.semibold)).foregroundStyle(palette.inkSecondary)
+        .font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(palette.inkSecondary)
         .padding(.vertical, 8).padding(.horizontal, 8)
         .overlay(alignment: .bottom) { palette.inkPrimary.frame(height: 1) }
         .background(palette.plane)
@@ -324,7 +324,7 @@ struct RoutingRow<Actions: View>: View {
                         .frame(width: 84, alignment: .trailing)
                     Group { if let node { RoutingSuccess(node: node) } else { Text("—") } }
                         .frame(width: 118, alignment: .leading)
-                    Text(node?.routingDisconnects ?? "—").font(.caption.monospacedDigit())
+                    Text(node?.routingDisconnects ?? "—").font(InstrumentType.text(.caption).monospacedDigit())
                         .multilineTextAlignment(.trailing).frame(width: 66, alignment: .trailing)
                         .accessibilityLabel("掉线次数 \(node?.routingDisconnects ?? "—")")
                     Group { if let node { RoutingExit(node: node, sampledAt: sampledAt) } else { Text("—") } }
@@ -333,7 +333,7 @@ struct RoutingRow<Actions: View>: View {
                 }
             }
         }
-        .font(.subheadline).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .font(InstrumentType.text(.subheadline)).padding(8).frame(maxWidth: .infinity, alignment: .leading)
         .background(hovering ? palette.canvas : palette.plane)
         .overlay(alignment: .bottom) { InstrumentRule() }
         .overlay(alignment: .leading) { if current || hovering { palette.inkPrimary.frame(width: 4) } }
@@ -344,9 +344,9 @@ struct RoutingRow<Actions: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: name).fontWeight(current ? .heavy : .semibold)
             if current { InstrumentBadge(label: "当前", tone: .healthy) }
-            if let subtitle { Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary) }
+            if let subtitle { Text(verbatim: subtitle).font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
             else if let node { RoutingProtocol(node: node) }
-            if let node, !node.healthy { Text(node.routingTimeout ? "超时" : "不健康").font(.caption.bold()) }
+            if let node, !node.healthy { Text(node.routingTimeout ? "超时" : "不健康").font(InstrumentType.text(.caption).bold()) }
         }
     }
 
@@ -375,7 +375,7 @@ struct DesktopPolicies: View {
                 let groups = snapshot.orderedGroups
                 let group = selectedGroup.flatMap { snapshot.groups[$0] } ?? groups[0]
                 Text("\(snapshot.groups.count) 个运行中策略组；在手选的组里点“选用”临时切换节点。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 RoutingPair(viewport: viewport, firstWidth: 225, titles: ("策略组", "策略成员")) {
                     groupNavigation(snapshot, groups: groups, group: group, wide: viewport.wide)
                 } second: {
@@ -398,9 +398,9 @@ struct DesktopPolicies: View {
                     if !selected { selectedGroup = item.name; query = "" }
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        RoutingSwatch(name: item.name).font(.headline)
+                        RoutingSwatch(name: item.name).font(InstrumentType.text(.headline))
                         Text("\(item.isSelectable ? "手选" : "自动") │ \(item.all.count) 个 │ \(item.now)\(leaf.map { "  " + $0.routingRTT } ?? "")")
-                            .font(.caption.monospacedDigit())
+                            .font(InstrumentType.text(.caption).monospacedDigit())
                     }
                     .multilineTextAlignment(.leading).padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -450,19 +450,19 @@ struct DesktopPolicies: View {
                     }
                 }
                 Text("握手 RTT 是建立连接的往返时间，端到端 RTT 来自经节点访问测试地址。EWMA 是真实连接的加权成功率，近期权重更高，低于 60% 时标出。掉线次数单独统计。")
-                    .font(.caption).foregroundStyle(palette.inkSecondary).padding(.vertical, 12)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary).padding(.vertical, 12)
             } header: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(verbatim: group.name).font(.headline).accessibilityAddTraits(.isHeader)
+                        Text(verbatim: group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                         Spacer()
                         Text("\(group.isSelectable ? "手选" : group.kind.uppercased()) │ 当前 \(group.now)")
-                            .font(.caption).foregroundStyle(palette.inkSecondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     }
                     InstrumentActionRow {
                         RoutingProbeButton(store: store)
                         if group.isSelectable { SaveGroupSelectionRow(store: store, group: group) }
-                        else { Text("上次成功探测 │ \(snapshot.routingProbeTime())").font(.caption.monospacedDigit()) }
+                        else { Text("上次成功探测 │ \(snapshot.routingProbeTime())").font(InstrumentType.text(.caption).monospacedDigit()) }
                     }
                     RoutingSearch(title: "搜索节点或协议", text: $query)
                     if !compact { RoutingColumns(actionWidth: 112) }
@@ -488,7 +488,7 @@ struct DesktopSpeed: View {
             InstrumentPlane {
                 SessionHealthProbes(store: store)
                 if let snapshot = store.snapshot {
-                    Text("上次成功探测 │ \(snapshot.routingProbeTime())").font(.caption.monospacedDigit())
+                    Text("上次成功探测 │ \(snapshot.routingProbeTime())").font(InstrumentType.text(.caption).monospacedDigit())
                 }
             }
             if let snapshot = store.snapshot {
@@ -501,12 +501,12 @@ struct DesktopSpeed: View {
                     let compact = viewport.width < 670 || typeSize.isAccessibilitySize
                     InstrumentPlane {
                         HStack {
-                            Text("自动组节点").font(.headline)
+                            Text("自动组节点").font(InstrumentType.text(.headline))
                             Spacer()
-                            Text("\(nodes.count) / \(targets.count) 个节点").font(.caption.monospacedDigit())
+                            Text("\(nodes.count) / \(targets.count) 个节点").font(InstrumentType.text(.caption).monospacedDigit())
                         }
                         Text("先握手，再经节点访问配置的地址。结果按节点展示，嵌套组的重复节点只列一次。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                         RoutingSearch(title: "搜索节点名、地区或协议", text: $query)
                         Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
                         if !compact { RoutingColumns(actionWidth: 84) }

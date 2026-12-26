@@ -17,6 +17,7 @@ private struct HubPlate: Shape {
 
 private struct HubStyle: ButtonStyle {
     var mirrored: Bool? = nil
+    var destination: WorkbenchSection? = nil
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -26,7 +27,8 @@ private struct HubStyle: ButtonStyle {
         let active = hovered || configuration.isPressed || focused
         let shape = HubPlate(mirrored: mirrored)
         configuration.label
-            .foregroundStyle(active ? InstrumentPalette.onSignal : p.inkPrimary)
+            .foregroundStyle(active ? InstrumentPalette.onSignal : (destination.map { p.ink($0) } ?? p.inkPrimary),
+                             active ? InstrumentPalette.onSignal : p.inkPrimary)
             .background(active ? p.signal : p.plane)
             .overlay { if active { SignalContour() } }.clipShape(shape)
             .overlay { if active { shape.stroke(InstrumentPalette.onSignal, lineWidth: focused ? 3 : 1.5) } }
@@ -146,19 +148,20 @@ struct DesktopOverview: View {
                 .accessibilityElement(children: .combine).accessibilityLabel("工业控制台").accessibilityAddTraits(.isHeader)
             if !single { Spacer(minLength: 0) }
             InstrumentActionRow {
-                rate("↑ 上传", store.snapshot?.traffic.up_bps)
-                rate("↓ 下载", store.snapshot?.traffic.down_bps)
+                rate(upload: true, store.snapshot?.traffic.up_bps)
+                rate(upload: false, store.snapshot?.traffic.down_bps)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func rate(_ label: String, _ bytes: UInt64?) -> some View {
+    private func rate(upload: Bool, _ bytes: UInt64?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Text(label)
+            Text(upload ? "↑ 上传" : "↓ 下载")
+                .foregroundStyle(InstrumentPalette(isDark: true).rateInk(upload: upload))
             Text(bytes.map { String(format: "%.2f", Double($0) / 1_000_000) } ?? "未采样")
                 .font(InstrumentPalette.saira(bytes == nil ? 13 : 20, weight: 800, width: 112)).monospacedDigit()
             if bytes != nil { Text("MB/s").font(InstrumentPalette.saira(12, weight: 500, width: 112)) }
-        }.font(.system(size: 12)).foregroundStyle(InstrumentPalette.commandInk)
+        }.font(InstrumentType.fixed(12)).foregroundStyle(InstrumentPalette.commandInk)
             .padding(.horizontal, 20).padding(.vertical, 4).background(palette.command)
             .overlay {
                 Canvas { ctx, size in
@@ -219,15 +222,16 @@ struct DesktopOverview: View {
             HStack(spacing: compact ? 8 : 16) {
                 page.icon(compact ? 24 : 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 14, weight: .bold))
+                    Text(title).font(InstrumentType.fixed(14, weight: .bold))
                     Text(page.english).font(InstrumentPalette.saira(11, weight: 500, width: 100))
                 }
                 Spacer(minLength: 0)
-                Text(value ?? "未采样").font(InstrumentPalette.saira(value == nil ? 13 : (compact ? 18 : 24), weight: 900, width: 112))
-                    .monospacedDigit().opacity(value == nil ? 0.78 : 1)
+                Text(value ?? "未采样")
+                    .font(value == nil ? InstrumentType.fixed(13) : InstrumentPalette.saira(compact ? 18 : 24, weight: 900, width: 112))
+                    .monospacedDigit().foregroundStyle(.secondary)
             }.lineLimit(1).minimumScaleFactor(0.68).padding(.horizontal, compact ? 20 : 24)
                 .frame(maxWidth: bankWidth * fraction, minHeight: bankHeight)
-        }.buttonStyle(HubStyle(mirrored: east != (index >= 2)))
+        }.buttonStyle(HubStyle(mirrored: east != (index >= 2), destination: page))
             .accessibilityIdentifier("hub-" + page.route).accessibilityLabel(title + "，" + (value ?? "未采样"))
             .offset(x: east ? -shift : shift)
     }
@@ -235,7 +239,7 @@ struct DesktopOverview: View {
     private var controls: some View {
         VStack(spacing: 4) {
             ConnectionSwitch(store: store, hub: true)
-            if case .failed(let reason) = store.connectionPhase { Text(reason).font(.callout).multilineTextAlignment(.center) }
+            if case .failed(let reason) = store.connectionPhase { Text(reason).font(InstrumentType.text(.callout)).multilineTextAlignment(.center) }
             InstrumentActionRow {
                 Text(store.connectionPhase.label).bold().accessibilityIdentifier("connection-state")
                 QuickTakeoverMenu(store: store, compact: true)
@@ -249,7 +253,7 @@ struct DesktopOverview: View {
                 }
             }
             if store.takeoverMethod == .localPort { Text("仅手动填写此地址的应用经过 ClashNext。") }
-        }.font(.system(size: 13)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }.font(InstrumentType.fixed(13)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
 
     private func footer(_ metrics: DailyBreakdown) -> some View {
@@ -263,7 +267,7 @@ struct DesktopOverview: View {
                         WorkbenchSection.profiles.icon(compact ? 24 : 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.currentProfile?.sourceName ?? "导入配置").bold()
-                            Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionPhase.label)").font(.system(size: 11))
+                            Text("内核 \(store.snapshot?.engine ?? "未采样") │ \(store.connectionPhase.label)").font(InstrumentType.fixed(11))
                         }.multilineTextAlignment(.leading)
                     }.padding(.horizontal, 16).padding(.vertical, 12)
                 }.buttonStyle(HubStyle()).frame(maxWidth: available * (single ? 1 : stacked ? 0.6 : 0.3), alignment: .leading)
@@ -278,7 +282,7 @@ struct DesktopOverview: View {
                             Text(verbatim: String(parts[0])).font(InstrumentPalette.saira(24, weight: 900))
                             Text(verbatim: String(parts[1]) + " ↗")
                         } else { Text("未采样") }
-                    }.font(.system(size: 13, weight: .bold)).padding(.horizontal, 16).padding(.vertical, 12)
+                    }.font(InstrumentType.fixed(13, weight: .bold)).padding(.horizontal, 16).padding(.vertical, 12)
                 }.buttonStyle(HubStyle()).disabled(store.snapshot?.capabilities?.traffic_history == false)
             }
         }.fixedSize(horizontal: false, vertical: true)
@@ -297,13 +301,13 @@ struct DesktopOverview: View {
                             HStack(spacing: 4) {
                                 Rectangle().fill(palette.series(DailyBreakdown.color(item.id, region: true))).frame(width: 10, height: 10)
                                 Text(RoutingRegion.label(item.id)); Text(item.percent).bold()
-                            }.font(.system(size: 13)).foregroundStyle(palette.inkPrimary)
+                            }.font(InstrumentType.fixed(13)).foregroundStyle(palette.inkPrimary)
                         }.buttonStyle(.plain).accessibilityLabel("\(item.id) \(item.amount) \(item.percent)")
                             .accessibilityAddTraits(highlighted == item.id ? .isSelected : [])
                     }
                 }
             }
-        }.font(.caption).foregroundStyle(palette.inkSecondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        }.font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private func pair<A: View, B: View>(@ViewBuilder _ first: () -> A, @ViewBuilder second: () -> B) -> some View {
@@ -335,8 +339,8 @@ struct DesktopOverview: View {
         HStack {
             if paired { Text(title).accessibilityIdentifier(id) } else { Text(title) }
             Spacer()
-            Button(link) { store.selectedSection = page }.buttonStyle(.plain).font(.caption).underline()
-        }.font(.headline)
+            Button(link) { store.selectedSection = page }.buttonStyle(.plain).font(InstrumentType.text(.caption)).underline()
+        }.font(InstrumentType.text(.headline))
     }
 
     private func activity(_ metrics: DailyBreakdown) -> some View {
@@ -370,14 +374,14 @@ struct DesktopOverview: View {
 
     @ViewBuilder private var liveConnections: some View {
         let live = store.snapshot?.connections ?? []
-        Text("实时连接 │ 最新 \(min(live.count, 8)) 条 / 共 \(live.count) 条").font(.headline)
+        Text("实时连接 │ 最新 \(min(live.count, 8)) 条 / 共 \(live.count) 条").font(InstrumentType.text(.headline))
         if live.isEmpty { InstrumentEmpty(message: "连接后，这里会实时列出每一条经过 ClashNext 的连接。") }
         ForEach(live.sorted { $0.started_unix_ms > $1.started_unix_ms }.prefix(8)) { c in
             InstrumentRule()
             HStack {
                 VStack(alignment: .leading) {
                     Text(c.displayDestination).bold().privacySensitive()
-                    Text("\(c.network) │ \(c.rule) │ \(c.chains.reversed().joined(separator: " › ")) │ ↓ \(InstrumentFormat.bytes(c.download))").font(.caption)
+                    Text("\(c.network) │ \(c.rule) │ \(c.chains.reversed().joined(separator: " › ")) │ ↓ \(InstrumentFormat.bytes(c.download))").font(InstrumentType.text(.caption))
                 }
                 Spacer()
                 Button("详情") { store.connectionSearch = c.host.isEmpty ? (c.destination_ip ?? "") : c.host; store.selectedSection = .connections }
@@ -391,7 +395,7 @@ struct DesktopOverview: View {
     @ViewBuilder private var route: some View {
         heading("路由说明", "overview-trace", "追踪其他地址", .advanced)
         if let trace = store.lastTrace {
-            Text(trace.originBadgeText).font(.caption)
+            Text(trace.originBadgeText).font(InstrumentType.text(.caption))
             LabeledContent("规则", value: trace.ruleSummaryLine)
             ForEach(trace.group_hops) { hop in LabeledContent(hop.group, value: hop.selected) }
             ForEach(trace.outbound_chain) { hop in
@@ -430,7 +434,7 @@ struct DesktopSettings: View {
             }
             Spacer()
             Button { store.selectedSection = .overview } label: {
-                Text("×").font(.title2).frame(width: 44, height: 44).overlay(Circle().strokeBorder())
+                Text("×").font(InstrumentType.text(.title2)).frame(width: 44, height: 44).overlay(Circle().strokeBorder())
             }.buttonStyle(.plain).accessibilityLabel("关闭设置")
         }
         switch section {
@@ -455,10 +459,10 @@ struct DesktopSettings: View {
     }
     private func tab(_ index: Int, _ label: String, _ icon: WorkbenchSection) -> some View {
         Button { section = index } label: {
-            VStack(spacing: 4) { icon.icon(20); Text(label).font(.system(size: 12)) }
+            VStack(spacing: 4) { icon.icon(20); Text(label).font(InstrumentType.fixed(12)) }
                 .padding(.vertical, 8).padding(.horizontal, 12)
         }
-            .buttonStyle(DesktopRailStyle(selected: section == index))
+            .buttonStyle(DesktopRailStyle(selected: section == index, page: icon))
             .accessibilityAddTraits(section == index ? .isSelected : [])
     }
 }

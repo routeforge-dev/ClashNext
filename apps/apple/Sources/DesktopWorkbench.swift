@@ -37,7 +37,7 @@ struct SignalPill: ButtonStyle {
             let em = hub ? max(20, size) : size
             HStack(spacing: 10) {
                 Rectangle().opacity(0.32).frame(minWidth: 10, idealWidth: 32, maxWidth: hub ? .infinity : 32, minHeight: 1, maxHeight: 1)
-                configuration.label.font(.system(size: em, weight: hub ? .heavy : .semibold)).layoutPriority(1)
+                configuration.label.font(InstrumentType.fixed(em, weight: hub ? .heavy : .semibold)).layoutPriority(1)
                 ZStack {
                     Circle().trim(from: 0, to: busy ? 0.78 : 1).stroke(lineWidth: 2)
                     Circle().frame(width: em * 0.55, height: em * 0.55)
@@ -161,9 +161,9 @@ struct DesktopWorkbenchView: View {
                             VStack(alignment: .leading, spacing: 16) {
                                 HStack(spacing: 20) {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                        Text(store.selectedSection.desktopTitle).font(.system(size: min(37, max(28, width * 0.03)), weight: .heavy)).accessibilityAddTraits(.isHeader)
-                                        Text(store.selectedSection.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54).foregroundStyle(palette.inkSecondary)
-                                    }
+                                        Text(store.selectedSection.desktopTitle).font(InstrumentType.fixed(min(37, max(28, width * 0.03)), weight: .heavy)).accessibilityAddTraits(.isHeader)
+                                        Text(store.selectedSection.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54)
+                                    }.foregroundStyle(palette.ink(store.selectedSection))
                                     Canvas { ctx, size in
                                         ctx.fill(Path(CGRect(x: 0, y: 0, width: 14, height: 14)), with: .color(palette.inkPrimary))
                                         var hatch = Path()
@@ -214,10 +214,10 @@ struct DesktopWorkbenchView: View {
                     Button { store.selectedSection = page } label: {
                         HStack(spacing: 8) {
                             page.icon(20)
-                            Text(page.desktopTitle).font(.system(size: 14, weight: selected ? .bold : .medium))
+                            Text(page.desktopTitle).font(InstrumentType.fixed(14, weight: selected ? .bold : .medium))
                                 .fixedSize(horizontal: compact, vertical: true)
                         }.padding(.leading, 10).padding(.trailing, 4).frame(maxWidth: compact ? nil : .infinity, minHeight: 40, alignment: .leading)
-                    }.buttonStyle(DesktopRailStyle(selected: selected))
+                    }.buttonStyle(DesktopRailStyle(selected: selected, page: page))
                         .accessibilityIdentifier(page == .advanced ? "更多" : (page == .connections ? "请求" : page.rawValue))
                         .accessibilityAddTraits(selected ? .isSelected : []).help(page.english)
                 }
@@ -275,13 +275,14 @@ struct DesktopWorkbenchView: View {
 
 struct DesktopRailStyle: ButtonStyle {
     let selected: Bool
+    let page: WorkbenchSection
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isFocused) private var focused
     @State private var hover = false
     func makeBody(configuration: Configuration) -> some View {
         let p = InstrumentPalette(isDark: scheme == .dark)
         configuration.label
-            .foregroundStyle(selected ? InstrumentPalette.onSignal : p.inkPrimary)
+            .foregroundStyle(selected ? InstrumentPalette.onSignal : p.ink(page))
             .background(selected ? p.signal : (hover || configuration.isPressed ? p.canvas : p.plane))
             .overlay { if selected { SignalContour() } }
             .overlay { if selected || focused { Rectangle().strokeBorder(selected ? InstrumentPalette.onSignal : p.inkPrimary, lineWidth: focused ? 3 : 1.5) } }
@@ -325,8 +326,11 @@ private struct DesktopDock: View {
             if width >= 640 { Spacer(minLength: 0) }
             let traffic = store.snapshot?.traffic
             if width > 1100 {
-                Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ↑ \(InstrumentFormat.rate(traffic?.up_bps)) ↓ \(InstrumentFormat.rate(traffic?.down_bps))")
-                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(InstrumentPalette.commandInk.opacity(0.78))
+                let command = InstrumentPalette(isDark: true)
+                (Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ")
+                    + Text("↑ \(InstrumentFormat.rate(traffic?.up_bps)) ").foregroundColor(command.rateInk(upload: true))
+                    + Text("↓ \(InstrumentFormat.rate(traffic?.down_bps))").foregroundColor(command.rateInk(upload: false)))
+                    .font(InstrumentType.fixed(12).monospacedDigit()).foregroundStyle(InstrumentPalette.commandInk.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("workbench-runtime-readout")
             }
@@ -347,7 +351,7 @@ private struct DesktopDock: View {
         Text(text).font(InstrumentPalette.saira(10, weight: 600)).tracking(1).opacity(0.78).padding(.trailing, 6).accessibilityHidden(true)
     }
     private func segment(_ label: String, active: Bool) -> some View {
-        Text(label).font(.system(size: 14, weight: active ? .bold : .medium)).padding(.horizontal, 10).frame(minHeight: 36)
+        Text(label).font(InstrumentType.fixed(14, weight: active ? .bold : .medium)).padding(.horizontal, 10).frame(minHeight: 36)
             .foregroundStyle(active ? palette.command : InstrumentPalette.commandInk)
             .background(active ? InstrumentPalette.commandInk : Color.clear)
             .overlay(Rectangle().strokeBorder(Color.white.opacity(0.15)))
@@ -359,7 +363,7 @@ private struct DesktopDock: View {
                 Text(page == .dns ? "D" : String(page.desktopTitle.prefix(1)))
                     .frame(width: 24, height: 24).overlay(Rectangle().strokeBorder()).accessibilityHidden(true)
                 if width > 940 { Text(page.desktopTitle) }
-            }.font(.system(size: 12)).padding(.horizontal, 6).frame(minHeight: 36)
+            }.font(InstrumentType.fixed(12)).padding(.horizontal, 6).frame(minHeight: 36)
                 .foregroundStyle(active ? InstrumentPalette.onSignal : InstrumentPalette.commandInk)
                 .background {
                     if active {

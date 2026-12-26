@@ -123,7 +123,7 @@ private struct RoutingRequests: View {
                     .buttonStyle(InstrumentButtonStyle())
             } else {
                 Text("\(drill.label) │ 开启观测后可查看活动连接和新生成的匿名请求摘要，不能找回此前的摘要。")
-                    .font(.subheadline)
+                    .font(InstrumentType.text(.subheadline))
                 ScrollView { RequestCapturePlane(store: store) }
             }
             Button("完成") { dismiss() }.buttonStyle(InstrumentButtonStyle(treatment: .primary))
@@ -158,7 +158,7 @@ private struct RoutingRequests: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    Text("活动连接 │ \(live.count)").font(.headline)
+                    Text("活动连接 │ \(live.count)").font(InstrumentType.text(.headline))
                     if live.isEmpty { InstrumentEmpty(message: "当前没有符合条件的活动连接。") }
                     ForEach(live) { row in
                         InstrumentRule()
@@ -166,15 +166,15 @@ private struct RoutingRequests: View {
                             details(row)
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: row.displayDestination).font(.subheadline.bold())
-                                Text("\(row.network.uppercased()) │ \(routingDate(row.started_unix_ms))").font(.caption)
+                                Text(verbatim: row.displayDestination).font(InstrumentType.text(.subheadline).bold())
+                                Text("\(row.network.uppercased()) │ \(routingDate(row.started_unix_ms))").font(InstrumentType.text(.caption))
                             }
                         }
                     }
                     InstrumentRule()
-                    Text("匿名请求摘要").font(.headline)
+                    Text("匿名请求摘要").font(InstrumentType.text(.headline))
                     if let first = recent.first, let last = recent.last {
-                        Text("\(routingDate(first.unix_ms)) – \(routingDate(last.unix_ms))").font(.caption.monospacedDigit())
+                        Text("\(routingDate(first.unix_ms)) – \(routingDate(last.unix_ms))").font(InstrumentType.text(.caption).monospacedDigit())
                     }
                     if scoped && matches.isEmpty { InstrumentEmpty(message: "这条规则在最近的匿名请求中没有命中。") }
                     else { RecentRequests(rows: matches).id(scoped) }
@@ -210,7 +210,7 @@ private struct RoutingRequests: View {
                     store.selectedSection = .advanced
                 }
             }.buttonStyle(InstrumentButtonStyle()).disabled(store.isTracing)
-        }.font(.subheadline.monospacedDigit())
+        }.font(InstrumentType.text(.subheadline).monospacedDigit())
     }
 }
 
@@ -222,7 +222,7 @@ private struct RoutingExplanation: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("测试一个域名").font(.subheadline.bold())
+            Text("测试一个域名").font(InstrumentType.text(.subheadline).bold())
             HStack(spacing: 10) {
                 TextField("域名或 IP 地址", text: $target).instrumentField().autocorrectionDisabled()
                     #if os(iOS)
@@ -238,8 +238,8 @@ private struct RoutingExplanation: View {
                     Label("测试失败 / \(error.category)", systemImage: "exclamationmark.square")
                 } else if trace.input?.target == submitted {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: submitted).font(.headline)
-                        Text(trace.isLiveObserved ? "运行中配置" : "离线配置估算").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: submitted).font(InstrumentType.text(.headline))
+                        Text(trace.isLiveObserved ? "运行中配置" : "离线配置估算").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                         if let step = trace.rule_step, let index = step.rule_index, step.status == "matched" {
                             LabeledContent("规则", value: "第 \(index + 1) 项 │ \(step.kind ?? "") › \(step.target ?? "—")")
                         } else { LabeledContent("规则", value: trace.ruleSummaryLine) }
@@ -262,7 +262,7 @@ private struct RoutingExplanation: View {
                         }
                         if let action = trace.final_action { LabeledContent("结果", value: action.uppercased()) }
                     }
-                    .font(.subheadline.monospacedDigit()).privacySensitive()
+                    .font(InstrumentType.text(.subheadline).monospacedDigit()).privacySensitive()
                 }
             }
         }
@@ -315,13 +315,13 @@ struct DesktopRules: View {
         RoutingPage { viewport in
             VStack(alignment: .leading, spacing: 18) {
                 if let count = store.snapshot.map({ Int($0.rule_count) }) ?? store.currentProfile?.report.counts?.rules {
-                    Text("共 \(count) 条 │ 配置 \(store.routingSource ?? "运行中")").font(.caption.monospacedDigit()).privacySensitive()
+                    Text("共 \(count) 条 │ 配置 \(store.routingSource ?? "运行中")").font(InstrumentType.text(.caption).monospacedDigit()).privacySensitive()
                     Text("请求从上往下逐项比对，命中第一项就按它的策略走。编号就是比对的顺序。")
                 } else { InstrumentEmpty(message: "导入配置后，这里会列出规则和比对顺序。") }
                 RoutingExplanation(store: store).id(store.sessionRevision)
                 InstrumentActionRow {
                     Text("命中次数从当前规则集加载时起累计。查看请求需授权，匿名摘要只保留最近 64 条。")
-                        .font(.caption).foregroundStyle(palette.inkSecondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     Button("请求观测…") { observing = true }.buttonStyle(InstrumentButtonStyle())
                 }
                 RoutingPair(viewport: viewport, spacing: 40, titles: ("命中最多", "按策略")) {
@@ -379,12 +379,12 @@ struct DesktopRules: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(title).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text(count.map { "命中 \($0) 次" } ?? "未采样").font(.caption.monospacedDigit())
+                Text(count.map { "命中 \($0) 次" } ?? "未采样").font(InstrumentType.text(.caption).monospacedDigit())
             }
             palette.inkPrimary.frame(height: 1)
-            if count == 0 { Text("当前规则集尚未命中。").font(.caption).foregroundStyle(palette.inkSecondary) }
+            if count == 0 { Text("当前规则集尚未命中。").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary) }
             ForEach(values.prefix(byRule ? 6 : values.count)) { item in
                 HStack(spacing: 10) {
                     if let index = item.index {
@@ -395,7 +395,7 @@ struct DesktopRules: View {
                     RoutingHitBar(value: item.count, maximum: values.first?.count ?? 1,
                                   color: palette.series(RoutingSwatch.policy(item.policy ?? "")))
                     Text(String(item.count)).font(InstrumentPalette.saira(13, width: 112)).monospacedDigit()
-                }.font(.subheadline).privacySensitive()
+                }.font(InstrumentType.text(.subheadline)).privacySensitive()
             }
         }
     }
@@ -461,9 +461,9 @@ private struct RoutingRuleRecords: View {
         let maximum = hits?.rules.first?.count ?? 1
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(category.rawValue).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text("本页 \(records.count) 条").font(.caption)
+                Text("本页 \(records.count) 条").font(InstrumentType.text(.caption))
             }.padding(.vertical, 8)
             palette.inkPrimary.frame(height: 1)
             LazyVGrid(columns: columns, spacing: 0) {
@@ -474,16 +474,16 @@ private struct RoutingRuleRecords: View {
                                 .padding(.horizontal, 8).padding(.vertical, 3).background(palette.command)
                                 .foregroundStyle(InstrumentPalette.commandInk).clipShape(InstrumentCut())
                                 .overlay(InstrumentCut().stroke(InstrumentPalette.commandInk.opacity(0.78), lineWidth: 1))
-                            Text(verbatim: rule.kind).font(.caption).foregroundStyle(palette.inkSecondary)
+                            Text(verbatim: rule.kind).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: rule.name)
-                            if let policy = rule.policy { RoutingSwatch(name: policy).font(.subheadline.bold()) }
+                            if let policy = rule.policy { RoutingSwatch(name: policy).font(InstrumentType.text(.subheadline).bold()) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         VStack(alignment: .trailing, spacing: 3) {
                             if canCompare, let hits {
                                 let count = hits.counts[String(rule.id)] ?? 0
-                                Text("命中 \(count)").font(.caption.monospacedDigit())
+                                Text("命中 \(count)").font(InstrumentType.text(.caption).monospacedDigit())
                                 RoutingHitBar(value: count, maximum: maximum, color: palette.inkSecondary, height: 3).frame(width: 54)
                                 if count > 0 {
                                     Button("查看请求") { open(rule.id) }
@@ -491,7 +491,7 @@ private struct RoutingRuleRecords: View {
                                         .accessibilityLabel("查看命中 No.\(rule.number) 的请求")
                                         .accessibilityIdentifier("drill-" + rule.number)
                                 }
-                            } else { Text("未采样").font(.caption).foregroundStyle(palette.inkSecondary) }
+                            } else { Text("未采样").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary) }
                         }
                     }.padding(.vertical, 10).overlay(alignment: .bottom) { InstrumentRule() }
                 }

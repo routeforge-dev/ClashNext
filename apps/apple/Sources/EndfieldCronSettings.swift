@@ -279,13 +279,13 @@ struct EndfieldCronSettingsPlane: View {
         InstrumentPlane {
             InstrumentHeading(eyebrow: "LOCAL SCRIPTS", title: "本地定时脚本")
             Text("仅在此页处于前台时运行。请手动输入信任的脚本；离开页面或应用失去活跃状态即停止，不会自动恢复。脚本和存储不会写入磁盘，停止即清空运行存储。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             TextField("五字段 cron（例如 */5 * * * *）", text: $schedule)
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
                 .disabled(ownJob != nil)
-            Text("本地脚本文本").font(.caption)
+            Text("本地脚本文本").font(InstrumentType.text(.caption))
             TextEditor(text: $source)
                 .font(.body.monospaced())
                 .frame(height: 130)
@@ -299,7 +299,7 @@ struct EndfieldCronSettingsPlane: View {
                 .onChange(of: allowNetwork) { _, enabled in if !enabled { endpoint = "" } }
             if allowNetwork {
                 Text("仅允许 GET 到下方公网 IPv4 地址（HTTPS / 443），不跟随重定向。请勿填写凭据。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 TextField("完整 HTTPS 地址（含路径）", text: $endpoint)
                     .font(.body.monospaced()).autocorrectionDisabled().disabled(ownJob != nil)
             }
@@ -309,7 +309,7 @@ struct EndfieldCronSettingsPlane: View {
             .toggleStyle(InstrumentToggleStyle())
             if wantsNotices {
                 Text(noticesAuthorized ? "系统已授权通知" : permissionTask != nil ? "正在请求通知权限…" : "未获得系统通知权限")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             }
             InstrumentActionRow {
                 if ownJob != nil {
@@ -327,7 +327,7 @@ struct EndfieldCronSettingsPlane: View {
                 }
             }
             Text(ownJob?.status.rawValue ?? (host.job == nil ? "未启动" : "另一个设置页正在运行脚本"))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         }
         .task(id: ownJob?.id) { @MainActor [id = ownJob?.id] in
             guard let id else { return }

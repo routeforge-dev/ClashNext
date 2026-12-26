@@ -5,7 +5,7 @@ struct PortableProfileCounts: View {
     let counts: OfflineReport.Counts
     var body: some View {
         Text("\(counts.nodes) 节点 │ \(counts.groups) 策略组 │ \(counts.rules) 规则")
-            .font(.footnote.monospacedDigit())
+            .font(InstrumentType.text(.footnote).monospacedDigit())
             .accessibilityLabel("\(counts.nodes) Nodes · \(counts.groups) Groups · \(counts.rules) Rules")
             .accessibilityIdentifier("profile-counts-summary")
     }
@@ -35,14 +35,14 @@ struct PortableProfiles: View {
                         .padding(.horizontal, 7).padding(.vertical, 2).foregroundStyle(InstrumentPalette.onSignal)
                         .background { PortablePlate(shape: InstrumentCut()) }
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(profile.sourceName).font(.headline).textSelection(.enabled)
-                        Text(profile.format.shortBadge + " │ 当前配置").font(.caption).foregroundStyle(palette.inkSecondary)
+                        Text(profile.sourceName).font(InstrumentType.text(.headline)).textSelection(.enabled)
+                        Text(profile.format.shortBadge + " │ 当前配置").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                         if let counts = profile.report.counts { PortableProfileCounts(counts: counts) }
                         if let sha = profile.report.profile_id {
                             Text("SHA-256 \(sha.prefix(20))…").font(.caption.monospaced())
                                 .foregroundStyle(palette.inkSecondary).textSelection(.enabled)
                         }
-                        if let rules = profile.compiledRuleCount { Text("CNRB / \(rules) 条已编译规则").font(.caption) }
+                        if let rules = profile.compiledRuleCount { Text("CNRB / \(rules) 条已编译规则").font(InstrumentType.text(.caption)) }
                     }
                 }
                 if store.offlineForEditing && store.pendingReplacementProfile == nil {
@@ -62,7 +62,7 @@ struct PortableProfiles: View {
                 PortableSectionTitle(en: "NODES", title: "节点", detail: profile.report.counts.map { "\($0.nodes) 个" } ?? "未采样")
                 Button(action: showNodes) {
                     HStack {
-                        Text("查看节点与延迟").font(.subheadline.bold())
+                        Text("查看节点与延迟").font(InstrumentType.text(.subheadline).bold())
                         Spacer()
                         Image(systemName: "chevron.right")
                     }.padding(12).frame(minHeight: 44).background(palette.plane)
@@ -71,25 +71,25 @@ struct PortableProfiles: View {
                 importActions
             } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("导入一个配置文件或订阅，就可以开始使用。").font(.subheadline)
+                    Text("导入一个配置文件或订阅，就可以开始使用。").font(InstrumentType.text(.subheadline))
                     importActions
                     subscriptionButton
                     Text("支持 Clash YAML、Sing-box JSON 和 Surge 配置，最多 \(ProfileInspector.maximumSizeMiB) MiB。")
-                        .font(.caption).foregroundStyle(palette.inkSecondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                 }.padding(16).background(palette.canvas).padding(12).background { PortableHatch() }
                     .overlay(Rectangle().strokeBorder(palette.hairline))
                 VStack(alignment: .leading, spacing: 8) {
                     PortableEyebrow(text: "STARTER TEMPLATE / 入门模板")
-                    Text("直连与广告拦截").font(.headline)
-                    Text("不含代理节点。查看规则并确认后才会导入，不会自动连接。").font(.caption)
+                    Text("直连与广告拦截").font(InstrumentType.text(.headline))
+                    Text("不含代理节点。查看规则并确认后才会导入，不会自动连接。").font(InstrumentType.text(.caption))
                     Button("使用入门模板") { importing = .starter }
                         .buttonStyle(PortablePillStyle(primary: true, expands: true))
                         .disabled(!store.canImportProfile).accessibilityIdentifier("profile-import-starter")
                 }.padding(12).background(palette.plane).overlay(Rectangle().strokeBorder(palette.hairline))
                 VStack(alignment: .leading, spacing: 8) {
                     PortableEyebrow(text: "SAMPLE PROFILE / 示例配置")
-                    Text("离线查看规则与策略").font(.headline)
-                    Text("示例节点是虚构的。加载示例不会自动连接。").font(.caption)
+                    Text("离线查看规则与策略").font(InstrumentType.text(.headline))
+                    Text("示例节点是虚构的。加载示例不会自动连接。").font(InstrumentType.text(.caption))
                     sampleButton.buttonStyle(PortablePillStyle(primary: true, expands: true))
                 }.padding(12).background(palette.plane).overlay(Rectangle().strokeBorder(palette.hairline))
                 if !library.sources.isEmpty { subscriptionRows }
@@ -131,9 +131,9 @@ struct PortableProfiles: View {
         ForEach(library.sources) { source in
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(source.title).font(.headline)
-                    Text(library.health(source)).font(.caption)
-                    if let date = source.lastAttempt { Text("上次尝试：\(date.formatted())").font(.caption.monospacedDigit()) }
+                    Text(source.title).font(InstrumentType.text(.headline))
+                    Text(library.health(source)).font(InstrumentType.text(.caption))
+                    if let date = source.lastAttempt { Text("上次尝试：\(date.formatted())").font(InstrumentType.text(.caption).monospacedDigit()) }
                 }
                 Spacer()
                 Button("更新") { Task { await library.refresh(source.id) } }
@@ -225,8 +225,8 @@ struct PortableEnhance: View {
             if let session = store.localRewriteSession {
                 PortableSectionTitle(en: "REWRITE", title: "改写")
                 if let status = store.localRewriteStatus {
-                    Text(status.counts.summary).font(.subheadline)
-                    Text(status.hits.summary).font(.caption.monospacedDigit())
+                    Text(status.counts.summary).font(InstrumentType.text(.subheadline))
+                    Text(status.hits.summary).font(InstrumentType.text(.caption).monospacedDigit())
                 }
                 LocalRewriteControl(store: store, session: session).id(session)
             }

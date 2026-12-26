@@ -187,7 +187,7 @@ struct MacRouteStatusMenu: View {
                 Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
                 Text("ClashNext").font(InstrumentPalette.saira(18, weight: 800))
                 Spacer()
-                Text(phase.label).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
+                Text(phase.label).font(InstrumentType.text(.caption).bold()).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
             }
@@ -204,26 +204,26 @@ struct MacRouteStatusMenu: View {
                         QuickTakeoverMenu(store: store)
                         ConnectionSwitch(store: store)
                     }
-                    if case .failed(let reason) = phase { Text(reason).font(.caption) }
+                    if case .failed(let reason) = phase { Text(reason).font(InstrumentType.text(.caption)) }
                     if let error = store.errorBanner, error != store.connectionFailure {
-                        Text(error).font(.caption)
+                        Text(error).font(InstrumentType.text(.caption))
                     }
                     Text(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
-                    Text(store.systemTunnelStatusLabel).font(.caption).foregroundStyle(palette.inkSecondary)
+                    Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     if store.takeoverMethod == .tun, let notice = store.tunnelNotice,
                        notice != store.connectionFailure, notice != store.errorBanner {
-                        Text(notice).font(.caption)
+                        Text(notice).font(InstrumentType.text(.caption))
                     }
                     let download = store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样"
                     let upload = store.snapshot.map { InstrumentFormat.rate($0.traffic.up_bps) } ?? "未采样"
                     InstrumentActionRow {
                         HStack(spacing: 5) {
                             palette.series("steel").frame(width: 10, height: 10)
-                            Text("↑ \(upload)").accessibilityLabel("上传速率，\(upload)")
+                            Text("↑ \(upload)").foregroundStyle(palette.rateInk(upload: true)).accessibilityLabel("上传速率，\(upload)")
                         }
                         HStack(spacing: 5) {
                             palette.series("teal").frame(width: 10, height: 10)
-                            Text("↓ \(download)").accessibilityLabel("下载速率，\(download)")
+                            Text("↓ \(download)").foregroundStyle(palette.rateInk(upload: false)).accessibilityLabel("下载速率，\(download)")
                         }
                     }.font(InstrumentPalette.saira(14, width: 112)).monospacedDigit()
                     if let daily = store.snapshot?.traffic.daily {
@@ -244,7 +244,7 @@ struct MacRouteStatusMenu: View {
                                     }
                                 }
                                 Text("上传 + 下载 │ " + routingDate(daily.from_unix_ms) + " 起").foregroundStyle(palette.inkSecondary)
-                            }.font(.caption.monospacedDigit()).padding(8).background(palette.plane)
+                            }.font(InstrumentType.text(.caption).monospacedDigit()).padding(8).background(palette.plane)
                         }.buttonStyle(.plain).privacySensitive().accessibilityIdentifier("menu-daily-traffic")
                     }
                     InstrumentRule()
@@ -274,7 +274,7 @@ struct MacRouteStatusMenu: View {
                                 Text(connection.displayDestination).lineLimit(1).truncationMode(.middle)
                                 Spacer()
                                 Text(InstrumentFormat.rate(connection.download_bps + connection.upload_bps)).monospacedDigit()
-                            }.font(.caption).privacySensitive()
+                            }.font(InstrumentType.text(.caption)).privacySensitive()
                         }
                     }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)

@@ -36,10 +36,10 @@ struct SubscriptionPlane: View {
                         sourceList
                     }
                     if !feedback.isEmpty {
-                        Text(feedback).font(.callout).accessibilityIdentifier("subscriptions-feedback")
+                        Text(feedback).font(InstrumentType.text(.callout)).accessibilityIdentifier("subscriptions-feedback")
                     }
                     if !library.notice.isEmpty {
-                        Text(library.notice).font(.callout).accessibilityIdentifier("subscriptions-notice")
+                        Text(library.notice).font(InstrumentType.text(.callout)).accessibilityIdentifier("subscriptions-notice")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,7 +70,7 @@ struct SubscriptionPlane: View {
 
     private var addForm: some View {
         Group {
-            Text("HTTPS 配置地址").font(.headline)
+            Text("HTTPS 配置地址").font(InstrumentType.text(.headline))
             SecureField("https://", text: $address)
                 .autocorrectionDisabled()
                 #if os(iOS)
@@ -92,7 +92,7 @@ struct SubscriptionPlane: View {
                 Button("取消") { address = ""; adding = false }
                     .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("subscription-cancel")
             }
-        }.font(.subheadline)
+        }.font(InstrumentType.text(.subheadline))
     }
 
     @ViewBuilder private var sourceList: some View {
@@ -111,7 +111,7 @@ struct SubscriptionPlane: View {
             InstrumentEmpty(message: "添加 HTTPS 订阅后，可在这里刷新、审阅和恢复已确认的版本。")
         } else {
             Text("切换查看不会更换配置。候选只留在内存，确认后才离线应用。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             ForEach(library.sources) { source in
                 let selected = library.selectedID == source.id
                 InstrumentRule()
@@ -121,10 +121,10 @@ struct SubscriptionPlane: View {
                 .buttonStyle(InstrumentButtonStyle(selected: selected))
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("subscription-source-" + source.id.uuidString)
-                Text(library.health(source)).font(.subheadline)
+                Text(library.health(source)).font(InstrumentType.text(.subheadline))
                 if let date = source.lastAttempt {
                     Text("上次尝试：\(date.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             if let source = library.selected {
@@ -135,9 +135,9 @@ struct SubscriptionPlane: View {
     }
 
     @ViewBuilder private func actions(_ source: SubscriptionSource) -> some View {
-        Text(source.title).font(.headline).accessibilityIdentifier("subscription-selected")
+        Text(source.title).font(InstrumentType.text(.headline)).accessibilityIdentifier("subscription-selected")
         Text(library.sessionOnly(source) ? "地址仅限本次前台。没有钥匙串副本时，离开后需重新输入。" : "地址保存在本机钥匙串。")
-            .font(.caption).accessibilityIdentifier("subscription-storage")
+            .font(InstrumentType.text(.caption)).accessibilityIdentifier("subscription-storage")
         InstrumentActionRow {
             Button(library.problem(source.id) == nil ? "手动刷新" : "重试") {
                 feedback = ""
@@ -154,9 +154,9 @@ struct SubscriptionPlane: View {
         .toggleStyle(InstrumentToggleStyle()).disabled(!source.automatic && !library.canFetch(source))
         .accessibilityIdentifier("subscription-automatic")
         Text("默认关闭。仅在应用活跃时每 15 分钟检查一次，失败后可手动重试。只下载并校验，不覆盖待审阅候选，不自动应用或连接。")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         if let confirmed = source.confirmed {
-            Text("已确认 / \(confirmed.digest.prefix(12))").font(.headline.monospacedDigit())
+            Text("已确认 / \(confirmed.digest.prefix(12))").font(InstrumentType.text(.headline).monospacedDigit())
             Text(store.subscriptionInSession(source) ? "应用内：当前配置" : "应用内：不是当前配置")
             if store.isSystemTunnelConnected {
                 Text(store.subscriptionInTunnel(source) ? "系统隧道：使用此版本" : "系统隧道：未确认使用此版本")
@@ -167,7 +167,7 @@ struct SubscriptionPlane: View {
         if library.hasCandidate(source.id) || source.confirmed != nil {
             if !store.canReviewSubscription {
                 Text("请先断开本地代理和系统隧道，关闭按需连接，完成待处理的编辑或导入。")
-                    .font(.callout)
+                    .font(InstrumentType.text(.callout))
             }
             InstrumentActionRow {
                 if library.hasCandidate(source.id) {
@@ -194,14 +194,14 @@ struct SubscriptionPlane: View {
 
     @ViewBuilder private func comparison(_ item: SubscriptionReview) -> some View {
         let profile = item.profile
-        Text(item.choice.source.title).font(.headline)
+        Text(item.choice.source.title).font(InstrumentType.text(.headline))
         Text("\(profile.format.label) / SHA-256 \((profile.report.profile_id ?? "").prefix(20))…").font(.caption.monospaced())
         if let counts = profile.report.counts {
             Text("节点 \(counts.nodes) / 策略组 \(counts.groups) / 规则 \(counts.rules)").monospacedDigit()
         }
         if let diff = item.diff {
             Text("相比当前配置：节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) / 修改 \(diff.nodes?.changed.count ?? 0)，样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)。")
-            ForEach(diff.settingChangeRows, id: \.self) { row in Text(verbatim: row).font(.caption) }
+            ForEach(diff.settingChangeRows, id: \.self) { row in Text(verbatim: row).font(InstrumentType.text(.caption)) }
         }
         if let mode = item.mode {
             Text("合成路由模式：\(mode.title) / 已核对 \(item.selections.choices?.count ?? 0) 项已保存选择。")
@@ -266,9 +266,9 @@ struct SessionHealthProbes: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("本地代理定期测速").font(.headline)
+            Text("本地代理定期测速").font(InstrumentType.text(.headline))
             Text("默认关闭，仅限本次本地端口连接。只测 URL-Test、Fallback、LoadBalance 和 Smart 自动组。不会授权系统隧道。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             if let enabled = store.localHealthProbes, let ticket = store.snapshot?.healthTicket {
                 if enabled {
                     InstrumentBadge(label: "本次测速中 / 每 300 秒", tone: .healthy)
@@ -280,9 +280,9 @@ struct SessionHealthProbes: View {
                 }
             } else {
                 Text("不可用。请检查本地端口连接和内核支持。")
-                    .font(.caption).accessibilityIdentifier("session-probes-unavailable")
+                    .font(InstrumentType.text(.caption)).accessibilityIdentifier("session-probes-unavailable")
             }
-            if let feedback = store.probeFeedback { Text(feedback).font(.callout) }
+            if let feedback = store.probeFeedback { Text(feedback).font(InstrumentType.text(.callout)) }
         }
         .buttonStyle(InstrumentButtonStyle())
         .disabled(!store.canChangeProbes)
