@@ -2,7 +2,8 @@
 use super::{action, caption, empty, figure, heading, ms, panel, record, spark, text, title, ui,
     Dashboard, Message, Page, ProxyLease, Tone};
 use cn_client::series::{policy as policy_slot, region as region_slot};
-use cn_client::{series, ConnectionSnapshotV2, RuntimeNodeSnapshotV2};
+use cn_client::{series, ConnectionSnapshotV2, ExitObservation, RuntimeNodeSnapshotV2};
+use std::borrow::Cow;
 use iced::{Alignment::Center, Border, Color, Element, Length, Padding, Task};
 use iced::widget::{column, container, row, scrollable, stack, Column, Space};
 use std::collections::BTreeMap;
@@ -124,7 +125,7 @@ fn swatch<'a>(slot: usize) -> Element<'a, Message> {
 
 pub(super) fn policy_key(name: &str) -> Element<'static, Message> { swatch(policy_slot(name)) }
 
-fn tag(label: &str, slot: usize) -> Element<'_, Message> {
+fn tag<'a>(label: impl Into<Cow<'a, str>>, slot: usize) -> Element<'a, Message> {
     container(row![swatch(slot), title(label, 12)].align_y(Center).spacing(5)).padding([2,6])
         .style(|theme| container::Style {
             background: Some(ui::palette(theme).chip.into()), text_color: Some(ui::palette(theme).ink),
@@ -162,62 +163,136 @@ pub(super) fn live_tag(c: &ConnectionSnapshotV2) -> Element<'_, Message> {
     tags.into()
 }
 
+fn mismatch_chip() -> Element<'static, Message> {
+    row![swatch(series::ORANGE), status_chip("出口不符", true)].spacing(4).align_y(Center).into()
+}
+
 pub(super) fn node_tags(node: &RuntimeNodeSnapshotV2, now: u64) -> Element<'_, Message> {
     let state = Exit::of(node, now);
     let mut tags = row![protocol_tag(&node.protocol)].spacing(6).align_y(Center);
-    if let Some(code) = country(node) { tags = tags.push(tag(region(code), region_slot(code))); }
-    if state != Exit::Verified { tags = tags.push(status_chip(state.label(), state == Exit::Failed)); }
-    if mismatch(node) == Some(true) { tags = tags.push(status_chip("出口不符", true)); }
+    if let Some(code) = state.country() {
+        let slot = region_slot(&code);
+        if differs(node, &code) == Some(true) { tags = tags.push(mismatch_chip()); }
+        tags = tags.push(tag(region_name(&code).map(Cow::Borrowed).unwrap_or(code), slot));
+    } else {
+        tags = tags.push(status_chip(state.map_label(), matches!(state, Exit::Failed(_))));
+    }
     tags.into()
 }
 
-fn country(node: &RuntimeNodeSnapshotV2) -> Option<&str> {
-    node.exit_observation.as_ref()?.country_code.as_deref().filter(|s| !s.is_empty())
+const REGIONS: &[(&str, &str)] = &[
+    ("TW", "台湾"), ("KR", "韩国"), ("HK", "香港"), ("US", "美国"), ("SG", "新加坡"),
+    ("JP", "日本"), ("GB", "英国"), ("DE", "德国"), ("CN", "中国大陆"),
+];
+
+fn region_name(code: &str) -> Option<&'static str> {
+    REGIONS.iter().find_map(|&(cc, name)| (cc == code).then_some(name))
 }
 
-fn region(code: &str) -> &str {
-    match code {
-        "TW" => "台湾", "KR" => "韩国", "HK" => "香港", "US" => "美国", "SG" => "新加坡",
-        "JP" => "日本", "GB" => "英国", "DE" => "德国", "CN" => "中国大陆", _ => code,
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Exit { Verified, Stale, Failed, None }
-
-impl Exit {
-    fn of(node: &RuntimeNodeSnapshotV2, now: u64) -> Self {
-        match &node.exit_observation {
-            Some(obs) if now.saturating_sub(obs.observed_unix_ms) <= 86_400_000 => Self::Verified,
-            Some(_) => Self::Stale,
-            None if node.exit_failed_unix_ms.is_some() => Self::Failed,
-            None => Self::None,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self { Self::Verified => "已核验", Self::Stale => "已过期", Self::Failed => "核验失败", Self::None => "未核验" }
-    }
-}
+fn region(code: &str) -> &str { region_name(code).unwrap_or(code) }
 
 fn claim(node: &RuntimeNodeSnapshotV2) -> Option<&'static str> {
-    let mut claims = ["HK", "JP", "SG", "TW", "US", "KR", "GB", "DE", "CN"].into_iter()
-        .filter(|code| node.name.contains(region(code)));
+    let mut claims = REGIONS.iter().filter_map(|&(code, name)| node.name.contains(name).then_some(code));
     let first = claims.next()?;
     claims.next().is_none().then_some(first)
 }
 
-fn mismatch(node: &RuntimeNodeSnapshotV2) -> Option<bool> {
-    Some(claim(node)? != country(node)?)
+fn country_code(obs: &ExitObservation) -> Option<Cow<'_, str>> {
+    let code = obs.country_code.as_deref()?.trim();
+    if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_alphabetic())
+        || code.eq_ignore_ascii_case("XX") || code.eq_ignore_ascii_case("ZZ") { return None; }
+    Some(if code.bytes().all(|b| b.is_ascii_uppercase()) { Cow::Borrowed(code) }
+        else { Cow::Owned(code.to_ascii_uppercase()) })
+}
+
+fn differs(node: &RuntimeNodeSnapshotV2, current: &str) -> Option<bool> {
+    Some(claim(node)? != current)
+}
+
+// Only the inventory uses the sample clock. Connection snapshots and traffic
+// keep the country attributed when the route was recorded.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Exit<'a> { Verified(&'a ExitObservation), Stale(&'a ExitObservation), Failed(u64), None }
+
+impl<'a> Exit<'a> {
+    fn of(node: &'a RuntimeNodeSnapshotV2, now: u64) -> Self {
+        let observation = node.exit_observation.as_ref().filter(|o| o.observed_unix_ms <= now);
+        if let Some(time) = node.exit_failed_unix_ms.filter(|&t| t <= now && observation.is_none_or(|o| t >= o.observed_unix_ms)) {
+            return Self::Failed(time);
+        }
+        match observation {
+            Some(obs) if now - obs.observed_unix_ms >= 86_400_000 => Self::Stale(obs),
+            Some(obs) => Self::Verified(obs),
+            None => Self::None,
+        }
+    }
+
+    fn country(self) -> Option<Cow<'a, str>> {
+        match self { Self::Verified(obs) => country_code(obs), _ => None }
+    }
+
+    fn map_label(self) -> &'static str {
+        match self {
+            Self::Verified(_) => "地区未确认", Self::Stale(_) => "已过期",
+            Self::Failed(_) => "核验失败", Self::None => "未核验",
+        }
+    }
+}
+
+fn mismatch(node: &RuntimeNodeSnapshotV2, now: u64) -> Option<bool> {
+    differs(node, &Exit::of(node, now).country()?)
+}
+
+#[derive(Default)]
+struct ExitCounts {
+    verified: usize,
+    stale: usize,
+    failed: usize,
+    missing: usize,
+    confirmed_regions: usize,
+    mismatches: Option<usize>,
+}
+
+impl ExitCounts {
+    fn collect<'a>(nodes: impl Iterator<Item = &'a RuntimeNodeSnapshotV2>, now: u64) -> Self {
+        let mut counts = Self::default();
+        for node in nodes {
+            match Exit::of(node, now) {
+                Exit::Verified(obs) => {
+                    counts.verified += 1;
+                    if let Some(code) = country_code(obs) {
+                        counts.confirmed_regions += 1;
+                        if let Some(diff) = differs(node, &code) {
+                            *counts.mismatches.get_or_insert(0) += usize::from(diff);
+                        }
+                    }
+                }
+                Exit::Stale(_) => counts.stale += 1,
+                Exit::Failed(_) => counts.failed += 1,
+                Exit::None => counts.missing += 1,
+            }
+        }
+        counts
+    }
+
+    fn label(&self) -> String {
+        format!("已核验 {} │ 已过期 {} │ 核验失败 {} │ 未核验 {}", self.verified, self.stale, self.failed, self.missing)
+    }
+
+    fn health(&self) -> Option<bool> {
+        if self.stale != 0 || self.failed != 0 { Some(false) } else { (self.verified != 0).then_some(true) }
+    }
 }
 
 pub(super) fn exit_label(node: &RuntimeNodeSnapshotV2, now: u64) -> String {
-    let state = Exit::of(node, now).label();
-    let Some(obs) = &node.exit_observation else {
-        return node.exit_failed_unix_ms.map_or_else(|| state.into(), |time| format!("{state} │ {}", daily::clock(time)));
+    let (state, obs, flag) = match Exit::of(node, now) {
+        Exit::Verified(obs) => ("已核验", obs, if mismatch(node, now) == Some(true) { " │ 出口不符" } else { "" }),
+        Exit::Stale(obs) => ("已过期 │ 历史出口", obs, ""),
+        Exit::Failed(time) => return format!("核验失败 │ {}", daily::clock(time)),
+        Exit::None => return "未核验".into(),
     };
-    let flag = if mismatch(node) == Some(true) { " │ 出口不符" } else { "" };
-    format!("{state} │ {}  {}  {} │ {}{flag}", obs.exit_ip, country(node).map(region).unwrap_or("地区未采样"),
+    let code = country_code(obs);
+    format!("{state} │ {}  {}  {} │ {}{flag}", obs.exit_ip, code.as_deref().map(region).unwrap_or("地区未确认"),
         obs.asn.as_deref().unwrap_or(""), daily::clock(obs.observed_unix_ms))
 }
 
@@ -498,10 +573,8 @@ impl Dashboard {
         panel(body)
     }
 
-    fn exit_counts(&self) -> String {
-        let mut states = [0usize; 4];
-        for node in self.sample.nodes.values() { states[Exit::of(node, self.sample.sampled_unix_ms) as usize] += 1; }
-        format!("已核验 {} │ 已过期 {} │ 核验失败 {} │ 未核验 {}", states[0], states[1], states[2], states[3])
+    fn exit_counts(&self) -> ExitCounts {
+        ExitCounts::collect(self.sample.nodes.values(), self.sample.sampled_unix_ms)
     }
 }
 
@@ -516,18 +589,55 @@ mod tests {
             "active_connections":0, "success_count":0, "failure_count":1, "last_error":"timed_out"
         })).unwrap();
         assert_eq!(Exit::of(&node, 1), Exit::None);
-        assert_eq!(mismatch(&node), None);
+        assert_eq!(mismatch(&node, 1), None);
         assert_eq!(reliability(&node).matches("未采样").count(), 2);
         node.exit_failed_unix_ms = Some(1);
-        assert_eq!(Exit::of(&node, 2), Exit::Failed);
+        assert_eq!(Exit::of(&node, 2), Exit::Failed(1));
         node.success_ewma_ppm = Some(0);
         node.disconnect_count = Some(0);
         assert!(reliability(&node).contains("0.0% │ 掉线 0 次"));
+    }
+
+    #[test]
+    fn only_current_exit_evidence_can_expose_a_conflict() {
+        let mut node: RuntimeNodeSnapshotV2 = serde_json::from_value(serde_json::json!({
+            "name":"新加坡 04", "protocol":"trojan", "udp":true, "healthy":true,
+            "active_connections":0, "success_count":0, "failure_count":0,
+            "exit_observation":{"exit_ip":"192.0.2.1", "country_code":" jp ", "observed_unix_ms":2}
+        })).unwrap();
+        let counts = |node: &RuntimeNodeSnapshotV2, now| ExitCounts::collect(std::iter::once(node), now);
+        assert_eq!(exit_label(&node, 1), "未核验");
+        assert_eq!(counts(&node, 1).health(), None);
+        assert_eq!(counts(&node, 1).mismatches, None);
+        node.exit_failed_unix_ms = Some(1);
+        assert_eq!(Exit::of(&node, 1), Exit::Failed(1));
+        assert!(exit_label(&node, 2).contains("出口不符"));
+        assert_eq!(counts(&node, 86_400_001).mismatches, Some(1));
+        let history = exit_label(&node, 86_400_002);
+        assert!(history.contains("已过期") && history.contains("历史出口") && history.contains("日本"));
+        assert!(!history.contains("出口不符"));
+        assert_eq!(counts(&node, 86_400_002).mismatches, None);
+        node.exit_failed_unix_ms = Some(3);
+        assert_eq!(counts(&node, 2).mismatches, Some(1));
+        for time in [2, 3] {
+            node.exit_failed_unix_ms = Some(time);
+            let label = exit_label(&node, 3);
+            assert!(label.starts_with("核验失败") && !label.contains("192.0.2.1") && !label.contains("日本"));
+            assert_eq!(counts(&node, 3).mismatches, None);
+            assert_eq!(counts(&node, 3).health(), Some(false));
+        }
         node.exit_failed_unix_ms = None;
-        node.exit_observation = Some(cn_client::ExitObservation { exit_ip: "192.0.2.1".into(),
-            country_code: Some("HK".into()), asn: None, observed_unix_ms: 2 });
-        assert_eq!(mismatch(&node), Some(true));
-        assert_eq!(Exit::of(&node, 2), Exit::Verified);
-        assert_eq!(Exit::of(&node, 86_400_003), Exit::Stale);
+        node.name = "新加坡 / 日本".into();
+        assert_eq!(counts(&node, 3).mismatches, None);
+        node.name = "日本".into();
+        assert_eq!(counts(&node, 3).mismatches, Some(0));
+        for code in ["XX", "zz", "", "1A", "unknown"] {
+            node.exit_observation.as_mut().unwrap().country_code = Some(code.into());
+            assert!(exit_label(&node, 3).contains("地区未确认"));
+            assert_eq!(counts(&node, 3).mismatches, None);
+        }
+        node.exit_observation.as_mut().unwrap().country_code = Some("fr".into());
+        assert!(exit_label(&node, 3).contains("FR"));
+        assert_eq!(counts(&node, 3).mismatches, Some(1));
     }
 }

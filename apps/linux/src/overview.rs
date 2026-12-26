@@ -36,12 +36,12 @@ impl Dashboard {
         let narrow = self.main_width() <= 940.0;
         let compact = self.main_width() <= 1100.0;
         let entries = if east {
-            let mut comparisons = s.nodes.values().filter_map(mismatch).peekable();
-            let conflicts = comparisons.peek().is_some().then(|| comparisons.filter(|&flag| flag).count().to_string());
+            let exits = self.exit_counts();
+            let conflicts = exits.mismatches.map(|n| n.to_string());
             [(Page::Nodes, "可用节点", s.available_nodes().map(|n| format!("{n}/{}", s.nodes.len()))),
              (Page::Subscriptions, "订阅", Some(self.feeds.count().to_string())),
              (Page::Advanced, "出口不符", conflicts),
-             (Page::Diagnostics, "诊断提醒", Some(self.health_checks().iter().filter(|x| x.1 == Some(false)).count().to_string()))]
+             (Page::Diagnostics, "诊断提醒", Some(self.health_checks(&exits).iter().filter(|x| x.1 == Some(false)).count().to_string()))]
         } else {
             [(Page::Routing, "策略组", Some(s.groups.len().to_string())),
              (Page::Connections, "活动请求", Some(s.counts.active_connections.to_string())),
@@ -80,7 +80,7 @@ impl Dashboard {
         let s = &self.sample;
         let day = s.traffic.daily.as_ref();
         let total = day.map_or(0, daily::total);
-        let checked = s.nodes.values().filter(|n| Exit::of(n, s.sampled_unix_ms) == Exit::Verified).count();
+        let checked = s.nodes.values().filter(|n| matches!(Exit::of(n, s.sampled_unix_ms), Exit::Verified(_))).count();
         let mut segments = Vec::new();
         let mut key = column![].spacing(4).align_x(Center);
         let mut known = 0;
@@ -250,11 +250,11 @@ impl Dashboard {
 
     pub(super) fn exit_board(&self) -> Element<'_, Message> {
         let s = &self.sample;
-        let mut body = column![title(self.exit_counts(), 14),
-            caption("超过 24 小时的出口标为已过期。节点名不是实测结果。"), self.line_mix(false)].spacing(6);
+        let mut body = column![title(self.exit_counts().label(), 14),
+            caption("出口观测满 24 小时即过期。节点名不是实测结果。"), self.line_mix(false)].spacing(6);
         if s.nodes.is_empty() { body = body.push(empty("导入包含节点的配置后，可在测速页手动核验出口。")); }
-        for node in s.nodes.values().filter(|n| mismatch(n) == Some(true))
-            .chain(s.nodes.values().filter(|n| mismatch(n) != Some(true)))
+        for node in s.nodes.values().filter(|n| mismatch(n, s.sampled_unix_ms) == Some(true))
+            .chain(s.nodes.values().filter(|n| mismatch(n, s.sampled_unix_ms) != Some(true)))
             .take(if self.page == Page::Status { 6 } else { usize::MAX }) {
             body = body.push(record(column![title(node.name.as_str(), 14), node_tags(node, s.sampled_unix_ms),
                 caption(exit_label(node, s.sampled_unix_ms))].spacing(4)));

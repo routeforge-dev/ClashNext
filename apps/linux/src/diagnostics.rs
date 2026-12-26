@@ -41,20 +41,17 @@ fn save_report(report: &str) -> io::Result<std::path::PathBuf> {
 }
 
 impl Dashboard {
-    pub(super) fn health_checks(&self) -> [(&'static str, Option<bool>); 8] {
+    pub(super) fn health_checks(&self, exits: &ExitCounts) -> [(&'static str, Option<bool>); 8] {
         let s = &self.sample;
         let health = s.nodes.values().filter_map(RuntimeNodeSnapshotV2::observed_health).reduce(|a, b| a && b);
-        let exits = s.nodes.values().any(|n| n.exit_observation.is_some() || n.exit_failed_unix_ms.is_some());
-        let mut comparisons = s.nodes.values().filter_map(mismatch).peekable();
-        let consistent = comparisons.peek().is_some().then(|| !comparisons.any(|diff| diff));
         [ ("监听端口", self.listener.state.borrow().as_ref().map_or(Some(false), |addr| addr.map(|_| true))),
           ("接管回读", Some(self.proxy != ProxyLease::Unconfirmed && !s.takeover.kill_switch_tripped)),
           ("策略手选", Some(!self.pins.blocked())),
           ("已采样节点健康", health),
           ("接管偏好", Some(self.preference.is_ok())),
           ("系统 DNS 接管", s.takeover.tun_active.then_some(s.takeover.dns_enabled)),
-          ("出口核验", exits.then(|| s.nodes.values().all(|n| !matches!(Exit::of(n, s.sampled_unix_ms), Exit::Stale | Exit::Failed)))),
-          ("出口与名称", consistent) ]
+          ("出口核验", exits.health()),
+          ("出口与名称", exits.mismatches.map(|n| n == 0)) ]
     }
 
     pub(super) fn line_mix(&self, details: bool) -> Column<'_, Message> {
@@ -106,10 +103,15 @@ impl Dashboard {
             entries.push((c.started_unix_ms, "路由快照", 3, format!("#{} {} │ {}", c.id, c.rule, requests::outcome_line(c))));
         }
         for node in s.nodes.values() {
-            if let Some(obs) = &node.exit_observation {
-                entries.push((obs.observed_unix_ms, "出口探测", 0, format!("{} │ {}", node.name, region(country(node).unwrap_or("地区未采样")))));
-            } else if let Some(time) = node.exit_failed_unix_ms {
-                entries.push((time, "核验失败", 2, node.name.clone()));
+            match Exit::of(node, s.sampled_unix_ms) {
+                Exit::Verified(obs) => {
+                    let code = country_code(obs);
+                    entries.push((obs.observed_unix_ms, "出口探测", code.as_deref().map_or(series::SLATE, region_slot),
+                        format!("{} │ {}", node.name, code.as_deref().map(region).unwrap_or("地区未确认"))));
+                }
+                Exit::Stale(obs) => entries.push((obs.observed_unix_ms, "历史出口（已过期）", series::SLATE, node.name.clone())),
+                Exit::Failed(time) => entries.push((time, "核验失败", series::ORANGE, node.name.clone())),
+                Exit::None => (),
             }
         }
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
@@ -126,9 +128,10 @@ impl Dashboard {
         use std::fmt::Write as _;
         // Positive list only. The event stream and doctor output may carry
         // host names, profile paths or other user-controlled data.
+        let exits = self.exit_counts();
         let mut report = format!("ClashNext {} │ {} ms UTC\n{}\n", env!("CARGO_PKG_VERSION"),
-            self.sample.sampled_unix_ms, self.exit_counts());
-        for (label, state) in self.health_checks() { let _ = writeln!(report, "{label} │ {}", status(state)); }
+            self.sample.sampled_unix_ms, exits.label());
+        for (label, state) in self.health_checks(&exits) { let _ = writeln!(report, "{label} │ {}", status(state)); }
         for ((label, _), n) in LINES.into_iter().zip(line_counts(&self.sample.nodes)) {
             let _ = writeln!(report, "{label} │ {n}");
         }
@@ -142,7 +145,7 @@ impl Dashboard {
     }
 
     pub(super) fn diagnostics(&self) -> Column<'_, Message> {
-        let results = self.health_checks();
+        let results = self.health_checks(&self.exit_counts());
         let alerts = results.iter().filter(|item| item.1 == Some(false)).count();
         let missing = results.iter().filter(|item| item.1.is_none()).count();
         let mut tools = column![row![action("重新检查", Tone::Primary, Some(Message::Tick)),
