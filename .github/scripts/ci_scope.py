@@ -23,6 +23,7 @@ UNREQUIRED = (
 OWNERS = (
     ((SCRIPTS + 'ci_scope.py',), TARGETS),
     (('bins/cn/', 'tools/tail-control/'), ('workspace', 'cli', 'wireguard')),
+    (('apps/shared/fonts/',), ('android', 'apple')),
     (('apps/android/', SCRIPTS + 'android_', WORKFLOWS + 'android.yml'), ('android',)),
     (('apps/apple/', SCRIPTS + 'app-window.swift', SCRIPTS + 'apple-series.py', SCRIPTS + 'asc_provision.py', WORKFLOWS + 'apple'),
      ('apple',)),
