@@ -312,7 +312,8 @@ internal val modeNames = listOf("规则", "全局", "直连")
     val label = if (group != null) Modifier.clearAndSetSemantics {
         contentDescription = "策略组 $group / 当前成员 ${chain.getOrNull(1) ?: "未采样"} / $headline"
     } else Modifier
-    Column(Modifier.fillMaxWidth().background(colors.surface).clickable(role = Role.Button, onClickLabel = "查看策略组", onClick = open).padding(12.dp),
+    Column(Modifier.fillMaxWidth().background(colors.surface).clickable(role = Role.Button, onClickLabel = "查看策略组", onClick = open)
+        .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         PairedLabel("// CURRENT POLICY", "当前策略", TitleInk.Policies)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -360,10 +361,10 @@ internal val modeNames = listOf("规则", "全局", "直连")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Anchor the wordmark and dial to the same outside edges as the two shortcut columns.
         val half = (maxWidth - 8.dp) / 2
-        val dial = half.coerceAtMost(196.dp)
+        val dial = half.coerceAtMost(172.dp)
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                TerminalMark(Modifier.size(half.coerceAtMost(184.dp)))
+                TerminalMark(Modifier.size(dial))
                 ShareDial(Modifier.size(dial), "流量", daily?.let { byteLabel(it.bytes.total) }.orEmpty(),
                     "今日，按字节", daily?.bytes?.total, daily?.policies.orEmpty(), highlighted) { legend = !legend }
             }
@@ -404,7 +405,7 @@ internal val modeNames = listOf("规则", "全局", "直连")
     if (inspector.takeoverFeedback.isNotEmpty()) Text(inspector.takeoverFeedback)
     if (profile == null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("还没有配置，先导入一个才能连接。", Modifier.weight(1f), fontSize = 13.sp)
+            Text("还没有配置，先导入一个才能连接。", Modifier.weight(1f), color = TitleInk.Subscriptions.color, fontSize = 13.sp)
             TextButton(onClick = profilePage) { Text("去导入", Modifier.clearAndSetSemantics { contentDescription = "导入配置" }) }
         }
     } else if (vpn.phase == Phase.Offline && (inspector.comparison != null || profile.sampleOnly || inspector.draft != null)) {
