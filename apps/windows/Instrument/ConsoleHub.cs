@@ -46,12 +46,18 @@ public sealed partial class MainWindow
         DialMarks.Data = ticks;
     }
 
-    private void ContrastChanged(global::Windows.UI.ViewManagement.AccessibilitySettings sender, object args) =>
-        DispatcherQueue.TryEnqueue(RefreshPalette);
+    // Unpackaged WinUI windows have no CoreWindow for HighContrastChanged.
+    // Windows broadcasts accessibility and system color changes through WM_SETTINGCHANGE.
+    private void ContrastChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs args)
+    {
+        if (args.Category is Microsoft.Win32.UserPreferenceCategory.Accessibility or
+            Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.VisualStyle)
+            DispatcherQueue.TryEnqueue(RefreshPalette);
+    }
 
     // Dynamic controls need the window's theme, not the application's system default.
     private ResourceDictionary Palette => (ResourceDictionary)Application.Current.Resources.ThemeDictionaries[
-        contrast.HighContrast ? "HighContrast" : Surface.ActualTheme == ElementTheme.Dark ? "Default" : "Light"];
+        HighContrast ? "HighContrast" : Surface.ActualTheme == ElementTheme.Dark ? "Default" : "Light"];
 
     private Brush DestinationInk(string id) => (Brush)Palette[id switch
     {
@@ -123,11 +129,11 @@ public sealed partial class MainWindow
     private string verified = "";
     private string? highlighted;
 
-    private readonly global::Windows.UI.ViewManagement.AccessibilitySettings contrast = new();
+    private static bool HighContrast => System.Windows.Forms.SystemInformation.HighContrast;
     private readonly Dictionary<int, Brush> seriesBrushes = new();
     private Brush SeriesBrush(string code)
     {
-        if (contrast.HighContrast) return (Brush)Palette["InkBrush"];
+        if (HighContrast) return (Brush)Palette["InkBrush"];
         var (light, dark) = code switch
         {
             "JP" or "violet" => (0x8457F0, 0x9B6BFF), "HK" or "orange" => (0xD9701A, 0xFF8A2A),
