@@ -329,9 +329,10 @@ internal val modeNames = listOf("规则", "全局", "直连")
         if (group != null && snapshot != null) snapshot.resolvedNode(group)?.let { node ->
             Reading("握手 ${node.latency("handshake_rtt_ms")} │ 端到端探测 ${node.latency("probe_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")}")
             Reading(node.reliability())
-            NodeTags(node)
+            val exit = NodeExit(node, snapshot.countValue("sampled_unix_ms"))
+            NodeTags(exit)
             Reading(node.pathSummary())
-            Reading(node.exitLabel(snapshot.countValue("sampled_unix_ms")))
+            Reading(exit.label)
         }
     }
 }

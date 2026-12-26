@@ -196,8 +196,8 @@ import org.json.JSONObject
     val selectedExit = daily.exits.find { it.label == exit }
     val total = daily.bytes.total
     val nodes = snapshot.optJSONObject("nodes")
-    val verified = remember(nodes) {
-        val sample = snapshot.countValue("sampled_unix_ms")
+    val sample = snapshot.countValue("sampled_unix_ms")
+    val verified = remember(nodes, sample) {
         nodes?.let { all -> all.keys().asSequence().count { name -> all.getJSONObject(name).exitState(sample) == ExitState.Verified } }
     }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
@@ -229,7 +229,7 @@ import org.json.JSONObject
                 }
                 Panel("今日按出口", "MEASURED EXITS", TitleInk.Trace) {
                     ShareDial(Modifier.size(190.dp).align(Alignment.CenterHorizontally), "实测出口", "${daily.exits.count { !it.unconfirmed }} 个地区",
-                        if (verified == null) "核验未采样" else "已核验 $verified / ${nodes?.length()}", total, daily.exits, selectedExit)
+                        if (verified == null) "核验未采样" else "IP 已核验 $verified / ${nodes?.length()}", total, daily.exits, selectedExit)
                     ShareLegend(daily.window, "按字节计；没有实测出口的流量计入“出口未确认”", total, daily.exits, selectedExit) { exit = it?.label }
                 }
             }

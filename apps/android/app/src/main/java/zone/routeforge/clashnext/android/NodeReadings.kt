@@ -12,16 +12,17 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 internal enum class ExitState(val label: String) {
-    Verified("已核验"), Expired("已过期"), Failed("核验失败"), Unknown("未核验")
+    Verified("IP 已核验"), Expired("已过期"), Failed("核验失败"), Unknown("未核验")
 }
 
 internal fun JSONObject.exitState(sample: Long?): ExitState {
-    val observed = optJSONObject("exit_observation")?.countValue("observed_unix_ms")
-    val failed = countValue("exit_failed_unix_ms")
+    if (sample == null) return ExitState.Unknown
+    val observed = optJSONObject("exit_observation")?.countValue("observed_unix_ms")?.takeIf { it <= sample }
+    val failed = countValue("exit_failed_unix_ms")?.takeIf { it <= sample }
     return when {
         failed != null && (observed == null || failed >= observed) -> ExitState.Failed
-        observed == null || sample == null || observed > sample -> ExitState.Unknown
-        sample - observed > 86_400_000L -> ExitState.Expired
+        observed == null -> ExitState.Unknown
+        sample - observed >= 86_400_000L -> ExitState.Expired
         else -> ExitState.Verified
     }
 }
@@ -35,6 +36,8 @@ private val regionHints = mapOf(
     "TW" to "台湾|台灣|台北|Taiwan",
     "US" to "美国|美國|洛杉矶|United States",
     "KR" to "韩国|韓國|首尔|Korea|Seoul",
+    "GB" to "英国|英國|伦敦|倫敦|United Kingdom|London|(?<![A-Za-z])UK(?![A-Za-z])",
+    "DE" to "德国|德國|法兰克福|法蘭克福|Germany|Frankfurt",
     "CN" to "中国大陆|中國大陸|Mainland China",
 ).map { (code, names) ->
     val indicators = buildString { code.forEach { appendCodePoint(0x1f1e6 + (it - 'A')) } }
@@ -45,18 +48,36 @@ internal fun nominalRegion(name: String?): String? = name?.let { value ->
     regionHints.singleOrNull { it.second.containsMatchIn(value) }?.first
 }
 
-internal fun JSONObject.exitMismatch(): Boolean {
-    val measured = optJSONObject("exit_observation")?.opt("country_code") as? String ?: return false
-    val nominal = nominalRegion(opt("name") as? String) ?: return false
-    return measured.length == 2 && !nominal.equals(measured, ignoreCase = true)
+private fun JSONObject.measuredRegion(): String? {
+    val code = (opt("country_code") as? String)?.trim() ?: return null
+    if (code.length != 2 || !code.all { it in 'A'..'Z' || it in 'a'..'z' }) return null
+    return code.uppercase().takeUnless { it == "XX" || it == "ZZ" }
 }
 
-internal fun JSONObject.exitLabel(sample: Long?): String {
-    val state = exitState(sample)
-    if (state == ExitState.Failed) return "出口核验失败 / ${clock(getLong("exit_failed_unix_ms"))}"
-    val exit = optJSONObject("exit_observation") ?: return "出口 IP / ASN · 未观测 / ${state.label}"
-    val mismatch = if (exitMismatch()) " / 出口不符（与节点名不符）" else ""
-    return "出口 ${state.label}$mismatch\n${exit.field("exit_ip")} · ${exit.field("country_code")} · ASN ${exit.field("asn")}\n采样时间 ${exit.field("observed_unix_ms")} ms Unix"
+// Only the snapshot's current observation may supply tags, a path endpoint or a comparison.
+internal class NodeExit(val node: JSONObject, sample: Long?) {
+    val state = node.exitState(sample)
+    private val current = if (state == ExitState.Verified) node.getJSONObject("exit_observation") else null
+    val ip get() = (current?.opt("exit_ip") as? String)?.takeIf { it.isNotBlank() }
+    val measured = current?.measuredRegion()
+    val nominal get() = nominalRegion(node.opt("name") as? String)
+    val mismatch = measured?.let { country -> nominal?.let { it != country } }
+    val regionLabel get() = when {
+        measured != null -> "实测 $measured"
+        state == ExitState.Verified -> "地区未确认"
+        else -> state.label
+    }
+
+    val label: String get() = when (state) {
+        ExitState.Unknown -> "出口 IP / ASN · 未观测 / ${state.label}"
+        ExitState.Failed -> "出口核验失败 / ${clock(node.getLong("exit_failed_unix_ms"))}"
+        ExitState.Expired -> "出口已过期 / 历史采样时间 ${node.getJSONObject("exit_observation").getLong("observed_unix_ms")} ms Unix"
+        ExitState.Verified -> {
+            val observation = checkNotNull(current)
+            val conflict = if (mismatch == true) " / 出口不符" else ""
+            "出口 ${state.label}$conflict\n${ip ?: "—"} · $regionLabel · ASN ${observation.field("asn")}\n采样时间 ${observation.field("observed_unix_ms")} ms Unix"
+        }
+    }
 }
 
 internal fun JSONObject.successRate(): String = countValue("success_ewma_ppm")?.takeIf { it <= 1_000_000L }
@@ -93,14 +114,13 @@ internal fun JSONObject.pathSummary(): String {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun NodeTags(node: JSONObject) {
-    val protocol = node.field("protocol")
-    val exit = node.optJSONObject("exit_observation")?.opt("country_code") as? String
+@Composable internal fun NodeTags(exit: NodeExit) {
+    val protocol = exit.node.field("protocol")
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SeriesTag(protocolSeries(protocol), protocol)
-        if (exit != null) SeriesTag(regionSeries(exit), "实测 $exit")
-        val region = nominalRegion(node.opt("name") as? String)
-        if (region != null) SeriesTag(regionSeries(region), "标称 $region")
+        exit.nominal?.let { SeriesTag(regionSeries(it), "标称 $it") }
+        SeriesTag(regionSeries(exit.measured), exit.regionLabel)
+        if (exit.mismatch == true) SeriesTag(Series.Orange, "出口不符")
     }
 }
 
@@ -113,8 +133,9 @@ private fun lineSeries(kind: String?) = when (kind) {
 }
 
 @Composable internal fun NodeDetails(node: JSONObject, sample: Long?) {
+    val exit = NodeExit(node, sample)
     PairedLabel("01", "节点", TitleInk.Nodes)
-    NodeTags(node)
+    NodeTags(exit)
     Reading("活动连接 ${node.countValue("active_connections") ?: "未采样"} │ UDP ${if (node.optBoolean("udp")) "支持" else "不支持"}")
     PairedLabel("02", "延迟与稳定性", TitleInk.Nodes)
     Reading("握手 RTT ${node.latency("handshake_rtt_ms")} │ 端到端 RTT ${node.latency("probe_rtt_ms")}")
@@ -125,7 +146,7 @@ private fun lineSeries(kind: String?) = when (kind) {
     Reading(node.connectionRecord())
     if (!node.isNull("last_error")) Reading("最近错误 / ${node.field("last_error")}")
     PairedLabel("04", "出口核验", TitleInk.Trace)
-    Reading(node.exitLabel(sample))
+    Reading(exit.label)
     PairedLabel("05", "网络路径", TitleInk.Trace)
     Reading(node.pathSummary())
     val path = node.optJSONObject("path") ?: return
@@ -144,7 +165,7 @@ private fun lineSeries(kind: String?) = when (kind) {
     }
     HorizontalDivider(thickness = 4.dp, color = MaterialTheme.colorScheme.onSurface)
     Text("入口 › 加密隧道（看不到中间跳）", Modifier.fillMaxWidth().hatch(MaterialTheme.colorScheme.outline.copy(alpha = .18f)), fontWeight = FontWeight.Bold)
-    node.optJSONObject("exit_observation")?.let { SeriesTag(Series.Orange, "出口 / ${it.field("exit_ip")}") }
+    exit.ip?.let { SeriesTag(regionSeries(exit.measured), "出口 / $it") }
     for (hop in path.optJSONArray("details")?.objects().orEmpty()) {
         HorizontalDivider()
         val address = if (hop.isNull("addr")) "* * *" else hop.field("addr")
