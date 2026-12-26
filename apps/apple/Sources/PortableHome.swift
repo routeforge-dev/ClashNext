@@ -169,7 +169,7 @@ struct PortableHome: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill").font(.caption2)
-                    Text("今日策略流量").fontWeight(.semibold)
+                    Text("今日策略流量").fontWeight(.semibold).foregroundStyle(palette.ink(.policies))
                     if let daily {
                         transfer(up: InstrumentFormat.bytes(daily.uploaded), down: InstrumentFormat.bytes(daily.downloaded))
                     } else { Text("未采样") }
@@ -471,7 +471,7 @@ private struct PortableDial: View {
             VStack(spacing: 2) {
                 Text(verbatim: selected?.id ?? "流量").font(InstrumentType.text(.caption2).weight(.semibold)).lineLimit(1)
                     .foregroundStyle(palette.inkSecondary).accessibilityHidden(true)
-                (Text(verbatim: String(parts[0])).font(readings.total > 0 ? InstrumentPalette.saira(26, weight: 800, width: 112) : .subheadline)
+                (Text(verbatim: String(parts[0])).font(readings.total > 0 ? InstrumentPalette.saira(26, weight: 800, width: 112) : InstrumentType.text(.subheadline))
                     + Text(verbatim: parts.count == 2 ? " " + String(parts[1]) : "").font(InstrumentPalette.saira(10, weight: 800, width: 112)))
                     .lineLimit(1).minimumScaleFactor(0.55)
                     .accessibilityLabel(Text(verbatim: selected.map { "\($0.id) / \(value) / \($0.percent)" } ?? "今日策略流量 / \(value)"))

@@ -15,6 +15,7 @@ struct DailyBreakdown {
     let policies: [Slice]
     let nodes: [Slice]
     let verified: Int
+    let sampled: Bool
     let total: Double
     let tcp: Int
     let udp: Int
@@ -57,6 +58,18 @@ struct DailyBreakdown {
         exits = slices(regions); policies = slices(routes); nodes = slices(usage)
         verified = snapshot.map { snap in snap.nodes.values.lazy.filter { $0.verification(at: snap.sampled_unix_ms) == .verified }.count } ?? 0
         total = sum; tcp = tcpCount; udp = udpCount
+        sampled = snapshot?.traffic.daily != nil
+    }
+
+    enum ExitReading: Equatable {
+        case notSampled, noTraffic, unverified, regions(Int)
+    }
+
+    var exitReading: ExitReading {
+        guard sampled else { return .notSampled }
+        guard total > 0 else { return .noTraffic }
+        let count = exits.lazy.filter { $0.id != Self.unknown }.count
+        return count == 0 ? .unverified : .regions(count)
     }
 
     static func color(_ key: String, region: Bool) -> String {
@@ -157,14 +170,23 @@ struct DesktopExitRing: View {
             if let selected {
                 Text(selected.amount).font(InstrumentPalette.saira(22 * scale, weight: 800, width: 112))
                 Text("占 " + selected.percent).font(InstrumentPalette.saira(10 * scale))
-            } else if metrics.total > 0 {
-                HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
-                    Text(String(metrics.exits.lazy.filter { $0.id != DailyBreakdown.unknown }.count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
-                    Text("个地区").font(InstrumentType.fixed(11 * scale, weight: .bold))
-                }
-                Text("已核验 \(metrics.verified) / \(nodeCount)").font(InstrumentType.fixed(10 * scale))
             } else {
-                Text("今日暂无流量").font(InstrumentType.fixed(10 * scale))
+                Group {
+                    switch metrics.exitReading {
+                    case .notSampled: Text("未采样")
+                    case .noTraffic: Text("今日暂无流量")
+                    case .unverified: Text(DailyBreakdown.unknown)
+                    case .regions(let count):
+                        HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
+                            Text(String(count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
+                            Text("个地区")
+                        }
+                    }
+                }.font(InstrumentType.fixed(11 * scale, weight: .bold))
+                if metrics.sampled {
+                    Text(nodeCount == 0 ? "未配置节点" : "已核验 \(metrics.verified) / \(nodeCount)")
+                        .font(InstrumentType.fixed(10 * scale))
+                }
             }
         }.accessibilityElement(children: .combine)
     }
