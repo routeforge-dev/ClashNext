@@ -83,7 +83,7 @@ import org.json.JSONObject
         val density = LocalDensity.current
         val body = with(density) { (maxWidth * .059f).toSp() }
         val number = value.substringBefore(' ')
-        val scale = if (total == null || total == 0L) .12f else minOf(.145f, .68f / number.length.coerceAtLeast(1))
+        val scale = if (total == null || total == 0L) .095f else minOf(.145f, .68f / number.length.coerceAtLeast(1))
         val figure = with(density) { (maxWidth * scale).toSp() }
         Column(Modifier.fillMaxWidth(.55f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, color = colors.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = body,
@@ -94,7 +94,7 @@ import org.json.JSONObject
             }, style = if (total == null || total == 0L) MaterialTheme.typography.titleMedium.copy(
                 fontSize = figure, lineHeight = figure * 1.25f, fontWeight = FontWeight.Bold)
             else FigureStyle.copy(fontSize = figure, lineHeight = figure * 1.18f), maxLines = 1)
-            Text(sub, color = colors.onSurfaceVariant, fontSize = body, lineHeight = body * 1.3f)
+            if (total != null) Text(sub, color = colors.onSurfaceVariant, fontSize = body, lineHeight = body * 1.3f)
         }
     }
 }

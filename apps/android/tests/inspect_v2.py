@@ -64,7 +64,22 @@ def check_home_ink(frame, nodes, name, dark, density):
 
     eyebrow = next(n for n in nodes if fixture.label(n).startswith('// PORTABLE TERMINAL'))
     expect(bounds(eyebrow), inks[1], 'terminal caption')
-    if not name.startswith('home-empty-'):
+    legend = next(n for n in nodes if fixture.label(n).startswith('今日策略流量'))
+    expect(bounds(legend), inks[0], 'daily policy legend')
+    if name.startswith('home-empty-'):
+        notice = next(n for n in nodes if fixture.label(n) == '还没有配置，先导入一个才能连接。')
+        action = next(n for n in nodes if fixture.label(n) == '导入配置')
+        left, top, right, bottom = bounds(notice)
+        x, y, end, base = bounds(action)
+        if (right > x or not top < (y + base) // 2 < bottom or base - y < round(48 * density)
+                or action.get('clickable') != 'true' or action.get('enabled') != 'true'):
+            raise RuntimeError(f'Import hint and action must share one accessible row in {name}')
+        expect(bounds(notice), inks[5], 'profile hint')
+        expect((x, y, end, base), '42454D', 'import pill')
+        expect((x, y, end, base), 'FFFFFF', 'import foreground')
+        edge = bounds(legend)[0]
+        expect((edge, top, left, bottom), 'D6D119' if dark else 'E5DF19', 'import flag')
+    else:
         rate = next(n for n in nodes if fixture.label(n).startswith('↑ ') and 'B/s' in fixture.label(n))
         expect(bounds(rate), inks[2], 'upload')
         expect(bounds(rate), inks[1], 'download')
