@@ -68,7 +68,7 @@ def capture(window, out, theme, page, accept, y=None):
         selected = y is None or Counter(im.crop((8, y-10, 100, y+10)).getdata())[signal] > 300
         if selected and accept(pixels):
             if page == 'closed-exits':
-                verify_banks(im, theme == 'light')
+                verify_banks(im, theme == 'light', 424)
             print(f'{page} {theme}: series pixels {pixels}', flush=True)
             return
         if time.monotonic() >= end:

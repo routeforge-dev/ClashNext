@@ -78,7 +78,7 @@ jobs:
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          xvfb-run -a -s '-screen 0 1280x900x24' bash ci/smoke.sh target/release/clashnext-linux "$RUNNER_TEMP/screenshots"
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash ci/smoke.sh target/release/clashnext-linux "$RUNNER_TEMP/screenshots"
       - name: Click the dashboard and capture the native StatusNotifier menu in LXQt
         run: |
           xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
