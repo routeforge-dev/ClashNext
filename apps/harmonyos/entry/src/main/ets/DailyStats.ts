@@ -38,6 +38,16 @@ export interface TerminalPalette<T> {
   nodes_text: T; subscriptions_text: T; trace_text: T; diagnostics_text: T; command: T;
 }
 
+// Keep navigation, shortcut IDs and colour keys independent of the displayed heading.
+export function terminalEnglish(key: string): string {
+  switch (key) {
+    case 'POLICY': return 'POLICIES';
+    case 'PROFILE': return 'PROFILES';
+    case 'SUBS': return 'SUBSCRIPTIONS';
+    default: return key;
+  }
+}
+
 export function terminalPaint<T>(key: string, palette: TerminalPalette<T>, selected: boolean = false): T {
   if (selected) return palette.command;
   switch (key) {
