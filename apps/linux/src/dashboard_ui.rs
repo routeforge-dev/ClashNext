@@ -663,11 +663,14 @@ fn plate(renderer: &mut Renderer, bounds: Rectangle, fill: Color, radius: f32, s
 }
 
 fn paint_bank(renderer: &mut Renderer, bounds: Rectangle, reverse: bool, fill: Color) {
+    // The preceding text can end on a fractional pixel. Overlapping two
+    // antialiased half-rows leaves the paper showing through the whole plate.
+    let top = bounds.y.round();
     let slant = 16.0;
     for i in 0..bounds.height as u16 {
         let offset = slant * f32::from(i) / bounds.height;
         let x = bounds.x + if reverse { offset } else { slant - offset };
-        plate(renderer, Rectangle { x, y: bounds.y + f32::from(i), width: bounds.width - slant, height: 1.0 },
+        plate(renderer, Rectangle { x, y: top + f32::from(i), width: bounds.width - slant, height: 1.0 },
             fill, 0.0, fill, 0.0);
     }
 }
