@@ -82,12 +82,14 @@ for attempt in {1..12}; do
   xdotool mousemove --window "$window" 58 "$y" click 1
   sleep .35
   import -window "$window" "$work/settings.png"
-  text=$(convert "$work/settings.png" -crop "2000x$((height-60))+116+0" +repage -resize 150% png:- | \
-    tesseract stdin stdout -l chi_sim --psm 11 2>/dev/null | tr -d '[:space:]')
+  # The Latin DNS caption can disappear under the Chinese-only OCR model.
+  text=$(convert "$work/settings.png" -crop "2000x$((height-60))+116+0" +repage -resize 200% png:- | \
+    tesseract stdin stdout -l chi_sim+eng --psm 11 2>/dev/null | tr -d '[:space:]')
   echo "rail y=$y: $text"
   [[ $text == *SETTINGS* && $text == *接管方式* && $text == *DNS* ]] && break
 done
 echo "$text"
+cp "$work/settings.png" "$out/settings.png"
 [[ $text == *SETTINGS* && $text == *接管方式* && $text == *DNS* ]]
 xdotool windowminimize "$window"
 # Right-click the first panel plugin. OCR the root capture to prove its menu is open.
