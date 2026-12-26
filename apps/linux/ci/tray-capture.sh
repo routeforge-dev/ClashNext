@@ -719,16 +719,22 @@ review_action cancel
 expect_text MODULES 移除
 cmp "$library" "$work/enabled-modules.json"
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
-# The ring and the adjacent rollback control merge into the last label in
-# full-page OCR. Read just the caption inside its pill before clicking it.
-render=$(convert "$work/page.png" -crop 92x26+489+491 +repage -resize 400% png:- | \
-  tesseract stdin stdout -l chi_sim --psm 7 2>/dev/null | tr -d '[:space:]')
-echo "Module render: $render"
-[[ $render == *生成离线候选* ]]
+# At 14 px OCR confuses 离 and 高. Check the rendered label against the
+# bundled face, then require the candidate editor rather than a rollback.
+cp "$work/page.png" "$out/module-actions.png"
+/usr/bin/python3 - "$work/page.png" <<'PY'
+from PIL import Image
+import sys
+from ci.overview import verify_caption
+with Image.open(sys.argv[1]) as page:
+    verify_caption(page.convert('RGB').crop((489, 491, 581, 517)), 'eceae2', '生成离线候选', 14)
+PY
 xdotool mousemove --window "$window" 535 504 click 1
 expect_review
 cmp "$library" "$work/enabled-modules.json"
 review_action 确认生成候选
+expect_text MODULES 放弃编辑
+cmp "$library" "$work/enabled-modules.json"
 click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 click_label 放弃编辑
