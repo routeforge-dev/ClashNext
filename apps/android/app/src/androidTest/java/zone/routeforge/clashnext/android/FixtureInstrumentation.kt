@@ -521,7 +521,7 @@ class FixtureInstrumentation : Instrumentation() {
         check(dns.routeTotal(DnsRoute.Tailnet) == null && dns.results.sumOf { it.value } == 7L)
         check(dns.results.single { it.label == "本地" }.series == Series.Steel)
         val node = org.json.JSONObject("""{"name":"新加坡 04","ewma_rtt_ms":32}""")
-        check(node.successRate() == "未采样" && node.exitState(10) == ExitState.Unknown && !node.exitMismatch())
+        check(node.successRate() == "未采样" && node.exitState(10) == ExitState.Unknown && NodeExit(node, 10).mismatch == null)
         node.put("healthy", true).put("success_count", 0).put("failure_count", 0)
             .put("last_sample_unix_ms", 1).put("handshake_rtt_ms", 0)
         check(node.connectionRecord() == "未采样")
@@ -536,7 +536,83 @@ class FixtureInstrumentation : Instrumentation() {
         node.put("success_ewma_ppm", 0).put("disconnect_count", 0).put("exit_failed_unix_ms", 2)
         check(node.successRate() == "0.0%" && "掉线 0 次" in node.reliability() && node.exitState(10) == ExitState.Failed)
         node.put("exit_observation", org.json.JSONObject("""{"observed_unix_ms":3,"country_code":"HK"}"""))
-        check(node.exitMismatch() && node.exitState(10) == ExitState.Verified && node.exitState(86_400_004) == ExitState.Expired)
+        check(NodeExit(node, 10).mismatch == true && node.exitState(10) == ExitState.Verified && node.exitState(86_400_004) == ExitState.Expired)
+    }
+
+    private fun exerciseCurrentNodeExit() {
+        val snapshot = org.json.JSONObject("""{
+            "sampled_unix_ms":100,
+            "groups":{"入口":{"now":"日本 01"}},
+            "nodes":{"日本 01":{"name":"日本 01","exit_observation":{
+                "exit_ip":"203.0.113.7","observed_unix_ms":100,"country_code":" hk ","asn":64512
+            }}}
+        }""")
+        val nodes = snapshot.getJSONObject("nodes")
+        val node = checkNotNull(snapshot.resolvedNode("入口"))
+        val observation = node.getJSONObject("exit_observation")
+        fun reading() = NodeExit(node, snapshot.countValue("sampled_unix_ms"))
+        fun unavailable(expected: ExitState) {
+            val sample = snapshot.countValue("sampled_unix_ms")
+            val exit = reading()
+            check(exit.state == expected && exit.nominal == "JP" && exit.regionLabel == expected.label)
+            check(exit.ip == null && exit.measured == null && exit.mismatch == null)
+            check(expected.label in exit.label && "出口不符" !in exit.label && "203.0.113.7" !in exit.label &&
+                "HK" !in exit.label.uppercase() && "64512" !in exit.label)
+            check(NodeFilter.Pending.matches(node, sample) && !NodeFilter.Mismatch.matches(node, sample))
+            check("暂无可比较地区" in exitSummary(nodes, sample))
+        }
+        val fresh = reading()
+        check(fresh.state == ExitState.Verified && fresh.ip == "203.0.113.7" && fresh.measured == "HK")
+        check(fresh.mismatch == true && "出口不符" in fresh.label && fresh.regionLabel == "实测 HK")
+        check(NodeFilter.Mismatch.matches(node, 100) && !NodeFilter.Pending.matches(node, 100))
+        check("出口不符 1 / 可比 1" in exitSummary(nodes, 100))
+        snapshot.put("sampled_unix_ms", 86_400_099L)
+        check(reading().mismatch == true)
+        snapshot.put("sampled_unix_ms", 86_400_100L)
+        unavailable(ExitState.Expired)
+        check("历史采样时间 100" in reading().label)
+        node.put("exit_failed_unix_ms", 100)
+        unavailable(ExitState.Failed)
+        snapshot.put("sampled_unix_ms", 99)
+        unavailable(ExitState.Unknown)
+        node.put("exit_failed_unix_ms", 99)
+        unavailable(ExitState.Failed)
+        snapshot.remove("sampled_unix_ms")
+        unavailable(ExitState.Unknown)
+        snapshot.put("sampled_unix_ms", 101)
+        check(reading().mismatch == true)
+        node.put("exit_failed_unix_ms", 101)
+        unavailable(ExitState.Failed)
+        node.put("exit_failed_unix_ms", 102)
+        check(reading().mismatch == true)
+        for (code in listOf(null, "", " ", "XX", " zz ", "A", "GBR", "A1", "ß", "ıT", "éA")) {
+            observation.put("country_code", code)
+            val exit = reading()
+            check(exit.state == ExitState.Verified && exit.ip == "203.0.113.7" && exit.measured == null)
+            check(exit.mismatch == null && "地区未确认" in exit.label && "出口不符" !in exit.label)
+            check(NodeFilter.Pending.matches(node, 101) && !NodeFilter.Mismatch.matches(node, 101))
+            check("暂无可比较地区" in exitSummary(nodes, 101))
+        }
+        observation.put("country_code", " jp ")
+        check(reading().mismatch == false && "出口不符 0 / 可比 1" in exitSummary(nodes, 101))
+        observation.put("country_code", " Fr ")
+        check(reading().measured == "FR" && reading().mismatch == true)
+        val unlocated = org.json.JSONObject("""{"name":"台湾 02","exit_observation":{"observed_unix_ms":100,"exit_ip":"203.0.113.8"}}""")
+        nodes.put("台湾 02", unlocated)
+        val summary = exitSummary(nodes, 101)
+        check("IP 已核验 2" in summary && "地区未确认 1" in summary && "出口不符 1 / 可比 1" in summary)
+        nodes.remove("台湾 02")
+        for (name in listOf("中转", "日本 / 香港", "SG 英国", "德国 东京")) {
+            node.put("name", name)
+            val exit = reading()
+            check(exit.nominal == null && exit.measured == "FR" && exit.mismatch == null)
+            check(!NodeFilter.Mismatch.matches(node, 101) && "暂无可比较地区" in exitSummary(nodes, 101))
+        }
+        for ((name, code) in mapOf("香港" to "HK", "台湾" to "TW", "日本" to "JP", "韩国" to "KR",
+            "新加坡" to "SG", "美国" to "US", "英国" to "GB", "德国" to "DE", "中国大陆" to "CN",
+            "台灣" to "TW", "Hong-Kong" to "HK", "Tokyo JP" to "JP", "UK" to "GB")) {
+            check(nominalRegion("$name 01") == code)
+        }
     }
 
     private fun exerciseTrafficHistory() {
@@ -1773,6 +1849,7 @@ class FixtureInstrumentation : Instrumentation() {
             check(SessionBytes.read(traffic.put("bytes_uploaded", Long.MAX_VALUE)) == null)
             if (filename == "inspector-smoke.yaml") {
                 exerciseDailyStats()
+                exerciseCurrentNodeExit()
                 exerciseTrafficHistory()
                 exerciseRequestCapture()
                 exerciseLocalCertificates()
