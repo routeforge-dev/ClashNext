@@ -132,6 +132,10 @@ public sealed partial class MainWindow : Window
     private async void Loaded(object sender, RoutedEventArgs e)
     {
         Surface.Loaded -= Loaded;
+        Surface.ActualThemeChanged += (_, _) => RefreshPalette();
+        contrast.HighContrastChanged += ContrastChanged;
+        Closed += (_, _) => contrast.HighContrastChanged -= ContrastChanged;
+        RefreshPalette();
         if (smoke) { await CaptureSmoke(); return; }
         await Action(async () => { await guard.Restore(); RecoverCache(); LoadSubscriptions(); await ProbeTun(); }); timer.Start();
     }
@@ -420,7 +424,8 @@ public sealed partial class MainWindow : Window
         Chain.Text = recent != null ? $"最近活动连接 │ 规则 #{Number(recent["rule_index"])}\n{RecordedRoute(recent)}" : "有活动连接时将在此显示最近的路由。";
         UpRate.Text = RateOf(s?["traffic"]?["up_bps"]);
         DownRate.Text = RateOf(s?["traffic"]?["down_bps"]);
-        Traffic.Text = $"↑ {UpRate.Text} / ↓ {DownRate.Text}";
+        QuickUp.Text = PaperUp.Text = "↑ " + UpRate.Text;
+        QuickDown.Text = PaperDown.Text = "↓ " + DownRate.Text;
         Totals.Text = s == null ? "本次流量未采样" : $"已上传 {Number(s["traffic"]?["bytes_uploaded"])} B / 已下载 {Number(s["traffic"]?["bytes_downloaded"])} B";
         if (!Modes.IsDropDownOpen && Modes.SelectedItem == null && s != null) Modes.SelectedItem = (string?)s["mode"];
         var groups = s?["group_order"]?.AsArray().Select(n => (string)n!).ToArray() ?? Array.Empty<string>();
@@ -500,7 +505,7 @@ public sealed partial class MainWindow : Window
         SetWing("subscriptions", subscriptions.Count.ToString("N0"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(Run, state);
         icon.Text = $"ClashNext / {state} / {scope}";
-        QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text} │ {SavedModeLabel}\n{(sample == null ? "速率不可用" : Traffic.Text)}";
+        QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text} │ {SavedModeLabel}";
         foreach (var button in QuickModes.Children.OfType<Button>())
         {
             bool selected = (string)button.Tag == (string?)sample?["mode"];

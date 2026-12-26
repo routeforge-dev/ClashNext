@@ -12,6 +12,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using System.Runtime.InteropServices.WindowsRuntime;
 
 namespace ClashNext.Instrument;
 
@@ -125,7 +128,7 @@ public sealed partial class MainWindow
             {
                 int i = Array.FindIndex(daily.Policies, p => p.Label == ClashNext.Windows.Presentation.Alias(name, "Group"));
                 if (i < 0 || daily.Policies[i].Value < 1024 || ring.Arcs.Children[i] is not Microsoft.UI.Xaml.Shapes.Path arc ||
-                    arc.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush brush || !colors.Add(brush.Color))
+                    arc.Stroke is not SolidColorBrush brush || (!contrast.HighContrast && !colors.Add(brush.Color)))
                     throw new InvalidDataException("Independent policy transfers must have distinct rendered series");
             }
             ScrollTo(RateCard);
@@ -213,6 +216,101 @@ public sealed partial class MainWindow
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
+    private static void AssertInk(Brush actual, Brush expected, string name)
+    {
+        if (actual is not SolidColorBrush a || expected is not SolidColorBrush b || !a.Color.Equals(b.Color))
+            throw new InvalidDataException($"Wrong ink on {name}: {actual} instead of {expected}");
+    }
+
+    private static void AssertGlyph(UIElement icon, TextBlock caption, Brush expected)
+    {
+        var canvas = (Canvas)((Viewbox)icon).Child;
+        var path = (Microsoft.UI.Xaml.Shapes.Path)canvas.Children[0];
+        AssertInk(caption.Foreground, expected, caption.Text);
+        AssertInk(path.Stroke, caption.Foreground, $"{caption.Text} icon ({caption.ActualTheme})");
+    }
+
+    private void AssertTrayInk()
+    {
+        if (tray.Root.ActualTheme != Surface.ActualTheme) throw new InvalidDataException("Tray and console themes diverged");
+        AssertInk(((TextBlock)tray.Root.FindName("UploadRate")).Foreground, UpRate.Foreground, "tray upload");
+        AssertInk(((TextBlock)tray.Root.FindName("DownloadRate")).Foreground, DownRate.Foreground, "tray download");
+        var stats = (Grid)tray.Root.FindName("QuickStats");
+        if (stats.Children.Count != 4) throw new InvalidDataException("Missing tray statistics");
+        foreach (Button item in stats.Children)
+        {
+            var face = (StackPanel)item.Content;
+            var id = (string)item.Tag;
+            AssertInk(((TextBlock)face.Children[0]).Foreground, DestinationInk(id), $"tray {id}");
+            AssertInk(((TextBlock)face.Children[1]).Foreground, (Brush)Palette["InkBrush"], $"tray {id} reading");
+        }
+    }
+
+    private async Task AssertBundledType()
+    {
+        // Compare the real Chinese status glyphs, not just the requested family name. A bad
+        // ms-appx URI or family silently renders the same pixels as the system fallback.
+        async Task<byte[]> Pixels()
+        {
+            Surface.UpdateLayout();
+            var bitmap = new RenderTargetBitmap();
+            await bitmap.RenderAsync(Status);
+            return (await bitmap.GetPixelsAsync()).ToArray();
+        }
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Fonts", "HYTangMeiRen55W.ttf")) ||
+            !Status.FontFamily.Source.Contains("#HYTangMeiRen") || !BrandName.FontFamily.Source.Contains("#Saira"))
+            throw new InvalidDataException("Missing packaged console fonts");
+        byte[] bundled = await Pixels();
+        try
+        {
+            Status.FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
+            if (bundled.SequenceEqual(await Pixels())) throw new InvalidDataException("Chinese status fell back to the system font");
+        }
+        finally { Status.ClearValue(TextBlock.FontFamilyProperty); Surface.UpdateLayout(); }
+    }
+
+    private async Task CaptureUnconfigured(string theme, string commit, string directory)
+    {
+        if (ThemeChoice.SelectedIndex != 0 || Surface.RequestedTheme != ElementTheme.Default || tray.Root.RequestedTheme != ElementTheme.Default)
+            throw new InvalidDataException("First launch must follow the system");
+        int requested = theme switch { "light" => 1, "dark" => 2, _ => throw new ArgumentException(nameof(theme)) };
+        RadioButton ThemeButton(int index) => QuickAppearance.Children.OfType<RadioButton>().Single(b => (string)b.Tag == index.ToString());
+        await ActivateReading(ThemeButton(3 - requested));
+        await ActivateReading(ThemeButton(requested));
+        var original = AppWindow.Size;
+        await ResizeCaptureWindow(1440, 900);
+        if (ThemeChoice.SelectedIndex != requested || Surface.ActualTheme != Surface.RequestedTheme ||
+            Surface.ActualTheme != (requested == 1 ? ElementTheme.Light : ElementTheme.Dark) ||
+            sample != null || profilePath != null || Run.IsEnabled || DialValue.Text != Unsampled ||
+            DialEmpty.Visibility != Visibility.Visible || DialArcs.Children.Count != 0 ||
+            wingValues.Any(pair => pair.Value.Value.Text != (pair.Key == "subscriptions" ? "0" : Unsampled)))
+            throw new InvalidDataException("Unexpected readings, theme or active connection before profile selection");
+        await AssertBundledType();
+        AssertOverviewLayout();
+        await Capture(Surface, "overview-empty", theme, commit, directory, AppWindow.Size.Width, AppWindow.Size.Height);
+        foreach (var (id, pair) in wingValues)
+        {
+            await ActivateReading(pair.Button);
+            await Task.Yield();
+            Surface.UpdateLayout();
+            var item = destinations[id];
+            if (currentPage != id || item.IsChecked != true || PageHeading.Visibility != Visibility.Visible ||
+                Heading.ActualWidth == 0 || PageLabel.ActualWidth == 0)
+                throw new InvalidDataException($"Unconfigured destination unavailable: {id}");
+            var row = (StackPanel)item.Content;
+            AssertGlyph(row.Children[0], (TextBlock)row.Children[1], (Brush)Palette["OnAccentBrush"]);
+            AssertInk(Heading.Foreground, DestinationInk(id), id);
+            AssertInk(PageLabel.Foreground, Heading.Foreground, PageLabel.Text);
+            if (id == "policies") await Capture(Surface, "navigation-empty", theme, commit, directory);
+            await ActivateReading(destinations["overview"]);
+        }
+        tray.ShowAtTray();
+        await Capture(tray.Root, "flyout-empty", theme, commit, directory);
+        AssertTrayInk();
+        tray.OpenConsole();
+        await ResizeCaptureWindow(original.Width, original.Height);
+    }
+
     private void AssertOverviewLayout()
     {
         double content = Surface.ActualWidth - RailTrack.ActualWidth;
@@ -225,51 +323,70 @@ public sealed partial class MainWindow
             start.X < -0.5 || start.X + Run.ActualWidth > Scroller.ActualWidth + 0.5 ||
             Rail.ScrollableWidth > 0.5 || Scroller.ScrollableHeight <= 0)
             throw new InvalidDataException($"Dashboard failed at {content} DIP: switch {start.X},{start.Y} in {Scroller.ActualWidth}×{Scroller.ActualHeight}");
-        static void AssertGlyph(UIElement icon, TextBlock caption)
-        {
-            var canvas = (Canvas)((Viewbox)icon).Child;
-            var path = (Microsoft.UI.Xaml.Shapes.Path)canvas.Children[0];
-            if (path.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush stroke ||
-                caption.Foreground is not Microsoft.UI.Xaml.Media.SolidColorBrush ink || !stroke.Color.Equals(ink.Color))
-                throw new InvalidDataException($"Icon and label differ in {caption.ActualTheme}: {caption.Text}");
-        }
-        foreach (var (_, button) in wingValues.Values)
+        AssertInk(UpRate.Foreground, (Brush)Palette["CommandUploadInk"], "upload capsule");
+        AssertInk(DownRate.Foreground, (Brush)Palette["CommandDownloadInk"], "download capsule");
+        AssertInk(QuickUp.Foreground, UpRate.Foreground, "dock upload");
+        AssertInk(QuickDown.Foreground, DownRate.Foreground, "dock download");
+        var categories = new System.Collections.Generic.HashSet<global::Windows.UI.Color>();
+        foreach (var (id, (value, button)) in wingValues)
         {
             var row = (Grid)button.Content;
-            AssertGlyph(row.Children[0], (TextBlock)((StackPanel)row.Children[1]).Children[0]);
+            var labels = (StackPanel)row.Children[1];
+            var caption = (TextBlock)labels.Children[0];
+            var english = (TextBlock)labels.Children[1];
+            if (value.ActualWidth <= 0 || caption.ActualWidth <= 0 || english.ActualWidth <= 0 ||
+                caption.IsTextTrimmed || english.IsTextTrimmed || value.IsTextTrimmed)
+                throw new InvalidDataException($"Missing or clipped {id} wing at {content} DIP");
+            var plate = (Microsoft.UI.Xaml.Shapes.Path)((Grid)VisualTreeHelper.GetChild(button, 0)).Children[0];
+            bool highlighted = plate.Stroke != null;
+            AssertInk(plate.Fill, (Brush)Palette[highlighted ? "AccentBrush" : "PlaneBrush"], $"{id} plate");
+            AssertInk(button.Foreground, DestinationInk(id), id);
+            categories.Add(((SolidColorBrush)button.Foreground).Color);
+            AssertGlyph(row.Children[0], caption, highlighted ? (Brush)Palette["OnAccentBrush"] : button.Foreground);
+            AssertInk(english.Foreground, caption.Foreground, english.Text);
+            AssertInk(value.Foreground, (Brush)Palette[highlighted ? "OnAccentBrush" : "InkBrush"], $"{id} reading");
         }
+        if (wingValues.Count != 8 || (!contrast.HighContrast && categories.Count != 8))
+            throw new InvalidDataException("Overview categories disappeared or shared a color");
         foreach (var item in destinations.Values.Where(d => d.Visibility == Visibility.Visible))
         {
             var row = (StackPanel)item.Content;
-            AssertGlyph(row.Children[0], (TextBlock)row.Children[1]);
+            AssertGlyph(row.Children[0], (TextBlock)row.Children[1],
+                item.IsChecked == true ? (Brush)Palette["OnAccentBrush"] : DestinationInk((string)item.Tag));
             var pos = item.TransformToVisual(Rail).TransformPoint(default);
             if (item.ActualWidth < 1 || pos.X < -0.5 || pos.X + item.ActualWidth > Rail.ActualWidth + 0.5)
                 throw new InvalidDataException($"Navigation clipped {item.Tag} at {Surface.ActualWidth} DIP");
         }
     }
 
-    private async Task CaptureOverviewWidths(string theme, string commit, string output)
+    private async Task ResizeCaptureWindow(int width, int height)
     {
         var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        // Hosted displays may be narrower than the window. Suppress WM_WINDOWPOSCHANGING's
+        // default desktop clamp for this smoke HWND only; never resize the XAML root or image.
+        const uint flags = 0x0002 | 0x0004 | 0x0010 | 0x0400; // NOMOVE, NOZORDER, NOACTIVATE, NOSENDCHANGING
+        if (!SetWindowPos(handle, IntPtr.Zero, 0, 0, width, height, flags))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        bool Arranged()
+        {
+            Surface.UpdateLayout();
+            double scale = Surface.XamlRoot.RasterizationScale;
+            return AppWindow.Size.Width == width && AppWindow.Size.Height == height &&
+                Math.Abs(AppWindow.ClientSize.Width / scale - Surface.ActualWidth) <= 1 &&
+                Math.Abs(AppWindow.ClientSize.Height / scale - Surface.ActualHeight) <= 1;
+        }
+        for (int i = 0; i < 30 && !Arranged(); i++) await Task.Delay(50);
+        if (!Arranged()) throw new InvalidDataException($"Outer HWND requested {width}, got {AppWindow.Size.Width}; client {Surface.ActualWidth} DIP");
+        Scroller.ChangeView(null, 0, null, true);
+        await Task.Yield();
+        Surface.UpdateLayout();
+    }
+
+    private async Task CaptureOverviewWidths(string theme, string commit, string output)
+    {
         foreach (int width in new[] { 1440, 1280, 1180, 1024, 900 })
         {
-            // Hosted displays may be narrower than the window. Suppress WM_WINDOWPOSCHANGING's
-            // default desktop clamp for this smoke HWND only; never resize the XAML root or image.
-            const uint flags = 0x0002 | 0x0004 | 0x0010 | 0x0400; // NOMOVE, NOZORDER, NOACTIVATE, NOSENDCHANGING
-            if (!SetWindowPos(handle, IntPtr.Zero, 0, 0, width, 900, flags))
-                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            bool Arranged()
-            {
-                Surface.UpdateLayout();
-                double scale = Surface.XamlRoot.RasterizationScale;
-                return AppWindow.Size.Width == width && Math.Abs(AppWindow.ClientSize.Width / scale - Surface.ActualWidth) <= 1 &&
-                    Math.Abs(AppWindow.ClientSize.Height / scale - Surface.ActualHeight) <= 1;
-            }
-            for (int i = 0; i < 30 && !Arranged(); i++) await Task.Delay(50);
-            if (!Arranged()) throw new InvalidDataException($"Outer HWND requested {width}, got {AppWindow.Size.Width}; client {Surface.ActualWidth} DIP");
-            Scroller.ChangeView(null, 0, null, true);
-            await Task.Yield();
-            Surface.UpdateLayout();
+            await ResizeCaptureWindow(width, 900);
             AssertOverviewLayout();
             await Capture(Surface, $"overview-w{width}", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);
         }

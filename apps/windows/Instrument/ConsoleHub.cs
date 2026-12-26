@@ -44,13 +44,37 @@ public sealed partial class MainWindow
             ticks.Figures.Add(line);
         }
         DialMarks.Data = ticks;
-        ColorSeries();
-        Surface.ActualThemeChanged += (_, _) =>
-        {
-            seriesBrushes.Clear();
-            ColorSeries(); ColorDial(); PaintDaily(themeChanged: true); PaintDnsToday(); PaintNodes(); PaintGroupRows(); PaintLiveRows(); PaintSessions();
-            if (currentPage is "rules" or "advanced") PaintRules();
-        };
+    }
+
+    private void ContrastChanged(global::Windows.UI.ViewManagement.AccessibilitySettings sender, object args) =>
+        DispatcherQueue.TryEnqueue(RefreshPalette);
+
+    // Dynamic controls need the window's theme, not the application's system default.
+    private ResourceDictionary Palette => (ResourceDictionary)Application.Current.Resources.ThemeDictionaries[
+        contrast.HighContrast ? "HighContrast" : Surface.ActualTheme == ElementTheme.Dark ? "Default" : "Light"];
+
+    private Brush DestinationInk(string id) => (Brush)Palette[id switch
+    {
+        "policies" => "PoliciesInk",
+        "overview" or "requests" or "traffic" => "RequestsInk",
+        "rules" or "advanced" or "modules" or "rewrite" => "RulesInk",
+        "dns" or "mitm" => "DnsInk",
+        "nodes" or "speed" => "NodesInk",
+        "profiles" or "subscriptions" => "SubscriptionsInk",
+        "trace" => "TraceInk",
+        "diag" or "settings" => "DiagnosticsInk",
+        _ => throw new ArgumentOutOfRangeException(nameof(id))
+    }];
+
+    private void RefreshPalette()
+    {
+        seriesBrushes.Clear();
+        foreach (var (id, item) in destinations) item.Foreground = DestinationInk(id);
+        Heading.Foreground = PageLabel.Foreground = destinations[currentPage].Foreground;
+        RateHeading.Foreground = destinations[currentPage == "traffic" ? "traffic" : "policies"].Foreground;
+        ColorSeries(); ColorDial(); PaintDaily(themeChanged: true); PaintDnsToday(); PaintNodes(); PaintGroupRows(); PaintLiveRows(); PaintSessions();
+        if (currentPage is "rules" or "advanced") PaintRules();
+        if (tray.AppWindow.IsVisible) PaintTray();
     }
 
     private enum Verification { None, Verified, Stale, Failed }
@@ -103,7 +127,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<int, Brush> seriesBrushes = new();
     private Brush SeriesBrush(string code)
     {
-        if (contrast.HighContrast) return DialLabel.Foreground;
+        if (contrast.HighContrast) return (Brush)Palette["InkBrush"];
         var (light, dark) = code switch
         {
             "JP" or "violet" => (0x8457F0, 0x9B6BFF), "HK" or "orange" => (0xD9701A, 0xFF8A2A),
@@ -119,8 +143,8 @@ public sealed partial class MainWindow
 
     private void ColorSeries()
     {
-        Upload.Stroke = UpMark.Background = SeriesBrush("steel");
-        DownloadArea.Fill = Download.Stroke = DownMark.Background = SeriesBrush("teal");
+        Upload.Stroke = SeriesBrush("steel");
+        DownloadArea.Fill = Download.Stroke = SeriesBrush("teal");
         foreach (var (id, pair) in wingValues)
         {
             string color = id switch
@@ -128,7 +152,8 @@ public sealed partial class MainWindow
                 "policies" => "steel", "requests" => "teal", "rules" => "sand", "dns" => "magenta",
                 "nodes" => "orange", "subscriptions" => "violet", "trace" => "mint", _ => "slate"
             };
-            ((Border)((Grid)pair.Button.Content).Children[3]).Background = SeriesBrush(color);
+            pair.Button.Foreground = destinations[id].Foreground;
+            ((Border)((Grid)pair.Button.Content).Children[2]).Background = SeriesBrush(color);
         }
     }
 
@@ -155,9 +180,11 @@ public sealed partial class MainWindow
             return;
         }
         DialLabel.Text = "实测出口";
-        DialValue.Text = slices.Count == 0 ? daily == null ? Unsampled : "暂无流量" : slices.Count(x => x.Code != "").ToString();
-        DialValue.FontSize = slices.Count == 0 ? 22 : 30;
-        DialUnit.Text = slices.Count == 0 ? "" : "个地区";
+        int confirmedRegions = slices.Count(x => x.Code != "");
+        DialValue.Text = confirmedRegions > 0 ? confirmedRegions.ToString() :
+            daily == null ? Unsampled : measuredBytes == 0 ? "今日暂无流量" : "出口未确认";
+        DialValue.FontSize = confirmedRegions > 0 ? 30 : 11;
+        DialUnit.Text = confirmedRegions > 0 ? "个地区" : "";
         DialSub.Text = verified;
     }
 
@@ -189,6 +216,8 @@ public sealed partial class MainWindow
     private void PaintDial()
     {
         measuredBytes = daily?.Total.Bytes ?? 0;
+        DialEmpty.Visibility = Show(measuredBytes == 0);
+        DialTrackRing.Visibility = Show(measuredBytes > 0);
         distribution = measuredBytes > 0 ? daily!.Exits : [];
         if (slices.Count != distribution.Count || slices.Any(s => !distribution.ContainsKey(s.Code)))
         {

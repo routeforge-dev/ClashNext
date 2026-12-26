@@ -85,7 +85,9 @@ public sealed partial class MainWindow
         renderedDay = raw;
         daily = SummarizeDay(raw, sample?["sampled_unix_ms"], same ? daily : null);
         TotalBytes.Text = daily == null ? Unsampled : HumanBytes(daily.Total.Bytes);
-        DailyDirections.Text = daily?.Total.Directions ?? "";
+        DailyDirections.Visibility = TrafficDirections.Visibility = Show(daily != null);
+        DayUp.Text = TrafficUp.Text = daily == null ? "" : $"↑ 上传 {HumanBytes(daily.Total.Up)}";
+        DayDown.Text = TrafficDown.Text = daily == null ? "" : $"↓ 下载 {HumanBytes(daily.Total.Down)}";
         PaintDial();
         DailyBasis.Text = PolicyBasis.Text = daily == null ? "今日流量未采样" :
             $"{daily.Window} │ 分母 {TotalBytes.Text} │ 按上传与下载字节计，含已结束的连接";
@@ -139,7 +141,7 @@ public sealed partial class MainWindow
             card.Background = today ? Dock.Background : RulePanel.Background;
             var title = (TextBlock)body.Children[0];
             var amount = (TextBlock)body.Children[1];
-            title.Foreground = amount.Foreground = today ? QuickState.Foreground : DialLabel.Foreground;
+            title.Foreground = amount.Foreground = today ? QuickState.Foreground : (Brush)Palette["InkBrush"];
             title.Text = today ? "今日" : date[5..];
             amount.Text = Volume.Read(days[i]) is Volume value ? HumanBytes(value.Bytes) : Unsampled;
             AutomationProperties.SetName(card, $"{date}，{amount.Text}");
@@ -234,6 +236,7 @@ public sealed partial class MainWindow
             }
         }
         decimal sum = 0, max = 0;
+        var ink = (Brush)Palette["InkBrush"];
         int peak = 0;
         for (int i = 0; i < rows.Count; i++)
         {
@@ -257,7 +260,7 @@ public sealed partial class MainWindow
             bool missing = !value.HasValue || (!week && i < daily!.FirstHour && value.Value.Bytes == 0);
             bool blank = future || missing;
             fill.Height = blank || max == 0 ? 0 : (double)(118 * value!.Value.Bytes / max);
-            fill.Background = DialLabel.Foreground;
+            fill.Background = ink;
             fill.Opacity = selected == i ? 1 : 0.42;
             outline.Stroke = HubFoot.BorderBrush;
             outline.Visibility = Show(blank);

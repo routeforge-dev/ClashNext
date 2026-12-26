@@ -99,30 +99,23 @@ public sealed partial class MainWindow
         var face = new Grid { ColumnSpacing = 10 };
         face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         face.ColumnDefinitions.Add(new ColumnDefinition());
-        face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var captionText = new TextBlock { Text = caption, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold };
+        var captionText = new TextBlock { Text = caption, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
         face.Children.Add(IconFor(id, 28));
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         labels.Children.Add(captionText);
-        labels.Children.Add(new TextBlock { Text = Pages.Single(p => p.Id == id).English, FontSize = 11,
+        labels.Children.Add(new TextBlock { Text = Pages.Single(p => p.Id == id).English, FontSize = 11, TextWrapping = TextWrapping.Wrap,
             CharacterSpacing = 40, FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] });
         Grid.SetColumn(labels, 1);
         face.Children.Add(labels);
         var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.ExtraBold,
             FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] };
-        Grid.SetColumn(value, 2);
-        face.Children.Add(value);
         var seriesMark = new Border { Height = 3, Width = 32, VerticalAlignment = VerticalAlignment.Bottom,
             HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, -3) };
         Grid.SetColumn(seriesMark, 1);
         face.Children.Add(seriesMark);
-        var button = new Button { Content = face, Style = ConsoleStyle("Wing") };
-        if ((bank == West) != (bank.Children.Count < 2))
-        {
-            button.RenderTransformOrigin = face.RenderTransformOrigin = new global::Windows.Foundation.Point(0.5, 0.5);
-            button.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = -1 };
-            face.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = -1 };
-        }
+        // Mirror only the plate. The two presenters retain their LTR order and independent ink.
+        var button = new Button { Content = face, Tag = value, Style = ConsoleStyle("Wing"),
+            FlowDirection = (bank == West) != (bank.Children.Count < 2) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight };
         AutomationProperties.SetAutomationId(button, "hub-" + id);
         AutomationProperties.SetName(button, caption);
         button.Click += (_, _) =>
@@ -139,8 +132,11 @@ public sealed partial class MainWindow
         var (value, button) = wingValues[id];
         if (value.Text == text) return;
         value.Text = text;
+        value.FontSize = WingTypeSize(text, Scroller.ActualWidth > 1100);
         AutomationProperties.SetItemStatus(button, text);
     }
+
+    private static double WingTypeSize(string text, bool roomy) => text == Unsampled ? 14 : roomy ? 23 : 17;
 
     private void ResizeViewport(object sender, SizeChangedEventArgs e)
     {
@@ -186,7 +182,8 @@ public sealed partial class MainWindow
                 button.Padding = new Thickness(roomy ? 24 : 16, 8, roomy ? 24 : 16, 8);
                 row.ColumnSpacing = roomy ? 14 : 7;
                 ((Viewbox)row.Children[0]).Width = ((Viewbox)row.Children[0]).Height = roomy ? 32 : 24;
-                ((TextBlock)row.Children[2]).FontSize = roomy ? 23 : 17;
+                var value = (TextBlock)button.Tag;
+                value.FontSize = WingTypeSize(value.Text, roomy);
             }
         }
         Grid.SetRow(HubProfile, banks ? 0 : 1);
@@ -299,6 +296,7 @@ public sealed partial class MainWindow
         HomeDaily.Visibility = Show(currentPage != "traffic");
         TrafficDetails.Visibility = Show(HasHistory && currentPage != "traffic");
         RateHeading.Text = currentPage == "traffic" ? "本次连接累计" : "今日按策略";
+        RateHeading.Foreground = destinations[currentPage == "traffic" ? "traffic" : "policies"].Foreground;
         Config.Visibility = Show(currentPage is "profiles" or "subscriptions" or "modules" or "rewrite");
         ProfilePanel.Visibility = Show(currentPage != "subscriptions");
         SubscriptionPanel.Visibility = Show(currentPage is "profiles" or "subscriptions");
@@ -311,7 +309,8 @@ public sealed partial class MainWindow
         SettingsPage.Visibility = Show(currentPage is "settings" or "mitm");
         PageHeading.Visibility = Show(currentPage != "overview");
         Heading.Text = page.Title;
-        PageLabel.Text = page.English;
+        PageLabel.Text = "// " + page.English;
+        Heading.Foreground = PageLabel.Foreground = destinations[currentPage].Foreground;
         if (currentPage is not ("settings" or "mitm")) ResetCertificateReview();
         if (currentPage is "policies" or "settings") ReopenDns();
         foreach (Button tool in DockTools.Children)
@@ -321,11 +320,12 @@ public sealed partial class MainWindow
         UpdateProbeButton();
         PaintNodes(); PaintSessions();
         if (currentPage is "rules" or "advanced") PaintRules();
-        Scroller.ChangeView(null, 0, null, true);
         if (currentPage == "traffic") PaintBreakdown();
-        if (currentPage == "mitm") ScrollTo(CertificatePanel);
-        if (currentPage == "rewrite") ScrollTo(RewriteState);
-        if (currentPage == "modules") ScrollTo(LocalModules);
+        // The outgoing page can still own the scroll anchor until the new panels are arranged.
+        if (PageBody.IsLoaded) ScrollTo(currentPage switch
+        {
+            "mitm" => CertificatePanel, "rewrite" => RewriteState, "modules" => LocalModules, _ => PageBody
+        });
     }
 
     private static void ScrollTo(FrameworkElement target) => target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });

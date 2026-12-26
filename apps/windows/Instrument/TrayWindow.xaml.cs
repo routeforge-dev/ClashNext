@@ -75,15 +75,16 @@ public sealed partial class TrayWindow : Window
         if (PageExpander.IsExpanded) owner.PaintTrayPages(PageSections);
     }
 
-    internal void Traffic(string up, string down, Brush upColor, Brush downColor, string total, string directions, decimal? uploadShare)
+    internal void Traffic(string up, string down, Brush upColor, Brush downColor, string total, string dayUp, string dayDown, decimal? uploadShare)
     {
         UpKey.Background = upColor;
         DownKey.Background = downColor;
         UploadRate.Text = up;
         DownloadRate.Text = down;
         DayReading.Text = "今日流量 │ " + total;
-        DailyFigures.Text = directions;
-        DailyFigures.Visibility = directions.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DayUp.Text = dayUp;
+        DayDown.Text = dayDown;
+        DailyFigures.Visibility = dayUp.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         DailyBar.Visibility = uploadShare == null ? Visibility.Collapsed : Visibility.Visible;
         if (uploadShare is decimal fraction)
         {
@@ -92,7 +93,7 @@ public sealed partial class TrayWindow : Window
         }
     }
 
-    internal void Stat(int index, string id, string title, string value, Brush series)
+    internal void Stat(int index, string id, string title, string value, Brush series, Brush ink)
     {
         if (index == QuickStats.Children.Count)
         {
@@ -108,6 +109,7 @@ public sealed partial class TrayWindow : Window
         }
         var button = (Button)QuickStats.Children[index];
         var row = (StackPanel)button.Content;
+        ((TextBlock)row.Children[0]).Foreground = ink;
         ((Border)row.Children[2]).Background = series;
         var number = (TextBlock)row.Children[1];
         if (number.Text == value) return;
@@ -218,11 +220,11 @@ public sealed partial class MainWindow
         string status = Notice.Text == "本地内核已退出。" && !hadRuntime ? Notice.Text + Status.Text : Status.Text;
         tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{status}", integration, Run.Content, Run.IsEnabled);
         tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), TotalBytes.Text,
-            DailyDirections.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
-        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, SeriesBrush("teal"));
-        tray.Stat(1, "rules", "规则", HeroRules.Text, SeriesBrush("sand"));
-        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, SeriesBrush("magenta"));
-        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, SeriesBrush("orange"));
+            DayUp.Text, DayDown.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
+        tray.Stat(0, "requests", "活动连接", HeroConnections.Text, SeriesBrush("teal"), destinations["requests"].Foreground);
+        tray.Stat(1, "rules", "规则", HeroRules.Text, SeriesBrush("sand"), destinations["rules"].Foreground);
+        tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, SeriesBrush("magenta"), destinations["dns"].Foreground);
+        tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, SeriesBrush("orange"), destinations["nodes"].Foreground);
         tray.Routing((string?)sample?["mode"], ModeReading.Text, !busy && sample != null);
         var group = Groups.SelectedItem as Choice;
         var data = group == null ? null : sample?["groups"]?[group.Key];
@@ -302,6 +304,8 @@ public sealed partial class MainWindow
                 item.Visibility = destinations[id].Visibility;
                 if (item.Visibility == Visibility.Collapsed) continue;
                 var style = ConsoleStyle(id == currentPage ? "PrimaryButton" : "CutButton");
+                if (id == currentPage) item.ClearValue(Control.ForegroundProperty);
+                else item.Foreground = destinations[id].Foreground;
                 if (item.Style != style)
                 {
                     item.Style = style;
