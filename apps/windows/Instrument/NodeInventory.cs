@@ -24,17 +24,31 @@ public sealed partial class MainWindow
 
     private static string Rtt(JsonNode? n) => n == null ? Unsampled : Number(n) + " ms";
 
-    private static string ProtocolColor(JsonNode node) => (string?)node["protocol"] switch
+    private static string ProtocolColor(string? protocol) => protocol?.ToLowerInvariant() switch
     {
-        "ss" or "ss2022" => "teal", "trojan" => "steel", "vless" => "violet", "hysteria2" => "orange", _ => "slate"
+        "ss" or "ss2022" or "shadowsocks" or "shadowsocks 2022" or "shadowsocks-2022" => "teal",
+        "trojan" => "steel", "vless" or "vless reality" or "vless-reality" => "violet",
+        "hy2" or "hysteria2" => "orange", _ => "slate"
     };
-    private static bool TimedOut(JsonNode? node) => (string?)node?["last_error"] == "timed_out";
+
+    private static bool HasOutcomes(JsonNode? node) => (ulong?)node?["success_count"] > 0 || (ulong?)node?["failure_count"] > 0;
+
+    // The initial healthy flag is a routing default. Exit checks and handshakes also touch the sample clock.
+    private static bool? MeasuredHealth(JsonNode? node) =>
+        node?["probe_rtt_ms"] != null || node?["last_rtt_ms"] != null || HasOutcomes(node) ? (bool?)node?["healthy"] : null;
+
+    private static bool TimedOut(JsonNode? node) => (string?)node?["last_error"] == "timed_out" && MeasuredHealth(node) == false;
+    private static string HealthLabel(JsonNode node) => MeasuredHealth(node) switch
+    {
+        true => "可用", false => (string?)node["last_error"] == "timed_out" ? "不可用（超时）" : "不可用", null => Unsampled
+    };
     private static string SuccessRate(JsonNode node) => (uint?)node["success_ewma_ppm"] is uint ppm and <= 1_000_000
         ? $"{ppm / 1_000_000m:P1}" : Unsampled;
-    private static string EndToEnd(JsonNode node) => TimedOut(node) ? "超时" : Rtt(node["probe_rtt_ms"]);
+    private static string EndToEnd(JsonNode node) => Rtt(node["probe_rtt_ms"]);
     private static string NodeMetrics(JsonNode node) =>
-        $"握手 {Rtt(node["handshake_rtt_ms"])} │ 端到端 {EndToEnd(node)} │ EWMA RTT {Rtt(node["ewma_rtt_ms"])}\n" +
-        $"成功率 EWMA {SuccessRate(node)} │ 掉线 {ReadingOf(node["disconnect_count"])}";
+        $"状态 {HealthLabel(node)} │ 最近 RTT {Rtt(node["last_rtt_ms"])} │ EWMA RTT {Rtt(node["ewma_rtt_ms"])}\n" +
+        $"握手 {Rtt(node["handshake_rtt_ms"])} │ 端到端测速 {EndToEnd(node)}\n" +
+        $"连接成功率 EWMA {SuccessRate(node)} │ 掉线 {ReadingOf(node["disconnect_count"])}";
 
     private bool Mismatch(string key, JsonNode node) => ExitState(node) == Verification.Verified &&
         RegionClaim(key) is string claimed && RegionOf(node) is { Length: > 0 } actual && actual != claimed;
@@ -180,7 +194,9 @@ public sealed partial class MainWindow
         nodePage = Math.Clamp(nodePage, 0, Math.Max(0, (visible.Length - 1) / NodePageSize));
         int offset = nodePage * NodePageSize;
         int count = Math.Min(visible.Length - offset, NodePageSize);
-        NodeCount.Text = sample == null ? "导入配置并连接后，这里会列出节点和延迟。" : count == 0 ? "没有符合条件的节点。" :
+        NodeCount.Text = sample == null ? "导入配置并连接后，这里会列出节点和延迟。" :
+            sample["nodes"] is not JsonObject snapshotNodes ? "节点列表未采样。" : snapshotNodes.Count == 0 ? "当前配置没有节点。" :
+            count == 0 ? "没有符合条件的节点。" :
             visible.Length > count ? $"{offset + 1}–{offset + count} / {visible.Length} 个节点" : $"{count} 个节点";
         NodePrev.Visibility = NodeNext.Visibility = Show(visible.Length > NodePageSize);
         NodePrev.IsEnabled = offset > 0; NodeNext.IsEnabled = offset + count < visible.Length;
@@ -204,10 +220,11 @@ public sealed partial class MainWindow
                 face.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Stretch = Microsoft.UI.Xaml.Media.Stretch.Fill,
                     Opacity = 0.18, StrokeThickness = 1, IsHitTestVisible = false });
                 var body = new StackPanel { Spacing = 5, Margin = new Thickness(10), VerticalAlignment = VerticalAlignment.Center };
-                body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap });
                 body.Children.Add(new Border { Padding = new Thickness(7, 0, 0, 0), BorderThickness = new Thickness(5, 0, 0, 0),
                     Child = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap } });
-                body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 22 });
+                body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 22,
+                    FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] });
                 face.Children.Add(body);
                 var cell = new Button { Content = face, Padding = new Thickness(0), CornerRadius = new CornerRadius(0),
                     HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
@@ -224,35 +241,38 @@ public sealed partial class MainWindow
             bool mismatch = Mismatch(key, data);
             string exit = region == "" ? ExitLabel(state) : $"{RegionName(region)} / {ExitLabel(state)}";
             string chosen = current == key ? " / 当前" : "";
-            string flag = mismatch ? " / 出口不符" : TimedOut(data) ? " / 超时" : "";
+            string flag = mismatch ? " / 出口不符" : "";
             bool selected = grid && inventoryKey == key;
             button.BorderThickness = grid ? new Thickness(selected ? 2 : 0, 5, selected ? 2 : 0, selected ? 2 : 0) : new Thickness(0, 1, 0, 0);
             string? claimed = RegionClaim(key);
-            button.BorderBrush = SeriesBrush(map ? mismatch ? "orange" : region : claimed ?? "");
+            button.BorderBrush = SeriesBrush(state == Verification.Verified ? region : "");
             button.MinHeight = map ? 112 : grid ? 96 : 0;
             var surface = (Grid)button.Content;
             var background = (Border)surface.Children[0];
             background.Background = button.BorderBrush;
-            background.Opacity = map ? mismatch ? 0.42 : 0.24 : selected ? 0.10 : 0;
+            background.Opacity = selected ? 0.10 : 0;
             var hatch = (Microsoft.UI.Xaml.Shapes.Path)surface.Children[1];
-            bool unsampled = map ? state != Verification.Verified : data["last_sample_unix_ms"] == null;
+            bool unsampled = map ? state != Verification.Verified : MeasuredHealth(data) == null;
             hatch.Visibility = Show(grid && unsampled);
             hatch.Stroke = NodeCount.Foreground;
             if (grid && unsampled && hatch.Data == null) hatch.Data = CellHatching();
             var content = (StackPanel)surface.Children[2];
             ((TextBlock)content.Children[0]).Text = label + chosen;
             var protocol = (Border)content.Children[1];
-            protocol.BorderBrush = SeriesBrush(ProtocolColor(data));
-            ((TextBlock)protocol.Child).Text = $"{data["protocol"]}{flag}" + (!map && claimed != null ? $" │ 标称{RegionName(claimed)}" : "");
-            ((TextBlock)content.Children[2]).Text = grid ? map ? exit : EndToEnd(data) : $"{NodeExit(key, data)}\n{NodeMetrics(data)}";
-            AutomationProperties.SetName(button, $"{label}{chosen}，{data["protocol"]}{flag}，{(map ? exit : EndToEnd(data))}");
+            protocol.BorderBrush = SeriesBrush((string?)data["protocol"]);
+            string metadata = $"{data["protocol"]}{flag}" + (!map && claimed != null ? $" │ 标称{RegionName(claimed)}" : "");
+            ((TextBlock)protocol.Child).Text = metadata;
+            string reading = !grid ? $"{NodeExit(key, data)}\n{NodeMetrics(data)}" : map ? $"{exit}\n状态 {HealthLabel(data)}" :
+                $"状态 {HealthLabel(data)} │ 测速 {EndToEnd(data)}\n{exit}";
+            ((TextBlock)content.Children[2]).Text = reading;
+            AutomationProperties.SetName(button, $"{label}{chosen}，{metadata}，{reading}");
             AutomationProperties.SetItemStatus(button, selected ? "已选中，查看读数" : grid ? "查看读数" : "查看详情");
         }
         LayoutGrid(NodeCards, columns);
         if (inspect && inventoryKey is string selectedKey && sample?["nodes"]?[selectedKey] is JsonObject node)
         {
             InventoryName.Text = $"{Alias(selectedKey, "Node")}　{node["protocol"]}";
-            InventoryRtt.Text = EndToEnd(node);
+            SetReadout(InventoryRtt, EndToEnd(node));
             InventoryReading.Text = $"{NodeMetrics(node)}\n出口 │ {NodeExit(selectedKey, node)}\n路径 │ {PathReading(node["path"])}";
             PaintPath(InventoryPath, node["path"]);
             var memberships = sample["groups"]?.AsObject().Where(g => g.Value?["all"]?.AsArray().Any(v => (string?)v == selectedKey) == true)
@@ -301,14 +321,14 @@ public sealed partial class MainWindow
         var selected = Groups.SelectedItem as Choice;
         bool canSelect = !busy && currentPage == "policies" && selected != null &&
             ((string?)sample["groups"]?[selected.Key]?["kind"] is "select" or "selector") && Members.Items.OfType<Choice>().Any(m => m.Key == key);
-        string samples = (ulong?)data["success_count"] > 0 || (ulong?)data["failure_count"] > 0
+        string samples = HasOutcomes(data)
             ? $"{Number(data["success_count"])} / {Number(data["failure_count"])}" : Unsampled;
         var dialog = new ContentDialog
         {
             XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = Alias(key, "Node"),
             Content = new ScrollViewer { Content = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 24,
                 Text = $"01　协议 │ {data["protocol"]}\n02　延迟与稳定性\n{NodeMetrics(data)}\n" +
-                       $"03　成功 / 失败 │ {samples}\n04　出口 │ {NodeExit(key, data)}\n" +
+                       $"03　连接成功 / 失败 │ {samples}\n04　出口 │ {NodeExit(key, data)}\n" +
                        $"05　网络路径 │ {PathReading(data["path"], details: true)}" } },
             PrimaryButtonText = "测试", SecondaryButtonText = canSelect ? "临时选用" : "", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
         };

@@ -76,7 +76,7 @@ public sealed partial class MainWindow
         {
             string title = Pages.Single(p => p.Id == id).Title;
             var face = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            var glyph = new TextBlock { Text = title[..1], FontWeight = Microsoft.UI.Text.FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var glyph = new TextBlock { Text = title[..1], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var frame = new Border { Width = 24, Height = 24, BorderThickness = new Thickness(1), Child = glyph };
             frame.SetBinding(Border.BorderBrushProperty, new Binding { Source = glyph, Path = new PropertyPath("Foreground") });
             face.Children.Add(frame);
@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         var face = new Grid { ColumnSpacing = 10 };
         face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         face.ColumnDefinitions.Add(new ColumnDefinition());
-        var captionText = new TextBlock { Text = caption, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
+        var captionText = new TextBlock { Text = caption, FontSize = 14, TextWrapping = TextWrapping.Wrap };
         face.Children.Add(IconFor(id, 28));
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         labels.Children.Add(captionText);
@@ -114,7 +114,7 @@ public sealed partial class MainWindow
             CharacterSpacing = 40, FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] });
         Grid.SetColumn(labels, 1);
         face.Children.Add(labels);
-        var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.ExtraBold,
+        var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
             FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["HubFont"] };
         // Mirror only the plate. The two presenters retain their LTR order and independent ink.
         var button = new Button { Content = face, Tag = value, Style = ConsoleStyle("Wing"),
@@ -133,8 +133,7 @@ public sealed partial class MainWindow
     private void SetWing(string id, string text)
     {
         var (value, button) = wingValues[id];
-        if (value.Text == text) return;
-        value.Text = text;
+        if (!SetReadout(value, text)) return;
         value.FontSize = WingTypeSize(text, Scroller.ActualWidth > 1100);
         AutomationProperties.SetItemStatus(button, text);
     }

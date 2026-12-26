@@ -8,7 +8,7 @@
         <TextBlock x:Name="Brand" Text="ClashNext" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource CommandInkBrush}" FontSize="21" FontWeight="ExtraBold" AutomationProperties.HeadingLevel="Level1"/>
       </StackPanel>
       <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Background="{ThemeResource CommandChipBrush}" Padding="8,4" BorderBrush="{ThemeResource CommandInkBrush}" BorderThickness="1">
-        <TextBlock x:Name="PhaseReading" Foreground="{ThemeResource CommandInkBrush}" TextWrapping="Wrap" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock x:Name="PhaseReading" Foreground="{ThemeResource CommandInkBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
       </Border>
       <Button Grid.Column="2" Content="×" Style="{StaticResource DockAction}" FontSize="20" MinWidth="36" AutomationProperties.Name="收起快捷控制" ToolTipService.ToolTip="收起 (Esc)" Click="Dismiss"/>
     </Grid>
@@ -40,7 +40,7 @@
           </Border>
         </Grid>
         <StackPanel Background="{ThemeResource PlaneBrush}" Padding="10,6" Spacing="3">
-          <TextBlock x:Name="DayReading" TextWrapping="Wrap" FontWeight="Bold" Foreground="{ThemeResource InkBrush}"/>
+          <TextBlock x:Name="DayReading" TextWrapping="Wrap" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource InkBrush}"/>
           <Grid x:Name="DailyBar" Height="6" AutomationProperties.AccessibilityView="Raw">
             <Grid.ColumnDefinitions><ColumnDefinition x:Name="UpPart"/><ColumnDefinition x:Name="DownPart"/></Grid.ColumnDefinitions>
             <Border x:Name="UpKey"/>
@@ -54,7 +54,7 @@
           <Button x:Name="ProfileButton" Tag="profiles" Click="PageClick" Style="{StaticResource CutButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
             <TextBlock x:Name="ProfileTitle" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SubscriptionsInk}"/>
           </Button>
-          <Button x:Name="RuntimeButton" Grid.Column="1" Click="Toggle" MinHeight="52" FontSize="18" FontWeight="Bold" HorizontalAlignment="Stretch" UseSystemFocusVisuals="True" AllowFocusWhenDisabled="True">
+          <Button x:Name="RuntimeButton" Grid.Column="1" Click="Toggle" MinHeight="52" FontSize="18" FontWeight="Normal" HorizontalAlignment="Stretch" UseSystemFocusVisuals="True" AllowFocusWhenDisabled="True">
             <Button.Template>
               <ControlTemplate TargetType="Button">
                 <Grid x:Name="Plate">

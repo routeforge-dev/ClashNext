@@ -62,8 +62,12 @@ public sealed partial class MainWindow
                     int index = (r + 1) * (cols + 2) + c + 1;
                     if (index == DnsMatrix.Children.Count)
                     {
-                        var text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13,
-                            FontWeight = r < 0 || r == rows || c < 0 || c == cols ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal };
+                        var text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+                        if (r >= 0 && c >= 0)
+                        {
+                            text.FontFamily = (FontFamily)Application.Current.Resources["HubFont"];
+                            if (r == rows || c == cols) text.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+                        }
                         DnsMatrix.Children.Add(new Border { Padding = new Thickness(2, 5, 2, 4), Child = text });
                     }
                     string outcome = c < 0 ? "路由" : c == cols ? "合计" : DnsOutcomes[c].Label;
@@ -169,6 +173,7 @@ public sealed partial class MainWindow
                 plate.Children.Add(new Path { StrokeThickness = 20 });
                 plate.Children.Add(new Path { StrokeThickness = 3, IsHitTestVisible = false });
                 plate.Children.Add(new TextBlock { Width = 40, FontSize = 8, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                    FontFamily = (FontFamily)Application.Current.Resources["HubFont"],
                     TextAlignment = TextAlignment.Center, IsHitTestVisible = false });
                 plate.PointerEntered += (_, _) => ring.Highlight(index);
                 plate.PointerExited += (_, _) => ring.Highlight(-1);
@@ -246,7 +251,7 @@ public sealed partial class MainWindow
                 row.Children.Add(new Border { Width = 9, Height = 9 });
                 var name = new TextBlock { TextWrapping = TextWrapping.Wrap };
                 Grid.SetColumn(name, 1); row.Children.Add(name);
-                var value = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+                var value = new TextBlock { FontFamily = (FontFamily)Application.Current.Resources["HubFont"] };
                 Grid.SetColumn(value, 2); row.Children.Add(value);
                 var button = new Button { Style = ConsoleStyle("HubLink"), Content = row, HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch };

@@ -28,7 +28,7 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <StackPanel Spacing="2">
             <TextBlock x:Name="PageLabel" Style="{StaticResource Eyebrow}"/>
-            <TextBlock x:Name="Heading" FontSize="34" FontWeight="ExtraBold" AutomationProperties.HeadingLevel="Level1"/>
+            <TextBlock x:Name="Heading" FontSize="34" AutomationProperties.HeadingLevel="Level1"/>
           </StackPanel>
           <Grid Grid.Column="1" Height="14" Margin="8,0,0,0" AutomationProperties.AccessibilityView="Raw">
             <Line X1="0" X2="1" Y1="0" Y2="0" Stretch="Fill" VerticalAlignment="Center" StrokeDashArray="0.1,0.55" StrokeThickness="14" Stroke="{ThemeResource InkBrush}" Opacity="0.22"/>
@@ -90,16 +90,16 @@
                     <Path x:Name="DialMarks" Stroke="{ThemeResource MutedBrush}" StrokeThickness="0.8"/>
                     <Canvas x:Name="DialArcs" Width="200" Height="200"/>
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False">
-                      <TextBlock x:Name="DialLabel" Text="实测出口" FontSize="11" FontWeight="Bold" Foreground="{ThemeResource TraceInk}" HorizontalAlignment="Center"/>
+                      <TextBlock x:Name="DialLabel" Text="实测出口" FontSize="11" Foreground="{ThemeResource TraceInk}" HorizontalAlignment="Center"/>
                       <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Center">
-                        <TextBlock x:Name="DialValue" Style="{StaticResource HubNumber}" FontSize="22" Text="未采样"/>
-                        <TextBlock x:Name="DialUnit" FontSize="11" FontWeight="Bold" VerticalAlignment="Bottom" Margin="0,0,0,6" Foreground="{ThemeResource InkBrush}"/>
+                        <TextBlock x:Name="DialValue" Style="{StaticResource HubNumber}" FontSize="22"/>
+                        <TextBlock x:Name="DialUnit" FontSize="11" VerticalAlignment="Bottom" Margin="0,0,0,6" Foreground="{ThemeResource InkBrush}"/>
                       </StackPanel>
                       <TextBlock x:Name="DialSub" FontSize="10" HorizontalAlignment="Center" Foreground="{ThemeResource InkBrush}"/>
                     </StackPanel>
                   </Grid>
                 </Viewbox>
-                <Button x:Name="Run" Click="ToggleRuntime" Width="240" MinHeight="52" HorizontalAlignment="Center" Padding="15,5,9,5" FontSize="20" FontWeight="Bold"
+                <Button x:Name="Run" Click="ToggleRuntime" Width="240" MinHeight="52" HorizontalAlignment="Center" Padding="15,5,9,5" FontSize="20" FontWeight="Normal"
                         Background="{ThemeResource AccentBrush}" BorderThickness="1.5" BorderBrush="{ThemeResource OnAccentBrush}" Foreground="{ThemeResource OnAccentBrush}" CornerRadius="28" UseSystemFocusVisuals="True">
                   <Button.Template>
                     <ControlTemplate TargetType="Button">
@@ -140,7 +140,7 @@
               <Button x:Name="HubProfile" Tag="profiles" Click="Jump" Padding="12,8" Background="{ThemeResource PlaneBrush}" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Left">
                 <StackPanel Orientation="Horizontal" Spacing="10">
                   <FontIcon Glyph="&#xE8A5;" FontSize="24" Foreground="{ThemeResource SubscriptionsInk}"/>
-                  <StackPanel><TextBlock x:Name="ActiveProfile" FontWeight="Bold" Foreground="{ThemeResource SubscriptionsInk}"/><TextBlock x:Name="ProfileRuntime" Style="{StaticResource Caption}" FontSize="11"/></StackPanel>
+                  <StackPanel><TextBlock x:Name="ActiveProfile" Foreground="{ThemeResource SubscriptionsInk}"/><TextBlock x:Name="ProfileRuntime" Style="{StaticResource Caption}" FontSize="11"/></StackPanel>
                 </StackPanel>
               </Button>
               <StackPanel x:Name="HubKey" Grid.Column="1" VerticalAlignment="Center">
@@ -209,10 +209,10 @@
                   <StackPanel Grid.Column="1"><TextBlock x:Name="TcpCount" Style="{StaticResource HubNumber}"/><TextBlock Text="TCP" Style="{StaticResource Caption}"/></StackPanel>
                   <StackPanel Grid.Column="2"><TextBlock x:Name="UdpCount" Style="{StaticResource HubNumber}"/><TextBlock Text="UDP" Style="{StaticResource Caption}"/></StackPanel>
                 </Grid>
-                <TextBlock Text="DNS 查询结果" FontWeight="Bold" Foreground="{ThemeResource DnsInk}"/>
+                <TextBlock Text="DNS 查询结果" Foreground="{ThemeResource DnsInk}"/>
                 <TextBlock x:Name="HomeDnsBasis" Style="{StaticResource Caption}"/>
                 <StackPanel x:Name="HomeDnsLegend" Spacing="3"/>
-                <TextBlock Text="DNS 与 Fake-IP 池" FontWeight="Bold" Foreground="{ThemeResource DnsInk}"/>
+                <TextBlock Text="DNS 与 Fake-IP 池" Foreground="{ThemeResource DnsInk}"/>
                 <TextBlock Text="{Binding Text, ElementName=Diagnostics}" Style="{StaticResource Caption}"/>
               </StackPanel></ScrollViewer>
             </Grid>
@@ -248,10 +248,10 @@
                   <TextBlock x:Name="PolicyBasis" Style="{StaticResource Caption}"/>
                   <Grid x:Name="PolicyRing" HorizontalAlignment="Center" MaxWidth="320"/>
                   <StackPanel x:Name="PolicyLeaders" Spacing="3"/>
-                  <TextBlock Text="按节点 / 今日流量前五" FontWeight="Bold" Foreground="{ThemeResource NodesInk}"/>
+                  <TextBlock Text="按节点 / 今日流量前五" Foreground="{ThemeResource NodesInk}"/>
                   <StackPanel x:Name="NodeLeaders" Spacing="4"/>
                 </StackPanel>
-                <TextBlock Text="实时吞吐速率" FontWeight="Bold"/>
+                <TextBlock Text="实时吞吐速率"/>
                 <TextBlock Style="{StaticResource HubNumber}" FontSize="19" TextWrapping="Wrap"><Run x:Name="PaperUp" Foreground="{ThemeResource RulesInk}"/><Run Text=" / "/><Run x:Name="PaperDown" Foreground="{ThemeResource RequestsInk}"/></TextBlock>
                 <Grid x:Name="RateChart" Height="104" Background="{ThemeResource CanvasBrush}" AutomationProperties.AccessibilityView="Raw">
                   <Viewbox Stretch="Fill"><Grid Width="400" Height="88">
@@ -273,14 +273,14 @@
                 <Button Content="追踪其他地址" Style="{StaticResource HubLink}" HorizontalAlignment="Right" Click="Jump" Tag="trace"/>
               </Grid>
               <ScrollViewer Grid.Row="1"><StackPanel Spacing="8">
-                <StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="路由模式" Style="{StaticResource Caption}"/><TextBlock x:Name="HeroMode" FontWeight="Bold"/><TextBlock Text="规则" Style="{StaticResource Caption}"/><TextBlock x:Name="HeroRules" FontWeight="Bold"/></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="路由模式" Style="{StaticResource Caption}"/><TextBlock x:Name="HeroMode" FontFamily="{StaticResource HubFont}"/><TextBlock Text="规则" Style="{StaticResource Caption}"/><TextBlock x:Name="HeroRules" FontFamily="{StaticResource HubFont}"/></StackPanel>
                 <TextBlock x:Name="Chain" Style="{StaticResource Caption}"/>
                 <TextBlock Text="{Binding Text, ElementName=Route}" TextWrapping="Wrap"/>
-                <TextBlock Text="所选节点的网络路径" FontWeight="Bold"/>
+                <TextBlock Text="所选节点的网络路径"/>
                 <TextBlock Text="{Binding Text, ElementName=PathSummary}" Style="{StaticResource Caption}"/>
                 <Grid x:Name="HomePath" ColumnSpacing="3"/>
-                <TextBlock Text="网络接管" FontWeight="Bold"/>
-                <TextBlock x:Name="TakeoverReading" FontWeight="SemiBold"/>
+                <TextBlock Text="网络接管"/>
+                <TextBlock x:Name="TakeoverReading"/>
                 <TextBlock x:Name="Integration" Style="{StaticResource Caption}"/>
                 <Button x:Name="QuickTakeover" Style="{StaticResource CutButton}" Click="ToggleSystem"/>
                 <Button x:Name="QuickTun" Style="{StaticResource CutButton}" Click="ToggleTun" IsEnabled="False"/>
@@ -291,7 +291,7 @@
               <Grid BorderBrush="{ThemeResource LineBrush}" BorderThickness="0,0,0,1"><Border Style="{StaticResource HubTab}"/><TextBlock Text="出口核验" Style="{StaticResource HubHead}" Foreground="{ThemeResource TraceInk}"/></Grid>
               <ScrollViewer Grid.Row="1"><StackPanel Spacing="8">
                 <TextBlock x:Name="ExitCounts" TextWrapping="Wrap"/>
-                <TextBlock Text="所选节点的出口观测" FontWeight="Bold"/>
+                <TextBlock Text="所选节点的出口观测"/>
                 <TextBlock x:Name="ExitReading" Style="{StaticResource Reading}"/>
                 <TextBlock x:Name="ExitList" TextWrapping="Wrap" LineHeight="24"/>
                 <TextBlock x:Name="PathSummary" Style="{StaticResource Caption}"/>
@@ -355,6 +355,7 @@
                 <RadioButton x:Name="MapViewTab" GroupName="Inventory" Content="出口地图" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
               </StackPanel>
               <ComboBox x:Name="NodeFilter" AutomationProperties.Name="筛选节点" SelectionChanged="FilterInventory" CornerRadius="0" HorizontalAlignment="Stretch"/>
+              <TextBlock x:Name="NodeHealthSummary" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"/>
               <TextBlock Text="{Binding Text, ElementName=ExitCounts}" Style="{StaticResource Caption}"/>
             </StackPanel>
             <Grid Grid.Row="3" x:Name="InventoryBody">
@@ -367,11 +368,11 @@
                   <Grid Width="148" Height="148" HorizontalAlignment="Center">
                     <Ellipse Stroke="{ThemeResource MutedBrush}" StrokeThickness="5" StrokeDashArray="0.12,0.536"/>
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                      <TextBlock Text="端到端" Style="{StaticResource Caption}" HorizontalAlignment="Center"/>
+                      <TextBlock Text="端到端测速" Style="{StaticResource Caption}" HorizontalAlignment="Center"/>
                       <TextBlock x:Name="InventoryRtt" Style="{StaticResource HubNumber}" FontSize="20"/>
                     </StackPanel>
                   </Grid>
-                  <TextBlock x:Name="InventoryReading" TextWrapping="Wrap" LineHeight="24"/>
+                  <TextBlock x:Name="InventoryReading" FontFamily="{StaticResource HubFont}" TextWrapping="Wrap" LineHeight="24"/>
                   <Grid x:Name="InventoryPath" ColumnSpacing="3"/>
                   <TextBlock x:Name="InventoryGroups" Style="{StaticResource Caption}"/>
                   <StackPanel Orientation="Horizontal" Spacing="8">
@@ -479,7 +480,7 @@
                 <Button x:Name="LocalModules" Content="本机模块库…" Style="{StaticResource CutButton}" Click="EditModules"/>
                 <Border Style="{StaticResource Record}">
                   <StackPanel Spacing="8">
-                    <TextBlock Text="本次连接的 HTTP 重写" FontWeight="SemiBold" Foreground="{ThemeResource RulesInk}" TextWrapping="Wrap"/>
+                    <TextBlock Text="本次连接的 HTTP 重写" Foreground="{ThemeResource RulesInk}" TextWrapping="Wrap"/>
                     <TextBlock x:Name="RewriteState" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
                     <Button x:Name="ReviewRewrite" Content="审阅重写并连接…" Style="{StaticResource CutButton}" Click="ReviewRewriteClick"/>
                     <StackPanel x:Name="RewriteActions" Spacing="8" Visibility="Collapsed">
@@ -604,7 +605,7 @@
               <StackPanel Spacing="8">
                 <TextBlock Text="// DNS / FAKE-IP" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DnsInk}"/>
                 <TextBlock Text="DNS 查询与 Fake-IP 池" Style="{StaticResource Section}" Foreground="{ThemeResource DnsInk}"/>
-                <TextBlock Text="路由 × 结果" FontWeight="Bold"/>
+                <TextBlock Text="路由 × 结果"/>
                 <TextBlock x:Name="DnsBasis" Style="{StaticResource Caption}"/>
                 <Grid x:Name="DnsMatrix" ColumnSpacing="5" RowSpacing="8" SizeChanged="ResizeMatrix" AutomationProperties.Name="DNS 路由与结果"/>
                 <TextBlock Text="— 表示该路由没有这种结果，0 表示尚未发生。" Style="{StaticResource Caption}"/>
@@ -625,7 +626,7 @@
                   <Button Grid.Column="1" x:Name="DnsQueryButton" Content="查询 DNS" Style="{StaticResource PrimaryButton}" Click="QueryDnsClick"/>
                 </Grid>
                 <TextBlock x:Name="DnsAnswer" Style="{StaticResource CodeReading}" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
-                    <TextBlock Text="解析设置" FontWeight="Bold"/>
+                    <TextBlock Text="解析设置"/>
                     <TextBlock x:Name="Diagnostics" Style="{StaticResource CodeReading}"/>
                   </StackPanel>
                   <StackPanel x:Name="DnsResults" Grid.Row="1" Spacing="8">
@@ -633,7 +634,7 @@
                     <Grid x:Name="DnsRing" MaxWidth="210" HorizontalAlignment="Center"/>
                     <StackPanel x:Name="DnsLegend" Spacing="3"/>
                     <TextBlock x:Name="CacheHit" Style="{StaticResource Caption}"/>
-                    <TextBlock Text="Fake IP 池" FontWeight="Bold"/>
+                    <TextBlock Text="Fake IP 池"/>
                     <TextBlock x:Name="PoolUsage" Style="{StaticResource Caption}"/>
                   </StackPanel>
                 </Grid>
@@ -663,11 +664,11 @@
                   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <StackPanel x:Name="RuleTop" Spacing="6">
-                    <TextBlock Text="命中最多" FontWeight="Bold"/>
+                    <TextBlock Text="命中最多"/>
                     <StackPanel x:Name="RuleTopBars" Spacing="5"/>
                   </StackPanel>
                   <StackPanel x:Name="RulePolicySummary" Grid.Column="1" Spacing="6">
-                    <TextBlock Text="按策略" FontWeight="Bold"/>
+                    <TextBlock Text="按策略"/>
                     <StackPanel x:Name="RulePolicyBars" Spacing="5"/>
                   </StackPanel>
                 </Grid>
@@ -710,7 +711,7 @@
                 <TextBlock Text="本机证书" Style="{StaticResource Section}" Foreground="{ThemeResource DnsInk}"/>
                 <TextBlock Text="仅保存在本机。创建不会安装或启用证书；撤销不会移除 Windows 中已有的信任。" Style="{StaticResource Caption}"/>
                 <TextBlock x:Name="CertificateStatus" Style="{StaticResource Caption}" Foreground="{ThemeResource InkBrush}"
-                           FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                           AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock x:Name="CertificateFingerprint" Style="{StaticResource CodeReading}" IsTextSelectionEnabled="True" Visibility="Collapsed"/>
                 <StackPanel Orientation="Horizontal" Spacing="6">
                   <Button x:Name="CertificateRefresh" Content="刷新状态" Style="{StaticResource CutButton}" Click="RefreshCertificateClick"/>

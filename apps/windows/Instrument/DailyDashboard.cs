@@ -28,13 +28,26 @@ public sealed partial class MainWindow
     private static string CountryCode(string? code) =>
         code is { Length: 2 } && code.All(char.IsAsciiLetter) ? code.ToUpperInvariant() : "";
 
-    private static string PolicyColor(string key) => key switch
+    private static readonly string[] PolicyColors = ["teal", "magenta", "orange", "steel", "mint", "violet", "sand"];
+
+    // Use the raw key, never the privacy alias. Each C# char is one UTF-16 code unit.
+    private static string PolicyColor(string? key)
     {
-        "DIRECT" or "直连" => "sand", "流媒体" => "teal", "节点选择" => "steel", "AI 服务" or "AI" => "magenta",
-        "漏网之鱼" => "orange", "自动选择" => "violet", "Apple" or "REJECT" or "REJECT-DROP" or "" => "slate",
-        _ => PolicyColors[key.Aggregate(0, (color, ch) => (color * 31 + ch) % PolicyColors.Length)]
-    };
-    private static readonly string[] PolicyColors = ["teal", "steel", "magenta", "violet", "orange", "mint"];
+        switch (key)
+        {
+            case "流媒体" or "Streaming": return "teal";
+            case "AI 服务" or "AI": return "magenta";
+            case "漏网之鱼" or "Final": return "orange";
+            case "节点选择" or "代理" or "Proxy" or "PROXY" or "GLOBAL": return "steel";
+            case "自动选择" or "Auto": return "violet";
+            case "直连" or "DIRECT" or "Direct": return "sand";
+            case null or "" or "Apple" or "REJECT" or "REJECT-DROP" or "其他" or "其他策略" or "策略未记录" or "策略未确认":
+                return "slate";
+        }
+        int slot = 0;
+        foreach (char unit in key) slot = (31 * slot + unit) % PolicyColors.Length;
+        return PolicyColors[slot];
+    }
 
     private static DayReport? SummarizeDay(JsonNode? day, JsonNode? sampled, DayReport? unchanged = null)
     {
@@ -65,7 +78,7 @@ public sealed partial class MainWindow
             sources.Add(policy);
             countries[node] = countries.TryGetValue(node, out var earlier) && earlier != code ? "" : code;
         }
-        static string PolicyName(string key) => key.Length == 0 ? "其它策略" : Alias(key, "Group");
+        static string PolicyName(string key) => key.Length == 0 ? "策略未记录" : Alias(key, "Group");
         return new DayReport(date, total, window, from.Hour, until.Hour, exits,
             policies.OrderByDescending(p => p.Value).Select(p => new Share(PolicyName(p.Key), p.Value, PolicyColor(p.Key))).ToArray(),
             nodes.OrderByDescending(n => n.Value).Select(n => new Share(n.Key == "" ? "节点未确认" : Alias(n.Key, "Node"),
@@ -84,7 +97,7 @@ public sealed partial class MainWindow
         int? previousHour = daily?.LastHour;
         renderedDay = raw;
         daily = SummarizeDay(raw, sample?["sampled_unix_ms"], same ? daily : null);
-        TotalBytes.Text = daily == null ? Unsampled : HumanBytes(daily.Total.Bytes);
+        SetReadout(TotalBytes, daily == null ? Unsampled : HumanBytes(daily.Total.Bytes));
         DailyDirections.Visibility = TrafficDirections.Visibility = Show(daily != null);
         DayUp.Text = TrafficUp.Text = daily == null ? "" : $"↑ 上传 {HumanBytes(daily.Total.Up)}";
         DayDown.Text = TrafficDown.Text = daily == null ? "" : $"↓ 下载 {HumanBytes(daily.Total.Down)}";
@@ -128,7 +141,7 @@ public sealed partial class MainWindow
             if (i == DateStrip.Children.Count)
             {
                 var stack = new StackPanel { Spacing = 6 };
-                stack.Children.Add(new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                stack.Children.Add(new TextBlock { FontFamily = (FontFamily)Application.Current.Resources["HubFont"] });
                 stack.Children.Add(new TextBlock { FontSize = 16, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right,
                     FontFamily = (FontFamily)Application.Current.Resources["HubFont"], FontWeight = Microsoft.UI.Text.FontWeights.Bold });
                 DateStrip.Children.Add(new Border { Padding = new Thickness(8), BorderThickness = new Thickness(0, 4, 0, 0), Child = stack });

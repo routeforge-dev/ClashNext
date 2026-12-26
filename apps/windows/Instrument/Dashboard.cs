@@ -301,7 +301,15 @@ public sealed partial class MainWindow
         }
     }
 
-    private Brush RouteColor(JsonNode c) => SeriesBrush(PolicyColor((string?)c["chains"]?.AsArray().LastOrDefault() ?? ""));
+    // The recorded chain starts with the actual leaf and ends with the outermost policy.
+    private static string? RoutePolicy(JsonNode connection)
+    {
+        if (connection["chains"] is not JsonArray { Count: > 0 } chain) return null;
+        string? leaf = (string?)chain[0];
+        return leaf is "REJECT" or "REJECT-DROP" ? leaf : (string?)chain[^1];
+    }
+
+    private Brush RouteColor(JsonNode connection) => SeriesBrush(PolicyColor(RoutePolicy(connection)));
     private void PaintLiveRows()
     {
         var connections = sample?["connections"]?.AsArray().OfType<JsonObject>()
@@ -396,6 +404,7 @@ public sealed partial class MainWindow
         {
             "candidate_failed" => " │ 候选失败，已回退", "selection_changed" => " │ 选择已更改", _ => ""
         };
-        return $"选中 {selected} │ 实际 {actual}{reason} │ {RegionName(RegionOf(connection))}";
+        string policy = Alias(RoutePolicy(connection), "Group");
+        return $"策略 {policy} │ 选中 {selected} │ 实际 {actual}{reason} │ {RegionName(RegionOf(connection))}";
     }
 }

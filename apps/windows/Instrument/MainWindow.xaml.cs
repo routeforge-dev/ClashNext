@@ -418,12 +418,12 @@ public sealed partial class MainWindow : Window
         else if (runtime.Running)
             Status.Text = "快照不可用";
         HeroMode.Text = ((string?)s?["mode"])?.ToUpperInvariant() ?? "—";
-        HeroConnections.Text = ReadingOf(s?["counts"]?["active_connections"]);
+        SetReadout(HeroConnections, ReadingOf(s?["counts"]?["active_connections"]));
         HeroRules.Text = ReadingOf(s?["rule_count"]);
         var recent = s?["connections"]?.AsArray().MaxBy(c => (ulong?)c?["started_unix_ms"]);
         Chain.Text = recent != null ? $"最近活动连接 │ 规则 #{Number(recent["rule_index"])}\n{RecordedRoute(recent)}" : "有活动连接时将在此显示最近的路由。";
-        UpRate.Text = RateOf(s?["traffic"]?["up_bps"]);
-        DownRate.Text = RateOf(s?["traffic"]?["down_bps"]);
+        SetReadout(UpRate, RateOf(s?["traffic"]?["up_bps"]));
+        SetReadout(DownRate, RateOf(s?["traffic"]?["down_bps"]));
         QuickUp.Text = PaperUp.Text = "↑ " + UpRate.Text;
         QuickDown.Text = PaperDown.Text = "↓ " + DownRate.Text;
         Totals.Text = s == null ? "本次流量未采样" : $"已上传 {Number(s["traffic"]?["bytes_uploaded"])} B / 已下载 {Number(s["traffic"]?["bytes_downloaded"])} B";
