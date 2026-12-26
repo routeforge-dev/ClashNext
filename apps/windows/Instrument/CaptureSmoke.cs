@@ -23,10 +23,7 @@ public sealed partial class MainWindow
         {
             var (theme, commit, output) = (args[3], args[4], args[5]);
             if (!Regex.IsMatch(commit, "^[0-9a-f]{40}$")) throw new ArgumentException();
-            ThemeChoice.SelectedIndex = theme switch
-            {
-                "light" => 1, "dark" => 2, _ => throw new ArgumentException()
-            };
+            await CaptureUnconfigured(theme, commit, Path.Combine(output, "ui-audit"));
             await PickProfile(args[2]);
             ExerciseReadingBoundaries();
             await ExerciseSyncReview(args[2], theme);
@@ -84,6 +81,7 @@ public sealed partial class MainWindow
                 await Capture(Surface, "console", theme, commit, output);
                 tray.ShowAtTray();
                 await Capture(tray.Root, "flyout", theme, commit, output);
+                AssertTrayInk();
                 await ExerciseTrayRefresh(theme);
                 tray.AppWindow.Hide();
                 await ExerciseDailyDashboard(theme, commit, output);
@@ -1698,6 +1696,7 @@ public sealed partial class MainWindow
         await File.WriteAllTextAsync(Path.Combine(directory, name + ".json"), JsonSerializer.Serialize(new
         { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, outerWidth, outerHeight,
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
-            origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery", _ => "live_runtime" } }));
+            origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
+                "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
     }
 }

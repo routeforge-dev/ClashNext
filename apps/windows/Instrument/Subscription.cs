@@ -139,6 +139,7 @@ public sealed partial class MainWindow
         var rows = new ListView { Height = 190, SelectionMode = ListViewSelectionMode.Single };
         var action = new ComboBox { Header = "操作", ItemsSource = new[] { "在前面插入", "追加到末尾", "替换", "删除", "移动" }, SelectedIndex = 0 };
         var value = new TextBox { Header = "新规则", IsSpellCheckEnabled = false, IsTextPredictionEnabled = false,
+            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"],
             PlaceholderText = "DOMAIN,example.org,DIRECT", MaxLength = 1024 };
         var to = new NumberBox { Header = "移动后的序号（从 1 开始）", Minimum = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -238,6 +239,7 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is InvalidDataException or System.Text.DecoderFallbackException)
         { Notice.Text = "请重新导入未变更的 UTF-8 配置，编辑上限为 256 KiB。"; return; }
         var editor = new TextBox { Text = source, AcceptsReturn = true, IsSpellCheckEnabled = false,
+            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"],
             IsTextPredictionEnabled = false, TextWrapping = TextWrapping.NoWrap, Height = 320, MinWidth = 360 };
         var displayed = editor.Text;
         var exact = source;

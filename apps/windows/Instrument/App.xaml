@@ -13,7 +13,17 @@
           <SolidColorBrush x:Key="InkBrush" Color="#1E2027"/>
           <SolidColorBrush x:Key="MutedBrush" Color="#5E5A60"/>
           <SolidColorBrush x:Key="AccentBrush" Color="#E5DF19"/>
-          <SolidColorBrush x:Key="CapsuleLineBrush" Color="#33353D"/>
+          <SolidColorBrush x:Key="CapsuleLineBrush" Color="#C7FFFFFF"/>
+          <SolidColorBrush x:Key="PoliciesInk" Color="#2256AE"/>
+          <SolidColorBrush x:Key="RequestsInk" Color="#006C71"/>
+          <SolidColorBrush x:Key="RulesInk" Color="#954409"/>
+          <SolidColorBrush x:Key="DnsInk" Color="#9E2058"/>
+          <SolidColorBrush x:Key="NodesInk" Color="#176843"/>
+          <SolidColorBrush x:Key="SubscriptionsInk" Color="#633DA9"/>
+          <SolidColorBrush x:Key="TraceInk" Color="#795818"/>
+          <SolidColorBrush x:Key="DiagnosticsInk" Color="#445668"/>
+          <SolidColorBrush x:Key="CommandUploadInk" Color="#FFAA65"/>
+          <SolidColorBrush x:Key="CommandDownloadInk" Color="#56D5D8"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="#161616"/>
           <SolidColorBrush x:Key="CommandBrush" Color="#33353D"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="#ECEDEF"/>
@@ -27,7 +37,17 @@
           <SolidColorBrush x:Key="InkBrush" Color="#ECEDEF"/>
           <SolidColorBrush x:Key="MutedBrush" Color="#A9ADB8"/>
           <SolidColorBrush x:Key="AccentBrush" Color="#D6D119"/>
-          <SolidColorBrush x:Key="CapsuleLineBrush" Color="#A9ADB8"/>
+          <SolidColorBrush x:Key="CapsuleLineBrush" Color="#C7FFFFFF"/>
+          <SolidColorBrush x:Key="PoliciesInk" Color="#90B5FF"/>
+          <SolidColorBrush x:Key="RequestsInk" Color="#56D5D8"/>
+          <SolidColorBrush x:Key="RulesInk" Color="#FFAA65"/>
+          <SolidColorBrush x:Key="DnsInk" Color="#FF85B7"/>
+          <SolidColorBrush x:Key="NodesInk" Color="#78DEAD"/>
+          <SolidColorBrush x:Key="SubscriptionsInk" Color="#BEA3FF"/>
+          <SolidColorBrush x:Key="TraceInk" Color="#E0BE82"/>
+          <SolidColorBrush x:Key="DiagnosticsInk" Color="#B0C0D0"/>
+          <SolidColorBrush x:Key="CommandUploadInk" Color="#FFAA65"/>
+          <SolidColorBrush x:Key="CommandDownloadInk" Color="#56D5D8"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="#161616"/>
           <SolidColorBrush x:Key="CommandBrush" Color="#2C2F3B"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="#ECEDEF"/>
@@ -42,13 +62,58 @@
           <SolidColorBrush x:Key="MutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="AccentBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
           <SolidColorBrush x:Key="CapsuleLineBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="PoliciesInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="RequestsInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="RulesInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="DnsInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="NodesInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="SubscriptionsInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="TraceInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="DiagnosticsInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="CommandUploadInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
+          <SolidColorBrush x:Key="CommandDownloadInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="OnAccentBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
           <SolidColorBrush x:Key="CommandBrush" Color="{ThemeResource SystemColorWindowColor}"/>
           <SolidColorBrush x:Key="CommandInkBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
           <SolidColorBrush x:Key="CommandChipBrush" Color="{ThemeResource SystemColorWindowColor}"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
-      <FontFamily x:Key="HubFont">ms-appx:///Fonts/Saira.ttf#Saira</FontFamily>
+      <FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Fonts/HYTangMeiRen55W.ttf#HYTangMeiRen, Microsoft YaHei UI, Segoe UI</FontFamily>
+      <FontFamily x:Key="HubFont">ms-appx:///Fonts/Saira.ttf#Saira, ms-appx:///Fonts/HYTangMeiRen55W.ttf#HYTangMeiRen, Microsoft YaHei UI</FontFamily>
+      <FontFamily x:Key="CodeFont">Consolas, ms-appx:///Fonts/HYTangMeiRen55W.ttf#HYTangMeiRen, Microsoft YaHei UI</FontFamily>
+      <Style TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="ContentDialog">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="TextBox">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="ComboBox">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="ComboBoxItem">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="Button">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="PasswordBox">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="NumberBox">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="CheckBox">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
+      <Style TargetType="Expander">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+      </Style>
       <Style x:Key="HubNumber" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
         <Setter Property="FontWeight" Value="ExtraBold"/>
@@ -64,6 +129,7 @@
         <Setter Property="RowSpacing" Value="10"/>
       </Style>
       <Style x:Key="HubHead" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
         <Setter Property="FontSize" Value="16"/>
         <Setter Property="FontWeight" Value="Bold"/>
@@ -86,11 +152,29 @@
         <Setter Property="Padding" Value="15,5"/>
         <Setter Property="MinWidth" Value="134"/>
       </Style>
+      <Style x:Key="RateHatch" TargetType="Path">
+        <Setter Property="Data" Value="M0,26 L26,0 M8,26 L34,0 M16,26 L42,0 M24,26 L44,6 M32,26 L44,14"/>
+        <Setter Property="HorizontalAlignment" Value="Right"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Stroke" Value="{ThemeResource CommandInkBrush}"/>
+        <Setter Property="Opacity" Value="0.10"/>
+      </Style>
+      <Style x:Key="SignalContour" TargetType="Path">
+        <Setter Property="Stretch" Value="Fill"/>
+        <Setter Property="HorizontalAlignment" Value="Right"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Width" Value="128"/>
+        <Setter Property="Height" Value="44"/>
+        <Setter Property="Stroke" Value="{ThemeResource OnAccentBrush}"/>
+        <Setter Property="Opacity" Value="0.14"/>
+        <Setter Property="Data" Value="M120,0 C150,14 176,10 200,26 S236,60 248,58 M136,0 C162,10 186,8 206,22 S238,50 248,46 M104,0 C138,18 166,18 192,32 S230,72 248,72"/>
+      </Style>
       <Style x:Key="RateText" TargetType="TextBlock" BasedOn="{StaticResource HubNumber}">
         <Setter Property="FontSize" Value="19"/>
         <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
       </Style>
       <Style x:Key="HubWord" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
         <Setter Property="FontSize" Value="44"/>
         <Setter Property="FontWeight" Value="Black"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
@@ -114,21 +198,32 @@
                       <Setter Target="WingFace.Fill" Value="{ThemeResource AccentBrush}"/>
                       <Setter Target="WingFace.Stroke" Value="{ThemeResource OnAccentBrush}"/>
                       <Setter Target="WingLabel.Foreground" Value="{ThemeResource OnAccentBrush}"/>
+                      <Setter Target="WingValue.Foreground" Value="{ThemeResource OnAccentBrush}"/>
                     </VisualState.Setters></VisualState>
                     <VisualState x:Name="Pressed"><VisualState.Setters>
-                      <Setter Target="WingFace.Fill" Value="{ThemeResource ChipBrush}"/>
+                      <Setter Target="WingFace.Fill" Value="{ThemeResource AccentBrush}"/>
+                      <Setter Target="WingFace.Stroke" Value="{ThemeResource OnAccentBrush}"/>
+                      <Setter Target="WingLabel.Foreground" Value="{ThemeResource OnAccentBrush}"/>
+                      <Setter Target="WingValue.Foreground" Value="{ThemeResource OnAccentBrush}"/>
                     </VisualState.Setters></VisualState>
                   </VisualStateGroup>
                 </VisualStateManager.VisualStateGroups>
                 <Path x:Name="WingFace" Data="M16,0 H320 L304,76 H0 Z" Stretch="Fill" StrokeThickness="1.5" Fill="{ThemeResource PlaneBrush}"/>
-                <ContentPresenter x:Name="WingLabel" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
-                                  Padding="{TemplateBinding Padding}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"/>
+                <Grid FlowDirection="LeftToRight" Padding="{TemplateBinding Padding}" ColumnSpacing="8">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <ContentPresenter x:Name="WingLabel" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"/>
+                  <ContentPresenter x:Name="WingValue" Grid.Column="1" Content="{TemplateBinding Tag}" Foreground="{ThemeResource InkBrush}"
+                                    VerticalContentAlignment="Center"/>
+                </Grid>
               </Grid>
             </ControlTemplate>
           </Setter.Value>
         </Setter>
       </Style>
       <Style x:Key="RailItem" TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+        <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
         <Setter Property="HorizontalAlignment" Value="Stretch"/>
         <Setter Property="MinWidth" Value="0"/>
         <Setter Property="MinHeight" Value="38"/>
@@ -161,7 +256,7 @@
                   <Border Margin="0,0,2,2" Background="{ThemeResource AccentBrush}" BorderBrush="{ThemeResource OnAccentBrush}" BorderThickness="1.5"/>
                   <Path Data="M0,36 Q46,-14 80,20 T150,2 M0,30 Q46,-20 80,14 T150,-4 M0,42 Q46,-8 80,26 T150,8" Stretch="Fill" Opacity="0.1" Stroke="{ThemeResource OnAccentBrush}"/>
                 </Grid>
-                <ContentPresenter x:Name="RailLabel" Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}" Foreground="{ThemeResource InkBrush}"
+                <ContentPresenter x:Name="RailLabel" Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}" Foreground="{TemplateBinding Foreground}"
                                   HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="Center"/>
               </Grid>
             </ControlTemplate>
@@ -191,6 +286,7 @@
         </Grid>
       </ControlTemplate>
       <Style x:Key="DockAction" TargetType="Button">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Template" Value="{StaticResource DockSegment}"/>
         <Setter Property="Background" Value="{ThemeResource CommandChipBrush}"/>
         <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
@@ -205,6 +301,7 @@
         <Setter Property="FontWeight" Value="Bold"/>
       </Style>
       <Style x:Key="DockTheme" TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Template" Value="{StaticResource DockSegment}"/>
         <Setter Property="Background" Value="{ThemeResource CommandChipBrush}"/>
         <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
@@ -215,6 +312,7 @@
         <Setter Property="FontSize" Value="13"/>
       </Style>
       <Style x:Key="HubLink" TargetType="Button">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Foreground" Value="{ThemeResource MutedBrush}"/>
@@ -254,9 +352,10 @@
         <Setter Property="FontSize" Value="11"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="CharacterSpacing" Value="145"/>
-        <Setter Property="Foreground" Value="{ThemeResource MutedBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource RequestsInk}"/>
       </Style>
       <Style x:Key="Section" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="FontSize" Value="20"/>
         <Setter Property="FontWeight" Value="Bold"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
@@ -264,19 +363,19 @@
         <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
       </Style>
       <Style x:Key="Caption" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="FontSize" Value="13"/>
         <Setter Property="Foreground" Value="{ThemeResource MutedBrush}"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
       </Style>
       <Style x:Key="Reading" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="Consolas"/>
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="FontSize" Value="15"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
       </Style>
-      <Style x:Key="Metric" TargetType="TextBlock" BasedOn="{StaticResource Reading}">
-        <Setter Property="FontSize" Value="29"/>
-        <Setter Property="FontWeight" Value="Bold"/>
+      <Style x:Key="CodeReading" TargetType="TextBlock" BasedOn="{StaticResource Reading}">
+        <Setter Property="FontFamily" Value="{StaticResource CodeFont}"/>
       </Style>
       <Style x:Key="SessionRow" TargetType="ListViewItem">
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -322,6 +421,7 @@
         </Grid>
       </ControlTemplate>
       <Style x:Key="CutButton" TargetType="Button">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Template" Value="{StaticResource CutButtonTemplate}"/>
         <Setter Property="Background" Value="{ThemeResource ChipBrush}"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
@@ -341,6 +441,7 @@
         <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource CommandBrush}"/>
       </Style>
       <Style x:Key="CutToggle" TargetType="ToggleButton">
+        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="Template" Value="{StaticResource CutButtonTemplate}"/>
         <Setter Property="Background" Value="{ThemeResource ChipBrush}"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>

@@ -4,7 +4,7 @@
     <Grid Background="{ThemeResource CommandBrush}" Padding="14,8" ColumnSpacing="8">
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel VerticalAlignment="Center">
-        <TextBlock Text="// QUICK CONTROLS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandInkBrush}"/>
+        <TextBlock Text="// QUICK CONTROLS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandDownloadInk}"/>
         <TextBlock x:Name="Brand" Text="ClashNext" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource CommandInkBrush}" FontSize="21" FontWeight="ExtraBold" AutomationProperties.HeadingLevel="Level1"/>
       </StackPanel>
       <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Background="{ThemeResource CommandChipBrush}" Padding="8,4" BorderBrush="{ThemeResource CommandInkBrush}" BorderThickness="1">
@@ -19,10 +19,10 @@
           <Border Style="{StaticResource RatePill}" MinWidth="0" Padding="12,5" BorderBrush="{ThemeResource CommandInkBrush}">
             <Grid ColumnSpacing="6">
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <Border x:Name="UpKey" Width="9" Height="9"/>
+              <Border Width="9" Height="9" Background="{ThemeResource CommandUploadInk}"/>
               <StackPanel Grid.Column="1">
-                <TextBlock Text="↑ 上传" Foreground="{ThemeResource CommandInkBrush}" FontSize="12"/>
-                <TextBlock x:Name="UploadRate" Style="{StaticResource RateText}" TextWrapping="Wrap" Typography.NumeralAlignment="Tabular"/>
+                <TextBlock Text="↑ 上传" Foreground="{ThemeResource CommandUploadInk}" FontSize="12"/>
+                <TextBlock x:Name="UploadRate" Style="{StaticResource RateText}" Foreground="{ThemeResource CommandUploadInk}" TextWrapping="Wrap" Typography.NumeralAlignment="Tabular"/>
               </StackPanel>
               <Path Grid.Column="1" Margin="0,0,6,0" HorizontalAlignment="Right" VerticalAlignment="Center" Stroke="{ThemeResource CommandInkBrush}" Opacity="0.10" Data="M0,38 L38,0 M8,38 L44,2 M16,38 L44,10 M24,38 L44,18 M32,38 L44,26"/>
             </Grid>
@@ -30,10 +30,10 @@
           <Border Grid.Column="1" Style="{StaticResource RatePill}" MinWidth="0" Padding="12,5" BorderBrush="{ThemeResource CommandInkBrush}">
             <Grid ColumnSpacing="6">
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <Border x:Name="DownKey" Width="9" Height="9"/>
+              <Border Width="9" Height="9" Background="{ThemeResource CommandDownloadInk}"/>
               <StackPanel Grid.Column="1">
-                <TextBlock Text="↓ 下载" Foreground="{ThemeResource CommandInkBrush}" FontSize="12"/>
-                <TextBlock x:Name="DownloadRate" Style="{StaticResource RateText}" TextWrapping="Wrap" Typography.NumeralAlignment="Tabular"/>
+                <TextBlock Text="↓ 下载" Foreground="{ThemeResource CommandDownloadInk}" FontSize="12"/>
+                <TextBlock x:Name="DownloadRate" Style="{StaticResource RateText}" Foreground="{ThemeResource CommandDownloadInk}" TextWrapping="Wrap" Typography.NumeralAlignment="Tabular"/>
               </StackPanel>
               <Path Grid.Column="1" Margin="0,0,6,0" HorizontalAlignment="Right" VerticalAlignment="Center" Stroke="{ThemeResource CommandInkBrush}" Opacity="0.10" Data="M0,38 L38,0 M8,38 L44,2 M16,38 L44,10 M24,38 L44,18 M32,38 L44,26"/>
             </Grid>
@@ -43,16 +43,16 @@
           <TextBlock x:Name="DayReading" TextWrapping="Wrap" FontWeight="Bold" Foreground="{ThemeResource InkBrush}"/>
           <Grid x:Name="DailyBar" Height="6" AutomationProperties.AccessibilityView="Raw">
             <Grid.ColumnDefinitions><ColumnDefinition x:Name="UpPart"/><ColumnDefinition x:Name="DownPart"/></Grid.ColumnDefinitions>
-            <Border Background="{Binding Background, ElementName=UpKey}"/>
-            <Border Grid.Column="1" Background="{Binding Background, ElementName=DownKey}"/>
+            <Border x:Name="UpKey"/>
+            <Border x:Name="DownKey" Grid.Column="1"/>
           </Grid>
-          <TextBlock x:Name="DailyFigures" Style="{StaticResource Caption}"/>
+          <TextBlock x:Name="DailyFigures" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"><Run x:Name="DayUp" Foreground="{ThemeResource RulesInk}"/><Run Text="　"/><Run x:Name="DayDown" Foreground="{ThemeResource RequestsInk}"/></TextBlock>
         </StackPanel>
         <Grid x:Name="QuickStats" Background="{ThemeResource PlaneBrush}" ColumnSpacing="2" RowSpacing="4" AutomationProperties.Name="运行统计"/>
         <Grid ColumnSpacing="8">
           <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
           <Button x:Name="ProfileButton" Tag="profiles" Click="PageClick" Style="{StaticResource CutButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-            <TextBlock x:Name="ProfileTitle" TextWrapping="Wrap" TextAlignment="Center"/>
+            <TextBlock x:Name="ProfileTitle" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SubscriptionsInk}"/>
           </Button>
           <Button x:Name="RuntimeButton" Grid.Column="1" Click="Toggle" MinHeight="52" FontSize="18" FontWeight="Bold" HorizontalAlignment="Stretch" UseSystemFocusVisuals="True" AllowFocusWhenDisabled="True">
             <Button.Template>
@@ -68,7 +68,7 @@
                   </VisualStateManager.VisualStateGroups>
                   <Border Background="{ThemeResource OnAccentBrush}" Margin="2,2,0,0" CornerRadius="28"/>
                   <Grid x:Name="Face" Background="{ThemeResource AccentBrush}" Margin="0,0,2,2" BorderThickness="1.5" BorderBrush="{ThemeResource OnAccentBrush}" CornerRadius="28">
-                    <Path Stretch="Fill" Stroke="{ThemeResource OnAccentBrush}" Opacity="0.14" Data="M120,0 C150,14 176,10 200,26 S236,60 248,58 M136,0 C162,10 186,8 206,22 S238,50 248,46 M104,0 C138,18 166,18 192,32 S230,72 248,72"/>
+                    <Path Style="{StaticResource SignalContour}"/>
                     <Grid Padding="16,6,10,6" ColumnSpacing="8">
                       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                       <Border Background="{ThemeResource OnAccentBrush}" Height="1" Opacity="0.32"/>
@@ -83,7 +83,7 @@
         </Grid>
         <TextBlock x:Name="Reading" Style="{StaticResource Caption}"/>
         <StackPanel Background="{ThemeResource CommandBrush}" Padding="10,8" Spacing="5">
-          <TextBlock Text="// ROUTING / 临时切换" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandInkBrush}"/>
+          <TextBlock Text="// ROUTING / 临时切换" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandDownloadInk}"/>
           <Grid x:Name="ModeButtons" ColumnSpacing="2" AutomationProperties.Name="出站模式">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
             <Button Content="规则" Tag="rule" Style="{StaticResource DockAction}" HorizontalAlignment="Stretch" AllowFocusWhenDisabled="True" Click="ModeClick"/>

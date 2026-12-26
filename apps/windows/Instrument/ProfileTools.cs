@@ -589,8 +589,9 @@ public sealed partial class MainWindow
         string[] names = ["导入（默认关闭）", "替换原文与参数", "开启", "关闭", "移动", "移除", "离线回滚上次修改", "生成离线候选",
             "远程添加（默认关闭）", "远程更新（保留开关）"];
         var action = new ComboBox { Header = "操作", ItemsSource = names, SelectedIndex = 0 };
-        var source = new TextBox { Header = "本机模块原文", Height = 120, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
-        var args = new TextBox { Header = "参数（每行 名称=值）", Height = 70, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
+        var code = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"];
+        var source = new TextBox { Header = "本机模块原文", FontFamily = code, Height = 120, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
+        var args = new TextBox { Header = "参数（每行 名称=值）", FontFamily = code, Height = 70, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
         var to = new NumberBox { Header = "目标序号（从 1 开始）", Minimum = 1, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var scope = new TextBlock { Text = "靠后者优先。仅合成规则与主机，不启用脚本、重写或 MITM。", TextWrapping = TextWrapping.Wrap };

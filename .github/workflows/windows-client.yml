@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'apps/windows/**'
+      - 'apps/shared/fonts/**'
       - 'bins/cn/**'
       - 'tools/tail-control/**'
       - '.github/workflows/windows-client.yml'
@@ -118,7 +119,15 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: windows-ui-${{ github.sha }}
-          path: ${{ runner.temp }}/screens
+          path: |
+            ${{ runner.temp }}/screens
+            !${{ runner.temp }}/screens/ui-audit/**
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-empty-${{ github.sha }}
+          path: ${{ runner.temp }}/screens/ui-audit
           if-no-files-found: error
       - name: Repack twice, sign and verify SHA256 catalog
         run: |
