@@ -6,6 +6,7 @@ use cn_dataplane::runtime::ProxyRuntime;
 use cn_rules::Query;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -489,22 +490,6 @@ impl LiveClient {
         self.snapshot_value_with_timeout(DEFAULT_CTRL_TIMEOUT).await
     }
 
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
-    pub(crate) async fn snapshot_with_timeout(
-        &self,
-        wait: Duration,
-    ) -> Result<cn_client::RuntimeSnapshotV2, String> {
-        let val = self.snapshot_value_with_timeout(wait).await?;
-        let snap: cn_client::RuntimeSnapshotV2 = serde_json::from_value(val)
-            .map_err(|e| format!("invalid RuntimeSnapshotV2 payload: {e}"))?;
-        Ok(snap)
-    }
-
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
-    pub(crate) async fn snapshot_typed(&self) -> Result<cn_client::RuntimeSnapshotV2, String> {
-        self.snapshot_with_timeout(DEFAULT_CTRL_TIMEOUT).await
-    }
-
     pub(crate) async fn trace(
         &self,
         target: Option<&str>,
@@ -851,40 +836,149 @@ pub(crate) fn optional_count(n: Option<u64>) -> String {
     n.map_or_else(|| UNSAMPLED.into(), |n| n.to_string())
 }
 
-pub(crate) fn exit_state(node: &Value, now: u64) -> &'static str {
+fn region_hint(name: &str) -> Option<&'static str> {
+    let upper = if name.bytes().any(|b| b.is_ascii_lowercase()) {
+        Cow::Owned(name.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(name)
+    };
+    let mut found = None;
+    for (cc, aliases) in [
+        ("HK", "香港|🇭🇰|HONG KONG|HONGKONG"),
+        ("TW", "台湾|台灣|臺灣|🇹🇼|TAIWAN"),
+        ("SG", "新加坡|狮城|🇸🇬|SINGAPORE"),
+        ("JP", "日本|东京|東京|🇯🇵|JAPAN|TOKYO"),
+        ("US", "美国|美國|🇺🇸|UNITED STATES|USA"),
+        ("KR", "韩国|韓國|🇰🇷|KOREA"),
+        ("GB", "英国|英國|🇬🇧|UNITED KINGDOM|UK"),
+        ("DE", "德国|德國|🇩🇪|GERMANY"),
+        ("CA", "加拿大|🇨🇦|CANADA"),
+        ("FR", "法国|法國|🇫🇷|FRANCE"),
+        ("AU", "澳大利亚|澳洲|🇦🇺|AUSTRALIA"),
+        ("CN", "中国大陆|中国内地|🇨🇳|CHINA"),
+    ] {
+        // Match standalone country tags (including SG01), never US in RUSSIA.
+        let word = |tag: &str| upper.split(|ch: char| !ch.is_ascii_alphabetic()).any(|s| s == tag);
+        if word(cc) || aliases.split('|').any(|s| {
+            if s.bytes().all(|b| b.is_ascii_alphabetic()) { word(s) } else { upper.contains(s) }
+        }) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(cc);
+        }
+    }
+    found
+}
+
+fn measured_country(code: &str) -> Option<Cow<'_, str>> {
+    let code = code.trim();
+    if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_alphabetic())
+        || code.eq_ignore_ascii_case("XX") || code.eq_ignore_ascii_case("ZZ")
+    {
+        return None;
+    }
+    Some(if code.bytes().any(|b| b.is_ascii_lowercase()) {
+        Cow::Owned(code.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(code)
+    })
+}
+
+pub(crate) struct NodeExit<'a> {
+    pub status: &'static str,
+    pub current: Option<CurrentExit<'a>>,
+}
+
+pub(crate) struct CurrentExit<'a> {
+    pub ip: &'a str,
+    pub country: Option<Cow<'a, str>>,
+    pub asn: Option<&'a str>,
+    pub observed: u64,
+}
+
+impl NodeExit<'_> {
+    pub fn country(&self) -> Option<&str> {
+        self.current.as_ref()?.country.as_deref()
+    }
+
+    pub fn mismatch(&self, name: &str) -> Option<bool> {
+        let measured = self.country()?;
+        Some(region_hint(name)? != measured)
+    }
+
+    pub fn region_label(&self, mismatch: Option<bool>) -> Cow<'_, str> {
+        match (self.country(), mismatch) {
+            (Some(cc), Some(true)) => Cow::Owned(format!("出口不符 {cc}")),
+            (Some(cc), Some(false)) => Cow::Owned(format!("出口匹配 {cc}")),
+            (Some(cc), None) => Cow::Borrowed(cc),
+            (None, _) if self.status == "已核验" => Cow::Borrowed("地区未确认"),
+            _ => Cow::Borrowed(self.status),
+        }
+    }
+}
+
+impl std::fmt::Display for CurrentExit<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.ip)?;
+        if let Some(cc) = &self.country {
+            write!(f, " [{cc}]")?;
+        }
+        if let Some(asn) = self.asn {
+            write!(f, " {asn}")?;
+        }
+        Ok(())
+    }
+}
+
+// Only node views use the poll clock. Connection and traffic observations are historical.
+pub(crate) fn node_exit(node: &Value, sampled: u64) -> NodeExit<'_> {
+    let unavailable = |status| NodeExit { status, current: None };
     let obs = &node["exit_observation"];
-    if node["exit_failed_unix_ms"].is_u64() {
-        return "核验失败";
+    let ip = obs["exit_ip"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let observed = obs["observed_unix_ms"].as_u64();
+    let current = ip.zip(observed).filter(|&(_, t)| t <= sampled);
+    let failed = node["exit_failed_unix_ms"].as_u64();
+    if failed.is_some_and(|t| t <= sampled && current.is_none_or(|(_, at)| t >= at)) {
+        return unavailable("核验失败");
     }
-    // Some controllers also publish explicit verification state and expiry.
+    // An untimed controller status can restrict a result, but cannot make an old IP current.
     let status = node["exit_status"].as_str().or_else(|| obs["status"].as_str());
-    match status {
-        Some("expired" | "stale" | "已过期") => return "已过期",
-        Some("failed" | "error" | "核验失败") => return "核验失败",
-        Some("unverified" | "未核验") => return "未核验",
-        _ => {}
+    if failed.is_none() && (matches!(status, Some("failed" | "error" | "核验失败"))
+        || [&node["exit_error"], &obs["error"]].iter().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())))
+    {
+        return unavailable("核验失败");
     }
-    if [&node["exit_error"], &obs["error"]].iter().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())) {
-        return "核验失败";
+    if observed.is_some_and(|t| t > sampled) || matches!(status, Some("unverified" | "未核验")) {
+        return unavailable("未核验");
     }
-    if obs["expires_unix_ms"].as_u64().is_some_and(|t| now >= t) {
-        return "已过期";
+    let expires = obs["expires_unix_ms"].as_u64();
+    if matches!(status, Some("expired" | "stale" | "已过期"))
+        || expires.is_some_and(|t| sampled >= t)
+        || current.is_some_and(|(_, t)| sampled - t >= 86_400_000)
+    {
+        return unavailable("已过期");
     }
-    if matches!(status, Some("verified" | "valid" | "已核验")) {
-        return "已核验";
+    let Some((ip, observed)) = current else {
+        return unavailable(if matches!(status, Some("verified" | "valid" | "已核验"))
+            || (ip.is_some() && expires.is_some())
+        {
+            "已核验"
+        } else if obs.is_null() {
+            "未核验"
+        } else {
+            UNSAMPLED
+        });
+    };
+    NodeExit {
+        status: "已核验",
+        current: Some(CurrentExit {
+            ip,
+            country: obs["country_code"].as_str().and_then(measured_country),
+            asn: obs["asn"].as_str().map(str::trim).filter(|s| !s.is_empty()),
+            observed,
+        }),
     }
-    if obs.is_null() {
-        return "未核验";
-    }
-    if obs["exit_ip"].as_str().is_some_and(|ip| !ip.trim().is_empty()) {
-        if obs["expires_unix_ms"].is_u64() {
-            return "已核验";
-        }
-        if let Some(t) = obs["observed_unix_ms"].as_u64().filter(|&t| t > 0 && t <= now) {
-            return if now - t > 86_400_000 { "已过期" } else { "已核验" };
-        }
-    }
-    UNSAMPLED
 }
 
 pub(crate) fn share(count: u128, total: u128) -> String {
@@ -996,6 +1090,25 @@ impl CliTheme {
             text,
             #[cfg(not(target_os = "ios"))]
             fg: self.palette.as_ref().map(|p| p.title[_ink as usize]),
+        }
+    }
+
+    fn node_exit_detail(&self, name: &str, exit: &NodeExit<'_>) -> String {
+        let Some(current) = &exit.current else {
+            return if exit.status == "已核验" { "地区未确认".into() } else { "-".into() };
+        };
+        match exit.mismatch(name) {
+            Some(true) => {
+                let warning = CliLabel {
+                    text: "!",
+                    #[cfg(not(target_os = "ios"))]
+                    fg: self.palette.as_ref().map(|p| p.data[cn_client::series::ORANGE]),
+                };
+                format!("{current} │ {warning} 出口不符")
+            }
+            Some(false) => format!("{current} │ 出口匹配"),
+            None if current.country.is_none() => format!("{current} │ 地区未确认"),
+            None => current.to_string(),
         }
     }
 
@@ -2084,30 +2197,14 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
             };
             let success = success_rate(n["success_ewma_ppm"].as_u64().and_then(|v| v.try_into().ok()));
             let drops = optional_count(n["disconnect_count"].as_u64());
-            let verification = exit_state(n, sampled_ms);
+            let exit = node_exit(n, sampled_ms);
+            let verification = exit.status;
             let last_err = n["last_error"].as_str().unwrap_or("-");
             let age = match n["last_sample_unix_ms"].as_u64() {
                 Some(ts) => format_age_ms(sampled_ms.saturating_sub(ts)),
                 None => "-".to_string(),
             };
-            let exit_desc = if let Some(obs) = n["exit_observation"].as_object() {
-                let ip = obs.get("exit_ip").and_then(Value::as_str).unwrap_or("-");
-                let cc = obs
-                    .get("country_code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let asn = obs.get("asn").and_then(Value::as_str).unwrap_or("");
-                let mut parts = vec![ip.to_owned()];
-                if !cc.is_empty() {
-                    parts.push(format!("[{cc}]"));
-                }
-                if !asn.is_empty() {
-                    parts.push(asn.to_owned());
-                }
-                parts.join(" ")
-            } else {
-                "-".to_string()
-            };
+            let exit_desc = theme.node_exit_detail(name, &exit);
 
             buf.push_str(&format!(
                 "{name:<nw$} {proto:<10} {health:<hw$} {hs:<9} {probe:<10} {ewma:<9} {ok_fail:<ow$} {last_err:<18} {age:<9} {success:<sw$} {drops:<dw$} {verification}  {exit_desc}\n",
@@ -2791,6 +2888,101 @@ pub(crate) fn run_latency(args: LatencyArgs) -> Result<Option<Value>, String> {
 
     write_stdout(&buf)?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod node_exit_tests {
+    use super::*;
+
+    fn measured() -> Value {
+        json!({"exit_observation": {
+            "observed_unix_ms": 7, "exit_ip": "192.0.2.1", "country_code": " fr ", "asn": "AS123"
+        }})
+    }
+
+    #[test]
+    fn node_exit_uses_poll_time_and_orders_failure_against_valid_evidence() {
+        let theme = CliTheme {
+            #[cfg(not(target_os = "ios"))]
+            palette: None,
+        };
+        let mut node = measured();
+        for (sample, failed, status) in [
+            (6, None, "未核验"), (6, Some(7), "未核验"), (6, Some(5), "核验失败"),
+            (7, Some(6), "已核验"), (7, Some(8), "已核验"), (7, Some(7), "核验失败"),
+            (8, Some(8), "核验失败"), (86_400_006, None, "已核验"),
+            (86_400_007, None, "已过期"), (86_400_008, Some(6), "已过期"),
+            (86_400_008, Some(7), "核验失败"),
+        ] {
+            node["exit_failed_unix_ms"] = json!(failed);
+            let exit = node_exit(&node, sample);
+            assert_eq!(exit.status, status, "sample={sample}, failed={failed:?}");
+            let text = theme.node_exit_detail("日本 01", &exit);
+            if status == "已核验" {
+                assert_eq!(text, "192.0.2.1 [FR] AS123 │ ! 出口不符");
+            } else {
+                assert_eq!(text, "-");
+                assert_eq!(exit.mismatch("日本 01"), None);
+            }
+        }
+        node["exit_observation"]["exit_ip"] = json!("  ");
+        node["exit_failed_unix_ms"] = json!(6);
+        assert_eq!(node_exit(&node, 8).status, "核验失败");
+    }
+
+    #[test]
+    fn explicit_controller_state_does_not_revive_old_or_undated_observations() {
+        for (node, status) in [
+            (json!({"exit_status":"verified"}), "已核验"),
+            (json!({"exit_observation":{"expires_unix_ms":7}}), "已过期"),
+            (json!({"exit_error":"timeout"}), "核验失败"),
+            (json!({"last_error":"timeout"}), "未核验"),
+            (json!({"exit_failed_unix_ms":7}), "核验失败"),
+            (json!({"exit_failed_unix_ms":9}), "未核验"),
+            (json!({"exit_observation":{"exit_ip":"192.0.2.1"}}), UNSAMPLED),
+            (json!({"exit_observation":{"exit_ip":"192.0.2.1", "expires_unix_ms":9}}), "已核验"),
+        ] {
+            let exit = node_exit(&node, 8);
+            assert_eq!(exit.status, status);
+            assert!(exit.current.is_none());
+        }
+        let mut node = measured();
+        node["exit_observation"]["status"] = json!("failed");
+        assert_eq!(node_exit(&node, 8).status, "核验失败");
+        node["exit_status"] = json!("verified");
+        node["exit_observation"]["expires_unix_ms"] = json!(86_400_008);
+        assert_eq!(node_exit(&node, 6).status, "未核验");
+        assert_eq!(node_exit(&node, 86_400_007).status, "已过期");
+        node["exit_observation"]["expires_unix_ms"] = json!(8);
+        assert_eq!(node_exit(&node, 7).country(), Some("FR"));
+        assert_eq!(node_exit(&node, 8).status, "已过期");
+    }
+
+    #[test]
+    fn region_comparison_requires_one_hint_and_a_measured_country() {
+        for (name, cc) in [
+            ("香港", "HK"), ("台湾", "TW"), ("日本", "JP"), ("韩国", "KR"), ("新加坡", "SG"),
+            ("美国", "US"), ("英国", "GB"), ("德国", "DE"), ("中国大陆", "CN"),
+            ("hk01 Hong Kong", "HK"), ("狮城", "SG"), ("東京 jp", "JP"), ("UK", "GB"),
+        ] {
+            assert_eq!(region_hint(name), Some(cc));
+        }
+        let mut node = measured();
+        let exit = node_exit(&node, 7);
+        assert_eq!(exit.mismatch("法国 01"), Some(false));
+        assert_eq!(exit.mismatch("中国大陆 01"), Some(true));
+        for name in ["US → SG", "日本经香港", "RUSSIA", "自动"] {
+            assert_eq!(exit.mismatch(name), None);
+        }
+        for code in ["", "xx", " Zz ", "é", "1A", "USA"] {
+            node["exit_observation"]["country_code"] = json!(code);
+            let exit = node_exit(&node, 8);
+            assert_eq!(exit.status, "已核验");
+            assert_eq!(exit.country(), None);
+            assert_eq!(exit.mismatch("日本 01"), None);
+            assert_eq!(exit.current.unwrap().to_string(), "192.0.2.1 AS123");
+        }
+    }
 }
 
 #[cfg(test)]
