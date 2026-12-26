@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DraftUndo, SourceEdit, ProfileSession, EDIT_LIMIT, verifiedLaunch, Selections, selectionScope,
@@ -154,9 +155,8 @@ test('a populated snapshot keeps policy, protocol, path, exit and DNS colors dis
   assert.deepEqual(['metro', 'backbone', 'premium', 'international', 'entry', 'exit'].map(pathColor),
     ['sand', 'steel', 'teal', 'violet', 'ink', 'orange']);
   assert.equal(regionColor(claimedRegion('新加坡 04')), 'mint');
-  assert.equal(mapColor('JP', '已核验', true), 'orange');
-  assert.equal(mapColor('JP', '已过期', false), 'violet');
-  assert.equal(mapColor('JP', '核验失败', false), 'slate');
+  assert.equal(mapColor('JP', '已核验'), 'violet');
+  for (const state of ['已过期', '核验失败', '未核验']) assert.equal(mapColor('JP', state), 'slate');
   const matrix = new DnsMatrix({ proxy: { fake_ip: 12, cache: 4, blocked: 1, failed: 2 }, direct: { upstream: 2, local: 3 },
     tailnet: { cache: 3 } }, sampledAt);
   assert.deepEqual(matrix.ring.segments.map(s => s.color), ['magenta', 'teal', 'sand', 'steel', 'slate', 'orange']);
@@ -241,6 +241,112 @@ test('health marks measured zero, expiry and newer failures distinctly; ambiguou
   assert.equal(pathLabel(undefined), '未探测');
   assert.match(pathLabel({ hops: 4, segments: [{ asn: 4134 }], verdict: { kind: 'subscription', label: 'IEPL' } }),
     /4 跳.*AS4134.*订阅标注 IEPL/);
+});
+
+// Load the extension's actual snapshot projection without the SDK. Live.ets is plain
+// TypeScript with ArkTS's extensionless local imports. Scope the hooks to that file.
+async function loadLive() {
+  const live = new URL('../entry/src/main/ets/Live.ets', import.meta.url);
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      return next(context.parentURL === live.href && specifier.startsWith('./') ? specifier + '.ts' : specifier, context);
+    },
+    load(url, context, next) {
+      if (url !== live.href) return next(url, context);
+      return { format: 'module', source: stripTypeScriptTypes(readFileSync(live, 'utf8')), shortCircuit: true };
+    }
+  });
+  try { return await import(live.href); } finally { hooks.deregister(); }
+}
+const { project } = await loadLive();
+
+function exitNode(code, observed = sampledAt, failed = null) {
+  return { protocol: 'ss', active_connections: 0, success_count: 0, failure_count: 0, last_error: null,
+    exit_failed_unix_ms: failed, exit_observation: observed === null ? null : {
+      exit_ip: '192.0.2.8', asn: 'AS64500', country_code: code, observed_unix_ms: observed
+    } };
+}
+
+function published(nodes, groups = {}, connections = []) {
+  const view = project({ schema_version: 3, sampled_unix_ms: sampledAt, mode: 'rule', nodes,
+    groups, group_order: Object.keys(groups), connections, takeover: {}, counts: { active_connections: connections.length },
+    traffic: { daily: dailyCounters } }, 'session', '', '');
+  return JSON.parse(JSON.stringify(view));
+}
+
+test('node publication discards future evidence before deciding failures, expiry and the measured color', () => {
+  const day = 86400000;
+  for (const [observed, failed, expected] of [
+    [null, null, '未核验'], [null, 1, '未核验'], [null, 0, '核验失败'],
+    [1, null, '未核验'], [1, -1, '核验失败'], [1, 1, '未核验'],
+    [-1, -1, '核验失败'], [-1, 0, '核验失败'], [-day, 0, '核验失败'],
+    [-day, -day - 1, '已过期'], [-day - 1, null, '已过期'],
+    [-day + 1, -day, '已核验'], [0, 1, '已核验']
+  ]) {
+    const at = offset => offset === null ? null : sampledAt + offset;
+    const view = published({ '新加坡 04': exitNode('jp', at(observed), at(failed)) });
+    const [node] = view.ungrouped;
+    assert.equal(node.verified, expected, `observed=${observed} failed=${failed}`);
+    const current = expected === '已核验';
+    assert.equal(node.claimed, 'SG');
+    assert.equal(node.measured, current ? 'JP' : undefined);
+    assert.equal(node.mismatch, current ? true : undefined);
+    assert.equal(mapColor(node.measured ?? '', node.verified), current ? 'violet' : 'slate');
+    assert.deepEqual([view.verifiedCount, view.comparedCount, view.mismatchCount], current ? [1, 1, 1] : [0, 0, undefined]);
+    if (!current) assert.doesNotMatch(node.exit ?? '', /192\.0\.2\.8|AS64500|日本/);
+    if (expected === '已过期') {
+      assert.match(node.exit, /历史/);
+      assert.ok(node.exit.includes(new Date(at(observed)).toISOString()));
+    }
+    if (expected === '核验失败') assert.equal(node.exit, new Date(at(failed)).toISOString());
+    if (expected === '未核验') assert.equal(node.exit, undefined);
+  }
+});
+
+test('a verified IP with an unknown country cannot establish a match, a mismatch or a zero mismatch count', () => {
+  for (const code of [null, '', ' ', ' xx ', 'Zz', 'J', 'JPN', 'J1', 'ＪＰ', 'ß', 'ıT']) {
+    const view = published({ '香港 01': exitNode(code) });
+    const [node] = view.ungrouped;
+    assert.match(node.exit, /地区未知.*192\.0\.2\.8/);
+    assert.equal(node.measured, undefined);
+    assert.equal(node.mismatch, undefined);
+    assert.deepEqual([view.verifiedCount, view.comparedCount, view.mismatchCount], [1, 0, undefined]);
+  }
+  const matching = published({ '中国大陆 CN 01': exitNode(' cn ') });
+  assert.equal(matching.ungrouped[0].mismatch, false);
+  assert.equal(matching.mismatchCount, 0);
+});
+
+test('only a unique claim is comparable, including aliases and fresh country codes outside the named palette', () => {
+  const names = { 香港: 'HK', 台湾: 'TW', 日本: 'JP', 韩国: 'KR', 新加坡: 'SG', 美国: 'US', 英国: 'GB', 德国: 'DE', 中国大陆: 'CN' };
+  for (const [name, code] of Object.entries(names)) {
+    assert.equal(claimedRegion(`${name} 01`), code);
+    assert.equal(claimedRegion(`线路-${code.toLowerCase()}02`), code);
+    assert.equal(claimedRegion(`${name} → ${code === 'US' ? '中国大陆' : '美国'}`), '');
+  }
+  const group = { kind: 'select', now: '新加坡 04', all: ['新加坡 04', '日本 → 香港', 'DIRECT'] };
+  const view = published({ '新加坡 04': exitNode(' fr '), '日本 → 香港': exitNode('JP'), '线路 03': exitNode('KR'),
+    '美国 01': exitNode('us') }, { A: { ...group, name: 'A' }, B: { ...group, name: 'B' } });
+  assert.deepEqual([view.nodeCount, view.verifiedCount, view.comparedCount, view.mismatchCount], [4, 4, 2, 1]);
+  const [mismatch, ambiguous, direct] = view.groups[0].members;
+  assert.equal(mismatch.measured, 'FR');
+  assert.match(mismatch.exit, /^FR /);
+  assert.equal(mismatch.mismatch, true);
+  assert.equal(ambiguous.measured, 'JP');
+  assert.equal(ambiguous.mismatch, undefined);
+  assert.equal(mapColor(ambiguous.measured, ambiguous.verified), 'violet');
+  assert.equal(direct.verified, undefined);
+  assert.equal(view.ungrouped[0].mismatch, undefined);
+});
+
+test('a failed node recheck does not rewrite the established connection or the day’s route attribution', () => {
+  const node = exitNode('HK', sampledAt - 86400000, sampledAt);
+  const view = published({ '新加坡 04': node }, {}, [{ id: 1, chains: ['新加坡 04', '视频'], exit_observation: node.exit_observation }]);
+  assert.equal(view.ungrouped[0].verified, '核验失败');
+  assert.equal(view.connections[0].measured, 'HK');
+  assert.match(view.connections[0].exit, /香港.*192\.0\.2\.8/);
+  assert.deepEqual(trafficRing('exit', view.daily, view.sampled).segments.map(s => [s.label, s.value]),
+    [['香港', 65], ['出口未确认', 35]]);
 });
 
 test('an unrelated runtime capability never adds an enhancement tab', () => {
