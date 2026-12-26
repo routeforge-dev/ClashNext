@@ -96,15 +96,30 @@ public sealed partial class MainWindow
     }
 
     private enum Verification { None, Verified, Stale, Failed }
-    private Verification ExitState(JsonNode? node)
+    private readonly record struct ExitEvidence(Verification State, string? Claim, string? Region)
     {
+        public string? Measured => State == Verification.Verified ? Region : null;
+        public bool? Mismatch => Claim != null && Measured is string actual ? actual != Claim : null;
+        public string Slot(bool map) => (map ? Measured : Claim) ?? "slate";
+        public string ClaimLabel => Claim == null ? "标称地区不明" : $"标称{RegionName(Claim)}";
+        public string Label => State != Verification.Verified ? ExitLabel(State) :
+            Measured is string code ? $"实测{RegionName(code)} / 已核验" : "已核验 / 地区未确认";
+    }
+
+    private ExitEvidence ExitFor(string name, JsonNode? node) => ReadExit(name, node, (long?)sample?["sampled_unix_ms"]);
+
+    private static ExitEvidence ReadExit(string name, JsonNode? node, long? sampledAt)
+    {
+        string? claim = RegionClaim(name);
         var obs = node?["exit_observation"];
-        if (node?["exit_failed_unix_ms"] != null || node?["exit_error"] != null || (string?)node?["exit_status"] == "failed") return Verification.Failed;
-        if (!IPAddress.TryParse((string?)obs?["exit_ip"], out _) || (long?)obs?["observed_unix_ms"] is not long observedAt)
-            return Verification.None;
-        long age = (long)sample!["sampled_unix_ms"]! - observedAt;
-        if (age < 0) return Verification.None;
-        return age >= 86_400_000 ? Verification.Stale : Verification.Verified;
+        long? observed = (long?)obs?["observed_unix_ms"];
+        if (!(observed <= sampledAt) || !IPAddress.TryParse((string?)obs?["exit_ip"], out _)) observed = null;
+        if ((long?)node?["exit_failed_unix_ms"] is long failed && failed <= sampledAt && (observed == null || failed >= observed))
+            return new(Verification.Failed, claim, null);
+        if (observed == null) return new(Verification.None, claim, null);
+        var state = sampledAt - observed >= 86_400_000 ? Verification.Stale : Verification.Verified;
+        string code = CountryCode(((string?)obs?["country_code"])?.Trim());
+        return new(state, claim, code is "" or "XX" or "ZZ" ? null : code);
     }
 
     private static string ExitLabel(Verification status) => status switch
@@ -117,7 +132,7 @@ public sealed partial class MainWindow
     private static string RegionName(string code) => code switch
     {
         "JP" => "日本", "HK" => "香港", "TW" => "台湾", "US" => "美国", "SG" => "新加坡", "KR" => "韩国",
-        "CN" => "中国大陆", "" => "出口未确认", _ => code
+        "GB" => "英国", "DE" => "德国", "CN" => "中国大陆", "" => "出口未确认", _ => code
     };
 
     // An explicit region in the subscription can disagree with a measurement. It is never
@@ -133,7 +148,7 @@ public sealed partial class MainWindow
         }
         return result;
     }
-    private static readonly string[] KnownClaims = ["JP", "HK", "TW", "US", "SG", "KR", "CN"];
+    private static readonly string[] KnownClaims = ["JP", "HK", "TW", "US", "SG", "KR", "CN", "GB", "DE"];
 
     private Dictionary<string, decimal> distribution = new();
     private readonly List<(string Code, Path Arc, Button Legend, TextBlock Label)> slices = new();
@@ -268,11 +283,35 @@ public sealed partial class MainWindow
         }
     }
 
+    private struct ExitTotals
+    {
+        public int Verified, Stale, Failed, Located, Comparable;
+        private int differences;
+        public readonly int? Mismatches => Comparable == 0 ? null : differences;
+        public readonly string Reading => Mismatches?.ToString("N0") ?? Unsampled;
+
+        public void Add(ExitEvidence exit)
+        {
+            switch (exit.State)
+            {
+                case Verification.Verified: Verified++; break;
+                case Verification.Failed: Failed++; return;
+                case Verification.Stale: Stale++; return;
+                default: return;
+            }
+            if (exit.Measured == null) return;
+            Located++;
+            if (exit.Mismatch is not bool differs) return;
+            Comparable++;
+            if (differs) differences++;
+        }
+    }
+
     private void PaintHub()
     {
         UpdateDestinations();
         var nodes = sample?["nodes"] as JsonObject;
-        int ok = 0, stale = 0, failed = 0, comparable = 0, mismatch = 0;
+        var exits = new ExitTotals();
         var availability = new NodeAvailability();
         var observed = new List<string>();
         int timeouts = 0, silent = 0;
@@ -289,24 +328,17 @@ public sealed partial class MainWindow
                     lines[line] = lines.GetValueOrDefault(line) + 1;
                     if (path["silent_tail_from"] != null) silent++;
                 }
-                var state = ExitState(node);
-                if (state == Verification.None) continue;
-                if (state == Verification.Verified) ok++;
-                else if (state == Verification.Stale) stale++;
-                else failed++;
-                string region = RegionOf(node);
-                bool differs = false;
-                if (state == Verification.Verified && region.Length != 0 && RegionClaim(name) is string claimed)
-                {
-                    comparable++;
-                    if (claimed != region) { mismatch++; differs = true; }
-                }
-                if (observed.Count < 8 || differs)
-                    observed.Add($"{Alias(name, "Node")} │ {ExitLabel(state)}{(differs ? " / 出口不符" : "")}\n{RegionName(region)} │ {EndpointObservation(node)}");
+                var exit = ExitFor(name, node);
+                exits.Add(exit);
+                if (exit.State != Verification.None && (observed.Count < 8 || exit.Mismatch == true))
+                    observed.Add($"{Alias(name, "Node")} │ {ExitDetail(exit, node!)}");
             }
         }
-        verified = nodes is { Count: > 0 } ? $"已核验 {ok} / {nodes.Count}" : "";
-        ExitCounts.Text = nodes is { Count: > 0 } ? $"已核验 {ok} │ 已过期 {stale} │ 核验失败 {failed} │ 未核验 {nodes.Count - ok - stale - failed}" : "出口核验未采样";
+        verified = nodes is { Count: > 0 } ? $"已核验 {exits.Verified} / {nodes.Count}" : "";
+        ExitCounts.Text = nodes is { Count: > 0 }
+            ? $"已核验 {exits.Verified} │ 已过期 {exits.Stale} │ 核验失败 {exits.Failed} │ 未核验 {nodes.Count - exits.Verified - exits.Stale - exits.Failed}\n" +
+              $"地区可比 {exits.Comparable} │ 出口不符 {exits.Reading}"
+            : "出口核验未采样";
         ExitList.Text = observed.Count > 0 ? string.Join("\n", observed) : "有出口观测后，这里会显示地区、IP 与 ASN。";
         SetWing("policies", sample?["group_order"]?.AsArray().Count.ToString("N0") ?? Unsampled);
         SetWing("requests", HeroConnections.Text);
@@ -314,7 +346,7 @@ public sealed partial class MainWindow
         PaintDnsToday();
         LineCounts.Text = lines.Count == 0 ? "线路分布 │ 未探测" : "线路分布 │ " +
             string.Join("　", lines.Select(line => $"{line.Key} {line.Value}")) + $"\n路径末段无响应 {silent} 个，不等同于节点故障。";
-        SetNodeFilters(nodes?.Count, timeouts, mismatch, ok);
+        SetNodeFilters(nodes?.Count, timeouts, exits);
         SetWing("nodes", availability.Reading);
         string summary = nodes == null ? Unsampled : availability.Summary;
         if (NodeHealthSummary.Text != summary)
@@ -325,15 +357,15 @@ public sealed partial class MainWindow
             ToolTipService.SetToolTip(button, summary);
         }
         NodeHealthSummary.Visibility = Show(nodes is { Count: > 0 });
-        SetWing("trace", comparable > 0 ? mismatch.ToString("N0") : Unsampled);
+        SetWing("trace", exits.Reading);
         PaintDaily();
         var active = sample?["connections"] as JsonArray;
         bool complete = active != null && (ulong?)sample?["counts"]?["active_connections"] == (ulong)active.Count;
         SetReadout(TcpCount, complete ? active!.Count(c => string.Equals((string?)c?["network"], "tcp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled);
         SetReadout(UdpCount, complete ? active!.Count(c => string.Equals((string?)c?["network"], "udp", StringComparison.OrdinalIgnoreCase)).ToString("N0") : Unsampled);
         PaintLiveRows();
-        int warnings = (availability.Unavailable > 0 ? 1 : 0) + (failed > 0 ? 1 : 0);
-        SetWing("diag", availability.Observed == 0 && ok + stale + failed == 0 ? Unsampled : warnings.ToString());
+        int warnings = (availability.Unavailable > 0 ? 1 : 0) + (exits.Failed > 0 ? 1 : 0) + (exits.Mismatches > 0 ? 1 : 0);
+        SetWing("diag", availability.Observed == 0 && exits.Verified + exits.Stale + exits.Failed == 0 ? Unsampled : warnings.ToString());
         HealthReadings.Text = $"01　内核 │ {(runtime.Running ? "运行中" : "未连接")}\n02　节点 │ {summary}\n03　出口 │ {ExitCounts.Text}\n04　规则 │ {HeroRules.Text}";
         EventTimeline.Text = sample?["events"] is JsonArray { Count: > 0 } events ? string.Join("\n", events.OfType<JsonObject>().Reverse().Take(12)
             .Select(item => $"{DateTimeOffset.FromUnixTimeMilliseconds((long)item["unix_ms"]!).ToLocalTime():HH:mm:ss} │ {EventName((string?)item["kind"])}")) : "还没有本次连接的事件。";

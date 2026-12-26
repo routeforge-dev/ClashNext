@@ -211,15 +211,15 @@ struct PortableHome: View {
         let counts = store.currentProfile?.report.counts
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
         return LazyVGrid(columns: columns, spacing: 6) {
-            shortcut(.policies, "策略组", live?.groups.count ?? counts?.groups) { showPolicy(.groups) }
-            shortcut(.requests, "活动请求", live?.counts.active_connections, identifier: "活跃连接") {
+            shortcut(.policies, "策略组", live?.groups.count ?? counts?.groups, series: "steel") { showPolicy(.groups) }
+            shortcut(.requests, "活动请求", live?.counts.active_connections, series: "teal", identifier: "活跃连接") {
                 store.selectedSection = .connections
             }
-            shortcut(.rules, "规则", live.map { Int($0.rule_count) } ?? counts?.rules) { showPolicy(.rules) }
-            shortcut(.dns, "今日 DNS", dnsTotal) { showPolicy(.dns) }
+            shortcut(.rules, "规则", live.map { Int($0.rule_count) } ?? counts?.rules, series: "sand") { showPolicy(.rules) }
+            shortcut(.dns, "今日 DNS", dnsTotal, series: "magenta") { showPolicy(.dns) }
                 .disabled(live?.dns_today == nil && (!store.canQueryDNS || live?.takeover.dns_enabled != true))
-            shortcut(.nodes, "节点", live?.nodes.count ?? counts?.nodes) { showPolicy(.nodes) }
-            shortcut(.subs, "订阅", store.subscriptions.loaded ? store.subscriptions.sources.count : nil, action: subscriptions)
+            shortcut(.nodes, "节点", live?.nodes.count ?? counts?.nodes, series: "orange") { showPolicy(.nodes) }
+            shortcut(.subs, "订阅", store.subscriptions.loaded ? store.subscriptions.sources.count : nil, series: "violet", action: subscriptions)
         }
     }
 
@@ -235,7 +235,7 @@ struct PortableHome: View {
         return total
     }
 
-    private func shortcut(_ icon: PortableIcon, _ title: String, _ count: Int?,
+    private func shortcut(_ icon: PortableIcon, _ title: String, _ count: Int?, series: String,
                           identifier: String? = nil, action: @escaping () -> Void) -> some View {
         let name = identifier ?? title
         let ink = palette.ink(icon.section)
@@ -253,7 +253,7 @@ struct PortableHome: View {
                 } else { Text("未采样").font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(palette.inkSecondary) }
             }
             .padding(.horizontal, 6).padding(.vertical, 6).padding(.bottom, 3).frame(minHeight: 48)
-            .background(palette.plane).overlay(alignment: .bottom) { ink.frame(height: 3).accessibilityHidden(true) }
+            .background(palette.plane).overlay(alignment: .bottom) { palette.series(series).frame(height: 3).accessibilityHidden(true) }
         }
         .buttonStyle(PortablePress())
         .accessibilityLabel(Text(verbatim: "\(name) / \(count.map { String($0) } ?? "未采样")"))

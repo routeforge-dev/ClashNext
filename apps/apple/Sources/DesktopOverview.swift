@@ -218,10 +218,7 @@ struct DesktopOverview: View {
         let nodes = store.snapshot?.nodes.values
         let health = nodes.map { RoutingAvailability($0) }
         let alerts = health.map { $0.unavailable + (store.errorBanner == nil ? 0 : 1) }
-        let mismatches = nodes.flatMap { rows -> String? in
-            guard rows.contains(where: { $0.exit_observation?.country_code != nil }) else { return nil }
-            return String(rows.lazy.filter(\.routingMismatch).count)
-        }
+        let mismatches = store.snapshot.flatMap { NodeExitCounts($0.nodes.values, at: $0.sampled_unix_ms).mismatches }.map(String.init)
         return VStack(alignment: .leading, spacing: 8) {
             wing(.nodes, "可用节点", health?.ratio, 0, east: true, spokenValue: health?.summary)
             wing(.subscriptions, "订阅", store.subscriptions.loaded ? String(store.subscriptions.sources.count) : nil, 1, east: true)
@@ -418,8 +415,8 @@ struct DesktopOverview: View {
             ForEach(trace.group_hops) { hop in LabeledContent(hop.group, value: hop.selected) }
             ForEach(trace.outbound_chain) { hop in
                 LabeledContent(hop.node, value: hop.protocolName + " │ " + InstrumentFormat.rtt(hop.rtt_ms))
-                if trace.isLiveObserved, let node = store.snapshot?.nodes[hop.node], let path = node.path {
-                    RoutingPathView(path: path, exit: node.exit_observation, expanded: false)
+                if trace.isLiveObserved, let snapshot = store.snapshot, let node = snapshot.nodes[hop.node], let path = node.path {
+                    RoutingPathView(path: path, exit: NodeExitReading(node, at: snapshot.sampled_unix_ms))
                 }
             }
         } else { InstrumentEmpty(message: "追踪地址后，这里显示匹配规则和出站链路。") }
@@ -427,12 +424,10 @@ struct DesktopOverview: View {
 
     @ViewBuilder private var exits: some View {
         heading("出口核验", "overview-exits", "全部节点", .nodes)
-        if let nodes = store.snapshot?.nodes, !nodes.isEmpty {
-            ForEach(nodes.values.sorted { $0.name < $1.name }.prefix(6)) { node in
+        if let snapshot = store.snapshot, !snapshot.nodes.isEmpty {
+            ForEach(snapshot.nodes.values.sorted { $0.name < $1.name }.prefix(6)) { node in
                 InstrumentRule()
-                let state = node.verification(at: store.snapshot?.sampled_unix_ms ?? 0)
-                LabeledContent(node.name, value: node.exit_observation.map { "\($0.exit_ip) │ \(RoutingRegion.label(node.routingCountry)) │ \($0.asn ?? "未采样") │ \(state.rawValue)" } ?? state.rawValue)
-                if node.routingMismatch { Text("出口不符").padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal) }
+                LabeledContent(node.name) { RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms) }
             }
         } else { InstrumentEmpty(message: "连接后显示实测出口，不从节点名推断地区。") }
     }

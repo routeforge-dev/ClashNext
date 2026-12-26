@@ -1,11 +1,12 @@
-import { VpnPublication } from './ConnectionState';
-import { DnsRequest } from './DnsQuery';
+import type { VpnPublication } from './ConnectionState';
+import type { DnsRequest } from './DnsQuery';
 import { probeState } from './HealthProbes';
-import { LiveReadback } from './DnsSettings';
-import { SelectedGroup } from './SourceEdit';
-import { CaptureCapabilities, CaptureSnapshot, captureState } from './RequestCapture';
-import { DailyTraffic, DnsToday, Enhancements, ExitObservation, FakePool, PathSummary, claimedRegion, country,
-  exitState, region } from './DailyStats';
+import type { LiveReadback } from './DnsSettings';
+import type { SelectedGroup } from './SourceEdit';
+import type { CaptureCapabilities, CaptureSnapshot } from './RequestCapture';
+import { captureState } from './RequestCapture';
+import type { DailyTraffic, DnsToday, Enhancements, ExitObservation, FakePool, PathSummary } from './DailyStats';
+import { claimedRegion, country, exitState, region } from './DailyStats';
 
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
@@ -49,7 +50,7 @@ export interface View extends LiveReadback, VpnPublication {
   historyNote?: string;
   rule_hits?: Record<string, number>; enhancements?: Enhancements; paths?: Record<string, PathSummary>;
   dns_cache_entries?: number; rule_kinds?: Record<string, string>; rule_targets?: Record<string, string>;
-  verifiedCount?: number; mismatchCount?: number;
+  verifiedCount?: number; comparedCount?: number; mismatchCount?: number;
   replyId: string; reply: string;
 }
 interface RawNode {
@@ -87,8 +88,8 @@ export interface Snapshot extends CaptureSnapshot {
   dns_cache_entries?: number | null; rule_kinds?: Record<string, string>; rule_targets?: Record<string, string>;
 }
 
-function exitLabel(obs: ExitObservation): string {
-  return `${region(country(obs.country_code))} │ ${obs.exit_ip} │ ${obs.asn ?? 'ASN 未知'} │ ${new Date(obs.observed_unix_ms).toISOString()}`;
+function exitLabel(obs: ExitObservation, location: string = region(country(obs.country_code))): string {
+  return `${location} │ ${obs.exit_ip} │ ${obs.asn ?? 'ASN 未知'} │ ${new Date(obs.observed_unix_ms).toISOString()}`;
 }
 
 function memberReading(name: string, sampled: number, node?: RawNode): Member {
@@ -103,11 +104,16 @@ function memberReading(name: string, sampled: number, node?: RawNode): Member {
   reading.claimed = claimedRegion(name);
   const obs = node.exit_observation;
   reading.verified = exitState(obs, node.exit_failed_unix_ms, sampled);
-  if (obs && (reading.verified === '已核验' || reading.verified === '已过期')) {
-    const code = country(obs.country_code);
-    reading.measured = code;
-    reading.mismatch = !!code && !!reading.claimed && reading.claimed !== code;
-    reading.exit = exitLabel(obs);
+  if (obs && reading.verified === '已核验') {
+    // The IP can be current without a region. Only comparable pairs get a boolean verdict.
+    const code = country(obs.country_code?.trim());
+    if (code && code !== 'XX' && code !== 'ZZ') {
+      reading.measured = code;
+      if (reading.claimed) reading.mismatch = reading.claimed !== code;
+    }
+    reading.exit = exitLabel(obs, reading.measured ? region(reading.measured) : '地区未知');
+  } else if (obs && reading.verified === '已过期') {
+    reading.exit = '历史观测时间 │ ' + new Date(obs.observed_unix_ms).toISOString();
   } else if (reading.verified === '核验失败' && node.exit_failed_unix_ms !== undefined && node.exit_failed_unix_ms !== null) {
     reading.exit = new Date(node.exit_failed_unix_ms).toISOString();
   }
@@ -120,12 +126,14 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   const readings = new Map<string, Member>();
   const paths: Record<string, PathSummary> = {};
   let verified = 0;
+  let compared = 0;
   let mismatched = 0;
   nodes.forEach((name: string) => {
     const node = s.nodes[name];
     const member = memberReading(name, s.sampled_unix_ms, node);
     readings.set(name, member);
     if (member.verified === '已核验') verified++;
+    if (member.mismatch !== undefined) compared++;
     if (member.mismatch) mismatched++;
     if (s.capabilities?.path_probe && node.path) paths['node:' + name] = node.path;
   });
@@ -152,7 +160,8 @@ export function project(s: Snapshot, session: string, replyId: string, reply: st
   if (classifiedTotal(values) > 0) view.classified = values;
   view.nodeCount = nodeCount;
   view.verifiedCount = verified;
-  view.mismatchCount = mismatched;
+  view.comparedCount = compared;
+  if (compared > 0) view.mismatchCount = mismatched;
   view.fakePool = s.takeover.fake_ip_pool ?? undefined;
   if (s.schema_version === 3) {
     view.daily = s.traffic.daily ?? undefined;

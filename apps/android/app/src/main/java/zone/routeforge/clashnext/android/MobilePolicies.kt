@@ -46,7 +46,34 @@ internal fun JSONObject.resolvedNode(name: String): JSONObject? {
     return null
 }
 
-private enum class NodeFilter(val label: String) { All("全部"), Timeout("超时"), Mismatch("出口不符"), Pending("未确认") }
+internal enum class NodeFilter(val label: String) {
+    All("全部"), Timeout("超时"), Mismatch("出口不符"), Pending("未确认");
+
+    fun matches(node: JSONObject, sample: Long?) = when (this) {
+        All -> true
+        Timeout -> node.opt("last_error") == "timed_out"
+        Mismatch -> NodeExit(node, sample).mismatch == true
+        Pending -> NodeExit(node, sample).measured == null
+    }
+}
+
+internal fun exitSummary(nodes: JSONObject, sample: Long?): String {
+    val tallies = IntArray(ExitState.entries.size)
+    var pending = 0
+    var comparable = 0
+    var mismatches = 0
+    nodes.keys().forEach { key ->
+        val exit = NodeExit(nodes.getJSONObject(key), sample)
+        tallies[exit.state.ordinal]++
+        if (exit.measured == null) pending++
+        if (exit.mismatch != null) {
+            comparable++
+            if (exit.mismatch) mismatches++
+        }
+    }
+    val comparison = if (comparable == 0) "暂无可比较地区" else "出口不符 $mismatches / 可比 $comparable"
+    return ExitState.entries.joinToString(" │ ") { "${it.label} ${tallies[it.ordinal]}" } + " │ 地区未确认 $pending │ $comparison"
+}
 
 @Composable private fun LayoutSwitch(grid: Boolean, setGrid: (Boolean) -> Unit) {
     Row(Modifier.background(Color(0xFF50535C), CircleShape).padding(2.dp).selectableGroup()) {
@@ -66,7 +93,8 @@ private enum class NodeFilter(val label: String) { All("全部"), Timeout("超�
 @Composable private fun PolicyCell(name: String, node: JSONObject?, current: Boolean, grid: Boolean,
                                    modifier: Modifier, sample: Long?, pick: (() -> Unit)?, details: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
-    val series = (if (node?.opt("name") == name) regionSeries(nominalRegion(name)) else policySeries(name)).color
+    val exit = node?.let { NodeExit(it, sample) }
+    val series = (if (node?.opt("name") == name) regionSeries(exit?.nominal) else policySeries(name)).color
     val unknown = node != null && node.isNull("success_ewma_ppm")
     val tap = when {
         pick != null -> Modifier.selectable(current, role = Role.RadioButton, onClick = pick)
@@ -84,35 +112,39 @@ private enum class NodeFilter(val label: String) { All("全部"), Timeout("超�
         .then(outlined).then(tap).padding(top = 4.dp),
         horizontalAlignment = if (grid) Alignment.End else Alignment.Start) {
         val flag = when {
-            node?.exitMismatch() == true -> "出口不符"
             node?.opt("last_error") == "timed_out" -> "最近超时"
             current -> "已选"
             else -> null
         }
-        if (flag != null) Text(flag, Modifier.align(Alignment.Start).background(Signal).border(1.5.dp, CommandInk)
+        if (grid && exit?.mismatch == true) SeriesTag(Series.Orange, "出口不符", Modifier.align(Alignment.Start))
+        else if (flag != null) Text(flag, Modifier.align(Alignment.Start).background(Signal).border(1.5.dp, CommandInk)
             .padding(horizontal = 6.dp), fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = CommandInk)
         Spacer(Modifier.weight(1f))
         Column(Modifier.padding(6.dp), horizontalAlignment = if (grid) Alignment.End else Alignment.Start) {
             Text(name, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold,
                 textAlign = if (grid) TextAlign.End else TextAlign.Start)
-            if (node != null) {
-                val leaf = node.optString("name")
+            if (exit != null) {
+                val leaf = exit.node.optString("name")
                 if (leaf != name) Text("› $leaf", fontSize = 12.sp, lineHeight = 16.sp)
-                if (grid) Text("EWMA ${node.successRate()}", fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
+                if (grid) {
+                    Text(exit.regionLabel, fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
+                    Text("EWMA ${exit.node.successRate()}", fontSize = 11.sp, lineHeight = 15.sp, color = colors.onSurfaceVariant)
+                }
             }
             Text(latency, style = if (latency.endsWith(" ms")) FigureStyle.copy(fontSize = 17.sp)
                 else MaterialTheme.typography.titleMedium)
-            if (!grid && node != null) NodeFacts(node, sample)
+            if (!grid && exit != null) NodeFacts(exit)
         }
     }
 }
 
-@Composable private fun NodeFacts(node: JSONObject, sample: Long?) {
-    NodeTags(node)
+@Composable private fun NodeFacts(exit: NodeExit) {
+    val node = exit.node
+    NodeTags(exit)
     Text("HTTP(S) 探测 ${node.latency("probe_rtt_ms")}")
     Reading("握手 RTT ${node.latency("handshake_rtt_ms")} │ RTT EWMA ${node.latency("ewma_rtt_ms")} │ 最近 ${node.latency("last_rtt_ms")}")
     Reading(node.reliability())
-    Reading(node.exitLabel(sample))
+    Reading(exit.label)
     Reading(node.pathSummary())
 }
 
@@ -155,17 +187,11 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     val nodes = s?.optJSONObject("nodes")
     val groups = s?.optJSONObject("groups")
     val order = s?.optJSONArray("group_order")
-    val matches = remember(nodesOnly, nodes, query, sort, filter) {
+    val matches = remember(nodesOnly, nodes, sample, query, sort, filter) {
         if (!nodesOnly || nodes == null) emptyList() else {
             val names = nodes.keys().asSequence().filter { name ->
                 val node = nodes.getJSONObject(name)
-                val matchesFilter = when (filter) {
-                    NodeFilter.All -> true
-                    NodeFilter.Timeout -> node.opt("last_error") == "timed_out"
-                    NodeFilter.Mismatch -> node.exitMismatch()
-                    NodeFilter.Pending -> node.exitState(sample) != ExitState.Verified
-                }
-                matchesFilter && (name.contains(query, true) || node.field("protocol").contains(query, true))
+                (name.contains(query, true) || node.field("protocol").contains(query, true)) && filter.matches(node, sample)
             }.toMutableList()
             if (sort) names.sortWith(compareBy({ nodes.getJSONObject(it).optLong("probe_rtt_ms", Long.MAX_VALUE) }, { it })) else names.sort()
             names
@@ -191,17 +217,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                     } else {
                         item {
                             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索节点或协议") }, singleLine = true)
-                            val status = remember(nodes) {
-                                val tallies = IntArray(ExitState.entries.size)
-                                var mismatches = 0
-                                nodes.keys().forEach { key ->
-                                    val node = nodes.getJSONObject(key)
-                                    tallies[node.exitState(sample).ordinal]++
-                                    if (node.exitMismatch()) mismatches++
-                                }
-                                ExitState.entries.joinToString(" │ ") { "${it.label} ${tallies[it.ordinal]}" } + " │ 出口不符 $mismatches"
-                            }
-                            Reading(status)
+                            Reading(remember(nodes, sample) { exitSummary(nodes, sample) })
                             Segments(NodeFilter.entries.map { it.label }, filter.ordinal) { filter = NodeFilter.entries[it] }
                             Action("按探测延迟排序", selected = sort) { sort = !sort }
                         }

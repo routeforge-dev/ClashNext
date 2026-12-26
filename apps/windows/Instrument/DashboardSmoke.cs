@@ -66,6 +66,8 @@ public sealed partial class MainWindow
         Surface.UpdateLayout();
     }
 
+    private static readonly string[] GridRegions = ["JP", "HK", "TW", "US", "SG", "KR", "CN"];
+
     private async Task ExercisePolicySeries(string fixture, string theme, string commit, string output)
     {
         // Separate loopback ports force different actual rule matches. No exit or latency data
@@ -77,7 +79,7 @@ public sealed partial class MainWindow
         {
             foreach (var listener in origins) listener.Start();
             var draft = new StringBuilder("mode: rule\nproxies:\n");
-            for (int i = 0; i < KnownClaims.Length; i++)
+            for (int i = 0; i < GridRegions.Length; i++)
             {
                 string options = (i % 3) switch
                 {
@@ -85,12 +87,12 @@ public sealed partial class MainWindow
                     1 => "type: trojan, password: local-test",
                     _ => "type: vless, uuid: a2597bca-ffff-4aab-ae86-2a0b93d50caf"
                 };
-                draft.AppendLine($"  - {{name: '{RegionName(KnownClaims[i])} {i + 1}', {options}, server: 127.0.0.1, port: {((IPEndPoint)origins[i].LocalEndpoint).Port}}}");
+                draft.AppendLine($"  - {{name: '{RegionName(GridRegions[i])} {i + 1}', {options}, server: 127.0.0.1, port: {((IPEndPoint)origins[i].LocalEndpoint).Port}}}");
             }
             draft.AppendLine("proxy-groups:");
             // Rule mode compiles only reachable nodes. Keep the transfers on DIRECT.
             for (int i = 0; i < policies.Length; i++)
-                draft.AppendLine($"  - {{name: '{policies[i]}', type: select, proxies: [DIRECT, REJECT, '{RegionName(KnownClaims[i])} {i + 1}']}}");
+                draft.AppendLine($"  - {{name: '{policies[i]}', type: select, proxies: [DIRECT, REJECT, '{RegionName(GridRegions[i])} {i + 1}']}}");
             draft.AppendLine("rules:");
             for (int i = 0; i < origins.Length; i++)
                 draft.AppendLine($"  - 'DST-PORT,{((IPEndPoint)origins[i].LocalEndpoint).Port},{policies[i]}'");
@@ -140,15 +142,59 @@ public sealed partial class MainWindow
             if (RuleHits.Children.Count != policies.Length) throw new InvalidDataException("Port-specific policy counts disagree");
             await Capture(Surface, "rule-series", theme, commit, output);
             await ActivateReading(destinations["nodes"]);
-            if (NodeCards.Children.Count != KnownClaims.Length || wingValues["nodes"].Value.Text != Unsampled ||
-                NodeHealthSummary.Text != $"共 {KnownClaims.Length} 个节点 │ 可用性未采样" ||
+            if (NodeCards.Children.Count != GridRegions.Length || wingValues["nodes"].Value.Text != Unsampled ||
+                NodeHealthSummary.Text != $"共 {GridRegions.Length} 个节点 │ 可用性未采样" ||
                 NodeCards.Children.OfType<Button>().Any(cell => !AutomationProperties.GetName(cell).Contains("状态 未采样")))
                 throw new InvalidDataException("Unprobed nodes must be counted without reporting availability");
             await Capture(Surface, "node-series", theme, commit, output);
+            await ExerciseInventoryViews(theme, commit, output);
             await StopConnection();
         }
         finally { foreach (var listener in origins) listener.Dispose(); }
         if (!await Preview(fixture, confirm: Approve)) throw new InvalidDataException("Traffic profile not restored");
+    }
+
+    private async Task ExerciseInventoryViews(string theme, string commit, string output)
+    {
+        // Use the live, unprobed policy profile for both captures. A claim is visible on
+        // its grid tile but must never turn into a measured exit on the map.
+        if (wingValues["trace"].Value.Text != Unsampled || !HealthReadings.Text.Contains("出口不符 未采样") ||
+            !((string)((ComboBoxItem)NodeFilter.Items[2]).Content).Contains(Unsampled))
+            throw new InvalidDataException("No comparable exits were reported as zero mismatches");
+        NodeFilter.SelectedIndex = 2;
+        if (NodeCards.Children.Count != 0) throw new InvalidDataException("Unmeasured exit passed the mismatch filter");
+        NodeFilter.SelectedIndex = 3;
+        if (NodeCards.Children.Count != GridRegions.Length) throw new InvalidDataException("Unconfirmed exits missing from filter");
+        NodeFilter.SelectedIndex = 0;
+        foreach (bool map in new[] { true, false })
+        {
+            await ActivateReading(map ? MapViewTab : GridViewTab);
+            var next = NodeCards.Children.OfType<Button>().First(b => (string)b.Tag != inventoryKey);
+            await ActivateReading(next);
+            if (inventoryKey != (string)next.Tag || !InventoryName.Text.Contains(ClashNext.Windows.Presentation.Alias(inventoryKey, "Node")) ||
+                !InventoryReading.Text.Contains("未核验") || InventoryRtt.Text != Unsampled || InspectorViewport.Visibility != Visibility.Visible)
+                throw new InvalidDataException("Selected node did not update its unmeasured readout");
+            for (int i = 0; i < GridRegions.Length; i++)
+            {
+                string region = RegionName(GridRegions[i]);
+                string key = $"{region} {i + 1}";
+                var card = NodeCards.Children.OfType<Button>().Single(b => (string)b.Tag == key);
+                var face = (Grid)card.Content;
+                var content = (StackPanel)face.Children[2];
+                var protocol = (Border)content.Children[1];
+                string slot = (i % 3) switch { 0 => "teal", 1 => "steel", _ => "violet" };
+                AssertInk(protocol.BorderBrush, SeriesBrush(slot), $"node protocol {slot}");
+                AssertInk(card.BorderBrush, SeriesBrush(map ? "slate" : GridRegions[i]), $"node region {region}");
+                string text = AutomationProperties.GetName(card);
+                if (card.BorderThickness.Top <= 1 || face.Children[1].Visibility != Visibility.Visible ||
+                    !text.Contains($"标称{region}") || !text.Contains("未核验") || text.Contains("出口不符") || text.Contains(key) ||
+                    content.Children[3].Visibility != Visibility.Collapsed)
+                    throw new InvalidDataException("Claim, alias, hatch or exit warning disagrees with the unprobed profile");
+            }
+            ScrollTo(PageBody);
+            await Task.Yield();
+            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output);
+        }
     }
 
     private async Task ExerciseRuleDrill(bool privateGrant)
@@ -197,8 +243,63 @@ public sealed partial class MainWindow
         await ActivateReading(destinations["overview"]);
     }
 
+    private static void ExerciseExitBoundaries()
+    {
+        // Detached input only: the captured runtime snapshot and route history stay untouched.
+        const long now = 1_700_000_000_000;
+        const string name = "新加坡 secret";
+        var obs = new JsonObject { ["exit_ip"] = "192.0.2.1", ["country_code"] = "jp", ["observed_unix_ms"] = now };
+        var node = new JsonObject { ["exit_observation"] = obs };
+        var totals = new ExitTotals();
+        var future = ReadExit(name, node, now - 1);
+        var stale = ReadExit(name, node, now + 86_400_000);
+        if (future.State != Verification.None || ExitDetail(future, node).Contains("192.0.2.1") ||
+            stale.State != Verification.Stale || !ExitDetail(stale, node).Contains("历史观测：日本") ||
+            stale.Slot(true) != "slate" || stale.Label.Contains("日本"))
+            throw new InvalidDataException("Future or expired observations reached current exit readings");
+        totals.Add(future); totals.Add(stale);
+        node["exit_failed_unix_ms"] = now + 1;
+        if (ReadExit(name, node, now).Mismatch != true || ReadExit(name, node, now + 1).State != Verification.Failed)
+            throw new InvalidDataException("Exit failure ignored the snapshot clock");
+        node["exit_failed_unix_ms"] = now;
+        var failed = ReadExit(name, node, now);
+        if (failed.State != Verification.Failed || ExitDetail(failed, node).Contains("192.0.2.1") || failed.Slot(true) != "slate")
+            throw new InvalidDataException("A simultaneous failure did not supersede the observation");
+        totals.Add(failed);
+        node["exit_failed_unix_ms"] = now - 1;
+        var fresh = ReadExit(name, node, now + 86_399_999);
+        if (fresh.Slot(false) != "SG" || fresh.Slot(true) != "JP" || fresh.Mismatch != true ||
+            !ExitDetail(fresh, node).Contains("出口不符") || !fresh.Label.Contains("实测日本"))
+            throw new InvalidDataException("A fresh exit lost its region to an old failure, claim or warning color");
+        var ambiguous = ReadExit("日本经新加坡", node, now);
+        if (ambiguous.Slot(false) != "slate" || ambiguous.Measured != "JP" || ambiguous.Mismatch != null)
+            throw new InvalidDataException("Ambiguous name was compared to a measured region");
+        totals.Add(ambiguous);
+        foreach (string? code in new string?[] { null, "xx", "ZZ", "USA", "A1" })
+        {
+            obs["country_code"] = code;
+            var unknown = ReadExit(name, node, now);
+            if (unknown.State != Verification.Verified || unknown.Measured != null || unknown.Mismatch != null ||
+                !unknown.Label.Contains("地区未确认")) throw new InvalidDataException("IP verification invented a region");
+            totals.Add(unknown);
+        }
+        if (totals.Located != 1 || totals.Mismatches != null || totals.Reading != Unsampled)
+            throw new InvalidDataException("Non-comparable observations contributed a mismatch count");
+        obs["country_code"] = "sg";
+        totals.Add(ReadExit(name, node, now));
+        if (totals.Reading != "0") throw new InvalidDataException("A measured match must produce a real zero");
+        obs["country_code"] = " de ";
+        if (ReadExit("德国 01", node, now).Mismatch != false || ReadExit("英国 02", node, now).Mismatch != true)
+            throw new InvalidDataException("Uncolored claims must compare against normalized measurements");
+        obs["country_code"] = "fr";
+        totals.Add(ReadExit(name, node, now));
+        if (totals.Comparable != 2 || totals.Mismatches != 1)
+            throw new InvalidDataException("Measured countries outside the color palette must remain comparable");
+    }
+
     private static void ExerciseReadingBoundaries()
     {
+        ExerciseExitBoundaries();
         (string? Name, string Slot)[] policies =
         [
             ("Streaming", "teal"), ("AI", "magenta"), ("Final", "orange"), ("代理", "steel"), ("Proxy", "steel"),

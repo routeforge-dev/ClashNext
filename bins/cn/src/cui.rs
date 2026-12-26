@@ -34,7 +34,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, exit_state, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, node_exit, optional_count, success_rate, write_stdout, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -275,7 +275,7 @@ mod imp {
         }
     }
 
-    fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> (String, String) {
+    fn format_node_metrics(node: &RuntimeNodeSnapshotV2) -> String {
         let health = match node.observed_health() {
             Some(true) => "UP",
             Some(false) => "DOWN",
@@ -294,73 +294,10 @@ mod imp {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(MISSING);
-        let exit = match &node.exit_observation {
-            Some(obs) => {
-                let mut s = if obs.exit_ip.trim().is_empty() {
-                    MISSING.to_owned()
-                } else {
-                    obs.exit_ip.trim().to_owned()
-                };
-                if let Some(cc) = obs.country_code.as_deref() {
-                    if !cc.is_empty() {
-                        s.push_str(&format!(" [{cc}]"));
-                    }
-                }
-                if let Some(asn) = obs.asn.as_deref() {
-                    if !asn.is_empty() {
-                        s.push_str(&format!(" {asn}"));
-                    }
-                }
-                s
-            }
-            None => MISSING.to_owned(),
-        };
-        let metrics = format!(
+        format!(
             "[{}] {} hs={} probe={} ewma={} ok/fail={} err={}",
             node.protocol, health, hs, probe, ewma, stability, err
-        );
-        (metrics, format!("    exit={exit}"))
-    }
-
-    fn region_hint(name: &str) -> Option<&'static str> {
-        let upper = name.to_ascii_uppercase();
-        let mut found = None;
-        for (cc, aliases) in [
-            ("HK", "香港|🇭🇰|HONG KONG|HONGKONG"),
-            ("TW", "台湾|台灣|臺灣|🇹🇼|TAIWAN"),
-            ("SG", "新加坡|狮城|🇸🇬|SINGAPORE"),
-            ("JP", "日本|东京|東京|🇯🇵|JAPAN|TOKYO"),
-            ("US", "美国|美國|🇺🇸|UNITED STATES|USA"),
-            ("KR", "韩国|韓國|🇰🇷|KOREA"),
-            ("GB", "英国|英國|🇬🇧|UNITED KINGDOM|UK"),
-            ("DE", "德国|德國|🇩🇪|GERMANY"),
-            ("CA", "加拿大|🇨🇦|CANADA"),
-            ("FR", "法国|法國|🇫🇷|FRANCE"),
-            ("AU", "澳大利亚|澳洲|🇦🇺|AUSTRALIA"),
-            ("CN", "中国大陆|中国内地|🇨🇳|CHINA"),
-        ] {
-            // Match standalone country tags (including SG01), never substrings like US in RUSSIA.
-            let word = |tag: &str| {
-                upper
-                    .split(|ch: char| !ch.is_ascii_alphabetic())
-                    .any(|s| s == tag)
-            };
-            if word(cc)
-                || aliases.split('|').any(|s| {
-                    if s.bytes().all(|b| b.is_ascii_alphabetic()) {
-                        word(s)
-                    } else {
-                        upper.contains(s)
-                    }
-                })
-            {
-                if found.is_some() {
-                    return None; // ambiguous multi-region label
-                }
-                found = Some(cc);
-            }
-        }
-        found
+        )
     }
 
     fn viewport(len: usize, cursor: usize, n: usize) -> usize {
@@ -369,10 +306,6 @@ mod imp {
 
     fn row(tone: Tone, label: &str, width: usize) -> Row {
         vec![(tone, field(label, width))]
-    }
-
-    fn blank() -> String {
-        MISSING.to_owned()
     }
 
     // Header and data share the exact cell boundaries, including the exit chip.
@@ -513,20 +446,10 @@ mod imp {
                     let mut best = fuzzy_score(&self.candidate_query, member);
                     if best.is_none() {
                         if let Some(node) = self.snapshot.nodes.get(member) {
-                            let meta = format!(
-                                "{} {}",
-                                node.protocol,
-                                node.exit_observation
-                                    .as_ref()
-                                    .map(|o| format!(
-                                        "{} {} {}",
-                                        o.exit_ip,
-                                        o.country_code.as_deref().unwrap_or(""),
-                                        o.asn.as_deref().unwrap_or("")
-                                    ))
-                                    .unwrap_or_default()
-                            );
-                            best = fuzzy_score(&self.candidate_query, &meta).map(|s| s - 300);
+                            let exit = node_exit(&self.raw["nodes"][member], self.snapshot.sampled_unix_ms);
+                            let meta = exit.current.map(|current| format!("{} {current}", node.protocol));
+                            best = fuzzy_score(&self.candidate_query, meta.as_deref().unwrap_or(&node.protocol))
+                                .map(|s| s - 300);
                         }
                     }
                     best.map(|s| (s, idx, member.clone()))
@@ -849,13 +772,13 @@ mod imp {
                     .iter()
                     .position(|s| s == name)
                     .map(|i| format!("{:02}", i + 1))
-                    .unwrap_or_else(blank);
+                    .unwrap_or_else(|| MISSING.to_owned());
                 let detail = self
                     .snapshot
                     .groups
                     .get(name)
                     .map(|g| format!("{} -> {}", g.kind, g.now))
-                    .unwrap_or_else(blank);
+                    .unwrap_or_else(|| MISSING.to_owned());
                 let label = format!("{mark}{number} {name} ({detail})");
                 let tone = if focused { Tone::Current } else { Tone::Body };
                 if w >= 12 {
@@ -885,27 +808,16 @@ mod imp {
             let probe = format_opt_ms(node.and_then(|n| n.probe_rtt_ms));
             let success = success_rate(node.and_then(|n| n.success_ewma_ppm));
             let drops = optional_count(node.and_then(|n| n.disconnect_count));
-            let obs = node.and_then(|n| n.exit_observation.as_ref());
-            let cc = obs
-                .and_then(|x| x.country_code.as_deref())
-                .map(|s| s.trim().to_ascii_uppercase())
-                .filter(|s| {
-                    s.len() == 2
-                        && s.bytes().all(|b| b.is_ascii_alphabetic())
-                        && !matches!(s.as_str(), "XX" | "ZZ")
-                });
-            let exit = match cc.as_deref() {
-                Some(c) if region_hint(member).is_some_and(|hint| hint != c) => {
-                    format!("出口不符 {c}")
-                }
-                Some(c) => c.to_owned(),
-                None if obs.is_some_and(|x| !x.exit_ip.trim().is_empty()) => "实测 IP".into(),
-                None => blank(),
-            };
-            let verified = exit_state(&self.raw["nodes"][member], self.snapshot.sampled_unix_ms);
+            let reading = node_exit(&self.raw["nodes"][member], self.snapshot.sampled_unix_ms);
+            let verified = reading.status;
+            let mismatch = reading.mismatch(member);
+            let exit = if node.is_some() { reading.region_label(mismatch) } else { MISSING.into() };
             let (detail, address) = if let Some(n) = node {
-                let (detail, address) = format_node_metrics(n);
-                (detail, format!("{verified} │ {address}"))
+                let address = match &reading.current {
+                    Some(current) => format!("{verified} │ exit={current}"),
+                    None => verified.to_owned(),
+                };
+                (format_node_metrics(n), address)
             } else if let Some(g) = self.snapshot.groups.get(member) {
                 (format!("[group:{} -> {}]", g.kind, g.now), String::new())
             } else {
@@ -920,17 +832,27 @@ mod imp {
                 row(tone, &label, w)
             };
             if w >= 34 {
-                let chip = if cursor {
-                    tone
+                if let Some(cc) = reading.country() {
+                    head.push((Tone::Data(series::region(cc)), "■".into()));
                 } else {
-                    cc.as_deref().map(|cc| Tone::Data(series::region(cc))).unwrap_or(tone)
-                };
-                head.push((chip, field(if cc.is_some() { "■" } else { "" }, 2)));
+                    head.push((tone, " ".into()));
+                }
+                head.push(if mismatch == Some(true) {
+                    (Tone::Data(series::ORANGE), "!".into())
+                } else {
+                    (tone, " ".into())
+                });
                 head.push((tone, field(&exit, EXIT_WIDTH - 2)));
             }
             rows.push(head);
             if w < 34 {
-                rows.push(row(Tone::Body, &format!("出口 {exit}"), w));
+                rows.push(if mismatch == Some(true) && w > 0 {
+                    vec![(Tone::Data(series::ORANGE), "!".into()), (Tone::Body, field(&exit, w - 1))]
+                } else if mismatch.is_some() {
+                    row(Tone::Body, &exit, w)
+                } else {
+                    row(Tone::Body, &format!("出口 {exit}"), w)
+                });
             }
             if w < 72 {
                 let fields = [
@@ -1394,18 +1316,19 @@ mod imp {
                         .unwrap_or_default();
                     let outcome = block_on_cli(async {
                         client.select_group(&group, &member).await?;
-                        client.snapshot_typed().await
+                        client.snapshot().await.and_then(decode)
                     })?;
                     match outcome {
                         Ok(updated) => {
                             let verified_now = updated
+                                .typed
                                 .groups
                                 .get(&group)
                                 .map(|g| g.now.clone())
                                 .unwrap_or_default();
                             if verified_now != member {
                                 model.update_snapshot(
-                                    updated.into(),
+                                    updated,
                                     Some(format!(
                                         "Selection mismatch: expected '{member}', runtime has '{verified_now}'"
                                     )),
@@ -1739,10 +1662,47 @@ mod imp {
             m.handle_key(key_press(KeyCode::Tab));
             m.handle_key(key_press(KeyCode::Up));
             assert!(m.render_lines(48, 12).join("\n").contains("> DIRECT"));
-            assert_eq!(region_hint("US → SG"), None);
             assert_eq!(success_rate(Some(0)), "0.0%");
             assert_eq!(success_rate(Some(1_000_001)), MISSING);
             assert_eq!(truncate_to_cols("\x1b中\t文", 4), "中文");
+        }
+
+        #[test]
+        fn picker_hides_superseded_exit_chips_details_and_search_terms() {
+            let mut snap = sample_snapshot();
+            let name = "日本 01";
+            let mut node = snap.nodes.remove("s1-alpha").unwrap();
+            node.name = name.into();
+            let at = node.exit_observation.as_ref().unwrap().observed_unix_ms;
+            snap.nodes.insert(name.into(), node);
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.now = name.into();
+            group.all[0] = name.into();
+            let mut model = CuiModel::new(snap, "local".into(), None).unwrap();
+            let chip = &model.member_block(0, name, 80)[0];
+            assert!(chip.contains(&(Tone::Data(series::region("SG")), "■".into())));
+            assert!(chip.contains(&(Tone::Data(series::ORANGE), "!".into())));
+            model.candidate_query = "AS13335".into();
+            assert_eq!(model.filtered_candidates(), [name]);
+            let mut raw = model.raw.clone();
+            for (sample, failed, status) in [
+                (at + 86_400_000, None, "已过期"), (at, Some(at), "核验失败"), (at - 1, None, "未核验"),
+            ] {
+                raw["sampled_unix_ms"] = json!(sample);
+                raw["nodes"][name]["exit_failed_unix_ms"] = json!(failed);
+                model.update_snapshot(Sample::try_from(raw.clone()).unwrap(), None);
+                model.candidate_query = "AS13335".into();
+                assert!(model.filtered_candidates().is_empty());
+                model.candidate_query.clear();
+                for width in [30, 48, 120] {
+                    let block = model.member_block(0, name, width);
+                    let text = block.iter().flatten().map(|(_, s)| s.as_str()).collect::<String>();
+                    assert!(text.contains(status));
+                    for hidden in ["198.51.100.10", "AS13335", "SG", "出口不符", "■", "!"] {
+                        assert!(!text.contains(hidden), "{text}");
+                    }
+                }
+            }
         }
 
         #[test]
