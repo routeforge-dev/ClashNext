@@ -97,6 +97,42 @@ for (const theme of ['base', 'dark']) {
   });
 }
 
+test('policy keys keep their original case and UTF-16 units in daily bytes, rule hits and leaf-first requests', () => {
+  const names = {
+    teal: ['流媒体', 'Streaming'], magenta: ['AI 服务', 'AI', '𠮷', 'proxy'], orange: ['漏网之鱼', 'Final', 'A', '上海'],
+    steel: ['节点选择', '代理', 'Proxy', 'PROXY', 'GLOBAL', 'Main'], mint: ['Office-3'], violet: ['自动选择', 'Auto'],
+    sand: ['直连', 'DIRECT', 'Direct'], slate: ['Apple', 'REJECT', 'REJECT-DROP', '', '其他', '其他策略', '策略未记录', '策略未确认']
+  };
+  for (const [color, keys] of Object.entries(names)) {
+    for (const key of keys) {
+      assert.equal(policyColor(key), color, key);
+      assert.equal(routeSeries(['DIRECT', '中转', key]), color, key);
+      assert.equal(routeSeries([key]), color, key);
+    }
+  }
+  assert.equal(routeSeries([]), 'slate');
+  assert.equal(routeSeries(['REJECT-DROP', 'A']), 'slate');
+  const daily = { ...dailyCounters, uploaded: 4, downloaded: 12, routes: [
+    { policy: '𠮷', uploaded: 1, downloaded: 8 }, { policy: '', uploaded: 2, downloaded: 2 }, { uploaded: 1, downloaded: 2 }
+  ] };
+  assert.deepEqual(trafficRing('policy', daily, sampledAt).segments.map(s => [s.label, s.value, s.color]),
+    [['𠮷', 9, 'magenta'], ['其他策略', 7, 'slate']]);
+  const grouped = rulePolicies(hitRanking({ 0: 9, 1: 1, 2: 2 }), { 0: 'A', 1: '' });
+  assert.deepEqual(grouped.segments.map(s => [s.label, s.value, s.color]), [['A', 9, 'orange'], ['策略未确认', 3, 'slate']]);
+});
+
+test('protocol aliases ignore case and mainland China has its own series, not the unknown region', () => {
+  for (const key of ['ss', 'SS2022', 'Shadowsocks', 'Shadowsocks 2022', 'SHADOWSOCKS-2022']) {
+    assert.equal(protocolColor(key), 'teal', key);
+  }
+  assert.deepEqual(['VLESS', 'VLESS Reality', 'vless-reality', 'Trojan', 'HY2', 'Hysteria2', 'unknown'].map(protocolColor),
+    ['violet', 'violet', 'violet', 'steel', 'orange', 'orange', 'slate']);
+  assert.deepEqual(['CN', 'TW', 'US', 'KR', 'HK', 'JP', 'SG', 'DE', ''].map(regionColor),
+    ['sand', 'teal', 'steel', 'magenta', 'orange', 'violet', 'mint', 'slate', 'slate']);
+  assert.equal(regionColor(claimedRegion('中国大陆 01')), 'sand');
+  assert.equal(regionColor('cn'), 'sand');
+});
+
 test('a populated snapshot keeps policy, protocol, path, exit and DNS colors distinct in both themes', () => {
   const policies = ['流媒体', '节点选择', 'DIRECT', 'Apple', 'AI 服务', '漏网之鱼', '自动选择'];
   const regions = ['TW', 'US', null, 'KR', 'HK', 'JP', 'SG'];

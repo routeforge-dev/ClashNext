@@ -2362,7 +2362,7 @@ struct Index {
       if (this.active === 1 && this.probes.enabled !== undefined && (this.probes.enabled || this.probes.eligible)) {
         this.smallAction(this.probes.enabled ? '停止本次测速' : '定期测速', () => this.changeProbes())
       } else if (this.active === 2) {
-        Text(this.view ? `${quantity(this.view.active)} 个活动连接` : '活动连接 / 未采样')
+        Text(this.view?.active === undefined ? '活动连接 / 未采样' : `${quantity(this.view?.active)} 个活动连接`)
           .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
       } else if (this.active === this.profileTab && !this.editing && !this.showSync && !this.showModules) {
         this.smallAction('工具与设置', () => this.openTools())
@@ -2864,8 +2864,11 @@ struct Index {
         Text('// CURRENT POLICY / 当前策略').fontFamily(DISPLAY).letterSpacing(1.5).fontSize(11)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
         if (this.view?.mode === 'direct' || (!this.view && this.imported && this.nextRouting === 'direct')) {
-          Text(this.view ? '直连  ›  DIRECT' : '下次连接  ›  直连  ›  DIRECT')
-            .fontFamily(DISPLAY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Row({ space: 5 }) {
+            Row().width(8).height(8).backgroundColor(series(policyColor('DIRECT'))).accessibilityLevel('no')
+            Text(this.view ? '直连  ›  DIRECT' : '下次连接  ›  直连  ›  DIRECT')
+              .fontFamily(DISPLAY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).flexShrink(1)
+          }
         } else if (this.view && this.view.groups.length) {
           this.policyFacts(this.currentChain(this.view))
         } else {
@@ -3156,6 +3159,23 @@ struct Index {
     }
   }
 
+  private memberColor(member: Member): Resource {
+    return series(member.protocol ? regionColor(member.claimed ?? '') : policyColor(member.name));
+  }
+
+  private memberLabel(member: Member, group: Group | null, selected: boolean): string {
+    const action = selected ? '，已选中' : group?.kind === 'select' ? '，临时切换' : '';
+    if (!member.protocol) {
+      if (member.name === 'DIRECT') return member.name + '，直连' + action;
+      if (member.name === 'REJECT' || member.name === 'REJECT-DROP') return member.name + '，拦截' + action;
+      return member.name + (action || '，查看策略组');
+    }
+    const claimed = member.claimed ? '，名称地区 ' + region(member.claimed) : '';
+    return `${member.name}，${member.protocol}${claimed}，握手 ${this.latency(member.handshake)}，端到端 ${this.latency(member.probe)}，` +
+      `EWMA 成功率 ${successRate(member.success)}，掉线 ${this.count(member.disconnects, ' 次')}，${this.exitReading(member)}` +
+      (action || '，查看详情');
+  }
+
   @Builder
   memberCard(member: Member, group: Group | null, selected: boolean) {
     Button({ type: ButtonType.Normal }) {
@@ -3181,7 +3201,7 @@ struct Index {
             Text(this.latency(member.probe)).fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize(17)
               .fontColor($r('app.color.ink'))
           }
-        } else if (member.name === 'DIRECT' || member.name === 'REJECT') {
+        } else if (member.name === 'DIRECT' || member.name === 'REJECT' || member.name === 'REJECT-DROP') {
           Text(member.name === 'DIRECT' ? '直连' : '拦截').fontFamily(BODY).fontSize(13).fontColor($r('app.color.secondary'))
         } else {
           Text('› ' + (this.view?.groups.find((g: Group): boolean => g.name === member.name)?.now || EMPTY))
@@ -3189,7 +3209,7 @@ struct Index {
         }
         if (!this.gridMembers) {
           if (member.protocol) { this.currentMember(member) }
-          Row().width(38).height(2).backgroundColor(series(regionColor(member.claimed ?? '')))
+          Row().width(38).height(2).backgroundColor(this.memberColor(member)).accessibilityLevel('no')
           if (group && group.kind === 'select' && !selected) {
             Text('临时切换').fontFamily(BODY).fontSize(12).fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
           }
@@ -3199,10 +3219,8 @@ struct Index {
     }.width('100%').padding(0).borderRadius(0)
       .backgroundColor(this.gridMembers ? $r('app.color.surface') : Color.Transparent)
       .border({ width: { top: this.gridMembers ? 4 : 1, left: selected ? 2 : 0, right: selected ? 2 : 0, bottom: selected ? 2 : 0 },
-        color: { top: series(regionColor(member.claimed ?? '')), left: $r('app.color.ink'), right: $r('app.color.ink'), bottom: $r('app.color.ink') } })
-      .accessibilityText(`${member.name}，握手 ${this.latency(member.handshake)}，端到端 ${this.latency(member.probe)}，` +
-        `EWMA 成功率 ${successRate(member.success)}，掉线 ${this.count(member.disconnects, ' 次')}，${this.exitReading(member)}` +
-        (selected ? '，已选中' : group?.kind === 'select' ? '，临时切换' : '，查看详情'))
+        color: { top: this.memberColor(member), left: $r('app.color.ink'), right: $r('app.color.ink'), bottom: $r('app.color.ink') } })
+      .accessibilityText(this.memberLabel(member, group, selected))
       .enabled(!!member.protocol || (group?.kind === 'select' && !selected) ||
         (member.name !== 'DIRECT' && member.name !== 'REJECT' && member.name !== 'REJECT-DROP'))
       .onClick(() => this.pickMember(member, group))
@@ -3428,7 +3446,7 @@ struct Index {
         Text(`${ruleNumber(index)} │ 命中 ${quantity(hits)} 次`).fontFamily(DISPLAY).fontSize(13).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ink'))
         if (this.view?.rule_kinds?.[String(index)] || this.view?.rule_targets?.[String(index)]) {
-          seriesTag(`${this.view?.rule_kinds?.[String(index)] ?? EMPTY} › ${this.view?.rule_targets?.[String(index)] ?? EMPTY}`,
+          seriesTag(`${this.view?.rule_kinds?.[String(index)] ?? EMPTY} › ${this.view?.rule_targets?.[String(index)] || '策略未确认'}`,
             policyColor(this.view?.rule_targets?.[String(index)] ?? ''))
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -3715,7 +3733,7 @@ struct Index {
     Detail({ value: `选中节点　${row.selected_node ?? EMPTY}` })
     Detail({ value: `实际节点　${row.chains[0] || EMPTY}` })
     Flex({ wrap: FlexWrap.Wrap }) {
-      if (row.chains.length > 1) { seriesTag(row.chains[row.chains.length - 1], routeSeries(row.chains)) }
+      if (row.chains.length > 1) { seriesTag(row.chains[row.chains.length - 1] || '策略未确认', routeSeries(row.chains)) }
       if (row.measured) { seriesTag('实测：' + region(row.measured), regionColor(row.measured)) }
     }.width('100%')
     if (row.fallback_reason) {
@@ -3745,7 +3763,7 @@ struct Index {
             Text(row.rule || '未观测').fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
             Text(row.chains.join(' ← ') || '未观测').fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
             if (this.requests.selected === row.seq) { Detail({ value: requestDetail(row) }) }
-            Row().width(38).height(2).backgroundColor(this.routeColor(row.chains))
+            Row().width(38).height(2).backgroundColor(this.routeColor(row.chains)).accessibilityLevel('no')
           }.alignItems(HorizontalAlign.Start).width('100%')
         }.padding({ top: 10, left: 8, right: 4 }).width('100%').borderRadius(0)
           .border({ width: { top: 1 }, color: $r('app.color.edge') })
@@ -3824,12 +3842,13 @@ struct Index {
             this.transferPair({ up: `${row.upload} B`, down: `${row.download} B` })
             if (this.reply) { Detail({ value: this.reply }) }
           }
-          Row().width(38).height(2).backgroundColor(this.routeColor(row.chains))
+          Row().width(38).height(2).backgroundColor(this.routeColor(row.chains)).accessibilityLevel('no')
         }.alignItems(HorizontalAlign.Start).width('100%')
       }.width('100%').padding({ left: 10, right: 5, top: 10 }).borderRadius(0)
         .border({ width: { top: 1 }, color: $r('app.color.edge') })
         .backgroundColor(this.inspecting === row.id ? $r('app.color.surface') : Color.Transparent)
-        .accessibilityText(`${row.host || row.destination_ip || '未知目标'}，${row.rule}，${row.chains.join('，')}，` +
+        .accessibilityText(`${row.host || row.destination_ip || '未知目标'}，${row.rule || EMPTY}，策略链 ${row.chains.join('，') || EMPTY}，` +
+          (row.measured ? `实测地区 ${region(row.measured)}，` : '') +
           `选中 ${row.selected_node ?? EMPTY}，实际 ${row.chains[0] || EMPTY}，` +
           (row.fallback_reason === 'candidate_failed' ? '候选节点失败，已回退，' : row.fallback_reason === 'selection_changed' ? '之后改过，' : '') +
           (this.inspecting === row.id ? `${row.exit}，上传 ${row.upload} B，下载 ${row.download} B，${this.reply}，收起` : '查看建立时路由'))

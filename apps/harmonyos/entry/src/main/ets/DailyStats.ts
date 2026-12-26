@@ -25,11 +25,16 @@ export interface PathSummary {
 
 const REGIONS: Record<string, string> = { 'HK': '香港', 'JP': '日本', 'SG': '新加坡', 'TW': '台湾', 'US': '美国',
   'KR': '韩国', 'CN': '中国大陆', 'DE': '德国', 'GB': '英国' };
-const REGION_COLORS: Record<string, string> = { 'HK': 'orange', 'JP': 'violet', 'SG': 'mint', 'TW': 'teal', 'US': 'steel', 'KR': 'magenta' };
-const POLICY_COLORS: Record<string, string> = { '流媒体': 'teal', '节点选择': 'steel', '直连': 'sand', 'DIRECT': 'sand',
-  'Apple': 'slate', 'AI 服务': 'magenta', 'AI': 'magenta', '漏网之鱼': 'orange', '自动选择': 'violet',
-  'REJECT': 'slate', 'REJECT-DROP': 'slate', '代理': 'steel', 'PROXY': 'steel' };
-const PALETTE = ['teal', 'steel', 'violet', 'orange', 'mint', 'sand', 'magenta'];
+const REGION_COLORS: Record<string, string> = { 'HK': 'orange', 'JP': 'violet', 'SG': 'mint', 'TW': 'teal',
+  'US': 'steel', 'KR': 'magenta', 'CN': 'sand' };
+const POLICY_COLORS: Record<string, string> = {
+  '流媒体': 'teal', 'Streaming': 'teal', 'AI 服务': 'magenta', 'AI': 'magenta', '漏网之鱼': 'orange', 'Final': 'orange',
+  '节点选择': 'steel', '代理': 'steel', 'Proxy': 'steel', 'PROXY': 'steel', 'GLOBAL': 'steel',
+  '自动选择': 'violet', 'Auto': 'violet', '直连': 'sand', 'DIRECT': 'sand', 'Direct': 'sand',
+  'Apple': 'slate', 'REJECT': 'slate', 'REJECT-DROP': 'slate', '其他': 'slate', '其他策略': 'slate',
+  '策略未记录': 'slate', '策略未确认': 'slate'
+};
+const PALETTE = ['teal', 'magenta', 'orange', 'steel', 'mint', 'violet', 'sand'];
 
 // Labels describe destinations, not samples. In particular, the node label is
 // green even when the node chart is empty and its shortcut stripe is orange.
@@ -91,7 +96,7 @@ export function region(code: string): string {
 }
 
 export function regionColor(code: string): string {
-  return REGION_COLORS[code] ?? 'slate';
+  return REGION_COLORS[country(code)] ?? 'slate';
 }
 
 // The declared region can label a node's series, never a measured exit or traffic key.
@@ -198,24 +203,24 @@ export function policyColor(key: string): string {
   if (!key) return 'slate';
   const color = POLICY_COLORS[key];
   if (typeof color === 'string') return color;
-  let hash = 0;
-  for (let i = 0; i < key.length; i++) hash = (31 * hash + key.charCodeAt(i)) >>> 0;
-  return PALETTE[hash % PALETTE.length];
+  // Fold UTF-16 units before overflow; slate is never assigned to a custom policy.
+  let slot = 0;
+  for (let i = 0; i < key.length; i++) slot = (31 * slot + key.charCodeAt(i)) % PALETTE.length;
+  return PALETTE[slot];
 }
 
 export function routeSeries(chains: string[]): string {
   if (!chains.length || chains[0] === 'REJECT' || chains[0] === 'REJECT-DROP') return 'slate';
   // Both live and anonymized chains are leaf first. Do not re-resolve the policy.
-  if (chains.length > 1) return policyColor(chains[chains.length - 1]);
-  return chains[0] === 'DIRECT' ? 'sand' : 'steel';
+  return policyColor(chains[chains.length - 1]);
 }
 
 export function protocolColor(protocol: string): string {
   switch (protocol.toLowerCase()) {
-    case 'ss': case 'shadowsocks': case 'shadowsocks 2022': return 'teal';
+    case 'ss': case 'ss2022': case 'shadowsocks': case 'shadowsocks 2022': case 'shadowsocks-2022': return 'teal';
     case 'trojan': return 'steel';
-    case 'vless': case 'vless reality': return 'violet';
-    case 'hysteria2': return 'orange';
+    case 'vless': case 'vless reality': case 'vless-reality': return 'violet';
+    case 'hy2': case 'hysteria2': return 'orange';
     default: return 'slate';
   }
 }
@@ -281,7 +286,7 @@ export function trafficRing(kind: string, daily?: DailyTraffic, sampled: number 
   grouped.forEach((_value: number, key: string) => { keys.push(key); });
   keys.sort((a: string, b: string): number => (grouped.get(b) ?? 0) - (grouped.get(a) ?? 0));
   for (const key of keys) {
-    ring.add(key, kind === 'exit' ? region(key) : key || '其他 / 未确认', grouped.get(key) ?? 0,
+    ring.add(key, kind === 'exit' ? region(key) : key || (kind === 'node' ? '节点未确认' : '其他策略'), grouped.get(key) ?? 0,
       kind === 'exit' ? regionColor(key) : kind === 'node' ? nodeColor(key) : policyColor(key));
   }
   return ring;
