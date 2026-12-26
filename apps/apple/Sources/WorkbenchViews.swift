@@ -1455,7 +1455,7 @@ struct PolicyGroupsPlaneView: View {
                     ForEach(snapshot.orderedGroups) { group in
                         InstrumentRule()
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
+                            RoutingSwatch(name: group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                             Text("\(group.isSelectable ? "临时切换" : group.kind.uppercased()) │ 当前 \(group.now)")
                                 .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                             ScrollView(.horizontal) {
@@ -1463,12 +1463,12 @@ struct PolicyGroupsPlaneView: View {
                                     ForEach(group.all, id: \.self) { member in
                                         let selected = member == group.now
                                         let node = snapshot.nodes[member]
-                                        let latency = node?.ewma_rtt_ms ?? node?.last_rtt_ms
+                                        let label = memberLabel(member, node: node)
                                         if group.isSelectable {
                                             Button {
                                                 Task { await store.selectGroupMember(group: group.name, member: member) }
                                             } label: {
-                                                Text(memberLabel(member, latency: latency, healthy: node?.healthy))
+                                                Text(verbatim: label)
                                                     .monospacedDigit()
                                             }
                                             .buttonStyle(InstrumentButtonStyle(selected: selected))
@@ -1476,7 +1476,7 @@ struct PolicyGroupsPlaneView: View {
                                             .accessibilityHint("临时切换，仅本次连接生效")
                                             .accessibilityAddTraits(selected ? .isSelected : [])
                                         } else {
-                                            InstrumentBadge(label: memberLabel(member, latency: latency, healthy: node?.healthy),
+                                            InstrumentBadge(label: label,
                                                             tone: selected ? .healthy : .neutral, showDot: selected)
                                         }
                                     }
@@ -1518,12 +1518,15 @@ struct PolicyGroupsPlaneView: View {
         }
     }
 
-    private func memberLabel(_ name: String, latency: UInt64?, healthy: Bool?) -> String {
+    private func memberLabel(_ name: String, node: RuntimeNodeSnapshotV2?) -> String {
+        guard let node else { return name }
+        let latency = node.ewma_rtt_ms ?? node.last_rtt_ms ?? node.probe_rtt_ms
         let rate = latency.map { " / \($0) ms" } ?? ""
-        if healthy == false { return name + rate + " / 不健康" }
-        if let latency, latency > 180 { return name + rate + " / 高延迟" }
-        if let latency, latency >= 80 { return name + rate + " / 延迟偏高" }
-        return name + rate
+        let label = name + rate + " / " + node.routingHealthLabel
+        guard node.routingHealth == .available, let latency else { return label }
+        if latency > 180 { return label + " / 高延迟" }
+        if latency >= 80 { return label + " / 延迟偏高" }
+        return label
     }
 }
 
@@ -1535,10 +1538,15 @@ struct NodeFourMetricRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(node.name).font(InstrumentType.text(.headline))
-            Text("\(node.protocolName.uppercased()) │ \(healthLabel)")
-                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
-            Text("活跃 \(node.active_connections) / 成功 \(node.success_count) / 失败 \(node.failure_count)")
-                .font(InstrumentType.text(.subheadline).monospacedDigit())
+            InstrumentActionRow {
+                RoutingProtocol(node: node)
+                Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
+            }
+            InstrumentActionRow {
+                Text("活跃 \(node.active_connections)")
+                if node.hasConnectionSamples { Text("成功 \(node.success_count) / 失败 \(node.failure_count)") }
+                else { Text("成功 / 失败：未采样") }
+            }.font(InstrumentType.text(.subheadline).monospacedDigit())
             if node.udp { Text("支持 UDP").font(InstrumentType.text(.caption)) }
             if let via = node.dialer_proxy { Text("经由 \(via)").font(InstrumentType.text(.caption)) }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
@@ -1555,8 +1563,6 @@ struct NodeFourMetricRow: View {
         }
         .padding(.vertical, 5)
     }
-
-    private var healthLabel: String { node.healthy ? "健康" : "不健康" }
 
     private var handshake: some View { InstrumentFigure(label: "握手 RTT", value: InstrumentFormat.rtt(node.handshake_rtt_ms)) }
     private var probe: some View { InstrumentFigure(label: "探测 RTT", value: InstrumentFormat.rtt(node.probe_rtt_ms)) }
@@ -1603,7 +1609,7 @@ struct LiveConnectionsPlaneView: View {
                 InstrumentRule()
                 LabeledContent("协议", value: conn.network.uppercased())
                 LabeledContent("规则", value: conn.rule)
-                Text(conn.chains.reversed().joined(separator: " › ")).foregroundStyle(.secondary)
+                LabeledContent("请求时链路") { RoutingSwatch(connection: conn) }
                 LabeledContent("选中节点", value: conn.selected_node ?? "未采样")
                 LabeledContent("实际出站", value: conn.chains.first ?? "未采样")
                 if let reason = conn.fallback_reason { LabeledContent("回退原因", value: reason == "candidate_failed" ? "首选节点不可用" : reason) }
@@ -1690,8 +1696,11 @@ struct LiveConnectionsPlaneView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("#\(conn.id) / \(conn.network.uppercased())").font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
                 Text(conn.displayDestination).font(InstrumentType.text(.subheadline).bold()).textSelection(.enabled)
-                Text("规则 \(conn.rule) │ 链路 \(conn.chains.reversed().joined(separator: " › ")) │ DNS \(conn.dns_status ?? "未采样")")
-                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+                InstrumentActionRow {
+                    Text("规则 \(conn.rule)")
+                    RoutingSwatch(connection: conn).accessibilityLabel("链路：\(conn.routingChain)")
+                    Text("DNS \(conn.dns_status ?? "未采样")")
+                }.font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 Text("上传 \(InstrumentFormat.rate(conn.upload_bps)) / 下载 \(InstrumentFormat.rate(conn.download_bps)) / 总计 \(InstrumentFormat.bytes(conn.upload + conn.download))")
                     .font(InstrumentType.text(.caption).monospacedDigit())
             }

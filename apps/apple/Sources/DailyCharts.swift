@@ -92,7 +92,7 @@ struct DNSDistribution {
     init(_ matrix: [String: [String: UInt64]]) {
         self.matrix = matrix
         let keys = [("fake_ip", "Fake IP", "magenta"), ("cache", "缓存", "teal"), ("upstream", "上游", "sand"),
-                    ("blocked", "规则拦截", "slate"), ("failed", "失败", "orange"), ("local", "本地记录", "violet")]
+                    ("blocked", "规则拦截", "slate"), ("failed", "失败", "orange"), ("local", "本地记录", "steel")]
         results = keys.map { key, label, color in
             Result(id: key, label: label, color: color, count: matrix.values.reduce(0) { $0 + ($1[key] ?? 0) })
         }
@@ -110,7 +110,7 @@ struct DNSResultLegend: View {
         Text("今日 │ 分母 \(values.total) 次查询，每次只计最终结果").font(InstrumentType.text(.caption))
         ForEach(values.results) { item in
             HStack {
-                InstrumentPalette(isDark: scheme == .dark).series(item.color).frame(width: 10, height: 10)
+                InstrumentPalette(isDark: scheme == .dark).series(item.color).frame(width: 10, height: 10).accessibilityHidden(true)
                 Text(item.label); Spacer(); Text(item.count.formatted()).bold(); Text(values.percent(item.count))
             }.monospacedDigit().accessibilityElement(children: .combine)
         }
@@ -134,12 +134,12 @@ struct DNSMatrix: View {
                     GridRow {
                         Text("结果")
                         ForEach(routes, id: \.0) { route in
-                            VStack { Text(route.1); palette.series(route.2).frame(height: 3) }
+                            VStack { Text(route.1); palette.series(route.2).frame(height: 3).accessibilityHidden(true) }
                         }
                     }
                     ForEach(values.results) { result in
                         GridRow {
-                            HStack(spacing: 4) { palette.series(result.color).frame(width: 8, height: 8); Text(result.label) }
+                            HStack(spacing: 4) { palette.series(result.color).frame(width: 8, height: 8).accessibilityHidden(true); Text(result.label) }
                             ForEach(routes, id: \.0) { route in
                                 let number = matrix[route.0]?[result.id]?.formatted() ?? "—"
                                 Text(number).frame(maxWidth: .infinity, alignment: .trailing).accessibilityLabel(route.1 + result.label + "：" + number)

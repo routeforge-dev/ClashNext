@@ -42,6 +42,7 @@ targetTemplates:
     type: app-extension
     sources:
       - Widgets/ClashNextWidgets.swift
+      - Sources/InstrumentPalette.swift
       - Sources/InstrumentType.swift
       - ../shared/fonts/HYTangMeiRen55W.ttf
       - Sources/Intents/TunnelControl.swift

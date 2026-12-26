@@ -188,7 +188,7 @@ struct PortableHome: View {
                                 let selected = highlighted == slice.id
                                 Button { highlighted = selected ? nil : slice.id } label: {
                                     HStack(spacing: 4) {
-                                        palette.series(RoutingSwatch.policy(slice.id)).frame(width: 9, height: 9)
+                                        palette.series(RoutingSwatch.policy(slice.id)).frame(width: 9, height: 9).accessibilityHidden(true)
                                         Text(verbatim: slice.id)
                                         Text(slice.percent).bold().foregroundStyle(palette.inkPrimary)
                                     }
@@ -211,15 +211,15 @@ struct PortableHome: View {
         let counts = store.currentProfile?.report.counts
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
         return LazyVGrid(columns: columns, spacing: 6) {
-            shortcut(.policies, "策略组", live?.groups.count ?? counts?.groups, palette.proxySeries) { showPolicy(.groups) }
-            shortcut(.requests, "活动请求", live?.counts.active_connections, palette.series("teal"), identifier: "活跃连接") {
+            shortcut(.policies, "策略组", live?.groups.count ?? counts?.groups) { showPolicy(.groups) }
+            shortcut(.requests, "活动请求", live?.counts.active_connections, identifier: "活跃连接") {
                 store.selectedSection = .connections
             }
-            shortcut(.rules, "规则", live.map { Int($0.rule_count) } ?? counts?.rules, palette.directSeries) { showPolicy(.rules) }
-            shortcut(.dns, "今日 DNS", dnsTotal, palette.series("magenta")) { showPolicy(.dns) }
+            shortcut(.rules, "规则", live.map { Int($0.rule_count) } ?? counts?.rules) { showPolicy(.rules) }
+            shortcut(.dns, "今日 DNS", dnsTotal) { showPolicy(.dns) }
                 .disabled(live?.dns_today == nil && (!store.canQueryDNS || live?.takeover.dns_enabled != true))
-            shortcut(.nodes, "节点", live?.nodes.count ?? counts?.nodes, palette.series("orange")) { showPolicy(.nodes) }
-            shortcut(.subs, "订阅", store.subscriptions.loaded ? store.subscriptions.sources.count : nil, palette.series("violet"), action: subscriptions)
+            shortcut(.nodes, "节点", live?.nodes.count ?? counts?.nodes) { showPolicy(.nodes) }
+            shortcut(.subs, "订阅", store.subscriptions.loaded ? store.subscriptions.sources.count : nil, action: subscriptions)
         }
     }
 
@@ -235,12 +235,12 @@ struct PortableHome: View {
         return total
     }
 
-    private func shortcut(_ icon: PortableIcon, _ title: String, _ count: Int?, _ color: Color,
+    private func shortcut(_ icon: PortableIcon, _ title: String, _ count: Int?,
                           identifier: String? = nil, action: @escaping () -> Void) -> some View {
         let name = identifier ?? title
+        let ink = palette.ink(icon.section)
         return Button(action: action) {
             HStack(spacing: 4) {
-                let ink = palette.ink(icon.section)
                 icon.glyph.foregroundStyle(ink)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(icon.section.english).font(InstrumentPalette.saira(9.5, weight: 600, width: 100)).tracking(0.35)
@@ -249,11 +249,11 @@ struct PortableHome: View {
                 Spacer(minLength: 0)
                 if let count {
                     Text(count, format: .number).font(InstrumentPalette.saira(numberSize, width: 100))
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(palette.inkPrimary)
                 } else { Text("未采样").font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(palette.inkSecondary) }
             }
             .padding(.horizontal, 6).padding(.vertical, 6).padding(.bottom, 3).frame(minHeight: 48)
-            .background(palette.plane).overlay(alignment: .bottom) { color.frame(height: 3) }
+            .background(palette.plane).overlay(alignment: .bottom) { ink.frame(height: 3).accessibilityHidden(true) }
         }
         .buttonStyle(PortablePress())
         .accessibilityLabel(Text(verbatim: "\(name) / \(count.map { String($0) } ?? "未采样")"))
@@ -410,7 +410,7 @@ private struct PortableTrafficDetail: View {
                     HStack(spacing: 6) {
                         if dimension == .policy { RoutingSwatch(name: slice.id) }
                         else if dimension == .exit {
-                            palette.series(RoutingRegion.series(slice.id)).frame(width: 9, height: 9)
+                            palette.series(RoutingRegion.series(slice.id)).frame(width: 9, height: 9).accessibilityHidden(true)
                             Text(verbatim: RoutingRegion.label(slice.id))
                         } else { Text(verbatim: slice.id) }
                         Spacer(minLength: 2)

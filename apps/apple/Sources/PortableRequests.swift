@@ -7,9 +7,9 @@ private enum PortableRoute: String, CaseIterable {
     // Snapshot chains run from the outbound back to the policy. Do not resolve
     // them using the current selection; an existing connection keeps its route.
     static func classify(_ connection: ConnectionSnapshotV2) -> Self? {
-        switch connection.chains.first {
+        if connection.routingRejected { return .reject }
+        return switch connection.chains.first {
         case "DIRECT": .direct
-        case "REJECT", "REJECT-DROP": .reject
         case nil: nil
         default: .proxy
         }
@@ -160,7 +160,7 @@ struct PortableRequests: View {
                     LabeledContent("请求时间", value: routingDate(row.started_unix_ms))
                     LabeledContent("规则", value: row.rule.isEmpty ? "未采样" : row.rule)
                     LabeledContent("DNS", value: row.dns_status ?? "未采样")
-                    LabeledContent("请求时链路", value: row.chains.isEmpty ? "未采样" : row.chains.reversed().joined(separator: "  ›  "))
+                    LabeledContent("请求时链路") { RoutingSwatch(connection: row) }
                     LabeledContent("选中节点", value: row.selected_node ?? "未采样")
                     LabeledContent("实际出站", value: row.chains.first ?? "未采样")
                     if let reason = row.portableReason { LabeledContent("路由变化", value: reason) }
@@ -189,11 +189,9 @@ private struct PortableConnectionRow: View {
     let connection: ConnectionSnapshotV2
     @Environment(\.colorScheme) private var scheme
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
-    private var color: Color {
-        palette.series(RoutingSwatch.policy(connection.chains.last ?? ""))
-    }
 
     var body: some View {
+        let color = palette.series(connection.routingSeries)
         let date = Date(timeIntervalSince1970: Double(connection.started_unix_ms) / 1000)
         let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
         VStack(alignment: .leading, spacing: 5) {
@@ -210,8 +208,8 @@ private struct PortableConnectionRow: View {
             Text(verbatim: connection.displayDestination).font(InstrumentType.text(.body).weight(.medium))
             Text(verbatim: connection.rule.isEmpty ? "规则 未采样" : connection.rule).font(.caption.monospaced()).foregroundStyle(palette.inkSecondary)
             HStack(spacing: 6) {
-                Rectangle().fill(color).frame(width: 9, height: 9)
-                Text(verbatim: connection.chains.isEmpty ? "未采样" : connection.chains.reversed().joined(separator: "  ›  "))
+                Rectangle().fill(color).frame(width: 9, height: 9).accessibilityHidden(true)
+                Text(verbatim: connection.routingChain)
                     .font(InstrumentType.text(.footnote))
             }
             InstrumentActionRow {
@@ -227,7 +225,7 @@ private struct PortableConnectionRow: View {
         }
         .multilineTextAlignment(.leading).padding(.vertical, 10).padding(.leading, 12).padding(.trailing, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottomLeading) { color.frame(width: 38, height: 2) }
+        .overlay(alignment: .bottomLeading) { color.frame(width: 38, height: 2).accessibilityHidden(true) }
         .privacySensitive()
     }
 }

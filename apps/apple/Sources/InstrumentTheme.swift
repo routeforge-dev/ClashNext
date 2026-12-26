@@ -8,26 +8,7 @@ import AppKit
 import UIKit
 #endif
 
-// Endfield v6: retain the final signal-frame plates; use separate inks for category labels.
-struct InstrumentPalette: Sendable {
-    let isDark: Bool
-
-    var canvas: Color { Self.hex(isDark ? 0x15161C : 0xF6F5F0) }
-    var plane: Color { Self.hex(isDark ? 0x1D1F27 : 0xFFFFFF) }
-    var inkPrimary: Color { Self.hex(isDark ? 0xECEDEF : 0x1E2027) }
-    var inkSecondary: Color { Self.hex(isDark ? 0xA9ADB8 : 0x5E5A60) }
-    var hairline: Color { Self.hex(isDark ? 0x3A3E4C : 0xCFCCC0) }
-    var recessed: Color { Self.hex(isDark ? 0x262935 : 0xECEAE2) }
-    var directSeries: Color { Self.hex(isDark ? 0xC9A86A : 0xA88540) }
-    var proxySeries: Color { Self.hex(isDark ? 0x5A8CFF : 0x3E7BFA) }
-    var rejectSeries: Color { Self.hex(isDark ? 0x7D8A99 : 0x6E7A88) }
-
-    var signal: Color { Self.hex(isDark ? 0xD6D119 : 0xE5DF19) }
-    static let onSignal = hex(0x161616)
-    var command: Color { Self.hex(isDark ? 0x2C2F3B : 0x33353D) }
-    static let commandInk = hex(0xECEDEF)
-    static let commandRule = hex(0x3A3E4C)
-
+extension InstrumentPalette {
     static func saira(_ size: CGFloat, weight: CGFloat = 700, width: CGFloat = 125) -> Font {
         let axes: [NSNumber: CGFloat] = [0x77676874: weight, 0x77647468: width]
         let attributes: [String: Any] = [kCTFontFamilyNameAttribute as String: "Saira",
@@ -36,26 +17,13 @@ struct InstrumentPalette: Sendable {
         return Font(CTFontCreateWithFontDescriptor(descriptor, size, nil))
     }
 
-    func series(_ name: String) -> Color {
-        switch name {
-        case "teal": Self.hex(isDark ? 0x2EC4C9 : 0x1A9A9F)
-        case "magenta": Self.hex(isDark ? 0xE64A8C : 0xD2367A)
-        case "orange": Self.hex(isDark ? 0xFF8A2A : 0xD9701A)
-        case "steel": proxySeries
-        case "mint": Self.hex(isDark ? 0x5BD69A : 0x2E9E68)
-        case "violet": Self.hex(isDark ? 0x9B6BFF : 0x8457F0)
-        case "sand": directSeries
-        default: rejectSeries
-        }
-    }
-
     // Series colors identify measured data. These higher-contrast inks label
     // destinations even when there is no profile, history, or live session.
     func ink(_ section: WorkbenchSection) -> Color {
         switch section {
         case .policies: Self.hex(isDark ? 0x90B5FF : 0x2256AE)
-        case .overview, .connections, .traffic: Self.hex(isDark ? 0x56D5D8 : 0x006C71)
-        case .rules, .modules, .scripts, .rewrite: Self.hex(isDark ? 0xFFAA65 : 0x954409)
+        case .overview, .connections, .traffic: rateInk(upload: false)
+        case .rules, .modules, .scripts, .rewrite: rateInk(upload: true)
         case .dns, .mitm: Self.hex(isDark ? 0xFF85B7 : 0x9E2058)
         case .nodes, .speed: Self.hex(isDark ? 0x78DEAD : 0x176843)
         case .subscriptions, .profiles: Self.hex(isDark ? 0xBEA3FF : 0x633DA9)
@@ -63,14 +31,8 @@ struct InstrumentPalette: Sendable {
         case .diagnostics, .settings: Self.hex(isDark ? 0xB0C0D0 : 0x445668)
         }
     }
-
-    func rateInk(upload: Bool) -> Color { ink(upload ? .rules : .traffic) }
-
-    private static func hex(_ value: UInt32) -> Color {
-        Color(.sRGB, red: Double(value >> 16 & 0xFF) / 255,
-              green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255, opacity: 1)
-    }
 }
+
 
 enum SignalTone: Sendable {
     case neutral, healthy, degraded, blocked

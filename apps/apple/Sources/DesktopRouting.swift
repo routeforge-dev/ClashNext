@@ -103,25 +103,78 @@ struct RoutingSearch: View {
 
 struct RoutingSwatch: View {
     let name: String
+    private let series: String
     @Environment(\.colorScheme) private var scheme
 
-    static func policy(_ name: String) -> String {
+    init(name: String) {
+        self.name = name.isEmpty ? "策略未记录" : name
+        series = Self.policy(name)
+    }
+
+    init(connection: ConnectionSnapshotV2) {
+        name = connection.routingChain
+        series = connection.routingSeries
+    }
+
+    // Hash the original UTF-16 units, not graphemes or a process-specific hash.
+    // Slate is reserved for rejected, unrecorded and explicitly neutral routes.
+    private nonisolated static let slots = ["teal", "magenta", "orange", "steel", "mint", "violet", "sand"]
+
+    nonisolated static func policy(_ name: String?) -> String {
+        guard let name else { return "slate" }
         switch name {
-        case "流媒体": "teal"
-        case "节点选择", "GLOBAL": "steel"
-        case "DIRECT", "直连": "sand"
-        case "AI 服务": "magenta"
-        case "漏网之鱼": "orange"
-        case "自动选择": "violet"
-        default: "slate"
+        case "流媒体", "Streaming": return "teal"
+        case "AI 服务", "AI": return "magenta"
+        case "漏网之鱼", "Final": return "orange"
+        case "节点选择", "代理", "Proxy", "PROXY", "GLOBAL": return "steel"
+        case "自动选择", "Auto": return "violet"
+        case "直连", "DIRECT", "Direct": return "sand"
+        case "Apple", "REJECT", "REJECT-DROP", "", "其他", "其他策略", "策略未记录", "策略未确认": return "slate"
+        default:
+            let slot = name.utf16.reduce(0) { (31 * $0 + Int($1)) % slots.count }
+            return slots[slot]
         }
     }
 
     var body: some View {
         HStack(spacing: 6) {
-            InstrumentPalette(isDark: scheme == .dark).series(Self.policy(name))
+            InstrumentPalette(isDark: scheme == .dark).series(series)
                 .frame(width: 10, height: 10).accessibilityHidden(true)
             Text(verbatim: name)
+        }
+    }
+}
+
+extension ConnectionSnapshotV2 {
+    // Chains describe the request at dispatch, outbound first, outermost group last.
+    var routingRejected: Bool { chains.contains { $0 == "REJECT" || $0 == "REJECT-DROP" } }
+    var routingSeries: String { routingRejected ? "slate" : RoutingSwatch.policy(chains.last) }
+    var routingChain: String { chains.isEmpty ? "未采样" : chains.reversed().joined(separator: " › ") }
+}
+
+enum RoutingHealth: String {
+    case unsampled = "未采样", available = "可用", unavailable = "不可用"
+}
+
+struct RoutingAvailability {
+    let total: Int
+    private(set) var available = 0
+    private(set) var unavailable = 0
+    var unsampled: Int { total - available - unavailable }
+    var ratio: String? { unsampled == total ? nil : "\(available)/\(total)" }
+    var summary: String {
+        guard let ratio else { return "可用性未采样" }
+        return "实测可用 \(ratio)" + (unsampled > 0 ? "，\(unsampled) 个未采样" : "")
+    }
+
+    init(_ nodes: some Collection<RuntimeNodeSnapshotV2>) {
+        total = nodes.count
+        for node in nodes {
+            switch node.routingHealth {
+            case .available: available += 1
+            case .unavailable: unavailable += 1
+            case .unsampled: break
+            }
         }
     }
 }
@@ -168,18 +221,26 @@ func routingDate(_ milliseconds: UInt64) -> String {
 }
 
 extension RuntimeNodeSnapshotV2 {
-    var routingTimeout: Bool { last_error == "timed_out" }
+    var hasConnectionSamples: Bool { success_count != 0 || failure_count != 0 }
+    var routingHealth: RoutingHealth {
+        // The initial healthy bit is a routing default. Handshakes and exit checks
+        // can update the sample timestamp without testing the outbound route.
+        guard probe_rtt_ms != nil || last_rtt_ms != nil || hasConnectionSamples else { return .unsampled }
+        return healthy ? .available : .unavailable
+    }
+    var routingTimeout: Bool { routingHealth == .unavailable && last_error == "timed_out" }
+    var routingHealthLabel: String { routingTimeout ? "不可用（超时）" : routingHealth.rawValue }
     var routingRTT: String { probe_rtt_ms.map { "\($0) ms" } ?? "未采样" }
     var routingSuccess: Double? {
-        guard let ppm = success_ewma_ppm, ppm <= 1_000_000 else { return nil }
+        guard hasConnectionSamples, let ppm = success_ewma_ppm, ppm <= 1_000_000 else { return nil }
         return Double(ppm) / 1_000_000
     }
     var routingDisconnects: String { disconnect_count.map { "\($0) 次" } ?? "未采样" }
     var routingProtocolColor: String {
         switch protocolName.lowercased() {
-        case "ss", "ss2022", "shadowsocks", "shadowsocks-2022": "teal"
+        case "ss", "ss2022", "shadowsocks", "shadowsocks 2022", "shadowsocks-2022": "teal"
         case "trojan": "steel"
-        case "vless", "vless-reality": "violet"
+        case "vless", "vless reality", "vless-reality": "violet"
         case "hysteria2", "hy2": "orange"
         default: "slate"
         }
@@ -260,7 +321,7 @@ struct RoutingProtocol: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         HStack(spacing: 4) {
-            palette.series(node.routingProtocolColor).frame(width: 6, height: 6)
+            palette.series(node.routingProtocolColor).frame(width: 6, height: 6).accessibilityHidden(true)
             Text(verbatim: node.protocolName.uppercased()).font(InstrumentPalette.saira(11, weight: 600, width: 112))
         }
         .padding(.horizontal, 5).padding(.vertical, 2).background(palette.recessed)
@@ -346,7 +407,9 @@ struct RoutingRow<Actions: View>: View {
             if current { InstrumentBadge(label: "当前", tone: .healthy) }
             if let subtitle { Text(verbatim: subtitle).font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
             else if let node { RoutingProtocol(node: node) }
-            if let node, !node.healthy { Text(node.routingTimeout ? "超时" : "不健康").font(InstrumentType.text(.caption).bold()) }
+            if let node {
+                Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
+            }
         }
     }
 

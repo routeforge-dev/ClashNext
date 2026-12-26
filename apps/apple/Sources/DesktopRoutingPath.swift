@@ -122,11 +122,13 @@ struct RoutingPathView: View {
                     }.clipped()
                 }
                 VStack(alignment: .leading) {
-                    Text("出口").bold()
+                    Text(exit?.country_code.map { "出口 │ " + RoutingRegion.label($0) } ?? "出口").bold()
                     Text(exit?.asn ?? exit?.exit_ip ?? "未确认").privacySensitive()
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(palette.canvas)
-                .overlay(alignment: .top) { palette.series(exit == nil ? "slate" : "orange").frame(height: 4) }
+                .overlay(alignment: .top) {
+                    palette.series(RoutingRegion.series(exit?.country_code)).frame(height: 4).accessibilityHidden(true)
+                }
             }.font(InstrumentType.text(.caption))
             if expanded {
                 Text("逐跳").font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)

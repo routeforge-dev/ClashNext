@@ -15,6 +15,25 @@ private struct HubPlate: Shape {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var hubActive = false
+}
+
+private struct HubReading: View {
+    let value: String?
+    let compact: Bool
+    @Environment(\.hubActive) private var active
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let palette = InstrumentPalette(isDark: scheme == .dark)
+        let ink = value == nil ? palette.inkSecondary : palette.inkPrimary
+        Text(value ?? "未采样")
+            .font(value == nil ? InstrumentType.fixed(13) : InstrumentPalette.saira(compact ? 18 : 24, weight: 900, width: 112))
+            .monospacedDigit().foregroundStyle(active ? InstrumentPalette.onSignal : ink)
+    }
+}
+
 private struct HubStyle: ButtonStyle {
     var mirrored: Bool? = nil
     var destination: WorkbenchSection? = nil
@@ -27,8 +46,8 @@ private struct HubStyle: ButtonStyle {
         let active = hovered || configuration.isPressed || focused
         let shape = HubPlate(mirrored: mirrored)
         configuration.label
-            .foregroundStyle(active ? InstrumentPalette.onSignal : (destination.map { p.ink($0) } ?? p.inkPrimary),
-                             active ? InstrumentPalette.onSignal : p.inkPrimary)
+            .environment(\.hubActive, active)
+            .foregroundStyle(active ? InstrumentPalette.onSignal : (destination.map { p.ink($0) } ?? p.inkPrimary))
             .background(active ? p.signal : p.plane)
             .overlay { if active { SignalContour() } }.clipShape(shape)
             .overlay { if active { shape.stroke(InstrumentPalette.onSignal, lineWidth: focused ? 3 : 1.5) } }
@@ -197,25 +216,22 @@ struct DesktopOverview: View {
 
     private var east: some View {
         let nodes = store.snapshot?.nodes.values
-        let health = nodes.flatMap { rows -> String? in
-            let tested = rows.lazy.filter { $0.probe_rtt_ms != nil || $0.last_sample_unix_ms != nil }
-            guard !tested.isEmpty else { return nil }
-            return "\(tested.filter(\.healthy).count)/\(rows.count)"
-        }
-        let alerts = nodes.map { $0.lazy.filter { !$0.healthy && $0.last_sample_unix_ms != nil }.count + (store.errorBanner == nil ? 0 : 1) }
+        let health = nodes.map { RoutingAvailability($0) }
+        let alerts = health.map { $0.unavailable + (store.errorBanner == nil ? 0 : 1) }
         let mismatches = nodes.flatMap { rows -> String? in
             guard rows.contains(where: { $0.exit_observation?.country_code != nil }) else { return nil }
             return String(rows.lazy.filter(\.routingMismatch).count)
         }
         return VStack(alignment: .leading, spacing: 8) {
-            wing(.nodes, "可用节点", health, 0, east: true)
+            wing(.nodes, "可用节点", health?.ratio, 0, east: true, spokenValue: health?.summary)
             wing(.subscriptions, "订阅", store.subscriptions.loaded ? String(store.subscriptions.sources.count) : nil, 1, east: true)
             wing(.advanced, "出口不符", mismatches, 2, east: true)
             wing(.diagnostics, "诊断提醒", alerts.map(String.init), 3, east: true)
         }.frame(maxWidth: bankWidth, alignment: .leading)
     }
 
-    private func wing(_ page: WorkbenchSection, _ title: String, _ value: String?, _ index: Int, east: Bool = false) -> some View {
+    private func wing(_ page: WorkbenchSection, _ title: String, _ value: String?, _ index: Int,
+                      east: Bool = false, spokenValue: String? = nil) -> some View {
         let outer = index == 0 || index == 3
         let shift = outer && !stacked ? bankWidth * 0.12 : 0
         let fraction: CGFloat = stacked ? 1 : (outer ? (compact ? 0.94 : 0.92) : 0.96)
@@ -227,13 +243,11 @@ struct DesktopOverview: View {
                     Text(page.english).font(InstrumentPalette.saira(11, weight: 500, width: 100))
                 }
                 Spacer(minLength: 0)
-                Text(value ?? "未采样")
-                    .font(value == nil ? InstrumentType.fixed(13) : InstrumentPalette.saira(compact ? 18 : 24, weight: 900, width: 112))
-                    .monospacedDigit().foregroundStyle(.secondary)
+                HubReading(value: value, compact: compact)
             }.lineLimit(1).minimumScaleFactor(0.68).padding(.horizontal, compact ? 20 : 24)
                 .frame(maxWidth: bankWidth * fraction, minHeight: bankHeight)
         }.buttonStyle(HubStyle(mirrored: east != (index >= 2), destination: page))
-            .accessibilityIdentifier("hub-" + page.route).accessibilityLabel(title + "，" + (value ?? "未采样"))
+            .accessibilityIdentifier("hub-" + page.route).accessibilityLabel(title + "，" + (spokenValue ?? value ?? "未采样"))
             .offset(x: east ? -shift : shift)
     }
 
@@ -385,13 +399,13 @@ struct DesktopOverview: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text(c.displayDestination).bold().privacySensitive()
-                    Text("\(c.network) │ \(c.rule) │ \(c.chains.reversed().joined(separator: " › ")) │ ↓ \(InstrumentFormat.bytes(c.download))").font(InstrumentType.text(.caption))
+                    Text("\(c.network) │ \(c.rule) │ \(c.routingChain) │ ↓ \(InstrumentFormat.bytes(c.download))").font(InstrumentType.text(.caption))
                 }
                 Spacer()
                 Button("详情") { store.connectionSearch = c.host.isEmpty ? (c.destination_ip ?? "") : c.host; store.selectedSection = .connections }
                     .buttonStyle(SignalPill(primary: false))
             }.overlay(alignment: .bottomLeading) {
-                palette.series(RoutingSwatch.policy(c.chains.last ?? "")).frame(width: 40, height: 2).offset(y: 4)
+                palette.series(c.routingSeries).frame(width: 40, height: 2).offset(y: 4).accessibilityHidden(true)
             }
         }
     }
