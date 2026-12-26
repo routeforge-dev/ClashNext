@@ -85,6 +85,55 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyHomeRequiresExplicitProfileBeforeConnectingInBothAppearances() throws {
+        let original = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { if original != .unknown { XCUIDevice.shared.orientation = original } }
+        let app = XCUIApplication()
+        for (name, appearance) in [("light", "浅色"), ("dark", "深色")] {
+            app.launchArguments = ["-client.takeover", "localPort", "-client.appearance", appearance]
+            app.launch()
+            let open = app.buttons["home-import-profile"].firstMatch
+            let ready = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: open)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+            let connect = app.buttons["toggle-local-runtime"].firstMatch
+            XCTAssertTrue(connect.exists)
+            XCTAssertFalse(connect.isEnabled)
+            XCTAssertEqual(app.staticTexts["home-classification"].firstMatch.label, "今日策略流量 / 未采样")
+            XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].firstMatch.exists)
+            var previous = open.frame.maxY
+            for (west, east) in [("策略组", "活跃连接"), ("规则", "今日 DNS"), ("节点", "订阅")] {
+                let left = app.buttons["home-" + west].firstMatch
+                let right = app.buttons["home-" + east].firstMatch
+                XCTAssertEqual(left.label, west + " / 未采样")
+                if east != "订阅" { XCTAssertEqual(right.label, east + " / 未采样") }
+                XCTAssertGreaterThanOrEqual(left.frame.minY, previous)
+                XCTAssertLessThan(left.frame.maxX, right.frame.minX)
+                XCTAssertEqual(left.frame.midY, right.frame.midY, accuracy: 2)
+                XCTAssertGreaterThanOrEqual(min(left.frame.height, right.frame.height), 44)
+                previous = max(left.frame.maxY, right.frame.maxY)
+            }
+            let empty = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            empty.name = "empty-" + name
+            empty.lifetime = .keepAlways
+            add(empty)
+            open.tap()
+            XCTAssertTrue(app.buttons["open-profile-button"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["profile-counts-summary"].firstMatch.exists)
+            app.terminate()
+
+            app.launchArguments += ["--load-sample", "--start-local-runtime"]
+            app.launch()
+            XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+            XCTAssertEqual(app.buttons["toggle-local-runtime"].firstMatch.label, "断开")
+            XCTAssertFalse(app.buttons["home-import-profile"].firstMatch.exists)
+            capture("sample-" + name, app: app)
+            app.terminate()
+        }
+    }
+
+    @MainActor
     func testInstrumentWorkbenchDocumentPickerSampleRuntimeAndLiveTrace() throws {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let initialOrientation = XCUIDevice.shared.orientation

@@ -239,7 +239,7 @@ private struct LocalRewriteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "LOCAL HTTP", title: "本次连接重写")
+                InstrumentHeading(eyebrow: "LOCAL HTTP", section: .rewrite, title: "本次连接重写")
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }
                     .buttonStyle(InstrumentButtonStyle())
@@ -399,7 +399,7 @@ struct ThroughputCard: View {
     var body: some View {
         let traffic = store.snapshot?.traffic
         InstrumentPlane(strongRule: true, padding: 16) {
-            InstrumentHeading(eyebrow: "TRAFFIC", title: "实时流量")
+            InstrumentHeading(eyebrow: "TRAFFIC", section: .traffic, title: "实时流量")
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
             layout {
                 InstrumentFigure(label: "下载速率", value: InstrumentFormat.rate(traffic?.down_bps), prominent: true)
@@ -423,7 +423,7 @@ struct TakeoverControlPlaneView: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "NETWORK TAKEOVER", title: "网络接管")
+            InstrumentHeading(eyebrow: "NETWORK TAKEOVER", section: .settings, title: "网络接管")
             InstrumentRule()
             VStack(alignment: .leading, spacing: 8) {
                 LabeledContent("本地混合代理", value: store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "未运行")
@@ -495,7 +495,7 @@ struct PendingDiffBannerView: View {
     var body: some View {
         if let next = store.pendingReplacementProfile, let diff = store.pendingReplacementDiff {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", title: "替换预览")
+                InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", section: .profiles, title: "替换预览")
                 Text(next.sourceName).font(InstrumentType.text(.headline))
                 if let old = diff.old_mode, let new = diff.new_mode, old != new {
                     Text("模式 \(old) → \(new)")
@@ -533,7 +533,7 @@ private struct ProfileSourceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: showRules ? "RULES" : "SOURCE", title: showRules ? "规则列表" : "编辑源文本")
+                InstrumentHeading(eyebrow: showRules ? "RULES" : "SOURCE", section: showRules ? .rules : .profiles, title: showRules ? "规则列表" : "编辑源文本")
                 Spacer()
                 if store.currentProfile?.format == .clash {
                     Button { showRules.toggle() } label: {
@@ -898,7 +898,7 @@ struct ProfileControlPlaneView: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "PROFILE SOURCE", title: "配置来源")
+            InstrumentHeading(eyebrow: "PROFILE SOURCE", section: .profiles, title: "配置来源")
             if let profile = store.currentProfile {
                 Text(profile.sourceName).font(InstrumentType.text(.headline)).textSelection(.enabled)
                 InstrumentBadge(label: profile.format.shortBadge, tone: .neutral, showDot: false)
@@ -1032,7 +1032,7 @@ struct LocalModuleEditor: View {
     private var modulePane: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "LOCAL MODULES", title: review == nil ? "本机模块" : "审阅变更")
+                InstrumentHeading(eyebrow: "LOCAL MODULES", section: .modules, title: review == nil ? "本机模块" : "审阅变更")
                 Spacer()
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel("放弃草稿并重新读取").help("放弃草稿并重新读取")
@@ -1273,7 +1273,7 @@ private struct ModuleRewriteInspector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            InstrumentHeading(eyebrow: "OFFLINE REWRITE", title: "重写检查")
+            InstrumentHeading(eyebrow: "OFFLINE REWRITE", section: .rewrite, title: "重写检查")
             InstrumentRule()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1446,7 +1446,7 @@ struct PolicyGroupsPlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "POLICY GROUPS", title: "策略组")
+                InstrumentHeading(eyebrow: "POLICY GROUPS", section: .policies, title: "策略组")
                 SelectionStatusView(store: store)
                 if let snapshot = store.snapshot, !snapshot.orderedGroups.isEmpty {
                     Text("\(snapshot.orderedGroups.count) 个运行中策略组")
@@ -1492,7 +1492,7 @@ struct PolicyGroupsPlaneView: View {
                 }
             }
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "OUTBOUND NODES", title: "出站节点")
+                InstrumentHeading(eyebrow: "OUTBOUND NODES", section: .nodes, title: "出站节点")
                 if let snapshot = store.snapshot, !snapshot.nodes.isEmpty {
                     TextField("搜索节点或协议", text: $query).instrumentField()
                     Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
@@ -1597,7 +1597,7 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionDetail: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "ROUTE DETAILS", title: "路由详情")
+            InstrumentHeading(eyebrow: "ROUTE DETAILS", section: .advanced, title: "路由详情")
             if let id = selectedID, let conn = store.snapshot?.connections.first(where: { $0.id == id }) {
                 Text(conn.displayDestination).font(InstrumentType.text(.headline)).textSelection(.enabled)
                 InstrumentRule()
@@ -1625,7 +1625,7 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionList: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LIVE CONNECTIONS", title: "实时连接")
+            InstrumentHeading(eyebrow: "LIVE CONNECTIONS", section: .connections, title: "实时连接")
             if let counts = store.snapshot?.counts {
                 Text("活跃 \(counts.active_connections) / 代理 \(counts.proxied_connections) / 直连 \(counts.direct_connections) / 拒绝 \(counts.rejected_connections)")
                     .font(InstrumentType.text(.subheadline).monospacedDigit())
@@ -1715,7 +1715,7 @@ struct RouteTracePlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "ROUTE TRACE", title: "路由追踪")
+                InstrumentHeading(eyebrow: "ROUTE TRACE", section: .advanced, title: "路由追踪")
                 let fields = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
                 fields {
                     TextField("域名或 IP 地址", text: $store.traceTarget)
@@ -1743,7 +1743,7 @@ struct RouteTracePlaneView: View {
             }
 
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "TRACE RESULT", title: "追踪结果")
+                InstrumentHeading(eyebrow: "TRACE RESULT", section: .advanced, title: "追踪结果")
                 if let trace = store.lastTrace {
                     InstrumentBadge(label: trace.originBadgeText, tone: trace.isLiveObserved ? .healthy : .degraded,
                                     showDot: false, textIdentifier: "trace-origin-badge")
@@ -1810,7 +1810,7 @@ struct ProfileDiffPlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "PROFILE COMPARISON", title: "配置对比")
+                InstrumentHeading(eyebrow: "PROFILE COMPARISON", section: .profiles, title: "配置对比")
                 Text("在应用候选配置前，与当前配置进行离线对比。结果不会显示凭据、UUID 或私钥。")
                     .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 InstrumentActionRow {
@@ -1832,7 +1832,7 @@ struct ProfileDiffPlaneView: View {
 
     private func diffResult(_ diff: ProfileDiffV2) -> some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "COMPARISON RESULT", title: "对比结果")
+            InstrumentHeading(eyebrow: "COMPARISON RESULT", section: .profiles, title: "对比结果")
             Text("SHA-256 \((diff.old_profile_id ?? "—").prefix(12))… → \((diff.new_profile_id ?? "—").prefix(12))…")
                 .font(.caption.monospaced()).textSelection(.enabled)
             if diff.mode_changed {
@@ -1870,7 +1870,7 @@ struct DoctorDiagnosticsPlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "RUNTIME DIAGNOSTICS", title: "运行诊断")
+                InstrumentHeading(eyebrow: "RUNTIME DIAGNOSTICS", section: .diagnostics, title: "运行诊断")
                 Text("已编译的 CNRB 规则使用只读内存映射。清理缓存会释放运行时的动态缓存条目。")
                     .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 if let summary = store.lastMemoryTrimSummary {
@@ -1895,7 +1895,7 @@ struct DoctorDiagnosticsPlaneView: View {
             }
 
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "RUNTIME EVENTS", title: "运行事件")
+                InstrumentHeading(eyebrow: "RUNTIME EVENTS", section: .diagnostics, title: "运行事件")
                 if let events = store.snapshot?.events, !events.isEmpty {
                     Text("已脱敏 / 显示最近 \(min(events.count, 12)) 条，共 \(events.count) 条")
                         .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
@@ -1928,7 +1928,7 @@ struct ClientSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "APPEARANCE", title: "外观")
+                InstrumentHeading(eyebrow: "APPEARANCE", section: .settings, title: "外观")
                 InstrumentActionRow {
                     ForEach(ClientAppearance.allCases, id: \.self) { option in
                         let selected = appearance == option
@@ -1955,7 +1955,7 @@ struct ClientSettingsView: View {
             #endif
             RuntimePreferencesPlane(store: store)
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "NETWORK STATUS", title: "网络状态")
+                InstrumentHeading(eyebrow: "NETWORK STATUS", section: .diagnostics, title: "网络状态")
                 LabeledContent("监听地址", value: store.snapshot?.takeover.listen_addr ?? "未观测")
                 InstrumentRule()
                 LabeledContent("系统隧道", value: store.systemTunnelStatusLabel)
@@ -1973,7 +1973,7 @@ struct RuntimeOverridePlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL OVERRIDES", title: "端口、日志、嗅探与隧道")
+            InstrumentHeading(eyebrow: "LOCAL OVERRIDES", section: .settings, title: "端口、日志、嗅探与隧道")
             LabeledContent("局域网访问", value: store.savedLANLabel)
             LabeledContent("实际监听", value: store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "未监听")
             LabeledContent("运行中的嗅探", value: store.snapshot.map { $0.takeover.sniff_enabled ? "开启" : "关闭" } ?? "未观测")
@@ -2000,7 +2000,7 @@ private struct RuntimeOverrideEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: review == nil ? "LOCAL OVERRIDES" : "PREVIEW",
+                InstrumentHeading(eyebrow: review == nil ? "LOCAL OVERRIDES" : "PREVIEW", section: .settings,
                                   title: review == nil ? "本机覆写" : "合成预览")
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }
@@ -2227,7 +2227,7 @@ struct RuntimePreferencesPlane: View {
     var body: some View {
         let switches: [(String, Bool?)] = [("跟随订阅", nil), ("开启", true), ("关闭", false)]
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL SETTINGS", title: "本机运行设置")
+            InstrumentHeading(eyebrow: "LOCAL SETTINGS", section: .settings, title: "本机运行设置")
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
             switch store.settingsAdoption {
             case .offline: EmptyView()
@@ -2250,7 +2250,7 @@ struct RuntimePreferencesPlane: View {
             Text("网络与 DNS 设置在下次连接时生效。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             choices("网络 · IPv6", key: \.networkIPv6, options: switches)
             InstrumentRule()
-            InstrumentHeading(eyebrow: "ADVANCED DNS", title: "高级 DNS")
+            InstrumentHeading(eyebrow: "ADVANCED DNS", section: .dns, title: "高级 DNS")
             LabeledContent("运行中的 DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "开启" : "关闭" } ?? "未观测")
                 .accessibilityIdentifier("dns-live-state")
             choices("DNS · IPv6", key: \.ipv6, options: switches)
@@ -2377,7 +2377,7 @@ struct RuntimeSummaryCard: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "RUNTIME SNAPSHOT", title: "运行时快照")
+            InstrumentHeading(eyebrow: "RUNTIME SNAPSHOT", section: .overview, title: "运行时快照")
             let exit = store.snapshot?.nodes.values.compactMap(\.exit_observation).max { $0.observed_unix_ms < $1.observed_unix_ms }
             LabeledContent("运行引擎", value: store.snapshot?.engine ?? "等待快照")
             InstrumentRule()

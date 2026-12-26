@@ -14,6 +14,7 @@ struct CompactPhoneInstrumentView: View {
     @State private var subscriptionsOpen = false
     @State private var requestRule: Int?
 
+    private let homeWidth: CGFloat = 536
     private var capabilities: PortableCapabilities { PortableCapabilities(store) }
     private var tab: Binding<Int> {
         Binding(get: { store.selectedCompactTab }, set: { select($0) })
@@ -42,7 +43,7 @@ struct CompactPhoneInstrumentView: View {
                                 Button("关闭") { unavailable = false }.buttonStyle(PortablePillStyle(small: true))
                             }
                         }
-                        PortableHome(store: store, width: min(area.size.width, InstrumentLayout.readingWidth + 32),
+                        PortableHome(store: store, width: min(area.size.width, homeWidth),
                                      showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true })
                     }
                     page(1) {
@@ -145,7 +146,7 @@ struct CompactPhoneInstrumentView: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) { pageContent }
-                            .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
+                            .frame(maxWidth: index == 0 ? homeWidth - 32 : InstrumentLayout.readingWidth, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, index == 0 ? 12 : 15)
                             .padding(.bottom, 20)
@@ -199,10 +200,14 @@ struct MacRouteStatusMenu: View {
             }.frame(height: 3).accessibilityHidden(true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    InstrumentEyebrow("CONNECTION")
+                    InstrumentEyebrow("CONNECTION", section: .overview)
                     InstrumentActionRow {
                         QuickTakeoverMenu(store: store)
                         ConnectionSwitch(store: store)
+                    }
+                    if store.currentProfile == nil && phase == .off {
+                        Button("先导入配置才能连接") { showWindow(.profiles) }
+                            .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("menu-import-profile")
                     }
                     if case .failed(let reason) = phase { Text(reason).font(InstrumentType.text(.caption)) }
                     if let error = store.errorBanner, error != store.connectionFailure {
@@ -248,7 +253,7 @@ struct MacRouteStatusMenu: View {
                         }.buttonStyle(.plain).privacySensitive().accessibilityIdentifier("menu-daily-traffic")
                     }
                     InstrumentRule()
-                    InstrumentEyebrow("ROUTING")
+                    InstrumentEyebrow("ROUTING", section: .policies)
                     RoutingModeSelectorStrip(store: store)
                     SelectionStatusView(store: store)
                     if let group = store.snapshot?.orderedGroups.first(where: { $0.isSelectable }) {
@@ -268,7 +273,7 @@ struct MacRouteStatusMenu: View {
                     let sessions = Array(store.filteredConnections.prefix(3))
                     if !sessions.isEmpty {
                         InstrumentRule()
-                        InstrumentEyebrow("CONNECTIONS")
+                        InstrumentEyebrow("CONNECTIONS", section: .connections)
                         ForEach(sessions) { connection in
                             HStack {
                                 Text(connection.displayDestination).lineLimit(1).truncationMode(.middle)

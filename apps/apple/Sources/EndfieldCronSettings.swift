@@ -277,7 +277,7 @@ struct EndfieldCronSettingsPlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL SCRIPTS", title: "本地定时脚本")
+            InstrumentHeading(eyebrow: "LOCAL SCRIPTS", section: .scripts, title: "本地定时脚本")
             Text("仅在此页处于前台时运行。请手动输入信任的脚本；离开页面或应用失去活跃状态即停止，不会自动恢复。脚本和存储不会写入磁盘，停止即清空运行存储。")
                 .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             TextField("五字段 cron（例如 */5 * * * *）", text: $schedule)

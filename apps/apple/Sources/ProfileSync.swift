@@ -253,7 +253,7 @@ struct ProfileSyncPlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "MANUAL SYNC", title: "配置同步")
+            InstrumentHeading(eyebrow: "MANUAL SYNC", section: .profiles, title: "配置同步")
             DisclosureGroup("WebDAV / S3", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("存储服务", selection: $request.provider) {

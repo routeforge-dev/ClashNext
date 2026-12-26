@@ -318,7 +318,7 @@ struct RoutingNodeDetail: View {
                 if let snapshot = store.snapshot, let node = snapshot.nodes[name] {
                     let state = node.verification(at: snapshot.sampled_unix_ms)
                     VStack(alignment: .leading, spacing: 10) {
-                        InstrumentEyebrow("NODE" + (store.routingSource.map { " / " + $0 } ?? ""))
+                        InstrumentEyebrow("NODE" + (store.routingSource.map { " / " + $0 } ?? ""), section: .nodes)
                         Text(verbatim: "[ \(name) ]").font(InstrumentType.text(.title).bold()).accessibilityAddTraits(.isHeader)
                         InstrumentActionRow {
                             RoutingProtocol(node: node)

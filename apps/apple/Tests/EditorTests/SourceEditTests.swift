@@ -207,6 +207,7 @@ final class SourceEditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         XCTAssertNotNil(store.snapshot?.routingMode)
         let savedDNS = await store.saveSettings { $0.ipv6 = false }
@@ -252,6 +253,7 @@ final class SourceEditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         XCTAssertEqual(store.activeMode, .rule)
         let external = Data(#"{"mode":"global","dns.ipv6":false,"mixed-port":7891}"#.utf8)

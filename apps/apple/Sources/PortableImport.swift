@@ -45,7 +45,7 @@ struct PortableImport: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 14) {
-            PortableSectionTitle(en: "IMPORT", title: source.rawValue)
+            PortableSectionTitle(en: "IMPORT", title: source.rawValue, section: .profiles)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if source == .starter {

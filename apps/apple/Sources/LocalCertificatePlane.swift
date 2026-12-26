@@ -61,7 +61,7 @@ struct LocalCertificatePlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", title: "本机证书")
+            InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", section: .mitm, title: "本机证书")
             Text("证书仅保存在本机，不会安装到系统或启用流量解密。撤销不会移除系统中已有的信任。")
                 .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             if model.task != nil {
@@ -87,7 +87,7 @@ struct LocalCertificatePlane: View {
         .sheet(item: Binding(get: { model.review }, set: { if $0 == nil { model.cancelReview() } })) { review in
             ScrollView {
                 InstrumentPlane {
-                    InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", title: "确认本机证书操作")
+                    InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", section: .mitm, title: "确认本机证书操作")
                     confirmation(review)
                 }.padding()
             }
