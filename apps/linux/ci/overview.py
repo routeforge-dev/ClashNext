@@ -3,6 +3,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -43,15 +44,40 @@ def verify_typeface(frame, paper):
     assert overlap > .50, f'policy title does not match bundled HYTangMeiRen: {overlap:.2f}'
 
 
-def verify_banks(home, light):
+def verify_banks(home, light, switch_y):
+    main = home.width - 116
+    compact = main <= 1100
+    stacked = main <= 940
+    pad = 20 if compact else 28
+    icon = 24 if compact else 32
+    panel = 'ffffff' if light else '1d1f27'
+    if stacked:
+        # Read the actual start of the plates below the two status lines.
+        # Font metrics can shift the first row by a few pixels.
+        start = next((y for y in range(switch_y + 94, switch_y + 114)
+                      if pixels(home, (160, y, 220, y+1), panel, 3) > 55), None)
+        assert start is not None, f'{home.size}: missing lower shortcut bank'
+        first, step = start + 30, 68
+        assert start + 4*60 + 3*8 <= home.height - 52, 'last row under command dock'
+    else:
+        step = 74 if compact else 84
+        first = round((pad + 94 + switch_y - 6 - 3*step) / 2)
     for i, (route, rail, day, night) in enumerate(BANKS):
         color = day if light else night
-        y = 155 + (i % 4) * 74
+        y = first + (i % 4) * step
         outer = i % 4 in (0, 3)
-        x = (160 if outer else 136) if i < 4 else (822 if outer else 846)
-        for box, role in [((x+18, y-13, x+44, y+13), 'icon'),
-                          ((x+50, y-20, x+145, y+1), 'title'),
-                          ((x+50, y+5, x+154, y+19), 'English key'),
+        if stacked:
+            x = 116 + pad if i < 4 else 116 + main//2 + 6
+        else:
+            offset = 24 if compact else 40
+            radius = (switch_y - 6 - (50 if compact else 70)) / 2
+            x = 116 + pad if i < 4 else round(116 + main/2 + radius)
+            if outer != (i >= 4):
+                x += offset
+        label = x + 19 + icon + (8 if compact else 14)
+        for box, role in [((x+18, y-icon//2-1, x+20+icon, y+icon//2+1), 'icon'),
+                          ((label-1, y-20, label+94, y+1), 'title'),
+                          ((label-1, y+5, label+103, y+19), 'English key'),
                           ((8, rail-12, 32, rail+12), 'rail icon'),
                           ((36, rail-12, 105, rail+12), 'rail title')]:
             assert pixels(home, box, color, 36) >= 6, f'{route}: missing {color} {role}'
@@ -91,7 +117,7 @@ def exercise(window, directory, theme):
     assert pixels(home, (140, 22, 225, 63), body, 30) > 300, 'missing solid 工业'
     for x, color in ((822, 'ffaa65'), (985, '56d5d8')):
         assert pixels(home, (x, 43, x+155, 91), color) > 20, f'{color}: rate capsule missing'
-    verify_banks(home, light)
+    verify_banks(home, light, 424)
     for i, (route, rail, day, night) in enumerate(BANKS):
         color = day if light else night
         mouse(270 if i < 4 else 955, 155 + (i % 4) * 74)
@@ -113,6 +139,48 @@ def exercise(window, directory, theme):
     subprocess.run(['xdotool', 'key', 'Return'], check=True, timeout=4)
     capture('no-profile-policies', lambda im: selected(im, 229) and
             pixels(im, (135, 20, 370, 70), BANKS[0][2 if light else 3], 25) > 60)
+
+    # Resize only after the fixed-coordinate navigation and focus checks.
+    # The process exits here; distribution and LXQt use fresh windows.
+    mouse(55, 100)
+    command = '33353d' if light else '2c2f3b'
+    panel = 'ffffff' if light else '1d1f27'
+    with tempfile.TemporaryDirectory() as scratch:
+        for width in (1440, 1280, 1180, 1024, 900):
+            subprocess.run(['xdotool', 'windowmove', window, '0', '0', 'windowsize', '--sync',
+                            window, str(width), '900'], check=True, timeout=5)
+            main = width - 116
+            cx = 116 + main//2
+            if main <= 940:
+                top, diameter = 120, 336
+            elif main <= 1100:
+                top, diameter = 50, 368
+            else:
+                top, diameter = 70, min((main - 72) * .4, 480)
+            sy = round(top + diameter + 6)
+            dock = 900 - (52 if main <= 940 else 60)
+            # ConfigureNotify precedes the first complete frame. Require both
+            # the resized drawable and the switch at the new dial centre.
+            frame = capture(f'no-profile-{width}x900', lambda im: im.size == (width, 900)
+                            and selected(im, 100)
+                            and pixels(im, (cx-120, sy, cx+120, sy+52), signal, 5) > 8500
+                            and pixels(im, (width-12, 890, width, 900), command, 3) > 80)
+            assert pixels(frame, (cx-10, sy+8, cx+74, sy+44), '161616', 40) > 70, 'switch label'
+            assert pixels(frame, (cx+92, sy+21, cx+102, sy+31), '161616', 30) > 45, 'switch knob'
+            assert pixels(frame, (cx-130, sy+57, cx+130, sy+75), body, 55) > 50, 'connection state'
+            assert pixels(frame, (116, dock, width, 900), command, 3) > main * 25, 'command dock'
+            for left in (132, width-180):
+                assert pixels(frame, (left, dock+10, left+150, 890), 'ecedef', 35) > 100, 'dock controls'
+            verify_banks(frame, light, sy)
+            # Prove the switch receives the click, then cancel without ever
+            # disconnecting the real loopback listener.
+            mouse(cx, sy+26)
+            capture(Path(scratch) / 'confirm', lambda im: not selected(im, 100)
+                    and pixels(im, (10, 430, 110, 470), panel, 3) > 3500
+                    and pixels(im, (width//2, 465, width//2+130, 515), signal, 5) > 1000)
+            subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
+            capture(Path(scratch) / 'returned', lambda im: selected(im, 100))
+            print(f'{theme}: X11 {frame.size}, switch ({cx}, {sy+26}), eight shortcuts visible')
 
 
 if __name__ == '__main__':

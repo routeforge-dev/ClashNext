@@ -353,8 +353,8 @@ impl Dashboard {
     }
 
     fn dock(&self) -> Element<'_, Message> {
-        let compact = self.main_width() < 900.0;
-        let labels = self.main_width() >= 1100.0;
+        let compact = self.main_width() <= 940.0;
+        let labels = self.main_width() > 1100.0;
         let eyebrow = |s| text(s).size(11).color(ui::DOWNLOAD);
         let mut dock = row![].align_y(Center).spacing(if compact { 6 } else { 12 });
         if labels { dock = dock.push(eyebrow("MODE / 模式")); }

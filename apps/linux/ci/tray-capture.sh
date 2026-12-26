@@ -506,13 +506,35 @@ click_label() {
 save_reviewed() {
   click_label 放弃编辑 0 240 保存并应用
 }
-# State captions are next to the variable profile digest and OCR is unstable.
-# Check the actual enabled bit before and after each decision instead.
-expect_review() {
-  expect_text MODULES SHA256 消审阅
+# Locate the enabled primary action independently of text segmentation. A
+# review row has one framed signal pill and a secondary action 8 px to its left.
+# Measure both labels inside the frames, excluding their circular end marks.
+review_action() {
+  local choice=$1 x y
+  xdotool mousemove --window "$window" 125 50
+  import -window "$window" "$work/decision.png"
+  read -r x y < <(/usr/bin/python3 - "$work/decision.png" "$choice" <<'PY'
+from PIL import Image, ImageChops
+import sys
+image = Image.open(sys.argv[1]).convert('RGB')
+body = image.crop((116, 0, image.width, image.height - 60))
+mask = ImageChops.subtract(body.getchannel('G'), body.getchannel('B')).point(lambda d: 255 if d > 150 else 0)
+x0, y0, x1, y1 = mask.getbbox()
+assert 95 <= x1-x0 <= 145 and 36 <= y1-y0 <= 44, 'expected one enabled decision'
+y = (y0 + y1) // 2
+cancel = x0 - 8 - 51
+for left, right in [(cancel-37, cancel+21), (x0+12, x1-25)]:
+    text = body.crop((left, y-10, right, y+10)).convert('L')
+    assert sum(text.histogram()[:150]) > 55, 'missing decision label'
+print(116 + (cancel if sys.argv[2] == 'cancel' else (x0+x1)//2), y)
+PY
+  ) || { cp "$work/decision.png" "$out/missing-decision.png"; exit 1; }
+  echo "Clicking $choice at $x,$y"
+  xdotool mousemove --window "$window" "$x" "$y" click 1
+  sleep .4
 }
-confirm_module() {
-  click_label 消审阅 0 110 "${1:-确认保存模块}"
+expect_review() {
+  expect_text MODULES SHA256 审阅
 }
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
@@ -679,7 +701,7 @@ xdotool type --delay 35 'DOMAIN,offline.test,DIRECT'
 click_label 导入模块
 expect_review
 test ! -e "$library"
-confirm_module
+review_action 确认保存模块
 expect_text 启用
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
 click_label 启用
@@ -687,14 +709,13 @@ click_label 启用
 read -r toggle_x toggle_y < <(xdotool getmouselocation --shell | awk -F= '$1=="X" {x=$2} $1=="Y" {print x, $2}')
 expect_review
 jq -e '.entries[0].enabled == false' "$library" >/dev/null
-confirm_module
+review_action 确认保存模块
 expect_text MODULES 上移 移除
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
 cp "$library" "$work/enabled-modules.json"
 xdotool mousemove "$toggle_x" "$toggle_y" click 1
-# OCR can miss the first glyph on the inverse button; the suffix is unique.
 expect_review
-click_label 消审阅
+review_action cancel
 expect_text MODULES 移除
 cmp "$library" "$work/enabled-modules.json"
 jq -e '.entries[0].enabled == true' "$library" >/dev/null
@@ -707,7 +728,7 @@ echo "Module render: $render"
 xdotool mousemove --window "$window" 535 504 click 1
 expect_review
 cmp "$library" "$work/enabled-modules.json"
-confirm_module 确认生成候选
+review_action 确认生成候选
 click_label 放弃编辑 0 116 校验并比较
 expect_text CNRB
 click_label 放弃编辑
@@ -736,9 +757,8 @@ expect_text SHA256 保留当前配置 CNRB
 click_label 保留当前配置 0 138 确认切换
 expect_text 当前配置 已确认切换
 click_label 移除订阅
-# The first glyph of 取消移除 may merge into the button border. The suffix
-# identifies the same control; verify the adjacent destructive action on disk.
-click_label 消移除 0 110 确认移除
+expect_text 私有副本
+review_action 确认移除
 # OCR joins the start of the receipt to the adjacent navigation button.
 # Verify its session outcome, the missing row and the actual cache removal.
 expect_text 会话未变

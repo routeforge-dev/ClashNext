@@ -34,7 +34,7 @@ impl Dashboard {
     fn bank(&self, east: bool) -> Element<'static, Message> {
         let s = &self.sample;
         let narrow = self.main_width() <= 940.0;
-        let compact = self.main_width() < 1100.0;
+        let compact = self.main_width() <= 1100.0;
         let entries = if east {
             let tested = s.nodes.values().any(|n| n.probe_rtt_ms.is_some() || n.last_sample_unix_ms.is_some());
             let measured = s.nodes.values().filter(|n| n.healthy && (n.probe_rtt_ms.is_some() || n.last_sample_unix_ms.is_some())).count();
@@ -132,9 +132,13 @@ impl Dashboard {
 
     pub(super) fn overview(&self) -> Column<'_, Message> {
         let t = &self.sample.traffic;
-        let compact = self.main_width() < 1100.0;
+        let compact = self.main_width() <= 1100.0;
         let wide = self.main_width() > 940.0;
-        let diameter = if compact { 368.0 } else { ((self.main_width() - 72.0) * 0.40).min(480.0) };
+        let diameter = if !wide {
+            // Reserve the header, switch with both status lines, four rows
+            // of shortcuts and the fixed dock. Shorter windows can scroll.
+            (self.viewport.height - 564.0).clamp(280.0, 368.0)
+        } else if compact { 368.0 } else { ((self.main_width() - 72.0) * 0.40).min(480.0) };
         let (ring, key) = self.exits(diameter);
         let sampled = !t.history.is_empty();
         let rates = row![capsule("↑ 上传", sampled.then_some(t.up_bps), ui::UPLOAD),
