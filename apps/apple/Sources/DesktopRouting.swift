@@ -560,7 +560,7 @@ struct DesktopSpeed: View {
                     InstrumentEmpty(message: "当前配置没有可供自动组测速的节点。")
                 } else {
                     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { targets.contains($0.name) && $0.routingMatches(needle) }
+                    let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { targets.contains($0.name) && $0.routingMatches(needle, at: snapshot.sampled_unix_ms) }
                     let compact = viewport.width < 670 || typeSize.isAccessibilitySize
                     InstrumentPlane {
                         HStack {

@@ -257,7 +257,7 @@ private struct RoutingExplanation: View {
                             LabeledContent("掉线次数", value: node.routingDisconnects)
                             LabeledContent("当前观测出口") { RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms) }
                             if snapshot.capabilities?.path_probe == true, let path = node.path {
-                                RoutingPathView(path: path, exit: node.exit_observation)
+                                RoutingPathView(path: path, exit: NodeExitReading(node, at: snapshot.sampled_unix_ms))
                             } else { LabeledContent("当前路径", value: "未探测") }
                         }
                         if let action = trace.final_action { LabeledContent("结果", value: action.uppercased()) }

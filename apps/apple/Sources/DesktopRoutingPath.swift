@@ -46,7 +46,7 @@ struct RoutingPath: Codable, Sendable, Equatable {
 @MainActor
 struct RoutingPathView: View {
     let path: RoutingPath
-    let exit: ExitObservationV2?
+    let exit: NodeExitReading
     var expanded = false
     @Environment(\.colorScheme) private var scheme
     @State private var width: CGFloat = 0
@@ -122,12 +122,12 @@ struct RoutingPathView: View {
                     }.clipped()
                 }
                 VStack(alignment: .leading) {
-                    Text(exit?.country_code.map { "出口 │ " + RoutingRegion.label($0) } ?? "出口").bold()
-                    Text(exit?.asn ?? exit?.exit_ip ?? "未确认").privacySensitive()
+                    Text(exit.country.map { "出口 │ " + RoutingRegion.label($0) } ?? "出口 │ 地区未确认").bold()
+                    Text(exit.current?.asn ?? exit.current?.exit_ip ?? exit.state.rawValue).privacySensitive()
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(palette.canvas)
                 .overlay(alignment: .top) {
-                    palette.series(RoutingRegion.series(exit?.country_code)).frame(height: 4).accessibilityHidden(true)
+                    palette.series(RoutingRegion.series(exit.country)).frame(height: 4).accessibilityHidden(true)
                 }
             }.font(InstrumentType.text(.caption))
             if expanded {
