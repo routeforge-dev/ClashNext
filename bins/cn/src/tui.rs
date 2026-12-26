@@ -315,9 +315,9 @@ mod imp {
     use super::terminal_ui::{column, query_tail, review_rows, rule_line, Palette, Sample};
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
-        block_on_cli, daily_window, dns_report, exit_state, format_age_ms,
-        format_bytes, format_rate, format_total, optional_count, share, sparkline, success_rate,
-        traffic_chart, Breakdown, LiveClient, UNSAMPLED as NA,
+        block_on_cli, daily_window, dns_report, format_age_ms, format_bytes, format_rate,
+        format_total, node_exit, optional_count, share, sparkline, success_rate,
+        traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -1117,19 +1117,53 @@ mod imp {
         frame.render_widget(Paragraph::new(lines).style(state.theme.panel), rect);
     }
 
-    fn verification(node: &Value, now: u64) -> Option<usize> {
-        let state = exit_state(node, now);
-        ["已核验", "已过期", "核验失败", "未核验"].iter().position(|&s| s == state)
+    fn push_node_exit(line: &mut Line<'static>, theme: &Theme, exit: &NodeExit<'_>, mismatch: Option<bool>) {
+        line.push_span(Span::styled(" ▪ ", theme.data[series::verification(exit.status)]));
+        line.push_span(exit.status);
+        if exit.status != "已核验" {
+            return;
+        }
+        if let Some(cc) = exit.country() {
+            line.push_span(Span::styled(" ■ ", theme.data[series::region(cc)]));
+        } else {
+            line.push_span(" │ ");
+        }
+        if mismatch == Some(true) {
+            line.push_span(Span::styled("! ", theme.data[series::ORANGE]));
+        }
+        line.push_span(exit.region_label(mismatch).into_owned());
+        if let Some(current) = &exit.current {
+            line.push_span(format!(" exit={}", current.ip));
+        }
     }
 
     fn exit_rows(state: &TuiState, selected: Option<&str>) -> Rows {
         let s = &state.snapshot;
         let mut counts = [0usize; 4];
         let mut unknown = 0;
+        let mut conflicts = 0;
+        let mut unconfirmed = 0;
+        let mut detail = None;
         for name in s.nodes.keys() {
-            match verification(&state.raw["nodes"][name.as_str()], s.sampled_unix_ms) {
+            let exit = node_exit(&state.raw["nodes"][name.as_str()], s.sampled_unix_ms);
+            let statuses = ["已核验", "已过期", "核验失败", "未核验"];
+            match statuses.iter().position(|&label| label == exit.status) {
                 Some(k) => counts[k] += 1,
                 None => unknown += 1,
+            }
+            let mismatch = exit.mismatch(name);
+            match mismatch {
+                Some(true) => conflicts += 1,
+                Some(false) => (),
+                None => unconfirmed += 1,
+            }
+            if selected == Some(name.as_str()) {
+                let mut line = Line::from(format!(" {name} │"));
+                push_node_exit(&mut line, &state.theme, &exit, mismatch);
+                if let Some(current) = &exit.current {
+                    line.push_span(format!(" @{}", current.observed));
+                }
+                detail = Some(line);
             }
         }
         let values = counts.map(|count| {
@@ -1148,19 +1182,23 @@ mod imp {
             Line::from(vec![marker("核验失败"), Span::raw(format!("核验失败 {} │", values[2])),
                 marker("未核验"), Span::raw(format!("未核验 {}", values[3]))]),
         ];
+        if !s.nodes.is_empty() {
+            let mut comparison = Line::default();
+            if conflicts > 0 {
+                comparison.push_span(Span::styled(" ! ", state.theme.data[series::ORANGE]));
+                comparison.push_span(format!("出口不符 {conflicts}"));
+            } else if unconfirmed == 0 {
+                comparison.push_span(" 出口不符 0");
+            } else {
+                comparison.push_span(" 出口对照");
+            }
+            comparison.push_span(format!(" │ 未确认 {unconfirmed}"));
+            lines.push(comparison);
+        }
         if unknown > 0 {
             lines.push(Line::from(format!(" 状态未采样 {unknown}")));
         }
-        if let Some(name) = selected {
-            if let Some(o) = s.nodes.get(name).and_then(|n| n.exit_observation.as_ref()) {
-                if !o.exit_ip.trim().is_empty() {
-                    lines.push(Line::from(format!(
-                        " {name} │ 最新核验 {} @{}",
-                        o.exit_ip, o.observed_unix_ms
-                    )));
-                }
-            }
-        }
+        lines.extend(detail);
         lines
     }
 
@@ -1812,7 +1850,7 @@ mod imp {
         let name_width = usize::from((rect.width.saturating_sub(3) / 3).clamp(6, 17));
         let now_ms = state.snapshot.sampled_unix_ms;
         let height = usize::from(rect.height.saturating_sub(1));
-        let stride = if rect.width < 55 { 3 } else { 2 };
+        let stride = if rect.width < 86 { 3 } else { 2 };
         let visible = (height / stride).max(1);
         let items: Vec<ListItem<'_>> = cands
             .iter()
@@ -1841,20 +1879,7 @@ mod imp {
                         .last_sample_unix_ms
                         .map(|ts| format_age_ms(now_ms.saturating_sub(ts)))
                         .unwrap_or_else(|| NA.into());
-                    let exit = n
-                        .exit_observation
-                        .as_ref()
-                        .map(|e| {
-                            format!(
-                                " exit={}{}",
-                                e.exit_ip,
-                                e.country_code
-                                    .as_deref()
-                                    .map(|c| format!("/{c}"))
-                                    .unwrap_or_default()
-                            )
-                        })
-                        .unwrap_or_default();
+                    let exit = node_exit(&state.raw["nodes"][member], now_ms);
                     let err = n
                         .last_error
                         .as_deref()
@@ -1867,18 +1892,12 @@ mod imp {
                     };
                     let success = success_rate(n.success_ewma_ppm);
                     let drops = optional_count(n.disconnect_count);
-                    let verified = exit_state(&state.raw["nodes"][member], now_ms);
-                    let mut metrics = Line::from(vec![
-                        Span::styled(" ▪ ", state.theme.data[series::verification(verified)]),
-                        Span::raw(format!("EWMA 成功率 {success} │ 掉线 {drops}")),
-                    ]);
-                    let cc = n.exit_observation.as_ref().and_then(|e| e.country_code.as_deref());
+                    let mut metrics = Line::from(format!("   EWMA 成功率 {success} │ 掉线 {drops}"));
                     if stride == 3 {
                         extra.push(metrics);
                         metrics = Line::default();
                     }
-                    metrics.push_span(Span::styled(" ▪ ", state.theme.data[cc.map_or(series::SLATE, series::region)]));
-                    metrics.push_span(format!("{verified}{exit}"));
+                    push_node_exit(&mut metrics, &state.theme, &exit, exit.mismatch(member));
                     extra.push(metrics);
                     format!("{} hs={hs} http={pr} ewma={ew} ok/fail={samples} age={age}{err}", n.protocol)
                 } else {
@@ -2683,6 +2702,62 @@ mod imp {
         }
 
         #[test]
+        fn plain_nodes_and_verification_panel_agree_without_reinterpreting_connection_history() {
+            use serde_json::json;
+            let name = "日本 01";
+            let mut snap = fixture_snapshot();
+            let mut node = snap.nodes.remove("s1").unwrap();
+            node.name = name.into();
+            snap.nodes.insert(name.into(), node);
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.now = name.into();
+            group.all[0] = name.into();
+            let mut raw = serde_json::to_value(snap).unwrap();
+            raw["connections"][0]["exit_observation"] = json!({
+                "exit_ip": "192.0.2.45", "country_code": "HK", "observed_unix_ms": 1
+            });
+            for (sample, failed, code, label, summary, current) in [
+                (10, Some(8), " fr ", "出口不符 FR", "出口不符 1", true),
+                (10, Some(11), " jp ", "出口匹配 JP", "出口不符 0", true),
+                (10, None, "XX", "地区未确认", "未确认 1", true),
+                (10, Some(9), "FR", "核验失败", "未确认 1", false),
+                (8, None, "FR", "未核验", "未确认 1", false),
+                (86_400_009, None, "FR", "已过期", "未确认 1", false),
+            ] {
+                raw["sampled_unix_ms"] = json!(sample);
+                raw["nodes"][name]["exit_failed_unix_ms"] = json!(failed);
+                raw["nodes"][name]["exit_observation"] = json!({
+                    "exit_ip": "192.0.2.8", "country_code": code, "observed_unix_ms": 9
+                });
+                let mut st = TuiState::new(Sample::try_from(raw.clone()).unwrap(), String::new());
+                st.theme = Theme::build(None);
+                let panel = exit_rows(&st, Some(name)).iter().map(line_text).collect::<String>();
+                assert!(panel.contains(label) && panel.contains(summary), "{panel}");
+                assert_eq!(panel.contains("192.0.2.8"), current);
+                if summary == "未确认 1" {
+                    assert!(!panel.contains("出口不符") && !panel.contains('■'));
+                }
+                for width in [55, 100] {
+                    let mut term = Terminal::new(TestBackend::new(width, 10)).unwrap();
+                    term.draw(|f| {
+                        let rect = f.area();
+                        render_nodes_pane(f, rect, &st);
+                    }).unwrap();
+                    let screen: String = term.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                    assert!(screen.replace(' ', "").contains(&label.replace(' ', "")), "{screen}");
+                    assert_eq!(screen.contains("192.0.2.8"), current);
+                    assert_eq!(screen.contains('!'), summary == "出口不符 1");
+                    if summary == "未确认 1" {
+                        assert!(!screen.contains('■') && !screen.contains("FR") && !screen.contains("XX"));
+                    }
+                }
+                let history = route_rows(&st.snapshot.connections[0], &st.theme)
+                    .iter().map(line_text).collect::<String>();
+                assert!(history.contains("连接时出口: 192.0.2.45 HK"));
+            }
+        }
+
+        #[test]
         fn live_distributions_have_a_shared_denominator_palette_and_unknown_exit_bucket() {
             use ratatui::style::Color;
             use serde_json::json;
@@ -2837,21 +2912,6 @@ mod imp {
             let gap_rows = hop_rows(&gap, &st.theme);
             assert_eq!(line_text(&gap_rows[1]).trim(), "第 2 跳首次无响应");
             assert!(body.contains("* * *") && body.contains("1.5ms"));
-            assert_eq!(verification(&json!({"exit_status":"verified"}), 8), Some(0));
-            assert_eq!(
-                verification(&json!({"exit_observation":{"expires_unix_ms":7}}), 8),
-                Some(1)
-            );
-            assert_eq!(verification(&json!({"exit_error":"timeout"}), 8), Some(2));
-            assert_eq!(verification(&json!({"last_error":"timeout"}), 8), Some(3));
-            assert_eq!(verification(&json!({"exit_failed_unix_ms":7}), 8), Some(2));
-            let measured = json!({"exit_observation":{"observed_unix_ms":7,"exit_ip":"192.0.2.1"}});
-            assert_eq!(verification(&measured, 86_400_007), Some(0));
-            assert_eq!(verification(&measured, 86_400_008), Some(1));
-            assert_eq!(
-                verification(&json!({"exit_observation":{"exit_ip":"192.0.2.1"}}), 8),
-                None
-            );
             st.update_snapshot(fixture_snapshot());
             assert_eq!(line_text(&path_rows(&st, None).1[0]), "未探测");
         }
