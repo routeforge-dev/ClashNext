@@ -205,82 +205,6 @@ pub(crate) mod terminal_ui {
         (levels[k / 36], levels[k / 6 % 6], levels[k % 6])
     }
 
-    // Indices into the product palette below, shared by both terminal renderers.
-    pub mod series {
-        pub const TEAL: usize = 0;
-        pub const STEEL: usize = 1;
-        pub const SAND: usize = 2;
-        pub const SLATE: usize = 3;
-        pub const MAGENTA: usize = 4;
-        pub const ORANGE: usize = 5;
-        pub const VIOLET: usize = 6;
-        pub const MINT: usize = 7;
-
-        pub fn region(cc: &str) -> usize {
-            match cc {
-                "TW" => TEAL,
-                "US" => STEEL,
-                "KR" => MAGENTA,
-                "HK" => ORANGE,
-                "JP" => VIOLET,
-                "SG" => MINT,
-                _ => SLATE,
-            }
-        }
-
-        pub fn policy(name: &str) -> usize {
-            match name {
-                "流媒体" => TEAL,
-                "节点选择" => STEEL,
-                "直连" | "DIRECT" => SAND,
-                "AI 服务" => MAGENTA,
-                "漏网之鱼" => ORANGE,
-                "自动选择" => VIOLET,
-                _ => SLATE,
-            }
-        }
-
-        pub fn breakdown(by: crate::live_cli::Breakdown, label: &str, country: Option<&str>) -> usize {
-            use crate::live_cli::Breakdown;
-            match by {
-                Breakdown::Policy => policy(label),
-                Breakdown::Node if label == "DIRECT" => SAND,
-                Breakdown::Node | Breakdown::Exit => country.map_or(SLATE, region),
-            }
-        }
-
-        pub fn protocol(name: &str) -> usize {
-            match name {
-                "ss" | "ss2022" | "shadowsocks" | "Shadowsocks 2022" => TEAL,
-                "trojan" | "Trojan" => STEEL,
-                "vless" | "vless-reality" | "VLESS Reality" => VIOLET,
-                "hy2" | "hysteria2" | "Hysteria2" => ORANGE,
-                _ => SLATE,
-            }
-        }
-
-        pub fn verification(label: &str) -> usize {
-            match label {
-                "已核验" => MINT,
-                "已过期" => SAND,
-                "核验失败" => ORANGE,
-                _ => SLATE,
-            }
-        }
-
-        pub fn path(class: &str) -> Option<usize> {
-            Some(match class {
-                "metro" | "城域网" => SAND,
-                "backbone" | "骨干网" => STEEL,
-                "premium" | "精品网" => TEAL,
-                "international" | "国际" => VIOLET,
-                "exit" | "出口" => ORANGE,
-                "entry" | "入口" => return None,
-                _ => SLATE,
-            })
-        }
-    }
-
     pub struct Palette<C> {
         pub paper: C,
         pub panel: C,
@@ -356,16 +280,16 @@ pub(crate) mod terminal_ui {
             } else {
                 command_title
             };
-            // Teal, steel, sand, slate, magenta, orange, violet, mint.
+            // cn_client::series order, shared with Linux and its tray.
             let data = if light {
                 [
-                    (26, 154, 159), (62, 123, 250), (168, 133, 64), (110, 122, 136),
-                    (210, 54, 122), (217, 112, 26), (132, 87, 240), (46, 158, 104),
+                    (26, 154, 159), (210, 54, 122), (217, 112, 26), (62, 123, 250),
+                    (46, 158, 104), (132, 87, 240), (168, 133, 64), (110, 122, 136),
                 ]
             } else {
                 [
-                    (46, 196, 201), (90, 140, 255), (201, 168, 106), (125, 138, 153),
-                    (230, 74, 140), (255, 138, 42), (155, 107, 255), (91, 214, 154),
+                    (46, 196, 201), (230, 74, 140), (255, 138, 42), (90, 140, 255),
+                    (91, 214, 154), (155, 107, 255), (201, 168, 106), (125, 138, 153),
                 ]
             };
             Self {
@@ -388,14 +312,14 @@ pub(crate) mod terminal_ui {
 
 #[cfg(not(target_os = "ios"))]
 mod imp {
-    use super::terminal_ui::{column, query_tail, review_rows, rule_line, series, Palette, Sample};
+    use super::terminal_ui::{column, query_tail, review_rows, rule_line, Palette, Sample};
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, exit_state, format_age_ms,
         format_bytes, format_rate, format_total, optional_count, share, sparkline, success_rate,
         traffic_chart, Breakdown, LiveClient, UNSAMPLED as NA,
     };
-    use cn_client::{ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
+    use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
     use crossterm::{
         cursor::{Hide, Show},
         event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -1161,15 +1085,7 @@ mod imp {
         frame.render_widget(Paragraph::new(command).style(state.theme.command), bar);
         let rect = Rect::new(rect.x, rect.y + 1, rect.width, rect.height.saturating_sub(1));
         let (tcp, udp) = protocol_counts(s);
-        let available = if s.nodes.is_empty() {
-            NA.to_owned()
-        } else {
-            s.nodes
-                .values()
-                .filter(|node| node.healthy)
-                .count()
-                .to_string()
-        };
+        let available = s.available_nodes().map_or_else(|| NA.to_owned(), |n| n.to_string());
         let theme = &state.theme;
         let mut counts = Line::from(vec![
             Span::styled(" 规则", theme.title(TitleInk::Rules)),
@@ -1543,7 +1459,7 @@ mod imp {
         let parts = by.rows(d);
         let mut legend = Vec::with_capacity(parts.len());
         for &(name, bytes, cc) in &parts {
-            let style = state.theme.data[series::breakdown(by, name, cc)];
+            let style = state.theme.data[by.series(name, cc)];
             legend.push(Line::from(vec![
                 Span::styled(" ▪ ", style),
                 Span::raw(format!("{:>6}  {:>10}  {name}", share(bytes, total), format_total(bytes))),
@@ -1551,7 +1467,7 @@ mod imp {
         }
         if show_ring {
             ring(&mut legend, total, parts.iter().map(|&(name, n, cc)| {
-                (n, state.theme.data[series::breakdown(by, name, cc)], by == Breakdown::Exit && cc.is_none())
+                (n, state.theme.data[by.series(name, cc)], by == Breakdown::Exit && cc.is_none())
             }));
         }
         rows.extend(legend);
@@ -1627,7 +1543,7 @@ mod imp {
             .map(|(i, c)| {
                 let mark = if i == state.conn_idx { '>' } else { ' ' };
                 let label = format!("{mark} #{} {}:{}  {}", c.id, c.host, c.destination_port, c.network);
-                let color = c.chains.last().map_or(series::SLATE, |name| series::policy(name));
+                let color = series::route(&c.chains);
                 let selected = i == state.conn_idx;
                 let style = if selected { state.theme.selected } else { Style::default() };
                 let rate = if selected { style } else { state.theme.title(TitleInk::DOWNLOAD) };
@@ -2033,7 +1949,7 @@ mod imp {
                 } else {
                     Style::default()
                 };
-                let color = c.chains.last().map_or(series::SLATE, |name| series::policy(name));
+                let color = series::route(&c.chains);
                 ListItem::new(Line::from(vec![Span::styled("▪ ", state.theme.data[color]),
                     Span::styled(column(&line, rect.width.saturating_sub(2).into()), style)]))
             })
@@ -2635,6 +2551,28 @@ mod imp {
 
         fn line_text(l: &Line<'_>) -> String {
             l.spans.iter().map(|s| s.content.as_ref()).collect()
+        }
+
+        #[test]
+        fn availability_counts_observed_nodes_without_promoting_an_untested_peer() {
+            let mut s = fixture_snapshot();
+            let mut pending = s.nodes["s1"].clone();
+            pending.name = "s2".into();
+            pending.success_count = 0;
+            pending.active_connections = 0;
+            pending.last_rtt_ms = None;
+            pending.ewma_rtt_ms = None;
+            pending.probe_rtt_ms = None;
+            s.nodes.insert(pending.name.clone(), pending);
+            assert_eq!(s.available_nodes(), Some(1));
+            let first = s.nodes.get_mut("s1").unwrap();
+            first.healthy = false;
+            first.failure_count = 1;
+            assert_eq!(s.available_nodes(), Some(0));
+            s.nodes.remove("s1");
+            assert_eq!(s.available_nodes(), None);
+            s.nodes.clear();
+            assert_eq!(s.available_nodes(), None);
         }
 
         #[test]

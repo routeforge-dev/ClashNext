@@ -586,10 +586,35 @@ rules:
                         assert traffic.wait_exit() == 0
                     finally:
                         traffic.close()
+                    for args, end, labels in [
+                        (["nodes"], "s2-bravo", {"NODE": "nodes", "PROTO": "policy", "HEALTH": "nodes", "LAST_ERR": "diagnostics"}),
+                        (["trace", "peak.corp.test"], "Final Action:", {"Route Trace": "trace", "DNS Step:": "dns", "Rule Step:": "rules"}),
+                    ]:
+                        table = spawn_pty([cn, *args, "--control", ctrl_addr], cols=200, colors=colors)
+                        try:
+                            screen = wait_screen(table, end, cols=200)
+                            assert table.wait_exit() == 0
+                            check_ink(screen, expected, labels)
+                            if args[0] == "nodes":
+                                # Both full names (one wide) and the Chinese health label must
+                                # leave the protocol, health and handshake columns aligned.
+                                label_cell(screen, first_name)
+                                for header, value in [("PROTO", "socks5"), ("HEALTH", "未采样"), ("HS_RTT", "-")]:
+                                    col = screen.display[0].index(header)
+                                    for y in (1, 2):
+                                        rest = "".join(screen.buffer[y][x].data for x in range(col, screen.columns))
+                                        assert rest.startswith(value + " "), (header, y, rest)
+                            else:
+                                label_cell(screen, "socks5, 未采样")
+                            if expected in ("e5df19", "d6d119"):
+                                capture(args[0] + "-" + expected, table, screen)
+                        finally:
+                            table.close()
                 empty = spawn_pty([cn, "tui", "--control", ctrl_addr], colors=colors)
                 try:
                     screen = wait_screen(empty, "网络路径")
                     label_cell(screen, "No matching connection")
+                    label_cell(screen, "节点 可用/总 未采样/2")
                     check_ink(screen, expected, {
                         "实时连接": "requests", "今日按策略": "policy", "路由说明": "trace",
                         "出口核验": "trace", "网络路径": "trace", "节点 可用/总": "nodes",
@@ -617,13 +642,14 @@ rules:
                     empty.close()
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
                 try:
-                    screen = wait_screen(cui_cancel, "… 未采样", cols=114)
+                    screen = wait_screen(cui_cancel, "[socks5] 未采样 hs=", cols=114)
                     check_ink(screen, expected, {
                         "[NODES]": "nodes", "// GROUPS": "policy", "握手 RTT": "nodes", "出口": "trace",
                     }, graphite=True)
                     heading = next(y for y, line in enumerate(screen.display) if "握手 RTT" in line)
                     focus = next(y for y, line in enumerate(screen.display) if "> [ACTIVE]" in line)
                     assert first_name in "\n".join(screen.display)
+                    assert not any("[socks5] UP" in line or "[socks5] DOWN" in line for line in screen.display)
                     hs = next(x for x in range(screen.columns) if screen.buffer[heading][x].data == "握")
                     cells = screen.buffer[focus]
                     assert cells[hs - 1].data == " " and cells[hs].data == "未", screen.display[focus]
@@ -695,7 +721,9 @@ rules:
                 try:
                     wait_screen(tui_sess, "实时连接")
                     wait_screen(tui_sess, "今日流量 ↑")
-                    capture("tui-home", tui_sess, wait_screen(tui_sess, "今日按策略"))
+                    screen = wait_screen(tui_sess, "今日按策略")
+                    label_cell(screen, "节点 可用/总 2/2")
+                    capture("tui-home", tui_sess, screen)
                     snapshot = control_call(ctrl_port, {"op": "snapshot"})
                     if len(snapshot["traffic"]["daily"]["days"]) == 1:
                         wait_screen(tui_sess, "流媒体")
@@ -707,7 +735,7 @@ rules:
                             def series_colors(glyph):
                                 return {screen.buffer[y][x].fg for y in range(5, 13)
                                         for x in range(60, 120) if screen.buffer[y][x].data == glyph}
-                            assert series_colors("█") == {"1a9a9f", "6e7a88"}, screen.display
+                            assert series_colors("█") == {"1a9a9f", "3e7bfa"}, screen.display
                             assert series_colors("▪") == series_colors("█"), screen.display
                     tui_sess.send(b"v")
                     screen = wait_screen(tui_sess, "今日每小时 │ 上传+下载")

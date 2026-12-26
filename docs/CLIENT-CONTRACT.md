@@ -399,6 +399,7 @@ Returned by `ProxyRuntime::snapshot_v2(tun_active)`, `GET /v2/snapshot`, `--cont
 - `counts`: `{ "active_connections", "total_connections", "direct_connections", "proxied_connections", "rejected_connections" }`.
 - `group_order` & `groups`: ordered group names (including `GLOBAL`) mapped to `{ "name", "kind", "now", "all", "url" }`.
 - `nodes`: map of outbound proxy nodes with `"protocol"`, `"udp"`, `"dialer_proxy"`, `"active_connections"`, `"success_count"`, `"failure_count"`, `"healthy"`, `"last_error"`, `"last_sample_unix_ms"`, and the **4 locally measurable node metrics**:
+  - Interpret `healthy` as routing eligibility, initially true. Report measured availability only after `probe_rtt_ms` or `last_rtt_ms` is present (including zero), or a success or failure count is nonzero. A handshake, exit check or `last_sample_unix_ms` alone is not a result. With no observed nodes show “未采样”; otherwise count observed healthy nodes against the entire configured inventory. A successful active probe alone does not supply passive success or disconnect statistics.
   1. `handshake_rtt_ms`: outbound transport/TLS handshake RTT (`Option<u64>`).
   2. `probe_rtt_ms`: active end-to-end HTTP(S) probe RTT (`Option<u64>`).
   3. `ewma_rtt_ms` (plus `last_rtt_ms`): passive/active EWMA latency (`Option<u64>`).
@@ -456,7 +457,7 @@ Shared by `cn_client::trace_offline_with_assets` (`origin = "offline_profile"`, 
 - `dns_step`: `{ "status", "recovered_domain", "mapped_fake_ip", "resolved_ip" }`. Live target traces inspect the Fake-IP pool via side-effect-free peek helpers without allocating new Fake-IP entries; tracing by `--id <CONN_ID>` reconstructs the exact observed session route.
 - `rule_step`: `{ "status": "matched" | "needs_address" | "no_match" | "bypassed_by_mode", "rule_index", "kind", "target" }`.
 - `group_hops`: ordered `[{ "group", "kind", "selected" }]` hops from initial group target to leaf outbound.
-- `outbound_chain`: ordered `dialer_proxy` hops from entry proxy to exit proxy (`[{ "node", "protocol", "healthy", "rtt_ms", "ewma_rtt_ms" }]`, zero credentials).
+- `outbound_chain`: ordered `dialer_proxy` hops from entry proxy to exit proxy (`[{ "node", "protocol", "healthy", "rtt_ms", "ewma_rtt_ms" }]`, zero credentials). Hop `healthy` is nullable: `null` for offline or unmeasured hops, `true` or `false` only after a connection outcome or a probe. Looking up a route is not a measurement.
 - `final_action`: `"direct" | "reject" | "reject_drop" | "proxy" | null`.
 
 ### 5.3 Static Profile Diff (`ProfileDiffV2`, `origin = "offline_profile"`)
