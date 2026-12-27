@@ -75,7 +75,7 @@ pub(super) fn top() -> Task<Message> {
     scrollable::snap_to(scrollable::Id::new("dashboard-body"), scrollable::RelativeOffset::START)
 }
 
-fn display(value: impl Into<std::borrow::Cow<'static, str>>, size: u16) -> iced::widget::Text<'static> {
+fn display<'a>(value: impl Into<Cow<'a, str>>, size: u16) -> iced::widget::Text<'a> {
     figure(value).size(size)
 }
 
@@ -163,7 +163,7 @@ pub(super) fn live_tag(c: &ConnectionSnapshotV2) -> Element<'_, Message> {
     tags.into()
 }
 
-fn mismatch_chip() -> Element<'static, Message> {
+fn mismatch_chip<'a>() -> Element<'a, Message> {
     row![swatch(series::ORANGE), status_chip("出口不符", true)].spacing(4).align_y(Center).into()
 }
 

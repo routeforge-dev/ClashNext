@@ -438,6 +438,6 @@ impl Program<Message> for Hatch {
     }
 }
 
-pub(super) fn hatch() -> Element<'static, Message> {
+pub(super) fn hatch<'a>() -> Element<'a, Message> {
     Canvas::new(Hatch).width(Length::Fill).height(14).into()
 }
