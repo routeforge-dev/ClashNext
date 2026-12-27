@@ -261,10 +261,11 @@ struct ProfileSyncPlane: View {
                         Text("S3").tag("s3")
                     }.pickerStyle(.segmented)
                     TextField(request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址", text: $request.endpoint)
+                        .font(.body.monospaced())
                     if request.provider == "s3" {
-                        TextField("区域", text: $request.region)
-                        TextField("存储桶", text: $request.bucket)
-                        TextField("对象键", text: $request.key)
+                        TextField("区域", text: $request.region).font(.body.monospaced())
+                        TextField("存储桶", text: $request.bucket).font(.body.monospaced())
+                        TextField("对象键", text: $request.key).font(.body.monospaced())
                         Toggle("路径式寻址", isOn: $request.path_style).toggleStyle(InstrumentToggleStyle())
                     }
                     SecureField(request.provider == "s3" ? "Access Key ID" : "用户名", text: $request.username)

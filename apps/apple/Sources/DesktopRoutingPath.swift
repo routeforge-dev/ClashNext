@@ -123,7 +123,8 @@ struct RoutingPathView: View {
                 }
                 VStack(alignment: .leading) {
                     Text(exit.country.map { "出口 │ " + RoutingRegion.label($0) } ?? "出口 │ 地区未确认").bold()
-                    Text(exit.current?.asn ?? exit.current?.exit_ip ?? exit.state.rawValue).privacySensitive()
+                    Text(exit.current?.asn ?? exit.current?.exit_ip ?? exit.state.rawValue)
+                        .font(exit.current == nil ? InstrumentType.text(.caption) : .caption.monospaced()).privacySensitive()
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(palette.canvas)
                 .overlay(alignment: .top) {
@@ -149,19 +150,20 @@ struct RoutingPathView: View {
                     GridRow { Text("跳"); Text("地址"); Text("ASN"); Text("网络"); Text("类型"); Text("RTT") }.fontWeight(.bold)
                     ForEach(path.details, id: \.ttl) { hop in
                         GridRow {
-                            Text(String(hop.ttl))
-                            Text(hop.addr ?? "* * *").privacySensitive()
-                            Text(hop.asn.map { "AS\($0)" } ?? "—")
+                            Text(String(hop.ttl)).instrumentReading(.caption)
+                            Text(hop.addr ?? "* * *").font(.caption.monospaced()).privacySensitive()
+                            Text(hop.asn.map { "AS\($0)" } ?? "—").instrumentReading(.caption)
                             Text(hop.name ?? "—")
                             Text(hop.addr == nil ? "无响应" : network(hop.class).0)
-                            Text(latency(hop))
+                            Text(latency(hop)).instrumentReading(.caption)
                         }
                     }
                 }
             } else {
                 ForEach(path.details, id: \.ttl) { hop in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(hop.ttl) │ \(hop.addr ?? "* * *") │ \(latency(hop))").privacySensitive()
+                        (Text("\(hop.ttl) │ ") + Text(verbatim: hop.addr ?? "* * *").font(.caption.monospaced())
+                            + Text(" │ \(latency(hop))")).instrumentReading(.caption).privacySensitive()
                         Text("\(hop.asn.map { "AS\($0)" } ?? "—") │ \(hop.name ?? "—") │ \(hop.addr == nil ? "无响应" : network(hop.class).0)")
                     }
                     InstrumentRule()

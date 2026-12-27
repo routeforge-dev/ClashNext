@@ -370,10 +370,10 @@ struct RoutingRow<Actions: View>: View {
                 VStack(alignment: .leading, spacing: 8) {
                     title
                     if let node {
-                        LabeledContent("握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
-                        LabeledContent("端到端 RTT", value: node.routingRTT)
+                        LabeledContent("握手 RTT") { Text(node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样").instrumentReading(.subheadline) }
+                        LabeledContent("端到端 RTT") { Text(node.routingRTT).instrumentReading(.subheadline) }
                         LabeledContent("成功率 EWMA") { RoutingSuccess(node: node) }
-                        LabeledContent("掉线次数", value: node.routingDisconnects)
+                        LabeledContent("掉线次数") { Text(node.routingDisconnects).instrumentReading(.subheadline) }
                         LabeledContent("观测出口") { RoutingExit(node: node, sampledAt: sampledAt) }
                     }
                     actions()
@@ -385,7 +385,7 @@ struct RoutingRow<Actions: View>: View {
                         .frame(width: 84, alignment: .trailing)
                     Group { if let node { RoutingSuccess(node: node) } else { Text("—") } }
                         .frame(width: 118, alignment: .leading)
-                    Text(node?.routingDisconnects ?? "—").font(InstrumentType.text(.caption).monospacedDigit())
+                    Text(node?.routingDisconnects ?? "—").instrumentReading(.caption)
                         .multilineTextAlignment(.trailing).frame(width: 66, alignment: .trailing)
                         .accessibilityLabel("掉线次数 \(node?.routingDisconnects ?? "—")")
                     Group { if let node { RoutingExit(node: node, sampledAt: sampledAt) } else { Text("—") } }

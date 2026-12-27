@@ -166,7 +166,7 @@ private struct RoutingRequests: View {
                             details(row)
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: row.displayDestination).font(InstrumentType.text(.subheadline).bold())
+                                Text(verbatim: row.displayDestination).font(.subheadline.monospaced().bold())
                                 Text("\(row.network.uppercased()) │ \(routingDate(row.started_unix_ms))").font(InstrumentType.text(.caption))
                             }
                         }
@@ -187,8 +187,10 @@ private struct RoutingRequests: View {
     // group selections or identify anonymous summaries using connection IDs.
     private func details(_ row: ConnectionSnapshotV2) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("连接号", value: String(row.id))
-            LabeledContent("命中规则", value: row.rule.isEmpty ? "未采样" : row.rule)
+            LabeledContent("连接号") { Text(String(row.id)).instrumentReading(.subheadline) }
+            LabeledContent("命中规则") {
+                if row.rule.isEmpty { Text("未采样") } else { Text(verbatim: row.rule).font(.subheadline.monospaced()) }
+            }
             LabeledContent("DNS", value: row.dns_status ?? "未采样")
             LabeledContent("请求时链路") { RoutingSwatch(connection: row) }
             LabeledContent("选中节点", value: row.selected_node ?? "未采样")
@@ -197,12 +199,14 @@ private struct RoutingRequests: View {
                 LabeledContent("回退原因", value: reason == "candidate_failed" ? "候选节点连接失败" : "原因未确认")
             }
             if let exit = row.exit_observation {
-                LabeledContent("请求时出口", value: exit.exit_ip)
+                LabeledContent("请求时出口") { Text(verbatim: exit.exit_ip).font(.subheadline.monospaced()) }
                 LabeledContent("实测地区", value: RoutingRegion.label(exit.country_code?.uppercased()))
                 LabeledContent("ASN", value: exit.asn ?? "未采样")
                 LabeledContent("核验时间", value: routingDate(exit.observed_unix_ms))
             } else { LabeledContent("请求时出口", value: "未确认") }
-            LabeledContent("上传 / 下载", value: "\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.bytes(row.download))")
+            LabeledContent("上传 / 下载") {
+                Text("\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.bytes(row.download))").instrumentReading(.subheadline)
+            }
             Button("追踪此连接") {
                 dismiss()
                 Task {
@@ -224,7 +228,7 @@ private struct RoutingExplanation: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("测试一个域名").font(InstrumentType.text(.subheadline).bold())
             HStack(spacing: 10) {
-                TextField("域名或 IP 地址", text: $target).instrumentField().autocorrectionDisabled()
+                TextField("域名或 IP 地址", text: $target).font(.body.monospaced()).instrumentField().autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
@@ -248,13 +252,13 @@ private struct RoutingExplanation: View {
                         }
                         ForEach(trace.outbound_chain) { hop in
                             LabeledContent("节点", value: "\(hop.node) │ \(hop.protocolName)")
-                            if let rtt = hop.rtt_ms { LabeledContent("延迟", value: InstrumentFormat.rtt(rtt)) }
-                            if let ewma = hop.ewma_rtt_ms { LabeledContent("EWMA 延迟", value: InstrumentFormat.rtt(ewma)) }
+                            if let rtt = hop.rtt_ms { LabeledContent("延迟") { Text(InstrumentFormat.rtt(rtt)).instrumentReading(.subheadline) } }
+                            if let ewma = hop.ewma_rtt_ms { LabeledContent("EWMA 延迟") { Text(InstrumentFormat.rtt(ewma)).instrumentReading(.subheadline) } }
                         }
                         if trace.isLiveObserved, let leaf = trace.outbound_chain.last, let snapshot = store.snapshot,
                            let node = snapshot.nodes[leaf.node] {
                             LabeledContent("成功率 EWMA") { RoutingSuccess(node: node) }
-                            LabeledContent("掉线次数", value: node.routingDisconnects)
+                            LabeledContent("掉线次数") { Text(node.routingDisconnects).instrumentReading(.subheadline) }
                             LabeledContent("当前观测出口") { RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms) }
                             if snapshot.capabilities?.path_probe == true, let path = node.path {
                                 RoutingPathView(path: path, exit: NodeExitReading(node, at: snapshot.sampled_unix_ms))
@@ -422,7 +426,7 @@ private struct RoutingRuleRecords: View {
                 if page.total > ProfileInspector.FieldPage.size {
                     InstrumentActionRow {
                         Button("上一页") { offset -= ProfileInspector.FieldPage.size }.disabled(offset == 0)
-                        Text("\(offset + 1)–\(offset + page.records.count) / \(page.total)").monospacedDigit()
+                        Text("\(offset + 1)–\(offset + page.records.count) / \(page.total)").instrumentReading()
                         Button("下一页") { if let next = page.next { offset = next } }.disabled(page.next == nil)
                     }.buttonStyle(InstrumentButtonStyle())
                 }
@@ -474,16 +478,17 @@ private struct RoutingRuleRecords: View {
                                 .padding(.horizontal, 8).padding(.vertical, 3).background(palette.command)
                                 .foregroundStyle(InstrumentPalette.commandInk).clipShape(InstrumentCut())
                                 .overlay(InstrumentCut().stroke(InstrumentPalette.commandInk.opacity(0.78), lineWidth: 1))
-                            Text(verbatim: rule.kind).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
+                            Text(verbatim: rule.kind).font(.caption.monospaced()).foregroundStyle(palette.inkSecondary)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: rule.name)
+                                .font(rule.category == .custom ? .body.monospaced() : InstrumentType.text(.body))
                             if let policy = rule.policy { RoutingSwatch(name: policy).font(InstrumentType.text(.subheadline).bold()) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         VStack(alignment: .trailing, spacing: 3) {
                             if canCompare, let hits {
                                 let count = hits.counts[String(rule.id)] ?? 0
-                                Text("命中 \(count)").font(InstrumentType.text(.caption).monospacedDigit())
+                                Text("命中 \(count)").instrumentReading(.caption)
                                 RoutingHitBar(value: count, maximum: maximum, color: palette.inkSecondary, height: 3).frame(width: 54)
                                 if count > 0 {
                                     Button("查看请求") { open(rule.id) }

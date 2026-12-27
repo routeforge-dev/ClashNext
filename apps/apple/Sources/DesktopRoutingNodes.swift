@@ -145,7 +145,7 @@ struct RoutingExit: View {
         let state = exit.state
         VStack(alignment: .leading, spacing: 4) {
             if let observation = exit.current {
-                Text(verbatim: observation.exit_ip).monospacedDigit().privacySensitive()
+                Text(verbatim: observation.exit_ip).font(.caption.monospaced()).privacySensitive()
                 HStack(spacing: 5) {
                     palette.series(RoutingRegion.series(exit.country)).frame(width: 7, height: 7).accessibilityHidden(true)
                     Text(exit.country.map { RoutingRegion.label($0) } ?? "地区未确认")
@@ -298,11 +298,11 @@ private struct RoutingReadout: View {
             VStack(spacing: 3) {
                 if let source = store.routingSource { LabeledContent("配置", value: source).privacySensitive() }
                 LabeledContent("可用性", value: node.routingHealthLabel)
-                LabeledContent("握手 RTT", value: node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")
-                LabeledContent("端到端 RTT", value: node.routingRTT)
+                LabeledContent("握手 RTT") { Text(node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样").instrumentReading(.subheadline) }
+                LabeledContent("端到端 RTT") { Text(node.routingRTT).instrumentReading(.subheadline) }
                 LabeledContent("成功率 EWMA") { RoutingSuccess(node: node) }
-                LabeledContent("掉线次数", value: node.routingDisconnects)
-                LabeledContent("EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                LabeledContent("掉线次数") { Text(node.routingDisconnects).instrumentReading(.subheadline) }
+                LabeledContent("EWMA 延迟") { Text(node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样").instrumentReading(.subheadline) }
                 LabeledContent("出口", value: node.verification(at: snapshot.sampled_unix_ms).rawValue)
             }.labeledContentStyle(RoutingValueStyle(palette: palette))
             RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms)
@@ -392,10 +392,10 @@ struct RoutingNodeDetail: View {
                         LabeledContent("上次成功探测", value: snapshot.routingProbeTime(for: name))
                         if let via = node.dialer_proxy { LabeledContent("经由", value: via) }
                         heading("02  连接统计")
-                        LabeledContent("活跃连接", value: String(node.active_connections))
-                        LabeledContent("EWMA 延迟", value: node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样")
+                        LabeledContent("活跃连接") { Text(String(node.active_connections)).instrumentReading() }
+                        LabeledContent("EWMA 延迟") { Text(node.ewma_rtt_ms.map { "\($0) ms" } ?? "未采样").instrumentReading() }
                         if node.hasConnectionSamples {
-                            LabeledContent("成功 / 失败", value: "\(node.success_count) / \(node.failure_count)")
+                            LabeledContent("成功 / 失败") { Text("\(node.success_count) / \(node.failure_count)").instrumentReading() }
                         } else { LabeledContent("成功 / 失败", value: "未采样") }
                         LabeledContent("上次采样", value: node.last_sample_unix_ms.map(routingDate) ?? "未采样")
                         heading("03  最近错误")

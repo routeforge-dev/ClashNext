@@ -307,7 +307,7 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .tun: "增强模式（系统 VPN）"
+        case .tun: "增强模式"
         case .localPort: "仅本地端口"
         #if os(macOS) && CN_MACOS_DIRECT
         case .systemProxy: "系统代理"
@@ -315,10 +315,12 @@ enum TakeoverMethod: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    var setupTitle: String { self == .tun ? "增强模式（系统 VPN）" : title }
+
     var scope: String {
         switch self {
         case .tun: "范围：整台设备的流量都经过 ClashNext。"
-        case .localPort: "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台电脑。"
+        case .localPort: "范围：只有手动指向 127.0.0.1 端口的应用，不接管整台设备。"
         #if os(macOS) && CN_MACOS_DIRECT
         case .systemProxy: "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
         #endif
@@ -713,7 +715,7 @@ final class ClashNextStore {
     }
     var savedModeLabel: String {
         guard let savedSettings else { return "不可用" }
-        return savedSettings.fields.routingMode?.uppercased() ?? "跟随订阅"
+        return savedSettings.fields.routingMode.map(RoutingModeOption.displayName(for:)) ?? "跟随订阅"
     }
     private(set) var settingsFeedback = ""
     private(set) var modeFeedback = ""

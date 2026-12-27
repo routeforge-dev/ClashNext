@@ -166,7 +166,7 @@ private struct PortableGroup: View {
                     VStack(alignment: .trailing, spacing: 3) {
                         Text(group.now).font(InstrumentType.text(.subheadline).bold())
                         Text(current?.probe_rtt_ms.map { "\($0) ms" } ?? (group.now == "DIRECT" ? "直连" : "未采样"))
-                            .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                            .instrumentReading(.caption).foregroundStyle(.secondary)
                     }
                     Image(systemName: visible ? "minus" : "plus").font(.footnote.bold())
                 }.frame(minWidth: 44, minHeight: 44)
@@ -214,12 +214,12 @@ struct PortableNodeMetrics: View {
 
     var body: some View {
         InstrumentActionRow {
-            Text("可用性：\(node.routingHealthLabel)")
+            Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
             Text("握手 RTT \(node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")")
             Text("端到端 RTT \(node.routingRTT)")
             Text("成功率 EWMA \(node.portableSuccess)")
             Text("掉线 \(node.disconnect_count.map { "\($0) 次" } ?? "未采样")")
-        }.font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+        }.instrumentReading(.caption).foregroundStyle(.secondary)
         if snapshot.capabilities?.path_probe == true, let path = node.path {
             Text("路径  \(path.summary)").font(InstrumentType.text(.caption))
             if let ttl = path.silent_tail_from { Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(InstrumentType.text(.caption)) }
@@ -251,11 +251,11 @@ private struct PortableMember: View {
                     Text(name).font(InstrumentType.text(.footnote).bold()).multilineTextAlignment(.trailing)
                     if let node {
                         if node.name != name { Text("› \(node.name)").font(InstrumentType.text(.caption2)) }
-                        Text("EWMA \(node.portableSuccess)").font(InstrumentType.text(.caption2)).foregroundStyle(palette.inkSecondary)
+                        Text("EWMA \(node.portableSuccess)").instrumentReading(.caption2).foregroundStyle(palette.inkSecondary)
                         Text(node.routingHealthLabel).font(InstrumentType.text(.caption))
                             .accessibilityLabel("可用性：\(node.routingHealthLabel)")
                     }
-                    Text(result).font(InstrumentType.text(.headline).bold()).monospacedDigit()
+                    Text(result).instrumentReading(.headline, weight: 700)
                         .accessibilityLabel(node == nil ? result : "端到端 RTT：\(result)")
                 }.padding(6).padding(.top, 16)
             }
@@ -299,8 +299,8 @@ private struct PortableMember: View {
                         RoutingProtocol(node: node)
                         if node.udp { Text("支持 UDP") }
                         if let via = node.dialer_proxy { Text("经由 \(via)") }
-                        Text("活跃 \(node.active_connections)")
-                        if node.hasConnectionSamples { Text("成功 \(node.success_count) / 失败 \(node.failure_count)") }
+                        Text("活跃 \(node.active_connections)").instrumentReading(.caption)
+                        if node.hasConnectionSamples { Text("成功 \(node.success_count) / 失败 \(node.failure_count)").instrumentReading(.caption) }
                     }.font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     PortableNodeMetrics(node: node, snapshot: snapshot)
                 } else { Text(result).font(InstrumentType.text(.caption)) }
@@ -372,12 +372,12 @@ private struct PortableRules: View {
 
     @ViewBuilder private func rule(_ index: Int, name: String?, comparable: Bool) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(verbatim: "No.\(index + 1)").font(InstrumentType.text(.caption).bold().monospacedDigit())
-            if let name { Text(verbatim: name).font(InstrumentType.text(.subheadline)).textSelection(.enabled) }
+            Text(verbatim: "No.\(index + 1)").instrumentReading(.caption, weight: 700)
+            if let name { Text(verbatim: name).font(.subheadline.monospaced()).textSelection(.enabled) }
         }
         InstrumentActionRow {
             if comparable, let hits = store.snapshot?.rule_hits {
-                Text("当前规则集命中 \(hits[String(index), default: 0]) 次").font(InstrumentType.text(.caption).monospacedDigit())
+                Text("当前规则集命中 \(hits[String(index), default: 0]) 次").instrumentReading(.caption)
             } else { Text("命中 未采样").font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
             if comparable {
                 Button("查看请求") { requests(index) }

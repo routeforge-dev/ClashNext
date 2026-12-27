@@ -153,18 +153,7 @@ struct DesktopOverview: View {
     private var header: some View {
         let layout = single ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
         return layout {
-            VStack(alignment: .leading, spacing: -6) {
-                Text("工业")
-                Text("控制台").foregroundStyle(palette.canvas)
-                    .background {
-                        // 1.4 pt text stroke; keep real text for accessibility.
-                        ForEach(0..<8, id: \.self) { i in
-                            let a = Double(i) * .pi / 4
-                            Text("控制台").foregroundStyle(palette.inkPrimary).offset(x: 0.85 * cos(a), y: 0.85 * sin(a))
-                        }
-                    }
-            }.font(.system(size: 44, weight: .black)).fixedSize()
-                .accessibilityElement(children: .combine).accessibilityLabel("工业控制台").accessibilityAddTraits(.isHeader)
+            InstrumentWordmark(solid: "工业", hollow: "控制台", size: 44)
             if !single { Spacer(minLength: 0) }
             InstrumentActionRow {
                 rate(upload: true, store.snapshot?.traffic.up_bps)
@@ -261,7 +250,8 @@ struct DesktopOverview: View {
                     .tint(palette.inkPrimary).foregroundStyle(palette.inkPrimary).fixedSize()
                 if store.isLocalRuntimeRunning {
                     let endpoint = "127.0.0.1:\(store.localProxyPort)"
-                    Text(endpoint).accessibilityLabel("LISTENING " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
+                    Text(endpoint).font(.system(size: 13, design: .monospaced))
+                        .accessibilityLabel("LISTENING " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
                 }
             }
             if store.currentProfile == nil && store.connectionPhase == .off {
@@ -315,7 +305,7 @@ struct DesktopOverview: View {
                         Button { highlighted = highlighted == item.id ? nil : item.id } label: {
                             HStack(spacing: 4) {
                                 Rectangle().fill(palette.series(DailyBreakdown.color(item.id, region: true))).frame(width: 10, height: 10)
-                                Text(RoutingRegion.label(item.id)); Text(item.percent).bold()
+                                Text(RoutingRegion.label(item.id)); Text(item.percent).font(InstrumentPalette.saira(13, width: 112)).monospacedDigit()
                             }.font(InstrumentType.fixed(13)).foregroundStyle(palette.inkPrimary)
                         }.buttonStyle(.plain).accessibilityLabel("\(item.id) \(item.amount) \(item.percent)")
                             .accessibilityAddTraits(highlighted == item.id ? .isSelected : [])
@@ -382,7 +372,8 @@ struct DesktopOverview: View {
                     InstrumentRule(); LabeledContent { Text(group.now) } label: { RoutingSwatch(name: group.name) }
                 }
             } else { InstrumentEmpty(message: "连接后显示当前策略组选择。") }
-            Text("MODE: \(store.activeMode?.upperLabel ?? "—")").accessibilityIdentifier("active-mode-readout")
+            Text("MODE: \(store.activeMode?.upperLabel ?? "—")").instrumentReading()
+                .accessibilityLabel("当前模式 / \(store.activeMode?.title ?? "—")").accessibilityIdentifier("active-mode-readout")
             Text("已保存 / " + store.savedModeLabel).accessibilityIdentifier("saved-mode-readout")
         }
     }
@@ -395,7 +386,7 @@ struct DesktopOverview: View {
             InstrumentRule()
             HStack {
                 VStack(alignment: .leading) {
-                    Text(c.displayDestination).bold().privacySensitive()
+                    Text(verbatim: c.displayDestination).font(.body.monospaced().bold()).privacySensitive()
                     Text("\(c.network) │ \(c.rule) │ \(c.routingChain) │ ↓ \(InstrumentFormat.bytes(c.download))").font(InstrumentType.text(.caption))
                 }
                 Spacer()

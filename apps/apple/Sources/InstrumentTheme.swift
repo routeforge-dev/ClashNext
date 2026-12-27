@@ -9,10 +9,14 @@ import UIKit
 #endif
 
 extension InstrumentPalette {
-    static func saira(_ size: CGFloat, weight: CGFloat = 700, width: CGFloat = 125) -> Font {
+    // Measurements may include Chinese units or a nonnumeric status such as 未采样.
+    @MainActor private static let readingCascade = [CTFontDescriptorCreateWithNameAndSize(InstrumentType.family as CFString, 0)]
+
+    @MainActor static func saira(_ size: CGFloat, weight: CGFloat = 700, width: CGFloat = 125) -> Font {
         let axes: [NSNumber: CGFloat] = [0x77676874: weight, 0x77647468: width]
         let attributes: [String: Any] = [kCTFontFamilyNameAttribute as String: "Saira",
-                                         kCTFontVariationAttribute as String: axes]
+                                         kCTFontVariationAttribute as String: axes,
+                                         kCTFontCascadeListAttribute as String: readingCascade]
         let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
         return Font(CTFontCreateWithFontDescriptor(descriptor, size, nil))
     }
@@ -55,6 +59,57 @@ struct InstrumentCut: Shape {
         path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
         path.closeSubpath()
         return path
+    }
+}
+
+// Both weights are drawn into the glyphs. Keep each line on its own em grid.
+struct InstrumentWordmark: View {
+    static let postScriptName = "ClashNextDisplay-Regular"
+    let solid: String
+    let hollow: String
+    let size: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: solid).frame(height: size)
+            Text(verbatim: hollow).frame(height: size)
+        }
+        .font(.custom(Self.postScriptName, fixedSize: size))
+        .fontWeight(.regular)
+        .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkPrimary)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: solid + hollow))
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct InstrumentReading: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: CGFloat
+
+    init(style: Font.TextStyle, weight: CGFloat) {
+        _size = ScaledMetric(wrappedValue: InstrumentType.size(for: style), relativeTo: style)
+        self.weight = weight
+    }
+
+    func body(content: Content) -> some View {
+        content.font(InstrumentPalette.saira(size, weight: weight, width: 112)).monospacedDigit()
+    }
+}
+
+extension Text {
+    static func endpoint(_ value: String?, missing: String = "未观测") -> Text {
+        guard let value else { return Text(verbatim: missing) }
+        return Text(verbatim: value).font(.body.monospaced())
+    }
+}
+
+@MainActor
+extension View {
+    func instrumentReading(_ style: Font.TextStyle = .body, weight: CGFloat = 600) -> some View {
+        modifier(InstrumentReading(style: style, weight: weight))
     }
 }
 
@@ -261,15 +316,18 @@ struct InstrumentFigure: View {
     let label: String
     let value: String
     var prominent = false
+    var address = false
 
     var body: some View {
         let palette = InstrumentPalette(isDark: colorScheme == .dark)
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(palette.inkSecondary)
-            Text(value)
-                .font(InstrumentType.text(prominent ? .title2 : .headline).bold())
-                .monospacedDigit()
-                .foregroundStyle(palette.inkPrimary)
+            if address {
+                Text(verbatim: value).font(.headline.monospaced()).foregroundStyle(palette.inkPrimary)
+            } else {
+                Text(value).instrumentReading(prominent ? .title2 : .headline, weight: 700)
+                    .foregroundStyle(palette.inkPrimary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)

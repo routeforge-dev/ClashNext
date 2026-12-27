@@ -5,8 +5,8 @@ struct PortableProfileCounts: View {
     let counts: OfflineReport.Counts
     var body: some View {
         Text("\(counts.nodes) 节点 │ \(counts.groups) 策略组 │ \(counts.rules) 规则")
-            .font(InstrumentType.text(.footnote).monospacedDigit())
-            .accessibilityLabel("\(counts.nodes) Nodes · \(counts.groups) Groups · \(counts.rules) Rules")
+            .instrumentReading(.footnote)
+            .accessibilityLabel("\(counts.nodes) 个节点，\(counts.groups) 个策略组，\(counts.rules) 条规则")
             .accessibilityIdentifier("profile-counts-summary")
     }
 }

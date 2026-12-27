@@ -154,20 +154,22 @@ struct PortableRequests: View {
                 }
                 InstrumentRule()
                 if let detail, let row = store.snapshot?.connections.first(where: { $0.id == detail.id && $0.started_unix_ms == detail.start }) {
-                    Text(verbatim: row.displayDestination).font(InstrumentType.text(.headline)).textSelection(.enabled)
+                    Text(verbatim: row.displayDestination).font(.headline.monospaced()).textSelection(.enabled)
                     LabeledContent("协议", value: row.network.uppercased())
-                    LabeledContent("连接号", value: String(row.id))
+                    LabeledContent("连接号") { Text(String(row.id)).instrumentReading() }
                     LabeledContent("请求时间", value: routingDate(row.started_unix_ms))
-                    LabeledContent("规则", value: row.rule.isEmpty ? "未采样" : row.rule)
+                    LabeledContent("规则") {
+                        if row.rule.isEmpty { Text("未采样") } else { Text(verbatim: row.rule).font(.body.monospaced()) }
+                    }
                     LabeledContent("DNS", value: row.dns_status ?? "未采样")
                     LabeledContent("请求时链路") { RoutingSwatch(connection: row) }
                     LabeledContent("选中节点", value: row.selected_node ?? "未采样")
                     LabeledContent("实际出站", value: row.chains.first ?? "未采样")
                     if let reason = row.portableReason { LabeledContent("路由变化", value: reason) }
-                    LabeledContent("上传", value: "\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.rate(row.upload_bps))")
-                    LabeledContent("下载", value: "\(InstrumentFormat.bytes(row.download)) / \(InstrumentFormat.rate(row.download_bps))")
+                    LabeledContent("上传") { Text("\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.rate(row.upload_bps))").instrumentReading() }
+                    LabeledContent("下载") { Text("\(InstrumentFormat.bytes(row.download)) / \(InstrumentFormat.rate(row.download_bps))").instrumentReading() }
                     if let exit = row.exit_observation {
-                        LabeledContent("请求时出口", value: exit.exit_ip)
+                        LabeledContent("请求时出口") { Text.endpoint(exit.exit_ip) }
                         LabeledContent("实测地区", value: RoutingRegion.label(exit.country_code?.uppercased()))
                         LabeledContent("ASN", value: exit.asn ?? "未采样")
                         LabeledContent("核验时间", value: routingDate(exit.observed_unix_ms))
@@ -202,11 +204,12 @@ private struct PortableConnectionRow: View {
                     Text(verbatim: String(format: "%02d", parts.minute ?? 0))
                     Text(verbatim: String(format: ":%02d", parts.second ?? 0)).font(InstrumentPalette.saira(12)).foregroundStyle(palette.inkSecondary)
                 }.font(InstrumentPalette.saira(20, weight: 800, width: 100)).monospacedDigit()
-                Text(connection.network.uppercased()).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
-                Text("下行 \(InstrumentFormat.bytes(connection.download))").font(InstrumentType.text(.footnote).monospacedDigit())
+                Text(connection.network.uppercased()).instrumentReading(.caption).foregroundStyle(palette.inkSecondary)
+                Text("下行 \(InstrumentFormat.bytes(connection.download))").instrumentReading(.footnote)
             }
-            Text(verbatim: connection.displayDestination).font(InstrumentType.text(.body).weight(.medium))
-            Text(verbatim: connection.rule.isEmpty ? "规则 未采样" : connection.rule).font(.caption.monospaced()).foregroundStyle(palette.inkSecondary)
+            Text(verbatim: connection.displayDestination).font(.body.monospaced().weight(.medium))
+            Text(verbatim: connection.rule.isEmpty ? "规则 未采样" : connection.rule)
+                .font(connection.rule.isEmpty ? InstrumentType.text(.caption) : .caption.monospaced()).foregroundStyle(palette.inkSecondary)
             HStack(spacing: 6) {
                 Rectangle().fill(color).frame(width: 9, height: 9).accessibilityHidden(true)
                 Text(verbatim: connection.routingChain)

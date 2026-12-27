@@ -176,7 +176,8 @@ struct DesktopExitRing: View {
                 .foregroundStyle(palette.ink(.advanced))
             if let selected {
                 Text(selected.amount).font(InstrumentPalette.saira(22 * scale, weight: 800, width: 112))
-                Text("占 " + selected.percent).font(InstrumentPalette.saira(10 * scale))
+                (Text("占 ").font(InstrumentType.fixed(10 * scale))
+                    + Text(selected.percent).font(InstrumentPalette.saira(10 * scale, width: 112).monospacedDigit()))
             } else {
                 Group {
                     switch metrics.exitReading {
@@ -231,7 +232,7 @@ struct DesktopTraffic: View {
                                     Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(InstrumentType.text(.caption))
                                 }
                                 Spacer(); RoutingSwatch(name: route.policyLabel)
-                                Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).monospacedDigit()
+                                Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).instrumentReading()
                             }
                         }
                     }
@@ -259,8 +260,10 @@ struct DesktopPolicyDistribution: View {
                 InstrumentRule()
                 Button(action: open) {
                     HStack {
-                        RoutingSwatch(name: slice.id); Spacer(); Text(slice.amount).bold(); Text(slice.percent)
-                    }.monospacedDigit().padding(.vertical, 6).contentShape(Rectangle())
+                        RoutingSwatch(name: slice.id); Spacer()
+                        Text(slice.amount).instrumentReading(.body, weight: 700)
+                        Text(slice.percent).instrumentReading()
+                    }.padding(.vertical, 6).contentShape(Rectangle())
                 }.buttonStyle(.plain).focused($focused, equals: slice.id)
                     .onHover { over in highlight = over ? slice.id : nil }
             }
@@ -270,7 +273,7 @@ struct DesktopPolicyDistribution: View {
                     Text(node.id).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     ProgressView(value: node.share, total: metrics.nodes.first?.share ?? 1)
                         .tint(palette.series(node.id == "DIRECT" ? "sand" : RoutingRegion.series(RoutingRegion.claim(node.id))))
-                    Text(node.amount).monospacedDigit()
+                    Text(node.amount).instrumentReading()
                 }.accessibilityElement(children: .ignore).accessibilityLabel("\(node.id) \(node.amount)，占 \(node.percent)")
             }
         }
@@ -302,7 +305,7 @@ struct DesktopPolicyDistribution: View {
                 VStack {
                     Text(current?.id ?? "今日流量").font(InstrumentType.text(.caption).bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
                     Text(current?.amount ?? DailyBreakdown.amount(metrics.total)).font(InstrumentPalette.saira(36 * k, weight: 800))
-                    Text(current?.percent ?? "\(items.count) 个策略").font(InstrumentType.text(.caption))
+                    Text(current?.percent ?? "\(items.count) 个策略").instrumentReading(.caption)
                 }.frame(width: 260 * k).lineLimit(1).minimumScaleFactor(0.6)
             }
         }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 320).frame(maxWidth: .infinity).accessibilityHidden(true)
