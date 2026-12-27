@@ -231,7 +231,26 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.inspector-tests
         TEST_TARGET_NAME: ClashNext-iOS
 
+  WidgetEntryTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/WidgetEntryTests]
+    dependencies:
+      - target: ClashNext-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext.widget-entry-tests
+        TEST_TARGET_NAME: ClashNext-iOS
+        OTHER_LDFLAGS: ""
+
 schemes:
+  ClashNext-WidgetEntry:
+    build:
+      targets:
+        ClashNext-iOS: all
+        ClashNextWidgets-iOS: all
+    test:
+      targets: [WidgetEntryTests]
   ClashNext-iOS:
     build:
       targets:
