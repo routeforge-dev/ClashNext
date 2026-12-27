@@ -42,15 +42,36 @@ jobs:
           image=Image.new('RGB',(1280,660),'#F6F5F0')
           draw=ImageDraw.Draw(image)
           draw.rectangle((640,0,1280,660),fill='#15161C')
-          for weight in [660,710,760,800]:
-              import subprocess
-              from pathlib import Path
-              source = Path('tools/render-wordmarks.py').read_text()
-              Path('compare.py').write_text(source.replace("'wght': 710",f"'wght': {weight}"))
-              subprocess.run(['python','-I','compare.py','original.ttf',f'{weight}.ttf'],check=True)
-              check=Image.new('RGB',(1510,305),'#F6F5F0')
-              ImageDraw.Draw(check).text((0,0),'终端控制台',font=ImageFont.truetype(f'{weight}.ttf',300),fill='#1E2027',anchor='la')
-              check.save(f'lettering/outline-{weight}.png')
+          check=Image.new('RGB',(1510,305),'#F6F5F0')
+          ImageDraw.Draw(check).text((0,0),'终端控制台',font=ImageFont.truetype('lettering/ClashNextDisplay.ttf',300),fill='#1E2027',anchor='la')
+          check.save('lettering/outline.png')
+          for size in (60, 76, 84, 86, 92, 116, 120, 152, 168, 172, 193, 194, 228, 252, 276):
+              face=ImageFont.truetype('lettering/ClashNextDisplay.ttf',size)
+              for char, count in [('终',5),('端',6)]:
+                  cell=Image.new('L',(size,size))
+                  ImageDraw.Draw(cell).text((0,0),char,font=face,anchor='la',fill=255)
+                  if size >= 152:
+                      # 8-connected ink components. A contact between strokes merges two regions.
+                      ink={(i%size,i//size) for i,p in enumerate(cell.getdata()) if p>=128}
+                      regions=[]
+                      while ink:
+                          todo=[ink.pop()]
+                          area=0
+                          while todo:
+                              x,y=todo.pop(); area+=1
+                              for a in (-1,0,1):
+                                  for b in (-1,0,1):
+                                      pt=x+a,y+b
+                                      if pt in ink:
+                                          ink.remove(pt); todo.append(pt)
+                          regions.append(area)
+                      print(char,size,regions)
+                      assert len(regions)==count+(char=='终'), (char,size,regions)
+                  if char=='终':
+                      # The upper tips of the two radicals must be visibly separate.
+                      assert cell.crop((round(.367*size), round(.23*size), round(.381*size), round(.38*size))).getextrema()[1] < 128
+                  else:
+                      assert cell.crop((round(.76*size), round(.79*size), round(.78*size), round(.94*size))).getextrema()[1] < 128
           for i, ink in enumerate(('#1E2027','#ECEDEF')):
               for x,y,size,words in [(16,20,120,('便携','终端')),(260,20,116,('工业','控制台')),(16,288,84,('便携','终端')),(219,288,44,('工业','控制台')),(16,476,76,('便携','终端')),(219,436,60,('工业','控制台'))]:
                   face=ImageFont.truetype('lettering/ClashNextDisplay.ttf',size)
