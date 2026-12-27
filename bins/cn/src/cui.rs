@@ -34,8 +34,8 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, node_exit, optional_count, success_rate, write_stdout, LiveClient};
-    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, truncate_to_cols, Sample};
+    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
     use crossterm::{
@@ -976,7 +976,7 @@ mod imp {
                 };
                 let title = format!(
                     " // CLASHNEXT  [{pane}]  │  {}  │  {}  │  {} ",
-                    self.snapshot.mode.to_ascii_uppercase(),
+                    mode_label(&self.snapshot.mode),
                     self.snapshot.engine,
                     self.endpoint
                 );
@@ -1035,7 +1035,7 @@ mod imp {
             if h >= 2 {
                 let action = if self.focus == CuiFocus::Groups { "Enter 展开" } else { "Enter 切换" };
                 let help = match w {
-                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 F3/F4/F5端口/系统/TUN F6切 F7存 F8组"),
+                    78.. if cfg!(target_os = "linux") => format!("{action} Esc取消 Tab ↑↓ /筛 t测 F2规则 {} F6切 F7存 F8组", takeover_keys(w)),
                     80.. => format!("{action} Esc 取消  Tab 换栏  ↑↓ 移动  /筛选  t探测  F2规则  F6临时 F7存模式 F8存组"),
                     48.. => format!("{action} Esc取消 Tab换栏 F2规则 F6切 F7存 F8组"),
                     30.. => "Enter Esc Tab / t F2 F6 F7 F8".to_owned(),

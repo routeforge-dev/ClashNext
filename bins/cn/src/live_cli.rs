@@ -1360,7 +1360,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     buf.push_str(&format!(
         "  {:<16} {}\n",
         "Routing Mode:",
-        doc["mode"].as_str().unwrap_or("-")
+        mode_label(doc["mode"].as_str().unwrap_or("-"))
     ));
 
     let dns = &doc["dns_step"];
@@ -1543,7 +1543,7 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
         theme.label(TitleInk::Policies, "Mode:"),
-        snap["mode"].as_str().unwrap_or("-"),
+        mode_label(snap["mode"].as_str().unwrap_or("-")),
         theme.label(TitleInk::Diagnostics, "Engine:"),
         snap["engine"].as_str().unwrap_or("-")
     ));
@@ -1557,7 +1557,7 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
         theme.label(TitleInk::Dns, "DNS Takeover:"),
         dns_desc,
         theme.label(TitleInk::Diagnostics, "Scope:"),
-        takeover["network_scope"].as_str().unwrap_or("-")
+        network_scope_label(takeover["network_scope"].as_str().unwrap_or("-"))
     ));
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
@@ -1640,11 +1640,34 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     Ok(None)
 }
 
+// Display only: never rewrite controller values, setting sources or proxy names.
+pub(crate) fn mode_label(mode: &str) -> &str {
+    if mode.eq_ignore_ascii_case("rule") {
+        "RULE"
+    } else if mode.eq_ignore_ascii_case("global") {
+        "GLOBAL"
+    } else if mode.eq_ignore_ascii_case("direct") {
+        "DIRECT"
+    } else {
+        mode
+    }
+}
+
+pub(crate) fn network_scope_label(scope: &str) -> &str {
+    if scope.eq_ignore_ascii_case("tun") { "TUN" } else { scope }
+}
+
+// Unlike dashboard labels, `cn mode` plain output is also consumed by scripts.
+fn command_mode_label(mode: &str) -> &str {
+    use std::io::IsTerminal;
+    if io::stdout().is_terminal() { mode_label(mode) } else { mode }
+}
+
 fn verified_mode<'a>(snapshot: &'a Value, requested: Option<&str>) -> Result<&'a str, String> {
     match snapshot["mode"].as_str() {
         Some(actual @ ("rule" | "global" | "direct")) => {
             if requested.is_some_and(|mode| mode != actual) {
-                return Err(format!("routing mode not confirmed; current mode: {actual}"));
+                return Err(format!("routing mode not confirmed; current mode: {}", command_mode_label(actual)));
             }
             Ok(actual)
         }
@@ -1810,7 +1833,10 @@ impl ModePreview {
         let (revision, source, value) = checked_mode_settings(200, &body)?;
         let live = client.snapshot().await.map_err(|_| "cannot read runtime mode")?;
         verified_mode(&live, Some(mode))?;
-        let prompt = format!("Save {mode}? [y/Esc] Configured: {value} ({source})");
+        let prompt = format!(
+            "Save {}? [y/Esc] Configured: {} ({source})",
+            mode_label(mode), mode_label(value)
+        );
         Ok((Self { mode: mode.into(), revision: revision.into() }, prompt))
     }
 
@@ -1818,7 +1844,7 @@ impl ModePreview {
         let live = client.snapshot().await.map_err(|_| "cannot read runtime mode")?;
         verified_mode(&live, Some(&self.mode))?;
         let (after, _) = apply_mode(client, &self.mode, Some(&self.revision)).await?;
-        Ok((after, format!("Saved mode: {}", self.mode)))
+        Ok((after, format!("Saved mode: {}", mode_label(&self.mode))))
     }
 }
 
@@ -1831,7 +1857,7 @@ pub(crate) async fn cycle_mode(client: &LiveClient, mode: &str) -> Result<(Value
         _ => return Err("unknown runtime mode".into()),
     };
     let (after, _) = apply_mode(client, next, None).await?;
-    Ok((after, format!("Temporary mode: {next}")))
+    Ok((after, format!("Temporary mode: {}", mode_label(next))))
 }
 
 pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
@@ -1858,7 +1884,10 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
                     "settings": {"mode": {"source": source, "value": value}},
                 })));
             }
-            write_stdout(&format!("Configured Mode: {value} ({source})\nRevision: {revision}\n"))?;
+            write_stdout(&format!(
+                "Configured Mode: {} ({source})\nRevision: {revision}\n",
+                command_mode_label(value)
+            ))?;
             return Ok(None);
         }
         let before = client.snapshot().await.map_err(|_| "cannot read runtime mode")?;
@@ -1873,7 +1902,7 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
                     "changed": false,
                 })));
             }
-            write_stdout(&format!("Routing Mode: {prev_mode}\n"))?;
+            write_stdout(&format!("Routing Mode: {}\n", command_mode_label(prev_mode)))?;
             return Ok(None);
         };
 
@@ -1895,7 +1924,10 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
                     "status": "saved", "revision": revision, "applied": true, "mode": cur_mode,
                 })));
             }
-            write_stdout(&format!("Routing Mode: {prev_mode} -> {cur_mode} (saved)\nRevision: {revision}\n"))?;
+            write_stdout(&format!(
+                "Routing Mode: {} -> {} (saved)\nRevision: {revision}\n",
+                command_mode_label(prev_mode), command_mode_label(cur_mode)
+            ))?;
             return Ok(None);
         }
         if args.json {
@@ -1908,7 +1940,10 @@ pub(crate) fn run_mode(args: ModeArgs) -> Result<Option<Value>, String> {
                 "changed": prev_mode != cur_mode,
             })));
         }
-        write_stdout(&format!("Routing Mode: {prev_mode} -> {cur_mode}\n"))?;
+        write_stdout(&format!(
+            "Routing Mode: {} -> {}\n",
+            command_mode_label(prev_mode), command_mode_label(cur_mode)
+        ))?;
         Ok(None)
     })?
 }
@@ -2687,8 +2722,8 @@ pub(crate) fn run_profile_diff(args: ProfileDiffArgs) -> Result<Option<Value>, S
     buf.push_str(&format!(
         "  {:<16} {} -> {}{}\n",
         "Routing Mode:",
-        doc["old_mode"].as_str().unwrap_or("-"),
-        doc["new_mode"].as_str().unwrap_or("-"),
+        mode_label(doc["old_mode"].as_str().unwrap_or("-")),
+        mode_label(doc["new_mode"].as_str().unwrap_or("-")),
         if doc["mode_changed"] == true {
             " (CHANGED)"
         } else {
