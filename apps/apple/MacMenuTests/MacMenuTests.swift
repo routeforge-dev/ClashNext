@@ -2,19 +2,19 @@ import XCTest
 
 final class MacMenuTests: XCTestCase {
     @MainActor
-    private func requireText(_ text: String, in element: XCUIElement, visible: String? = nil) {
-        // AXStaticText exposes the visible value separately from its spoken label.
-        let matches = NSPredicate(format: "exists == true AND (label == %@ OR value == %@)", text, visible ?? text)
+    private func requireText(_ text: String, in element: XCUIElement) {
+        // On macOS AXStaticText publishes even a custom spoken label as AXValue.
+        let matches = NSPredicate(format: "exists == true AND value == %@", text)
         let readback = XCTNSPredicateExpectation(predicate: matches, object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [readback], timeout: 10), .completed, "\(text): \(element.debugDescription)")
     }
 
     @MainActor
     private func listener(_ badge: XCUIElement) throws -> String {
-        let endpoint = try XCTUnwrap([badge.value as? String, badge.label].compactMap { $0 }
-            .map { $0.replacingOccurrences(of: "LISTENING ", with: "") }
-            .first { $0.hasPrefix("127.0.0.1:") }, badge.debugDescription)
-        let port = try XCTUnwrap(UInt16(endpoint.dropFirst("127.0.0.1:".count)))
+        let endpoint = try XCTUnwrap(badge.value as? String, badge.debugDescription)
+        let prefix = "LISTENING 127.0.0.1:"
+        XCTAssertTrue(endpoint.hasPrefix(prefix))
+        let port = try XCTUnwrap(UInt16(endpoint.dropFirst(prefix.count)))
         XCTAssertGreaterThan(port, 0)
         return endpoint
     }
@@ -32,7 +32,7 @@ final class MacMenuTests: XCTestCase {
             XCTAssertTrue(listening.waitForExistence(timeout: 20))
             let endpoint = try listener(listening)
             let active = app.staticTexts["active-mode-readout"].firstMatch
-            requireText("当前模式 / 规则", in: active, visible: "MODE: RULE")
+            requireText("当前模式 / 规则", in: active)
             let saved = app.staticTexts["saved-mode-readout"].firstMatch
             requireText("已保存 / 跟随订阅", in: saved)
 
@@ -61,7 +61,7 @@ final class MacMenuTests: XCTestCase {
             requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
             item.click()
             XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
-            requireText("当前模式 / 直连", in: active, visible: "MODE: DIRECT")
+            requireText("当前模式 / 直连", in: active)
             requireText("已保存 / 跟随订阅", in: saved)
             XCTAssertEqual(try listener(listening), endpoint)
         }
