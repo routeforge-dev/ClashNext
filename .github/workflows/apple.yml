@@ -86,6 +86,10 @@ jobs:
             resources=$(dirname "$plist")
             if [[ "$scheme" == ClashNext-macOS ]]; then resources="$resources/Resources"; fi
             cmp apps/shared/fonts/HYTangMeiRen55W.ttf "$resources/HYTangMeiRen55W.ttf"
+            if [[ "$plist" == "$info" ]]; then
+              cmp apps/shared/fonts/ClashNextDisplay.ttf "$resources/ClashNextDisplay.ttf"
+              cmp apps/shared/fonts/ClashNextDisplay-OFL.txt "$resources/ClashNextDisplay-OFL.txt"
+            fi
           done
           group=$(plutil -extract CNKeychainGroup raw "$info")
           test -n "$group"
@@ -108,6 +112,8 @@ jobs:
             -configuration Debug -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/direct" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CN_RUST_LIB_DIR="$PWD/target/$target/debug" build
           app="$RUNNER_TEMP/direct/Build/Products/Debug/ClashNext-macOS-Direct.app"
+          cmp apps/shared/fonts/ClashNextDisplay.ttf "$app/Contents/Resources/ClashNextDisplay.ttf"
+          cmp apps/shared/fonts/ClashNextDisplay-OFL.txt "$app/Contents/Resources/ClashNextDisplay-OFL.txt"
           extension="$app/Contents/Library/SystemExtensions/io.routeforge.clashnext.direct.tunnel.systemextension"
           test "$(plutil -extract CFBundleIdentifier raw "$extension/Contents/Info.plist")" = io.routeforge.clashnext.direct.tunnel
           provider=$(plutil -extract CFBundleExecutable raw "$extension/Contents/Info.plist")
