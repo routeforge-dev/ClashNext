@@ -222,7 +222,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
         is LanAccessRequired -> LAN_WARNING
         is VpnRouteRequired -> error.warning
         is SelectionFailure -> SELECTION_WARNING
-        else -> if (local) "本地端口启动或运行失败。" else "VPN session ended. Check permission and profile settings."
+        else -> if (local) "本地端口启动或运行失败。" else "VPN 连接已结束，请检查系统授权和配置。"
     }
 
     fun verifyStartup(runtime: RuntimeProfile, snapshot: JSONObject) {
@@ -395,7 +395,7 @@ class InstrumentVpnService : VpnService() {
         owner = s
         try {
             checkNotNull(getSystemService(NotificationManager::class.java)).createNotificationChannel(
-                NotificationChannel(TUNNEL_CHANNEL, "VPN connection", NotificationManager.IMPORTANCE_LOW))
+                NotificationChannel(TUNNEL_CHANNEL, "VPN 连接", NotificationManager.IMPORTANCE_LOW))
             val initial = connectionStatus(Tunnel.state.value)
             startForeground(1, connectionNotice(this, initial))
             notices.launch {
@@ -462,7 +462,7 @@ class InstrumentVpnService : VpnService() {
                 android.util.Log.w("ClashNextVPN", "${failure.javaClass.simpleName} at ${frame?.methodName}:${frame?.lineNumber}")
             }
         }
-        catch (_: LinkageError) { note = "Native library unavailable." }
+        catch (_: LinkageError) { note = "无法加载代理内核。" }
         finally {
             underlay.stop()
             s.closeHandle()

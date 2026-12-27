@@ -180,6 +180,9 @@ def check_vpn_notification(mode, *, open_home=False):
         notice = fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
                               all(part in fixture.label(n) for part in ('系统 VPN', '已连接', mode)),
                               'VPN notification with live mode ' + mode)
+        frame = SYSTEM_CONTROLS / f'notification-{mode.split()[-1]}.png'
+        if not frame.exists():
+            frame.write_bytes(subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
         if open_home:
             fixture.tap(notice)
     finally:
@@ -548,7 +551,7 @@ def exercise_managed_replacement(profile):
     fixture.click('编辑源文本', scroll=True)
     page_feedback('托管副本已被外部替换，请先确认差异再编辑。')
     fixture.click('应用变更', scroll=True)
-    page_feedback('Profile replaced')
+    page_feedback('已替换当前配置，未启动连接。')
     fixture.click('编辑源文本', scroll=True)
     fixture.app('# external 1')
     fixture.tap(fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
@@ -569,7 +572,7 @@ def exercise_managed_replacement(profile):
     fixture.click('打开托管副本', scroll=True)
     page_feedback('请确认托管副本的差异。')
     fixture.click('应用变更', scroll=True)
-    page_feedback('Profile replaced')
+    page_feedback('已替换当前配置，未启动连接。')
     print('managed replacement: draft rejected, managed copy unchanged', flush=True)
 
 
@@ -1041,6 +1044,7 @@ def main():
     app('路径式寻址', scroll=True)
     click('关闭同步', scroll=True)
     fixture.choose('导入文件', 'inspector-smoke.yaml')
+    page_feedback('配置已解析，未启动连接。')
     app('节点 1 · 策略组 2 · 规则 3')
     # Capture the ordinary profile page before a secure password dialog can
     # bring up the IME. Never capture while entering or reviewing credentials.
@@ -1133,7 +1137,7 @@ def main():
     click('生成离线候选')
     click('确认生成候选', scroll=True)
     click('保留当前配置', scroll=True)
-    page_feedback('Current profile retained')
+    page_feedback('已保留当前配置。')
     app('节点 1 · 策略组 2 · 规则 3')
     print('module editor UI: import disabled, explicit enable, render and decline kept the base profile', flush=True)
     # Replace the enabled fixture while offline. Saving it must not authorize the later listener.
@@ -1151,8 +1155,12 @@ def main():
     click('关闭模块库', scroll=True)
     exercise_managed_replacement(profile)
     fixture.choose('比较新配置', 'instrument-next.yaml')
-    app('模式 规则 → 全局')
+    page_feedback('请先核对差异，再决定是否替换当前配置。')
+    app('模式 规则 → 全局', scroll=True)
     click('保留当前配置', scroll=True)
+    page_feedback('已保留当前配置。')
+    app('节点 1 · 策略组 2 · 规则 3')
+    print('profile review: parsed, replaced, compared and retained with localized feedback', flush=True)
     click('首页')
     app('本次连接分布 / 未采样')
     check_phone_home(False)
@@ -1430,6 +1438,17 @@ def main():
     exercise_breakpoint()
     exercise_live_tile()
     exercise_live_widget()
+    open_tools()
+    click('管理 VPN 通知', scroll=True)
+    fixture.wait(lambda n: n.get('package') == 'com.android.settings' and fixture.label(n) == 'VPN 连接',
+                 'VPN channel in Android Settings')
+    (SYSTEM_CONTROLS / 'notification-channel.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    app('已允许通知，可在通知中查看模式或断开 VPN。')
+    click('首页')
+    app('VPN 已连接')
+    print('VPN channel: system settings name, permission and active session after return verified', flush=True)
     click('断开 VPN')
     app('是否断开连接？')
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
