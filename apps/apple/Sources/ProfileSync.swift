@@ -253,7 +253,7 @@ struct ProfileSyncPlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "MANUAL SYNC", title: "配置同步")
+            InstrumentHeading(eyebrow: "MANUAL SYNC", section: .profiles, title: "配置同步")
             DisclosureGroup("WebDAV / S3", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("存储服务", selection: $request.provider) {
@@ -261,10 +261,11 @@ struct ProfileSyncPlane: View {
                         Text("S3").tag("s3")
                     }.pickerStyle(.segmented)
                     TextField(request.provider == "s3" ? "HTTPS 服务地址" : "HTTPS 文件地址", text: $request.endpoint)
+                        .font(.body.monospaced())
                     if request.provider == "s3" {
-                        TextField("区域", text: $request.region)
-                        TextField("存储桶", text: $request.bucket)
-                        TextField("对象键", text: $request.key)
+                        TextField("区域", text: $request.region).font(.body.monospaced())
+                        TextField("存储桶", text: $request.bucket).font(.body.monospaced())
+                        TextField("对象键", text: $request.key).font(.body.monospaced())
                         Toggle("路径式寻址", isOn: $request.path_style).toggleStyle(InstrumentToggleStyle())
                     }
                     SecureField(request.provider == "s3" ? "Access Key ID" : "用户名", text: $request.username)
@@ -274,7 +275,7 @@ struct ProfileSyncPlane: View {
                         Text(verbatim: "当前会话：\(profile.sourceName) · \((profile.report.profile_id ?? "").prefix(12))")
                     }
                     Text("只同步当前 Clash YAML 原文（包括注释）。不要在配置或地址中填写密钥。凭据仅本次使用。")
-                        .font(.caption)
+                        .font(InstrumentType.text(.caption))
                     InstrumentActionRow {
                         Button("状态") { perform(.status) }
                         Button("推送") { pushSession = store.sessionRevision; confirmPush = true }.disabled(store.currentProfile == nil)
@@ -299,11 +300,11 @@ struct ProfileSyncPlane: View {
                 .disabled(store.isCheckingProfile || store.syncReview != nil)
             }
             .accessibilityIdentifier("manual-profile-sync")
-            if let message = store.syncMessage { Text(message).font(.caption) }
+            if let message = store.syncMessage { Text(message).font(InstrumentType.text(.caption)) }
             if let review = store.syncReview {
                 SyncComparison(store: store, review: review, operation: $operation).id(review.id)
             } else if !store.canSyncProfile && !store.isCheckingProfile {
-                Text("仅限离线、无待处理编辑的 Clash 原文。示例和模块合成配置不可同步。").font(.caption)
+                Text("仅限离线、无待处理编辑的 Clash 原文。示例和模块合成配置不可同步。").font(InstrumentType.text(.caption))
             }
             if let session = store.syncUndoSession, store.syncReview == nil {
                 Button("离线查看上一版并撤销…") {
@@ -351,12 +352,12 @@ private struct SyncComparison: View {
 
     var body: some View {
         InstrumentRule()
-        Text(review.reverting ? "撤销同步 · 离线审阅" : "远端配置 · 离线审阅").font(.headline)
+        Text(review.reverting ? "撤销同步 · 离线审阅" : "远端配置 · 离线审阅").font(InstrumentType.text(.headline))
         Text(verbatim: review.origin).privacySensitive()
         if let diff = review.diff {
             Text("节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) / 修改 \(diff.nodes?.changed.count ?? 0) · 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0)")
             Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)")
-            ForEach(diff.settingChangeRows, id: \.self) { Text(verbatim: $0).font(.caption) }
+            ForEach(diff.settingChangeRows, id: \.self) { Text(verbatim: $0).font(InstrumentType.text(.caption)) }
             Picker("对照原文", selection: $showLocal) {
                 Text("当前版本").tag(true)
                 Text(review.reverting ? "上一版" : "远端版本").tag(false)

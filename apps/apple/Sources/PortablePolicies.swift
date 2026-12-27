@@ -40,8 +40,8 @@ struct PortablePolicies: View {
             switch self {
             case .all: true
             case .timeout: node.routingTimeout
-            case .mismatch: node.routingMismatch && node.verification(at: time) != .missing
-            case .unverified: node.verification(at: time) != .verified
+            case .mismatch: NodeExitReading(node, at: time).mismatch(node.name) == true
+            case .unverified: NodeExitReading(node, at: time).country == nil
             }
         }
     }
@@ -57,8 +57,9 @@ struct PortablePolicies: View {
             InstrumentActionRow {
                 if page == .nodes, let snapshot = store.snapshot {
                     let mismatched = snapshot.nodes.values.lazy.filter { NodeFilter.mismatch.includes($0, at: snapshot.sampled_unix_ms) }.count
-                    Text("\(snapshot.nodes.count) 节点 │ \(mismatched) 出口不符").font(.footnote)
-                } else { Text(page == .groups ? "已选策略 · 端到端 RTT" : "节点 · 端到端 RTT").font(.footnote) }
+                    let health = RoutingAvailability(snapshot.nodes.values)
+                    Text("\(health.total) 节点 │ \(health.summary) │ \(mismatched) 出口不符").font(InstrumentType.text(.footnote))
+                } else { Text(page == .groups ? "已选策略 · 端到端 RTT" : "节点 · 端到端 RTT").font(InstrumentType.text(.footnote)) }
                 HStack(spacing: 0) {
                     layoutButton(true, "格子")
                     layoutButton(false, "列表")
@@ -80,7 +81,7 @@ struct PortablePolicies: View {
                     }
                 }
                 Text("握手 RTT 是与节点建立连接的往返时间；端到端 RTT 来自探测。EWMA 是真实连接的加权成功率。格子顶边按名称标注地区，不代表实测出口。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             } else {
                 InstrumentEmpty(message: "启动本地混合代理或系统隧道后，这里会显示运行中的策略组及其成员。")
             }
@@ -92,7 +93,7 @@ struct PortablePolicies: View {
             DNSMatrix(store: store)
             DNSDiagnosticsPlane(store: store)
         }
-        PortableSectionTitle(en: "ROUTING MODE", title: "路由模式")
+        PortableSectionTitle(en: "ROUTING MODE", title: "路由模式", section: .policies)
         PortableMode(store: store)
             .sheet(item: $selectedNode) { selection in
                 RoutingNodeDetail(store: store, name: selection.name).privacySensitive()
@@ -101,7 +102,7 @@ struct PortablePolicies: View {
 
     private func layoutButton(_ value: Bool, _ title: String) -> some View {
         Button { grid = value } label: {
-            Text(title).font(.subheadline.bold()).padding(.horizontal, 14)
+            Text(title).font(InstrumentType.text(.subheadline).bold()).padding(.horizontal, 14)
                 .frame(minWidth: 56, minHeight: 40)
                 .foregroundStyle(grid == value ? InstrumentPalette.onSignal : .white)
                 .background(grid == value ? Color.white : Color.clear, in: Capsule())
@@ -119,10 +120,10 @@ struct PortablePolicies: View {
             }
         }
         let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { node in
-            node.routingMatches(query) && filter.includes(node, at: snapshot.sampled_unix_ms)
+            node.routingMatches(query, at: snapshot.sampled_unix_ms) && filter.includes(node, at: snapshot.sampled_unix_ms)
         }
         Text("格子顶边按名称标注地区。点按查看实测出口和逐跳路径，不会切换节点。")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         if nodes.isEmpty { InstrumentEmpty(message: "没有匹配的节点。请调整筛选条件。") }
         else {
             let tiles = grid && !typeSize.isAccessibilitySize
@@ -154,17 +155,18 @@ private struct PortableGroup: View {
         let tiles = grid && !typeSize.isAccessibilitySize
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                PortableEyebrow(text: "\(group.kind.uppercased()) / \(group.isSelectable ? "手选" : "自动") / \(group.all.count)", slash: false)
-                Text(group.name).font(.headline).accessibilityAddTraits(.isHeader)
+                PortableEyebrow(text: group.kind.uppercased(), slash: false, section: .policies,
+                                caption: "\(group.isSelectable ? "手选" : "自动") / \(group.all.count)")
+                RoutingSwatch(name: group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle()).onTapGesture { toggle(visible) }
             Button { toggle(visible) } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .trailing, spacing: 3) {
-                        Text(group.now).font(.subheadline.bold())
+                        Text(group.now).font(InstrumentType.text(.subheadline).bold())
                         Text(current?.probe_rtt_ms.map { "\($0) ms" } ?? (group.now == "DIRECT" ? "直连" : "未采样"))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .instrumentReading(.caption).foregroundStyle(.secondary)
                     }
                     Image(systemName: visible ? "minus" : "plus").font(.footnote.bold())
                 }.frame(minWidth: 44, minHeight: 44)
@@ -201,8 +203,8 @@ private struct PortableGroup: View {
 
 private extension RuntimeNodeSnapshotV2 {
     var portableSuccess: String {
-        guard let value = success_ewma_ppm else { return "未采样" }
-        return (Double(value) / 1_000_000).formatted(.percent.precision(.fractionLength(0...1)))
+        guard let value = routingSuccess else { return "未采样" }
+        return value.formatted(.percent.precision(.fractionLength(0...1)))
     }
 }
 
@@ -212,24 +214,18 @@ struct PortableNodeMetrics: View {
 
     var body: some View {
         InstrumentActionRow {
+            Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
             Text("握手 RTT \(node.handshake_rtt_ms.map { "\($0) ms" } ?? "未采样")")
             Text("端到端 RTT \(node.routingRTT)")
             Text("成功率 EWMA \(node.portableSuccess)")
             Text("掉线 \(node.disconnect_count.map { "\($0) 次" } ?? "未采样")")
-        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }.instrumentReading(.caption).foregroundStyle(.secondary)
         if snapshot.capabilities?.path_probe == true, let path = node.path {
-            Text("路径  \(path.summary)").font(.caption)
-            if let ttl = path.silent_tail_from { Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(.caption) }
-        } else { Text("路径  未探测").font(.caption) }
-        let state = node.verification(at: snapshot.sampled_unix_ms)
-        InstrumentActionRow {
-            Text("出口  \(state.rawValue)")
-            if let exit = node.exit_observation, state != .missing, state != .failed {
-                Text(verbatim: [exit.country_code.map { RoutingRegion.label($0.uppercased()) }, exit.exit_ip, exit.asn]
-                    .compactMap { $0 }.joined(separator: " │ "))
-                if node.routingMismatch { InstrumentBadge(label: "出口不符", tone: .degraded, showDot: false) }
-            } else if state == .failed, let time = node.exit_failed_unix_ms { Text(routingDate(time)) }
-        }.font(.caption).privacySensitive()
+            Text("路径  \(path.summary)").font(InstrumentType.text(.caption))
+            if let ttl = path.silent_tail_from { Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(InstrumentType.text(.caption)) }
+        } else { Text("路径  未探测").font(InstrumentType.text(.caption)) }
+        LabeledContent("出口") { RoutingExit(node: node, sampledAt: snapshot.sampled_unix_ms) }
+            .font(InstrumentType.text(.caption)).privacySensitive()
     }
 }
 
@@ -245,31 +241,33 @@ private struct PortableMember: View {
 
     var body: some View {
         let region = palette.series(RoutingRegion.series(node.flatMap { RoutingRegion.claim($0.name) }))
-        let mismatch = node?.routingMismatch == true && node?.verification(at: snapshot.sampled_unix_ms) != .missing
+        let mismatch = node.map { NodeExitReading($0, at: snapshot.sampled_unix_ms).mismatch($0.name) == true } ?? false
         let badge = mismatch ? "出口不符" : flag
         let result = name == "DIRECT" ? "直连" : (node?.routingRTT ?? "未采样")
         if grid {
             ZStack(alignment: .bottomTrailing) {
                 Color.clear.aspectRatio(1, contentMode: .fit)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(name).font(.footnote.bold()).multilineTextAlignment(.trailing)
+                    Text(name).font(InstrumentType.text(.footnote).bold()).multilineTextAlignment(.trailing)
                     if let node {
-                        if node.name != name { Text("› \(node.name)").font(.caption2) }
-                        Text("EWMA \(node.portableSuccess)").font(.caption2).foregroundStyle(palette.inkSecondary)
-                        if node.routingTimeout { Text("超时").font(.caption.bold()) }
+                        if node.name != name { Text("› \(node.name)").font(InstrumentType.text(.caption2)) }
+                        Text("EWMA \(node.portableSuccess)").instrumentReading(.caption2).foregroundStyle(palette.inkSecondary)
+                        Text(node.routingHealthLabel).font(InstrumentType.text(.caption))
+                            .accessibilityLabel("可用性：\(node.routingHealthLabel)")
                     }
-                    Text(result).font(.headline.bold()).monospacedDigit()
+                    Text(result).instrumentReading(.headline, weight: 700)
+                        .accessibilityLabel(node == nil ? result : "端到端 RTT：\(result)")
                 }.padding(6).padding(.top, 16)
             }
             .background {
                 palette.plane
-                if node != nil && node?.success_ewma_ppm == nil { PortableHatch() }
+                if let node, node.routingSuccess == nil { PortableHatch() }
             }
             .overlay(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 0) {
-                    region.frame(height: 4)
+                    region.frame(height: 4).accessibilityHidden(true)
                     if let badge {
-                        Text(badge).font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 1)
+                        Text(badge).font(InstrumentType.text(.caption2).bold()).padding(.horizontal, 6).padding(.vertical, 1)
                             .foregroundStyle(InstrumentPalette.onSignal).background(palette.signal)
                             .overlay(Rectangle().strokeBorder(InstrumentPalette.onSignal))
                     }
@@ -292,21 +290,20 @@ private struct PortableMember: View {
         } else {
             VStack(alignment: .leading, spacing: 5) {
                 InstrumentActionRow {
-                    Text(name).font(.subheadline.bold())
-                    if let node, node.name != name { Text("› \(node.name)").font(.footnote) }
-                    if let flag { Text(flag).font(.caption.bold()) }
+                    Text(name).font(InstrumentType.text(.subheadline).bold())
+                    if let node, node.name != name { Text("› \(node.name)").font(InstrumentType.text(.footnote)) }
+                    if let flag { Text(flag).font(InstrumentType.text(.caption).bold()) }
                 }
                 if let node {
                     InstrumentActionRow {
-                        Text(node.protocolName.uppercased())
+                        RoutingProtocol(node: node)
                         if node.udp { Text("支持 UDP") }
                         if let via = node.dialer_proxy { Text("经由 \(via)") }
-                        if node.routingTimeout { Text("超时").bold() }
-                        Text("活跃 \(node.active_connections)")
-                        if node.routingSuccess != nil { Text("成功 \(node.success_count) / 失败 \(node.failure_count)") }
-                    }.font(.caption).foregroundStyle(palette.inkSecondary)
+                        Text("活跃 \(node.active_connections)").instrumentReading(.caption)
+                        if node.hasConnectionSamples { Text("成功 \(node.success_count) / 失败 \(node.failure_count)").instrumentReading(.caption) }
+                    }.font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     PortableNodeMetrics(node: node, snapshot: snapshot)
-                } else { Text(result).font(.caption) }
+                } else { Text(result).font(InstrumentType.text(.caption)) }
             }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .leading) { if flag != nil { palette.inkPrimary.frame(width: 4) } }
                 .overlay(alignment: .top) { InstrumentRule() }
@@ -327,7 +324,7 @@ private struct PortableRules: View {
         let profile = store.currentProfile
         let counts = profile?.report.counts
         let total = store.snapshot.map { Int($0.rule_count) } ?? counts?.rules
-        PortableSectionTitle(en: "RULES", title: "规则", detail: total.map { "共 \($0) 条" } ?? "未采样")
+        PortableSectionTitle(en: "RULES", title: "规则", section: .rules, detail: total.map { "共 \($0) 条" } ?? "未采样")
         if let counts { PortableProfileCounts(counts: counts) }
         VStack(alignment: .leading, spacing: 8) {
             if phase == .active, let page, loaded == offset {
@@ -350,7 +347,7 @@ private struct PortableRules: View {
                 if let snapshot = store.snapshot, let hits = snapshot.rule_hits {
                     let indices = hits.keys.compactMap { Int($0) }.filter { $0 >= 0 && $0 < Int(snapshot.rule_count) }.sorted()
                     if !indices.isEmpty {
-                        Text("当前运行规则的命中记录").font(.headline)
+                        Text("当前运行规则的命中记录").font(InstrumentType.text(.headline))
                         LazyVStack(alignment: .leading) {
                             ForEach(indices, id: \.self) { index in rule(index, name: nil, comparable: true) }
                         }
@@ -375,13 +372,13 @@ private struct PortableRules: View {
 
     @ViewBuilder private func rule(_ index: Int, name: String?, comparable: Bool) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(verbatim: "No.\(index + 1)").font(.caption.bold().monospacedDigit())
-            if let name { Text(verbatim: name).font(.subheadline).textSelection(.enabled) }
+            Text(verbatim: "No.\(index + 1)").instrumentReading(.caption, weight: 700)
+            if let name { Text(verbatim: name).font(.subheadline.monospaced()).textSelection(.enabled) }
         }
         InstrumentActionRow {
             if comparable, let hits = store.snapshot?.rule_hits {
-                Text("当前规则集命中 \(hits[String(index), default: 0]) 次").font(.caption.monospacedDigit())
-            } else { Text("命中 未采样").font(.caption).foregroundStyle(.secondary) }
+                Text("当前规则集命中 \(hits[String(index), default: 0]) 次").instrumentReading(.caption)
+            } else { Text("命中 未采样").font(InstrumentType.text(.caption)).foregroundStyle(.secondary) }
             if comparable {
                 Button("查看请求") { requests(index) }
                     .buttonStyle(PortablePillStyle(small: true)).accessibilityIdentifier("rule-requests-\(index)")

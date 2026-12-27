@@ -135,7 +135,7 @@ struct RoutingModeSelectorStrip: View {
         let running = store.isLocalRuntimeRunning || store.isSystemTunnelConnected
         VStack(alignment: .leading, spacing: 4) {
             InstrumentActionRow {
-                Text("临时").font(.caption)
+                Text("临时").font(InstrumentType.text(.caption))
                 ForEach(RoutingModeOption.allCases) { option in
                     let selected = (running ? store.activeMode : store.nextConnectionMode) == option
                     Button {
@@ -147,14 +147,14 @@ struct RoutingModeSelectorStrip: View {
                         }
                     }
                     .buttonStyle(InstrumentButtonStyle(selected: selected))
-                    .accessibilityLabel("临时切换为 \(option.title)")
+                    .accessibilityLabel("临时切换为\(option.title)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier(option.accessibilityID)
                 }
                 Menu {
                     Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
                     ForEach(RoutingModeOption.allCases) { option in
-                        Button("保存 \(option.title)") { Task { await store.saveRoutingMode(option) } }
+                        Button("保存为\(option.title)模式") { Task { await store.saveRoutingMode(option) } }
                     }
                 } label: {
                     Label("保存路由模式", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
@@ -164,8 +164,8 @@ struct RoutingModeSelectorStrip: View {
                 .accessibilityIdentifier("save-routing-mode")
             }
             Text("已保存 / \(store.savedModeLabel)")
-                .font(.caption).accessibilityIdentifier("saved-mode-readout")
-            if !store.modeFeedback.isEmpty { Text(store.modeFeedback).font(.caption) }
+                .font(InstrumentType.text(.caption)).accessibilityIdentifier("saved-mode-readout")
+            if !store.modeFeedback.isEmpty { Text(store.modeFeedback).font(InstrumentType.text(.caption)) }
         }
         .disabled(!store.canEditMode)
         .accessibilityElement(children: .contain)
@@ -184,20 +184,20 @@ struct QuickTakeoverMenu: View {
         Menu {
             ForEach(TakeoverMethod.allCases) { method in
                 if method == store.takeoverMethod {
-                    Label(method.title, systemImage: "checkmark")
+                    Label(method.setupTitle, systemImage: "checkmark")
                 } else if store.takeoverNeedsConfirmation {
-                    Menu(method.title) {
+                    Menu(method.setupTitle) {
                         Button(store.hasOnDemandRules ? "关闭按需连接并切换" : "断开并重连") {
                             Task { await store.saveTakeoverMethod(method, confirmed: true) }
                         }
                     }
                 } else {
-                    Button(method.title) { Task { await store.saveTakeoverMethod(method) } }
+                    Button(method.setupTitle) { Task { await store.saveTakeoverMethod(method) } }
                 }
             }
         } label: {
             if compact {
-                Text(store.takeoverMethod == .tun ? "增强模式 TUN" : store.takeoverMethod.title)
+                Text(store.takeoverMethod.title)
             } else {
                 Label(store.takeoverMethod.title, systemImage: "arrow.left.arrow.right")
             }
@@ -239,7 +239,7 @@ private struct LocalRewriteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "LOCAL HTTP", title: "本次连接重写")
+                InstrumentHeading(eyebrow: "LOCAL HTTP", section: .rewrite, title: "本次连接重写")
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }
                     .buttonStyle(InstrumentButtonStyle())
@@ -250,14 +250,14 @@ private struct LocalRewriteSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(verbatim: "127.0.0.1:\(store.localProxyPort) / Mixed")
-                        .font(.subheadline.monospacedDigit().bold())
+                        .font(InstrumentType.text(.subheadline).monospacedDigit().bold())
                     Text("仅限自有或已获授权的明文 HTTP/1.x 流量。不解密 HTTPS，不处理 VPN 流量。断开或替换配置后授权失效。")
-                        .font(.subheadline)
+                        .font(InstrumentType.text(.subheadline))
                     if let status = store.localRewriteStatus {
                         current(status)
                     }
                     if !message.isEmpty {
-                        Text(message).font(.subheadline).accessibilityIdentifier("local-rewrite-message")
+                        Text(message).font(InstrumentType.text(.subheadline)).accessibilityIdentifier("local-rewrite-message")
                     }
                     if store.isRewriteBusy { ProgressView() }
                     InstrumentRule()
@@ -271,7 +271,7 @@ private struct LocalRewriteSheet: View {
                         .disabled(!store.canReviewRewrite)
                         .accessibilityIdentifier("local-rewrite-review")
                         Text("保存模块和离线试匹配不会启用重写。编辑模块前请先断开连接。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -300,25 +300,25 @@ private struct LocalRewriteSheet: View {
     }
 
     @ViewBuilder private func current(_ status: LocalRewrite.Status) -> some View {
-        Text(status.enabled ? "当前已启用" : "当前未启用").font(.headline)
+        Text(status.enabled ? "当前已启用" : "当前未启用").font(InstrumentType.text(.headline))
             .accessibilityIdentifier("local-rewrite-state")
         if !status.counts.isEmpty {
-            Text(verbatim: "已加载规则 / \(status.counts.summary)").font(.subheadline.monospacedDigit())
+            Text(verbatim: "已加载规则 / \(status.counts.summary)").font(InstrumentType.text(.subheadline).monospacedDigit())
                 .accessibilityIdentifier("local-rewrite-counts")
         }
-        Text(verbatim: "实际命中\n\(status.hits.summary)").font(.subheadline.monospacedDigit())
+        Text(verbatim: "实际命中\n\(status.hits.summary)").font(InstrumentType.text(.subheadline).monospacedDigit())
             .accessibilityIdentifier("local-rewrite-hits")
     }
 
     @ViewBuilder private func candidate(_ review: LocalRewrite.Review) -> some View {
-        Text("待加载 / 尚未应用").font(.headline)
-        Text(verbatim: review.report.summary).font(.subheadline.monospacedDigit())
+        Text("待加载 / 尚未应用").font(InstrumentType.text(.headline))
+        Text(verbatim: review.report.summary).font(InstrumentType.text(.subheadline).monospacedDigit())
             .accessibilityIdentifier("local-rewrite-candidate")
         if review.report.counts.isEmpty {
             Text("没有可加载的重写规则。请断开后检查本机模块。")
         } else {
             Text("靠后的模块优先。确认后仅加载这次审阅的版本，并重新计数。模块变化不会自动生效，重新加载需再次确认。")
-                .font(.subheadline)
+                .font(InstrumentType.text(.subheadline))
         }
         InstrumentActionRow {
             Button("取消审阅") { self.review = nil }
@@ -399,17 +399,19 @@ struct ThroughputCard: View {
     var body: some View {
         let traffic = store.snapshot?.traffic
         InstrumentPlane(strongRule: true, padding: 16) {
-            InstrumentHeading(eyebrow: "TRAFFIC", title: "实时流量")
+            InstrumentHeading(eyebrow: "TRAFFIC", section: .traffic, title: "实时流量")
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
             layout {
                 InstrumentFigure(label: "下载速率", value: InstrumentFormat.rate(traffic?.down_bps), prominent: true)
                 InstrumentFigure(label: "上传速率", value: InstrumentFormat.rate(traffic?.up_bps), prominent: true)
             }
             InstrumentRule()
-            LabeledContent("本次连接下载 / 上传", value: "\(InstrumentFormat.bytes(traffic?.bytes_downloaded)) / \(InstrumentFormat.bytes(traffic?.bytes_uploaded))")
-                .font(.caption.monospacedDigit())
-            LabeledContent("活跃连接", value: store.snapshot.map { String($0.counts.active_connections) } ?? "—")
-                .font(.caption.monospacedDigit())
+            LabeledContent("本次连接下载 / 上传") {
+                Text("\(InstrumentFormat.bytes(traffic?.bytes_downloaded)) / \(InstrumentFormat.bytes(traffic?.bytes_uploaded))").instrumentReading(.caption)
+            }.font(InstrumentType.text(.caption))
+            LabeledContent("活跃连接") {
+                Text(store.snapshot.map { String($0.counts.active_connections) } ?? "—").instrumentReading(.caption)
+            }.font(InstrumentType.text(.caption))
             SignalWaveformView(samples: traffic?.history ?? [], filterPeaksOnly: store.peakWaveformOnly)
             Toggle("仅显示峰值（≥25%）", isOn: $store.peakWaveformOnly)
                 .toggleStyle(InstrumentToggleStyle())
@@ -423,15 +425,17 @@ struct TakeoverControlPlaneView: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "NETWORK TAKEOVER", title: "网络接管")
+            InstrumentHeading(eyebrow: "NETWORK TAKEOVER", section: .settings, title: "网络接管")
             InstrumentRule()
             VStack(alignment: .leading, spacing: 8) {
-                LabeledContent("本地混合代理", value: store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "未运行")
-                    .font(.subheadline.monospacedDigit())
-                Text("HTTP / SOCKS5").font(.caption).foregroundStyle(.secondary)
+                LabeledContent("本地混合代理") {
+                    if store.isLocalRuntimeRunning { Text(verbatim: "127.0.0.1:\(store.localProxyPort)").font(.subheadline.monospaced()) }
+                    else { Text("未运行") }
+                }.font(InstrumentType.text(.subheadline))
+                Text("HTTP / SOCKS5").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 if let pool = store.snapshot?.takeover.fake_ip_pool {
                     Text("Fake-IP / IPv4 \(pool.ipv4_used)/\(pool.ipv4_capacity) / IPv6 \(pool.ipv6_used)/\(pool.ipv6_capacity)")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
                     .buttonStyle(InstrumentButtonStyle())
@@ -439,19 +443,17 @@ struct TakeoverControlPlaneView: View {
             }
             InstrumentRule()
             VStack(alignment: .leading, spacing: 8) {
-                Text("系统 VPN 隧道").font(.subheadline.bold())
-                Text(store.systemTunnelStatusLabel).font(.subheadline).foregroundStyle(.secondary)
+                Text(TakeoverMethod.tun.setupTitle).font(InstrumentType.text(.subheadline).bold())
+                Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 if let notice = store.tunnelNotice {
-                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                    Text(notice).font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 }
-                Text("增强模式（系统 VPN）")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             #if os(macOS)
             InstrumentRule()
-            Text("系统代理命令").font(.subheadline.bold())
+            Text("系统代理命令").font(InstrumentType.text(.subheadline).bold())
             Text(store.isLocalRuntimeRunning ? store.macOSSystemProxyCommand : "请先启动本地代理。")
-                .font(.caption.monospaced())
+                .font(store.isLocalRuntimeRunning ? .caption.monospaced() : InstrumentType.text(.caption))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             Button("复制 networksetup 命令") { InstrumentFormat.copyToClipboard(store.macOSSystemProxyCommand) }
@@ -472,12 +474,12 @@ struct StatusBannersView: View {
             let warning = store.errorBanner != nil
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: warning ? "exclamationmark" : "info")
-                    .font(.caption.weight(.bold))
+                    .font(InstrumentType.text(.caption).weight(.bold))
                     .frame(width: 24, height: 24)
                     .foregroundStyle(warning ? InstrumentPalette.onSignal : palette.inkPrimary)
                     .background(warning ? palette.signal : palette.recessed)
                     .accessibilityHidden(true)
-                Text(message).font(.subheadline).foregroundStyle(palette.inkPrimary)
+                Text(message).font(InstrumentType.text(.subheadline)).foregroundStyle(palette.inkPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(10)
@@ -495,20 +497,20 @@ struct PendingDiffBannerView: View {
     var body: some View {
         if let next = store.pendingReplacementProfile, let diff = store.pendingReplacementDiff {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", title: "替换预览")
-                Text(next.sourceName).font(.headline)
+                InstrumentHeading(eyebrow: "REPLACEMENT PREVIEW", section: .profiles, title: "替换预览")
+                Text(next.sourceName).font(InstrumentType.text(.headline))
                 if let old = diff.old_mode, let new = diff.new_mode, old != new {
-                    Text("模式 \(old) → \(new)")
+                    Text("模式 \(RoutingModeOption.displayName(for: old)) → \(RoutingModeOption.displayName(for: new))")
                 }
                 ForEach(diff.settingChangeRows, id: \.self) { row in
-                    Text(verbatim: row).font(.callout.monospacedDigit()).privacySensitive()
+                    Text(verbatim: row).font(.callout.monospaced()).privacySensitive()
                 }
                 let addedNodes = diff.nodes?.added.count ?? 0
                 let removedNodes = diff.nodes?.removed.count ?? 0
                 let changedNodes = diff.nodes?.changed.count ?? 0
                 let routeShifts = diff.target_changes.count
                 Text("节点 +\(addedNodes) / −\(removedNodes) / Δ\(changedNodes) │ 规则 \(diff.rules?.old_count ?? 0) → \(diff.rules?.new_count ?? 0) │ 样本路由变化 \(routeShifts)/\(diff.evaluated_targets)")
-                    .font(.caption.monospacedDigit())
+                    .font(InstrumentType.text(.caption).monospacedDigit())
                     .foregroundStyle(.secondary)
                 InstrumentActionRow {
                     Button("应用替换") { Task { await store.confirmPendingReplacement() } }
@@ -533,7 +535,7 @@ private struct ProfileSourceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: showRules ? "RULES" : "SOURCE", title: showRules ? "规则列表" : "编辑源文本")
+                InstrumentHeading(eyebrow: showRules ? "RULES" : "SOURCE", section: showRules ? .rules : .profiles, title: showRules ? "规则列表" : "编辑源文本")
                 Spacer()
                 if store.currentProfile?.format == .clash {
                     Button { showRules.toggle() } label: {
@@ -545,7 +547,7 @@ private struct ProfileSourceEditor: View {
                 }
             }
             Text(store.offlineForEditing ? store.sourceFeedback : "请先断开连接。")
-                .font(.callout)
+                .font(InstrumentType.text(.callout))
                 .accessibilityIdentifier("source-feedback")
             if showRules {
                 ClashDraftRules(store: store)
@@ -632,7 +634,7 @@ private struct ClashDraftRules: View {
                         .disabled(offset == 0)
                     Spacer()
                     Text(page.total == 0 ? "暂无规则" : "\(offset + 1)–\(offset + page.rules.count) / \(page.total)")
-                        .font(.subheadline.monospacedDigit()).accessibilityIdentifier("rules-range")
+                        .instrumentReading(.subheadline).accessibilityIdentifier("rules-range")
                     Spacer()
                     Button("下一页", systemImage: "chevron.right") { if let next = page.next { offset = next } }
                         .disabled(page.next == nil)
@@ -656,8 +658,8 @@ private struct ClashDraftRules: View {
                                 destination = ""
                             } label: {
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text("\(index + 1)").monospacedDigit()
-                                    Text(verbatim: page.rules[local]).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text("\(index + 1)").instrumentReading(.subheadline)
+                                    Text(verbatim: page.rules[local]).font(.subheadline.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
                             .buttonStyle(InstrumentButtonStyle(selected: selected == index))
@@ -694,6 +696,7 @@ private struct ClashDraftRules: View {
 
     @ViewBuilder private func input(_ index: Int, replacing: Bool, request: PageID) -> some View {
         TextField("完整单行规则", text: $value)
+            .font(.body.monospaced())
             .autocorrectionDisabled()
             #if os(iOS)
             .textInputAutocapitalization(.never)
@@ -714,6 +717,7 @@ private struct ClashDraftRules: View {
     private func movement(_ index: Int, total: Int, request: PageID) -> some View {
         HStack {
             TextField("序号 1–\(total)", text: $destination)
+                .instrumentReading()
                 #if os(iOS)
                 .keyboardType(.numberPad)
                 #endif
@@ -781,7 +785,7 @@ private struct ClashDraftFields: View {
                             .disabled(offset == 0)
                         Spacer()
                         Text("\(offset + 1)–\(offset + page.fields.count) / \(page.total)")
-                            .font(.caption.monospacedDigit())
+                            .instrumentReading(.caption)
                         Spacer()
                         Button("下一页", systemImage: "chevron.right") { if let next = page.next { move(to: next) } }
                             .disabled(page.next == nil)
@@ -792,10 +796,10 @@ private struct ClashDraftFields: View {
                 if let field = page.fields.first(where: { $0.path == key }) {
                     controls(page, field: field)
                 } else {
-                    Text("草稿中暂无可选字段。").font(.callout)
+                    Text("草稿中暂无可选字段。").font(InstrumentType.text(.callout))
                 }
             } else if failed {
-                Text("无法读取字段，请检查草稿格式。").font(.callout)
+                Text("无法读取字段，请检查草稿格式。").font(InstrumentType.text(.callout))
             } else {
                 ProgressView("读取字段")
             }
@@ -840,33 +844,31 @@ private struct ClashDraftFields: View {
                 switch field.kind {
                 case "port":
                     TextField("新端口 1–65535", text: $value)
-                        .font(.body.monospacedDigit())
+                        .instrumentReading()
                         #if os(iOS)
                         .keyboardType(.numberPad)
                         #endif
                 case "level":
                     Picker("新日志级别", selection: $value) {
                         Text("请选择").tag("")
-                        ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
-                            Text(verbatim: $0).tag($0)
+                        ForEach(RuntimeOverrideDraft.levels, id: \.self) {
+                            Text(InstrumentFormat.logLevel($0)).tag($0)
                         }
                     }
                     .pickerStyle(.menu)
                 case "mode":
                     Picker("新模式", selection: $value) {
                         Text("未选").tag("")
-                        Text("规则").tag("rule")
-                        Text("全局").tag("global")
-                        Text("直连").tag("direct")
+                        ForEach(RoutingModeOption.allCases) { mode in Text(mode.title).tag(mode.slug) }
                     }
                     .pickerStyle(.segmented)
                 case "dns-mode":
-                    Picker("新解析模式", selection: $value) {
+                    Picker("DNS 解析模式", selection: $value) {
                         Text("未选").tag("")
-                        Text("虚拟 IP").tag("fake-ip")
-                        Text("真实 IP").tag("redir-host")
+                        Text("虚拟地址（Fake-IP）").tag("fake-ip")
+                        Text("真实地址（Redir-Host）").tag("redir-host")
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                 case "bool":
                     Toggle(isOn: Binding(get: { value == "true" }, set: { value = String($0) })) {
                         Text("新值 · \(field.title ?? "")")
@@ -875,6 +877,7 @@ private struct ClashDraftFields: View {
                 default:
                     TextField(field.kind == "server" ? "新地址（域名或 IP）" :
                               field.kind == "member" ? "新成员（节点名或策略组名）" : "新规则（完整单行）", text: $value)
+                        .font(field.kind == "member" ? InstrumentType.text(.body) : .body.monospaced())
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -898,14 +901,14 @@ struct ProfileControlPlaneView: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "PROFILE SOURCE", title: "配置来源")
+            InstrumentHeading(eyebrow: "PROFILE SOURCE", section: .profiles, title: "配置来源")
             if let profile = store.currentProfile {
-                Text(profile.sourceName).font(.headline).textSelection(.enabled)
+                Text(profile.sourceName).font(InstrumentType.text(.headline)).textSelection(.enabled)
                 InstrumentBadge(label: profile.format.shortBadge, tone: .neutral, showDot: false)
                 if let counts = profile.report.counts {
-                    Text("\(counts.nodes) Nodes / \(counts.groups) Groups / \(counts.rules) Rules")
-                        .font(.subheadline.weight(.semibold).width(.expanded).monospacedDigit())
-                        .accessibilityLabel("\(counts.nodes) Nodes · \(counts.groups) Groups · \(counts.rules) Rules")
+                    Text("\(counts.nodes) 节点 │ \(counts.groups) 策略组 │ \(counts.rules) 规则")
+                        .instrumentReading(.subheadline)
+                        .accessibilityLabel("\(counts.nodes) 个节点，\(counts.groups) 个策略组，\(counts.rules) 条规则")
                         .accessibilityIdentifier("profile-counts-summary")
                 }
                 if let sha = profile.report.profile_id {
@@ -1032,7 +1035,7 @@ struct LocalModuleEditor: View {
     private var modulePane: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: "LOCAL MODULES", title: review == nil ? "本机模块" : "审阅变更")
+                InstrumentHeading(eyebrow: "LOCAL MODULES", section: .modules, title: review == nil ? "本机模块" : "审阅变更")
                 Spacer()
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel("放弃草稿并重新读取").help("放弃草稿并重新读取")
@@ -1046,11 +1049,11 @@ struct LocalModuleEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let review {
-                        Text(review.title).font(.headline)
+                        Text(review.title).font(InstrumentType.text(.headline))
                         if review.remoteIndex != nil {
                             Text("确认时将再次下载并核对内容。若来源、内容、参数、模块库或配置变化，请重新预览。")
                             Text("不授权脚本或 MITM。冲突仅统计已开启的模块。")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                         }
                         Text(review.render ? "仅生成离线候选，比较后仍需确认替换。" : "原文与参数将以明文保存在应用私有目录，不切换当前配置。")
                         entries(review.report, editable: false, highlight: review.remoteIndex)
@@ -1058,7 +1061,7 @@ struct LocalModuleEditor: View {
                         editor
                     } else if let current {
                         Text("序号越大，优先级越高。只生成规则和主机映射，不启用脚本或 MITM。重写需在首页连接“仅本地端口”后单独审阅并确认。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                         Button("重写检查", systemImage: "doc.text.magnifyingglass") { rewriting = true }
                             .buttonStyle(InstrumentButtonStyle())
                             .accessibilityIdentifier("modules-rewrite-inspect")
@@ -1070,7 +1073,7 @@ struct LocalModuleEditor: View {
             .scrollDismissesKeyboard(.interactively)
             InstrumentRule()
             if busy && remote { ProgressView(review == nil ? "正在下载并校验…" : "正在重新下载并核对…") }
-            if !message.isEmpty { Text(message).font(.subheadline).accessibilityIdentifier("modules-message") }
+            if !message.isEmpty { Text(message).font(InstrumentType.text(.subheadline)).accessibilityIdentifier("modules-message") }
             InstrumentActionRow {
                 if let review {
                     Button(review.remoteIndex != nil ? "再次下载并保存" : review.render ? "确认生成并比较" : "确认保存") {
@@ -1108,7 +1111,7 @@ struct LocalModuleEditor: View {
         if report.entries.isEmpty { Text("此配置暂无本机模块。") }
         if let highlight {
             details(report.entries[highlight])
-            if report.entries.count > 1 { Text("其他模块").font(.headline) }
+            if report.entries.count > 1 { Text("其他模块").font(InstrumentType.text(.headline)) }
         }
         ForEach(report.entries) { entry in
             if entry.index != highlight {
@@ -1121,9 +1124,9 @@ struct LocalModuleEditor: View {
     @ViewBuilder private func details(_ entry: LocalModules.Entry) -> some View {
         InstrumentRule()
         HStack {
-            Text(verbatim: entry.summary).font(.subheadline.monospacedDigit().bold())
+            Text(verbatim: entry.summary).font(InstrumentType.text(.subheadline).monospacedDigit().bold())
             Spacer()
-            Text(entry.enabled ? "已开启" : "已关闭").font(.subheadline.bold())
+            Text(entry.enabled ? "已开启" : "已关闭").font(InstrumentType.text(.subheadline).bold())
                 .accessibilityIdentifier("module-state-\(entry.index)")
         }
         if let summary = entry.remoteSummary {
@@ -1134,7 +1137,7 @@ struct LocalModuleEditor: View {
         Text("规则 \(entry.rules) / 主机 \(entry.hosts) / 参数 \(entry.arguments)")
         Text("重复规则 \(entry.duplicate_rule_selectors) / 覆盖主机 \(entry.host_overrides)")
         Text("未生效：\(entry.deferred.count) 段，共 \(entry.deferred.values.reduce(0, +)) 项 / MITM 主机 \(entry.mitm_hostnames)")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
     }
 
     private func actions(_ entry: LocalModules.Entry, count: Int) -> some View {
@@ -1156,8 +1159,9 @@ struct LocalModuleEditor: View {
     @ViewBuilder private var editor: some View {
         Text(replacing.map { "完整替换第 \($0 + 1) 项及参数，保留启用状态。" } ?? "新模块默认关闭。")
         if remote {
-            Text("HTTPS 模块地址").font(.subheadline.bold())
+            Text("HTTPS 模块地址").font(InstrumentType.text(.subheadline).bold())
             SecureField("https://", text: $source)
+                .font(.body.monospaced())
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .keyboardType(.URL)
@@ -1165,9 +1169,9 @@ struct LocalModuleEditor: View {
                 #endif
                 .instrumentField().accessibilityLabel("HTTPS 模块地址").accessibilityIdentifier("module-url")
             Text("仅限公网域名、443 端口，不含凭据、查询或片段，最多 8192 字节。地址不保存，更新需重新输入。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         } else {
-            Text("模块原文 / 最多 1 MiB").font(.subheadline.bold())
+            Text("模块原文 / 最多 1 MiB").font(InstrumentType.text(.subheadline).bold())
             TextEditor(text: $source)
                 .font(.body.monospaced()).frame(minHeight: 160)
                 .autocorrectionDisabled()
@@ -1176,8 +1180,9 @@ struct LocalModuleEditor: View {
                 #endif
                 .instrumentField().accessibilityLabel("模块原文").accessibilityIdentifier("module-source")
         }
-        Text("参数 / 可选").font(.subheadline.bold())
+        Text("参数 / 可选").font(InstrumentType.text(.subheadline).bold())
         TextField("每行一个名称=值", text: $arguments, axis: .vertical)
+            .font(.body.monospaced())
             .lineLimit(2...8).autocorrectionDisabled()
             #if os(iOS)
             .textInputAutocapitalization(.never)
@@ -1273,24 +1278,25 @@ private struct ModuleRewriteInspector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            InstrumentHeading(eyebrow: "OFFLINE REWRITE", title: "重写检查")
+            InstrumentHeading(eyebrow: "OFFLINE REWRITE", section: .rewrite, title: "重写检查")
             InstrumentRule()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("离线检查 / 未生效").font(.headline)
+                    Text("离线检查 / 未生效").font(InstrumentType.text(.headline))
                     Text("仅检查本配置已保存并开启的模块，靠后的优先。不联网、不读取本地映射文件，也不授权 HTTPS 解密。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                     if let report {
-                        Text(verbatim: report.summary).font(.subheadline.monospacedDigit().bold())
+                        Text(verbatim: report.summary).font(InstrumentType.text(.subheadline).monospacedDigit().bold())
                             .accessibilityIdentifier("rewrite-counts")
                     }
                     InstrumentRule()
-                    Text("试匹配地址").font(.subheadline.bold())
+                    Text("试匹配地址").font(InstrumentType.text(.subheadline).bold())
                     SecureField("单个 HTTP 或 HTTPS 地址", text: Binding(get: { input }, set: { value in
                         input = value
                         report?.match = nil
                         message = ""
                     }))
+                    .font(.body.monospaced())
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .keyboardType(.URL)
@@ -1302,14 +1308,14 @@ private struct ModuleRewriteInspector: View {
                     .accessibilityLabel("试匹配地址")
                     .accessibilityIdentifier("rewrite-url")
                     Text("不含用户名和密码，最多 8192 字节（UTF-8）。地址不会保存。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                     if busy { ProgressView() }
                     if let match = report?.match {
-                        Text(verbatim: match.summary).font(.body.monospacedDigit())
+                        Text(verbatim: match.summary).font(InstrumentType.text(.body).monospacedDigit())
                             .accessibilityIdentifier("rewrite-match")
                     }
                     if !message.isEmpty {
-                        Text(message).font(.subheadline).accessibilityIdentifier("rewrite-error")
+                        Text(message).font(InstrumentType.text(.subheadline)).accessibilityIdentifier("rewrite-error")
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1373,7 +1379,7 @@ struct SaveGroupSelectionRow: View {
             .accessibilityLabel("保存 \(group.name) 的当前选择 \(group.now)")
             .accessibilityIdentifier("save-group-member")
             if store.selectionSourceMatches, store.savedGroupMembers != nil {
-                Text("已保存 / \(saved ?? "跟随订阅")").font(.caption).privacySensitive()
+                Text("已保存 / \(saved ?? "跟随订阅")").font(InstrumentType.text(.caption)).privacySensitive()
             }
         }
     }
@@ -1388,17 +1394,17 @@ struct SelectionStatusView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !store.selectionFeedback.isEmpty {
-                Text(store.selectionFeedback).font(.subheadline).accessibilityIdentifier("selection-feedback")
+                Text(store.selectionFeedback).font(InstrumentType.text(.subheadline)).accessibilityIdentifier("selection-feedback")
             }
             if store.isSystemTunnelConnected && !store.selectionSourceMatches {
-                Text("系统隧道与当前订阅不匹配，仅可临时切换。").font(.caption)
+                Text("系统隧道与当前订阅不匹配，仅可临时切换。").font(InstrumentType.text(.caption))
             }
             if store.hasSelectionRecord && !store.isSystemTunnelConnected && !store.isLocalRuntimeRunning {
                 if let choices = store.savedGroupMembers {
                     ForEach(choices.keys.sorted(), id: \.self) { group in
                         InstrumentRule()
                         InstrumentActionRow {
-                            Text("\(group) → \(choices[group] ?? "")").font(.subheadline).privacySensitive()
+                            Text("\(group) → \(choices[group] ?? "")").font(InstrumentType.text(.subheadline)).privacySensitive()
                             Button {
                                 resetGroup = group
                                 resetRevision = store.selectionRevision
@@ -1420,7 +1426,7 @@ struct SelectionStatusView: View {
                 .buttonStyle(InstrumentButtonStyle())
                 .disabled(!store.canRestoreSelections)
                 .accessibilityIdentifier("clear-subscription-selections")
-                if store.onDemandEnabled { Text("请先关闭按需连接。").font(.caption) }
+                if store.onDemandEnabled { Text("请先关闭按需连接。").font(InstrumentType.text(.caption)) }
             }
         }
         .confirmationDialog("恢复订阅默认值？", isPresented: Binding(
@@ -1446,29 +1452,29 @@ struct PolicyGroupsPlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "POLICY GROUPS", title: "策略组")
+                InstrumentHeading(eyebrow: "POLICY GROUPS", section: .policies, title: "策略组")
                 SelectionStatusView(store: store)
                 if let snapshot = store.snapshot, !snapshot.orderedGroups.isEmpty {
                     Text("\(snapshot.orderedGroups.count) 个运行中策略组")
-                        .font(.subheadline.monospacedDigit())
+                        .font(InstrumentType.text(.subheadline).monospacedDigit())
                         .foregroundStyle(.secondary)
                     ForEach(snapshot.orderedGroups) { group in
                         InstrumentRule()
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(group.name).font(.headline).accessibilityAddTraits(.isHeader)
+                            RoutingSwatch(name: group.name).font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                             Text("\(group.isSelectable ? "临时切换" : group.kind.uppercased()) │ 当前 \(group.now)")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                             ScrollView(.horizontal) {
                                 HStack(spacing: 6) {
                                     ForEach(group.all, id: \.self) { member in
                                         let selected = member == group.now
                                         let node = snapshot.nodes[member]
-                                        let latency = node?.ewma_rtt_ms ?? node?.last_rtt_ms
+                                        let label = memberLabel(member, node: node)
                                         if group.isSelectable {
                                             Button {
                                                 Task { await store.selectGroupMember(group: group.name, member: member) }
                                             } label: {
-                                                Text(memberLabel(member, latency: latency, healthy: node?.healthy))
+                                                Text(verbatim: label)
                                                     .monospacedDigit()
                                             }
                                             .buttonStyle(InstrumentButtonStyle(selected: selected))
@@ -1476,7 +1482,7 @@ struct PolicyGroupsPlaneView: View {
                                             .accessibilityHint("临时切换，仅本次连接生效")
                                             .accessibilityAddTraits(selected ? .isSelected : [])
                                         } else {
-                                            InstrumentBadge(label: memberLabel(member, latency: latency, healthy: node?.healthy),
+                                            InstrumentBadge(label: label,
                                                             tone: selected ? .healthy : .neutral, showDot: selected)
                                         }
                                     }
@@ -1492,7 +1498,7 @@ struct PolicyGroupsPlaneView: View {
                 }
             }
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "OUTBOUND NODES", title: "出站节点")
+                InstrumentHeading(eyebrow: "OUTBOUND NODES", section: .nodes, title: "出站节点")
                 if let snapshot = store.snapshot, !snapshot.nodes.isEmpty {
                     TextField("搜索节点或协议", text: $query).instrumentField()
                     Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
@@ -1509,7 +1515,7 @@ struct PolicyGroupsPlaneView: View {
                     }
                     ForEach(nodes) { node in
                         InstrumentRule()
-                        NodeFourMetricRow(node: node)
+                        NodeFourMetricRow(node: node, sampledAt: snapshot.sampled_unix_ms)
                     }
                 } else {
                     InstrumentEmpty(message: "配置生效并启动代理后，这里会显示节点延迟、连接计数和观测出口。")
@@ -1518,29 +1524,38 @@ struct PolicyGroupsPlaneView: View {
         }
     }
 
-    private func memberLabel(_ name: String, latency: UInt64?, healthy: Bool?) -> String {
+    private func memberLabel(_ name: String, node: RuntimeNodeSnapshotV2?) -> String {
+        guard let node else { return name }
+        let latency = node.ewma_rtt_ms ?? node.last_rtt_ms ?? node.probe_rtt_ms
         let rate = latency.map { " / \($0) ms" } ?? ""
-        if healthy == false { return name + rate + " / 不健康" }
-        if let latency, latency > 180 { return name + rate + " / 高延迟" }
-        if let latency, latency >= 80 { return name + rate + " / 延迟偏高" }
-        return name + rate
+        let label = name + rate + " / " + node.routingHealthLabel
+        guard node.routingHealth == .available, let latency else { return label }
+        if latency > 180 { return label + " / 高延迟" }
+        if latency >= 80 { return label + " / 延迟偏高" }
+        return label
     }
 }
 
 @MainActor
 struct NodeFourMetricRow: View {
     let node: RuntimeNodeSnapshotV2
+    let sampledAt: UInt64
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(node.name).font(.headline)
-            Text("\(node.protocolName.uppercased()) │ \(healthLabel)")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("活跃 \(node.active_connections) / 成功 \(node.success_count) / 失败 \(node.failure_count)")
-                .font(.subheadline.monospacedDigit())
-            if node.udp { Text("支持 UDP").font(.caption) }
-            if let via = node.dialer_proxy { Text("经由 \(via)").font(.caption) }
+            Text(node.name).font(InstrumentType.text(.headline))
+            InstrumentActionRow {
+                RoutingProtocol(node: node)
+                Text("可用性：\(node.routingHealthLabel)").font(InstrumentType.text(.caption))
+            }
+            InstrumentActionRow {
+                Text("活跃 \(node.active_connections)").instrumentReading(.subheadline)
+                if node.hasConnectionSamples { Text("成功 \(node.success_count) / 失败 \(node.failure_count)").instrumentReading(.subheadline) }
+                else { Text("成功 / 失败：未采样") }
+            }.font(InstrumentType.text(.subheadline).monospacedDigit())
+            if node.udp { Text("支持 UDP").font(InstrumentType.text(.caption)) }
+            if let via = node.dialer_proxy { Text("经由 \(via)").font(InstrumentType.text(.caption)) }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 if typeSize.isAccessibilitySize {
                     GridRow { handshake }
@@ -1556,15 +1571,13 @@ struct NodeFourMetricRow: View {
         .padding(.vertical, 5)
     }
 
-    private var healthLabel: String { node.healthy ? "健康" : "不健康" }
-
     private var handshake: some View { InstrumentFigure(label: "握手 RTT", value: InstrumentFormat.rtt(node.handshake_rtt_ms)) }
     private var probe: some View { InstrumentFigure(label: "探测 RTT", value: InstrumentFormat.rtt(node.probe_rtt_ms)) }
     private var average: some View { InstrumentFigure(label: "EWMA", value: InstrumentFormat.rtt(node.ewma_rtt_ms ?? node.last_rtt_ms)) }
     private var exit: some View {
-        let observation = node.exit_observation
-        let value = observation.map { info in info.exit_ip + (info.country_code.map { " \($0)" } ?? "") } ?? "未观测"
-        return InstrumentFigure(label: "观测出口", value: value)
+        let reading = NodeExitReading(node, at: sampledAt)
+        let value = reading.current.map { info in info.exit_ip + (reading.country.map { " \($0)" } ?? "") } ?? reading.state.rawValue
+        return InstrumentFigure(label: "观测出口", value: value, address: reading.current != nil).privacySensitive()
     }
 }
 
@@ -1597,18 +1610,18 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionDetail: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "ROUTE DETAILS", title: "路由详情")
+            InstrumentHeading(eyebrow: "ROUTE DETAILS", section: .advanced, title: "路由详情")
             if let id = selectedID, let conn = store.snapshot?.connections.first(where: { $0.id == id }) {
-                Text(conn.displayDestination).font(.headline).textSelection(.enabled)
+                Text(verbatim: conn.displayDestination).font(.headline.monospaced()).textSelection(.enabled)
                 InstrumentRule()
                 LabeledContent("协议", value: conn.network.uppercased())
-                LabeledContent("规则", value: conn.rule)
-                Text(conn.chains.reversed().joined(separator: " › ")).foregroundStyle(.secondary)
+                LabeledContent("规则") { Text(verbatim: conn.rule).font(.body.monospaced()) }
+                LabeledContent("请求时链路") { RoutingSwatch(connection: conn) }
                 LabeledContent("选中节点", value: conn.selected_node ?? "未采样")
                 LabeledContent("实际出站", value: conn.chains.first ?? "未采样")
                 if let reason = conn.fallback_reason { LabeledContent("回退原因", value: reason == "candidate_failed" ? "首选节点不可用" : reason) }
                 let observation = conn.exit_observation
-                LabeledContent("节点观测出口", value: observation?.exit_ip ?? "未观测")
+                LabeledContent("节点观测出口") { Text.endpoint(observation?.exit_ip) }
                 LabeledContent("ASN", value: observation?.asn ?? "未观测")
                 Button("追踪此连接") {
                     Task {
@@ -1625,10 +1638,10 @@ struct LiveConnectionsPlaneView: View {
 
     private var connectionList: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LIVE CONNECTIONS", title: "实时连接")
+            InstrumentHeading(eyebrow: "LIVE CONNECTIONS", section: .connections, title: "实时连接")
             if let counts = store.snapshot?.counts {
                 Text("活跃 \(counts.active_connections) / 代理 \(counts.proxied_connections) / 直连 \(counts.direct_connections) / 拒绝 \(counts.rejected_connections)")
-                    .font(.subheadline.monospacedDigit())
+                    .font(InstrumentType.text(.subheadline).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             TextField("筛选主机、IP、端口、规则或链路", text: $store.connectionSearch)
@@ -1661,7 +1674,7 @@ struct LiveConnectionsPlaneView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("连接排序")
 
-            Text("已建立的连接保留原有出口。").font(.caption).foregroundStyle(.secondary)
+            Text("已建立的连接保留原有出口。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             let items = store.filteredConnections
             if items.isEmpty {
                 InstrumentEmpty(message: store.snapshot != nil
@@ -1688,12 +1701,15 @@ struct LiveConnectionsPlaneView: View {
         let selected = selectedID == conn.id
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("#\(conn.id) / \(conn.network.uppercased())").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                Text(conn.displayDestination).font(.subheadline.bold()).textSelection(.enabled)
-                Text("规则 \(conn.rule) │ 链路 \(conn.chains.reversed().joined(separator: " › ")) │ DNS \(conn.dns_status ?? "未采样")")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("#\(conn.id) / \(conn.network.uppercased())").instrumentReading(.caption).foregroundStyle(.secondary)
+                Text(verbatim: conn.displayDestination).font(.subheadline.monospaced().bold()).textSelection(.enabled)
+                InstrumentActionRow {
+                    Text("规则 ") + Text(verbatim: conn.rule).font(.caption.monospaced())
+                    RoutingSwatch(connection: conn).accessibilityLabel("链路：\(conn.routingChain)")
+                    Text("DNS \(conn.dns_status ?? "未采样")")
+                }.font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 Text("上传 \(InstrumentFormat.rate(conn.upload_bps)) / 下载 \(InstrumentFormat.rate(conn.download_bps)) / 总计 \(InstrumentFormat.bytes(conn.upload + conn.download))")
-                    .font(.caption.monospacedDigit())
+                    .instrumentReading(.caption)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("详情") { selectedID = conn.id }
@@ -1715,10 +1731,11 @@ struct RouteTracePlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "ROUTE TRACE", title: "路由追踪")
+                InstrumentHeading(eyebrow: "ROUTE TRACE", section: .advanced, title: "路由追踪")
                 let fields = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
                 fields {
                     TextField("域名或 IP 地址", text: $store.traceTarget)
+                        .font(.body.monospaced())
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -1726,7 +1743,7 @@ struct RouteTracePlaneView: View {
                         .instrumentField()
                         .accessibilityIdentifier("trace-target-field")
                     TextField("端口", text: $store.tracePortText)
-                        .monospacedDigit()
+                        .instrumentReading()
                         .instrumentField()
                         .frame(width: typeSize.isAccessibilitySize ? nil : 80)
                 }
@@ -1743,14 +1760,14 @@ struct RouteTracePlaneView: View {
             }
 
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "TRACE RESULT", title: "追踪结果")
+                InstrumentHeading(eyebrow: "TRACE RESULT", section: .advanced, title: "追踪结果")
                 if let trace = store.lastTrace {
                     InstrumentBadge(label: trace.originBadgeText, tone: trace.isLiveObserved ? .healthy : .degraded,
                                     showDot: false, textIdentifier: "trace-origin-badge")
                     if let error = trace.error {
                         InstrumentRule()
                         Label("追踪失败 / \(error.category)", systemImage: "exclamationmark.square")
-                            .font(.subheadline.weight(.semibold))
+                            .font(InstrumentType.text(.subheadline).weight(.semibold))
                     } else {
                         traceSteps(trace)
                     }
@@ -1762,32 +1779,29 @@ struct RouteTracePlaneView: View {
     }
 
     @ViewBuilder private func traceSteps(_ trace: RouteTraceV2) -> some View {
-        let action = (trace.final_action ?? "pending").uppercased()
+        let action = trace.actionLabel ?? "PENDING"
         Text("FINAL: \(action)")
-            .font(.subheadline.weight(.bold).width(.expanded))
+            .font(InstrumentType.text(.subheadline).weight(.bold).width(.expanded))
             .accessibilityIdentifier("trace-final-action")
         if let dns = trace.dns_step {
-            traceRow("01 / DNS", detail: "status=\(dns.status)"
-                     + (dns.mapped_fake_ip.map { " / fake_ip=\($0)" } ?? "")
-                     + (dns.recovered_domain.map { " / domain=\($0)" } ?? "")
-                     + (dns.resolved_ip.map { " / ip=\($0)" } ?? ""))
+            traceRow("01 / DNS", detail: dns.summary)
         }
         InstrumentRule()
         VStack(alignment: .leading, spacing: 4) {
-            Text("02 / 匹配规则").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("02 / 匹配规则").font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(.secondary)
             Text(trace.ruleSummaryLine)
-                .font(.subheadline.weight(.semibold))
+                .font(InstrumentType.text(.subheadline).weight(.semibold))
                 .monospacedDigit()
                 .accessibilityIdentifier("trace-rule-summary")
         }
         if !trace.group_hops.isEmpty {
-            let chain = trace.group_hops.map { "\($0.group) [\($0.kind)] → \($0.selected)" }.joined(separator: "  /  ")
+            let chain = trace.group_hops.map(\.summary).joined(separator: "  /  ")
             traceRow("03 / 策略组", detail: chain)
         }
         if !trace.outbound_chain.isEmpty {
             let hops = trace.outbound_chain.map { hop in
                 let latency = (hop.ewma_rtt_ms ?? hop.rtt_ms).map { " (\($0) ms)" } ?? ""
-                return "\(hop.node) <\(hop.protocolName)>\(latency)"
+                return "\(hop.node) <\(InstrumentFormat.protocolLabel(hop.protocolName))>\(latency)"
             }.joined(separator: "  →  ")
             traceRow("04 / 出站链路", detail: hops)
         }
@@ -1796,8 +1810,8 @@ struct RouteTracePlaneView: View {
     @ViewBuilder private func traceRow(_ title: String, detail: String) -> some View {
         InstrumentRule()
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(detail).font(.subheadline.monospacedDigit()).textSelection(.enabled)
+            Text(title).font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(.secondary)
+            Text(detail).font(InstrumentType.text(.subheadline).monospacedDigit()).textSelection(.enabled)
         }
     }
 }
@@ -1810,9 +1824,9 @@ struct ProfileDiffPlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "PROFILE COMPARISON", title: "配置对比")
+                InstrumentHeading(eyebrow: "PROFILE COMPARISON", section: .profiles, title: "配置对比")
                 Text("在应用候选配置前，与当前配置进行离线对比。结果不会显示凭据、UUID 或私钥。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 InstrumentActionRow {
                     Button(action: onOpenDiffFile) { Label("对比文件…", systemImage: "doc.badge.gearshape") }
                         .buttonStyle(InstrumentButtonStyle(treatment: .primary))
@@ -1832,13 +1846,13 @@ struct ProfileDiffPlaneView: View {
 
     private func diffResult(_ diff: ProfileDiffV2) -> some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "COMPARISON RESULT", title: "对比结果")
+            InstrumentHeading(eyebrow: "COMPARISON RESULT", section: .profiles, title: "对比结果")
             Text("SHA-256 \((diff.old_profile_id ?? "—").prefix(12))… → \((diff.new_profile_id ?? "—").prefix(12))…")
                 .font(.caption.monospaced()).textSelection(.enabled)
             if diff.mode_changed {
                 InstrumentBadge(label: "路由模式已变更", tone: .degraded)
             } else if let mode = diff.new_mode {
-                InstrumentBadge(label: "路由模式 / \(mode.uppercased())", tone: .neutral, showDot: false)
+                InstrumentBadge(label: "路由模式 / \(RoutingModeOption.displayName(for: mode))", tone: .neutral, showDot: false)
             }
             if let nodes = diff.nodes, let groups = diff.groups, let rules = diff.rules {
                 InstrumentRule()
@@ -1847,18 +1861,18 @@ struct ProfileDiffPlaneView: View {
             }
             if !diff.target_changes.isEmpty {
                 InstrumentRule()
-                Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)").font(.subheadline.bold())
+                Text("样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)").font(InstrumentType.text(.subheadline).bold())
                 ForEach(diff.target_changes) { shift in
                     InstrumentRule()
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(shift.target).font(.subheadline.weight(.semibold))
+                        Text(shift.target).font(InstrumentType.text(.subheadline).weight(.semibold))
                         Text("\(shift.old_rule_target ?? shift.old_rule_status) (\(shift.old_final_action ?? "—")) → \(shift.new_rule_target ?? shift.new_rule_status) (\(shift.new_final_action ?? "—"))")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                     }
                 }
             }
         }
-        .font(.subheadline.monospacedDigit())
+        .font(InstrumentType.text(.subheadline).monospacedDigit())
     }
 }
 
@@ -1870,11 +1884,11 @@ struct DoctorDiagnosticsPlaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "RUNTIME DIAGNOSTICS", title: "运行诊断")
+                InstrumentHeading(eyebrow: "RUNTIME DIAGNOSTICS", section: .diagnostics, title: "运行诊断")
                 Text("已编译的 CNRB 规则使用只读内存映射。清理缓存会释放运行时的动态缓存条目。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 if let summary = store.lastMemoryTrimSummary {
-                    Text(summary).font(.caption.monospacedDigit())
+                    Text(summary).font(InstrumentType.text(.caption).monospacedDigit())
                 }
                 InstrumentActionRow {
                     Button(action: onExportDiagnostics) { Label("导出脱敏 JSON…", systemImage: "square.and.arrow.up") }
@@ -1895,15 +1909,15 @@ struct DoctorDiagnosticsPlaneView: View {
             }
 
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "RUNTIME EVENTS", title: "运行事件")
+                InstrumentHeading(eyebrow: "RUNTIME EVENTS", section: .diagnostics, title: "运行事件")
                 if let events = store.snapshot?.events, !events.isEmpty {
                     Text("已脱敏 / 显示最近 \(min(events.count, 12)) 条，共 \(events.count) 条")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
                     ForEach(events.suffix(12).reversed()) { event in
                         InstrumentRule()
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("#\(event.seq) / \(event.kind)").font(.subheadline.bold()).monospacedDigit()
-                            Text("\(event.subject) │ \(event.detail)").font(.subheadline).foregroundStyle(.secondary)
+                            Text("#\(event.seq) / \(event.kind)").font(InstrumentType.text(.subheadline).bold()).monospacedDigit()
+                            Text("\(event.subject) │ \(event.detail)").font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                         }
                     }
                 } else {
@@ -1928,7 +1942,7 @@ struct ClientSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "APPEARANCE", title: "外观")
+                InstrumentHeading(eyebrow: "APPEARANCE", section: .settings, title: "外观")
                 InstrumentActionRow {
                     ForEach(ClientAppearance.allCases, id: \.self) { option in
                         let selected = appearance == option
@@ -1955,12 +1969,18 @@ struct ClientSettingsView: View {
             #endif
             RuntimePreferencesPlane(store: store)
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "NETWORK STATUS", title: "网络状态")
-                LabeledContent("监听地址", value: store.snapshot?.takeover.listen_addr ?? "未观测")
+                InstrumentHeading(eyebrow: "NETWORK STATUS", section: .diagnostics, title: "网络状态")
+                LabeledContent("监听地址") { Text.endpoint(store.snapshot?.takeover.listen_addr) }
                 InstrumentRule()
                 LabeledContent("系统隧道", value: store.systemTunnelStatusLabel)
                 InstrumentRule()
-                LabeledContent("网络范围", value: store.snapshot?.takeover.network_scope ?? "未观测")
+                let scope: String = switch store.snapshot?.takeover.network_scope {
+                case "loopback_sandbox": "仅限回环"
+                case "standard": "标准"
+                case let value?: value
+                case nil: "未观测"
+                }
+                LabeledContent("网络范围", value: scope)
             }
         }
     }
@@ -1973,9 +1993,11 @@ struct RuntimeOverridePlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL OVERRIDES", title: "端口、日志、嗅探与隧道")
+            InstrumentHeading(eyebrow: "LOCAL OVERRIDES", section: .settings, title: "端口、日志、嗅探与隧道")
             LabeledContent("局域网访问", value: store.savedLANLabel)
-            LabeledContent("实际监听", value: store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "未监听")
+            LabeledContent("实际监听") {
+                Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "未监听")
+            }
             LabeledContent("运行中的嗅探", value: store.snapshot.map { $0.takeover.sniff_enabled ? "开启" : "关闭" } ?? "未观测")
             Button { editing = true } label: {
                 Label("编辑本机覆写", systemImage: "slider.horizontal.3")
@@ -2000,7 +2022,7 @@ private struct RuntimeOverrideEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                InstrumentHeading(eyebrow: review == nil ? "LOCAL OVERRIDES" : "PREVIEW",
+                InstrumentHeading(eyebrow: review == nil ? "LOCAL OVERRIDES" : "PREVIEW", section: .settings,
                                   title: review == nil ? "本机覆写" : "合成预览")
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }
@@ -2021,7 +2043,7 @@ private struct RuntimeOverrideEditor: View {
             .id(review != nil)
             InstrumentRule()
             if !message.isEmpty {
-                Text(message).font(.subheadline).accessibilityIdentifier("overrides-message")
+                Text(message).font(InstrumentType.text(.subheadline)).accessibilityIdentifier("overrides-message")
             }
             InstrumentActionRow {
                 if let review {
@@ -2060,7 +2082,7 @@ private struct RuntimeOverrideEditor: View {
         choices("局域网访问", "allow-lan", draft.allowLAN, [("仅本机", false)])
         note("本地代理仅监听 127.0.0.1。若订阅要求开放局域网访问，跟随订阅将无法启动本地代理。")
         choices("日志级别", "log-level", draft.logLevel,
-                RuntimeOverrideDraft.levels.map { ($0, $0) })
+                RuntimeOverrideDraft.levels.map { (InstrumentFormat.logLevel($0), $0) })
         note("日志级别仅写入合成配置，不改变 Apple 系统日志。")
         InstrumentRule()
         flag("域名嗅探", "sniffer.enable", draft.sniffEnabled)
@@ -2075,6 +2097,7 @@ private struct RuntimeOverrideEditor: View {
         .accessibilityIdentifier("override-sniffer.skip-domain")
         if let domains = Binding(draft.skipDomains) {
             TextField("每行一个域名", text: domains, axis: .vertical)
+                .font(.body.monospaced())
                 .lineLimit(2...6).privacySensitive().autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -2084,7 +2107,7 @@ private struct RuntimeOverrideEditor: View {
             note("最多 128 行，每行最多 255 字节。留空会清空列表，关闭覆写则跟随订阅。")
         }
         InstrumentRule()
-        number("隧道 MTU", "tun.mtu", "1280–9000", draft.mtu)
+        number("TUN MTU", "tun.mtu", "1280–9000", draft.mtu)
         note("系统 VPN 未覆写时使用 MTU 1500，默认开启嗅探。")
         flag("自动路由", "tun.auto-route", draft.autoRoute)
         flag("自动检测接口", "tun.auto-detect-interface", draft.autoDetectInterface)
@@ -2093,14 +2116,15 @@ private struct RuntimeOverrideEditor: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(InstrumentType.text(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func number(_ title: String, _ id: String, _ range: String, _ text: Binding<String>) -> some View {
         VStack(alignment: .leading) {
-            Text(title).font(.subheadline.bold())
+            Text(title).font(InstrumentType.text(.subheadline).bold())
             HStack {
                 TextField(range, text: text)
+                    .instrumentReading()
                     #if os(iOS)
                     .keyboardType(.numberPad)
                     #endif
@@ -2120,7 +2144,7 @@ private struct RuntimeOverrideEditor: View {
                                         _ options: [(String, T)], matches: @escaping (T?, T?) -> Bool = { $0 == $1 }) -> some View {
         let all: [(String, T?)] = [("跟随订阅", nil)] + options.map { ($0.0, Optional($0.1)) }
         return VStack(alignment: .leading) {
-            Text(title).font(.subheadline.bold())
+            Text(title).font(InstrumentType.text(.subheadline).bold())
             InstrumentActionRow {
                 ForEach(all.indices, id: \.self) { index in
                     let (label, value) = all[index]
@@ -2140,20 +2164,20 @@ private struct RuntimeOverrideEditor: View {
         row("混合端口", values.mixedPort) { String($0) }
         row("局域网访问", values.allowLAN) { $0 ? "要求开放" : "仅本机" }
         if values.allowLAN.value {
-            Text(RuntimeOverrideDraft.lanWarning).font(.subheadline.bold())
+            Text(RuntimeOverrideDraft.lanWarning).font(InstrumentType.text(.subheadline).bold())
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("override-allow-lan-warning")
         }
-        row("日志级别", values.logLevel) { RuntimeOverrideDraft.levels.contains($0) ? $0 : "其他" }
+        row("日志级别", values.logLevel, format: InstrumentFormat.logLevel)
         row("域名嗅探", values.sniffEnabled) { $0 ? "开启" : "关闭" }
         row("嗅探协议", values.sniffProtocols) { $0.map { $0.uppercased() }.joined(separator: " + ") }
         row("跳过域名", values.skipDomains) { "\($0.count) 项" }
-        row("隧道 MTU", values.mtu) { String($0) }
+        row("TUN MTU", values.mtu) { String($0) }
         row("自动路由", values.autoRoute) { $0 ? "开启" : "关闭" }
         row("自动检测接口", values.autoDetectInterface) { $0 ? "开启" : "关闭" }
         row("严格路由", values.strictRoute) { $0 ? "开启" : "关闭" }
         if let failure = values.routes.failure {
-            Text(failure.message).font(.subheadline.bold())
+            Text(failure.message).font(InstrumentType.text(.subheadline).bold())
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("override-tunnel-route-warning")
         }
@@ -2164,7 +2188,7 @@ private struct RuntimeOverrideEditor: View {
                         format: (T) -> String) -> some View {
         let local = entry.source == "local"
         let value = !local && store.currentProfile == nil ? "跟随订阅" : (local ? "本机 / " : "继承 / ") + format(entry.value)
-        return LabeledContent(title, value: value).font(.subheadline.monospacedDigit())
+        return LabeledContent(title, value: value).font(InstrumentType.text(.subheadline).monospacedDigit())
     }
 
     private func reload() async {
@@ -2227,16 +2251,16 @@ struct RuntimePreferencesPlane: View {
     var body: some View {
         let switches: [(String, Bool?)] = [("跟随订阅", nil), ("开启", true), ("关闭", false)]
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL SETTINGS", title: "本机运行设置")
+            InstrumentHeading(eyebrow: "LOCAL SETTINGS", section: .settings, title: "本机运行设置")
             if !store.settingsFeedback.isEmpty { Text(store.settingsFeedback) }
             switch store.settingsAdoption {
             case .offline: EmptyView()
-            case .unobserved: Text("未确认当前连接采用的设置。").font(.caption).foregroundStyle(.secondary)
-            case .pending: Text("部分设置待重连加载。").font(.caption).foregroundStyle(.secondary)
-            case .blocked(let failure): Text(failure.message).font(.caption)
-            case .applied: Text("当前连接已加载已保存的配置。").font(.caption).foregroundStyle(.secondary)
+            case .unobserved: Text("未确认当前连接采用的设置。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            case .pending: Text("部分设置待重连加载。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
+            case .blocked(let failure): Text(failure.message).font(InstrumentType.text(.caption))
+            case .applied: Text("当前连接已加载已保存的配置。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             }
-            Text("路由模式 / 运行中：\(store.activeMode?.upperLabel ?? "—")")
+            Text("路由模式 / 运行中：\(store.activeMode?.title ?? "—")")
             InstrumentActionRow {
                 Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
                     .buttonStyle(InstrumentButtonStyle(selected: store.runtimeSettings.routingMode == nil))
@@ -2247,16 +2271,16 @@ struct RuntimePreferencesPlane: View {
                         .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            Text("网络与 DNS 设置在下次连接时生效。").font(.caption).foregroundStyle(.secondary)
+            Text("网络与 DNS 设置在下次连接时生效。").font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             choices("网络 · IPv6", key: \.networkIPv6, options: switches)
             InstrumentRule()
-            InstrumentHeading(eyebrow: "ADVANCED DNS", title: "高级 DNS")
+            InstrumentHeading(eyebrow: "ADVANCED DNS", section: .dns, title: "高级 DNS")
             LabeledContent("运行中的 DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "开启" : "关闭" } ?? "未观测")
                 .accessibilityIdentifier("dns-live-state")
             choices("DNS · IPv6", key: \.ipv6, options: switches)
             choices("DNS 开关", key: \.enabled, options: switches)
-            if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(.caption) }
-            choices("DNS 增强模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
+            if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(InstrumentType.text(.caption)) }
+            choices("DNS 解析模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
             choices("Fake-IP 排除单标签主机名", key: \.excludeSimpleHostnames, options: switches)
             ForEach(DNSField.allCases, id: \.self) { field in
                 InstrumentRule()
@@ -2285,7 +2309,7 @@ struct TakeoverSettingsPlane: View {
         let selected = draft ?? current
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 3) {
-            Text("接管方式 │ \(store.connectionPhase.label) · \(current.title)").font(.subheadline.bold())
+            Text("接管方式 │ \(store.connectionPhase.label) · \(current.title)").font(InstrumentType.text(.subheadline).bold())
                 .padding(.leading, 8).overlay(alignment: .leading) { palette.inkPrimary.frame(width: 3) }.padding(.vertical, 8)
             ForEach(TakeoverMethod.allCases) { method in
                 Button { draft = method == current ? nil : method } label: {
@@ -2293,12 +2317,12 @@ struct TakeoverSettingsPlane: View {
                     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 20))
                     layout {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(method.title).font(.headline)
-                            if method == current { Text("正在使用").font(.caption.bold()).padding(3).overlay(Rectangle().strokeBorder()) }
-                            Text(method.scope).font(.subheadline).foregroundStyle(palette.inkSecondary)
+                            Text(method.setupTitle).font(InstrumentType.text(.headline))
+                            if method == current { Text("正在使用").font(InstrumentType.text(.caption).bold()).padding(3).overlay(Rectangle().strokeBorder()) }
+                            Text(method.scope).font(InstrumentType.text(.subheadline)).foregroundStyle(palette.inkSecondary)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if method != .tun, let addr = store.snapshot?.takeover.listen_addr {
-                            Text("监听地址 " + addr).monospacedDigit().font(.caption)
+                            (Text("监听地址 ") + Text(verbatim: addr).font(.caption.monospaced())).font(InstrumentType.text(.caption))
                         }
                         HStack(spacing: 8) {
                             Image(systemName: picked ? "smallcircle.filled.circle" : "circle.fill").accessibilityHidden(true)
@@ -2313,12 +2337,12 @@ struct TakeoverSettingsPlane: View {
                 .accessibilityAddTraits(selected == method ? .isSelected : [])
                 .accessibilityIdentifier("takeover-\(method.rawValue)")
             }
-            Text("切换接管方式需要保存；已连接时，保存会断开并重新连接。").font(.caption).foregroundStyle(palette.inkSecondary).padding(.vertical, 10)
+            Text("切换接管方式需要保存；已连接时，保存会断开并重新连接。").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary).padding(.vertical, 10)
             if current == .tun && draft == nil {
                 InstrumentRule()
                 #if os(macOS) && CN_MACOS_DIRECT
                 Text("Direct 版需由 App 启动隧道，不支持按需连接。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 #else
                 Toggle("按需连接", isOn: Binding(
                     get: { store.onDemandEnabled },
@@ -2330,7 +2354,7 @@ struct TakeoverSettingsPlane: View {
                 Text(store.savingOnDemand ? "正在核对系统规则…" : store.canEnableOnDemand || store.onDemandEnabled
                      ? "所有网络 · 使用上次保存的 VPN 配置。手动断开或切换接管方式时关闭。"
                      : "需先连接并授权系统 VPN，且不在编辑配置。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
                 #endif
                 if store.hasOnDemandRules && !store.onDemandEnabled {
                     Button("清除现有按需规则") { Task { await store.setOnDemand(false) } }
@@ -2343,7 +2367,7 @@ struct TakeoverSettingsPlane: View {
                 Text(store.takeoverNeedsConfirmation
                      ? "切换会清除原有按需规则；如已连接，将断开并用新方式重新连接。"
                      : "仅保存选择。下次连接时再授权。")
-                    .font(.caption)
+                    .font(InstrumentType.text(.caption))
                 InstrumentActionRow {
                     Button("保存") {
                         if store.takeoverNeedsConfirmation {
@@ -2377,20 +2401,23 @@ struct RuntimeSummaryCard: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "RUNTIME SNAPSHOT", title: "运行时快照")
-            let exit = store.snapshot?.nodes.values.compactMap(\.exit_observation).max { $0.observed_unix_ms < $1.observed_unix_ms }
+            InstrumentHeading(eyebrow: "RUNTIME SNAPSHOT", section: .overview, title: "运行时快照")
+            let exit = store.snapshot.flatMap { snapshot in
+                snapshot.nodes.values.lazy.filter { $0.verification(at: snapshot.sampled_unix_ms) == .verified }
+                    .compactMap(\.exit_observation).max { $0.observed_unix_ms < $1.observed_unix_ms }
+            }
             LabeledContent("运行引擎", value: store.snapshot?.engine ?? "等待快照")
             InstrumentRule()
             LabeledContent("已保存的设置", value: store.settingsAdoption.sessionLabel)
                 .accessibilityIdentifier("settings-adoption")
             InstrumentRule()
-            LabeledContent("最近观测出口", value: exit?.exit_ip ?? "未观测")
+            LabeledContent("最近观测出口") { Text.endpoint(exit?.exit_ip) }
             InstrumentRule()
             LabeledContent("ASN", value: exit?.asn ?? "未观测")
             InstrumentRule()
-            LabeledContent("运行规则", value: store.snapshot.map { String($0.rule_count) } ?? "等待快照")
+            LabeledContent("运行规则") { Text(store.snapshot.map { String($0.rule_count) } ?? "等待快照").instrumentReading() }
             InstrumentRule()
-            LabeledContent("活跃连接", value: store.snapshot.map { String($0.counts.active_connections) } ?? "等待快照")
+            LabeledContent("活跃连接") { Text(store.snapshot.map { String($0.counts.active_connections) } ?? "等待快照").instrumentReading() }
         }
         .monospacedDigit()
     }

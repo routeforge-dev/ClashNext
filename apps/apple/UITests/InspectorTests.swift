@@ -4,10 +4,66 @@ import XCTest
 final class InspectorTests: XCTestCase {
     @MainActor
     private func capture(_ name: String, app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        // XCUIApplication crops in portrait backing coordinates after an iPad rotation.
+        // Keep the full device capture, including the native document picker.
+        let landscape = XCUIDevice.shared.orientation.isLandscape
+        let shot = landscape ? XCUIScreen.main.screenshot() : app.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        guard landscape else { return }
+        guard let pixels = shot.image.cgImage,
+              let sample = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = sample.data else { return XCTFail("Missing landscape pixels in \(name)") }
+        // The backing image may carry rotation in EXIF. A cropped screenshot still
+        // has the right dimensions, but an entire edge is filled with black.
+        let ratio = CGFloat(max(pixels.width, pixels.height)) / CGFloat(min(pixels.width, pixels.height))
+        XCTAssertEqual(ratio, app.frame.width / app.frame.height, accuracy: 0.01, name)
+        sample.interpolationQuality = .high
+        sample.draw(pixels, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        let gray = data.assumingMemoryBound(to: UInt8.self)
+        for (start, stride) in [(1, 16), (14, 16), (16, 1), (224, 1)] {
+            XCTAssertTrue((1...14).contains { gray[start + $0 * stride] > 8 }, "Blank edge in \(name)")
+        }
+        print("Landscape capture: \(name), \(pixels.width) × \(pixels.height), four edges checked")
+    }
+
+    @MainActor
+    private func assertWordmark(_ title: String, in app: XCUIApplication) {
+        let headings = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title))
+        let heading = headings.firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        XCTAssertEqual(headings.count, 1)
+        let frame = heading.frame
+        XCTAssertGreaterThan(frame.height, 0)
+        XCTAssertEqual(frame.width, frame.height * (title == "便携终端" ? 1 : 1.5), accuracy: 2)
+        XCTAssertTrue(app.frame.contains(frame))
+        guard title == "便携终端" else { return }
+        guard let image = heading.screenshot().image.cgImage else { return XCTFail("Missing portable title pixels") }
+        // Narrow clearances inside the lower row must stay open after rasterization.
+        // Compare to the same cell's paper so this works in both appearances.
+        let em = CGFloat(image.width) / 2
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return XCTFail("No sRGB context for the title")
+        }
+        func red(_ x: CGFloat, _ y: CGFloat) -> Int {
+            let area = CGRect(x: floor(x * em), y: floor((1 + y) * em), width: 1, height: 1)
+            guard let pixel = image.cropping(to: area), let data = sample.data else { XCTFail("Clipped heading"); return -1 }
+            sample.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Int(data.load(as: UInt8.self))
+        }
+        let paper = red(0.01, 0.01)
+        for offset in 0...10 {
+            let delta = CGFloat(offset) * 0.01
+            XCTAssertLessThan(abs(red(0.375, 0.27 + delta) - paper), 50, "终: radicals touch")
+            XCTAssertLessThan(abs(red(1.77, 0.82 + delta) - paper), 50, "端: hook touches stem")
+        }
+        let stem = (538...568).map { abs(red(1 + CGFloat($0) / 1000, 0.72) - paper) }.max() ?? 0
+        XCTAssertGreaterThan(stem, 100, "Missing 端 stem")
     }
 
     @MainActor
@@ -85,6 +141,118 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyHomeRequiresExplicitProfileBeforeConnectingInBothAppearances() throws {
+        let original = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { if original != .unknown { XCUIDevice.shared.orientation = original } }
+        let app = XCUIApplication()
+        for (name, appearance) in [("light", "浅色"), ("dark", "深色")] {
+            app.launchArguments = ["-client.takeover", "localPort", "-client.appearance", appearance]
+            app.launch()
+            let open = app.buttons["home-import-profile"].firstMatch
+            // Cold launches can spend the entire first AX query building the tree.
+            // Check the actual button separately once the application has appeared.
+            guard open.waitForExistence(timeout: 15), open.isEnabled, open.isHittable else {
+                capture("empty-home-\(name)-failed", app: app)
+                return XCTFail("Import is not available on the empty Home screen\n\(app.debugDescription)")
+            }
+            assertWordmark("便携终端", in: app)
+            let connect = app.buttons["toggle-local-runtime"].firstMatch
+            XCTAssertTrue(connect.exists)
+            XCTAssertFalse(connect.isEnabled)
+            XCTAssertEqual(app.staticTexts["home-classification"].firstMatch.label, "今日策略流量 / 未采样")
+            XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].firstMatch.exists)
+            var previous = open.frame.maxY
+            for (west, east) in [("策略组", "活动请求"), ("规则", "今日 DNS"), ("节点", "订阅")] {
+                let left = app.buttons["home-" + west].firstMatch
+                let right = app.buttons["home-" + east].firstMatch
+                XCTAssertEqual(left.label, west + " / 未采样")
+                if east != "订阅" { XCTAssertEqual(right.label, east + " / 未采样") }
+                XCTAssertGreaterThanOrEqual(left.frame.minY, previous)
+                XCTAssertLessThan(left.frame.maxX, right.frame.minX)
+                XCTAssertEqual(left.frame.midY, right.frame.midY, accuracy: 2)
+                XCTAssertGreaterThanOrEqual(min(left.frame.height, right.frame.height), 44)
+                previous = max(left.frame.maxY, right.frame.maxY)
+            }
+            let screen = XCUIScreen.main.screenshot()
+            let pixels = try XCTUnwrap(screen.image.cgImage)
+            let scale = CGFloat(pixels.width) / app.frame.width
+            let strips: [(String, Int, Int)] = [
+                ("策略组", 0x3E7BFA, 0x5A8CFF), ("活动请求", 0x1A9A9F, 0x2EC4C9),
+                ("规则", 0xA88540, 0xC9A86A), ("今日 DNS", 0xD2367A, 0xE64A8C),
+                ("节点", 0xD9701A, 0xFF8A2A), ("订阅", 0x8457F0, 0x9B6BFF)
+            ]
+            // Sample the center of each 3 pt rule, not the higher-contrast glyph above it.
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            for (title, light, dark) in strips {
+                let frame = app.buttons["home-" + title].firstMatch.frame
+                let area = CGRect(x: floor(frame.midX * scale), y: floor((frame.maxY - 1.5) * scale), width: 1, height: 1)
+                let pixel = try XCTUnwrap(pixels.cropping(to: area))
+                sample.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let rgb = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+                let expected = name == "light" ? light : dark
+                for channel in 0..<3 {
+                    let value = (expected >> (16 - channel * 8)) & 255
+                    XCTAssertLessThanOrEqual(abs(Int(rgb[channel]) - value), 5, "\(name) \(title) channel \(channel)")
+                }
+            }
+            let empty = XCTAttachment(screenshot: screen)
+            empty.name = "empty-" + name
+            empty.lifetime = .keepAlways
+            add(empty)
+            let file = app.buttons["open-profile-button"].firstMatch
+            open.tap()
+            // Repeat a missed simulator tap only if Home is still the active
+            // screen. Never tap through a transition or bypass the import link.
+            if !file.waitForExistence(timeout: 5), open.exists, open.isHittable, app.buttons["首页"].firstMatch.isSelected {
+                open.tap()
+            }
+            let importReady = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: file)
+            guard XCTWaiter.wait(for: [importReady], timeout: 10) == .completed,
+                  app.buttons["配置"].firstMatch.isSelected else {
+                capture("empty-import-\(name)-failed", app: app)
+                return XCTFail("Home did not reach profile import\n\(app.debugDescription)")
+            }
+            XCTAssertFalse(app.staticTexts["profile-counts-summary"].firstMatch.exists)
+            app.terminate()
+
+            app.launchArguments += ["--load-sample", "--start-local-runtime"]
+            app.launch()
+            XCTAssertTrue(app.staticTexts["local-runtime-active-badge"].firstMatch.waitForExistence(timeout: 15))
+            XCTAssertEqual(app.buttons["toggle-local-runtime"].firstMatch.label, "断开")
+            XCTAssertFalse(app.buttons["home-import-profile"].firstMatch.exists)
+            capture("sample-" + name, app: app)
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testPortableHeadingClearsDialAtAccessibilitySize() {
+        let original = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { if original != .unknown { XCUIDevice.shared.orientation = original } }
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue,
+                               "-client.appearance", "深色", "-client.takeover", "localPort"]
+        app.launch()
+        assertWordmark("便携终端", in: app)
+        let mark = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "便携终端")).firstMatch
+        let dial = app.staticTexts["home-classification"].firstMatch
+        XCTAssertTrue(dial.waitForExistence(timeout: 10))
+        XCTAssertLessThan(mark.frame.maxY, dial.frame.minY)
+        XCTAssertGreaterThanOrEqual(app.buttons["home-settings"].firstMatch.frame.height, 44)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let profiles = app.buttons["配置"].firstMatch
+            XCTAssertTrue(profiles.isHittable)
+            XCTAssertGreaterThan(profiles.frame.maxX, app.frame.maxX - 24)
+        }
+        capture("Portable-large-text", app: app)
+    }
+
+    @MainActor
     func testInstrumentWorkbenchDocumentPickerSampleRuntimeAndLiveTrace() throws {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let initialOrientation = XCUIDevice.shared.orientation
@@ -106,7 +274,7 @@ final class InspectorTests: XCTestCase {
 
         let countsSummary = app.staticTexts["profile-counts-summary"].firstMatch
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
-        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+        XCTAssertEqual(countsSummary.label, "5 个节点，4 个策略组，7 条规则")
 
         let editSource = app.buttons["edit-profile-source"].firstMatch
         tapMakingVisible(editSource, in: app)
@@ -133,7 +301,7 @@ final class InspectorTests: XCTestCase {
         discard.tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
-        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+        XCTAssertEqual(countsSummary.label, "5 个节点，4 个策略组，7 条规则")
 
         // 3. Start in-process Rust local Mixed runtime (`CNRuntimeHandle`) without VPN entitlements.
         try selectTab("首页", in: app)
@@ -148,13 +316,14 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(rules.label, "规则 / 7")
         XCTAssertEqual(app.buttons["home-策略组"].firstMatch.label, "策略组 / 4")
         XCTAssertFalse(app.buttons["home-今日 DNS"].firstMatch.isEnabled)
+        assertWordmark("便携终端", in: app)
         capture("Compact-home-offline", app: app)
         let toggleRuntime = app.buttons["toggle-local-runtime"].firstMatch
         tapMakingVisible(toggleRuntime, in: app)
 
         let runtimeBadge = app.staticTexts["local-runtime-active-badge"].firstMatch
         XCTAssertTrue(runtimeBadge.waitForExistence(timeout: 10))
-        let listenerPrefix = "LISTENING 127.0.0.1:"
+        let listenerPrefix = "本地监听地址 127.0.0.1:"
         let endpoint = runtimeBadge.label
         let port = try XCTUnwrap(UInt16(endpoint.dropFirst(listenerPrefix.count)))
         XCTAssertNotEqual(port, 0)
@@ -177,18 +346,19 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertEqual(runtimeBadge.label, endpoint)
 
-        // 4. Switch routing mode (`Rule` -> `Global` -> `Rule`) and verify live mode state.
+        // 4. Temporary routing changes must not alter the saved preference.
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
         XCTAssertTrue(savedMode.waitForExistence(timeout: 5))
         let savedLabel = savedMode.label
         let modeReadout = app.staticTexts["active-mode-readout"].firstMatch
-        for mode in ["global", "rule"] {
+        for (mode, title) in [("global", "全局"), ("direct", "直连"), ("rule", "规则")] {
             let button = app.buttons["mode-\(mode)"].firstMatch
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
             XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+            XCTAssertEqual(button.label, "临时切换为" + title)
             tapMakingVisible(button, in: app)
             let updated = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "label == %@", "MODE: \(mode.uppercased())"), object: modeReadout)
+                predicate: NSPredicate(format: "label == %@", "当前模式 / " + title), object: modeReadout)
             XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
             XCTAssertEqual(savedMode.label, savedLabel)
         }
@@ -201,7 +371,7 @@ final class InspectorTests: XCTestCase {
         try selectTab("首页", in: app)
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
-        tapMakingVisible(app.buttons["home-活跃连接"].firstMatch, in: app)
+        tapMakingVisible(app.buttons["home-活动请求"].firstMatch, in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
         try selectTab("首页", in: app)
         try selectTab("请求", in: app)
@@ -256,9 +426,13 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
             let controls = app.staticTexts["overview-controls"].firstMatch
             let readings = app.staticTexts["overview-readings"].firstMatch
-            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "工业控制台")).firstMatch.waitForExistence(timeout: 10))
-            XCTAssertTrue(app.buttons["hub-rules"].firstMatch.exists)
-            XCTAssertTrue(app.buttons["hub-nodes"].firstMatch.exists)
+            assertWordmark("工业控制台", in: app)
+            XCTAssertEqual(app.staticTexts["active-mode-readout"].firstMatch.label, "当前模式 / 规则")
+            for target in ["hub-rules", "hub-nodes", "toggle-local-runtime"] {
+                let button = app.buttons[target].firstMatch
+                XCTAssertTrue(button.isHittable, target)
+                XCTAssertTrue(app.frame.contains(button.frame), target)
+            }
             if app.frame.width - 116 >= 900 {
                 XCTAssertTrue(controls.waitForExistence(timeout: 10))
                 XCTAssertTrue(readings.waitForExistence(timeout: 10))
@@ -271,7 +445,7 @@ final class InspectorTests: XCTestCase {
             app.buttons["配置"].firstMatch.tap()
             guard exercisePicker(in: app, captureName: "Wide-document-picker") else { return }
             XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
-            XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+            XCTAssertEqual(countsSummary.label, "5 个节点，4 个策略组，7 条规则")
             app.buttons["更多"].firstMatch.tap()
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertEqual(ruleSummary.label, observedRule)
@@ -499,9 +673,13 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(app.buttons["local-ca-create"].exists)
         try tapEnabled("local-ca-test-refresh", in: app)
         try tapEnabled("local-ca-create", in: app)
+        let create = app.buttons["local-ca-confirm-create"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
         try tapEnabled("local-ca-cancel", in: app)
-        XCTAssertFalse(app.buttons["local-ca-confirm-create"].exists)
+        XCTAssertTrue(create.waitForNonExistence(timeout: 5))
         try tapEnabled("local-ca-test-refresh", in: app)
+        XCTAssertTrue(app.staticTexts["尚未创建本机证书。"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["local-ca-fingerprint"].firstMatch.exists)
         try tapEnabled("local-ca-create", in: app)
         try tapEnabled("local-ca-confirm-create", in: app)
         let fingerprint = app.staticTexts["local-ca-fingerprint"].firstMatch
@@ -563,15 +741,17 @@ final class InspectorTests: XCTestCase {
         try open()
         XCTAssertFalse(app.buttons["override-allow-lan-开启"].firstMatch.exists)
         try tapEnabled("override-allow-lan-仅本机", in: app)
-        try tapEnabled("override-log-level-warning", in: app)
+        try tapEnabled("override-log-level-警告", in: app)
+        XCTAssertEqual(app.buttons["override-log-level-警告"].firstMatch.label, "日志级别，警告")
+        capture("Local-log-level", app: app)
         try save()
         app.terminate()
         try open()
-        XCTAssertTrue(app.buttons["override-log-level-warning"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["override-log-level-警告"].firstMatch.isSelected)
         XCTAssertTrue(app.buttons["override-allow-lan-仅本机"].firstMatch.isSelected)
         try tapEnabled("override-allow-lan-跟随订阅", in: app)
         XCTAssertTrue(app.buttons["override-allow-lan-跟随订阅"].firstMatch.isSelected)
-        XCTAssertTrue(app.buttons["override-log-level-warning"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["override-log-level-警告"].firstMatch.isSelected)
         try tapEnabled("overrides-inherit", in: app)
         try save()
         try tapEnabled("overrides-reload", in: app)

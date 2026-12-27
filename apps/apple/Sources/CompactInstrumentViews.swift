@@ -14,6 +14,7 @@ struct CompactPhoneInstrumentView: View {
     @State private var subscriptionsOpen = false
     @State private var requestRule: Int?
 
+    private let homeWidth: CGFloat = 536
     private var capabilities: PortableCapabilities { PortableCapabilities(store) }
     private var tab: Binding<Int> {
         Binding(get: { store.selectedCompactTab }, set: { select($0) })
@@ -42,7 +43,7 @@ struct CompactPhoneInstrumentView: View {
                                 Button("关闭") { unavailable = false }.buttonStyle(PortablePillStyle(small: true))
                             }
                         }
-                        PortableHome(store: store, width: min(area.size.width, InstrumentLayout.readingWidth + 32),
+                        PortableHome(store: store, width: min(area.size.width, homeWidth),
                                      showPolicy: showPolicy, subscriptions: { subscriptionsOpen = true })
                     }
                     page(1) {
@@ -145,7 +146,7 @@ struct CompactPhoneInstrumentView: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) { pageContent }
-                            .frame(maxWidth: InstrumentLayout.readingWidth, alignment: .leading)
+                            .frame(maxWidth: index == 0 ? homeWidth - 32 : InstrumentLayout.readingWidth, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, index == 0 ? 12 : 15)
                             .padding(.bottom, 20)
@@ -185,9 +186,9 @@ struct MacRouteStatusMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
-                Text("ClashNext").font(InstrumentPalette.saira(18, weight: 800))
+                Text("ClashNext").font(InstrumentType.fixed(18, weight: .bold))
                 Spacer()
-                Text(phase.label).font(.caption.bold()).fixedSize(horizontal: false, vertical: true)
+                Text(phase.label).font(InstrumentType.text(.caption).bold()).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
             }
@@ -199,38 +200,47 @@ struct MacRouteStatusMenu: View {
             }.frame(height: 3).accessibilityHidden(true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    InstrumentEyebrow("CONNECTION")
+                    InstrumentEyebrow("CONNECTION", section: .overview)
                     InstrumentActionRow {
                         QuickTakeoverMenu(store: store)
                         ConnectionSwitch(store: store)
                     }
-                    if case .failed(let reason) = phase { Text(reason).font(.caption) }
-                    if let error = store.errorBanner, error != store.connectionFailure {
-                        Text(error).font(.caption)
+                    if store.currentProfile == nil && phase == .off {
+                        Button("先导入配置才能连接") { showWindow(.profiles) }
+                            .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("menu-import-profile")
                     }
-                    Text(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
-                    Text(store.systemTunnelStatusLabel).font(.caption).foregroundStyle(palette.inkSecondary)
+                    if case .failed(let reason) = phase { Text(reason).font(InstrumentType.text(.caption)) }
+                    if let error = store.errorBanner, error != store.connectionFailure {
+                        Text(error).font(InstrumentType.text(.caption))
+                    }
+                    Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "本地代理已停止")
+                    Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
+                    if store.isLocalRuntimeRunning || store.isSystemTunnelConnected {
+                        Text("当前模式 / \(store.activeMode?.title ?? "未采样")")
+                            .font(InstrumentType.text(.body).bold()).foregroundStyle(palette.ink(.policies))
+                            .accessibilityIdentifier("menu-active-mode")
+                    }
                     if store.takeoverMethod == .tun, let notice = store.tunnelNotice,
                        notice != store.connectionFailure, notice != store.errorBanner {
-                        Text(notice).font(.caption)
+                        Text(notice).font(InstrumentType.text(.caption))
                     }
                     let download = store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样"
                     let upload = store.snapshot.map { InstrumentFormat.rate($0.traffic.up_bps) } ?? "未采样"
                     InstrumentActionRow {
                         HStack(spacing: 5) {
                             palette.series("steel").frame(width: 10, height: 10)
-                            Text("↑ \(upload)").accessibilityLabel("上传速率，\(upload)")
+                            Text("↑ \(upload)").foregroundStyle(palette.rateInk(upload: true)).accessibilityLabel("上传速率，\(upload)")
                         }
                         HStack(spacing: 5) {
                             palette.series("teal").frame(width: 10, height: 10)
-                            Text("↓ \(download)").accessibilityLabel("下载速率，\(download)")
+                            Text("↓ \(download)").foregroundStyle(palette.rateInk(upload: false)).accessibilityLabel("下载速率，\(download)")
                         }
                     }.font(InstrumentPalette.saira(14, width: 112)).monospacedDigit()
                     if let daily = store.snapshot?.traffic.daily {
                         let metrics = DailyBreakdown(store.snapshot)
                         Button { showWindow(.traffic) } label: {
                             VStack(alignment: .leading, spacing: 5) {
-                                LabeledContent("今日流量", value: DailyBreakdown.amount(metrics.total))
+                                LabeledContent("今日流量") { Text(DailyBreakdown.amount(metrics.total)).instrumentReading(.caption) }
                                 if metrics.total > 0 {
                                     GeometryReader { area in
                                         HStack(spacing: 0) {
@@ -240,15 +250,15 @@ struct MacRouteStatusMenu: View {
                                         }
                                     }.frame(height: 6).accessibilityHidden(true)
                                     ForEach(metrics.policies.prefix(3)) { item in
-                                        LabeledContent { Text(item.percent) } label: { RoutingSwatch(name: item.id) }
+                                        LabeledContent { Text(item.percent).instrumentReading(.caption) } label: { RoutingSwatch(name: item.id) }
                                     }
                                 }
                                 Text("上传 + 下载 │ " + routingDate(daily.from_unix_ms) + " 起").foregroundStyle(palette.inkSecondary)
-                            }.font(.caption.monospacedDigit()).padding(8).background(palette.plane)
+                            }.font(InstrumentType.text(.caption).monospacedDigit()).padding(8).background(palette.plane)
                         }.buttonStyle(.plain).privacySensitive().accessibilityIdentifier("menu-daily-traffic")
                     }
                     InstrumentRule()
-                    InstrumentEyebrow("ROUTING")
+                    InstrumentEyebrow("ROUTING", section: .policies)
                     RoutingModeSelectorStrip(store: store)
                     SelectionStatusView(store: store)
                     if let group = store.snapshot?.orderedGroups.first(where: { $0.isSelectable }) {
@@ -268,13 +278,13 @@ struct MacRouteStatusMenu: View {
                     let sessions = Array(store.filteredConnections.prefix(3))
                     if !sessions.isEmpty {
                         InstrumentRule()
-                        InstrumentEyebrow("CONNECTIONS")
+                        InstrumentEyebrow("CONNECTIONS", section: .connections)
                         ForEach(sessions) { connection in
                             HStack {
-                                Text(connection.displayDestination).lineLimit(1).truncationMode(.middle)
+                                Text(verbatim: connection.displayDestination).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                Text(InstrumentFormat.rate(connection.download_bps + connection.upload_bps)).monospacedDigit()
-                            }.font(.caption).privacySensitive()
+                                Text(InstrumentFormat.rate(connection.download_bps + connection.upload_bps)).instrumentReading(.caption)
+                            }.font(InstrumentType.text(.caption)).privacySensitive()
                         }
                     }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -290,6 +300,7 @@ struct MacRouteStatusMenu: View {
                 }.fixedSize()
             }.padding(12)
         }.frame(width: 360).background(palette.canvas).foregroundStyle(palette.inkPrimary)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("route-status-menu")
         .task { await store.refreshTunnelPreferences() }
     }
 

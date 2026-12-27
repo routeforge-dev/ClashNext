@@ -10,7 +10,7 @@
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 <key>CNAppGroup</key><string>group.zone.routeforge.clashnext</string>
-<key>UIAppFonts</key><array><string>Saira.ttf</string></array>
+<key>UIAppFonts</key><array><string>Saira.ttf</string><string>HYTangMeiRen55W.ttf</string></array>
 <key>ATSApplicationFontsPath</key><string>.</string>
 <key>CNProviderBundleIdentifier</key><string>io.routeforge.clashnext.tunnel</string>
 <key>NSExtension</key><dict>

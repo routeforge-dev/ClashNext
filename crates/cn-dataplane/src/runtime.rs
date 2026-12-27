@@ -4235,6 +4235,7 @@ rules:
         assert_eq!(uncached_trace["dns_step"]["status"], "domain_passthrough");
         assert_eq!(uncached_trace["rule_step"]["rule_index"], 0);
         assert_eq!(uncached_trace["outbound_chain"][0]["node"], "hop-entry");
+        assert_eq!(uncached_trace["outbound_chain"][0].get("healthy"), Some(&serde_json::Value::Null));
         assert_eq!(uncached_trace["final_action"], "proxy");
 
         // 2. Live trace on the synthetic Fake-IP recovers the domain without mutating pool count.
@@ -4280,6 +4281,7 @@ rules:
         assert_eq!(by_id["group_hops"][0]["group"], "Main");
         assert_eq!(by_id["group_hops"][0]["selected"], "hop-entry");
         assert_eq!(by_id["outbound_chain"][0]["node"], "hop-entry");
+        assert_eq!(by_id["outbound_chain"][0]["healthy"], true);
 
         // 4. Verify `snapshot_v2` captures counts, takeover, groups, nodes, connections, and events.
         runtime.select_group("Main", "DIRECT").unwrap();

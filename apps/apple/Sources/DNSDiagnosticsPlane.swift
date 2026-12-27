@@ -18,10 +18,10 @@ struct DNSDiagnosticsPlane: View {
     var body: some View {
         @Bindable var lookup = store.dnsLookup
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "DNS LOOKUP", title: "DNS 查询与 Fake-IP")
+            InstrumentHeading(eyebrow: "DNS LOOKUP", section: .dns, title: "DNS 查询与 Fake-IP")
             LabeledContent("DNS", value: store.snapshot.map { $0.takeover.dns_enabled ? "已启用" : "已关闭" } ?? "等待快照")
             if store.isSystemTunnelConnected || store.isLocalRuntimeRunning {
-                LabeledContent("当前策略", value: store.isSystemTunnelConnected ? "系统隧道" : "本地代理")
+                LabeledContent("当前策略", value: store.isSystemTunnelConnected ? TakeoverMethod.tun.title : "本地代理")
             } else {
                 InstrumentEmpty(message: "请先连接本地代理或系统隧道。")
             }
@@ -37,6 +37,7 @@ struct DNSDiagnosticsPlane: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("查询类型")
             TextField(lookup.type == .reverse ? "Fake-IP 地址" : "域名", text: $lookup.name)
+                .font(.body.monospaced())
                 .focused($editing)
                 .autocorrectionDisabled()
                 #if os(iOS)
@@ -54,14 +55,14 @@ struct DNSDiagnosticsPlane: View {
             .disabled(!canSubmit)
             .accessibilityIdentifier("run-dns-query")
             if let failure = lookup.failure {
-                Label(failure, systemImage: "exclamationmark.square").font(.subheadline)
+                Label(failure, systemImage: "exclamationmark.square").font(InstrumentType.text(.subheadline))
             } else if let report = lookup.report {
                 result(report)
             }
             if let pool = store.snapshot?.takeover.fake_ip_pool {
                 InstrumentRule()
-                LabeledContent("IPv4 地址池", value: "\(pool.ipv4_used) / \(pool.ipv4_capacity)")
-                LabeledContent("IPv6 地址池", value: "\(pool.ipv6_used) / \(pool.ipv6_capacity)")
+                LabeledContent("IPv4 地址池") { Text("\(pool.ipv4_used) / \(pool.ipv4_capacity)").instrumentReading() }
+                LabeledContent("IPv6 地址池") { Text("\(pool.ipv6_used) / \(pool.ipv6_capacity)").instrumentReading() }
             }
         }
     }
@@ -71,16 +72,16 @@ struct DNSDiagnosticsPlane: View {
         InstrumentBadge(label: report.summary, tone: report.status == .ok ? .healthy : .degraded,
                         textIdentifier: "dns-query-status")
         VStack(alignment: .leading, spacing: 6) {
-            if let domain = report.domain { LabeledContent("域名", value: domain) }
+            if let domain = report.domain { LabeledContent("域名") { Text(verbatim: domain).font(.subheadline.monospaced()) } }
             if let addresses = report.addresses, !addresses.isEmpty {
-                LabeledContent(report.type?.rawValue ?? "地址", value: addresses.joined(separator: "\n"))
+                LabeledContent(report.type?.rawValue ?? "地址") { Text(verbatim: addresses.joined(separator: "\n")).font(.subheadline.monospaced()) }
             }
             if let source = report.source { LabeledContent("来源", value: source) }
-            if let ttl = report.ttl { LabeledContent("TTL", value: "\(ttl) 秒") }
-            if let elapsed = report.elapsed_ms { LabeledContent("耗时", value: "\(elapsed) ms") }
-            if report.type != nil { LabeledContent("已有 Fake-IP", value: report.fake_ip ?? "无映射") }
+            if let ttl = report.ttl { LabeledContent("TTL") { Text("\(ttl) 秒").instrumentReading(.subheadline) } }
+            if let elapsed = report.elapsed_ms { LabeledContent("耗时") { Text("\(elapsed) ms").instrumentReading(.subheadline) } }
+            if report.type != nil { LabeledContent("已有 Fake-IP") { Text.endpoint(report.fake_ip, missing: "无映射") } }
         }
-        .font(.subheadline.monospacedDigit())
+        .font(InstrumentType.text(.subheadline).monospacedDigit())
         .textSelection(.enabled)
     }
 }

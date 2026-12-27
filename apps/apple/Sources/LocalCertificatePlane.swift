@@ -61,9 +61,9 @@ struct LocalCertificatePlane: View {
 
     var body: some View {
         InstrumentPlane {
-            InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", title: "本机证书")
+            InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", section: .mitm, title: "本机证书")
             Text("证书仅保存在本机，不会安装到系统或启用流量解密。撤销不会移除系统中已有的信任。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             if model.task != nil {
                 Text("正在处理。停止等待不会回滚已提交的操作，请刷新核对。")
                 Button("停止等待") { model.reset() }.buttonStyle(InstrumentButtonStyle())
@@ -87,7 +87,7 @@ struct LocalCertificatePlane: View {
         .sheet(item: Binding(get: { model.review }, set: { if $0 == nil { model.cancelReview() } })) { review in
             ScrollView {
                 InstrumentPlane {
-                    InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", title: "确认本机证书操作")
+                    InstrumentHeading(eyebrow: "LOCAL CERTIFICATE", section: .mitm, title: "确认本机证书操作")
                     confirmation(review)
                 }.padding()
             }
@@ -122,7 +122,7 @@ struct LocalCertificatePlane: View {
 
     private func fingerprint(_ hash: String, title: String, identifier: String = "local-ca-fingerprint") -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
             Text(verbatim: hash).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(identifier)
         }

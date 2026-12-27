@@ -46,7 +46,7 @@ struct RoutingPath: Codable, Sendable, Equatable {
 @MainActor
 struct RoutingPathView: View {
     let path: RoutingPath
-    let exit: ExitObservationV2?
+    let exit: NodeExitReading
     var expanded = false
     @Environment(\.colorScheme) private var scheme
     @State private var width: CGFloat = 0
@@ -64,9 +64,9 @@ struct RoutingPathView: View {
     var body: some View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         VStack(alignment: .leading, spacing: 8) {
-            Text(path.summary).font(.subheadline.bold()).monospacedDigit()
+            Text(path.summary).font(InstrumentType.text(.subheadline).bold()).monospacedDigit()
             if let ttl = path.silent_tail_from {
-                Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(.caption.bold())
+                Text("第 \(ttl) 跳起无响应，不代表节点故障。").font(InstrumentType.text(.caption).bold())
             }
             if path.hops > 0, !path.segments.isEmpty {
                 // Keep the TTL scale independent of how the text wraps. Silent
@@ -99,7 +99,7 @@ struct RoutingPathView: View {
                             if let name = segment.name { Text(verbatim: name) }
                             Text("\(segment.hops) 跳 │ \(kind.0)")
                         }
-                        .font(.caption).padding(.horizontal, 6).padding(.vertical, 8)
+                        .font(InstrumentType.text(.caption)).padding(.horizontal, 6).padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(palette.canvas)
                     }
@@ -122,14 +122,17 @@ struct RoutingPathView: View {
                     }.clipped()
                 }
                 VStack(alignment: .leading) {
-                    Text("出口").bold()
-                    Text(exit?.asn ?? exit?.exit_ip ?? "未确认").privacySensitive()
+                    Text(exit.country.map { "出口 │ " + RoutingRegion.label($0) } ?? "出口 │ 地区未确认").bold()
+                    Text(exit.current?.asn ?? exit.current?.exit_ip ?? exit.state.rawValue)
+                        .font(exit.current == nil ? InstrumentType.text(.caption) : .caption.monospaced()).privacySensitive()
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(palette.canvas)
-                .overlay(alignment: .top) { palette.series(exit == nil ? "slate" : "orange").frame(height: 4) }
-            }.font(.caption)
+                .overlay(alignment: .top) {
+                    palette.series(RoutingRegion.series(exit.country)).frame(height: 4).accessibilityHidden(true)
+                }
+            }.font(InstrumentType.text(.caption))
             if expanded {
-                Text("逐跳").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("逐跳").font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
                 hopDetails
             } else {
                 DisclosureGroup("查看逐跳路径") { hopDetails }
@@ -147,25 +150,26 @@ struct RoutingPathView: View {
                     GridRow { Text("跳"); Text("地址"); Text("ASN"); Text("网络"); Text("类型"); Text("RTT") }.fontWeight(.bold)
                     ForEach(path.details, id: \.ttl) { hop in
                         GridRow {
-                            Text(String(hop.ttl))
-                            Text(hop.addr ?? "* * *").privacySensitive()
-                            Text(hop.asn.map { "AS\($0)" } ?? "—")
+                            Text(String(hop.ttl)).instrumentReading(.caption)
+                            Text(hop.addr ?? "* * *").font(.caption.monospaced()).privacySensitive()
+                            Text(hop.asn.map { "AS\($0)" } ?? "—").instrumentReading(.caption)
                             Text(hop.name ?? "—")
                             Text(hop.addr == nil ? "无响应" : network(hop.class).0)
-                            Text(latency(hop))
+                            Text(latency(hop)).instrumentReading(.caption)
                         }
                     }
                 }
             } else {
                 ForEach(path.details, id: \.ttl) { hop in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(hop.ttl) │ \(hop.addr ?? "* * *") │ \(latency(hop))").privacySensitive()
+                        (Text("\(hop.ttl) │ ") + Text(verbatim: hop.addr ?? "* * *").font(.caption.monospaced())
+                            + Text(" │ \(latency(hop))")).instrumentReading(.caption).privacySensitive()
                         Text("\(hop.asn.map { "AS\($0)" } ?? "—") │ \(hop.name ?? "—") │ \(hop.addr == nil ? "无响应" : network(hop.class).0)")
                     }
                     InstrumentRule()
                 }
             }
-        }.font(.caption.monospacedDigit())
+        }.font(InstrumentType.text(.caption).monospacedDigit())
     }
 
     private func latency(_ hop: RoutingPath.Hop) -> String {

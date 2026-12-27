@@ -7,9 +7,9 @@ private enum PortableRoute: String, CaseIterable {
     // Snapshot chains run from the outbound back to the policy. Do not resolve
     // them using the current selection; an existing connection keeps its route.
     static func classify(_ connection: ConnectionSnapshotV2) -> Self? {
-        switch connection.chains.first {
+        if connection.routingRejected { return .reject }
+        return switch connection.chains.first {
         case "DIRECT": .direct
-        case "REJECT", "REJECT-DROP": .reject
         case nil: nil
         default: .proxy
         }
@@ -69,7 +69,7 @@ struct PortableRequests: View {
                 let count = value == .all ? matches.count : counts[value, default: 0]
                 Button { route = value } label: {
                     Text(store.snapshot == nil ? value.rawValue : "\(value.rawValue) \(count)")
-                        .font(.footnote.weight(selected ? .bold : .medium)).monospacedDigit()
+                        .font(InstrumentType.text(.footnote).weight(selected ? .bold : .medium)).monospacedDigit()
                         .foregroundStyle(selected ? InstrumentPalette.onSignal : palette.inkPrimary)
                         .padding(.horizontal, 8).frame(minHeight: 32)
                         .background {
@@ -80,7 +80,7 @@ struct PortableRequests: View {
             }
         }.accessibilityElement(children: .contain).accessibilityLabel("按去向筛选")
         HStack {
-            Text("实时连接").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("实时连接").font(InstrumentType.text(.headline)).accessibilityAddTraits(.isHeader)
             Spacer()
             Menu {
                 ForEach(ConnectionSortOrder.allCases) { option in
@@ -92,7 +92,7 @@ struct PortableRequests: View {
                     }
                 }
             } label: {
-                Label(sortLabel(store.connectionSort), systemImage: "arrow.up.arrow.down").font(.footnote).frame(minHeight: 44)
+                Label(sortLabel(store.connectionSort), systemImage: "arrow.up.arrow.down").font(InstrumentType.text(.footnote)).frame(minHeight: 44)
             }.accessibilityLabel("连接排序")
         }
         if rows.isEmpty {
@@ -107,7 +107,7 @@ struct PortableRequests: View {
                 }
             }
         }
-        Text("已建立的连接保留原有出口。点一条查看规则、节点和流量。").font(.caption).foregroundStyle(palette.inkSecondary)
+        Text("已建立的连接保留原有出口。点一条查看规则、节点和流量。").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
         // Anonymous HTTP summaries have their own consent, filters and lifetime.
         // Keep them separate from active connections and never join by destination.
         capture.id(store.snapshot?.captureTicket)
@@ -128,12 +128,12 @@ struct PortableRequests: View {
             let recent = (snapshot.requests ?? []).suffix(64)
             let matches: [RequestSummaryV2] = recent.filter { $0.rule?.hasSuffix("[\(ruleIndex)]") == true }
             InstrumentPlane {
-                InstrumentHeading(eyebrow: "RECENT REQUESTS", title: "最近请求")
-                Text("规则 No.\(ruleIndex + 1) │ 最近 \(recent.count) 条匿名摘要").font(.caption.monospacedDigit())
+                InstrumentHeading(eyebrow: "RECENT REQUESTS", section: .connections, title: "最近请求")
+                Text("规则 No.\(ruleIndex + 1) │ 最近 \(recent.count) 条匿名摘要").font(InstrumentType.text(.caption).monospacedDigit())
                 Button("停止并清空") { Task { await store.setRequestCapture(false, ticket: ticket) } }
                     .buttonStyle(InstrumentButtonStyle()).disabled(!store.canChangeCapture)
                     .accessibilityIdentifier("request-capture-stop")
-                if let feedback = store.captureFeedback { Text(feedback).font(.subheadline) }
+                if let feedback = store.captureFeedback { Text(feedback).font(InstrumentType.text(.subheadline)) }
                 if matches.isEmpty { InstrumentEmpty(message: "这条规则在最近的匿名请求中没有命中。") }
                 else { RecentRequests(rows: matches).id(ruleIndex) }
             }
@@ -148,26 +148,28 @@ struct PortableRequests: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    InstrumentHeading(eyebrow: "ROUTE DETAILS", title: "路由详情")
+                    InstrumentHeading(eyebrow: "ROUTE DETAILS", section: .advanced, title: "路由详情")
                     Spacer()
                     Button("关闭") { detail = nil }.buttonStyle(PortablePillStyle(small: true)).keyboardShortcut(.cancelAction)
                 }
                 InstrumentRule()
                 if let detail, let row = store.snapshot?.connections.first(where: { $0.id == detail.id && $0.started_unix_ms == detail.start }) {
-                    Text(verbatim: row.displayDestination).font(.headline).textSelection(.enabled)
+                    Text(verbatim: row.displayDestination).font(.headline.monospaced()).textSelection(.enabled)
                     LabeledContent("协议", value: row.network.uppercased())
-                    LabeledContent("连接号", value: String(row.id))
+                    LabeledContent("连接号") { Text(String(row.id)).instrumentReading() }
                     LabeledContent("请求时间", value: routingDate(row.started_unix_ms))
-                    LabeledContent("规则", value: row.rule.isEmpty ? "未采样" : row.rule)
+                    LabeledContent("规则") {
+                        if row.rule.isEmpty { Text("未采样") } else { Text(verbatim: row.rule).font(.body.monospaced()) }
+                    }
                     LabeledContent("DNS", value: row.dns_status ?? "未采样")
-                    LabeledContent("请求时链路", value: row.chains.isEmpty ? "未采样" : row.chains.reversed().joined(separator: "  ›  "))
+                    LabeledContent("请求时链路") { RoutingSwatch(connection: row) }
                     LabeledContent("选中节点", value: row.selected_node ?? "未采样")
                     LabeledContent("实际出站", value: row.chains.first ?? "未采样")
                     if let reason = row.portableReason { LabeledContent("路由变化", value: reason) }
-                    LabeledContent("上传", value: "\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.rate(row.upload_bps))")
-                    LabeledContent("下载", value: "\(InstrumentFormat.bytes(row.download)) / \(InstrumentFormat.rate(row.download_bps))")
+                    LabeledContent("上传") { Text("\(InstrumentFormat.bytes(row.upload)) / \(InstrumentFormat.rate(row.upload_bps))").instrumentReading() }
+                    LabeledContent("下载") { Text("\(InstrumentFormat.bytes(row.download)) / \(InstrumentFormat.rate(row.download_bps))").instrumentReading() }
                     if let exit = row.exit_observation {
-                        LabeledContent("请求时出口", value: exit.exit_ip)
+                        LabeledContent("请求时出口") { Text.endpoint(exit.exit_ip) }
                         LabeledContent("实测地区", value: RoutingRegion.label(exit.country_code?.uppercased()))
                         LabeledContent("ASN", value: exit.asn ?? "未采样")
                         LabeledContent("核验时间", value: routingDate(exit.observed_unix_ms))
@@ -189,30 +191,29 @@ private struct PortableConnectionRow: View {
     let connection: ConnectionSnapshotV2
     @Environment(\.colorScheme) private var scheme
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
-    private var color: Color {
-        palette.series(RoutingSwatch.policy(connection.chains.last ?? ""))
-    }
 
     var body: some View {
+        let color = palette.series(connection.routingSeries)
         let date = Date(timeIntervalSince1970: Double(connection.started_unix_ms) / 1000)
         let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
         VStack(alignment: .leading, spacing: 5) {
             InstrumentActionRow {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(verbatim: String(format: "%02d", parts.hour ?? 0))
-                    Text("╱").font(.subheadline).foregroundStyle(palette.inkSecondary)
+                    Text("╱").font(InstrumentType.text(.subheadline)).foregroundStyle(palette.inkSecondary)
                     Text(verbatim: String(format: "%02d", parts.minute ?? 0))
                     Text(verbatim: String(format: ":%02d", parts.second ?? 0)).font(InstrumentPalette.saira(12)).foregroundStyle(palette.inkSecondary)
                 }.font(InstrumentPalette.saira(20, weight: 800, width: 100)).monospacedDigit()
-                Text(connection.network.uppercased()).font(.caption).foregroundStyle(palette.inkSecondary)
-                Text("下行 \(InstrumentFormat.bytes(connection.download))").font(.footnote.monospacedDigit())
+                Text(connection.network.uppercased()).instrumentReading(.caption).foregroundStyle(palette.inkSecondary)
+                Text("下行 \(InstrumentFormat.bytes(connection.download))").instrumentReading(.footnote)
             }
-            Text(verbatim: connection.displayDestination).font(.body.weight(.medium))
-            Text(verbatim: connection.rule.isEmpty ? "规则 未采样" : connection.rule).font(.caption.monospaced()).foregroundStyle(palette.inkSecondary)
+            Text(verbatim: connection.displayDestination).font(.body.monospaced().weight(.medium))
+            Text(verbatim: connection.rule.isEmpty ? "规则 未采样" : connection.rule)
+                .font(connection.rule.isEmpty ? InstrumentType.text(.caption) : .caption.monospaced()).foregroundStyle(palette.inkSecondary)
             HStack(spacing: 6) {
-                Rectangle().fill(color).frame(width: 9, height: 9)
-                Text(verbatim: connection.chains.isEmpty ? "未采样" : connection.chains.reversed().joined(separator: "  ›  "))
-                    .font(.footnote)
+                Rectangle().fill(color).frame(width: 9, height: 9).accessibilityHidden(true)
+                Text(verbatim: connection.routingChain)
+                    .font(InstrumentType.text(.footnote))
             }
             InstrumentActionRow {
                 Text("选中 \(connection.selected_node ?? "未采样")")
@@ -223,11 +224,11 @@ private struct PortableConnectionRow: View {
                 if let reason = connection.portableReason {
                     InstrumentBadge(label: reason, tone: connection.fallback_reason == "candidate_failed" ? .degraded : .neutral, showDot: false)
                 }
-            }.font(.caption)
+            }.font(InstrumentType.text(.caption))
         }
         .multilineTextAlignment(.leading).padding(.vertical, 10).padding(.leading, 12).padding(.trailing, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottomLeading) { color.frame(width: 38, height: 2) }
+        .overlay(alignment: .bottomLeading) { color.frame(width: 38, height: 2).accessibilityHidden(true) }
         .privacySensitive()
     }
 }

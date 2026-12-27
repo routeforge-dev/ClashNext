@@ -42,6 +42,9 @@ targetTemplates:
     type: app-extension
     sources:
       - Widgets/ClashNextWidgets.swift
+      - Sources/InstrumentPalette.swift
+      - Sources/InstrumentType.swift
+      - ../shared/fonts/HYTangMeiRen55W.ttf
       - Sources/Intents/TunnelControl.swift
       - Sources/Intents/TunnelReadout.swift
       - Fonts
@@ -74,7 +77,7 @@ targetTemplates:
         CNKeychainGroup: $(AppIdentifierPrefix)zone.routeforge.clashnext.tunnel
         CNSubscriptionKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         CNAppGroup: group.zone.routeforge.clashnext
-        UIAppFonts: [Saira.ttf]
+        UIAppFonts: [Saira.ttf, HYTangMeiRen55W.ttf, ClashNextDisplay.ttf]
         ATSApplicationFontsPath: .
         ITSAppUsesNonExemptEncryption: false
     settings:
@@ -122,7 +125,13 @@ targets:
         embed: true
     type: application
     platform: iOS
-    sources: [Sources, Assets.xcassets, Fonts]
+    sources: &hostSources
+      - Sources
+      - Assets.xcassets
+      - Fonts
+      - ../shared/fonts/HYTangMeiRen55W.ttf
+      - ../shared/fonts/ClashNextDisplay.ttf
+      - ../shared/fonts/ClashNextDisplay-OFL.txt
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext
@@ -143,7 +152,7 @@ targets:
         embed: true
     type: application
     platform: macOS
-    sources: [Sources, Assets.xcassets, Fonts]
+    sources: *hostSources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext
@@ -152,7 +161,7 @@ targets:
   ClashNext-macOS-Direct:
     templates: [DirectMac]
     type: application
-    sources: [Sources, Assets.xcassets, Fonts]
+    sources: *hostSources
     dependencies:
       - sdk: SystemExtensions.framework
       - sdk: SystemConfiguration.framework
@@ -200,6 +209,17 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/ClashNext-iOS.app/ClashNext-iOS
         BUNDLE_LOADER: $(TEST_HOST)
 
+  MacMenuTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [MacMenuTests]
+    dependencies:
+      - target: ClashNext-macOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.menu-tests
+        TEST_TARGET_NAME: ClashNext-macOS
+        OTHER_LDFLAGS: ""
   InspectorUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -224,6 +244,8 @@ schemes:
       targets:
         ClashNext-macOS: all
         ClashNextWidgets-macOS: all
+    test:
+      targets: [MacMenuTests]
   ClashNext-macOS-Direct:
     build:
       targets:

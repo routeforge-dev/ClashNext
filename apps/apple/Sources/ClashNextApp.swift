@@ -26,6 +26,7 @@ struct ClashNextApp: App {
     var body: some Scene {
         WindowGroup("ClashNext", id: "main") {
             ClashNextRootView(store: store)
+                .font(InstrumentType.text(.body))
                 .tint(.primary)
                 .preferredColorScheme(appearance.scheme)
         }
@@ -40,7 +41,12 @@ struct ClashNextApp: App {
         #if os(macOS)
         MenuBarExtra {
             MacRouteStatusMenu(store: store)
-                .preferredColorScheme(appearance.scheme)
+                .font(InstrumentType.text(.body))
+                .transformEnvironment(\.colorScheme) { scheme in
+                    // MenuBarExtra is a separate presentation. Apply an explicit
+                    // override to its controls too, or inherit the system theme.
+                    if let explicitScheme = appearance.scheme { scheme = explicitScheme }
+                }
                 .tint(.primary)
         } label: {
             let rate = menuRate ? store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样" : ""
@@ -48,7 +54,8 @@ struct ClashNextApp: App {
             Image("RouteStatus")
                 .renderingMode(.template)
                 .accessibilityLabel(menuRate ? "\(status) / 下载 \(rate)" : status)
-            if menuRate { Text(rate).monospacedDigit().accessibilityHidden(true) }
+                .accessibilityIdentifier("clashnext-status-item")
+            if menuRate { Text(rate).instrumentReading(.body).accessibilityHidden(true) }
         }
         .menuBarExtraStyle(.window)
         #endif

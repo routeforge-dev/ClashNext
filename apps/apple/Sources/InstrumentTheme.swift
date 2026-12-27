@@ -8,52 +8,35 @@ import AppKit
 import UIKit
 #endif
 
-// Endfield v4: yellow / warm / tight / hatch / compact / calm, then signal-frame.css.
-struct InstrumentPalette: Sendable {
-    let isDark: Bool
+extension InstrumentPalette {
+    // Measurements may include Chinese units or a nonnumeric status such as 未采样.
+    @MainActor private static let readingCascade = [CTFontDescriptorCreateWithNameAndSize(InstrumentType.family as CFString, 0)]
 
-    var canvas: Color { Self.hex(isDark ? 0x15161C : 0xF6F5F0) }
-    var plane: Color { Self.hex(isDark ? 0x1D1F27 : 0xFFFFFF) }
-    var inkPrimary: Color { Self.hex(isDark ? 0xECEDEF : 0x1E2027) }
-    var inkSecondary: Color { Self.hex(isDark ? 0xA9ADB8 : 0x5E5A60) }
-    var hairline: Color { Self.hex(isDark ? 0x3A3E4C : 0xCFCCC0) }
-    var recessed: Color { Self.hex(isDark ? 0x262935 : 0xECEAE2) }
-    var directSeries: Color { Self.hex(isDark ? 0xC9A86A : 0xA88540) }
-    var proxySeries: Color { Self.hex(isDark ? 0x5A8CFF : 0x3E7BFA) }
-    var rejectSeries: Color { Self.hex(isDark ? 0x7D8A99 : 0x6E7A88) }
-
-    var signal: Color { Self.hex(isDark ? 0xD6D119 : 0xE5DF19) }
-    static let onSignal = hex(0x161616)
-    var command: Color { Self.hex(isDark ? 0x2C2F3B : 0x33353D) }
-    static let commandInk = hex(0xECEDEF)
-    static let commandRule = hex(0x3A3E4C)
-
-    static func saira(_ size: CGFloat, weight: CGFloat = 700, width: CGFloat = 125) -> Font {
+    @MainActor static func saira(_ size: CGFloat, weight: CGFloat = 700, width: CGFloat = 125) -> Font {
         let axes: [NSNumber: CGFloat] = [0x77676874: weight, 0x77647468: width]
         let attributes: [String: Any] = [kCTFontFamilyNameAttribute as String: "Saira",
-                                         kCTFontVariationAttribute as String: axes]
+                                         kCTFontVariationAttribute as String: axes,
+                                         kCTFontCascadeListAttribute as String: readingCascade]
         let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
         return Font(CTFontCreateWithFontDescriptor(descriptor, size, nil))
     }
 
-    func series(_ name: String) -> Color {
-        switch name {
-        case "teal": Self.hex(isDark ? 0x2EC4C9 : 0x1A9A9F)
-        case "magenta": Self.hex(isDark ? 0xE64A8C : 0xD2367A)
-        case "orange": Self.hex(isDark ? 0xFF8A2A : 0xD9701A)
-        case "steel": proxySeries
-        case "mint": Self.hex(isDark ? 0x5BD69A : 0x2E9E68)
-        case "violet": Self.hex(isDark ? 0x9B6BFF : 0x8457F0)
-        case "sand": directSeries
-        default: rejectSeries
+    // Series colors identify measured data. These higher-contrast inks label
+    // destinations even when there is no profile, history, or live session.
+    func ink(_ section: WorkbenchSection) -> Color {
+        switch section {
+        case .policies: Self.hex(isDark ? 0x90B5FF : 0x2256AE)
+        case .overview, .connections, .traffic: rateInk(upload: false)
+        case .rules, .modules, .scripts, .rewrite: rateInk(upload: true)
+        case .dns, .mitm: Self.hex(isDark ? 0xFF85B7 : 0x9E2058)
+        case .nodes, .speed: Self.hex(isDark ? 0x78DEAD : 0x176843)
+        case .subscriptions, .profiles: Self.hex(isDark ? 0xBEA3FF : 0x633DA9)
+        case .advanced: Self.hex(isDark ? 0xE0BE82 : 0x795818)
+        case .diagnostics, .settings: Self.hex(isDark ? 0xB0C0D0 : 0x445668)
         }
     }
-
-    private static func hex(_ value: UInt32) -> Color {
-        Color(.sRGB, red: Double(value >> 16 & 0xFF) / 255,
-              green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255, opacity: 1)
-    }
 }
+
 
 enum SignalTone: Sendable {
     case neutral, healthy, degraded, blocked
@@ -79,21 +62,75 @@ struct InstrumentCut: Shape {
     }
 }
 
+// Both weights are drawn into the glyphs. Keep each line on its own em grid.
+struct InstrumentWordmark: View {
+    static let postScriptName = "ClashNextDisplay-Regular"
+    let solid: String
+    let hollow: String
+    let size: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: solid).frame(height: size)
+            Text(verbatim: hollow).frame(height: size)
+        }
+        .font(.custom(Self.postScriptName, fixedSize: size))
+        .fontWeight(.regular)
+        .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).inkPrimary)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: solid + hollow))
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct InstrumentReading: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: CGFloat
+
+    init(style: Font.TextStyle, weight: CGFloat) {
+        _size = ScaledMetric(wrappedValue: InstrumentType.size(for: style), relativeTo: style)
+        self.weight = weight
+    }
+
+    func body(content: Content) -> some View {
+        content.font(InstrumentPalette.saira(size, weight: weight, width: 112)).monospacedDigit()
+    }
+}
+
+extension Text {
+    static func endpoint(_ value: String?, missing: String = "未观测") -> Text {
+        guard let value else { return Text(verbatim: missing) }
+        return Text(verbatim: value).font(.body.monospaced())
+    }
+}
+
+@MainActor
+extension View {
+    func instrumentReading(_ style: Font.TextStyle = .body, weight: CGFloat = 600) -> some View {
+        modifier(InstrumentReading(style: style, weight: weight))
+    }
+}
+
 @MainActor
 struct InstrumentEyebrow: View {
     @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 11
     let title: String
     @Environment(\.colorScheme) private var colorScheme
 
-    init(_ title: String) {
+    let section: WorkbenchSection
+
+    init(_ title: String, section: WorkbenchSection) {
         self.title = title
+        self.section = section
     }
 
     var body: some View {
         Text("// \(title)")
             .font(InstrumentPalette.saira(size, weight: 600))
             .tracking(size * 0.14)
-            .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkSecondary)
+            .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(section))
             .accessibilityHidden(true)
     }
 }
@@ -102,15 +139,15 @@ struct InstrumentEyebrow: View {
 struct InstrumentHeading: View {
     @Environment(\.colorScheme) private var colorScheme
     let eyebrow: String
+    let section: WorkbenchSection
     let title: String
-    var page = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            InstrumentEyebrow(eyebrow)
+            InstrumentEyebrow(eyebrow, section: section)
             Text(title)
-                .font(page ? .largeTitle.bold() : .title3.bold())
-                .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).inkPrimary)
+                .font(InstrumentType.text(.title3).bold())
+                .foregroundStyle(InstrumentPalette(isDark: colorScheme == .dark).ink(section))
                 .accessibilityAddTraits(.isHeader)
         }
     }
@@ -144,7 +181,7 @@ struct InstrumentButtonStyle: ButtonStyle {
         let fill = accented ? palette.signal
             : (command ? InstrumentPalette.commandRule : (treatment == .navigation ? Color.clear : palette.recessed))
         return configuration.label
-            .font(.subheadline.weight(selected ? .bold : .semibold))
+            .font(InstrumentType.text(.subheadline).weight(selected ? .bold : .semibold))
             .foregroundStyle(foreground)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 4)
@@ -264,8 +301,8 @@ struct InstrumentEmpty: View {
             .clipped()
             .accessibilityHidden(true)
             Text(message)
-                .font(.subheadline)
-                .foregroundStyle(palette.inkSecondary)
+                .font(InstrumentType.text(.subheadline))
+                .foregroundStyle(palette.ink(.overview))
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -279,15 +316,18 @@ struct InstrumentFigure: View {
     let label: String
     let value: String
     var prominent = false
+    var address = false
 
     var body: some View {
         let palette = InstrumentPalette(isDark: colorScheme == .dark)
         VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.caption.weight(.semibold)).foregroundStyle(palette.inkSecondary)
-            Text(value)
-                .font((prominent ? Font.title2 : .headline).weight(.bold).width(.expanded))
-                .monospacedDigit()
-                .foregroundStyle(palette.inkPrimary)
+            Text(label).font(InstrumentType.text(.caption).weight(.semibold)).foregroundStyle(palette.inkSecondary)
+            if address {
+                Text(verbatim: value).font(.headline.monospaced()).foregroundStyle(palette.inkPrimary)
+            } else {
+                Text(value).instrumentReading(prominent ? .title2 : .headline, weight: 700)
+                    .foregroundStyle(palette.inkPrimary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -333,37 +373,29 @@ struct InstrumentActionRow: Layout {
     }
 }
 
-enum InstrumentFormat {
-    static func rate(_ bytesPerSec: UInt64?) -> String {
-        guard let bytesPerSec else { return "—" }
-        if bytesPerSec == 0 { return "0 B/s" }
-        let units = ["B/s", "KB/s", "MB/s", "GB/s"]
-        var value = Double(bytesPerSec)
-        var idx = 0
-        while value >= 1024.0 && idx < units.count - 1 {
-            value /= 1024.0
-            idx += 1
-        }
-        if idx == 0 {
-            return "\(bytesPerSec) B/s"
-        }
-        return String(format: "%.1f %@", value, units[idx])
-    }
+extension InstrumentFormat {
+    private static let protocols = [
+        "tcp": "TCP", "udp": "UDP", "http": "HTTP", "https": "HTTPS",
+        "ssh": "SSH", "ss": "SS", "ssr": "SSR", "socks4": "SOCKS4",
+        "socks4a": "SOCKS4a", "socks5": "SOCKS5", "vmess": "VMess", "vless": "VLESS",
+        "trojan": "Trojan", "snell": "Snell", "tuic": "TUIC", "hysteria": "Hysteria",
+        "hysteria2": "Hysteria2", "anytls": "AnyTLS", "shadowtls": "ShadowTLS", "naive": "NaïveProxy",
+        "mieru": "Mieru", "juicity": "Juicity", "masque": "MASQUE", "wireguard": "WireGuard",
+        "amnezia-wg": "AmneziaWG", "tailscale": "Tailscale", "direct": "DIRECT", "reject": "REJECT",
+        "reject-drop": "REJECT-DROP",
+    ]
 
-    static func bytes(_ total: UInt64?) -> String {
-        guard let total else { return "—" }
-        if total == 0 { return "0 B" }
-        let units = ["B", "KB", "MB", "GB", "TB"]
-        var value = Double(total)
-        var idx = 0
-        while value >= 1024.0 && idx < units.count - 1 {
-            value /= 1024.0
-            idx += 1
+    static func protocolLabel(_ slug: String) -> String { protocols[slug] ?? slug }
+
+    static func logLevel(_ value: String) -> String {
+        switch value {
+        case "silent": "静默"
+        case "error": "错误"
+        case "warning": "警告"
+        case "info": "信息"
+        case "debug": "调试"
+        default: "其他级别"
         }
-        if idx == 0 {
-            return "\(total) B"
-        }
-        return String(format: "%.2f %@", value, units[idx])
     }
 
     static func rtt(_ ms: UInt64?) -> String {
@@ -417,7 +449,7 @@ struct InstrumentBadge: View {
         HStack(spacing: 6) {
             if showDot {
                 Image(systemName: tone == .healthy ? "checkmark" : tone == .neutral ? "minus" : "exclamationmark")
-                    .font(.caption2.weight(.bold))
+                    .font(InstrumentType.text(.caption2).weight(.bold))
                     .accessibilityHidden(true)
             }
             if let textIdentifier {
@@ -434,7 +466,7 @@ struct InstrumentBadge: View {
 
     private var badgeText: some View {
         Text(label)
-            .font(.caption.weight(.semibold).width(.expanded))
+            .font(InstrumentType.text(.caption).weight(.semibold).width(.expanded))
             .monospacedDigit()
     }
 }
@@ -453,10 +485,10 @@ struct SignalWaveformView: View {
             HStack {
                 Text("最近采样")
                 Spacer()
-                Text("↓ 下载 ━")
-                Text("↑ 上传 ┄")
+                Text("↑ 上传 ━").foregroundStyle(palette.rateInk(upload: true))
+                Text("↓ 下载 ┄").foregroundStyle(palette.rateInk(upload: false))
             }
-            .font(.caption)
+            .font(InstrumentType.text(.caption))
             .foregroundStyle(palette.inkSecondary)
             if history.isEmpty {
                 InstrumentEmpty(message: "采集到流量后，这里会显示上传和下载速率。")
@@ -480,8 +512,8 @@ struct SignalWaveformView: View {
                     baseline.move(to: CGPoint(x: 0, y: size.height - 1))
                     baseline.addLine(to: CGPoint(x: size.width, y: size.height - 1))
                     context.stroke(baseline, with: .color(palette.hairline))
-                    plot(history.map(\.down_bps), color: palette.inkPrimary)
-                    plot(history.map(\.up_bps), color: palette.inkSecondary, dash: [4, 3])
+                    plot(history.map(\.up_bps), color: palette.series("steel"))
+                    plot(history.map(\.down_bps), color: palette.series("teal"), dash: [4, 3])
                 }
                 .frame(height: 50)
                 .accessibilityLabel("流量峰值 \(InstrumentFormat.rate(peak))")

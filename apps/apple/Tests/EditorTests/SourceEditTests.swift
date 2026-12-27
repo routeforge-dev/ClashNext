@@ -1,11 +1,23 @@
 import CNProfile
+import CoreText
 import Darwin
 import Network
 import NetworkExtension
+import UIKit
+import WidgetKit
 import XCTest
 @testable import ClashNext_iOS
 
 final class SourceEditTests: XCTestCase {
+    @MainActor
+    func testOrdinaryChineseTextResolvesToBundledFace() throws {
+        let face = try XCTUnwrap(UIFont(name: InstrumentType.family, size: 15))
+        let sample = Array("配置策略连接节点请求诊断".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: sample.count)
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(face as CTFont, sample, &glyphs, sample.count))
+        XCTAssertFalse(glyphs.contains(0))
+    }
+
     @MainActor
     func testGroupSelectionFollowsConfirmedFileAcrossReloadButNotAnotherSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -158,13 +170,18 @@ final class SourceEditTests: XCTestCase {
         await store.importProfileFile(at: source)
         await store.startLocalRuntime()
         XCTAssertEqual(store.activeMode, .direct)
+        XCTAssertEqual(store.activeMode?.title, "直连")
+        XCTAssertEqual(store.savedModeLabel, "跟随订阅")
         let saved = await store.saveRoutingMode(.rule)
         XCTAssertTrue(saved)
         XCTAssertEqual(store.snapshot?.mode, "rule")
         XCTAssertFalse(store.settingsPending)
         await store.setRoutingMode(.global)
         XCTAssertEqual(store.activeMode, .global)
+        XCTAssertEqual(store.activeMode?.title, "全局")
+        XCTAssertEqual(store.activeMode?.upperLabel, "GLOBAL")
         XCTAssertEqual(store.runtimeSettings.routingMode, "rule")
+        XCTAssertEqual(store.savedModeLabel, "规则")
         await store.stopLocalRuntime()
         XCTAssertNil(store.activeMode)
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)), ["mode": "rule"])
@@ -196,6 +213,7 @@ final class SourceEditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         XCTAssertNotNil(store.snapshot?.routingMode)
         let savedDNS = await store.saveSettings { $0.ipv6 = false }
@@ -241,6 +259,7 @@ final class SourceEditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("settings.json")
         let store = ClashNextStore(preferencesFile: file)
+        await store.loadSampleProfile()
         await store.startLocalRuntime()
         XCTAssertEqual(store.activeMode, .rule)
         let external = Data(#"{"mode":"global","dns.ipv6":false,"mixed-port":7891}"#.utf8)
@@ -394,6 +413,58 @@ final class SourceEditTests: XCTestCase {
         XCTAssertFalse(json.contains("private"))
         XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "true", with: "false").utf8)))
         XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "live_runtime", with: "offline_profile").utf8)))
+    }
+
+    func testWidgetRateAdmissionRejectsStaleFutureAndInvalidClocks() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let start = now.addingTimeInterval(-60)
+        let stamp: UInt64 = 1_800_000_000_000
+        func fresh(_ ms: UInt64, at date: Date) -> Bool {
+            TunnelReadout(mode: "rule", sampled_unix_ms: ms, up_bps: 1, down_bps: 2)
+                .isFresh(at: date, connectedSince: start)
+        }
+        XCTAssertTrue(fresh(stamp, at: now))
+        XCTAssertTrue(fresh(stamp - 29_999, at: now))
+        for ms in [0, stamp - 30_000, stamp + 1, UInt64.max] {
+            XCTAssertFalse(fresh(ms, at: now))
+        }
+        for seconds: TimeInterval in [-1, 0, .infinity, -.infinity, .nan] {
+            XCTAssertFalse(fresh(stamp, at: Date(timeIntervalSince1970: seconds)))
+        }
+    }
+
+    func testWidgetUsesFinalPhaseAndRejectsReplacedConnection() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let sample = TunnelReadout(mode: "global", sampled_unix_ms: 1_799_999_999_000, up_bps: 7, down_bps: 8)
+        let before = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-60))
+        for phase in TunnelPhase.allCases where phase != .connected {
+            let after = TunnelObservation(phase: phase)
+            let entry = TunnelEntry(date: now, before: before, after: after, sample: sample)
+            XCTAssertEqual(entry.phase, phase)
+            XCTAssertNil(entry.readout)
+            XCTAssertEqual(entry.phase?.widgetAction, phase.widgetAction)
+        }
+        let replaced = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-2))
+        XCTAssertNil(TunnelEntry(date: now, before: before, after: replaced, sample: sample).readout)
+        for start: Date? in [nil, now] {
+            let current = TunnelObservation(phase: .connected, connectedSince: start)
+            XCTAssertNil(TunnelEntry(date: now, before: current, after: current, sample: sample).readout)
+        }
+    }
+
+    func testWidgetTimelineRetiresRealZeroRatesWithoutInventingDisconnect() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let live = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-60))
+        let zero = TunnelReadout(mode: "rule", sampled_unix_ms: 1_800_000_000_000, up_bps: 0, down_bps: 0)
+        let entries = TunnelEntry(date: now, before: live, after: live, sample: zero).timeline.entries
+        XCTAssertEqual(entries.first?.readout, zero)
+        let expired = try XCTUnwrap(entries.last)
+        XCTAssertEqual(expired.date, now.addingTimeInterval(300))
+        XCTAssertEqual(expired.phase, .connected)
+        XCTAssertNil(expired.readout)
+        let missing = TunnelEntry(date: now, before: live, after: live, sample: nil)
+        XCTAssertEqual(missing.phase, .connected)
+        XCTAssertNil(missing.readout)
     }
 
     func testWidgetActionKeepsItsDirectionAndRejectsUnconfirmedReadback() throws {

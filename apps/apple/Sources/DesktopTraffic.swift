@@ -1,5 +1,12 @@
 import SwiftUI
 
+private extension TrafficRoute {
+    var policyLabel: String {
+        guard let policy, !policy.isEmpty else { return "其他" }
+        return policy
+    }
+}
+
 // app.js ringSpec: sum measured daily buckets, never reassign bytes when a
 // node changes its exit or a connection disappears from the live table.
 struct DailyBreakdown {
@@ -15,6 +22,7 @@ struct DailyBreakdown {
     let policies: [Slice]
     let nodes: [Slice]
     let verified: Int
+    let sampled: Bool
     let total: Double
     let tcp: Int
     let udp: Int
@@ -39,10 +47,9 @@ struct DailyBreakdown {
             let bytes = Double(bucket.uploaded) + Double(bucket.downloaded)
             guard bytes > 0 else { continue }
             let node = bucket.node ?? "其他"
-            let policy = bucket.policy ?? "其他"
-            let region = bucket.country_code ?? Self.unknown
+            let region = bucket.country_code?.uppercased() ?? Self.unknown
             regions[region, default: 0] += bytes
-            routes[policy, default: 0] += bytes
+            routes[bucket.policyLabel, default: 0] += bytes
             usage[node, default: 0] += bytes
             sum += bytes
         }
@@ -57,6 +64,18 @@ struct DailyBreakdown {
         exits = slices(regions); policies = slices(routes); nodes = slices(usage)
         verified = snapshot.map { snap in snap.nodes.values.lazy.filter { $0.verification(at: snap.sampled_unix_ms) == .verified }.count } ?? 0
         total = sum; tcp = tcpCount; udp = udpCount
+        sampled = snapshot?.traffic.daily != nil
+    }
+
+    enum ExitReading: Equatable {
+        case notSampled, noTraffic, unverified, regions(Int)
+    }
+
+    var exitReading: ExitReading {
+        guard sampled else { return .notSampled }
+        guard total > 0 else { return .noTraffic }
+        let count = exits.lazy.filter { $0.id != Self.unknown }.count
+        return count == 0 ? .unverified : .regions(count)
     }
 
     static func color(_ key: String, region: Bool) -> String {
@@ -153,18 +172,29 @@ struct DesktopExitRing: View {
 
     private func center(_ scale: CGFloat) -> some View {
         VStack(spacing: 4 * scale) {
-            Text(selected.map { RoutingRegion.label($0.id) } ?? "实测出口").font(.system(size: 11 * scale, weight: .bold))
+            Text(selected.map { RoutingRegion.label($0.id) } ?? "实测出口").font(InstrumentType.fixed(11 * scale, weight: .bold))
+                .foregroundStyle(palette.ink(.advanced))
             if let selected {
                 Text(selected.amount).font(InstrumentPalette.saira(22 * scale, weight: 800, width: 112))
-                Text("占 " + selected.percent).font(InstrumentPalette.saira(10 * scale))
-            } else if metrics.total > 0 {
-                HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
-                    Text(String(metrics.exits.lazy.filter { $0.id != DailyBreakdown.unknown }.count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
-                    Text("个地区").font(.system(size: 11 * scale, weight: .bold))
-                }
-                Text("已核验 \(metrics.verified) / \(nodeCount)").font(.system(size: 10 * scale))
+                (Text("占 ").font(InstrumentType.fixed(10 * scale))
+                    + Text(selected.percent).font(InstrumentPalette.saira(10 * scale, width: 112).monospacedDigit()))
             } else {
-                Text("今日暂无流量").font(.system(size: 10 * scale))
+                Group {
+                    switch metrics.exitReading {
+                    case .notSampled: Text("未采样")
+                    case .noTraffic: Text("今日暂无流量")
+                    case .unverified: Text(DailyBreakdown.unknown)
+                    case .regions(let count):
+                        HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
+                            Text(String(count)).font(InstrumentPalette.saira(30 * scale, weight: 800, width: 112))
+                            Text("个地区")
+                        }
+                    }
+                }.font(InstrumentType.fixed(11 * scale, weight: .bold))
+                if metrics.sampled {
+                    Text(nodeCount == 0 ? "未配置节点" : "已核验 \(metrics.verified) / \(nodeCount)")
+                        .font(InstrumentType.fixed(10 * scale))
+                }
             }
         }.accessibilityElement(children: .combine)
     }
@@ -191,17 +221,18 @@ struct DesktopTraffic: View {
                     }
                 } second: {
                     InstrumentPlane {
-                        Text("按出口 │ 来自策略").font(.headline)
+                        Text("按出口 │ 来自策略").font(InstrumentType.text(.headline))
+                            .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).ink(.advanced))
                         ForEach(Array(daily.routes.enumerated()), id: \.offset) { _, route in
                             InstrumentRule()
                             HStack {
                                 Rectangle().fill(InstrumentPalette(isDark: scheme == .dark).series(RoutingRegion.series(route.country_code))).frame(width: 10, height: 10)
                                 VStack(alignment: .leading) {
                                     Text(route.node ?? "其他").bold()
-                                    Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(.caption)
+                                    Text(route.country_code.map { RoutingRegion.label($0) } ?? "出口未确认").font(InstrumentType.text(.caption))
                                 }
-                                Spacer(); RoutingSwatch(name: route.policy ?? "其他")
-                                Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).monospacedDigit()
+                                Spacer(); RoutingSwatch(name: route.policyLabel)
+                                Text(DailyBreakdown.amount(Double(route.uploaded) + Double(route.downloaded))).instrumentReading()
                             }
                         }
                     }
@@ -219,8 +250,8 @@ struct DesktopPolicyDistribution: View {
     @FocusState private var focused: String?
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     var body: some View {
-        Text("按策略").font(.headline)
-        Text("今日 │ 上传 + 下载，按字节统计，含已结束连接").font(.caption).foregroundStyle(palette.inkSecondary)
+        Text("按策略").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.policies))
+        Text("今日 │ 上传 + 下载，按字节统计，含已结束连接").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
         if metrics.policies.isEmpty {
             InstrumentEmpty(message: "今天产生流量后，这里会显示策略和节点占比。")
         } else {
@@ -229,19 +260,20 @@ struct DesktopPolicyDistribution: View {
                 InstrumentRule()
                 Button(action: open) {
                     HStack {
-                        Rectangle().fill(palette.series(DailyBreakdown.color(slice.id, region: false))).frame(width: 10, height: 10)
-                        Text(slice.id); Spacer(); Text(slice.amount).bold(); Text(slice.percent)
-                    }.monospacedDigit().padding(.vertical, 6).contentShape(Rectangle())
+                        RoutingSwatch(name: slice.id); Spacer()
+                        Text(slice.amount).instrumentReading(.body, weight: 700)
+                        Text(slice.percent).instrumentReading()
+                    }.padding(.vertical, 6).contentShape(Rectangle())
                 }.buttonStyle(.plain).focused($focused, equals: slice.id)
                     .onHover { over in highlight = over ? slice.id : nil }
             }
-            Text("按节点 │ 流量最多的 \(min(5, metrics.nodes.count)) 个").font(.headline)
+            Text("按节点 │ 流量最多的 \(min(5, metrics.nodes.count)) 个").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.nodes))
             ForEach(metrics.nodes.prefix(5)) { node in
                 HStack {
                     Text(node.id).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     ProgressView(value: node.share, total: metrics.nodes.first?.share ?? 1)
                         .tint(palette.series(node.id == "DIRECT" ? "sand" : RoutingRegion.series(RoutingRegion.claim(node.id))))
-                    Text(node.amount).monospacedDigit()
+                    Text(node.amount).instrumentReading()
                 }.accessibilityElement(children: .ignore).accessibilityLabel("\(node.id) \(node.amount)，占 \(node.percent)")
             }
         }
@@ -266,14 +298,14 @@ struct DesktopPolicyDistribution: View {
                         .overlay(plate.stroke(palette.inkPrimary, lineWidth: k))
                         .overlay(DialArc(radius: 233 / 600, start: a + 1, end: b - 1).stroke(color, lineWidth: 7 * k))
                         .contentShape(plate).onHover { inside in highlight = inside ? item.id : nil }.onTapGesture(perform: open)
-                    Text(item.id).font(.system(size: 18 * k, weight: .bold)).lineLimit(1).frame(width: 100 * k)
+                    Text(item.id).font(InstrumentType.fixed(18 * k, weight: .bold)).lineLimit(1).frame(width: 100 * k)
                         .foregroundStyle(current?.id == item.id ? InstrumentPalette.onSignal : palette.inkPrimary)
                         .offset(x: 258 * k * sin(mid * .pi / 180), y: -258 * k * cos(mid * .pi / 180)).allowsHitTesting(false)
                 }
                 VStack {
-                    Text(current?.id ?? "今日流量").font(.caption.bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
+                    Text(current?.id ?? "今日流量").font(InstrumentType.text(.caption).bold()).padding(4).foregroundStyle(InstrumentPalette.onSignal).background(palette.signal, in: InstrumentCut())
                     Text(current?.amount ?? DailyBreakdown.amount(metrics.total)).font(InstrumentPalette.saira(36 * k, weight: 800))
-                    Text(current?.percent ?? "\(items.count) 个策略").font(.caption)
+                    Text(current?.percent ?? "\(items.count) 个策略").instrumentReading(.caption)
                 }.frame(width: 260 * k).lineLimit(1).minimumScaleFactor(0.6)
             }
         }.aspectRatio(1, contentMode: .fit).frame(maxWidth: 320).frame(maxWidth: .infinity).accessibilityHidden(true)

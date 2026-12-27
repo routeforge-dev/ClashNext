@@ -1770,7 +1770,9 @@ impl OutboundTable {
             rev_chain.push(cn_client::TraceOutboundHopV2 {
                 node: cur_name.to_owned(),
                 protocol: cur_action.protocol_slug().to_string(),
-                healthy: Some(ns.as_ref().map_or(true, |s| s.healthy)),
+                healthy: ns.as_ref().and_then(|s| cn_client::observed_node_health(
+                    s.healthy, s.probe_rtt_ms.or(s.last_rtt_ms), s.success_count, s.failure_count,
+                )),
                 rtt_ms: ns
                     .as_ref()
                     .and_then(|s| s.probe_rtt_ms.or(s.last_rtt_ms).or(s.handshake_rtt_ms)),

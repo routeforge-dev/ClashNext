@@ -2,30 +2,8 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-// Endfield palette: paper / ink, one accent used only as a fill.
-private enum WidgetPalette {
-    static func data(_ scheme: ColorScheme, upload: Bool) -> Color {
-        upload ? rgb(scheme == .dark ? 0x5A8CFF : 0x3E7BFA) : rgb(scheme == .dark ? 0x2EC4C9 : 0x1A9A9F)
-    }
-    static func foreground(_ scheme: ColorScheme) -> Color { rgb(scheme == .dark ? 0xECEDEF : 0x1E2027) }
-    static let onSignal = Color(.sRGB, white: 0.086, opacity: 1)
-    static func paper(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? rgb(0x1D1F27) : rgb(0xF6F5F0)
-    }
-    static func accent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? rgb(0xD6D119) : rgb(0xE5DF19)
-    }
-    private static func rgb(_ value: UInt32) -> Color {
-        Color(.sRGB, red: Double(value >> 16) / 255, green: Double(value >> 8 & 255) / 255,
-              blue: Double(value & 255) / 255, opacity: 1)
-    }
-}
-
-struct TunnelEntry: TimelineEntry {
-    let date: Date
-    /// `nil` only for the gallery placeholder, which renders redacted.
-    let phase: TunnelPhase?
-    var readout: TunnelReadout? = nil
+private extension InstrumentPalette {
+    var widgetPaper: Color { isDark ? plane : canvas }
 }
 
 struct TunnelStatusProvider: TimelineProvider {
@@ -34,23 +12,11 @@ struct TunnelStatusProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (TunnelEntry) -> Void) {
-        Task {
-            let phase = await TunnelControl.shared.phase()
-            let data = phase == .connected ? await TunnelControl.shared.readout() : nil
-            completion(TunnelEntry(date: .now, phase: phase, readout: data))
-        }
+        Task { completion(await TunnelControl.shared.widgetEntry()) }
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<TunnelEntry>) -> Void) {
-        Task {
-            let phase = await TunnelControl.shared.phase()
-            // Transitional phases are re-read soon; steady states wait for an explicit reload
-            // from the app or an intent, with a slow fallback for changes made in Settings.
-            let transitional = phase == .connecting || phase == .disconnecting || phase == .reasserting
-            let next = Date.now.addingTimeInterval(transitional ? 15 : 15 * 60)
-            let data = phase == .connected ? await TunnelControl.shared.readout() : nil
-            completion(Timeline(entries: [TunnelEntry(date: .now, phase: phase, readout: data)], policy: .after(next)))
-        }
+        Task { completion(await TunnelControl.shared.widgetEntry().timeline) }
     }
 }
 
@@ -78,24 +44,30 @@ struct TunnelStatusWidget: Widget {
 
 private struct WidgetPaper: View {
     @Environment(\.colorScheme) private var scheme
-    var body: some View { WidgetPalette.paper(scheme) }
+    var body: some View { InstrumentPalette(isDark: scheme == .dark).widgetPaper }
 }
 
 struct TunnelStatusView: View {
     @Environment(\.colorScheme) private var scheme
     let entry: TunnelEntry
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     private var phase: TunnelPhase { entry.phase ?? .disconnected }
-    private var ink: Color { WidgetPalette.foreground(scheme) }
+    private var fullColor: Bool { renderingMode == .fullColor }
+    private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
+    private var ink: Color { fullColor ? palette.inkPrimary : .primary }
 
     private func rate(_ bytes: UInt64, upload: Bool) -> some View {
         let label = upload ? "上传" : "下载"
-        let value = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .decimal) + "/s"
+        let value = InstrumentFormat.rate(bytes)
         return HStack(spacing: 4) {
-            WidgetPalette.data(scheme, upload: upload).frame(width: 9, height: 9)
-            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit()
-        }.font(.caption2).accessibilityElement(children: .ignore).accessibilityLabel(label + value)
+            if fullColor { palette.series(upload ? "steel" : "teal").frame(width: 9, height: 9) }
+            Text((upload ? "↑ " : "↓ ") + value)
+                .font(.custom("Saira", size: 11, relativeTo: .caption2).weight(.semibold).width(.expanded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(fullColor ? palette.rateInk(upload: upload) : ink)
+        }.accessibilityElement(children: .ignore).accessibilityLabel(label + value)
     }
 
     var body: some View {
@@ -111,8 +83,8 @@ struct TunnelStatusView: View {
                     if phase == .connected, let reading = entry.readout {
                         HStack {
                             Text(reading.title)
-                            Text(Date(timeIntervalSince1970: Double(reading.sampled_unix_ms) / 1000), style: .time)
-                        }.font(.caption).foregroundStyle(ink)
+                            Text("采样 \(reading.sampledAt, style: .time)")
+                        }.font(InstrumentType.text(.caption)).foregroundStyle(ink)
                         rate(reading.up_bps, upload: true)
                         rate(reading.down_bps, upload: false)
                     }
@@ -134,16 +106,17 @@ struct TunnelStatusView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("// CLASHNEXT")
                     .font(.custom("Saira", size: 11, relativeTo: .caption2).weight(.bold).width(.expanded)).tracking(1.4)
-                    .foregroundStyle(ink.opacity(0.78))
+                    .foregroundStyle(fullColor ? palette.rateInk(upload: false) : ink)
+                    .widgetAccentable()
                 HStack(spacing: 8) {
                     Rectangle()
-                        .fill(phase == .connected ? WidgetPalette.accent(scheme) : Color.clear)
-                        .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
+                        .fill(phase == .connected ? (fullColor ? palette.signal : ink) : Color.clear)
+                        .overlay(Rectangle().strokeBorder(ink, lineWidth: 1.5))
                         .frame(width: 12, height: 12)
-                    Text(phase.title).font(.headline)
+                    Text(phase.title).font(InstrumentType.text(.headline))
                 }
             }
-            Text(phase.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
+            Text(phase.title).font(InstrumentType.text(.headline)).lineLimit(2).minimumScaleFactor(0.8)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("ClashNext 系统隧道")
@@ -167,25 +140,31 @@ struct TunnelStatusView: View {
                 .accessibilityLabel(cancelling ? "取消 ClashNext 系统隧道连接" : "断开 ClashNext 系统隧道")
         case nil:
             Text("打开 App")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(WidgetPalette.foreground(scheme))
+                .font(InstrumentType.text(.footnote).weight(.semibold))
+                .foregroundStyle(ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .overlay(Rectangle().strokeBorder(WidgetPalette.foreground(scheme), lineWidth: 1.5))
+                .overlay(Rectangle().strokeBorder(ink, lineWidth: 1.5))
                 .accessibilityLabel("打开 ClashNext")
         }
     }
 
     private func actionLabel(_ title: String, primary: Bool) -> some View {
-        let ink = primary ? WidgetPalette.onSignal : WidgetPalette.foreground(scheme)
+        // A solid plate and its caption are both tinted white in accented mode.
+        let foreground = fullColor && primary ? InstrumentPalette.onSignal : ink
         return HStack(spacing: 5) {
             Rectangle().frame(minWidth: 5, maxWidth: 32, minHeight: 1, maxHeight: 1).opacity(0.32)
-            Text(title).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+            Text(title).font(InstrumentType.text(.footnote).bold()).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
             Circle().strokeBorder(lineWidth: 1.5).frame(width: 16, height: 16).overlay(Circle().frame(width: 7, height: 7))
-        }.foregroundStyle(ink).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
-            .background(primary ? WidgetPalette.accent(scheme) : WidgetPalette.paper(scheme), in: Capsule())
-            .overlay(Capsule().strokeBorder(ink, lineWidth: 1.5))
-            .background { if primary { Capsule().fill(WidgetPalette.onSignal).offset(x: 2, y: 2) } }
+        }.foregroundStyle(foreground).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
+            .background {
+                if fullColor {
+                    Capsule().fill(primary ? palette.signal : palette.widgetPaper)
+                        .background { if primary { Capsule().fill(InstrumentPalette.onSignal).offset(x: 2, y: 2) } }
+                }
+            }
+            .overlay(Capsule().strokeBorder(foreground, lineWidth: 1.5))
+            .widgetAccentable(primary)
     }
 
     #if os(iOS)
@@ -194,10 +173,10 @@ struct TunnelStatusView: View {
             Image(systemName: phase == .connected ? "network.badge.shield.half.filled" : "network")
             ViewThatFits {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("ClashNext").font(.caption2)
-                    Text(phase.title).font(.headline)
+                    Text("ClashNext").font(InstrumentType.text(.caption2))
+                    Text(phase.title).font(InstrumentType.text(.headline))
                 }
-                Text(phase.title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(phase.title).font(InstrumentType.text(.headline)).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }

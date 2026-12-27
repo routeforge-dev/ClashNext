@@ -12,8 +12,41 @@ settings:
     'CN_RUST_LIB_DIR[sdk=iphonesimulator*]': '$(SRCROOT)/../../target/aarch64-apple-ios-sim/debug'
     'CN_RUST_LIB_DIR[sdk=macosx*]': '$(SRCROOT)/../../target/aarch64-apple-darwin/debug'
 
-# GitHub also checks Direct Edition with a separate, script-free Rust build.
+# The Cloud workspace is a separate build graph. Verify the actual Copy Bundle
+# Resources outputs of each target; finding a font in the checkout isn't enough.
 targetTemplates:
+  Widgets:
+    postBuildScripts:
+      - &checkReadingFonts
+        name: Verify bundled bilingual fonts
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/../shared/fonts/HYTangMeiRen55W.ttf
+          - $(SRCROOT)/Fonts/Saira.ttf
+          - $(SRCROOT)/Fonts/Saira-OFL.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/HYTangMeiRen55W.ttf
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Saira.ttf
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Saira-OFL.txt
+        script: |
+          set -eu
+          cmp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_INPUT_FILE_3"
+          cmp "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_4"
+          cmp "$SCRIPT_INPUT_FILE_2" "$SCRIPT_INPUT_FILE_5"
+  Host:
+    postBuildScripts:
+      - *checkReadingFonts
+      - name: Verify the display face and its license
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/../shared/fonts/ClashNextDisplay.ttf
+          - $(SRCROOT)/../shared/fonts/ClashNextDisplay-OFL.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ClashNextDisplay.ttf
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ClashNextDisplay-OFL.txt
+        script: |
+          set -eu
+          cmp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_INPUT_FILE_2"
+          cmp "$SCRIPT_INPUT_FILE_1" "$SCRIPT_INPUT_FILE_3"
+  # GitHub checks Direct Edition with a separate, script-free Rust build.
   DirectMac:
     settings:
       base:

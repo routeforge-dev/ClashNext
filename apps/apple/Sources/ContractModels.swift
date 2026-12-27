@@ -56,29 +56,26 @@ enum RoutingModeOption: UInt32, CaseIterable, Codable, Sendable, Identifiable {
 
     var title: String {
         switch self {
-        case .rule: "Rule"
-        case .global: "Global"
-        case .direct: "Direct"
+        case .rule: "规则"
+        case .global: "全局"
+        case .direct: "直连"
         }
     }
 
-    var upperLabel: String {
+    var slug: String {
         switch self {
-        case .rule: "RULE"
-        case .global: "GLOBAL"
-        case .direct: "DIRECT"
+        case .rule: "rule"
+        case .global: "global"
+        case .direct: "direct"
         }
     }
 
-    var accessibilityID: String {
-        switch self {
-        case .rule: "mode-rule"
-        case .global: "mode-global"
-        case .direct: "mode-direct"
-        }
-    }
+    var upperLabel: String { slug.uppercased() }
+    var accessibilityID: String { "mode-" + slug }
 
-    var slug: String { title.lowercased() }
+    static func displayName(for slug: String) -> String {
+        Self(slug: slug)?.title ?? slug
+    }
 
     init?(slug: String) {
         switch slug {
@@ -502,6 +499,21 @@ struct TraceDnsStepV2: Codable, Sendable, Equatable {
     let recovered_domain: String?
     let mapped_fake_ip: String?
     let resolved_ip: String?
+
+    var summary: String {
+        let label = switch status {
+        case "numeric_ip": "IP 地址"
+        case "domain_passthrough": "域名透传"
+        case "fake_ip_cached": "已缓存 Fake-IP"
+        case "fake_ip_recovered": "已还原 Fake-IP 对应的域名"
+        case "dns_resolved": "已解析"
+        case "estimated": "离线估算"
+        default: status
+        }
+        return label + (mapped_fake_ip.map { " / Fake-IP：\($0)" } ?? "")
+            + (recovered_domain.map { " / 域名：\($0)" } ?? "")
+            + (resolved_ip.map { " / IP：\($0)" } ?? "")
+    }
 }
 
 struct TraceRuleStepV2: Codable, Sendable, Equatable {
@@ -517,6 +529,7 @@ struct TraceGroupHopV2: Codable, Sendable, Equatable, Identifiable {
     let selected: String
 
     var id: String { "\(group)->\(selected)" }
+    var summary: String { "\(group) [\(kind.uppercased())] → \(selected)" }
 }
 
 struct TraceOutboundHopV2: Codable, Sendable, Equatable, Identifiable {
@@ -556,7 +569,17 @@ struct RouteTraceV2: Codable, Sendable, Equatable {
     }
 
     var originBadgeText: String {
-        isLiveObserved ? "OBSERVED · live_runtime" : "ESTIMATED · offline_profile"
+        isLiveObserved ? "OBSERVED / 运行中配置" : "ESTIMATED / 离线估算"
+    }
+
+    var actionLabel: String? {
+        switch final_action {
+        case "direct": "DIRECT"
+        case "proxy": "PROXY"
+        case "reject": "REJECT"
+        case "reject_drop": "REJECT-DROP"
+        default: final_action
+        }
     }
 
     var ruleSummaryLine: String {

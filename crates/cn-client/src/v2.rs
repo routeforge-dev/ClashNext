@@ -265,6 +265,18 @@ pub struct RuntimeNodeSnapshotV2 {
     pub path: Option<PathSummaryV2>,
 }
 
+/// The router initially allows untested nodes. Handshake timing and exit checks
+/// also update the sample clock, but neither establishes end-to-end health.
+pub fn observed_node_health(healthy: bool, rtt: Option<u64>, successes: u64, failures: u64) -> Option<bool> {
+    (rtt.is_some() || successes != 0 || failures != 0).then_some(healthy)
+}
+
+impl RuntimeNodeSnapshotV2 {
+    pub fn observed_health(&self) -> Option<bool> {
+        observed_node_health(self.healthy, self.probe_rtt_ms.or(self.last_rtt_ms), self.success_count, self.failure_count)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionSnapshotV2 {
     pub id: u64,
@@ -360,6 +372,14 @@ pub struct RuntimeSnapshotV2 {
     /// is false.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<RequestSnapshotV2>,
+}
+
+impl RuntimeSnapshotV2 {
+    /// A measured zero is distinct from an inventory without results.
+    pub fn available_nodes(&self) -> Option<usize> {
+        self.nodes.values().filter_map(RuntimeNodeSnapshotV2::observed_health)
+            .map(|ok| ok as usize).reduce(|a, b| a + b)
+    }
 }
 
 fn read_takeover<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TakeoverSnapshotV2, D::Error> {
@@ -1465,6 +1485,28 @@ mod tests {
         let mut empty = snap.clone();
         empty.requests.clear();
         assert!(json!(empty).get("requests").is_none());
+    }
+
+    #[test]
+    fn node_health_requires_a_connection_outcome_or_probe_not_an_exit_timestamp() {
+        let mut node: RuntimeNodeSnapshotV2 = serde_json::from_value(json!({
+            "name":"edge", "protocol":"socks5", "udp":false, "healthy":true,
+            "active_connections":0, "success_count":0, "failure_count":0,
+            "last_sample_unix_ms":42, "handshake_rtt_ms":7, "exit_failed_unix_ms":42
+        })).unwrap();
+        assert_eq!(node.observed_health(), None);
+        node.probe_rtt_ms = Some(0);
+        assert_eq!(node.observed_health(), Some(true));
+        node.probe_rtt_ms = None;
+        node.last_rtt_ms = Some(0);
+        assert_eq!(node.observed_health(), Some(true));
+        node.last_rtt_ms = None;
+        node.healthy = false;
+        node.failure_count = 1;
+        assert_eq!(node.observed_health(), Some(false));
+        node.success_count = 1;
+        node.healthy = true;
+        assert_eq!(node.observed_health(), Some(true));
     }
 
     #[test]
