@@ -130,9 +130,12 @@ final class InspectorTests: XCTestCase {
             app.launchArguments = ["-client.takeover", "localPort", "-client.appearance", appearance]
             app.launch()
             let open = app.buttons["home-import-profile"].firstMatch
-            let ready = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: open)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+            // Cold launches can spend the entire first AX query building the tree.
+            // Check the actual button separately once the application has appeared.
+            guard open.waitForExistence(timeout: 15), open.isEnabled, open.isHittable else {
+                capture("empty-home-\(name)-failed", app: app)
+                return XCTFail("Import is not available on the empty Home screen\n\(app.debugDescription)")
+            }
             assertWordmark("便携终端", in: app)
             let connect = app.buttons["toggle-local-runtime"].firstMatch
             XCTAssertTrue(connect.exists)

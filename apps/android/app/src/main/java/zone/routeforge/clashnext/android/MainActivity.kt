@@ -128,16 +128,15 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) navigateShortcut(intent)
         setContent {
             val navigation = rememberSaveable { mutableStateOf(Page.Home) }
-            // A system shortcut can target Home while it is already the selected tab.
-            val homeScroll = key(navigation.value == Page.Home) { rememberScrollState() }
+            val homeScroll = rememberScrollState()
             val policySection = rememberSaveable { mutableStateOf(PolicySection.Groups) }
             val modeExpanded = rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(shortcutPage) {
                 val page = shortcutPage ?: return@LaunchedEffect
                 if (page == Page.Policy) policySection.value = PolicySection.Groups
                 modeExpanded.value = page == Page.Policy
-                if (page == Page.Home && navigation.value == Page.Home) homeScroll.scrollTo(0)
                 navigation.value = page
+                if (page == Page.Home) homeScroll.scrollTo(0)
                 shortcutPage = null
             }
             val prefs = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
@@ -336,15 +335,19 @@ internal val Phase.label: String get() = when (this) {
     val session = Tunnel.session
     val caps = vpn.snapshot?.capabilities
     val enhance = caps != null && (caps.modules || caps.rewrite || caps.scripts || caps.mitm)
-    LaunchedEffect(enhance, page) {
-        if (!enhance && page == Page.Enhance) { page = Page.Home; unavailable = true }
-    }
+    val scope = rememberCoroutineScope()
     fun navigate(to: Page) {
         modeExpanded.value = false
         if (to == Page.Profile) showSubscriptions = false
         if (to == Page.Connections) requestRule = null
         if (to == Page.Policy) section = PolicySection.Groups
         page = to
+        // Explicit navigation (including reselecting Home) reveals the switch.
+        // Live readings and configuration changes must not interrupt scrolling.
+        if (to == Page.Home) scope.launch { homeScroll.scrollTo(0) }
+    }
+    LaunchedEffect(enhance, page) {
+        if (!enhance && page == Page.Enhance) { navigate(Page.Home); unavailable = true }
     }
     fun settings(openTools: Boolean) {
         moreFrom = page

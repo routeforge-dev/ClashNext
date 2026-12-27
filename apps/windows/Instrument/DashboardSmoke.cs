@@ -451,9 +451,15 @@ public sealed partial class MainWindow
             double top = control.TransformToVisual(scroll).TransformPoint(default).Y;
             return control.ActualHeight > 0 && top >= 0 && top + control.ActualHeight <= scroll.ViewportHeight;
         }
-        await Capture(tray.Root, "flyout", theme, commit, output, ready: (_, _) =>
-            scroll.VerticalOffset <= 0.5 && Visible(upload) && Visible(download) && Visible(toggle));
-        Console.WriteLine($"tray-reopen/{theme}: restored both rates and the connection switch after scrolling");
+        try
+        {
+            await Capture(tray.Root, "flyout", theme, commit, output, ready: (_, _) =>
+                scroll.VerticalOffset <= 0.5 && Visible(upload) && Visible(download) && Visible(toggle));
+        }
+        finally
+        {
+            Console.WriteLine($"tray-reopen/{theme}: scroll={scroll.VerticalOffset}, viewport={scroll.ViewportHeight}, upload={Visible(upload)}, download={Visible(download)}, switch={Visible(toggle)}");
+        }
     }
 
     private void AssertTrayInk()

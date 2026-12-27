@@ -327,7 +327,9 @@ def exercise_live_widget():
         fixture.app('VPN / 请求摘要已关闭')
         fixture.roundtrip()
         fixture.click('首页')
+        fixture.app('便携终端')
         fixture.app('VPN 已连接')
+        fixture.app('断开 VPN')
 
     disconnect('取消')
     check_live()
@@ -1399,14 +1401,19 @@ def main():
         fixture.tap(app('当前策略', scroll=True))
         app('路由模式 · 规则', scroll=True)
         click('首页')
-        # Re-enter a scrolled Home, not just a different tab. The notification
-        # must bring the entire heading and connection control back into view.
-        app('追踪其他地址', scroll=True)
-        if any(n.get('package') == fixture.PACKAGE and fixture.label(n) == '便携终端' for n in fixture.tree()):
-            raise RuntimeError('Expected the large-text heading to scroll off screen')
-        check_vpn_notification('增强模式 · 规则', open_home=True)
-        app('断开 VPN')
-        capture_heading('title-360-notification-dark', 456, True)
+        # Both reselecting Home and a notification must restore the full
+        # heading and switch, without the inspector scrolling them into view.
+        for entry in ('tab', 'notification'):
+            app('追踪其他地址', scroll=True)
+            if any(n.get('package') == fixture.PACKAGE and fixture.label(n) == '便携终端' for n in fixture.tree()):
+                raise RuntimeError('Expected the large-text heading to scroll off screen')
+            if entry == 'tab':
+                click('首页')
+                app('VPN 已连接')
+            else:
+                check_vpn_notification('增强模式 · 规则', open_home=True)
+            app('断开 VPN')
+            capture_heading(f'title-360-{entry}-dark', 456, True)
         click('追踪其他地址', scroll=True)
         app('离线路由模拟')
         click('返回首页')

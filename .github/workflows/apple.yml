@@ -211,8 +211,12 @@ jobs:
                | select(.name | startswith($family))
                | select($family != "iPad" or (.name | test("12[.]9|13-inch") | not))][0].udid')
             xcrun simctl bootstatus "$device" -b
-            xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
+            # Retain simulator screenshots on an assertion failure without
+            # promoting partial captures to the passing gallery.
+            result=0
+            xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$RUNNER_TEMP/screens/$family"
+            if (( result != 0 )); then exit "$result"; fi
             for theme in light dark; do
               # XCTest captures after the import action is hittable or a listener is reported.
               frames="$RUNNER_TEMP/screens/$family"
