@@ -10,6 +10,10 @@ on:
         description: Run just the macOS hosts and menu UI tests on this branch
         type: boolean
         default: false
+      widget_only:
+        description: Exercise the iPhone SpringBoard widget gallery on a fresh simulator only
+        type: boolean
+        default: false
       alternate_pool:
         description: Use macOS 15 ARM64 with Xcode 26.3 when macOS 26 runners are unavailable
         type: boolean
@@ -25,7 +29,7 @@ jobs:
     if: github.event_name == 'pull_request'
   apple-darwin:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && !inputs.widget_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-darwin
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
@@ -204,8 +208,27 @@ jobs:
           path: ${{ runner.temp }}/macos-screens/*.png
           if-no-files-found: error
           retention-days: 7
+      - name: Add the installed widget from SpringBoard and reopen the app
+        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+             | select(.name | startswith("iPhone")) | select(.state == "Shutdown")][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          trap 'xcrun simctl shutdown "$device"' EXIT
+          result=0
+          xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-WidgetEntry \
+            -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
+            CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Widget.xcresult" --output-path "$RUNNER_TEMP/screens"
+          if (( result != 0 )); then exit "$result"; fi
+          for name in widget-gallery widget-installed widget-reopened; do
+            jq -e --arg name "${name}_" 'any(.[].attachments[]; .suggestedHumanReadableName | startswith($name))' "$RUNNER_TEMP/screens/manifest.json"
+          done
       - name: Launch iOS app in simulator
-        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim'
+        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && !inputs.widget_only
         run: |
           mkdir -p "$RUNNER_TEMP/screens"
           for family in iPhone iPad; do
@@ -240,14 +263,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && env.APPLE_TARGET == 'aarch64-apple-ios-sim' }}
         with:
-          name: ios-inspector-home
+          name: ${{ inputs.widget_only && 'ios-widget-entry' || 'ios-inspector-home' }}
           path: ${{ runner.temp }}/screens
           if-no-files-found: error
           retention-days: 7
 
   apple-ios:
     needs: scope
-    if: ${{ !cancelled() && !inputs.macos_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && !inputs.macos_only && !inputs.widget_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
@@ -258,7 +281,7 @@ jobs:
 
   apple-ios-sim:
     needs: scope
-    if: ${{ !cancelled() && !inputs.macos_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && (inputs.widget_only || !inputs.macos_only) && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
