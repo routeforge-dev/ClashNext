@@ -209,6 +209,17 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/ClashNext-iOS.app/ClashNext-iOS
         BUNDLE_LOADER: $(TEST_HOST)
 
+  MacMenuTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [MacMenuTests]
+    dependencies:
+      - target: ClashNext-macOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.routeforge.clashnext.menu-tests
+        TEST_TARGET_NAME: ClashNext-macOS
+        OTHER_LDFLAGS: ""
   InspectorUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -233,6 +244,8 @@ schemes:
       targets:
         ClashNext-macOS: all
         ClashNextWidgets-macOS: all
+    test:
+      targets: [MacMenuTests]
   ClashNext-macOS-Direct:
     build:
       targets:
