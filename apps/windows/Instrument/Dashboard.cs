@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         splitContent = split;
         RailTrack.Width = new GridLength(rail ? RailWidth : 0);
         ArrangeNavigation(rail);
-        PageBody.Padding = content switch { < 580 => new Thickness(12), < 1100 => new Thickness(20), _ => new Thickness(32, 24, 32, 36) };
+        ArrangePageInsets(content);
         bool stack = content < 900;
         QuickModeCaption.Visibility = ToolsCaption.Visibility = ThemeCaption.Visibility = Show(content > 1150);
         Grid.SetColumnSpan(ActionViewport, stack ? 2 : 1);
@@ -47,6 +47,14 @@ public sealed partial class MainWindow
         if (currentPage is "rules" or "advanced") PaintRules();
         ArrangePolicy();
         if (width != e.PreviousSize.Width) PaintNodes();
+    }
+
+    private void ArrangePageInsets(double width)
+    {
+        var pad = width switch { < 580 => new Thickness(12), < 1100 => new Thickness(20), _ => new Thickness(32, 24, 32, 36) };
+        // The heading stays in its own row even when the inventory scrolls.
+        PageHeading.Padding = new Thickness(pad.Left, pad.Top, pad.Right, 12);
+        PageBody.Padding = currentPage == "overview" ? pad : new Thickness(pad.Left, 0, pad.Right, pad.Bottom);
     }
 
     private void ArrangePolicy()

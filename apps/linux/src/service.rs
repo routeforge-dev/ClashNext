@@ -31,20 +31,25 @@ pub async fn control(action: Action) -> String {
             .await
             .is_some_and(|out| out.status.success())
         {
-            return format!("{verb} failed · check journalctl --user -u {UNIT}");
+            let label = if action == Action::Start { "启动" } else { "停止" };
+            return format!("{label}失败，请查看 journalctl --user -u {UNIT}");
         }
     }
     let Some(out) = systemctl(&["show", "--property=LoadState,ActiveState"]).await else {
-        return "User manager unavailable".into();
+        return "用户服务管理器不可用".into();
     };
     let state = String::from_utf8_lossy(&out.stdout);
     if state.lines().any(|s| s == "LoadState=not-found") {
-        return "Unit not installed".into();
+        return "未安装服务".into();
     }
     if out.status.success() {
         if let Some(active) = state.lines().find_map(|s| s.strip_prefix("ActiveState=")) {
-            return active.to_owned();
+            return match active {
+                "active" => "已启动", "inactive" => "未启动", "failed" => "运行失败",
+                "activating" => "正在启动", "deactivating" => "正在停止", "reloading" => "正在重载",
+                other => other,
+            }.to_owned();
         }
     }
-    "User manager unavailable".into()
+    "用户服务管理器不可用".into()
 }

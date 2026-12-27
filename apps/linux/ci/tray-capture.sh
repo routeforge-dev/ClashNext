@@ -139,6 +139,13 @@ expected = {'light': ['f6f5f0', '33353d', 'e5df19', '3e7bfa', '1a9a9f'],
             'dark': ['15161c', '2c2f3b', 'd6d119', '5a8cff', '2ec4c9']}
 for color in expected[sys.argv[2]]:
     assert tuple(bytes.fromhex(color)) in colors, f'Missing {color} in {sys.argv[1]}'
+# The two slashes and ROUTING use the same policy ink. A split title
+# produces two separated bands instead of a single baseline.
+ink = tuple(bytes.fromhex('2256ae' if sys.argv[2] == 'light' else '90b5ff'))
+rows = [y for y in range(160, panel.height) if any(panel.getpixel((x, y)) == ink for x in range(14, 95))]
+assert rows, 'No routing heading'
+first = [y for y in rows if y < rows[0] + 42]
+assert first[-1] - first[0] < 20, 'Routing heading wraps within the quick panel'
 for index, ink in enumerate(('ffaa65', '56d5d8')):
     x = panel.width // 2
     capsule = panel.crop((index*x, 60, (index+1)*x, 150))
