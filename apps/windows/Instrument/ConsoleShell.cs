@@ -78,10 +78,13 @@ public sealed partial class MainWindow
             var face = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             var glyph = new TextBlock { Text = title[..1], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var frame = new Border { Width = 24, Height = 24, BorderThickness = new Thickness(1), Child = glyph };
-            frame.SetBinding(Border.BorderBrushProperty, new Binding { Source = glyph, Path = new PropertyPath("Foreground") });
+            var label = new TextBlock { Text = title, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
             face.Children.Add(frame);
-            face.Children.Add(new TextBlock { Text = title, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+            face.Children.Add(label);
             var tool = new Button { Tag = id, Content = face, Style = ConsoleStyle("DockAction"), Padding = new Thickness(4) };
+            frame.SetBinding(Border.BorderBrushProperty, ForegroundOf(tool));
+            glyph.SetBinding(TextBlock.ForegroundProperty, ForegroundOf(tool));
+            label.SetBinding(TextBlock.ForegroundProperty, ForegroundOf(tool));
             AutomationProperties.SetName(tool, title);
             ToolTipService.SetToolTip(tool, title);
             tool.Click += Jump;

@@ -735,6 +735,18 @@ public sealed partial class MainWindow
         AssertInk(DownRate.Foreground, (Brush)Palette["CommandDownloadInk"], "download capsule");
         AssertInk(QuickUp.Foreground, UpRate.Foreground, "dock upload");
         AssertInk(QuickDown.Foreground, DownRate.Foreground, "dock download");
+        foreach (Button tool in DockTools.Children)
+        {
+            var face = (StackPanel)tool.Content;
+            var frame = (Border)face.Children[0];
+            var label = (TextBlock)face.Children[1];
+            if (frame.ActualWidth < 24 || frame.ActualHeight < 24 || label.Visibility != Show(content > 940) ||
+                (content > 940 && (label.ActualWidth <= 0 || label.IsTextTrimmed)) ||
+                AutomationProperties.GetName(tool) != label.Text || label.Text.Length < 2)
+                throw new InvalidDataException($"Missing dock label or accessible name for {tool.Tag} at {content} DIP");
+            AssertInk(frame.BorderBrush, tool.Foreground, $"dock frame {tool.Tag}");
+            AssertInk(((TextBlock)frame.Child).Foreground, tool.Foreground, $"dock symbol {tool.Tag}");
+        }
         var categories = new System.Collections.Generic.HashSet<global::Windows.UI.Color>();
         foreach (var (id, (value, button)) in wingValues)
         {
@@ -793,6 +805,19 @@ public sealed partial class MainWindow
 
     private async Task CaptureOverviewWidths(string theme, string commit, string output)
     {
+        int chrome = AppWindow.Size.Width - AppWindow.ClientSize.Width;
+        double scale = Surface.XamlRoot.RasterizationScale;
+        foreach (int content in new[] { 940, 941 })
+        {
+            int width = chrome + (int)Math.Floor((content + RailWidth) * scale);
+            await ResizeCaptureWindow(width, 900);
+            double actual = Surface.ActualWidth - RailTrack.ActualWidth;
+            if ((actual > 940) != (content > 940) || ActionViewport.ScrollableWidth > 0.5)
+                throw new InvalidDataException($"Dock did not fit at {actual} DIP");
+            AssertOverviewLayout();
+            await Capture(Surface, $"dock-{content}", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);
+            Console.WriteLine($"dock-tools/{theme}: {actual} DIP, tool names and frames visible to the user or screen reader");
+        }
         foreach (int width in new[] { 1440, 1280, 1180, 1024, 900 })
         {
             await ResizeCaptureWindow(width, 900);
