@@ -121,6 +121,9 @@ public sealed partial class MainWindow
                 Surface.UpdateLayout();
                 if (Scroller.VerticalOffset < 1 || Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight)
                     throw new InvalidDataException("Compact dashboard cannot reach the final panel above the dock");
+                // Keep the DNS, rule and traffic captures on their original session.
+                await ResizeCaptureWindow(1160, 820);
+                await ExerciseTraySession(theme, commit, output);
             }
             else throw new InvalidOperationException();
         }
