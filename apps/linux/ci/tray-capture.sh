@@ -46,12 +46,30 @@ proxy_mode() { "${proxy_env[@]}" gsettings get org.gnome.system.proxy mode; }
 "${proxy_env[@]}" "$binary" &
 app=$!
 trap 'kill "$app" "$panel" "$wm" 2>/dev/null || true' EXIT
-if ! window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1); then
-  echo 'Dashboard did not map its X11 window' >&2
+# Iced may replace the first mapped XID before drawing. Do not pin OCR or
+# keyboard actions to a blank startup surface, including after an exec.
+activate_window() {
+  local name=$1 candidate deadline=$((SECONDS + 30)) frame="$work/mapped-$app-$SECONDS.png"
+  while (( SECONDS < deadline )); do
+    while read -r candidate; do
+      [[ $candidate =~ ^[0-9]+$ ]] || continue
+      if timeout 4 import -window "$candidate" "$frame" &&
+         [[ $(identify -format '%k' "$frame") -gt 16 ]] &&
+         timeout 4 xdotool windowactivate --sync "$candidate"; then
+        window=$candidate
+        echo "Activated painted window $window for $name"
+        return
+      fi
+    done < <(timeout 4 xdotool search --all --onlyvisible --pid "$app" --name "$name")
+    sleep .2
+  done
+  echo "No painted ClashNext window for $name" >&2
   xprop -root _NET_CLIENT_LIST _NET_ACTIVE_WINDOW >&2
   ps -p "$app" -o pid,stat,comm >&2 || true
+  [[ ! -f $frame ]] || cp "$frame" "$out/missing-window.png"
   exit 1
-fi
+}
+activate_window '^ClashNext$'
 find_tray() {
   for attempt in {1..60}; do
     items=$(gdbus call --session --dest "$watcher" --object-path /StatusNotifierWatcher \
@@ -74,7 +92,6 @@ find_tray
 # Default profile: 13 destinations, no active rewrite or MITM session.
 # Brand (75), four groups (129 each), separator (5) and half of Settings (20).
 rail=13
-xdotool windowactivate --sync "$window"
 height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
 y=$((75 + 4*129 + 5 + 20))
 text=''
@@ -553,13 +570,7 @@ expect_review() {
 XDG_CONFIG_HOME="$work/managed-config" "$binary" --managed-dir "$managed" \
   --managed-revision "$(sha256sum default.yaml | cut -d' ' -f1)" &
 app=$!
-# The first window is still being destroyed, which can abort a tree query.
-for attempt in {1..5}; do
-  window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name ClashNext | head -1) &&
-    [[ -n $window ]] && break
-  sleep .5
-done
-xdotool windowactivate --sync "$window"
+activate_window '^ClashNext$'
 # Startup checkpoints the reviewed bytes. Editing requires a closed listener.
 cmp "$managed/last-applied.yaml" default.yaml
 xdotool key alt+1
@@ -798,9 +809,9 @@ settings="$work/lan-config/clashnext/dns-overrides.json"
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 XDG_CONFIG_HOME="$work/lan-config" "$binary" --profile "$work/lan.yaml" --listen "127.0.0.1:$port" &
 app=$!
-window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^ClashNext / ' | head -1)
-xdotool windowactivate --sync "$window"
+activate_window '^ClashNext / '
 expect_text 局域网 无法启动
+cp "$work/page.png" "$out/lan-blocked.png"
 focus_action 1
 # Read the decision itself, not the same phrase in the warning above it.
 expect_text 保存后适用于所有订阅 不修改订阅原文
@@ -817,8 +828,7 @@ with socket.socket() as probe:
 PY
 # Validation disables the action and clears focus. Tab back to Save and restart.
 focus_action 1
-window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^ClashNext$' | head -1)
-xdotool windowactivate --sync "$window"
+activate_window '^ClashNext$'
 jq -e '. == {"allow-lan":false}' "$settings" >/dev/null
 python3 - "$port" <<'PY'
 import socket, sys
