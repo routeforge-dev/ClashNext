@@ -302,40 +302,41 @@ private struct DesktopDock: View {
         let layout = width < 640 ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: width > 940 ? 12 : 4))
         layout {
             HStack(spacing: 0) {
-                if width > 1100 { legend("MODE / 模式") }
+                if width > 1100 { legend("MODE", "模式") }
                 ForEach(RoutingModeOption.allCases) { mode in
                     let current = store.isLocalRuntimeRunning || store.isSystemTunnelConnected ? store.activeMode : store.nextConnectionMode
                     Button { Task { await store.setRoutingMode(mode) } } label: {
-                        segment(["规则", "全局", "直连"][Int(mode.rawValue)], active: current == mode)
+                        segment(mode.title, active: current == mode)
                     }.accessibilityIdentifier(mode.accessibilityID).accessibilityAddTraits(current == mode ? .isSelected : [])
                 }
                 Menu {
                     Text("已保存 / " + store.savedModeLabel)
                     Button("跟随订阅") { Task { await store.saveRoutingMode(nil) } }
                     ForEach(RoutingModeOption.allCases) { mode in
-                        Button("保存 " + mode.title) { Task { await store.saveRoutingMode(mode) } }
+                        Button("保存为\(mode.title)模式") { Task { await store.saveRoutingMode(mode) } }
                     }
                 } label: { Image(systemName: "square.and.arrow.down").padding(6) }
                 .accessibilityLabel("保存路由模式").accessibilityIdentifier("save-routing-mode")
             }.fixedSize().disabled(!store.canEditMode).accessibilityLabel("临时切换出站模式")
             if width >= 640 && width <= 1100 { Spacer(minLength: 0) }
             HStack(spacing: 4) {
-                if width > 1100 { legend("TOOLS / 工具") }
+                if width > 1100 { legend("TOOLS", "工具") }
                 tool(.advanced); tool(.speed); tool(.diagnostics); tool(.dns)
             }.fixedSize()
             if width >= 640 { Spacer(minLength: 0) }
             let traffic = store.snapshot?.traffic
             if width > 1100 {
                 let command = InstrumentPalette(isDark: true)
+                let rate = InstrumentPalette.saira(12, weight: 600, width: 112).monospacedDigit()
                 (Text("\(store.connectionPhase.label) │ \(store.takeoverMethod.title) │ ")
-                    + Text("↑ \(InstrumentFormat.rate(traffic?.up_bps)) ").foregroundColor(command.rateInk(upload: true))
-                    + Text("↓ \(InstrumentFormat.rate(traffic?.down_bps))").foregroundColor(command.rateInk(upload: false)))
-                    .font(InstrumentType.fixed(12).monospacedDigit()).foregroundStyle(InstrumentPalette.commandInk.opacity(0.78))
+                    + Text("↑ \(InstrumentFormat.rate(traffic?.up_bps)) ").font(rate).foregroundColor(command.rateInk(upload: true))
+                    + Text("↓ \(InstrumentFormat.rate(traffic?.down_bps))").font(rate).foregroundColor(command.rateInk(upload: false)))
+                    .font(InstrumentType.fixed(12)).foregroundStyle(InstrumentPalette.commandInk.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("workbench-runtime-readout")
             }
             HStack(spacing: 0) {
-                if width > 1100 { legend("THEME / 外观") }
+                if width > 1100 { legend("THEME", "外观") }
                 ForEach([ClientAppearance.light, .dark, .system], id: \.self) { choice in
                     Button { appearance = choice } label: { segment(choice.rawValue, active: choice == appearance) }
                         .accessibilityAddTraits(choice == appearance ? .isSelected : [])
@@ -347,8 +348,10 @@ private struct DesktopDock: View {
             .overlay(alignment: .top) { Color.white.opacity(0.15).frame(height: 1) }
     }
 
-    private func legend(_ text: String) -> some View {
-        Text(text).font(InstrumentPalette.saira(10, weight: 600)).tracking(1).opacity(0.78).padding(.trailing, 6).accessibilityHidden(true)
+    private func legend(_ key: String, _ title: String) -> some View {
+        (Text(key + " / ").font(InstrumentPalette.saira(10, weight: 600)).tracking(1)
+            + Text(title).font(InstrumentType.fixed(10, weight: .semibold)))
+            .opacity(0.78).padding(.trailing, 6).accessibilityHidden(true)
     }
     private func segment(_ label: String, active: Bool) -> some View {
         Text(label).font(InstrumentType.fixed(14, weight: active ? .bold : .medium)).padding(.horizontal, 10).frame(minHeight: 36)

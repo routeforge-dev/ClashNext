@@ -9,7 +9,7 @@ enum InstrumentType {
         .custom(family, fixedSize: size).weight(weight)
     }
 
-    static func text(_ style: Font.TextStyle) -> Font {
+    static func size(for style: Font.TextStyle) -> CGFloat {
         #if os(macOS)
         let size: CGFloat = switch style {
         case .largeTitle: 26
@@ -36,7 +36,11 @@ enum InstrumentType {
         default: 17
         }
         #endif
-        let face = Font.custom(family, size: size, relativeTo: style)
+        return size
+    }
+
+    static func text(_ style: Font.TextStyle) -> Font {
+        let face = Font.custom(family, size: size(for: style), relativeTo: style)
         return style == .headline ? face.weight(.semibold) : face
     }
 }

@@ -11,6 +11,18 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    private func assertWordmark(_ title: String, in app: XCUIApplication) {
+        let headings = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title))
+        let heading = headings.firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        XCTAssertEqual(headings.count, 1)
+        let frame = heading.frame
+        XCTAssertGreaterThan(frame.height, 0)
+        XCTAssertEqual(frame.width, frame.height * (title == "便携终端" ? 1 : 1.5), accuracy: 2)
+        XCTAssertTrue(app.frame.contains(frame))
+    }
+
+    @MainActor
     private func tapMakingVisible(_ element: XCUIElement, in app: XCUIApplication) {
         if !element.isHittable {
             app.swipeUp()
@@ -97,6 +109,7 @@ final class InspectorTests: XCTestCase {
             let ready = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: open)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+            assertWordmark("便携终端", in: app)
             let connect = app.buttons["toggle-local-runtime"].firstMatch
             XCTAssertTrue(connect.exists)
             XCTAssertFalse(connect.isEnabled)
@@ -179,7 +192,7 @@ final class InspectorTests: XCTestCase {
 
         let countsSummary = app.staticTexts["profile-counts-summary"].firstMatch
         XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
-        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+        XCTAssertEqual(countsSummary.label, "5 个节点，4 个策略组，7 条规则")
 
         let editSource = app.buttons["edit-profile-source"].firstMatch
         tapMakingVisible(editSource, in: app)
@@ -206,7 +219,7 @@ final class InspectorTests: XCTestCase {
         discard.tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         XCTAssertFalse(app.buttons["confirm-import-replacement"].firstMatch.exists)
-        XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+        XCTAssertEqual(countsSummary.label, "5 个节点，4 个策略组，7 条规则")
 
         // 3. Start in-process Rust local Mixed runtime (`CNRuntimeHandle`) without VPN entitlements.
         try selectTab("首页", in: app)
@@ -221,6 +234,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(rules.label, "规则 / 7")
         XCTAssertEqual(app.buttons["home-策略组"].firstMatch.label, "策略组 / 4")
         XCTAssertFalse(app.buttons["home-今日 DNS"].firstMatch.isEnabled)
+        assertWordmark("便携终端", in: app)
         capture("Compact-home-offline", app: app)
         let toggleRuntime = app.buttons["toggle-local-runtime"].firstMatch
         tapMakingVisible(toggleRuntime, in: app)
@@ -250,18 +264,19 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertEqual(runtimeBadge.label, endpoint)
 
-        // 4. Switch routing mode (`Rule` -> `Global` -> `Rule`) and verify live mode state.
+        // 4. Temporary routing changes must not alter the saved preference.
         let savedMode = app.staticTexts["saved-mode-readout"].firstMatch
         XCTAssertTrue(savedMode.waitForExistence(timeout: 5))
         let savedLabel = savedMode.label
         let modeReadout = app.staticTexts["active-mode-readout"].firstMatch
-        for mode in ["global", "rule"] {
+        for (mode, title) in [("global", "全局"), ("direct", "直连"), ("rule", "规则")] {
             let button = app.buttons["mode-\(mode)"].firstMatch
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
             XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+            XCTAssertEqual(button.label, "临时切换为" + title)
             tapMakingVisible(button, in: app)
             let updated = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "label == %@", "MODE: \(mode.uppercased())"), object: modeReadout)
+                predicate: NSPredicate(format: "label == %@", "当前模式 / " + title), object: modeReadout)
             XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
             XCTAssertEqual(savedMode.label, savedLabel)
         }
@@ -329,7 +344,8 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(app.buttons.matching(identifier: "toggle-local-runtime").count, 1)
             let controls = app.staticTexts["overview-controls"].firstMatch
             let readings = app.staticTexts["overview-readings"].firstMatch
-            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "工业控制台")).firstMatch.waitForExistence(timeout: 10))
+            assertWordmark("工业控制台", in: app)
+            XCTAssertEqual(app.staticTexts["active-mode-readout"].firstMatch.label, "当前模式 / 规则")
             XCTAssertTrue(app.buttons["hub-rules"].firstMatch.exists)
             XCTAssertTrue(app.buttons["hub-nodes"].firstMatch.exists)
             if app.frame.width - 116 >= 900 {
@@ -344,7 +360,7 @@ final class InspectorTests: XCTestCase {
             app.buttons["配置"].firstMatch.tap()
             guard exercisePicker(in: app, captureName: "Wide-document-picker") else { return }
             XCTAssertTrue(countsSummary.waitForExistence(timeout: 10))
-            XCTAssertEqual(countsSummary.label, "5 Nodes · 4 Groups · 7 Rules")
+            XCTAssertEqual(countsSummary.label, "5 个节点，4 个策略组，7 条规则")
             app.buttons["更多"].firstMatch.tap()
             XCTAssertTrue(ruleSummary.waitForExistence(timeout: 10))
             XCTAssertEqual(ruleSummary.label, observedRule)

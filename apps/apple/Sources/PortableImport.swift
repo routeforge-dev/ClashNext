@@ -104,13 +104,14 @@ struct PortableImport: View {
         return VStack(alignment: .leading, spacing: 12) {
             Text("订阅或配置文件的链接").font(InstrumentType.text(.headline))
             SecureField("https://", text: $address)
+                .font(.body.monospaced())
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .instrumentField().accessibilityLabel("HTTPS 配置地址").accessibilityIdentifier("profile-import-address")
                 .onChange(of: address) { _, _ in showHost = false }
             if let host = try? SubscriptionDownload.address(address).host {
                 Button(showHost ? "隐藏来源主机" : "查看来源主机") { showHost.toggle() }
                     .buttonStyle(PortablePillStyle(small: true))
-                if showHost { LabeledContent("来源主机", value: host) }
+                if showHost { LabeledContent("来源主机") { Text.endpoint(host) } }
             }
             TextField("订阅名称（可选）", text: $name).autocorrectionDisabled().instrumentField()
                 .accessibilityIdentifier("profile-import-name")

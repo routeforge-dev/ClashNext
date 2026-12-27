@@ -105,7 +105,7 @@ struct PortableSectionTitle: View {
                     .foregroundStyle(InstrumentPalette(isDark: scheme == .dark).ink(section)).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
-            Text(detail).font(InstrumentType.text(.footnote).weight(.semibold)).monospacedDigit()
+            Text(detail).instrumentReading(.footnote)
         }
         .padding(.bottom, 6)
         .overlay(alignment: .bottom) { InstrumentPalette(isDark: scheme == .dark).inkPrimary.frame(height: 1) }
@@ -330,7 +330,7 @@ struct PortableHeader: View {
                 Text("CLASHNEXT").font(InstrumentPalette.saira(15, weight: 800)).tracking(1.2)
                     .foregroundStyle(InstrumentPalette.commandInk).lineLimit(1).minimumScaleFactor(0.72)
                     .accessibilityLabel("ClashNext")
-                    .accessibilityValue(store.isSystemTunnelConnected ? "系统隧道已连接" : (store.isLocalRuntimeRunning ? "本地代理运行中" : "代理未运行"))
+                    .accessibilityValue(store.isSystemTunnelConnected ? "增强模式已连接" : (store.isLocalRuntimeRunning ? "本地代理运行中" : "代理未运行"))
                 Spacer(minLength: 0)
                 Button("设置") { store.selectedSection = .settings }
                     .buttonStyle(PortablePillStyle(small: true, expands: true)).frame(width: typeSize.isAccessibilitySize ? 128 : 100)
