@@ -19,6 +19,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vte"
           export LANG=C.UTF-8 LC_ALL=C.UTF-8 GDK_BACKEND=x11
           xvfb-run -a -s '-screen 0 1920x1200x24' /usr/bin/python3 -I .github/scripts/capture_terminal.py "$PWD/target/debug/cn" "$RUNNER_TEMP/vte"
+      - name: Check native terminal navigation, focus, readback and pipe output
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pty"
+          "$RUNNER_TEMP/pty/bin/pip" install pyte==0.8.2
+          CLASHNEXT_TEST_CN="$PWD/target/debug/cn" "$RUNNER_TEMP/pty/bin/python" -I .github/scripts/tui_pty_test.py
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

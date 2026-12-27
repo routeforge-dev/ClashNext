@@ -87,7 +87,7 @@ def render(ctrl, theme, name, cols, rows, argv, markers):
             term.feed_child(b'3')
             wait_for(['ROUTE INSPECTOR', 'download.test'])
             term.feed_child(b't')
-            wait_for(['域名透传', '最终动作: PROXY', '已命中', 'SOCKS5'])
+            wait_for(['域名透传', '最终动作: PROXY', '已命中', 'SOCKS5', 'DOMAIN[0] › 节点选择 › 本地中继 A'])
             save('inspector')
             term.feed_child(b'q')
         if name == 'cui':
@@ -143,10 +143,10 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         snapshot = control_call(int(ctrl.rsplit(':', 1)[1]), {'op':'snapshot'})
         assert snapshot['mode'] == 'rule' and snapshot['takeover']['proxy_listening']
         for theme in ('light', 'dark'):
-            render(ctrl, theme, 'status', 98, 22, ['status'], ['Mode:', 'RULE', '规则命中', 'Loopback sandbox'])
-            render(ctrl, theme, 'trace', 98, 12, ['trace', hosts[0]], ['运行中配置', '域名透传', '节点选择 (SELECT)', 'SOCKS5', 'PROXY'])
-            render(ctrl, theme, 'cui', 122, 19, ['cui', '--group', groups[0]], ['[NODES]', '[ACTIVE]', '握手 RTT', 'SOCKS5', 'F8'])
-            render(ctrl, theme, 'tui', 122, 32, ['tui'], ['模式 [RULE]', hosts[0], '今日按策略', '流媒体', '网络路径'])
+            render(ctrl, theme, 'status', 98, 13, ['status'], ['Mode:', 'RULE', '规则命中', 'Loopback sandbox', 'UP ', 'DOWN '])
+            render(ctrl, theme, 'trace', 98, 11, ['trace', hosts[0]], ['运行中配置', '域名透传', '节点选择 (SELECT)', 'SOCKS5, UP, RTT=', 'PROXY'])
+            render(ctrl, theme, 'cui', 138, 18, ['cui', '--group', groups[0]], ['[NODES]', '[ACTIVE]', '握手 RTT', 'SOCKS5', 'F8', '最近采样'])
+            render(ctrl, theme, 'tui', 122, 30, ['tui'], ['端口监听中', '模式 [RULE]', hosts[0], '今日按策略', '流媒体', '网络路径'])
     finally:
         stop.set()
         proc.terminate()
