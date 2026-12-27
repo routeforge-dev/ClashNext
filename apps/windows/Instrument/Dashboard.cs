@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(QuickReadings, stack ? 2 : 1);
         Grid.SetRow(QuickReadings, stack ? 1 : 0);
         foreach (Button tool in DockTools.Children)
-            ((StackPanel)tool.Content).Children[1].Visibility = Show(content >= 980);
+            ((StackPanel)tool.Content).Children[1].Visibility = Show(content > 940);
         ArrangeHub(content);
         double paneHeight = Math.Max(288, e.NewSize.Height - 180);
         ArrangeCards(paneHeight);

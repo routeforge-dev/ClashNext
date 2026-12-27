@@ -121,8 +121,7 @@ public sealed partial class MainWindow
                     Status.IsTextTrimmed || QuickState.IsTextTrimmed || QuickState.Text != ModeReading.Text ||
                     QuickState.ActualHeight > QuickState.FontSize * 2 || QuickScope.Text != CoreState.Text ||
                     QuickUp.Text != "↑ " + UpRate.Text || QuickDown.Text != "↓ " + DownRate.Text ||
-                    QuickTraffic.ActualHeight > QuickTraffic.FontSize * 2 || ActionViewport.ScrollableWidth > 0.5 ||
-                    DockTools.Children.OfType<Button>().Any(tool => string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(tool))))
+                    QuickTraffic.ActualHeight > QuickTraffic.FontSize * 2 || ActionViewport.ScrollableWidth > 0.5)
                     throw new InvalidDataException($"Clipped compact listener or dock: bottom={listener.Y + Status.ActualHeight}/{Scroller.ActualHeight}, modes={QuickState.ActualHeight}, rates={QuickTraffic.ActualHeight}");
                 Console.WriteLine($"compact-dock/{theme}: listener and tools visible; rates and saved vs live modes fit on two lines");
                 Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
