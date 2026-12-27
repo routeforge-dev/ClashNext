@@ -433,6 +433,21 @@ final class SourceEditTests: XCTestCase {
         }
     }
 
+    func testDisconnectRejectsChangedOrUnidentifiableTunnelAfterPreferenceReload() throws {
+        let first = Date(timeIntervalSince1970: 1_800_000_000)
+        let live = TunnelObservation(phase: .connected, connectedSince: first)
+        let pending = TunnelObservation(phase: .connecting)
+        let unknown = TunnelObservation(phase: .connected)
+        try live.validateDisconnect(live)
+        try pending.validateDisconnect(pending)
+        for (expected, current) in [(live, TunnelObservation(phase: .connected, connectedSince: first.addingTimeInterval(1))),
+                                    (pending, live), (live, pending), (unknown, unknown)] {
+            XCTAssertThrowsError(try expected.validateDisconnect(current)) { error in
+                XCTAssertEqual(error as? TunnelControl.Failure, .sessionChanged)
+            }
+        }
+    }
+
     func testWidgetUsesFinalPhaseAndRejectsReplacedConnection() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let sample = TunnelReadout(mode: "global", sampled_unix_ms: 1_799_999_999_000, up_bps: 7, down_bps: 8)
@@ -1306,9 +1321,11 @@ final class SourceEditTests: XCTestCase {
                 await store.confirmPendingReplacement()
                 XCTAssertTrue(store.currentProfile == candidate)
                 XCTAssertEqual(store.lastProfileDiff?.new_mode, "global")
+                XCTAssertEqual(store.statusBanner, "已替换当前配置。")
             } else {
                 store.discardPendingReplacement()
                 XCTAssertTrue(store.currentProfile == original)
+                XCTAssertEqual(store.statusBanner, "已保留当前配置。")
             }
             if let path = original.compiledCnrbPath {
                 XCTAssertEqual(FileManager.default.fileExists(atPath: path), !confirm)

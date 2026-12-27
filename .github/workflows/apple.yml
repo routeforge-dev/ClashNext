@@ -109,10 +109,14 @@ jobs:
             OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
             CN_RUST_LIB_DIR="$PWD/target/$APPLE_TARGET/debug" test
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Menu.xcresult" --output-path "$RUNNER_TEMP/menu-frames"
+          mkdir -p "$RUNNER_TEMP/macos-screens"
           for theme in light dark; do
-            png=$(jq -er --arg prefix "menu-$theme" '[.[].attachments[] | select(.suggestedHumanReadableName | startswith($prefix)) | .exportedFileName] | if length == 1 then .[0] else error("No unique status menu capture") end' "$RUNNER_TEMP/menu-frames/manifest.json")
-            mkdir -p "$RUNNER_TEMP/macos-screens"
-            cp "$RUNNER_TEMP/menu-frames/$png" "$RUNNER_TEMP/macos-screens/menu-$theme.png"
+            for view in menu disconnect-question cancelled-window stopped-menu stopped-window reconnected-menu reconnected-window; do
+              png=$(jq -er --arg prefix "$view-${theme}_" '
+                [.[].attachments[] | select(.suggestedHumanReadableName | startswith($prefix)) | .exportedFileName]
+                | if length == 1 then .[0] else error("Missing or ambiguous status menu capture: " + $prefix) end' "$RUNNER_TEMP/menu-frames/manifest.json")
+              cp "$RUNNER_TEMP/menu-frames/$png" "$RUNNER_TEMP/macos-screens/$view-$theme.png"
+            done
           done
       - name: Check the Direct Edition system proxy lease (in-memory store)
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'

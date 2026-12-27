@@ -296,22 +296,17 @@ struct PortableHome: View {
 
 private struct PortableConnection: View {
     let store: ClashNextStore
-    @State private var disconnect: TakeoverMethod?
+    @State private var disconnect: ConnectionSwitchTarget?
 
     var body: some View {
-        let phase = store.connectionPhase
-        let method = store.takeoverMethod
+        let current = store.connectionTarget
+        let phase = current.phase
+        let method = current.method
         let enabled = store.canToggleConnection
-        let title = switch phase {
-        case .off: "连接"
-        case .connecting: enabled ? "取消连接" : "正在连接…"
-        case .on: "断开连接"
-        case .stopping: "正在断开…"
-        case .failed: "重试连接"
-        }
+        let title = current.title(enabled: enabled)
         Button(title) {
-            if phase == .on { disconnect = method }
-            else { Task { await store.activateConnectionSwitch(phase: phase, method: method) } }
+            if phase == .on { disconnect = current }
+            else { Task { await store.activateConnectionSwitch(current) } }
         }
         .buttonStyle(PortablePillStyle(primary: true, expands: true)).disabled(!enabled)
         .accessibilityLabel(phase == .on ? "断开" : (store.connectionFailure == nil ? title : "重试"))
@@ -320,12 +315,11 @@ private struct PortableConnection: View {
         .fullScreenCover(isPresented: Binding(get: { disconnect != nil }, set: { if !$0 { disconnect = nil } })) {
             if let chosen = disconnect {
                 PortableDisconnectConfirmation {
-                    Task { await store.activateConnectionSwitch(phase: .on, method: chosen) }
+                    Task { await store.activateConnectionSwitch(chosen) }
                 }
             }
         }
-        .onChange(of: phase) { _, next in if next != .on { disconnect = nil } }
-        .onChange(of: method) { _, _ in disconnect = nil }
+        .onChange(of: current) { _, _ in disconnect = nil }
     }
 }
 
