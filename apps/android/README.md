@@ -1,10 +1,12 @@
 # Android instrument
 
-**Status** imports a document through Android’s file picker. Select a `.yaml`/`.yml` Clash profile, `.conf` Surge profile or `.json` sing-box profile up to 8 MiB. Opening another file previews the Rust profile diff. **Apply** replaces the offline profile. Imported bytes remain in process memory. After process death, import the profile again.
+**配置 → 导入文件** opens Android’s file picker. Select a `.yaml`/`.yml` Clash profile, `.conf` Surge profile or `.json` sing-box profile up to 8 MiB. Use **比较新配置** to review another file. **应用变更** replaces the offline profile; **保留当前配置** discards the candidate. Neither starts a connection. Imported bytes remain in process memory. After process death, import the profile again.
 
 **Connect VPN** opens Android’s consent flow. Once authorized, the foreground service establishes a dual-stack interface and passes outbound sockets to `VpnService.protect(fd)` through `cn_tun_open_with_protect`. Disconnect from the app or its service notification. The service stops on revocation and uses `START_NOT_STICKY`. VPN startup requires a live TUN snapshot with DNS enabled before installing either system resolver. The engine intercepts TCP and UDP port 53. Disabled or invalid DNS prevents VPN startup without disabling offline use. The default Cargo build uses `cn-ffi`’s `store_edition`.
 
 **增强模式** is the system VPN takeover, not a routing choice. The tile, widget and private notification show **增强模式 · 规则** when a live VPN reports rule-based routing. **全局** and **直连** are the other routing modes. Interface details use **TUN**; actual profile keys such as `tun.mtu` and `mode: rule` stay unchanged.
+
+**配置 → 工具与设置 → 管理 VPN 通知** opens the **VPN 连接** notification channel after the first VPN start. Before the channel exists, or when notifications are disabled for the app, it opens the app’s notification settings. Muting notifications does not disconnect the VPN.
 
 **配置 → 管理订阅** manages up to 16 independent Clash YAML, Surge conf and sing-box JSON subscriptions. Add a public HTTPS URL on port 443 (up to 8192 ASCII bytes; query tokens allowed, no user information, fragment or redirects). The app uses the current network without an HTTP proxy, cookies or a VPN bypass. It accepts an uncompressed HTTP 200 response up to 8 MiB. Android Keystore protects saved addresses. If unavailable, the address is kept only until the app leaves the foreground. Re-enter the same URL and format to restore access. Profile copies may include credentials and are kept in private storage excluded from backups.
 
