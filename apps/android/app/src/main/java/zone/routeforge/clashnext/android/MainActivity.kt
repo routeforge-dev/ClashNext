@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
                     prefs.edit().putString("theme", choice).apply()
                 }, open = {
                     try { openDocument.launch(arrayOf("*/*")) }
-                    catch (_: ActivityNotFoundException) { inspector.feedback = "System document picker unavailable." }
+                    catch (_: ActivityNotFoundException) { inspector.feedback = "无法打开系统文件选择器。" }
                 }, connect = connect@{
                     if (inspector.localOnly) {
                         inspector.startLocal()
@@ -175,7 +175,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }, share = { report ->
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, report), "Share redacted diagnostics"))
+                        .putExtra(Intent.EXTRA_TEXT, report), "分享脱敏诊断"))
                 })
             }
         }
@@ -440,7 +440,8 @@ internal val Phase.label: String get() = when (this) {
                             if (current == null) EmptyState("导入一个配置文件或订阅，就可以开始使用。")
                             SectionTitle("本地配置", "PROFILES", TitleInk.Subscriptions)
                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface)
-                            Text(inspector.feedback, style = MaterialTheme.typography.bodySmall)
+                            Text(inspector.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                style = MaterialTheme.typography.bodySmall)
                             current?.let { profile ->
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("No.01", Modifier.signalPlate().padding(horizontal = 7.dp, vertical = 2.dp),

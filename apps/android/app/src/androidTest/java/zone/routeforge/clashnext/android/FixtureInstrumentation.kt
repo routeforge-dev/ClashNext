@@ -1046,7 +1046,7 @@ class FixtureInstrumentation : Instrumentation() {
                     "此配置格式无法无损套用本机设置。请恢复继承或改用 Clash YAML 配置。")
                 val invalid = runCatching { preferences.compose(broken) }.exceptionOrNull() as Exception
                 check(attempt.failureNote(invalid) == if (local) "本地端口启动或运行失败。"
-                    else "VPN session ended. Check permission and profile settings.")
+                    else "VPN 连接已结束，请检查系统授权和配置。")
                 check(file.readBytes().contentEquals(saved))
                 val retry = checkNotNull(Tunnel.begin(lossy, local))
                 check(Tunnel.state.value.note.isEmpty())
