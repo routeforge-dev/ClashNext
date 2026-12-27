@@ -258,7 +258,7 @@ def launcher_widget(mode=None, *, from_app=True):
 
     fixture.wait(launcher, 'launcher workspace')
     state, action = ('已连接', '断开') if mode else ('未连接', '连接')
-    policy = '增强模式 · ' + mode if mode else '出站模式 · 未采样'
+    policy = '增强模式 · ' + mode if mode else '路由模式 · 未采样'
     prefix = 'ClashNext，' + state + '，'
     # The first page can be full and HOME may retain the current page.
     swipes = iter([('960', '120')] * 2 + [('120', '960')] * 2)

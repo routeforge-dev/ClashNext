@@ -23,6 +23,10 @@ internal fun modeTitle(mode: String?, missing: String = "未采样"): String = w
 }
 internal val modeNames = routingModes.map { modeTitle(it) }
 
+internal const val ENHANCED_TITLE = "增强模式"
+internal const val LOCAL_PORT_TITLE = "仅本地端口"
+internal fun takeoverTitle(local: Boolean) = if (local) LOCAL_PORT_TITLE else ENHANCED_TITLE
+
 internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: String, val dnsEnabled: Boolean,
                               val networkSettings: RuntimeSettings, val selections: SelectionSnapshot) {
     // Android has always requested an ephemeral loopback port and a 1500-byte VPN interface.

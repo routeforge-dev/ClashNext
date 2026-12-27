@@ -465,6 +465,10 @@ public sealed partial class MainWindow
     private void AssertTrayInk()
     {
         if (tray.Root.ActualTheme != Surface.ActualTheme) throw new InvalidDataException("Tray and console themes diverged");
+        var phase = (TextBlock)tray.Root.FindName("PhaseReading");
+        if (phase.Text != "已连接 │ 仅本地端口" || phase.Text != CoreState.Text || phase.IsTextTrimmed ||
+            AutomationProperties.GetItemStatus((Button)tray.Root.FindName("RuntimeButton")) != phase.Text)
+            throw new InvalidDataException("Loopback-only scope missing from tray, console or accessible switch");
         AssertInk(((TextBlock)tray.Root.FindName("UploadRate")).Foreground, UpRate.Foreground, "tray upload");
         AssertInk(((TextBlock)tray.Root.FindName("DownloadRate")).Foreground, DownRate.Foreground, "tray download");
         var stats = (Grid)tray.Root.FindName("QuickStats");

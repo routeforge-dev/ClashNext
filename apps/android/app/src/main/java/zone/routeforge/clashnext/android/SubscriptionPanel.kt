@@ -193,7 +193,7 @@ import java.util.Date
 
 @Composable private fun SubscriptionComparison(inspector: ProfileInspector, review: SubscriptionReview) {
     val counts = review.profile.counts
-    Reading("${profileFormats[review.profile.format]} / ${if (review.local) "本地端口" else "增强模式"}")
+    Reading("${profileFormats[review.profile.format]} / ${takeoverTitle(review.local)}")
     Reading("节点 ${counts.field("nodes")} / 策略组 ${counts.field("groups")} / 规则 ${counts.field("rules")}")
     Reading("SHA-256 / ${review.revision}")
     if (review.invalidChoices) {

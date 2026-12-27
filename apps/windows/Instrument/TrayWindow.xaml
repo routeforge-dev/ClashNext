@@ -84,7 +84,7 @@
         <TextBlock x:Name="Reading" Style="{StaticResource Caption}"/>
         <StackPanel Background="{ThemeResource CommandBrush}" Padding="10,8" Spacing="5">
           <TextBlock Text="// ROUTING / 临时切换" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandDownloadInk}"/>
-          <Grid x:Name="ModeButtons" ColumnSpacing="2" AutomationProperties.Name="出站模式">
+          <Grid x:Name="ModeButtons" ColumnSpacing="2" AutomationProperties.Name="路由模式">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
             <Button Content="规则" Tag="rule" Style="{StaticResource DockAction}" HorizontalAlignment="Stretch" AllowFocusWhenDisabled="True" Click="ModeClick"/>
             <Button Grid.Column="1" Content="全局" Tag="global" Style="{StaticResource DockAction}" HorizontalAlignment="Stretch" AllowFocusWhenDisabled="True" Click="ModeClick"/>

@@ -63,7 +63,7 @@ public sealed partial class MainWindow : Window
         tray = new(this);
         LoadTheme(); LoadTakeover(); destinations["overview"].IsChecked = true;
         ownedIcon = ExtractApplicationIcon();
-        icon = new Forms.NotifyIcon { Icon = ownedIcon ?? System.Drawing.SystemIcons.Application, Text = "ClashNext / 本地端口", Visible = true };
+        icon = new Forms.NotifyIcon { Icon = ownedIcon ?? System.Drawing.SystemIcons.Application, Text = "ClashNext", Visible = true };
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
         AppWindow.Closing += (window, e) => { e.Cancel = !quitting; if (!quitting) _ = Quit(); };
         Surface.Loaded += Loaded;
@@ -510,8 +510,8 @@ public sealed partial class MainWindow : Window
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         if (!runtime.TunActive && reviewedDns?.TunBlock is string reason) Integration.Text += "\n" + reason;
         string state = connectionPhase ?? (live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
-        string scope = runtime.TunActive ? "增强模式" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
-        if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
+        string scope = runtime.TunActive ? "增强模式" : owned ? "系统代理" : pending ? "等待恢复" :
+            !live && SystemProxyTakeover ? "系统代理" : "仅本地端口";
         CoreState.Text = $"{state} │ {scope}";
         ActiveProfile.Text = profilePath == null ? "导入配置" : adoptedSubscription == null ? (managedBase != null ? "托管配置" : "本地配置") : $"订阅 {adoptedSubscription.Current.Number}";
         ProfileRuntime.Text = live ? "本地核心运行中" : "本地核心已停止";
