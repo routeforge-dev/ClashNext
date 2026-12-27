@@ -215,6 +215,11 @@ struct MacRouteStatusMenu: View {
                     }
                     Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "本地代理已停止")
                     Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
+                    if store.isLocalRuntimeRunning || store.isSystemTunnelConnected {
+                        Text("当前模式 / \(store.activeMode?.title ?? "未采样")")
+                            .font(InstrumentType.text(.body).bold()).foregroundStyle(palette.ink(.policies))
+                            .accessibilityIdentifier("menu-active-mode")
+                    }
                     if store.takeoverMethod == .tun, let notice = store.tunnelNotice,
                        notice != store.connectionFailure, notice != store.errorBanner {
                         Text(notice).font(InstrumentType.text(.caption))
@@ -295,6 +300,7 @@ struct MacRouteStatusMenu: View {
                 }.fixedSize()
             }.padding(12)
         }.frame(width: 360).background(palette.canvas).foregroundStyle(palette.inkPrimary)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("route-status-menu")
         .task { await store.refreshTunnelPreferences() }
     }
 

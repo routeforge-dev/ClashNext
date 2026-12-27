@@ -50,6 +50,7 @@ struct ClashNextApp: App {
             Image("RouteStatus")
                 .renderingMode(.template)
                 .accessibilityLabel(menuRate ? "\(status) / 下载 \(rate)" : status)
+                .accessibilityIdentifier("clashnext-status-item")
             if menuRate { Text(rate).instrumentReading(.body).accessibilityHidden(true) }
         }
         .menuBarExtraStyle(.window)

@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      macos_only:
+        description: Run just the macOS hosts and menu UI tests on this branch
+        type: boolean
+        default: false
       alternate_pool:
         description: Use macOS 15 ARM64 with Xcode 26.3 when macOS 26 runners are unavailable
         type: boolean
@@ -95,6 +99,21 @@ jobs:
           test -n "$group"
           test "$group" = "$(plutil -extract CNKeychainGroup raw "$ext")"
           printf 'APP=%s\n' "$app" >> "$GITHUB_ENV"
+      - name: Open the menu bar status item and verify live routing in both appearances
+        if: env.APPLE_TARGET == 'aarch64-apple-darwin'
+        run: |
+          xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-macOS \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/menu-tests" \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Menu.xcresult" \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= CODE_SIGN_STYLE=Manual \
+            OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
+            CN_RUST_LIB_DIR="$PWD/target/$APPLE_TARGET/debug" test
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Menu.xcresult" --output-path "$RUNNER_TEMP/menu-frames"
+          for theme in light dark; do
+            png=$(jq -er --arg prefix "menu-$theme" '[.[].attachments[] | select(.suggestedHumanReadableName | startswith($prefix)) | .exportedFileName] | if length == 1 then .[0] else error("No unique status menu capture") end' "$RUNNER_TEMP/menu-frames/manifest.json")
+            mkdir -p "$RUNNER_TEMP/macos-screens"
+            cp "$RUNNER_TEMP/menu-frames/$png" "$RUNNER_TEMP/macos-screens/menu-$theme.png"
+          done
       - name: Check the Direct Edition system proxy lease (in-memory store)
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         working-directory: apps/apple
@@ -220,7 +239,7 @@ jobs:
 
   apple-ios:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && !inputs.macos_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
@@ -231,7 +250,7 @@ jobs:
 
   apple-ios-sim:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && !inputs.macos_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
