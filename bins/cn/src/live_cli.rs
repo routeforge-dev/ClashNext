@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     time::Duration,
@@ -1072,7 +1072,6 @@ impl CliTheme {
         let palette = {
             use crate::tui::terminal_ui::Palette;
             use crossterm::style::Color;
-            use std::io::IsTerminal;
             if std::io::stdout().is_terminal() {
                 Palette::detect(|r, g, b| Color::Rgb { r, g, b }, Color::AnsiValue)
             } else {
@@ -1340,6 +1339,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     let mut buf = String::new();
     let theme = CliTheme::detect();
     let protocol = terminal_formatter(cn_client::series::protocol_label);
+    let metric = terminal_formatter(metric_label);
     buf.push_str(&format!("{} {badge}\n", theme.label(TitleInk::Trace, "Route Trace")));
     let step_label = terminal_formatter(cn_client::series::trace_step_label);
     let origin_label = terminal_formatter(|slug| match slug {
@@ -1458,12 +1458,12 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
                     let mut extras = Vec::new();
                     extras.push(protocol(proto).to_owned());
                     if let Some(healthy) = h["healthy"].as_bool() {
-                        extras.push(if healthy { "healthy" } else { "unhealthy" }.to_owned());
+                        extras.push(metric(if healthy { "healthy" } else { "unhealthy" }).to_owned());
                     } else if origin == "live_runtime" {
                         extras.push(UNSAMPLED.to_owned());
                     }
                     if let Some(rtt) = h["rtt_ms"].as_u64() {
-                        extras.push(format!("rtt={rtt}ms"));
+                        extras.push(format!("{}={rtt}ms", metric("rtt")));
                     }
                     format!("{name} [{}]", extras.join(", "))
                 })
@@ -1496,11 +1496,14 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     let traffic = &snap["traffic"];
     let counts = &snap["counts"];
 
+    let metric = terminal_formatter(metric_label);
     let listen_desc = if takeover["proxy_listening"] == true {
-        takeover["listen_addr"].as_str().unwrap_or("listening")
+        takeover["listen_addr"].as_str().unwrap_or_else(|| metric("listening"))
     } else {
-        "off"
+        metric("off")
     };
+    // Align the second column even when the listener has a five-digit port or IPv6 address.
+    let value_width = if io::stdout().is_terminal() { listen_desc.len().max(14) } else { 14 };
     let tun_desc = if takeover["tun_active"] == true {
         "active"
     } else {
@@ -1541,37 +1544,37 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
     }
     buf.push_str(&format!("{} [OBSERVED / 已观测]\n", theme.label(TitleInk::Requests, "Runtime Status")));
     buf.push_str(&format!(
-        "  {:<16} {:<14} {:<14} {}\n",
+        "  {:<16} {:<value_width$} {:<14} {}\n",
         theme.label(TitleInk::Policies, "Mode:"),
         mode_label(snap["mode"].as_str().unwrap_or("-")),
         theme.label(TitleInk::Diagnostics, "Engine:"),
         snap["engine"].as_str().unwrap_or("-")
     ));
     buf.push_str(&format!(
-        "  {:<16} {:<14} {:<14} {}\n",
+        "  {:<16} {:<value_width$} {:<14} {}\n",
         theme.label(TitleInk::Diagnostics, "Proxy Listener:"), listen_desc,
-        theme.label(TitleInk::Diagnostics, "TUN Stack:"), tun_desc
+        theme.label(TitleInk::Diagnostics, "TUN Stack:"), metric(tun_desc)
     ));
     buf.push_str(&format!(
-        "  {:<16} {:<14} {:<14} {}\n",
+        "  {:<16} {:<value_width$} {:<14} {}\n",
         theme.label(TitleInk::Dns, "DNS Takeover:"),
-        dns_desc,
+        metric(dns_desc),
         theme.label(TitleInk::Diagnostics, "Scope:"),
         terminal_formatter(network_scope_label)(takeover["network_scope"].as_str().unwrap_or("-"))
     ));
     buf.push_str(&format!(
-        "  {:<16} {:<14} {:<14} {}\n",
+        "  {:<16} {:<value_width$} {:<14} {}\n",
         theme.label(TitleInk::Rules, "Rules Loaded:"),
         snap["rule_count"].as_u64().unwrap_or(0),
         theme.label(TitleInk::Dns, "Fake-IP Pool:"),
-        fake_desc
+        metric(&fake_desc)
     ));
     buf.push_str(&format!(
         "  {:<16} {} {:<11} {} {:<11} (total {} {} / {} {})\n",
         theme.label(TitleInk::Requests, "Traffic:"),
-        theme.label(TitleInk::UPLOAD, "up"),
+        theme.label(TitleInk::UPLOAD, metric("up")),
         format_rate(traffic["up_bps"].as_u64().unwrap_or(0)),
-        theme.label(TitleInk::DOWNLOAD, "down"),
+        theme.label(TitleInk::DOWNLOAD, metric("down")),
         format_rate(traffic["down_bps"].as_u64().unwrap_or(0)),
         theme.label(TitleInk::UPLOAD, "↑"),
         format_bytes(traffic["bytes_uploaded"].as_u64().unwrap_or(0)),
@@ -1662,16 +1665,29 @@ pub(crate) fn network_scope_label(scope: &str) -> &str {
     }
 }
 
+// Only instrument readings use these labels. User names, keys and units are not codes.
+fn metric_label(value: &str) -> &str {
+    match value {
+        "up" | "healthy" => "UP",
+        "down" | "unhealthy" => "DOWN",
+        "rtt" => "RTT",
+        "active" => "ACTIVE",
+        "listening" => "LISTENING",
+        "off" => "OFF",
+        "enabled" => "ENABLED",
+        "disabled" => "DISABLED",
+        _ => value,
+    }
+}
+
 // Select once per command, not per row, and keep machine-readable output stable.
 fn terminal_formatter(display: fn(&str) -> &str) -> fn(&str) -> &str {
-    use std::io::IsTerminal;
     if io::stdout().is_terminal() { display } else { |slug| slug }
 }
 
 // Unlike dashboard labels, `cn mode` plain output is also consumed by scripts.
 fn command_mode_label(mode: &str) -> &str {
-    use std::io::IsTerminal;
-    if io::stdout().is_terminal() { mode_label(mode) } else { mode }
+    terminal_formatter(mode_label)(mode)
 }
 
 fn verified_mode<'a>(snapshot: &'a Value, requested: Option<&str>) -> Result<&'a str, String> {
@@ -2197,6 +2213,7 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
 
     let theme = CliTheme::detect();
     let protocol = terminal_formatter(cn_client::series::protocol_label);
+    let metric = terminal_formatter(metric_label);
     let nodes = snap["nodes"].as_object();
     let width = |s: &str| {
         #[cfg(not(target_os = "ios"))]
@@ -2232,8 +2249,8 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
             let health = match n["healthy"].as_bool().and_then(|flag| {
                 cn_client::observed_node_health(flag, rtt, ok.unwrap_or(0), fail.unwrap_or(0))
             }) {
-                Some(true) => "up",
-                Some(false) => "down",
+                Some(true) => metric("up"),
+                Some(false) => metric("down"),
                 None => UNSAMPLED,
             };
             let hs = opt_ms(&n["handshake_rtt_ms"]);
@@ -2398,6 +2415,8 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
             "AGE"
         ));
         let protocol = terminal_formatter(cn_client::series::protocol_label);
+        let interactive = io::stdout().is_terminal();
+        let mut chain = String::new();
         for c in &conns {
             let id = c["id"].as_u64().unwrap_or(0);
             let net = protocol(c["network"].as_str().unwrap_or("tcp"));
@@ -2407,15 +2426,15 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
             let target_host = if !host.is_empty() { host } else { dip };
             let dest = format!("{target_host}:{dport}");
             let rule = c["rule"].as_str().unwrap_or("-");
-            let chain = c["chains"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" <- ")
-                })
-                .unwrap_or_default();
+            chain.clear();
+            if let Some(hops) = c["chains"].as_array() {
+                let mut names = hops.iter().filter_map(Value::as_str);
+                let sep = if interactive { " › " } else { " <- " };
+                while let Some(name) = if interactive { names.next_back() } else { names.next() } {
+                    if !chain.is_empty() { chain.push_str(sep); }
+                    chain.push_str(name);
+                }
+            }
             let up_rate = format_rate(c["upload_bps"].as_u64().unwrap_or(0));
             let down_rate = format_rate(c["download_bps"].as_u64().unwrap_or(0));
             let up_tot = format_bytes(c["upload"].as_u64().unwrap_or(0));

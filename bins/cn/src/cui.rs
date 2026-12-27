@@ -34,7 +34,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, format_age_ms, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -815,7 +815,14 @@ mod imp {
             let (detail, address) = if let Some(n) = node {
                 let address = match &reading.current {
                     Some(current) => format!("{verified} │ 出口 {current}"),
-                    None => verified.to_owned(),
+                    // The first line already names the verification state. Use
+                    // this space for actual activity, not a duplicate exit label.
+                    None => {
+                        let age = n.last_sample_unix_ms
+                            .and_then(|at| self.snapshot.sampled_unix_ms.checked_sub(at))
+                            .map(format_age_ms).unwrap_or_else(|| MISSING.to_owned());
+                        format!("活动连接 {} │ 最近采样 {age}", n.active_connections)
+                    }
                 };
                 (format_node_metrics(n), address)
             } else if let Some(g) = self.snapshot.groups.get(member) {

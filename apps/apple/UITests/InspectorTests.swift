@@ -179,8 +179,20 @@ final class InspectorTests: XCTestCase {
             empty.name = "empty-" + name
             empty.lifetime = .keepAlways
             add(empty)
+            let file = app.buttons["open-profile-button"].firstMatch
             open.tap()
-            XCTAssertTrue(app.buttons["open-profile-button"].firstMatch.waitForExistence(timeout: 10))
+            // Repeat a missed simulator tap only if Home is still the active
+            // screen. Never tap through a transition or bypass the import link.
+            if !file.waitForExistence(timeout: 5), open.exists, open.isHittable, app.buttons["首页"].firstMatch.isSelected {
+                open.tap()
+            }
+            let importReady = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"), object: file)
+            guard XCTWaiter.wait(for: [importReady], timeout: 10) == .completed,
+                  app.buttons["配置"].firstMatch.isSelected else {
+                capture("empty-import-\(name)-failed", app: app)
+                return XCTFail("Home did not reach profile import\n\(app.debugDescription)")
+            }
             XCTAssertFalse(app.staticTexts["profile-counts-summary"].firstMatch.exists)
             app.terminate()
 
