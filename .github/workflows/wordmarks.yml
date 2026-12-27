@@ -1,0 +1,57 @@
+name: Prepare display lettering
+on:
+  push:
+    branches: [artwork/wordmarks-v6]
+permissions:
+  contents: read
+jobs:
+  lettering:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source and fit the two optical sizes
+        run: |
+          set -euo pipefail
+          rev=a85815a42757630ce188fdad368c2dfc444d4773
+          mkdir -p lettering
+          fetch() {
+            for base in "https://cdn.jsdelivr.net/gh/google/fonts@$rev/ofl/notosanssc" "https://raw.githubusercontent.com/google/fonts/$rev/ofl/notosanssc"; do
+              if curl --connect-timeout 4 --max-time 40 -fsSL -w 'HTTP %{http_code} %{speed_download} B/s\n' "$base/$1" -o "$2" && [ "$(git hash-object "$2")" = "$3" ]; then
+                return 0
+              fi
+            done
+            exit 1
+          }
+          fetch 'NotoSansSC%5Bwght%5D.ttf' original.ttf fb0637bafbcd804fe32152370a1225990745b4bc
+          fetch 'OFL.txt' lettering/ClashNextDisplay-OFL.txt 1c9f43281b8f216c5461fe9ac729afbade7724e4
+          cat > requirements.txt <<'EOF'
+          fonttools==4.59.2 --hash=sha256:738f31f23e0339785fd67652a94bc69ea49e413dfdb14dcb8c8ff383d249464e --hash=sha256:8bd0f759020e87bb5d323e6283914d9bf4ae35a7307dafb2cbd1e379e720ad37
+          skia-pathops==0.8.0.post2 --hash=sha256:89f82f2273208f72403da8dc7457d64fbd3f7d8f1f7f54cb8483eeda00747933
+          pillow==11.3.0 --hash=sha256:676b2815362456b5b3216b4fd5bd89d362100dc6f4945154ff172e206a22c024 --hash=sha256:67172f2944ebba3d4a7b54f2e95c786a3a50c21b88456329314caaa28cda70f6
+          EOF
+          python -m pip install --only-binary=:all: --require-hashes -r requirements.txt
+          python -I tools/render-wordmarks.py original.ttf lettering/ClashNextDisplay.ttf
+          python -I - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          image=Image.new('RGB',(1280,660),'#F6F5F0')
+          draw=ImageDraw.Draw(image)
+          draw.rectangle((640,0,1280,660),fill='#15161C')
+          for i, ink in enumerate(('#1E2027','#ECEDEF')):
+              for x,y,size,words in [(16,20,120,('便携','终端')),(260,20,116,('工业','控制台')),(16,288,84,('便携','终端')),(219,288,44,('工业','控制台')),(16,476,76,('便携','终端')),(219,436,60,('工业','控制台'))]:
+                  face=ImageFont.truetype('lettering/ClashNextDisplay.ttf',size)
+                  for row, text in enumerate(words):
+                      draw.text((x+640*i, y+row*size),text,font=face,fill=ink,anchor='la')
+          image.save('lettering/glyph-proof.png')
+          PY
+          sha256sum original.ttf lettering/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: display-face
+          path: lettering/
+          if-no-files-found: error
