@@ -201,7 +201,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
         if (s != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (!nodesOnly) {
                 TextButton(onClick = { showMode = !showMode }, modifier = Modifier.weight(1f)) {
-                    Text("路由模式 · ${vpn.liveMode ?: "未采样"}", fontSize = 13.sp)
+                    Text("路由模式 · ${modeTitle(vpn.liveMode)}", fontSize = 13.sp)
                 }
             } else Text("节点观测 / ${nodes?.length() ?: "未采样"}", Modifier.weight(1f), fontSize = 13.sp, color = TitleInk.Nodes.color)
             LayoutSwitch(grid, setGrid)

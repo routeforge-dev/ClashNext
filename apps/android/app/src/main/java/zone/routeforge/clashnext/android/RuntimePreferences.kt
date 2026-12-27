@@ -12,6 +12,17 @@ import org.json.JSONObject
 // Order matches CN_MODE_* in cn_profile.h. Never render arbitrary snapshot values as modes.
 internal val routingModes = listOf("rule", "global", "direct")
 internal fun routingMode(value: Any?): String? = (value as? String)?.takeIf { it in routingModes }
+
+// Keep config slugs out of localized UI, including RemoteViews and accessibility descriptions.
+internal fun modeTitle(mode: String?, missing: String = "未采样"): String = when (mode) {
+    "rule" -> "规则"
+    "global" -> "全局"
+    "direct" -> "直连"
+    null -> missing
+    else -> "未采样"
+}
+internal val modeNames = routingModes.map { modeTitle(it) }
+
 internal class RuntimeProfile(val format: Int, val bytes: ByteArray, val mode: String, val dnsEnabled: Boolean,
                               val networkSettings: RuntimeSettings, val selections: SelectionSnapshot) {
     // Android has always requested an ephemeral loopback port and a 1500-byte VPN interface.

@@ -1,8 +1,6 @@
 package zone.routeforge.clashnext.android
 
 import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,10 +25,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,29 +71,21 @@ internal class SessionBytes private constructor(val up: Long, val down: Long) {
 
 @Composable private fun TerminalMark(modifier: Modifier) {
     val ink = MaterialTheme.colorScheme.onSurface.toArgb()
-    // Fit the actual CJK ink bounds rather than the fallback font's ascent and line padding.
+    val resources = LocalContext.current.resources
+    val face = remember(resources) { resources.getFont(R.font.clashnext_display) }
+    // The shared face has a 0.88 em ascent and already contains the hollow lower row.
     Spacer(modifier.semantics { contentDescription = "便携终端"; heading() }.drawWithCache {
+        val em = size.minDimension / 2
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = Typeface.create(Typeface.DEFAULT, 900, false)
-            textSize = size.width / 2
+            typeface = face
+            textSize = em
             color = ink
-            strokeWidth = 1.5.dp.toPx()
-            strokeJoin = Paint.Join.MITER
         }
-        val solid = Rect().also { paint.getTextBounds("便携", 0, 2, it) }
-        val hollow = Rect().also { paint.getTextBounds("终端", 0, 2, it) }
         onDrawBehind {
-            val canvas = drawContext.canvas.nativeCanvas
-            fun line(label: String, rect: Rect, y: Float, style: Paint.Style) {
-                canvas.save()
-                canvas.translate(2.dp.toPx(), y)
-                canvas.scale((size.width - 4.dp.toPx()) / rect.width().coerceAtLeast(1), size.height * .465f / rect.height().coerceAtLeast(1))
-                paint.style = style
-                canvas.drawText(label, -rect.left.toFloat(), -rect.top.toFloat(), paint)
-                canvas.restore()
+            drawContext.canvas.nativeCanvas.apply {
+                drawText("便携", 0f, em * .88f, paint)
+                drawText("终端", 0f, em * 1.88f, paint)
             }
-            line("便携", solid, size.height * .018f, Paint.Style.FILL)
-            line("终端", hollow, size.height * .518f, Paint.Style.STROKE)
         }
     })
 }
@@ -249,7 +241,6 @@ private enum class Transfer(val label: String, val series: Series) {
 internal enum class PolicySection(val title: String, val icon: MobileIcon) {
     Groups("策略组", MobileIcon.Policies), Nodes("节点", MobileIcon.Nodes), Rules("规则", MobileIcon.Rules), Dns("DNS", MobileIcon.Dns)
 }
-internal val modeNames = listOf("规则", "全局", "直连")
 
 @Composable private fun HomeMode(inspector: ProfileInspector, vpn: VpnState, command: (Command) -> Unit,
                                  activeProfile: Profile?, openGroups: () -> Unit) {
@@ -322,9 +313,9 @@ internal val modeNames = listOf("规则", "全局", "直连")
             Text(headline, label, fontSize = 18.sp, lineHeight = 24.sp)
         }
         val modeLabel = when {
-            vpn.phase == Phase.Offline -> "未运行" + (mode?.let { " │ 下次连接 / $it" } ?: "")
-            group != null && mode == "rule" -> "rule │ 实际策略由请求匹配的规则决定"
-            else -> mode ?: "未采样"
+            vpn.phase == Phase.Offline -> "未运行" + (mode?.let { " │ 下次连接 / ${modeTitle(it)}" } ?: "")
+            group != null && mode == "rule" -> "规则 │ 实际策略由请求匹配的规则决定"
+            else -> modeTitle(mode)
         }
         Reading("路由模式 / $modeLabel")
         if (group != null && snapshot != null) snapshot.resolvedNode(group)?.let { node ->
@@ -374,7 +365,7 @@ internal val modeNames = listOf("规则", "全局", "直连")
                 Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
                     .clearAndSetSemantics {
                         val phase = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label
-                        contentDescription = "$phase / ${status.label} / ${if (local) "仅本地端口" else "增强模式 TUN"}"
+                        contentDescription = "$phase / ${status.label} / ${if (local) "仅本地端口" else "增强模式"}"
                         liveRegion = LiveRegionMode.Polite
                     }, verticalArrangement = Arrangement.Center) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -385,7 +376,7 @@ internal val modeNames = listOf("规则", "全局", "直连")
                             val stroke = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())))
                             onDrawBehind { drawRect(ink, style = stroke) }
                         }
-                        Text(if (local) "仅本地端口" else "增强模式 TUN", frame.padding(horizontal = 5.dp, vertical = 2.dp),
+                        Text(if (local) "仅本地端口" else "增强模式", frame.padding(horizontal = 5.dp, vertical = 2.dp),
                             color = ink, fontSize = 11.sp, lineHeight = 15.sp)
                     }
                 }
@@ -445,8 +436,8 @@ internal val modeNames = listOf("规则", "全局", "直连")
             !local && takeover?.optBoolean("tun_active") == true -> "TUN · $TUN_IPV4 / $TUN_IPV6"
             else -> null
         }
-        if (endpoint != null) Text(endpoint, color = TitleInk.Trace.color, fontFamily = LabelFace,
-            fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
+        if (endpoint != null) Text(endpoint, color = TitleInk.Trace.color, fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp, lineHeight = 19.sp)
         else if (local) Reading("仅前台运行 / 不接管系统流量")
         val up = traffic?.countValue("up_bps")
         val down = traffic?.countValue("down_bps")
