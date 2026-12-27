@@ -95,16 +95,17 @@ impl Dashboard {
                     if code.is_some() { known += 1; }
                     segments.push(Segment { slot, share, unknown: code.is_none(), label, amount });
                     if i > 0 && i % 3 == 0 { key = key.push(line); line = row![].spacing(12).align_y(Center); }
-                    line = line.push(row![swatch(slot), text(format!("{label} {:.1}%", share*100.0)).size(13)]
+                    line = line.push(row![swatch(slot), text(label).size(13), display(format!("{:.1}%", share*100.0), 13)]
                         .spacing(4).align_y(Center));
                 }
                 key = key.push(line);
             }
         } else { key = key.push(caption("今日实测出口流量未采样。")); }
         let value = if day.is_none() { "未采样".into() } else if total == 0 { "今日暂无流量".into() }
-            else if known == 0 { "出口未确认".into() } else { format!("{known} 个地区") };
+            else if known == 0 { "出口未确认".into() } else { known.to_string() };
         let note = if s.nodes.is_empty() { "未配置节点".into() } else { format!("已核验 {checked} / {}", s.nodes.len()) };
-        let center = instruments::Readout { label: "实测出口", value, note };
+        let label = if known > 0 { "实测出口地区数" } else { "实测出口" };
+        let center = instruments::Readout { label, value, note };
         (dial(segments, diameter, center, false), container(key).center_x(Length::Fill).into())
     }
 
@@ -118,7 +119,9 @@ impl Dashboard {
         let can_press = !self.starting && state != "正在连接" && (running || self.can_start());
         let command = if running { Message::ReviewDisconnect } else { Message::Listener(true) };
         let button = ui::press(title(label, 20), Tone::Switch, can_press.then_some(command), Length::Fixed(240.0), 52);
-        let mut controls = column![button, text(format!("{state} │ {} │ {}", self.takeover_scope(), self.listener_label())).size(13)]
+        let status = row![text(format!("{state} │ {} │", self.takeover_scope())).size(13), self.listener_row(13)]
+            .spacing(4).align_y(Center);
+        let mut controls = column![button, status]
             .align_x(Center).spacing(5);
         if self.takeover_scope() == "仅本地端口" {
             controls = controls.push(caption("仅手动填写此地址的应用经过 ClashNext。").size(12));
@@ -203,7 +206,7 @@ impl Dashboard {
             picks = picks.push(ui::rule());
         }
         if s.groups.is_empty() { picks = picks.push(empty("导入包含策略组的配置后，这里会显示当前选择。")); }
-        picks = picks.push(caption(format!("路由模式 {} │ 已保存 / {}", s.mode, self.saved_mode())))
+        picks = picks.push(caption(format!("路由模式 {} │ 已保存 / {}", mode_label(&s.mode), mode_label(self.saved_mode()))))
             .push(caption(format!("CNRB 映像 {} B", self.runtime.rules().as_cnrb_bytes().len())));
         self.pair("active", active, "chosen", board("当前选择", Page::Routing, "切换", Page::Routing, picks), 316.0)
     }
@@ -221,7 +224,7 @@ impl Dashboard {
         let mut rows = column![].spacing(8);
         if recent.is_empty() { rows = rows.push(empty("有活动连接时，这里会按时间列出最近的连接。")); }
         for c in &recent {
-            let label = column![title(c.host.as_str(), 15), caption(format!("{} │ {} │ 下行 {}",
+            let label = column![mono(c.host.as_str()).size(15), caption(format!("{} │ {} │ 下行 {}",
                 daily::clock(c.started_unix_ms), c.network, bytes(c.download))),
                 live_tag(c), caption(requests::route_line(c)), caption(requests::outcome_line(c))].spacing(4).width(Length::Fill);
             rows = rows.push(row![label, action("详情", Tone::Panel, Some(Message::InspectConnection(c.id)))].spacing(8)).push(ui::rule());
@@ -238,7 +241,7 @@ impl Dashboard {
     fn route_boards(&self) -> Column<'_, Message> {
         let mut route = column![].spacing(10);
         if let Some(c) = self.sample.connections.iter().max_by_key(|c| c.started_unix_ms) {
-            route = route.push(title(c.host.as_str(), 16)).push(caption(requests::route_line(c)))
+            route = route.push(mono(c.host.as_str()).size(16)).push(caption(requests::route_line(c)))
                 .push(caption(requests::outcome_line(c)))
                 .push(action("查看路由", Tone::Panel, Some(Message::InspectConnection(c.id))));
             if let Some(node) = c.chains.first().and_then(|n| self.sample.nodes.get(n)) {

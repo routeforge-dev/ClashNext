@@ -94,6 +94,8 @@ jobs:
             ./package.sh target/release/clashnext-linux THIRD_PARTY.txt "$RUNNER_TEMP/$dir"
           done
           diff -r "$RUNNER_TEMP/dist" "$RUNNER_TEMP/repeat"
+          tar -xOzf "$RUNNER_TEMP/dist/clashnext-linux-x86_64.tar.gz" clashnext-linux-x86_64/ClashNextDisplay-OFL.txt | \
+            cmp - ../shared/fonts/ClashNextDisplay-OFL.txt
           cd "$RUNNER_TEMP/dist"
           openssl verify -check_ss_sig -CAfile signer.pem signer.pem
           sha256sum -c SHA256SUMS

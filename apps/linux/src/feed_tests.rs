@@ -56,6 +56,7 @@ fn prepare(state: &mut State, id: u64, slot: Slot, old: &Source) -> (Ticket, Rev
     let ticket = state.ticket(id, slot).unwrap();
     let scope = state.find(id).unwrap().store.scope.clone();
     let (review, report) = preview(&ticket, scope, old, &dns::Settings::default()).unwrap();
+    assert!(report.starts_with("规则 / 端口 "));
     assert!(report.contains("CNRB") && !report.contains("secret-") && !report.contains("subscriptions.test"));
     state.review = Some(ticket.clone());
     (ticket, review)

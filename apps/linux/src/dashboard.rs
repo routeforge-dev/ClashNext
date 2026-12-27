@@ -23,7 +23,7 @@ mod requests;
 #[path = "health.rs"]
 mod health;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use ui::{action, caption, empty, figure, heading, input, panel, record, text, title, Tone, CJK};
+use ui::{action, caption, code_input, empty, figure, heading, input, panel, record, text, title, Tone, CJK};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
@@ -901,6 +901,7 @@ pub fn run(
     iced::application("ClashNext", Dashboard::update, Dashboard::view)
         .font(desktop::DISPLAY_FONT)
         .font(desktop::UI_FONT)
+        .font(desktop::WORDMARK_FONT)
         .default_font(CJK)
         .window(iced::window::Settings {
             size,
@@ -1295,16 +1296,33 @@ impl Dashboard {
         crate::enable_history(&self.runtime, None);
     }
 
-    fn listener_label(&self) -> String {
+    fn listener_status(&self) -> (Option<std::net::SocketAddr>, String) {
         let scope = if self.sample.takeover.tun_active { "增强模式独立统计" } else { "本地代理统计" };
         let note = if self.sample.traffic.daily.as_ref().is_some_and(|daily| daily.persisted) {
             ""
         } else { " · 仅本次会话" };
         match &*self.listener.state.borrow() {
-            Ok(Some(addr)) => format!("{addr} · {scope}{note}"),
-            Ok(None) => "已停止".into(),
-            Err(e) => format!("监听失败 · {e}"),
+            Ok(Some(addr)) => (Some(*addr), format!("{scope}{note}")),
+            Ok(None) => (None, "已停止".into()),
+            Err(e) => (None, format!("监听失败 · {e}")),
         }
+    }
+
+    fn listener_label(&self) -> String {
+        let (address, status) = self.listener_status();
+        match address {
+            Some(addr) => format!("{addr} · {status}"),
+            None => status,
+        }
+    }
+
+    fn listener_row(&self, size: u16) -> iced::widget::Row<'static, Message> {
+        let (address, status) = self.listener_status();
+        let mut line = row![].spacing(4).align_y(iced::Alignment::Center);
+        if let Some(addr) = address {
+            line = line.push(mono(addr.to_string()).size(size)).push(text("·").size(size));
+        }
+        line.push(text(status).size(size))
     }
     fn edit_base(&self) -> Source {
         match &self.managed {
@@ -2726,16 +2744,13 @@ impl Dashboard {
 
     fn mode_controls(&self, dock: bool) -> Element<'_, Message> {
         let ready = self.can_save_mode();
-        let mode = |label, key, choice| {
+        let mode = |choice| {
+            let key = cn_client::routing_mode_slug(choice);
             let message = if self.tun.is_some() { Message::TemporaryMode(choice) }
                 else { Message::EditMode(ModeEdit::Save(Some(choice))) };
-            ui::segment(label, self.sample.mode == key, ready.then_some(message), dock)
+            ui::segment(mode_label(key), self.sample.mode == key, ready.then_some(message), dock)
         };
-        row![
-            mode("规则", "rule", RoutingMode::Rule),
-            mode("全局", "global", RoutingMode::Global),
-            mode("直连", "direct", RoutingMode::Direct)
-        ]
+        row![mode(RoutingMode::Rule), mode(RoutingMode::Global), mode(RoutingMode::Direct)]
         .spacing(if dock { 0 } else { 4 })
         .into()
     }
@@ -2784,7 +2799,7 @@ impl Dashboard {
         let ready = self.can_save_mode();
         let mut groups = column![
             Page::Routing.heading("ROUTING MODE", "路由模式", 20),
-            caption(format!("当前 / {}   已保存 / {}", s.mode, self.saved_mode())),
+            caption(format!("当前 / {}   已保存 / {}", mode_label(&s.mode), mode_label(self.saved_mode()))),
             caption(if self.tun.is_some() { "临时切换" } else { "保存并应用" }),
             self.mode_controls(false),
         ].spacing(10);
@@ -2881,11 +2896,11 @@ impl Dashboard {
             Page::Nodes.heading("NODE MEASUREMENTS", "节点测量", 20),
             caption("测速地址（HTTP 或 HTTPS）"),
             ui::with_submit(
-                input("测速地址", &self.probe_url).on_input(Message::ProbeUrl),
+                code_input("测速地址", &self.probe_url).on_input(Message::ProbeUrl),
                 probe_all.clone()
             ),
             caption("出口观测地址（可选）"),
-            input("出口观测地址", &self.exit_url).on_input(Message::ExitUrl),
+            code_input("出口观测地址", &self.exit_url).on_input(Message::ExitUrl),
             action(if group.is_some() { "测试本组" } else { "全部测速" }, Tone::Panel, probe_all),
             caption("搜索节点名称或协议"),
             row![
@@ -2998,14 +3013,11 @@ impl Dashboard {
             sessions = sessions.push(record(
                 row![
                     column![
-                        title(
-                            format!("{}:{} / {}", c.host, c.destination_port, c.network),
-                            15
-                        ),
-                        caption(format!(
-                            "#{} / ↑ {} B/s / ↓ {} B/s",
-                            c.id, c.upload_bps, c.download_bps
-                        )),
+                        mono(format!("{}:{} / {}", c.host, c.destination_port, c.network)).size(15),
+                        row![figure(format!("#{}", c.id)).size(13),
+                            ui::upload(text("↑").size(13)), ui::upload(figure(format!("{} B/s", c.upload_bps)).size(13)),
+                            ui::download(text("↓").size(13)), ui::download(figure(format!("{} B/s", c.download_bps)).size(13))]
+                            .spacing(8),
                         hub::live_tag(c),
                         caption(requests::route_line(c)),
                         caption(requests::outcome_line(c)),
@@ -3023,7 +3035,7 @@ impl Dashboard {
                 if self.trace.is_empty() {
                     empty("选择活动连接以查看路由详情。")
                 } else {
-                    record(mono(&self.trace))
+                    record(report_text(&self.trace))
                 }
             ].push(self.trace_path())), self.viewport.height - 250.0)
     }
@@ -3037,7 +3049,7 @@ impl Dashboard {
             Some(Draft::Setting("mixed-port", value)) => value.as_str(),
             _ => "",
         };
-        let mut field = input("混合端口 1–65535", port).width(190);
+        let mut field = code_input("混合端口 1–65535", port).width(190);
         if ready {
             field = field.on_input(Message::DraftPort);
         }
@@ -3079,8 +3091,8 @@ impl Dashboard {
         let ready = self.rules_ready();
         let library = &draft.library;
         if let Some(form) = &draft.remote {
-            let mut url = input("HTTPS 地址", &form.url).secure(true);
-            let mut args = input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &form.arguments).secure(true);
+            let mut url = code_input("HTTPS 地址", &form.url).secure(true);
+            let mut args = code_input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &form.arguments).secure(true);
             if ready {
                 url = url.on_input(|value| Message::ModuleUrl(sync::Field(value)));
                 args = args.on_input(|value| Message::ModuleRemoteArguments(sync::Field(value)));
@@ -3094,13 +3106,13 @@ impl Dashboard {
                 caption("仅下载预览，不自动更新或应用，不授权脚本和 MITM。"),
                 row![action("返回模块库", Tone::Panel, ready.then_some(Message::ModuleCancel)),
                     action(if self.reading { "正在下载…" } else { "下载并预览" }, Tone::Primary, download)].spacing(8),
-                mono(&self.profile_report),
+                report_text(&self.profile_report),
             ].spacing(10);
         }
         if let Some(check) = &draft.rewrite {
             let idle = ready && check.pending.is_none();
             let test = (idle && !check.input.is_empty()).then_some(Message::RewriteTest);
-            let mut url = input("单个 HTTP(S) 地址，不含用户信息", &check.input).secure(true);
+            let mut url = code_input("单个 HTTP(S) 地址，不含用户信息", &check.input).secure(true);
             if ready { url = url.on_input(|value| Message::RewriteInput(sync::Field(value))); }
             let summary = if check.pending.is_some() { "正在离线检查…" } else { check.summary.as_str() };
             return column![
@@ -3183,7 +3195,7 @@ impl Dashboard {
                     action(confirm, Tone::Primary, ready.then(|| Message::ModuleConfirm(pending.clone())))].spacing(8));
             }
         } else {
-            let mut args = input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &draft.arguments).secure(true);
+            let mut args = code_input(r#"参数 JSON，例如 [["policy","DIRECT"]]"#, &draft.arguments).secure(true);
             let mut source = text_editor(&draft.content).height(94).font(Font::MONOSPACE);
             if ready {
                 args = args.on_input(|value| Message::ModuleArguments(sync::Field(value)));
@@ -3199,7 +3211,7 @@ impl Dashboard {
                     action("关闭模块库", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
                     action("重写检查", Tone::Panel, ready.then_some(Message::RewriteInspect))].spacing(6));
         }
-        body.push(mono(&self.profile_report))
+        body.push(report_text(&self.profile_report))
     }
 
     fn rule_editor<'a>(&'a self, draft: &'a RuleDraft, scope: &str) -> Column<'a, Message> {
@@ -3213,12 +3225,12 @@ impl Dashboard {
         for row_index in page.offset..page.offset + page.spans.len() {
             let value = page.value(row_index).expect("validated rule range");
             list = list.push(row![action(format!("第 {} 条", row_index + 1), Tone::PanelChoice(row_index == index),
-                send(empty, RuleAction::Select(row_index))), caption(value).width(Length::Fill)]
+                send(empty, RuleAction::Select(row_index))), caption(value).font(Font::MONOSPACE).width(Length::Fill)]
                 .spacing(8).align_y(iced::Alignment::Center));
         }
         if page.total == 0 { list = list.push(caption("暂无规则")); }
         let version = draft.version.clone();
-        let mut entry = input("新规则，例如 DOMAIN,example.test,REJECT", &draft.input);
+        let mut entry = code_input("新规则，例如 DOMAIN,example.test,REJECT", &draft.input);
         if ready { entry = entry.on_input(move |value| Message::RuleInput(version.clone(), sync::Field(value))); }
         let position = if page.total == 0 { "0 / 0".into() } else { format!("{} / {}", index + 1, page.total) };
         let changed = !draft.history.is_empty() && page.bytes != self.edit_base().1;
@@ -3228,7 +3240,7 @@ impl Dashboard {
                 action("下一页", Tone::Panel, page.next.and_then(|n| send(empty, RuleAction::Page(n)))),
                 caption(format!("{position} · {scope}"))].spacing(8).align_y(iced::Alignment::Center),
             scrollable(list).height(114),
-            caption(selected.unwrap_or("空列表")),
+            match selected { Some(rule) => caption(rule).font(Font::MONOSPACE), None => caption("空列表") },
             row![action("上移", Tone::Panel, send(empty && index > 0, RuleAction::Move(index.saturating_sub(1)))),
                 action("下移", Tone::Panel, send(empty && index + 1 < page.total, RuleAction::Move(index + 1))),
                 action("删除规则", Tone::Panel, send(empty && selected.is_some(), RuleAction::Delete)),
@@ -3238,7 +3250,7 @@ impl Dashboard {
                 action("末尾追加", Tone::Panel, send(!empty, RuleAction::Append)),
                 action("替换规则", Tone::Panel, send(!empty && selected.is_some(), RuleAction::Replace))].spacing(6),
             self.draft_actions(Some(empty && changed)),
-            mono(&self.profile_report),
+            report_text(&self.profile_report),
         ].spacing(8)
     }
 
@@ -3303,15 +3315,18 @@ impl Dashboard {
                     "port" => "端口 1–65535", "server" => "服务器地址", "member" => "成员名称",
                     _ => "规则，例如 MATCH,DIRECT",
                 };
-                let mut editor = input(prompt, value);
+                let mut editor = if field.kind == "member" { input(prompt, value) } else { code_input(prompt, value) };
                 if ready { editor = editor.on_input(Message::FieldValue); }
                 editor.into()
             } else {
                 let mut choices = row![].spacing(4);
                 for &option in options {
                     let label = match option {
-                        "true" => "开启", "false" => "关闭", "rule" => "规则", "global" => "全局",
-                        "direct" => "直连", _ => option,
+                        "true" => "开启", "false" => "关闭",
+                        _ if field.kind == "mode" => mode_label(option),
+                        _ if field.kind == "level" => log_level_label(option),
+                        "fake-ip" => "Fake-IP", "redir-host" => "Redir-Host",
+                        _ => option,
                     };
                     choices = choices.push(action(label.to_owned(), Tone::PanelChoice(value == option),
                         ready.then(|| Message::FieldValue(option.to_owned()))));
@@ -3331,7 +3346,7 @@ impl Dashboard {
                 scrollable(list).height(160),
                 caption(field_label(&field.path)), control,
                 self.draft_actions(Some(!value.is_empty())),
-                mono(&self.profile_report),
+                report_text(&self.profile_report),
             ].spacing(10);
         }
         if let Some(Draft::Setting(_, _)) = &self.draft {
@@ -3340,7 +3355,7 @@ impl Dashboard {
                 self.draft_settings(),
                 self.draft_actions(None),
                 caption(if self.reading { "处理中…" } else { scope }),
-                mono(&self.profile_report),
+                report_text(&self.profile_report),
             ].spacing(12);
         }
         if let Some(Draft::Source { content, .. }) = &self.draft {
@@ -3349,7 +3364,7 @@ impl Dashboard {
                 self.draft_actions(Some(true)),
                 caption(if self.reading { "处理中…".to_owned() } else { format!("UTF-8 · 256 KiB · {scope}") }),
                 text_editor(content).height(300).font(Font::MONOSPACE).on_action(Message::Edit),
-                mono(&self.profile_report),
+                report_text(&self.profile_report),
             ].spacing(12);
         }
         let ready = !self.reading && !self.path.is_empty() && self.pin_confirm.is_none();
@@ -3377,14 +3392,14 @@ impl Dashboard {
                 caption("配置文件路径（YAML、JSON 或 CONF）"),
                 ui::with_submit(
                     {
-                        let field = input("本地配置文件", &self.path);
+                        let field = code_input("本地配置文件", &self.path);
                         if self.can_choose_file() { field.on_input(Message::Path) } else { field }
                     },
                     preview.clone()
                 ),
                 caption("离线路由查询（可选域名或 IP）"),
                 ui::with_submit(
-                    input("域名或 IP", &self.target).on_input(Message::Target),
+                    code_input("域名或 IP", &self.target).on_input(Message::Target),
                     preview.clone()
                 ),
                 row![
@@ -3427,7 +3442,7 @@ impl Dashboard {
                         "预览配置后将在此显示差异。"
                     })
                 } else {
-                    record(mono(&self.profile_report))
+                    record(report_text(&self.profile_report))
                 },
             ]),
             self.sync_panel(),
@@ -3441,7 +3456,7 @@ impl Dashboard {
         let choice = |label, kind| action(label, Tone::PanelChoice(query.kind == kind),
             (!query.pending && query.kind != kind).then_some(Message::DnsKind(kind)));
         let target = if query.kind == "reverse" { "Fake-IP 地址" } else { "域名" };
-        let field = input(target, &query.name);
+        let field = code_input(target, &query.name);
         let submit = self.can_query().then_some(Message::QueryDns);
         let t = &self.sample.takeover;
         let scope = if t.tun_active { "增强模式" } else if self.tun.is_some() { "增强模式连接中" } else { "本地运行时" };
@@ -3478,14 +3493,14 @@ impl Dashboard {
                 Page::Advanced.heading("ROUTE SIMULATION", "路由模拟", 20),
                 caption("域名或 IP"),
                 ui::with_submit(
-                    input("域名或 IP", &self.target).on_input(Message::Target),
+                    code_input("域名或 IP", &self.target).on_input(Message::Target),
                     trace.clone()
                 ),
                 action("查询实时策略", Tone::Primary, trace),
                 if self.trace.is_empty() {
                     empty("查询后将在此显示匹配的路由。")
                 } else {
-                    record(mono(&self.trace))
+                    record(report_text(&self.trace))
                 },
                 self.trace_path(),
                 record(caption(format!("本地 Fake-IP 映射 / {}", mapping.as_deref().unwrap_or("无匹配")))),
@@ -3503,7 +3518,7 @@ impl Dashboard {
                 caption("本地配置文件路径"),
                 ui::with_submit(
                     {
-                        let field = input("本地配置文件", &self.path);
+                        let field = code_input("本地配置文件", &self.path);
                         if self.can_choose_file() { field.on_input(Message::Path) } else { field }
                     },
                     check.clone()
@@ -3539,7 +3554,7 @@ impl Dashboard {
         } else if !self.listener_running() {
             "本地端口未在监听，当前未接管。"
         } else if self.sample.takeover.tun_active {
-            "当前用户 / IPv4 + IPv6 / TUN。系统服务通过 IPC 代查的 DNS 不在接管范围内。"
+            "增强模式接管当前用户的 IPv4 和 IPv6。系统服务通过 IPC 代查的 DNS 不在接管范围内。"
         } else if self.proxy == ProxyLease::Active {
             "范围：遵守系统代理设置的应用经 127.0.0.1 本地端口转发；不读系统代理的程序不受影响。断开或退出时恢复原设置。"
         } else {
@@ -3550,13 +3565,13 @@ impl Dashboard {
             row![local, system].spacing(8),
             caption(scope),
             caption("仅本地端口 │ 只转发手动填入监听地址的应用。系统代理 │ 仅支持桌面代理设置的应用，确认后生效。"),
-            caption(format!("TUN {} / DNS {} / 偏好：{}（不自动启用）", enabled(self.sample.takeover.tun_active),
+            caption(format!("增强模式 {} / DNS {} / 偏好：{}（不自动启用）", enabled(self.sample.takeover.tun_active),
                 enabled(self.sample.takeover.dns_enabled), self.preference.map(desktop::Preference::label).unwrap_or("读取失败"))),
         ];
         if tun_client::installed() {
             body = body.push(action("增强模式", Tone::PanelChoice(active == "增强模式"),
                 self.can_request_tun().then_some(Message::RequestTun)))
-                .push(caption("范围：当前用户 IPv4、IPv6 和直接发送的 DNS；系统服务代查不在范围内。确认后会先恢复系统代理。"));
+                .push(caption("增强模式（TUN）接管当前用户的 IPv4、IPv6 和直接发送的 DNS；系统服务代查不在范围内。确认后会先恢复系统代理。"));
         }
         if self.tun_confirm {
             body = body.push(caption(format!("将当前配置交给本机服务，MTU {}。接管当前用户的 IPv4 和 IPv6 路由，包括直发回环地址的 53 端口 DNS。通过 IPC 委托其他用户的系统服务代查的 DNS 不受接管。会先恢复系统代理原设置；失败后保留本地端口。", self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
@@ -3634,9 +3649,11 @@ impl Dashboard {
             } else {
                 row![action(format!("编辑 {name}"), Tone::Panel, idle.then_some(Message::DnsOpen(key)))]
             };
+            let value = self.config.readback[key].as_str();
+            let value = if key == "log-level" { log_level_label(value) } else { value };
             let mut field = column![controls
                 .push(action("跟随订阅", Tone::Panel, (idle && local).then_some(Message::DnsChoice(key, None))))
-                .push(caption(format!("{origin} / {}", self.config.readback[key])).width(Length::Fill))
+                .push(caption(format!("{origin} / {value}")).width(Length::Fill))
                 .spacing(8).align_y(iced::Alignment::Center)].spacing(8);
             if let Some(draft) = self.dns_draft.as_ref().filter(|draft| draft.key == key) {
                 let preview = runtime && draft.preview.is_none();
@@ -3644,7 +3661,7 @@ impl Dashboard {
                 field = field.push(caption(hint));
                 if draft.has_editor() {
                     if presets(key).is_empty() {
-                        let entry = input(hint, &draft.text).secure(draft.masked)
+                        let entry = code_input(hint, &draft.text).secure(draft.masked)
                             .id(iced::widget::text_input::Id::new("dns-editor"));
                         field = field.push(if ready {
                             ui::with_submit(entry.on_input(|text| Message::DnsInput(DnsInput(text))), submit.clone())
@@ -3740,9 +3757,9 @@ impl Dashboard {
             ]),
             panel(column![
                 heading("NETWORK LISTENER", "网络监听", 20),
-                figure(self.listener_label()),
+                self.listener_row(15),
                 caption(format!(
-                    "作用域 {} / TUN {}",
+                    "作用域 {} / 增强模式 {}",
                     self.sample.takeover.network_scope,
                     enabled(self.sample.takeover.tun_active)
                 )),
@@ -4101,6 +4118,20 @@ fn subscriptions() -> iced::Subscription<Message> {
     ])
 }
 
+// Translate only routing-mode fields. A policy or target named DIRECT is data.
+fn mode_label(key: &str) -> &str {
+    match key {
+        "rule" => "规则",
+        "global" => "全局",
+        "direct" => "直连",
+        _ => key,
+    }
+}
+
+fn log_level_label(value: &str) -> &str {
+    presets("log-level").iter().find_map(|&(label, key)| (value == key).then_some(label)).unwrap_or(value)
+}
+
 fn enabled(flag: bool) -> &'static str {
     if flag {
         "已启用"
@@ -4124,13 +4155,16 @@ fn spark(values: impl Iterator<Item = u64>) -> String {
 }
 
 fn mono<'a>(value: impl Into<std::borrow::Cow<'a, str>>) -> iced::widget::Text<'a> {
-    let value = value.into();
-    let font = if value.is_ascii() {
-        Font::MONOSPACE
-    } else {
-        CJK
-    };
-    text(value).font(font)
+    text(value.into()).font(Font::MONOSPACE)
+}
+
+fn report_text(report: &str) -> Column<'_, Message> {
+    // Reviews and traces append a pretty-printed JSON object to human feedback.
+    // Keep its indentation and monospaced keys even with Chinese profile names.
+    match report.find("\n{") {
+        Some(index) => column![text(&report[..index]), mono(&report[index + 1..])],
+        None => column![text(report)],
+    }
 }
 
 fn ms(sample: Option<u64>) -> String {

@@ -58,6 +58,7 @@ fn push(tx: Transaction, object: &Object) -> Snapshot {
 
 fn review(result: Outcome) -> (Arc<Candidate>, Review) {
     let Outcome::Preview(candidate, review, diff) = result else { panic!("missing review") };
+    assert!(diff.starts_with("规则 · 端口 "));
     assert!(diff.contains("CNRB") && diff.contains("SHA256") && !diff.contains(PASS));
     assert!(candidate.tx.store.snapshot().unwrap() == candidate.tx.before);
     (candidate, review)

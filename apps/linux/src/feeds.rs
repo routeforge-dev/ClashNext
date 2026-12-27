@@ -8,7 +8,7 @@ mod store;
 #[path = "feed_tests.rs"]
 mod tests;
 
-use super::{action, caption, compare_source, dns, input, panel, record, sync, ui,
+use super::{action, caption, code_input, compare_source, dns, mode_label, panel, record, report_text, sync, ui,
     Dashboard, Message, Page, Pins, ProxyRuntime, Review, Scope, Source, Tone};
 use iced::{widget::{column, row, Column}, Task};
 use reqwest::Url;
@@ -187,7 +187,7 @@ fn preview(ticket: &Ticket, scope: Arc<Scope>, old: &Source, settings: &dns::Set
     let (config, ir) = settings.compose("clash", bytes)?;
     let pins = Pins::review(scope, &ir)?;
     let (source, diff) = compare_source(old, "clash", bytes.clone(), String::new())?;
-    let report = format!("{} / 端口 {} / {}\n{}\n{diff}", cn_client::routing_mode_slug(ir.mode), config.port,
+    let report = format!("{} / 端口 {} / {}\n{}\n{diff}", mode_label(cn_client::routing_mode_slug(ir.mode)), config.port,
         config.readback["allow-lan"], config.summary);
     Ok((Review { source, pins, pending_save: false }, report))
 }
@@ -387,11 +387,11 @@ impl Dashboard {
                 row![action("保留当前配置", Tone::Panel, (!self.reading).then_some(Message::DiscardEdit)),
                     action("确认切换", Tone::Primary, send(self.can_switch_profile() && !review.pins.blocked(), Event::Confirm(ticket.nonce.clone())))].spacing(8),
                 caption(self.feeds.note),
-                record(super::mono(&self.profile_report)),
+                record(report_text(&self.profile_report)),
             ])];
         }
         let add = send(ready && self.feeds.removing.is_none(), Event::Add);
-        let mut field = input("HTTPS 订阅地址", &self.feeds.input).secure(true);
+        let mut field = code_input("HTTPS 订阅地址", &self.feeds.input).secure(true);
         if ready { field = field.on_input(|v| Message::Feeds(Event::Input(sync::Field(v)))); }
         let mut body = column![
             Page::Subscriptions.heading("SUBSCRIPTIONS", "配置订阅", 20),
