@@ -83,6 +83,7 @@ public sealed partial class MainWindow
                 await Capture(tray.Root, "flyout", theme, commit, output);
                 AssertTrayInk();
                 await ExerciseTrayRefresh(theme);
+                await ExerciseTrayRouting(theme);
                 tray.AppWindow.Hide();
                 await ExerciseDailyDashboard(theme, commit, output);
                 await CaptureOverviewWidths(theme, commit, output);

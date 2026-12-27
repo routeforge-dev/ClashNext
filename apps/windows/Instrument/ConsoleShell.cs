@@ -323,11 +323,16 @@ public sealed partial class MainWindow
         PaintNodes(); PaintSessions();
         if (currentPage is "rules" or "advanced") PaintRules();
         if (currentPage == "traffic") PaintBreakdown();
-        // The outgoing page can still own the scroll anchor until the new panels are arranged.
-        if (PageBody.IsLoaded) ScrollTo(currentPage switch
+        if (!PageBody.IsLoaded) return;
+        // Bringing the entire (taller than viewport) stack into view can leave the
+        // heading above the viewport when returning from a scrolled detail panel.
+        switch (currentPage)
         {
-            "mitm" => CertificatePanel, "rewrite" => RewriteState, "modules" => LocalModules, _ => PageBody
-        });
+            case "mitm": ScrollTo(CertificatePanel); break;
+            case "rewrite": ScrollTo(RewriteState); break;
+            case "modules": ScrollTo(LocalModules); break;
+            default: Scroller.ChangeView(null, 0, null, true); break;
+        }
     }
 
     private static void ScrollTo(FrameworkElement target) => target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
