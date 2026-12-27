@@ -109,7 +109,9 @@ export function cardDisplay(saved: CardFrame | null, now: number, readFailed: bo
   }
   if (saved.phase === '已连接') {
     if (typeof saved.policy !== 'string' || typeof saved.up !== 'string' || typeof saved.down !== 'string') return data;
-    data.policy = cardLabel(saved.policy) || EMPTY;
+    // Older frames used a mode token before the separator. Never rewrite user-supplied group or node names.
+    data.policy = cardLabel(saved.policy).replace(/^(rule|global|direct)(?= \/ |$)/i,
+      (mode: string): string => cardPolicy(mode.toLowerCase(), '', '')) || EMPTY;
     data.up = rateLabel(saved.up);
     data.down = rateLabel(saved.down);
     data.groupCount = countLabel(saved.groups);

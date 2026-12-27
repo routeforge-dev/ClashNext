@@ -197,17 +197,35 @@ interface GroupHop { group: string; selected: string }
 interface Hop { node: string; protocol: string }
 interface Trace {
   schema_version: number; origin: string; status: string; input: TraceInput | null; dns_step: Dns | null;
-  rule_step: Rule | null; group_hops: GroupHop[]; outbound_chain: Hop[]; final_action: string;
+  rule_step: Rule | null; group_hops: GroupHop[]; outbound_chain: Hop[]; final_action: string | null;
 }
+
+// Translate only trace status and action codes. Targets, group names and protocols are identities.
+function traceLabel(code?: string | null): string {
+  switch (code) {
+    case 'numeric_ip': return 'IP 地址';
+    case 'domain_passthrough': return '域名透传';
+    case 'fake_ip_recovered': return '已还原 Fake-IP 对应的域名';
+    case 'dns_resolved': return '已解析';
+    case 'bypassed_by_mode': return '按路由模式跳过';
+    case 'matched': return '已命中';
+    case 'direct': return '直连';
+    case 'proxy': return '代理';
+    case 'reject': return '拒绝';
+    case 'reject_drop': return '丢弃';
+    default: return '—';
+  }
+}
+
 export function describeRoute(json: string, id: number): string {
   const t = JSON.parse(json) as Trace;
   if ((t.schema_version !== 2 && t.schema_version !== 3) || t.origin !== 'live_runtime' || t.status !== 'ok' || t.input?.connection_id !== id) {
     return '连接已结束或路由不可用。';
   }
-  const lines: string[] = [`DNS · ${t.dns_step?.status ?? '—'}`,
-    `规则 · ${t.rule_step?.kind ?? t.rule_step?.status ?? '—'} → ${t.rule_step?.target ?? '—'}`];
+  const lines: string[] = [`DNS / ${traceLabel(t.dns_step?.status)}`,
+    `规则 / ${t.rule_step?.kind ?? traceLabel(t.rule_step?.status)} → ${t.rule_step?.target ?? '—'}`];
   t.group_hops.forEach((hop: GroupHop) => { lines.push(`${hop.group} → ${hop.selected}`); });
-  t.outbound_chain.forEach((hop: Hop) => { lines.push(`${hop.node} · ${hop.protocol}`); });
-  lines.push(`最终动作 · ${t.final_action}`);
+  t.outbound_chain.forEach((hop: Hop) => { lines.push(`${hop.node} / ${hop.protocol}`); });
+  lines.push(`最终动作 / ${traceLabel(t.final_action)}`);
   return lines.join('\n');
 }
