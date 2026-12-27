@@ -31,6 +31,19 @@ public sealed partial class MainWindow : Window
     private string identity = "尚未选择配置";
     private bool busy, quitting, hadRuntime;
     private sealed record Choice(string Key, string Label) { public override string ToString() => Label; }
+    private static readonly Choice[] RoutingModes = [new("rule", "规则"), new("global", "全局"), new("direct", "直连")];
+    private static Choice? ModeChoice(string? key)
+    {
+        foreach (var option in RoutingModes)
+            if (option.Key == key) return option;
+        return null;
+    }
+    internal static string ModeLabel(string? key) => ModeChoice(key)?.Label ?? "—";
+    private string? SelectedMode
+    {
+        get => (Modes.SelectedItem as Choice)?.Key;
+        set => Modes.SelectedItem = ModeChoice(value);
+    }
 
     public MainWindow()
     {
@@ -46,11 +59,11 @@ public sealed partial class MainWindow : Window
         DnsName.TextChanging += (_, _) => ResetDnsQuery();
         DnsKind.SelectionChanged += (_, _) => ResetDnsQuery();
         AppWindow.Resize(new SizeInt32(1160, 820));
-        Modes.ItemsSource = new[] { "rule", "global", "direct" };
+        Modes.ItemsSource = RoutingModes;
         tray = new(this);
         LoadTheme(); LoadTakeover(); destinations["overview"].IsChecked = true;
         ownedIcon = ExtractApplicationIcon();
-        icon = new Forms.NotifyIcon { Icon = ownedIcon ?? System.Drawing.SystemIcons.Application, Text = "ClashNext / Local proxy", Visible = true };
+        icon = new Forms.NotifyIcon { Icon = ownedIcon ?? System.Drawing.SystemIcons.Application, Text = "ClashNext / 本地端口", Visible = true };
         icon.MouseClick += (_, _) => DispatcherQueue.TryEnqueue(() => tray.ShowAtTray());
         AppWindow.Closing += (window, e) => { e.Cancel = !quitting; if (!quitting) _ = Quit(); };
         Surface.Loaded += Loaded;
@@ -98,7 +111,7 @@ public sealed partial class MainWindow : Window
     private async Task StartPeriodic(Func<string, Task<bool>> confirm)
     {
         if (!CanStartPeriodic || selections is not { } reviewed) return;
-        if (!await confirm($"{identity}\n{PeriodicScope.Text}\n不启用系统代理或 TUN。断开或成功重载配置即停止。")) return;
+        if (!await confirm($"{identity}\n{PeriodicScope.Text}\n不启用系统代理或增强模式。断开或成功重载配置即停止。")) return;
         if (!CanStartPeriodic || !ReferenceEquals(reviewed, selections))
         { periodicFailure = Notice.Text = "配置或连接已变化，请重新审阅。"; return; }
         connectionFailure = null;
@@ -156,7 +169,7 @@ public sealed partial class MainWindow : Window
         var hash = Convert.ToHexString(await SHA256.HashDataAsync(file));
         if (requiredHash != null && !string.Equals(requiredHash, hash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();
-        var label = $"{Format(path)} · SHA-256 {hash[..12]}";
+        var label = $"{FormatLabel(path)} · SHA-256 {hash[..12]}";
         if (hadRuntime || runtime.Running || quitting) throw new InvalidOperationException();
         bool managed = IsManaged(path);
         // Cache filenames rotate on every fetch; the managed filename never rotates, even on replacement.
@@ -185,7 +198,7 @@ public sealed partial class MainWindow : Window
         profilePath = path; Profile.Text = identity;
         DnsListen.IsChecked = false;
         SelectionNote.Text = "";
-        Modes.SelectedItem = dns.Mode;
+        SelectedMode = dns.Mode;
         await PaintManaged();
     }
     private async void Choose(object sender, RoutedEventArgs e) => await Action(async () =>
@@ -241,7 +254,7 @@ public sealed partial class MainWindow : Window
                 enableDns: DnsListen.IsChecked == true && !tun, selections: selections, rewrite: rewrite, sessionHealthProbes: sessionHealthProbes);
             DnsListen.IsChecked = false;
             savedMode = runtime.ReviewedMode;
-            Modes.SelectedItem = savedMode!.Value;
+            SelectedMode = savedMode!.Value;
             DnsNote.Text = "";
             hadRuntime = true;
             if (revision != null) await PaintManaged();
@@ -285,7 +298,7 @@ public sealed partial class MainWindow : Window
         runtime.Dispose(); hadRuntime = false; Route.Text = "等待查询";
         SelectionNote.Text = "";
         // TUN and takeover changes also use this path before restarting the reviewed profile.
-        Modes.SelectedItem = dns.Mode;
+        SelectedMode = dns.Mode;
         await Refresh();
         await PaintManaged();
     }
@@ -313,17 +326,17 @@ public sealed partial class MainWindow : Window
     internal bool CanToggleProxy => !busy && !smoke && !runtime.TunActive;
     internal bool CanToggleTun => !busy && !smoke && !DnsDirty && !dnsUnreadable && (runtime.TunActive ||
         (profilePath != null && reviewedDns?.TunBlock == null && tunReason == null && !guard.Active && !GuardClient.Pending));
-    internal string TunTitle => runtime.TunActive ? "关闭 TUN，切回本地端口" :
-        smoke ? "TUN / 隔离模式" : guard.Active || GuardClient.Pending ? "TUN / 请先恢复系统代理" :
-        reviewedDns?.TunBlock != null ? "TUN / 请检查路由设置" : tunReason != null ? "TUN / 不可用" : "启用 TUN / 双栈";
+    internal string TunTitle => runtime.TunActive ? "关闭增强模式，切回本地端口" :
+        smoke ? "增强模式 / 隔离模式" : guard.Active || GuardClient.Pending ? "增强模式 / 请先恢复系统代理" :
+        reviewedDns?.TunBlock != null ? "增强模式 / 请检查路由设置" : tunReason != null ? "增强模式 / 不可用" : "启用增强模式（TUN）";
     private async Task<bool> ConfirmTun()
     {
         if (smoke) return false;
         await ProbeTun();
         if (tunReason != null || guard.Active || GuardClient.Pending || quitting) return false;
         var dialog = new ContentDialog { XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme,
-            Title = "本次连接启用 Wintun？", Content = "将重新连接，接管 IPv4 和 IPv6 默认流量，并为临时网卡配置 DNS。更具体的网络路由仍然优先。断开或退出时移除临时网卡。",
-            PrimaryButtonText = "启用 TUN", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+            Title = "本次连接启用增强模式（TUN）？", Content = "将重新连接，通过 Wintun 接管 IPv4 和 IPv6 默认流量，并为临时网卡配置 DNS。更具体的网络路由仍然优先。断开或退出时移除临时网卡。",
+            PrimaryButtonText = "启用增强模式", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
         return await dialog.ShowAsync() == ContentDialogResult.Primary && !quitting;
     }
     internal async void ToggleTun(object sender, RoutedEventArgs e)
@@ -346,11 +359,11 @@ public sealed partial class MainWindow : Window
         {
             if (enable && hadRuntime && !runtime.TunActive)
             {
-                Notice.Text = "无法核对 TUN 配置，请断开后重新读取配置和本机偏好。";
+                Notice.Text = "无法核对增强模式（TUN）配置，请断开后重新读取配置和本机偏好。";
                 return;
             }
             runtime.Dispose(); hadRuntime = false; sample = null;
-            connectionFailure = enable ? "Wintun 未启动，请检查驱动、权限及路由。" : "本地内核未启动。";
+            connectionFailure = enable ? "增强模式未启动，请检查 Wintun 驱动、权限及路由。" : "本地内核未启动。";
             await ProbeTun(); Paint();
         }
     }
@@ -387,7 +400,7 @@ public sealed partial class MainWindow : Window
             finally
             {
                 runtime.Dispose(); hadRuntime = false; sample = null;
-                Modes.SelectedItem = dns.Mode;
+                SelectedMode = dns.Mode;
                 SelectionNote.Text = "";
                 Route.Text = "等待查询"; Notice.Text = "本地内核已退出。"; Paint();
                 await PaintManaged();
@@ -417,9 +430,9 @@ public sealed partial class MainWindow : Window
             PaintListener(s);
         else if (runtime.Running)
             Status.Text = "快照不可用";
-        HeroMode.Text = ((string?)s?["mode"])?.ToUpperInvariant() ?? "—";
+        HeroMode.Text = (string?)s?["mode"] switch { "rule" => "RULE", "global" => "GLOBAL", "direct" => "DIRECT", _ => "—" };
         SetReadout(HeroConnections, ReadingOf(s?["counts"]?["active_connections"]));
-        HeroRules.Text = ReadingOf(s?["rule_count"]);
+        SetReadout(HeroRules, ReadingOf(s?["rule_count"]));
         var recent = s?["connections"]?.AsArray().MaxBy(c => (ulong?)c?["started_unix_ms"]);
         Chain.Text = recent != null ? $"最近活动连接 │ 规则 #{Number(recent["rule_index"])}\n{RecordedRoute(recent)}" : "有活动连接时将在此显示最近的路由。";
         SetReadout(UpRate, RateOf(s?["traffic"]?["up_bps"]));
@@ -427,7 +440,7 @@ public sealed partial class MainWindow : Window
         QuickUp.Text = PaperUp.Text = "↑ " + UpRate.Text;
         QuickDown.Text = PaperDown.Text = "↓ " + DownRate.Text;
         Totals.Text = s == null ? "本次流量未采样" : $"已上传 {Number(s["traffic"]?["bytes_uploaded"])} B / 已下载 {Number(s["traffic"]?["bytes_downloaded"])} B";
-        if (!Modes.IsDropDownOpen && Modes.SelectedItem == null && s != null) Modes.SelectedItem = (string?)s["mode"];
+        if (!Modes.IsDropDownOpen && SelectedMode == null && s != null) SelectedMode = (string?)s["mode"];
         var groups = s?["group_order"]?.AsArray().Select(n => (string)n!).ToArray() ?? Array.Empty<string>();
         if (!groups.SequenceEqual(Groups.Items.OfType<Choice>().Select(c => c.Key)))
         {
@@ -497,7 +510,7 @@ public sealed partial class MainWindow : Window
             owned ? $"ClashNext 已接管 / {runtime.Listener}" : pending ? "等待恢复" : "未接管 / 沿用 Windows 设置";
         if (!runtime.TunActive && reviewedDns?.TunBlock is string reason) Integration.Text += "\n" + reason;
         string state = connectionPhase ?? (live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
-        string scope = runtime.TunActive ? "TUN / 双栈" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
+        string scope = runtime.TunActive ? "增强模式" : owned ? "系统代理" : pending ? "等待恢复" : "本地端口";
         if (!live && !pending && !owned) scope = SystemProxyTakeover ? "系统代理" : "本地端口";
         CoreState.Text = $"{state} │ {scope}";
         ActiveProfile.Text = profilePath == null ? "导入配置" : adoptedSubscription == null ? (managedBase != null ? "托管配置" : "本地配置") : $"订阅 {adoptedSubscription.Current.Number}";
@@ -505,7 +518,7 @@ public sealed partial class MainWindow : Window
         SetWing("subscriptions", subscriptions.Count.ToString("N0"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(Run, state);
         icon.Text = $"ClashNext / {state} / {scope}";
-        QuickState.Text = $"{state} │ {scope} │ {HeroMode.Text} │ {SavedModeLabel}";
+        QuickState.Text = $"{state} │ {scope} │ {ModeReading.Text}";
         foreach (var button in QuickModes.Children.OfType<Button>())
         {
             bool selected = (string)button.Tag == (string?)sample?["mode"];
@@ -516,15 +529,15 @@ public sealed partial class MainWindow : Window
         if (tray.AppWindow.IsVisible) PaintTray();
     }
     private string SavedModeLabel => hadRuntime
-        ? savedMode == null ? "偏好未确认" : savedMode.Inherited ? $"跟随订阅 / {savedMode.Value}" : $"已保存 / {savedMode.Value}"
-        : dnsUnreadable ? "偏好不可读" : dns.Mode == null ? "已审阅 / 跟随订阅" : $"已审阅 / {dns.Mode}";
+        ? savedMode == null ? "偏好未确认" : savedMode.Inherited ? $"跟随订阅 / {ModeLabel(savedMode.Value)}" : $"已保存 / {ModeLabel(savedMode.Value)}"
+        : dnsUnreadable ? "偏好不可读" : dns.Mode == null ? "已审阅 / 跟随订阅" : $"已审阅 / {ModeLabel(dns.Mode)}";
     private bool ModeEditable => dnsReady && !busy && !quitting && !DnsDirty && !dnsUnreadable && profilePath != null;
     internal bool CanSaveCurrentMode => ModeEditable && runtime.Running && sample != null &&
         savedMode != null && savedMode == runtime.ReviewedMode;
     private void PaintModeControls()
     {
         bool offline = !hadRuntime && !runtime.Running;
-        ModeReading.Text = $"运行 / {HeroMode.Text} │ {SavedModeLabel}";
+        ModeReading.Text = $"运行 / {ModeLabel((string?)sample?["mode"])} │ {SavedModeLabel}";
         Modes.IsEnabled = !busy && (sample != null || (offline && ModeEditable));
         ApplyMode.IsEnabled = !busy && sample != null && Modes.SelectedItem != null;
         QuickSaveMode.IsEnabled = CanSaveCurrentMode;
@@ -556,7 +569,7 @@ public sealed partial class MainWindow : Window
                     if (!next.Matches(DnsFile)) throw new InvalidDataException();
                     dns = next;
                 }
-                ModeMessage = persist ? $"已保存并应用 / {mode}" : $"已临时切换 / {mode}，偏好未更改。";
+                ModeMessage = persist ? $"已保存并应用 / {ModeLabel(mode)}" : $"已临时切换 / {ModeLabel(mode)}，偏好未更改。";
             }
             catch (Exception error)
             {
@@ -572,7 +585,7 @@ public sealed partial class MainWindow : Window
                 catch { ModeMessage += " 运行快照不可用。"; }
             }
             Notice.Text = ModeMessage;
-            Modes.SelectedItem = (string?)sample?["mode"];
+            SelectedMode = (string?)sample?["mode"];
             Paint();
         });
     }
@@ -592,7 +605,7 @@ public sealed partial class MainWindow : Window
             var check = await next.Save(DnsFile, bytes => ComposeDns(path, bytes), dns);
             dns = next;
             reviewedDns = check;
-            Modes.SelectedItem = mode;
+            SelectedMode = mode;
             ModeMessage = check.RequiresLan ? "已保存。" + LanBlocked : "已保存，下次连接生效。";
         }
         catch (Exception error) when (Lossy(error)) { ModeMessage = LossyNotice; }
@@ -605,7 +618,7 @@ public sealed partial class MainWindow : Window
     }
     private async void SaveModeClick(object sender, RoutedEventArgs e)
     {
-        if (Modes.SelectedItem is string mode)
+        if (SelectedMode is string mode)
             await (hadRuntime ? SwitchMode(mode, persist: true) : SaveOfflineMode(mode));
     }
     private async void InheritModeClick(object sender, RoutedEventArgs e) => await SaveOfflineMode(null);
@@ -622,7 +635,7 @@ public sealed partial class MainWindow : Window
     }
     private async void ChangeMode(object sender, RoutedEventArgs e)
     {
-        if (Modes.SelectedItem is string mode) await SwitchMode(mode);
+        if (SelectedMode is string mode) await SwitchMode(mode);
     }
     private async void SaveMember(object sender, RoutedEventArgs e) => await SaveSelectedMember();
     private Task SaveSelectedMember() => Action(async () =>

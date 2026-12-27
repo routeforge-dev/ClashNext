@@ -160,7 +160,7 @@ public sealed partial class MainWindow
             Task<bool> Cancel(string summary)
             {
                 reviews++;
-                Check(summary.Contains("S3") && summary.Contains("rule → global") && summary.Contains("已变") && Private(summary) && Current() == saved,
+                Check(summary.Contains("S3") && summary.Contains("路由模式 规则 → 全局") && summary.Contains("已变") && Private(summary) && Current() == saved,
                     "missing redacted source or diff, or premature commit");
                 return Task.FromResult(false);
             }
@@ -208,7 +208,7 @@ public sealed partial class MainWindow
             await Run("compare", summary =>
             {
                 reviews++;
-                Check(summary.Contains("只读") && summary.Contains("rule → global") && Private(summary), "unsafe conflict comparison");
+                Check(summary.Contains("只读") && summary.Contains("路由模式 规则 → 全局") && Private(summary), "unsafe conflict comparison");
                 return Task.FromResult(true);
             });
             Check(reviews == 6 && Current() == restored && revision == 5 && await ReadSource() == local &&

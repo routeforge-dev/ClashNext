@@ -133,7 +133,7 @@ public sealed partial class TrayWindow : Window
             string id = (string)button.Tag;
             bool current = id == mode;
             button.Style = (Style)Application.Current.Resources[current ? "DockCurrent" : "DockAction"];
-            button.Content = (current ? "✓ " : "") + (id switch { "rule" => "规则", "global" => "全局", _ => "直连" });
+            button.Content = (current ? "✓ " : "") + MainWindow.ModeLabel(id);
             AutomationProperties.SetItemStatus(button, current ? "当前模式" : "");
         }
         displayedMode = mode;

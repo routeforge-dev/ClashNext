@@ -104,10 +104,14 @@ public static class Presentation
         var groups = trace["group_hops"]!.AsArray().Select(h => Alias((string?)h?["group"], "Group"));
         var chain = trace["outbound_chain"]!.AsArray().Select(h => Alias((string?)h?["node"], "Node"));
         var hops = string.Join(" → ", groups.Concat(chain));
-        return $"Live decision · DNS {SafeCode(dns)} → rule {SafeCode(rule)} #{Number(trace["rule_step"]?["rule_index"])}\n" +
-            (hops.Length == 0 ? "" : hops + " → ") + SafeCode(action);
+        return $"实时决策 │ DNS {TraceLabel(dns)} → 规则 {TraceLabel(rule)} #{Number(trace["rule_step"]?["rule_index"])}\n" +
+            (hops.Length == 0 ? "" : hops + " → ") + TraceLabel(action);
     }
-    private static string SafeCode(string? s) => s is "matched" or "no_match" or "needs_address" or "bypassed_by_mode" or
-        "direct" or "proxy" or "reject" or "reject_drop" or "dns_resolved" or "domain_passthrough" or "numeric_ip" or
-        "fake_ip_recovered" or "not_requested" or "not_resolved" ? s : "—";
+    private static string TraceLabel(string? code) => code switch
+    {
+        "matched" => "已匹配", "no_match" => "未匹配", "needs_address" => "需要地址", "bypassed_by_mode" => "当前模式跳过规则",
+        "direct" => "直连", "proxy" => "代理", "reject" => "拒绝", "reject_drop" => "丢弃",
+        "dns_resolved" => "已解析", "domain_passthrough" => "透传域名", "numeric_ip" => "IP 地址",
+        "fake_ip_recovered" => "已还原 Fake-IP", "not_requested" => "未请求", "not_resolved" => "未解析", _ => "—"
+    };
 }

@@ -5,7 +5,7 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel VerticalAlignment="Center">
         <TextBlock Text="// QUICK CONTROLS" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource CommandDownloadInk}"/>
-        <TextBlock x:Name="Brand" Text="ClashNext" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource CommandInkBrush}" FontSize="21" FontWeight="ExtraBold" AutomationProperties.HeadingLevel="Level1"/>
+        <TextBlock x:Name="Brand" Text="ClashNext" Foreground="{ThemeResource CommandInkBrush}" FontSize="21" AutomationProperties.HeadingLevel="Level1"/>
       </StackPanel>
       <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Background="{ThemeResource CommandChipBrush}" Padding="8,4" BorderBrush="{ThemeResource CommandInkBrush}" BorderThickness="1">
         <TextBlock x:Name="PhaseReading" Foreground="{ThemeResource CommandInkBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
