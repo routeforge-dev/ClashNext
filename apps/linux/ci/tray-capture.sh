@@ -396,6 +396,9 @@ preference="$(dirname "$settings")/takeover-preference"
 [[ $(<"$preference") == system-proxy && $(stat -c %a "$preference") == 600 ]]
 expect_hosts '{}'
 echo 'LXQt runtime preview, port save, inheritance and independent system-proxy preference passed.'
+xdotool mousemove --window "$window" 470 350 click --repeat 5 --delay 100 5
+sleep .4
+import -window "$window" "$out/runtime-overrides.png"
 
 # Restart with the same settings and a real bind conflict. The saved system
 # proxy preference must not acquire a lease, even after a successful retry.

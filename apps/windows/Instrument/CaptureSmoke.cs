@@ -41,7 +41,7 @@ public sealed partial class MainWindow
             await ExerciseLocalCertificate(theme, commit, output);
             var original = await ReadSource();
             await ExerciseDnsSettings();
-            await ExerciseLocalSettings();
+            await ExerciseLocalSettings(theme, commit, output);
             await ExerciseTunRoutes();
             await ExerciseLanAccess();
             await ExerciseLossyConversion();
@@ -788,7 +788,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ExerciseLocalSettings()
+    private async Task ExerciseLocalSettings(string theme, string commit, string output)
     {
         OpenPage(5);
         TakeoverChoice.SelectedIndex = 1;
@@ -822,8 +822,17 @@ public sealed partial class MainWindow
             await PreviewLocalDraft();
             if (!DnsNote.Text.Contains("合成候选") || !dns.Matches(DnsFile) || !DnsDirty || runtime.Running || guard.Active)
                 throw new InvalidDataException($"Preview failed or applied: {key}");
-            if (key == "tun.auto-route" && (!DnsNote.Text.Contains("无法启用增强模式（TUN）") || !DnsNote.Text.Contains("true")))
+            if (key == "tun.auto-route" && (!DnsNote.Text.Contains("无法启用增强模式（TUN）") ||
+                !DnsNote.Text.Contains("选择“开启”") || !DnsNote.Text.Contains("true")))
                 throw new InvalidDataException("Disabled auto-route preview did not explain repair");
+            if (key == "sniffer.protocols")
+            {
+                if (!DnsNote.Text.Contains("嗅探协议：TLS + HTTP") || !DnsOrigin.Text.StartsWith("嗅探协议 │") ||
+                    DnsUpstream.Text != value) throw new InvalidDataException("Protocol preview lost the labels or changed the source");
+                Surface.UpdateLayout();
+                OverridePanel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+                await Capture(OverridePanel, "override-protocols", theme, commit, output);
+            }
             await CommitDns(DnsKey, DnsUpstream.Text);
             LoadDns();
             PaintControls();
@@ -922,7 +931,7 @@ public sealed partial class MainWindow
         Select("log-level");
         LocalChoice.SelectedItem = LogLevels.Single(item => item.Label == "警告");
         await PreviewLocalDraft();
-        if (!DnsNote.Text.Contains("警告") || DnsUpstream.Text != "warning") throw new InvalidDataException("Log level label leaked into the profile");
+        if (!DnsNote.Text.Contains("日志级别：警告") || DnsUpstream.Text != "warning") throw new InvalidDataException("Log level label leaked into the profile");
         await SaveLocalDraft();
         var restricted = before.Edit("allow-lan", "false").Edit("log-level", "warning");
         if (!restricted.Matches(DnsFile)) throw new InvalidDataException("Log edit lost LAN restriction");
@@ -1721,6 +1730,7 @@ public sealed partial class MainWindow
         { view, theme, commit, width = bitmap.PixelWidth, height = bitmap.PixelHeight, outerWidth, outerHeight,
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
+                "override-protocols" => "offline_settings_preview",
                 "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
         if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");
     }
