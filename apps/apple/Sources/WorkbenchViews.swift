@@ -851,8 +851,8 @@ private struct ClashDraftFields: View {
                 case "level":
                     Picker("新日志级别", selection: $value) {
                         Text("请选择").tag("")
-                        ForEach(["debug", "info", "warning", "error", "silent"], id: \.self) {
-                            Text(verbatim: $0).tag($0)
+                        ForEach(RuntimeOverrideDraft.levels, id: \.self) {
+                            Text(InstrumentFormat.logLevel($0)).tag($0)
                         }
                     }
                     .pickerStyle(.menu)
@@ -863,12 +863,12 @@ private struct ClashDraftFields: View {
                     }
                     .pickerStyle(.segmented)
                 case "dns-mode":
-                    Picker("新解析模式", selection: $value) {
+                    Picker("DNS 解析模式", selection: $value) {
                         Text("未选").tag("")
-                        Text("虚拟 IP").tag("fake-ip")
-                        Text("真实 IP").tag("redir-host")
+                        Text("虚拟地址（Fake-IP）").tag("fake-ip")
+                        Text("真实地址（Redir-Host）").tag("redir-host")
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                 case "bool":
                     Toggle(isOn: Binding(get: { value == "true" }, set: { value = String($0) })) {
                         Text("新值 · \(field.title ?? "")")
@@ -2082,7 +2082,7 @@ private struct RuntimeOverrideEditor: View {
         choices("局域网访问", "allow-lan", draft.allowLAN, [("仅本机", false)])
         note("本地代理仅监听 127.0.0.1。若订阅要求开放局域网访问，跟随订阅将无法启动本地代理。")
         choices("日志级别", "log-level", draft.logLevel,
-                RuntimeOverrideDraft.levels.map { ($0, $0) })
+                RuntimeOverrideDraft.levels.map { (InstrumentFormat.logLevel($0), $0) })
         note("日志级别仅写入合成配置，不改变 Apple 系统日志。")
         InstrumentRule()
         flag("域名嗅探", "sniffer.enable", draft.sniffEnabled)
@@ -2168,7 +2168,7 @@ private struct RuntimeOverrideEditor: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("override-allow-lan-warning")
         }
-        row("日志级别", values.logLevel) { RuntimeOverrideDraft.levels.contains($0) ? $0 : "其他" }
+        row("日志级别", values.logLevel, format: InstrumentFormat.logLevel)
         row("域名嗅探", values.sniffEnabled) { $0 ? "开启" : "关闭" }
         row("嗅探协议", values.sniffProtocols) { $0.map { $0.uppercased() }.joined(separator: " + ") }
         row("跳过域名", values.skipDomains) { "\($0.count) 项" }
@@ -2280,7 +2280,7 @@ struct RuntimePreferencesPlane: View {
             choices("DNS · IPv6", key: \.ipv6, options: switches)
             choices("DNS 开关", key: \.enabled, options: switches)
             if store.runtimeSettings.enabled == false { Text("系统 VPN 需要开启 DNS。").font(InstrumentType.text(.caption)) }
-            choices("DNS 增强模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
+            choices("DNS 解析模式", key: \.mode, options: [("跟随订阅", nil), ("Fake-IP", "fake-ip"), ("Redir-Host", "redir-host")])
             choices("Fake-IP 排除单标签主机名", key: \.excludeSimpleHostnames, options: switches)
             ForEach(DNSField.allCases, id: \.self) { field in
                 InstrumentRule()

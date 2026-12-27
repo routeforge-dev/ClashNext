@@ -316,7 +316,7 @@ fn field_label(path: &str) -> String {
         ["log-level"] => "日志级别".into(),
         ["dns", "enable"] => "启用 DNS".into(),
         ["dns", "ipv6"] => "DNS IPv6".into(),
-        ["dns", "enhanced-mode"] => "DNS 模式".into(),
+        ["dns", "enhanced-mode"] => "DNS 解析模式".into(),
         ["node", n, key] => format!("节点 {} · {}", ordinal(n), if *key == "port" { "端口" } else { "地址" }),
         ["group", g, "member", m] => format!("策略组 {} · 成员 {}", ordinal(g), ordinal(m)),
         ["rule", r] => format!("规则 {}", ordinal(r)),
@@ -3693,7 +3693,7 @@ impl Dashboard {
         }
         if runtime { return panel(body); }
         for (key, name) in [("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS AAAA"), ("ipv6", "节点 IPv6"),
-            ("dns.x-clashnext-exclude-simple-hostnames", "排除单标签主机名"), ("dns.enhanced-mode", "DNS 模式")] {
+            ("dns.x-clashnext-exclude-simple-hostnames", "排除单标签主机名"), ("dns.enhanced-mode", "DNS 解析模式")] {
             let selected = self.settings.local(key).map(|value| match value {
                 serde_json::Value::Bool(true) => "true",
                 serde_json::Value::Bool(false) => "false",
@@ -4057,6 +4057,7 @@ mod source_tests {
     fn field_selection_matches_source_ordinals() {
         assert_eq!(field_label("node.0.port"), "节点 1 · 端口");
         assert_eq!(field_label("group.1.member.2"), "策略组 2 · 成员 3");
+        assert_eq!(field_label("dns.enhanced-mode"), "DNS 解析模式");
         let original = b"rules:\r\n  - MATCH,DIRECT # keep";
         let old = ("clash", Arc::new(original.to_vec()));
         assert_eq!(setting_candidate(&old, "rule.0", "MATCH,REJECT").unwrap(),

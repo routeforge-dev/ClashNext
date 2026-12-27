@@ -387,6 +387,17 @@ enum InstrumentFormat {
 
     static func protocolLabel(_ slug: String) -> String { protocols[slug] ?? slug }
 
+    static func logLevel(_ value: String) -> String {
+        switch value {
+        case "silent": "静默"
+        case "error": "错误"
+        case "warning": "警告"
+        case "info": "信息"
+        case "debug": "调试"
+        default: "其他级别"
+        }
+    }
+
     static func rate(_ bytesPerSec: UInt64?) -> String {
         guard let bytesPerSec else { return "—" }
         if bytesPerSec == 0 { return "0 B/s" }

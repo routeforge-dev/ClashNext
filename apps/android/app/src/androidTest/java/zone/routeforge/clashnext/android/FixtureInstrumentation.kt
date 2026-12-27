@@ -193,8 +193,9 @@ class FixtureInstrumentation : Instrumentation() {
                 check(edit.after.value.overrides[field] == text && preferences.snapshot().value == baseline)
                 if (field == RuntimeField.Skip) check(edit.candidateSummary == "0 项")
             }
-            for (level in listOf("silent", "error", "warning", "info", "debug")) {
-                check(preview(RuntimeField.Log, level).candidateSummary == level)
+            for ((level, label) in listOf("silent" to "静默", "error" to "错误", "warning" to "警告", "info" to "信息", "debug" to "调试")) {
+                val edit = preview(RuntimeField.Log, level)
+                check(edit.candidateSummary == label && edit.after.value.overrides[RuntimeField.Log] == level)
             }
             val original = file.readBytes()
             for ((field, invalid) in listOf(RuntimeField.Port to "0", RuntimeField.Port to "65536",
@@ -1768,7 +1769,8 @@ class FixtureInstrumentation : Instrumentation() {
         val sample = checkNotNull(NativeProfile.sample()).decodeToString(throwOnInvalidSequence = true)
         val paths = generateSequence(draftFields(sample, 0)) { page ->
             page.next?.let { draftFields(sample, it) }
-        }.flatMap { it.nested.asSequence() }.map { it.path }.toSet()
+        }.flatMap { it.nested.asSequence() }.associate { it.path to it.label }
+        check(paths["dns.enhanced-mode"] == "DNS 解析模式")
         for ((key, before, after) in listOf(
             Triple("dns.enable", "true", "false"), Triple("dns.enhanced-mode", "fake-ip", "redir-host"),
             Triple("node.1.port", "8443", "8444"),

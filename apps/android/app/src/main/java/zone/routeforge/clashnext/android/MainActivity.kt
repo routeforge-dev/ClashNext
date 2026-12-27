@@ -737,7 +737,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
         SettingChoice("DNS · IPv6", flags, settings.ipv6, enabled) { value -> inspector.saveSettings { it.copy(ipv6 = value) } }
         SettingChoice("DNS 开关", flags, settings.enabled, enabled) { value -> inspector.saveSettings { it.copy(enabled = value) } }
         if (settings.enabled == false) Text("系统 VPN 需要开启 DNS。", color = MaterialTheme.colorScheme.error)
-        SettingChoice("DNS 增强模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
+        SettingChoice("DNS 解析模式", listOf("跟随订阅" to null, "Fake-IP" to "fake-ip", "Redir-Host" to "redir-host"),
             settings.mode, enabled) { value -> inspector.saveSettings { it.copy(mode = value) } }
         SettingChoice("Fake-IP 排除单标签主机名", flags, settings.excludeSimple, enabled) { value ->
             inspector.saveSettings { it.copy(excludeSimple = value) }
@@ -1091,7 +1091,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
     when (field.kind) {
         "bool", "dns-mode" -> {
             val choices = if (field.kind == "bool") listOf("开启" to "true", "关闭" to "false")
-                else listOf("虚拟地址 · fake-ip" to "fake-ip", "真实地址 · redir-host" to "redir-host")
+                else listOf("虚拟地址（Fake-IP）" to "fake-ip", "真实地址（Redir-Host）" to "redir-host")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((label, value) in choices) Action(label, Modifier.weight(1f), enabled) { write(value) }
             }
@@ -1145,7 +1145,7 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
             Action("选择日志级别 · log-level", Modifier.fillMaxWidth(), enabled) { expanded = true }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 for (level in logLevels) {
-                    DropdownMenuItem(text = { Text(level) }, onClick = {
+                    DropdownMenuItem(text = { Text(RuntimeField.Log.summary(level)) }, onClick = {
                         expanded = false
                         inspector.patchDraft("log-level", level)
                     })

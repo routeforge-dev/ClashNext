@@ -21,7 +21,7 @@ import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSessio
 import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
-  launchFailure, LOG_LEVELS, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
+  launchFailure, LOG_LEVELS, logLevelLabel, OVERRIDES, OverrideField, SettingsPreview, vpnBlockMessage, vpnObservation } from '../DnsSettings';
 import { DnsRequest } from '../DnsQuery';
 import { READ_CAPTURE, REQUEST_REPLY, RequestInspector, RequestReply, RequestSample, START_CAPTURE, STOP_CAPTURE,
   requestDetail, requestStatus } from '../RequestCapture';
@@ -389,7 +389,7 @@ interface DnsField extends SelectOption {
 }
 
 const OVERRIDE_OPTIONS = OVERRIDES.map((field: OverrideField): SelectOption => { return { value: field.value }; });
-const LEVEL_OPTIONS = LOG_LEVELS.map((level: string): SelectOption => { return { value: level }; });
+const LEVEL_OPTIONS = LOG_LEVELS.map((level: string): SelectOption => { return { value: logLevelLabel(level) }; });
 
 const DNS_FIELDS: DnsField[] = [
   { value: '主机映射', key: 'hosts', hint: '每行一组：example.org = 127.0.0.1' },
@@ -402,7 +402,7 @@ const DNS_FIELDS: DnsField[] = [
   { value: '本机监听', key: 'dns.listen', hint: '仅限回环，例如 127.0.0.1:1053' },
   { value: '排除单段主机名', key: 'dns.x-clashnext-exclude-simple-hostnames', hint: '' },
   { value: '启用 DNS', key: 'dns.enable', hint: '' },
-  { value: 'DNS 增强模式', key: 'dns.enhanced-mode', hint: '' }
+  { value: 'DNS 解析模式', key: 'dns.enhanced-mode', hint: '' }
 ];
 
 @Entry
@@ -4402,9 +4402,9 @@ struct Index {
         EfAction({ label: '虚拟地址（Fake-IP）', onPress: () => this.patchField(field, 'fake-ip', version) })
         EfAction({ label: '真实地址（Redir-Host）', onPress: () => this.patchField(field, 'redir-host', version) })
       } else if (field.kind === 'level') {
-        Select([{ value: 'debug' }, { value: 'info' }, { value: 'warning' }, { value: 'error' }, { value: 'silent' }])
+        Select(LEVEL_OPTIONS)
           .menuStyle().value('写入新级别').fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
-          .onSelect((index: number, value?: string) => { if (value) this.patchField(field, value, version); })
+          .onSelect((index: number) => this.patchField(field, LOG_LEVELS[index], version))
       } else {
         TextInput({ text: this.fieldInput, placeholder: field.kind === 'port' ? '1–65535' :
           field.kind === 'server' ? '域名或 IP 地址' : field.kind === 'member' ? '节点或策略组名称' : '完整的单行规则' })
@@ -4728,7 +4728,7 @@ struct Index {
           onPress: () => this.readOverride(this.overrideIndex) }).layoutWeight(1)
       }.width('100%')
     } else if (field.key === 'log-level') {
-      Select(LEVEL_OPTIONS).menuStyle().value(this.overrideSaved ?? '选择日志级别')
+      Select(LEVEL_OPTIONS).menuStyle().value(this.overrideSaved === undefined ? '选择日志级别' : logLevelLabel(this.overrideSaved))
         .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
         .accessibilityText('日志级别').enabled(this.dnsEditable())
         .onSelect((index: number) => this.reviewOverride(LOG_LEVELS[index]))

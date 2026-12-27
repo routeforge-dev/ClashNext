@@ -393,6 +393,11 @@ def page_feedback(text):
 def exercise_settings_replacement():
     settings = 'no_backup/runtime-settings.json'
     open_tools()
+    fixture.app('DNS 解析模式', scroll=True)
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Fake-IP', 'Fake-IP option', scroll=True)
+    fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == 'Redir-Host', 'Redir-Host option', scroll=True)
+    (SYSTEM_CONTROLS / 'dns-mode.png').write_bytes(
+        subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.app('DNS 监听地址 / 跟随订阅', scroll=True)
     private_file(settings, '{"dns.listen":"127.0.0.1:1055"}')
     # Opening the editor reads the replaced file instead of the value the panel loaded.
@@ -433,14 +438,14 @@ def exercise_overrides():
     click('关闭', scroll=True)
     click('端口、局域网、日志、嗅探与 TUN')
     click('日志级别 / 跟随订阅')
-    click('warning')
+    click('警告')
     click('校验并预览')
-    app('合成候选 / warning')
+    app('合成候选 / 警告')
     click('取消')
     if 'log-level' in json.loads(private_file(settings)):
         raise RuntimeError('Cancelled preview was saved')
     click('校验并预览')
-    app('合成候选 / warning')
+    app('合成候选 / 警告')
     # Preserve the AAAA policy required by the subsequent live DNS scenario.
     private_file(settings, '{"mode":"direct","dns.ipv6":true}')
     click('确认保存')

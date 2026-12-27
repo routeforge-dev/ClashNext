@@ -1603,6 +1603,7 @@ test('each entry of the local override picker survives restart, composes and cle
     const candidate = original.withOverride(key, draft);
     expected[key] = value;
     const reviewed = review(expected)(candidate);
+    if (key === 'log-level') assert.equal(reviewed.candidates[key], '警告');
     assert.equal(JSON.stringify(reviewed).includes('token'), false);
     assert.equal(read().overrideDraft(key), undefined);
     original.save(candidate, review(expected), offline, read, replace, reviewed);
@@ -2562,7 +2563,8 @@ test('nested values replace one UTF-8 span, preserving manual changes and reject
     const suffix = '" # keep\r\n';
     const text = prefix + old + suffix;
     const start = bytes(prefix).byteLength;
-    edit.page(text, 0, bytes, decode, () => page([{ path, kind }]));
+    const listed = edit.page(text, 0, bytes, decode, () => page([{ path, kind }]));
+    if (kind === 'dns-mode') assert.equal(listed.fields[0].label, 'DNS 解析模式');
     assert.throws(() => edit.patch(text, path, bad, bytes, decode, unexpected), /invalid/);
     assert.throws(() => edit.patch(text, path, value, bytes, decode, () => JSON.stringify({
       start: 1, end: start + bytes(old).byteLength, replacement: value })));

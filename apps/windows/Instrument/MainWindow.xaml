@@ -757,7 +757,7 @@
                   <ComboBox x:Name="NodeIpv6" Tag="ipv6" Header="节点 IPv6" MinHeight="44" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
                     <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="开启"/><ComboBoxItem Content="关闭"/>
                   </ComboBox>
-                  <ComboBox x:Name="DnsEnhanced" Tag="dns.enhanced-mode" Header="解析模式" MinHeight="44" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
+                  <ComboBox x:Name="DnsEnhanced" Tag="dns.enhanced-mode" Header="DNS 解析模式" MinHeight="44" CornerRadius="0" SelectionChanged="DnsChoiceChanged">
                     <ComboBoxItem Content="跟随订阅"/><ComboBoxItem Content="Fake-IP"/><ComboBoxItem Content="Redir-Host"/>
                   </ComboBox>
                 </StackPanel>

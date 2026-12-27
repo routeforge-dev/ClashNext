@@ -63,9 +63,11 @@ struct TunnelStatusView: View {
         let value = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .decimal) + "/s"
         return HStack(spacing: 4) {
             if fullColor { palette.series(upload ? "steel" : "teal").frame(width: 9, height: 9) }
-            Text((upload ? "↑ " : "↓ ") + value).monospacedDigit()
+            Text((upload ? "↑ " : "↓ ") + value)
+                .font(.custom("Saira", size: 11, relativeTo: .caption2).weight(.semibold).width(.expanded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundStyle(fullColor ? palette.rateInk(upload: upload) : ink)
-        }.font(InstrumentType.text(.caption2)).accessibilityElement(children: .ignore).accessibilityLabel(label + value)
+        }.accessibilityElement(children: .ignore).accessibilityLabel(label + value)
     }
 
     var body: some View {

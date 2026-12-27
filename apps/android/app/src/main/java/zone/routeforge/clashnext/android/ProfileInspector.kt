@@ -156,7 +156,7 @@ private fun nestedField(item: JSONObject): DraftField? {
     val label = when {
         path == "dns.enable" && kind == "bool" -> "DNS 开关"
         path == "dns.ipv6" && kind == "bool" -> "DNS · IPv6 开关"
-        path == "dns.enhanced-mode" && kind == "dns-mode" -> "DNS 增强模式"
+        path == "dns.enhanced-mode" && kind == "dns-mode" -> "DNS 解析模式"
         parts.size == 3 && parts[0] == "node" && parts[2] == kind && kind in listOf("server", "port") ->
             "节点 ${ordinal(1)} · ${if (kind == "server") "服务器地址" else "端口"}"
         parts.size == 4 && parts[0] == "group" && parts[2] == "member" && kind == "member" ->

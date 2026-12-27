@@ -220,7 +220,7 @@ public sealed partial class MainWindow
     {
         ["mode"] => "路由模式", ["mixed-port"] => "混合端口", ["allow-lan"] => "允许局域网访问",
         ["ipv6"] => "IPv6", ["log-level"] => "日志级别", ["dns", "enable"] => "启用 DNS",
-        ["dns", "ipv6"] => "DNS IPv6", ["dns", "enhanced-mode"] => "DNS 模式",
+        ["dns", "ipv6"] => "DNS IPv6", ["dns", "enhanced-mode"] => "DNS 解析模式",
         ["node", var n, var key] => $"节点 {int.Parse(n) + 1} · {(key == "port" ? "端口" : "地址")}",
         ["group", var g, "member", var m] => $"策略组 {int.Parse(g) + 1} · 成员 {int.Parse(m) + 1}",
         ["rule", var r] => $"规则 {int.Parse(r) + 1}",
@@ -263,9 +263,9 @@ public sealed partial class MainWindow
             choice.ItemsSource = kind switch
             {
                 "mode" => RoutingModes,
-                "level" => new[] { "info", "warning", "error", "debug", "silent" },
-                "dns-mode" => new[] { "fake-ip", "redir-host" },
-                _ => new[] { "false", "true" }
+                "level" => LogLevels,
+                "dns-mode" => DnsModes,
+                _ => SwitchValues
             };
             choice.SelectedIndex = -1;
             port.Value = double.NaN;
@@ -378,8 +378,7 @@ public sealed partial class MainWindow
                     string? value = field.Kind switch {
                         "port" => port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         "server" or "member" or "rule" => textValue.Text,
-                        "mode" => (choice.SelectedItem as Choice)?.Key,
-                        _ => choice.SelectedItem as string
+                        _ => (choice.SelectedItem as Choice)?.Key
                     };
                     if (value == null) { editor.Header = "请选择目标值。"; continue; }
                     exact = await PatchDraft(draft, field.Path, value);
