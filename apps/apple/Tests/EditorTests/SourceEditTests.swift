@@ -4,6 +4,7 @@ import Darwin
 import Network
 import NetworkExtension
 import UIKit
+import WidgetKit
 import XCTest
 @testable import ClashNext_iOS
 
@@ -407,6 +408,58 @@ final class SourceEditTests: XCTestCase {
         XCTAssertFalse(json.contains("private"))
         XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "true", with: "false").utf8)))
         XCTAssertNil(TunnelReadout.project(Data(sample.replacingOccurrences(of: "live_runtime", with: "offline_profile").utf8)))
+    }
+
+    func testWidgetRateAdmissionRejectsStaleFutureAndInvalidClocks() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let start = now.addingTimeInterval(-60)
+        let stamp: UInt64 = 1_800_000_000_000
+        func fresh(_ ms: UInt64, at date: Date) -> Bool {
+            TunnelReadout(mode: "rule", sampled_unix_ms: ms, up_bps: 1, down_bps: 2)
+                .isFresh(at: date, connectedSince: start)
+        }
+        XCTAssertTrue(fresh(stamp, at: now))
+        XCTAssertTrue(fresh(stamp - 29_999, at: now))
+        for ms in [0, stamp - 30_000, stamp + 1, UInt64.max] {
+            XCTAssertFalse(fresh(ms, at: now))
+        }
+        for seconds: TimeInterval in [-1, 0, .infinity, -.infinity, .nan] {
+            XCTAssertFalse(fresh(stamp, at: Date(timeIntervalSince1970: seconds)))
+        }
+    }
+
+    func testWidgetUsesFinalPhaseAndRejectsReplacedConnection() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let sample = TunnelReadout(mode: "global", sampled_unix_ms: 1_799_999_999_000, up_bps: 7, down_bps: 8)
+        let before = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-60))
+        for phase in TunnelPhase.allCases where phase != .connected {
+            let after = TunnelObservation(phase: phase)
+            let entry = TunnelEntry(date: now, before: before, after: after, sample: sample)
+            XCTAssertEqual(entry.phase, phase)
+            XCTAssertNil(entry.readout)
+            XCTAssertEqual(entry.phase?.widgetAction, phase.widgetAction)
+        }
+        let replaced = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-2))
+        XCTAssertNil(TunnelEntry(date: now, before: before, after: replaced, sample: sample).readout)
+        for start: Date? in [nil, now] {
+            let current = TunnelObservation(phase: .connected, connectedSince: start)
+            XCTAssertNil(TunnelEntry(date: now, before: current, after: current, sample: sample).readout)
+        }
+    }
+
+    func testWidgetTimelineRetiresRealZeroRatesWithoutInventingDisconnect() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let live = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-60))
+        let zero = TunnelReadout(mode: "rule", sampled_unix_ms: 1_800_000_000_000, up_bps: 0, down_bps: 0)
+        let entries = TunnelEntry(date: now, before: live, after: live, sample: zero).timeline.entries
+        XCTAssertEqual(entries.first?.readout, zero)
+        let expired = try XCTUnwrap(entries.last)
+        XCTAssertEqual(expired.date, now.addingTimeInterval(300))
+        XCTAssertEqual(expired.phase, .connected)
+        XCTAssertNil(expired.readout)
+        let missing = TunnelEntry(date: now, before: live, after: live, sample: nil)
+        XCTAssertEqual(missing.phase, .connected)
+        XCTAssertNil(missing.readout)
     }
 
     func testWidgetActionKeepsItsDirectionAndRejectsUnconfirmedReadback() throws {
