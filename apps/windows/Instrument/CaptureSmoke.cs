@@ -84,7 +84,7 @@ public sealed partial class MainWindow
                 AssertOverviewLayout();
                 await Capture(Surface, "console", theme, commit, output);
                 await ExerciseTrayReopen(theme, commit, output);
-                AssertTrayInk();
+                AssertTrayPresentation("已连接 │ 仅本地端口");
                 await ExerciseTrayRefresh(theme);
                 await ExerciseTrayRouting(theme);
                 tray.AppWindow.Hide();

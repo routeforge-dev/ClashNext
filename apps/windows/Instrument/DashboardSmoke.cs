@@ -462,13 +462,14 @@ public sealed partial class MainWindow
         }
     }
 
-    private void AssertTrayInk()
+    private void AssertTrayPresentation(string expectedPhase)
     {
         if (tray.Root.ActualTheme != Surface.ActualTheme) throw new InvalidDataException("Tray and console themes diverged");
         var phase = (TextBlock)tray.Root.FindName("PhaseReading");
-        if (phase.Text != "已连接 │ 仅本地端口" || phase.Text != CoreState.Text || phase.IsTextTrimmed ||
-            AutomationProperties.GetItemStatus((Button)tray.Root.FindName("RuntimeButton")) != phase.Text)
-            throw new InvalidDataException("Loopback-only scope missing from tray, console or accessible switch");
+        var spoken = AutomationProperties.GetItemStatus((Button)tray.Root.FindName("RuntimeButton"));
+        if (phase.Text != expectedPhase || CoreState.Text != expectedPhase || spoken != expectedPhase || phase.IsTextTrimmed)
+            throw new InvalidDataException($"Expected {expectedPhase}; tray={phase.Text}, console={CoreState.Text}, switch={spoken}, trimmed={phase.IsTextTrimmed}");
+        Console.WriteLine($"tray-state/{phase.ActualTheme}: {expectedPhase} in tray, console and accessible switch");
         AssertInk(((TextBlock)tray.Root.FindName("UploadRate")).Foreground, UpRate.Foreground, "tray upload");
         AssertInk(((TextBlock)tray.Root.FindName("DownloadRate")).Foreground, DownRate.Foreground, "tray download");
         var stats = (Grid)tray.Root.FindName("QuickStats");
@@ -577,7 +578,7 @@ public sealed partial class MainWindow
         }
         tray.ShowAtTray();
         await Capture(tray.Root, "flyout-empty", theme, commit, directory);
-        AssertTrayInk();
+        AssertTrayPresentation("未连接 │ 仅本地端口");
         tray.OpenConsole();
         await ResizeCaptureWindow(original.Width, original.Height);
     }
