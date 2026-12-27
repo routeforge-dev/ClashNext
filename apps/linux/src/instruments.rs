@@ -25,37 +25,14 @@ fn finish(frame: Frame) -> Vec<Geometry> {
     vec![geometry]
 }
 
-// A single glyph contour avoids clipping the left stroke of 控 in a stack of
-// offset text layers. Keep the shape, not the theme colour, across redraws.
-struct Wordmark;
-
 pub(super) fn wordmark() -> Element<'static, Message> {
-    Canvas::new(Wordmark).width(136).height(94).into()
-}
-
-impl Program<Message> for Wordmark {
-    type State = std::cell::OnceCell<Vec<(Path, bool)>>;
-    fn draw(&self, state: &Self::State, renderer: &Renderer, theme: &Theme, bounds: Rectangle,
-            _: mouse::Cursor) -> Vec<Geometry> {
-        let glyphs = state.get_or_init(|| {
-            let mut paths = Vec::with_capacity(5);
-            for (line, top, hollow) in [("工业", 0.0, false), ("控制台", 44.0, true)] {
-                iced::widget::canvas::Text {
-                    content: line.into(), position: Point::new(3.0, top), size: 42.0.into(),
-                    font: iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::with_name("Noto Sans CJK SC") },
-                    shaping: iced::widget::text::Shaping::Advanced, ..Default::default()
-                }.draw_with(|path, _| paths.push((path, hollow)));
-            }
-            paths
-        });
-        let mut frame = Frame::new(renderer, bounds.size());
-        let ink = ui::palette(theme).ink;
-        for (path, hollow) in glyphs {
-            if *hollow { frame.stroke(path, Stroke::default().with_width(1.4).with_color(ink)); }
-            else { frame.fill(path, ink); }
-        }
-        finish(frame)
-    }
+    // Both weights, including the open counters of 控制台, are in the glyphs.
+    let heading = ui::text("工业\n控制台")
+        .font(iced::Font::with_name("ClashNext Display"))
+        .size(42)
+        .line_height(iced::advanced::text::LineHeight::Absolute(44.0.into()));
+    iced::widget::container(heading).width(136).height(94)
+        .padding(iced::Padding { left: 3.0, ..Default::default() }).into()
 }
 
 struct Seal;
@@ -150,13 +127,13 @@ pub(super) struct Readout {
     pub note: String,
 }
 
-fn centered(frame: &mut Frame, ink: Color, y: f32, size: f32, text: &str) {
+fn centered(frame: &mut Frame, ink: Color, y: f32, size: f32, text: &str, font: iced::Font) {
     let extent: f32 = text.chars().map(|ch| if ch.is_ascii() { 0.65 } else { 1.0 }).sum();
     let size = size.min(0.61 * frame.width() / extent.max(1.0));
     let c = frame.center();
     frame.fill_text(iced::widget::canvas::Text {
         content: text.to_string(), position: Point::new(c.x, c.y + y),
-        font: if text.is_ascii() { ui::DISPLAY } else { ui::CJK }, color: ink, size: size.into(),
+        font, color: ink, size: size.into(),
         horizontal_alignment: iced::alignment::Horizontal::Center,
         vertical_alignment: iced::alignment::Vertical::Center,
         shaping: iced::widget::text::Shaping::Advanced, ..Default::default()
@@ -169,14 +146,15 @@ fn readout(frame: &mut Frame, theme: &Theme, idle: &Readout, hover: Option<&Segm
     let draw = |frame: &mut Frame, label: &str, value: &str, note: &str| {
         let offset = (18.0 * scale).max(16.0);
         let label_ink = if hover.is_some() { ink } else { page.ink(theme) };
-        centered(frame, label_ink, -offset, (11.0 * scale).max(12.0), label);
-        let size = if value.is_ascii() { 20.0 } else { 13.0 };
-        centered(frame, ink, 0.0, (size * scale).max(13.0), value);
-        centered(frame, ink, offset, (8.0 * scale).max(12.0), note);
+        centered(frame, label_ink, -offset, (11.0 * scale).max(12.0), label, ui::CJK);
+        let (size, font) = if value.is_ascii() { (20.0, ui::DISPLAY) } else { (13.0, ui::CJK) };
+        centered(frame, ink, 0.0, (size * scale).max(13.0), value, font);
+        let note_font = if hover.is_some() { ui::DISPLAY } else { ui::CJK };
+        centered(frame, ink, offset, (8.0 * scale).max(12.0), note, note_font);
     };
     if let Some(s) = hover {
-        let value = if page == Page::Dns { format!("{} 次", s.amount) } else { super::bytes(s.amount) };
-        draw(frame, s.label, &value, &format!("占 {:.1}%", s.share * 100.0));
+        let value = if page == Page::Dns { s.amount.to_string() } else { super::bytes(s.amount) };
+        draw(frame, s.label, &value, &format!("{:.1}%", s.share * 100.0));
     } else {
         draw(frame, idle.label, &idle.value, &idle.note);
     }

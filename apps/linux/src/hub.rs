@@ -1,5 +1,5 @@
 //! The tray and Alt+1…6 use PAGES. Visual order is independent of those IDs.
-use super::{action, caption, empty, figure, heading, ms, panel, record, spark, text, title, ui,
+use super::{action, caption, empty, figure, heading, mode_label, mono, ms, panel, record, spark, text, title, ui,
     Dashboard, Message, Page, ProxyLease, Tone};
 use cn_client::series::{policy as policy_slot, region as region_slot};
 use cn_client::{series, ConnectionSnapshotV2, ExitObservation, RuntimeNodeSnapshotV2};
@@ -76,7 +76,7 @@ pub(super) fn top() -> Task<Message> {
 }
 
 fn display(value: impl Into<std::borrow::Cow<'static, str>>, size: u16) -> iced::widget::Text<'static> {
-    text(value.into()).font(ui::DISPLAY).size(size)
+    figure(value).size(size)
 }
 
 fn jump(page: Page) -> Option<Message> { Some(Message::Page(page)) }
@@ -410,11 +410,12 @@ impl Dashboard {
     fn dock(&self) -> Element<'_, Message> {
         let compact = self.main_width() <= 940.0;
         let labels = self.main_width() > 1100.0;
-        let eyebrow = |s| text(s).size(11).color(ui::COMMAND_INK);
+        let eyebrow = |en, zh: &'static str| row![display(en, 11).color(ui::COMMAND_INK),
+            text(zh).size(11).color(ui::COMMAND_INK)].spacing(3).align_y(Center);
         let mut dock = row![].align_y(Center).spacing(if compact { 6 } else { 12 });
-        if labels { dock = dock.push(eyebrow("MODE / 模式")); }
+        if labels { dock = dock.push(eyebrow("MODE /", "模式")); }
         dock = dock.push(self.mode_controls(true));
-        if labels { dock = dock.push(eyebrow("TOOLS / 工具")); }
+        if labels { dock = dock.push(eyebrow("TOOLS /", "工具")); }
         let mut tools = row![].spacing(2).align_y(Center);
         for (page, key) in [(Page::Advanced,"追"), (Page::Speed,"测"), (Page::Diagnostics,"诊"), (Page::Dns,"D")] {
             let selected = page == self.page;
@@ -442,7 +443,7 @@ impl Dashboard {
             }
             dock = dock.push(container(status).center_x(Length::Fill));
         }
-        if labels { dock = dock.push(eyebrow("THEME / 外观")); }
+        if labels { dock = dock.push(eyebrow("THEME /", "外观")); }
         container(dock.push(self.theme_controls(true))).width(Length::Fill)
             .padding(if compact { [8,8] } else { [12,16] }).style(ui::command).into()
     }
@@ -475,7 +476,8 @@ impl Dashboard {
         let content = if self.page == Page::Status { page } else {
             let active = if self.page == Page::Profile && self.feeds.open { Page::Subscriptions } else { self.page };
             let (zh, en) = active.label();
-            let mut header = row![active.tint(title(zh, 34))].spacing(14).align_y(Center);
+            let name = if en == zh { display(en, 34) } else { title(zh, 34) };
+            let mut header = row![active.tint(name)].spacing(14).align_y(Center);
             if en != zh { header = header.push(active.tint(display(en, 14))); }
             let header = header.push(hatch());
             column![header, page].spacing(16).padding(if self.wide() { 24 } else { 16 })
@@ -558,17 +560,18 @@ impl Dashboard {
     fn flow(&self) -> Element<'_, Message> {
         let t = &self.sample.traffic;
         let mut body = column![heading("THROUGHPUT", "实时速率", 20),
-            title(format!("运行累计  {}", bytes(t.bytes_uploaded.saturating_add(t.bytes_downloaded))), 22),
-            row![ui::upload(text(format!("已上传 {} B", t.bytes_uploaded)).size(13)),
-                ui::download(text(format!("已下载 {} B", t.bytes_downloaded)).size(13))].spacing(12)];
+            row![title("运行累计", 22), display(bytes(t.bytes_uploaded.saturating_add(t.bytes_downloaded)), 22)]
+                .spacing(8).align_y(Center),
+            row![ui::upload(text("已上传").size(13)), ui::upload(display(format!("{} B", t.bytes_uploaded), 13)),
+                ui::download(text("已下载").size(13)), ui::download(display(format!("{} B", t.bytes_downloaded), 13))].spacing(6)];
         if t.history.len() >= 2 && self.sample.capabilities.traffic_history {
             let first = t.history.len().saturating_sub(36);
             let history = &t.history[first..];
             body = body.push(caption(format!("最近 {} 个速率样本，分别按峰值缩放", history.len())))
-                .push(ui::upload(text(format!("上传  {}/s", bytes(t.up_bps))).size(13)))
-                .push(figure(spark(history.iter().map(|x| x.up_bps))))
-                .push(ui::download(text(format!("下载  {}/s", bytes(t.down_bps))).size(13)))
-                .push(figure(spark(history.iter().map(|x| x.down_bps))));
+                .push(row![ui::upload(text("上传").size(13)), ui::upload(display(rate(t.up_bps), 13))].spacing(6))
+                .push(mono(spark(history.iter().map(|x| x.up_bps))).size(15))
+                .push(row![ui::download(text("下载").size(13)), ui::download(display(rate(t.down_bps), 13))].spacing(6))
+                .push(mono(spark(history.iter().map(|x| x.down_bps))).size(15));
         } else { body = body.push(empty("有足够的采样后将在此显示速率。")); }
         panel(body)
     }

@@ -213,11 +213,11 @@ request_proxy() {
   xdotool mousemove --sync "$x" "$y" click 1
   xdotool windowactivate --sync "$(timeout 15 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)"
   xdotool key --delay 150 shift+Tab shift+Tab space
-  expect_menu '系统代理待确认' '已连接 / 仅本地端口 / global'
+  expect_menu '系统代理待确认' '已连接 / 仅本地端口 / 全局'
   [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
   xdotool windowmap --sync "$window" windowactivate --sync "$window"
 }
-expect_menu '已保存 / global' '已连接 / 仅本地端口 / global'
+expect_menu '已保存 / 全局' '已连接 / 仅本地端口 / 全局'
 # A page beyond the six legacy slots must restore the window to that page.
 menu_click 流量
 for attempt in {1..24}; do
@@ -232,22 +232,22 @@ tesseract "$work/from-tray.png" stdout -l eng --psm 11 2>/dev/null | tr -d '[:sp
 xdotool windowminimize "$window"
 request_proxy
 xdotool key Escape
-expect_menu '已取消系统代理请求' '已连接 / 仅本地端口 / global'
+expect_menu '已取消系统代理请求' '已连接 / 仅本地端口 / 全局'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
 request_proxy
 # The pending takeover is pinned before the instruments. No write before Space.
 after_rail 1
-expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" ]]
 jq -e '.active == true and .backend == "gnome"' "$proxy_journal" >/dev/null
 [[ $("${proxy_env[@]}" gsettings get org.gnome.system.proxy.http host) == "'127.0.0.1'" ]]
 # A tray disconnect opens the same decision as the overview. Escape must
 # leave the listener, desktop proxy and recovery journal untouched.
 menu_click '启停窗口本地核心 / 断开连接'
-expect_menu '断开连接待确认' '已连接 / 系统代理 / global'
+expect_menu '断开连接待确认' '已连接 / 系统代理 / 全局'
 [[ $(proxy_mode) == "'manual'" && -e $proxy_journal ]]
 xdotool windowactivate --sync "$window" key Escape
-expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" && -e $proxy_journal ]]
 # Click the switch below the 368 px dial in the default 1160 x 760 window.
 # Cancel via Escape before committing by keyboard; the proxy must stay live.
@@ -269,10 +269,10 @@ convert "$out/disconnect-confirm.png" -resize 200% png:- | \
 grep -q '是否断开连接' "$work/disconnect.txt"
 xdotool key Escape
 sleep .4
-expect_menu '已连接 / 系统代理 / global' '已把系统代理指向'
+expect_menu '已连接 / 系统代理 / 全局' '已把系统代理指向'
 [[ $(proxy_mode) == "'manual'" ]]
 disconnect
-expect_menu '未连接 / 未接管 / global' '已恢复原来的系统代理设置'
+expect_menu '未连接 / 未接管 / 全局' '已恢复原来的系统代理设置'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
 echo 'LXQt tray request, keyboard cancel, GNOME readback and dashboard disconnect passed.'
 xdotool key alt+6
@@ -391,7 +391,7 @@ read -r port <&"${HOLD_PORT[0]}"
 "${proxy_env[@]}" "$binary" --dark --listen "127.0.0.1:$port" &
 app=$!
 find_tray "$previous_tray"
-expect_menu '连接失败 / 未接管 / global' '重试连接'
+expect_menu '连接失败 / 未接管 / 全局' '重试连接'
 menu_click 快捷控制
 quick=$(timeout 15 xdotool search --sync --onlyvisible --name '^ClashNext / 快捷控制$' | head -1)
 xdotool windowactivate --sync "$quick"
@@ -407,7 +407,7 @@ cp "$work/dark.png" "$out/tray-quick-dark-error.png"
 printf '\n' >&"${HOLD_PORT[1]}"
 wait "$held_pid"
 xdotool key --delay 150 shift+Tab space
-expect_menu '已连接 / 仅本地端口 / global' '断开连接'
+expect_menu '已连接 / 仅本地端口 / 全局' '断开连接'
 [[ $(proxy_mode) == "'none'" && ! -e $proxy_journal ]]
 /usr/bin/python3 - "$port" <<'PY'
 import socket, sys
@@ -420,10 +420,17 @@ xdotool key Escape
 # mode. Reload is explicit and obtains the external choice from the runtime.
 printf '%s\n' '{"ipv6":false,"mode":"rule"}' > "$settings"
 menu_click 保存直连
-expect_menu '设置版本冲突' '已连接 / 仅本地端口 / global'
+expect_menu '设置版本冲突' '已连接 / 仅本地端口 / 全局'
 jq -e '. == {"ipv6":false,"mode":"rule"}' "$settings" >/dev/null
 menu_click 重新读取
-expect_menu '已保存 / rule' '已连接 / 仅本地端口 / rule'
+expect_menu '已保存 / 规则' '已连接 / 仅本地端口 / 规则'
+# Exercise the third display name too, without changing the persisted vocabulary.
+menu_click 保存直连
+expect_menu '已保存 / 直连' '已连接 / 仅本地端口 / 直连'
+jq -e '. == {"ipv6":false,"mode":"direct"}' "$settings" >/dev/null
+menu_click 保存规则
+expect_menu '已保存 / 规则' '已连接 / 仅本地端口 / 规则'
+jq -e '. == {"ipv6":false,"mode":"rule"}' "$settings" >/dev/null
 echo 'Tray route, disconnect cancellation, dark restart, listener retry and mode conflict recovery passed.'
 
 # Managed profile: both editor entries must show a file replaced outside the

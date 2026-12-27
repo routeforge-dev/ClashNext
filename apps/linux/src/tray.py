@@ -59,11 +59,10 @@ style.load_from_data(b'''
 #quick.dark { background: #15161c; color: #ecedef; }
 #quick viewport, #quick scrolledwindow { background: transparent; color: inherit; }
 #quick label { color: inherit; }
-#quick #command, #quick .rate { background: #33353d; color: #ecedef; font-weight: bold; }
+#quick #command, #quick .rate { background: #33353d; color: #ecedef; }
 #quick.dark #command, #quick.dark .rate { background-color: #2c2f3b; }
 #quick #command { padding: 10px 14px; }
-#quick .heading, #quick .figure { font-family: Saira, HYTangMeiRen, "HYTangMeiRen 55W", "Noto Sans CJK SC", sans-serif; }
-#quick .heading { font-weight: bold; letter-spacing: 1px; color: #006c71; }
+#quick .heading { color: #006c71; }
 #quick.dark .heading { color: #56d5d8; }
 #quick #command .heading { color: #ecedef; }
 #quick .heading.policy { color: #2256ae; }
@@ -77,10 +76,11 @@ style.load_from_data(b'''
 #quick .rate { border: 1px solid #cfd0d4; border-radius: 30px; padding: 6px 10px;
   background-image: repeating-linear-gradient(135deg, transparent 0px, transparent 5px, rgba(236,237,239,0.1) 5px, rgba(236,237,239,0.1) 6px);
   background-position: right; background-size: 28% 100%; background-repeat: no-repeat; }
-#quick .figure { font-size: 1.22em; font-weight: 800; }
+#quick .figure { font-size: 1.22em; }
+#quick .figure.measured { font-family: Saira, sans-serif; font-weight: 800; }
 #quick separator { background: #cfccc0; min-height: 1px; }
 #quick.dark separator { background: #3a3e4c; }
-#quick button { background: #fafafa; color: #191b21; border: 1px solid #cfccc0; font-weight: bold;
+#quick button { background: #fafafa; color: #191b21; border: 1px solid #cfccc0; font-weight: normal;
   padding: 2px 7px; min-height: 36px; border-radius: 24px; box-shadow: none; text-shadow: none; transition: none; }
 #quick.dark button { border-color: #3a3e4c; }
 #quick button.segment { border-radius: 0; background: #f6f5f0; color: #1e2027; border-color: #1e2027; }
@@ -134,12 +134,30 @@ def set_text(label, text):
         label.set_text(text)
 
 
+def set_markup(label, markup):
+    if label.get_label() != markup:
+        label.set_markup(markup)
+        label.get_accessible().set_name(label.get_text())
+
+
+def heading(parent, english, title='', expand=False):
+    label = reading(parent, kind='heading', expand=expand)
+    set_markup(label, f'<span font_family="Saira" weight="800" letter_spacing="1024">// {english}</span>'
+               + ('   ' + title if title else ''))
+    return label
+
+
+def quantity(value):
+    return f'<span font_family="Saira" weight="800">{GLib.markup_escape_text(value)}</span>'
+
+
 def set_label(widget, text):
     if widget.get_label() != text:
         widget.set_label(text)
 
 
 modes = [('规则', 'rule'), ('全局', 'global'), ('直连', 'direct')]
+mode_names = {key: label for label, key in modes}
 choices = [('仅本地端口', 'local-port'), ('系统代理', 'system-proxy'), ('增强模式', 'tun')]
 save_modes = [('保存' + label, 'save-' + key) for label, key in modes]
 mode_actions = [('跟随订阅', 'save-inherit'), ('重新读取', 'reload-mode'), ('撤销', 'undo-mode')]
@@ -192,7 +210,7 @@ header = add(body, Gtk.Box(spacing=8))
 header.set_name('command')
 panel.set_icon_from_file(icon_name)
 add(header, Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(icon_name, 32, 32, True)))
-reading(header, '// CLASHNEXT', 'heading', True)
+heading(header, 'CLASHNEXT', expand=True)
 state = reading(header, '等待运行状态')
 state.get_accessible().set_role(Atk.Role.STATUSBAR)
 scroll = add(body, Gtk.ScrolledWindow(), True)
@@ -222,7 +240,9 @@ day_values = [reading(day_row, expand=True) for _ in rates]
 mark(day_values[0], 'upload')
 mark(day_values[1], 'download')
 add(controls, Gtk.Separator())
-routing = reading(controls, '// ROUTING   路由模式', 'heading')
+routing_head = add(controls, Gtk.Box(spacing=6))
+mark(heading(routing_head, 'ROUTING'), 'policy')
+routing = reading(routing_head, '路由模式', 'heading', True)
 mark(routing, 'policy')
 buttons(controls, modes, True).get_accessible().set_name('路由模式')
 save_row = buttons(controls, save_modes)
@@ -231,14 +251,14 @@ mode_status = reading(controls, kind='note')
 mode_status.get_accessible().set_role(Atk.Role.STATUSBAR)
 add(controls, Gtk.Separator())
 policy_head = add(controls, Gtk.Box(spacing=6))
-mark(reading(policy_head, '// POLICY   当前选择', 'heading', True), 'policy')
+mark(heading(policy_head, 'POLICY', '当前选择', True), 'policy')
 buttons(policy_head, [('查看策略', 'POLICIES')])
 policies = [reading(controls) for _ in range(3)]
 for label in policies:
     label.set_ellipsize(Pango.EllipsizeMode.END)
     label.set_lines(1)
 add(controls, Gtk.Separator())
-reading(controls, '// TAKEOVER   接管方式', 'heading')
+heading(controls, 'TAKEOVER', '接管方式')
 buttons(controls, choices, True).get_accessible().set_name('接管方式')
 scope_note = reading(controls, kind='note')
 takeover_note = reading(controls)
@@ -332,28 +352,31 @@ def update_pages(routes):
     pages.show_all()
 
 
-def series(label, color, text):
+def series(label, color, text, value=None):
     markup = f'<span foreground="{color}">■</span>  ' + GLib.markup_escape_text(text)
+    if value is not None:
+        markup += ' ' + quantity(value)
     if label.get_label() != markup:
         label.set_markup(markup)
-        label.get_accessible().set_name(text)
+        label.get_accessible().set_name(text if value is None else f'{text} {value}')
 
 
 def update_readings(data, palette):
     for label, key in zip(rates, ('up', 'down')):
+        mark(label, 'measured', data[key] is not None)
         set_text(label, data[key] + '/s' if data[key] is not None else '未采样')
     set_label(flow_status, f'↑ {rates[0].get_text()}   ↓ {rates[1].get_text()}')
     day = data['daily']
     day_row.set_visible(day is not None)
     share.set_visible(day is not None and day['share'] is not None)
     if day:
-        set_text(day_label, day['window'] + '   │   ' + day['total'])
+        set_markup(day_label, GLib.markup_escape_text(day['window']) + '   │   ' + quantity(day['total']))
         if day['share'] is not None:
             share.set_fraction(day['share'])
-        series(day_values[0], palette[3], '上传 ' + day['up'])
-        series(day_values[1], palette[0], '下载 ' + day['down'])
+        series(day_values[0], palette[3], '上传', day['up'])
+        series(day_values[1], palette[0], '下载', day['down'])
     else:
-        set_text(day_label, '今日流量未采样')
+        set_markup(day_label, '今日流量未采样')
     for i, label in enumerate(policies):
         if i < len(data['choices']):
             slot, group, selected = data['choices'][i]
@@ -374,7 +397,7 @@ verbs = {'未连接': '连接', '已连接': '断开连接', '连接失败': '�
 scopes = {
     '仅本地端口': '仅手动填写监听地址的应用经过 ClashNext。',
     '系统代理': '仅接管遵守系统代理设置的应用。断开时恢复原设置。',
-    '增强模式': '当前用户的 IPv4、IPv6 和直发 DNS；不含系统服务代查。',
+    '增强模式': '增强模式（TUN）接管当前用户的 IPv4、IPv6 和直发 DNS；不含系统服务代查。',
     '系统代理未确认': '请检查桌面设置，选择仅本地端口重试恢复。',
     '等待增强模式回读': '尚未确认接管。选择仅本地端口可取消。',
     '未接管': '本地端口未在监听，当前未接管。',
@@ -391,7 +414,7 @@ def expired():
     expiry = None
     set_text(state, '状态未确认')
     mark(state, 'alert')
-    set_text(connection, '正在等待主窗口回读。下方为上次读数。')
+    set_markup(connection, '正在等待主窗口回读。下方为上次读数。')
     controls.set_sensitive(False)
     set_label(status, 'ClashNext / 等待主窗口回读')
     for entry in (flow_status, takeover_status, saved_status, service_status):
@@ -413,17 +436,22 @@ def update(data):
     name, scope = data['state'], data['scope']
     set_text(state, name + '  │  ' + scope)
     mark(state, 'alert', name == '连接失败' or scope == '系统代理未确认')
-    set_text(connection, data['listener'])
-    set_label(status, 'ClashNext / ' + name + ' / ' + scope + ' / ' + data['mode'])
+    address, sep, note = data['listener'].partition(' · ')
+    if sep and ':' in address:
+        set_markup(connection, '<span font_family="monospace">' + GLib.markup_escape_text(address) + '</span>'
+                   + sep + GLib.markup_escape_text(note))
+    else:
+        set_markup(connection, GLib.markup_escape_text(data['listener']))
+    set_label(status, 'ClashNext / ' + name + ' / ' + scope + ' / ' + mode_names[data['mode']])
     set_label(service_status, 'systemd / ' + data['service'])
     start.set_sensitive(data['can_start_service'])
     stop.set_sensitive(data['can_stop_service'])
     update_pages(data['pages'])
     update_readings(data['readings'], colors[data['dark']])
     action = '临时切换' if tun_session else '保存并应用'
-    set_text(routing, '// ROUTING   路由模式 / ' + action)
+    set_text(routing, '路由模式 / ' + action)
     save_row.set_visible(tun_session)
-    summary = '已保存 / ' + data['saved_mode']
+    summary = '已保存 / ' + mode_names.get(data['saved_mode'], data['saved_mode'])
     if data['mode_note']:
         summary += '   ' + data['mode_note']
     set_text(mode_status, summary)

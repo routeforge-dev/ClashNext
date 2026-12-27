@@ -8,7 +8,7 @@ const ROUTES: [(&str, &str, usize); 3] = [
     ("proxy", "代理", 1), ("direct", "直连", 6), ("tailnet", "Tailnet", 4),
 ];
 const RESULTS: [(&str, &str, usize); 6] = [
-    ("fake_ip", "Fake IP", 1), ("cache", "缓存", 0), ("upstream", "上游", 6),
+    ("fake_ip", "Fake-IP", 1), ("cache", "缓存", 0), ("upstream", "上游", 6),
     ("local", "本地", series::STEEL), ("blocked", "规则拦截", 7), ("failed", "失败", 2),
 ];
 
@@ -45,8 +45,8 @@ impl Matrix {
                 route = route.push(swatch(slot)).push(title(label, 14));
             } else { route = route.push(title("合计", 14)); }
             let mut line = row![route].align_y(Center).spacing(8);
-            for &n in values { line = line.push(text(count(n)).size(14).width(Length::Fill)); }
-            table = table.push(record(line.push(title(count(sum(*values)), 14).width(Length::Fill))));
+            for &n in values { line = line.push(display(count(n), 14).width(Length::Fill)); }
+            table = table.push(record(line.push(display(count(sum(*values)), 14).width(Length::Fill))));
         }
         panel(table.push(caption("“—” 表示不适用，0 表示没有查询。本地包括 Hosts 等静态解析，不计为缓存。")))
     }
@@ -62,10 +62,10 @@ impl Matrix {
             let share = amount as f32 / self.total as f32;
             if ring { slices.push(Segment { slot, share, unknown: false, label, amount }); }
             list = list.push(row![swatch(slot), text(label).size(13).width(Length::Fill),
-                display(amount.to_string(), 13), caption(format!("{:.1}%", share * 100.0))].align_y(Center).spacing(8));
+                display(amount.to_string(), 13), display(format!("{:.1}%", share * 100.0), 13)].align_y(Center).spacing(8));
         }
         if ring {
-            let idle = Readout { label: "DNS 查询", value: format!("{} 次", self.total), note: "今日".into() };
+            let idle = Readout { label: "DNS 查询次数", value: self.total.to_string(), note: "今日".into() };
             body = body.push(row![dial(slices, 150.0, idle, true), list].spacing(12).align_y(Center));
         } else { body = body.push(list); }
         body
