@@ -13,7 +13,7 @@
       <Button Grid.Column="2" x:Name="DismissButton" Content="×" Style="{StaticResource DockAction}" FontSize="20" MinWidth="36" AutomationProperties.Name="收起快捷控制" ToolTipService.ToolTip="收起 (Esc)" Click="Dismiss"/>
     </Grid>
     <ScrollViewer x:Name="QuickScroll" Grid.Row="1" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="快捷控制">
-      <StackPanel Padding="14,10,16,12" Spacing="8">
+      <StackPanel x:Name="QuickContent" Padding="14,10,16,12" Spacing="8">
         <Grid ColumnSpacing="8">
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
           <Border Style="{StaticResource RatePill}" MinWidth="0" Padding="12,5" BorderBrush="{ThemeResource CommandInkBrush}">

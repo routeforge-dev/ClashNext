@@ -56,10 +56,14 @@ public sealed partial class TrayWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
         owner.PaintTray();
         AppWindow.Show(); Activate();
-        // The flyout is reused. A focused item low in the list can scroll it
-        // back down on activation. Reset only on open, never on a live repaint.
+        // Activation can queue a bring-into-view for the previously focused
+        // member. Request the content origin on the same layout queue, after
+        // moving focus out of the list. Live repaints never move focus.
         DismissButton.Focus(FocusState.Programmatic);
-        QuickScroll.ChangeView(null, 0, null, true);
+        QuickContent.StartBringIntoView(new BringIntoViewOptions {
+            TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1),
+            VerticalAlignmentRatio = 0, AnimationDesired = false
+        });
     }
 
     internal void Connection(string phase, string profile, string reading, string integration, object action, bool enabled)
