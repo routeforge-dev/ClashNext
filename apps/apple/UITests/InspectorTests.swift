@@ -572,9 +572,13 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(app.buttons["local-ca-create"].exists)
         try tapEnabled("local-ca-test-refresh", in: app)
         try tapEnabled("local-ca-create", in: app)
+        let create = app.buttons["local-ca-confirm-create"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
         try tapEnabled("local-ca-cancel", in: app)
-        XCTAssertFalse(app.buttons["local-ca-confirm-create"].exists)
+        XCTAssertTrue(create.waitForNonExistence(timeout: 5))
         try tapEnabled("local-ca-test-refresh", in: app)
+        XCTAssertTrue(app.staticTexts["尚未创建本机证书。"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["local-ca-fingerprint"].firstMatch.exists)
         try tapEnabled("local-ca-create", in: app)
         try tapEnabled("local-ca-confirm-create", in: app)
         let fingerprint = app.staticTexts["local-ca-fingerprint"].firstMatch
