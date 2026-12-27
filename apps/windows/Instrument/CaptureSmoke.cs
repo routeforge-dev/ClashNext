@@ -831,7 +831,8 @@ public sealed partial class MainWindow
                     DnsUpstream.Text != value) throw new InvalidDataException("Protocol preview lost the labels or changed the source");
                 Surface.UpdateLayout();
                 OverridePanel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
-                await Capture(OverridePanel, "override-protocols", theme, commit, output);
+                await Capture(OverridePanel, "override-protocols", theme, commit, output, ready: OverrideButtonsPainted);
+                Console.WriteLine($"cut-buttons/{theme}: primary and secondary lower edges and diagonal verified");
             }
             await CommitDns(DnsKey, DnsUpstream.Text);
             LoadDns();
@@ -1694,6 +1695,29 @@ public sealed partial class MainWindow
             await Task.Delay(1100, token);
             await Refresh();
         }
+    }
+
+    private bool OverrideButtonsPainted(RenderTargetBitmap frame, byte[] pixels)
+    {
+        double scale = OverridePanel.XamlRoot.RasterizationScale;
+        bool Painted(Button button)
+        {
+            var origin = button.TransformToVisual(OverridePanel).TransformPoint(default);
+            var fill = ((Microsoft.UI.Xaml.Media.SolidColorBrush)button.Background).Color;
+            bool Filled(double x, double y)
+            {
+                int col = (int)Math.Floor((origin.X + x) * scale);
+                int row = (int)Math.Floor((origin.Y + y) * scale);
+                if (col < 0 || row < 0 || col >= frame.PixelWidth || row >= frame.PixelHeight) return false;
+                int i = 4 * (row * frame.PixelWidth + col);
+                return pixels[i] == fill.B && pixels[i + 1] == fill.G && pixels[i + 2] == fill.R && pixels[i + 3] == 255;
+            }
+            // Both sides of the seam, the bottom edge, and both sides of the diagonal.
+            double w = button.ActualWidth, h = button.ActualHeight;
+            return Filled(8, h - 7.5) && Filled(8, h - 5.5) && Filled(8, h - 1.5) &&
+                Filled(w - 2.5, h - 5.5) && !Filled(w - 1.5, h - 1.5);
+        }
+        return Painted(DnsSave) && Painted(LocalPreview);
     }
 
     private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory,
