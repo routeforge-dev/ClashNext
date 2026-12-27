@@ -73,7 +73,7 @@ import org.json.JSONObject
                             if (review.readOnly) {
                                 Text("仅供对照。请保留本地修改，核对远端差异后再手动编辑，不能强制覆盖。")
                             } else {
-                                Text("下次连接 / ${if (session.local) "本地端口" else "增强模式"} / ${modeTitle(review.mode)}")
+                                Text("下次连接 / ${takeoverTitle(session.local)} / ${modeTitle(review.mode)}")
                                 if (review.mode == "direct") Text("此模式会直连，请确认符合预期。")
                                 Reading(when {
                                     undo -> "仅恢复本次会话的离线配置，不修改远端、同步基线或托管文件。下次同步会识别为本地修改。"

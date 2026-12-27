@@ -26,7 +26,7 @@ internal data class ConnectionStatus(
         Phase.Live -> "断开"
         Phase.Stopping -> "断开中"
     }
-    val policy: String get() = "${scope ?: "出站模式"} · ${modeTitle(mode)}"
+    val policy: String get() = "${scope ?: "路由模式"} · ${modeTitle(mode)}"
     val summary: String get() = when {
         phase != Phase.Live -> label
         modeNotice != null -> "$modeNotice · ${modeTitle(mode)}"
@@ -44,8 +44,8 @@ internal data class ConnectionStatus(
 internal fun connectionStatus(state: VpnState): ConnectionStatus {
     val takeover = if (state.phase == Phase.Live) state.snapshot?.optJSONObject("takeover") else null
     val scope = when {
-        takeover?.opt("tun_active") == true -> "增强模式"
-        takeover?.opt("proxy_listening") == true -> "本地端口"
+        takeover?.opt("tun_active") == true -> ENHANCED_TITLE
+        takeover?.opt("proxy_listening") == true -> LOCAL_PORT_TITLE
         else -> null
     }
     val label = when (state.phase) {

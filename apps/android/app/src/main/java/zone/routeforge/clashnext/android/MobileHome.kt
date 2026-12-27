@@ -342,6 +342,7 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
     val profile = Tunnel.session?.profile ?: inspector.profile
     val local = Tunnel.session?.local ?: inspector.localOnly
     val status = connectionStatus(vpn)
+    val takeoverLabel = status.scope ?: takeoverTitle(local)
     var choose by remember { mutableStateOf(false) }
     var legend by rememberSaveable(vpn.sessionId) { mutableStateOf(false) }
     var policy by remember(vpn.sessionId, legend, daily?.date) { mutableStateOf<String?>(null) }
@@ -370,7 +371,7 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
                 Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "切换接管方式") { choose = true }
                     .clearAndSetSemantics {
                         val phase = if (local) vpn.phase.label.replace("VPN", "本地端口") else vpn.phase.label
-                        contentDescription = "$phase / ${status.label} / ${if (local) "仅本地端口" else "增强模式"}"
+                        contentDescription = "$phase / ${status.label} / $takeoverLabel"
                         liveRegion = LiveRegionMode.Polite
                     }, verticalArrangement = Arrangement.Center) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -381,7 +382,7 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
                             val stroke = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())))
                             onDrawBehind { drawRect(ink, style = stroke) }
                         }
-                        Text(if (local) "仅本地端口" else "增强模式", frame.padding(horizontal = 5.dp, vertical = 2.dp),
+                        Text(takeoverLabel, frame.padding(horizontal = 5.dp, vertical = 2.dp),
                             color = ink, fontSize = 11.sp, lineHeight = 15.sp)
                     }
                 }

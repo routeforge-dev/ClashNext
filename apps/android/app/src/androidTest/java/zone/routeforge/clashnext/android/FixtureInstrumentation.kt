@@ -980,7 +980,7 @@ class FixtureInstrumentation : Instrumentation() {
                     val rejected = Tunnel.state.value
                     check(rejected.note == "路由模式切换未生效，仍在使用原模式。" && rejected.liveMode == "rule")
                     val status = connectionStatus(rejected)
-                    check(status.scope == (if (local) "本地端口" else "增强模式"))
+                    check(status.scope == (if (local) "仅本地端口" else "增强模式"))
                     check(status.summary == "切换失败 · 规则" && status.action == "断开")
                     check(status.tileState == Tile.STATE_ACTIVE)
                     checkConnectionWidget(rejected)
@@ -1900,7 +1900,8 @@ class FixtureInstrumentation : Instrumentation() {
                 org.json.JSONObject("""{"exit_ip":"203.0.113.9","observed_unix_ms":1}"""))
             liveSnapshot.getJSONObject("nodes").getJSONObject("n1").getJSONObject("exit_observation").put("exit_ip", "203.0.113.10")
             val local = widgetReading(VpnState(Phase.Live, liveSnapshot))
-            check(local.status.scope == "本地端口" && local.status.mode == "rule" && local.exit == "IPv4")
+            check(local.status.policy == "仅本地端口 · 规则" && local.status.mode == "rule" && local.exit == "IPv4")
+            check(local.status.description == "已连接，仅本地端口 · 规则")
             check(local.up == 0L && local.down == 1500L)
             val observed = liveSnapshot.getJSONArray("connections").getJSONObject(0).getJSONObject("exit_observation")
             observed.put("country_code", "JP")

@@ -1029,7 +1029,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     var pending by remember(inspector.localOnly, vpn.sessionId) { mutableStateOf<Boolean?>(null) }
     val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Offline || vpn.phase == Phase.Live)
     val local = pending ?: inspector.localOnly
-    Segments(listOf("增强模式", "仅本地端口"), if (local) 1 else 0, enabled) { index ->
+    Segments(listOf(ENHANCED_TITLE, LOCAL_PORT_TITLE), if (local) 1 else 0, enabled) { index ->
         pending = (index == 1).takeIf { it != inspector.localOnly || inspector.takeoverFeedback.isNotEmpty() }
     }
     Reading(if (local) "范围：仅本机代理端口，限前台运行。" else "范围：经系统授权的 VPN 流量。")

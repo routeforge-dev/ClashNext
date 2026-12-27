@@ -317,7 +317,7 @@ private struct DesktopDock: View {
                     }
                 } label: { Image(systemName: "square.and.arrow.down").padding(6) }
                 .accessibilityLabel("保存路由模式").accessibilityIdentifier("save-routing-mode")
-            }.fixedSize().disabled(!store.canEditMode).accessibilityLabel("临时切换出站模式")
+            }.fixedSize().disabled(!store.canEditMode).accessibilityLabel("路由模式")
             if width >= 640 && width <= 1100 { Spacer(minLength: 0) }
             HStack(spacing: 4) {
                 if width > 1100 { legend("TOOLS", "工具") }
