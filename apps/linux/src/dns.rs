@@ -19,6 +19,14 @@ const CONFLICT: &str = "设置版本冲突，未保存。请重新读取设置�
 const LOSSY: &str = "此配置格式无法无损套用本机设置，未保存。请改用 Clash YAML 配置，或直接编辑源文件。";
 const LIMIT: u64 = SETTINGS_LIMIT as u64;
 
+pub(crate) const LOG_LEVELS: &[(&str, &str)] = &[
+    ("静默", "silent"), ("错误", "error"), ("警告", "warning"), ("信息", "info"), ("调试", "debug"),
+];
+
+pub(crate) fn log_level_label(value: &str) -> &'static str {
+    LOG_LEVELS.iter().find_map(|&(label, key)| (value == key).then_some(label)).unwrap_or("其他级别")
+}
+
 // Share the profile resolver with the window's runtime. Do not bind a DNS listener.
 fn resolver(ir: &IrProfile) -> Result<Option<SharedDns>, &'static str> {
     ir.dns.enable.then(|| SharedDns::from_config(&ir.dns)).transpose().map_err(|_| INVALID)
@@ -274,17 +282,16 @@ impl Settings {
         let summary = format!("合成配置 / DNS {} / AAAA {} / 节点 IPv6 {} / 单标签排除 {} / {}",
             flag(dns.enable), flag(dns.ipv6), flag(ir.ipv6), flag(dns.exclude_simple_hostnames),
             if dns.fake_ip_enabled { "Fake-IP" } else { "Redir-Host" });
-        // The dashboard only gets counts for private maps and server lists.
+        // Preview and reopened rows share display values, not the editable source strings.
+        let mut protocols = ir.sniffer.protocols.join(" + ");
+        protocols.make_ascii_uppercase();
         let count = |n: usize| format!("{n} 条");
         let readback = Arc::new(std::collections::HashMap::from([
             ("mixed-port", ir.mixed_port.to_string()),
             ("allow-lan", if ir.allow_lan { LAN_BLOCKED } else { "仅本机" }.into()),
-            ("log-level", match ir.log_level.as_str() {
-                "silent" | "error" | "warning" | "info" | "debug" => ir.log_level.clone(),
-                _ => "其他".into(),
-            }),
+            ("log-level", log_level_label(&ir.log_level).into()),
             ("sniffer.enable", flag(ir.sniffer.enable).into()),
-            ("sniffer.protocols", ir.sniffer.protocols.join(" + ")),
+            ("sniffer.protocols", protocols),
             ("sniffer.skip-domain", count(ir.sniffer.skip_domain.len())),
             ("tun.mtu", ir.tun.mtu.to_string()),
             ("tun.auto-route", flag(ir.tun.auto_route).into()),
@@ -597,7 +604,8 @@ mod tests {
         std::fs::write(&path, br#"{"mixed-port":8181,"log-level":"error"}"#).unwrap();
         let refreshed = old.read_dns(&path, "clash", profile::DEFAULT).unwrap();
         assert_eq!(refreshed.config.port, 8181);
-        assert_eq!(refreshed.config.readback["log-level"], "error");
+        assert_eq!(refreshed.config.readback["log-level"], "错误");
+        assert_eq!(refreshed.settings.editor_text("log-level"), "error");
         std::fs::write(&path, br#"{"mode":"direct","mixed-port":8181}"#).unwrap();
         assert!(old.read_dns(&path, "clash", profile::DEFAULT).is_err());
         let duplicate = br#"{"hosts":{"test":"192.0.2.4","test":"192.0.2.5"}}"#;
@@ -613,7 +621,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         let old = json!({"mode":"direct", "ipv6":false, "dns.ipv6":false});
         std::fs::write(&path, old.to_string()).unwrap();
-        let source = b"mixed-port: 8123\nlog-level: warning\ntun: {mtu: 1600}\nsniffer: {enable: false, skip-domain: [private.test]}\nrules: ['MATCH,REJECT']\n";
+        let source = b"mixed-port: 8123\nlog-level: warning\ntun: {mtu: 1600}\nsniffer: {enable: false, protocols: [tls, http], skip-domain: [private.test]}\nrules: ['MATCH,REJECT']\n";
         let mut saved = Settings::read(&path).unwrap();
         let edits = [("mixed-port", "65535"), ("log-level", "silent"), ("sniffer.enable", "true"),
             ("sniffer.protocols", r#"["http"]"#), ("sniffer.skip-domain", "[]"), ("tun.mtu", "9000"),
@@ -629,6 +637,8 @@ mod tests {
         }
         let (config, runtime) = saved.preview("clash", source, &BTreeMap::new()).unwrap();
         assert_eq!((config.port, config.mtu), (65535, Some(9000)));
+        assert_eq!(config.readback["log-level"], "静默");
+        assert_eq!(config.readback["sniffer.protocols"], "HTTP");
         let sniffer = runtime.sniffer_config();
         assert!(sniffer.enable && sniffer.skip_domain.is_empty());
         assert_eq!(sniffer.protocols, ["http"]);
@@ -647,6 +657,8 @@ mod tests {
         let (config, runtime) = saved.preview("clash", source, &BTreeMap::new()).unwrap();
         assert_eq!((config.port, config.mtu), (8123, None));
         assert_eq!(config.readback["tun.mtu"], "1600");
+        assert_eq!(config.readback["log-level"], "警告");
+        assert_eq!(config.readback["sniffer.protocols"], "TLS + HTTP");
         assert_eq!(runtime.sniffer_config().skip_domain, ["private.test"]);
         assert!(!format!("{:?}", config.readback).contains("private.test"));
     }

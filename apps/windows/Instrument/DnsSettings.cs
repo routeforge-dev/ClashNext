@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using ClashNext.Windows;
@@ -41,7 +42,8 @@ public sealed partial class MainWindow
             "mixed-port" or "tun.mtu" => effective[key]?.GetValue<int>().ToString() ?? "未指定",
             "log-level" => Array.Find(LogLevels, level => level.Key == (string?)effective[key])?.Label ?? "其他级别",
             "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => Label(key),
-            "sniffer.protocols" or "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
+            "sniffer.protocols" => string.Join(" + ", effective[key]!.AsArray().Select(ProtocolLabel)),
+            "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
             _ => summary
         };
         return new(composed.Revision, summary, preview, requiresLan, composed.TunBlock);
@@ -49,6 +51,7 @@ public sealed partial class MainWindow
 
     private string dnsBaseline = "";
     private string DnsKey => (string)((ComboBoxItem)DnsField.SelectedItem).Tag;
+    private string DnsTitle => (string)((ComboBoxItem)DnsField.SelectedItem).Content;
     private bool DnsDirty => dnsReady && DnsUpstream.Text != dnsBaseline;
     private string? DraftValue => DnsKey == "allow-lan" && DnsUpstream.Text == "" ? null : DnsUpstream.Text;
 
@@ -99,7 +102,7 @@ public sealed partial class MainWindow
         string? current = dns.Read(key);
         string source = dnsUnreadable ? "无法读取" : !dns.Contains(key) ? "跟随订阅" :
             current == null ? "本机覆写，已隐藏私密地址。保存将替换整项。" : "本机覆写";
-        DnsOrigin.Text = key == "allow-lan" ? $"局域网访问 │ {source}" : $"{key} │ {source}";
+        DnsOrigin.Text = $"{DnsTitle} │ {source}";
         var (hint, example) = key switch
         {
             "hosts" => ("域名与 IP 或别名的 JSON 映射，域名不能重复。", "{\"local.test\":\"192.0.2.1\"}"),
@@ -112,7 +115,7 @@ public sealed partial class MainWindow
             "allow-lan" => ("选择“仅本机”后，只有这台电脑能使用代理。若跟随要求开放局域网访问的订阅，内核将无法启动。", ""),
             "log-level" => ("合成配置中的日志级别，不改变 Windows 事件日志。", ""),
             "sniffer.enable" => ("合成配置中的嗅探开关，不开启系统接管。", ""),
-            "sniffer.protocols" => ("tls、http 至少选一项，用英文逗号分隔。", "tls, http"),
+            "sniffer.protocols" => ("至少指定一种协议（TLS、HTTP）。按配置原文输入小写名称，用英文逗号分隔。", "tls, http"),
             "sniffer.skip-domain" => ("每行一个域名，最多 128 项，每项最多 255 字节。[] 表示空列表。", "example.org"),
             "tun.mtu" => ("1280 至 9000。启用 Wintun 后应用并核对双栈 MTU；未在本机覆写时使用 1500。", "1500"),
             "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" =>
@@ -122,7 +125,8 @@ public sealed partial class MainWindow
         };
         DnsHint.Text = hint;
         DnsUpstream.PlaceholderText = example;
-        AutomationProperties.SetName(DnsUpstream, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
+        string fieldName = $"{DnsTitle}，{source}";
+        AutomationProperties.SetName(DnsUpstream, fieldName);
         AutomationProperties.SetHelpText(DnsUpstream, hint);
         Choice[]? choices = key switch
         {
@@ -133,7 +137,7 @@ public sealed partial class MainWindow
         };
         LocalChoice.Visibility = choices == null ? Visibility.Collapsed : Visibility.Visible;
         DnsUpstream.Visibility = choices == null ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(LocalChoice, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
+        AutomationProperties.SetName(LocalChoice, fieldName);
         AutomationProperties.SetHelpText(LocalChoice, hint);
         LocalChoice.ItemsSource = choices;
         dnsBaseline = current ?? "";
@@ -238,10 +242,9 @@ public sealed partial class MainWindow
             if (preview)
             {
                 var candidate = await ComposeDns(path, next.Encode(), key);
-                string label = key == "allow-lan" ? "局域网访问" : key;
                 string warning = candidate.RequiresLan && candidate.Preview != LanBlocked ? LanBlocked : "";
                 warning += candidate.TunBlock;
-                DnsNote.Text = dns.Matches(DnsFile) ? $"合成候选 · {label}：{candidate.Preview}。{warning}未写入或启动。" :
+                DnsNote.Text = dns.Matches(DnsFile) ? $"合成候选 · {DnsTitle}：{candidate.Preview}。{warning}未写入或启动。" :
                     "版本冲突：应用偏好已更改，请重新读取。";
                 return;
             }

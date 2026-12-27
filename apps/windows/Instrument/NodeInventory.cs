@@ -26,7 +26,7 @@ public sealed partial class MainWindow
 
     private static string ProtocolLabel(JsonNode? node) => ((string?)node) switch
     {
-        "tcp" => "TCP", "udp" => "UDP", "http" => "HTTP", "https" => "HTTPS", "ssh" => "SSH",
+        "tcp" => "TCP", "udp" => "UDP", "tls" => "TLS", "http" => "HTTP", "https" => "HTTPS", "ssh" => "SSH",
         "ss" => "SS", "ssr" => "SSR", "socks4" => "SOCKS4", "socks4a" => "SOCKS4a", "socks5" => "SOCKS5",
         "vmess" => "VMess", "vless" => "VLESS", "trojan" => "Trojan", "snell" => "Snell", "tuic" => "TUIC",
         "hysteria" => "Hysteria", "hysteria2" => "Hysteria2", "anytls" => "AnyTLS", "shadowtls" => "ShadowTLS",

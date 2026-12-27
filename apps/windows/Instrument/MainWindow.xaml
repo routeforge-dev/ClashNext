@@ -767,9 +767,9 @@
                 </ComboBox>
               </StackPanel>
             </Border>
-            <Border Style="{StaticResource Module}">
+            <Border x:Name="OverridePanel" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
-                <TextBlock Text="// LOCAL OVERRIDES" Style="{StaticResource Eyebrow}"/>
+                <TextBlock Text="// LOCAL OVERRIDES" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <TextBlock Text="端口、局域网访问、日志、嗅探、增强模式（TUN）与高级 DNS" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <ComboBox x:Name="DnsField" Header="本机覆写" CornerRadius="0" MinHeight="44" SelectedIndex="0"
                           AutomationProperties.Name="本机覆写" SelectionChanged="DnsFieldChanged">

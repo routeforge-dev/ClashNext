@@ -520,7 +520,7 @@ const RUNTIME_FIELDS: &[(&str, &str, &str)] = &[
 
 fn presets(key: &str) -> &'static [(&'static str, &'static str)] {
     match key {
-        "log-level" => &[("静默", "silent"), ("错误", "error"), ("警告", "warning"), ("信息", "info"), ("调试", "debug")],
+        "log-level" => dns::LOG_LEVELS,
         "sniffer.protocols" => &[("TLS", r#"["tls"]"#), ("HTTP", r#"["http"]"#), ("TLS + HTTP", r#"["tls","http"]"#)],
         "sniffer.enable" | "tun.auto-route" | "tun.auto-detect-interface" | "tun.strict-route" => &[("开启", "true"), ("关闭", "false")],
         _ => &[],
@@ -1719,7 +1719,7 @@ impl Dashboard {
                         let origin = if candidate.local(key).is_some() { "本机覆写" } else { "跟随订阅" };
                         let mut note = format!("预览 / {origin} / {}", config.readback[key]);
                         if key == "tun.mtu" {
-                            note.push_str(&format!(" / 下次启用 MTU {}", config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU)));
+                            note.push_str(&format!(" / 下次连接的 TUN MTU {}", config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU)));
                         }
                         if let Some(reason) = config.tun_blocker.filter(|_| key.starts_with("tun.")) {
                             note.push_str(" / ");
@@ -3325,7 +3325,7 @@ impl Dashboard {
                     let label = match option {
                         "true" => "开启", "false" => "关闭",
                         _ if field.kind == "mode" => mode_label(option),
-                        _ if field.kind == "level" => log_level_label(option),
+                        _ if field.kind == "level" => dns::log_level_label(option),
                         "fake-ip" => "Fake-IP", "redir-host" => "Redir-Host",
                         _ => option,
                     };
@@ -3633,7 +3633,7 @@ impl Dashboard {
         ];
         if runtime {
             let explicit = self.listener.explicit.map(|addr| format!(" / --listen 优先 {addr}")).unwrap_or_default();
-            body = body.push(caption(format!("实际监听：{}{explicit} / 下次增强模式 MTU {}",
+            body = body.push(caption(format!("实际监听：{}{explicit} / 下次连接的 TUN MTU {}",
                 self.listener_label(), self.config.mtu.unwrap_or(crate::tun_service::DEFAULT_MTU))))
                 .push(caption("日志级别仅合成。增强模式要求三项路由开关全部开启，缺省开启；关闭任一项不影响本地端口。"))
                 .push(caption(self.config.tun_blocker.unwrap_or("启用增强模式仍需本机确认和系统检查。")));
@@ -3651,7 +3651,6 @@ impl Dashboard {
                 row![action(format!("编辑 {name}"), Tone::Panel, idle.then_some(Message::DnsOpen(key)))]
             };
             let value = self.config.readback[key].as_str();
-            let value = if key == "log-level" { log_level_label(value) } else { value };
             let mut field = column![controls
                 .push(action("跟随订阅", Tone::Panel, (idle && local).then_some(Message::DnsChoice(key, None))))
                 .push(caption(format!("{origin} / {value}")).width(Length::Fill))
@@ -4130,10 +4129,6 @@ fn mode_label(key: &str) -> &str {
         "direct" => "直连",
         _ => key,
     }
-}
-
-fn log_level_label(value: &str) -> &str {
-    presets("log-level").iter().find_map(|&(label, key)| (value == key).then_some(label)).unwrap_or(value)
 }
 
 fn enabled(flag: bool) -> &'static str {
