@@ -34,7 +34,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, group_kind_label, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -295,7 +295,7 @@ mod imp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(MISSING);
         format!(
-            "[{}] {} hs={} probe={} EWMA={} ok/fail={} err={}",
+            "[{}] {} HS={} PROBE={} EWMA={} OK/FAIL={} ERR={}",
             series::protocol_label(&node.protocol), health, hs, probe, ewma, stability, err
         )
     }
@@ -660,7 +660,7 @@ mod imp {
                         if group.kind != "select" {
                             self.status_note = format!(
                                 "Group '{}' is automatic ({}); press Tab/← to pick a 'select' group",
-                                group.name, group.kind
+                                group.name, group_kind_label(&group.kind)
                             );
                             return CuiCommand::None;
                         }
@@ -777,7 +777,7 @@ mod imp {
                     .snapshot
                     .groups
                     .get(name)
-                    .map(|g| format!("{} -> {}", g.kind, g.now))
+                    .map(|g| format!("{} -> {}", group_kind_label(&g.kind), g.now))
                     .unwrap_or_else(|| MISSING.to_owned());
                 let label = format!("{mark}{number} {name} ({detail})");
                 let tone = if focused { Tone::Current } else { Tone::Body };
@@ -791,7 +791,7 @@ mod imp {
                 }
             }
             if groups.is_empty() && n > 0 {
-                rows.push(row(Tone::Body, "(no matching groups)", w));
+                rows.push(row(Tone::Body, "没有匹配的策略组", w));
             }
             rows
         }
@@ -814,14 +814,14 @@ mod imp {
             let exit = if node.is_some() { reading.region_label(mismatch) } else { MISSING.into() };
             let (detail, address) = if let Some(n) = node {
                 let address = match &reading.current {
-                    Some(current) => format!("{verified} │ exit={current}"),
+                    Some(current) => format!("{verified} │ 出口 {current}"),
                     None => verified.to_owned(),
                 };
                 (format_node_metrics(n), address)
             } else if let Some(g) = self.snapshot.groups.get(member) {
-                (format!("[group:{} -> {}]", g.kind, g.now), String::new())
+                (format!("[GROUP: {} -> {}]", group_kind_label(&g.kind), g.now), String::new())
             } else {
-                ("[builtin]".to_owned(), String::new())
+                ("[BUILTIN]".to_owned(), String::new())
             };
             let mut rows = Vec::new();
             let mut head = if w >= 72 {
@@ -899,7 +899,7 @@ mod imp {
                 rows.push(title);
             }
             if members.is_empty() && rows.len() < h {
-                rows.push(row(Tone::Body, "  (no matching candidates)", w));
+                rows.push(row(Tone::Body, "  没有匹配的成员", w));
                 return rows;
             }
             let stride = match w {
@@ -988,9 +988,9 @@ mod imp {
                 let prefix = if w < 32 {
                     "/ ".to_owned()
                 } else if self.focus == CuiFocus::Groups {
-                    format!("Search Groups {lock}> ")
+                    format!("筛选策略组 {lock}> ")
                 } else {
-                    format!("Search '{}' Nodes {lock}> ", truncate_to_cols(&self.selected_group_name, w / 4))
+                    format!("筛选「{}」成员 {lock}> ", truncate_to_cols(&self.selected_group_name, w / 4))
                 };
                 let available = w.saturating_sub(ratatui::text::Span::raw(prefix.as_str()).width() + 1);
                 let mut query = format!("{prefix}{}_", query_tail(self.active_query(), available));
@@ -1544,9 +1544,9 @@ mod imp {
 
             let rendered = model.render_lines(120, 24).join("\n");
             assert!(rendered.contains("[ACTIVE] s1-alpha"));
-            assert!(rendered.contains("hs=14ms probe=28ms EWMA=25ms ok/fail=12/0"));
+            assert!(rendered.contains("HS=14ms PROBE=28ms EWMA=25ms OK/FAIL=12/0"));
             assert!(rendered.contains("198.51.100.10 [SG] AS13335"));
-            assert!(rendered.contains("err=tls_handshake"));
+            assert!(rendered.contains("ERR=tls_handshake"));
             assert!(rendered.contains("203.0.113.88 [JP] AS2516"));
 
             // Trigger probe with 't' when query is empty
@@ -1648,7 +1648,7 @@ mod imp {
                 let s = lines.join("\n");
                 assert!(s.contains("出口不符 SG"));
                 assert!(s.contains(MISSING));
-                assert!(!s.contains("ok/fail=0/0"));
+                assert!(!s.contains("OK/FAIL=0/0"));
             }
             for (focus, marker) in [(CuiFocus::Candidates, "> [ACTIVE]"), (CuiFocus::Groups, ">*02 Main")] {
                 m.focus = focus;

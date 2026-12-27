@@ -544,6 +544,10 @@ rules:
                 assert non_tty.returncode != 0
                 assert expected_hint in non_tty.stderr, non_tty.stderr
 
+            groups = [cn, "groups", "--control", ctrl_addr]
+            plain_groups = subprocess.check_output(groups, timeout=TIMEOUT).decode().splitlines()
+            assert any(line.split()[:2] == ["Main", "select"] for line in plain_groups)
+            assert json.loads(subprocess.check_output([*groups, "--json"], timeout=TIMEOUT))["groups"]["Main"]["kind"] == "select"
             # No probes or connections yet. Compare real cells, not code point offsets.
             for colors, expected in [
                 ({"NO_COLOR": "1"}, "default"),
@@ -609,6 +613,7 @@ rules:
                             else:
                                 assert any(line.split() == ["Routing", "Mode:", "RULE"] for line in screen.display)
                                 label_cell(screen, "peak.corp.test (TCP)")
+                                label_cell(screen, "Main (SELECT) -> s1-alpha")
                                 label_cell(screen, "SOCKS5, 未采样")
                             if expected in ("e5df19", "d6d119"):
                                 capture(args[0] + "-" + expected, table, screen)
@@ -620,7 +625,7 @@ rules:
                     label_cell(screen, "模式 [RULE] │ 接管 仅本地端口")
                     if sys.platform == "linux":
                         wait_screen(empty, "F3/F4/F5 端口/系统/增强模式（TUN）")
-                    label_cell(screen, "No matching connection")
+                    label_cell(screen, "没有匹配的连接")
                     label_cell(screen, "节点 可用/总 未采样/2")
                     check_ink(screen, expected, {
                         "实时连接": "requests", "今日按策略": "policy", "路由说明": "trace",
@@ -642,14 +647,15 @@ rules:
                         capture("tui-empty-" + expected, empty, screen)
                     empty.send(b"5")
                     screen = wait_screen(empty, "DNS enabled:")
-                    check_ink(screen, expected, {"Runtime diagnostics": "diagnostics", "DNS enabled:": "dns"})
+                    check_ink(screen, expected, {"RUNTIME DIAGNOSTICS 运行诊断": "diagnostics", "DNS enabled:": "dns"})
                     empty.send(b"q")
                     assert empty.wait_exit() == 0
                 finally:
                     empty.close()
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
                 try:
-                    screen = wait_screen(cui_cancel, "[SOCKS5] 未采样 hs=", cols=114)
+                    screen = wait_screen(cui_cancel, "[SOCKS5] 未采样 HS=", cols=114)
+                    label_cell(screen, "Main (SELECT ->")
                     label_cell(screen, "[NODES]  │  RULE  │")
                     if sys.platform == "linux":
                         wait_screen(cui_cancel, "F3/F4/F5 端口/系统/增强模式（TUN）", cols=114)
@@ -768,8 +774,8 @@ rules:
                         wait_screen(tui_sess, "出口未确认")
                     tui_sess.send(b"v")
                     wait_screen(tui_sess, "实时连接")
-                    for key, marker in ((b"\t", "s2-bravo"), (b"4", "Active configuration"),
-                                        (b"5", "Runtime diagnostics"), (b"6", "Controller settings")):
+                    for key, marker in ((b"\t", "s2-bravo"), (b"4", "ACTIVE CONFIGURATION 当前配置"),
+                                        (b"5", "RUNTIME DIAGNOSTICS 运行诊断"), (b"6", "CONTROLLER SETTINGS 控制器设置")):
                         tui_sess.send(key)
                         wait_screen(tui_sess, marker)
                     tui_sess.send(b"4")
@@ -778,19 +784,21 @@ rules:
                     wait_screen(tui_sess, "No.0001 活动连接")
                     wait_screen(tui_sess, "peak.corp.test")
                     tui_sess.send(b"r")
-                    wait_screen(tui_sess, "filter=*")
+                    wait_screen(tui_sess, "筛选 全部")
                     tui_sess.send(b"3")
                     tui_sess.send(b"/peak\r")
-                    wait_screen(tui_sess, "filter='peak'")
-                    wait_screen(tui_sess, "Actual outbound: s1-alpha")
-                    wait_screen(tui_sess, "Selected node: s1-alpha")
+                    wait_screen(tui_sess, "筛选 「peak」")
+                    wait_screen(tui_sess, "实际出站: s1-alpha")
+                    wait_screen(tui_sess, "所选节点: s1-alpha")
                     wait_screen(tui_sess, "连接时出口: 出口未确认")
                     tui_sess.send(b"t")
                     wait_screen(tui_sess, "[OBSERVED live_runtime]")
-                    screen = wait_screen(tui_sess, "rule: matched idx=0 DOMAIN-SUFFIX -> Main")
-                    label_cell(screen, "net=TCP")
+                    screen = wait_screen(tui_sess, "最终动作: PROXY")
+                    label_cell(screen, "规则: matched  索引 0  DOMAIN-SUFFIX -> Main")
+                    label_cell(screen, "端口 443  TCP  ID 1")
+                    label_cell(screen, "DNS: domain_passthrough  IP 未采样")
+                    label_cell(screen, "策略组: Main (SELECT) ->")
                     label_cell(screen, "(SOCKS5)")
-                    label_cell(screen, "final: PROXY")
                     assert "Some(" not in "\n".join(screen.display)
                     capture("tui-trace", tui_sess, screen)
                     tui_sess.resize(64, 20)
@@ -798,15 +806,18 @@ rules:
                     wait_screen(tui_sess, "Loaded rules:", 64, 20)
                     wait_screen(tui_sess, "Routing mode: RULE", 64, 20)
                     tui_sess.send(b"3")
-                    wait_screen(tui_sess, "filter='peak'", 64, 20)
+                    wait_screen(tui_sess, "筛选 「peak」", 64, 20)
                     tui_sess.send(b"/q")
                     wait_screen(tui_sess, "peakq_", 64, 20)
                     tui_sess.send(("x" * 50 + "mno节点").encode("utf-8"))
-                    capture("tui-filter", tui_sess, wait_screen(tui_sess, "mno节点_", 64, 20))
+                    screen = wait_screen(tui_sess, "mno节点_", 64, 20)
+                    label_cell(screen, "筛选 「…")
+                    label_cell(screen, "mno节点|」")
+                    capture("tui-filter", tui_sess, screen)
                     tui_sess.send(b"\x1b")
-                    wait_screen(tui_sess, "filter='peak'", 64, 20)
+                    wait_screen(tui_sess, "筛选 「peak」", 64, 20)
                     tui_sess.send(b"t")
-                    wait_screen(tui_sess, "> // Route inspector", 64, 20)
+                    wait_screen(tui_sess, "> // ROUTE INSPECTOR 路由说明", 64, 20)
                     tui_sess.send(b"h")
                     wait_screen(tui_sess, "> // CONNECTIONS", 64, 20)
                     tui_sess.resize(120, 36)
