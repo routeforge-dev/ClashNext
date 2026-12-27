@@ -149,8 +149,18 @@ public sealed partial class MainWindow
 
     private void FitDial(double width, double height)
     {
-        double maximum = width > 940 ? 480 : 368;
-        ExitDial.MaxWidth = Math.Clamp(height - (width > 940 ? 196 : 256), 160, maximum);
+        if (width > 940)
+        {
+            ExitDial.MaxWidth = Math.Clamp(height - 196, 160, 480);
+            return;
+        }
+        // In a stacked hub the dial is square. Subtract the measured non-dial
+        // content in page coordinates so scrolling cannot change its size.
+        if (!HubCore.IsLoaded || HubCore.ActualHeight <= 0 || Grid.GetColumn(HubCore) != 0) return;
+        double top = HubCore.TransformToVisual(PageBody).TransformPoint(default).Y;
+        double controls = HubCore.ActualHeight - ExitDial.ActualHeight;
+        double diameter = Math.Clamp(Math.Floor(height - top - controls - Hub.RowSpacing), 144, 368);
+        if (ExitDial.MaxWidth != diameter) ExitDial.MaxWidth = diameter;
     }
 
     private void ArrangeHub(double width)
@@ -166,7 +176,6 @@ public sealed partial class MainWindow
         Grid.SetColumn(HubCore, banks ? 1 : 0);
         Grid.SetColumnSpan(HubCore, banks ? 1 : 3);
         HubCore.Margin = new Thickness(0, banks ? (roomy ? -58 : -36) : 0, 0, 0);
-        FitDial(width, Scroller.ActualHeight);
         Grid.SetRow(West, banks ? 0 : 1);
         Grid.SetRow(East, banks ? 0 : single ? 2 : 1);
         Grid.SetColumn(East, single ? 0 : 2);
@@ -200,6 +209,7 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(HubKey, banks ? 1 : 3);
         ProfileTrack.Width = TotalTrack.Width = banks ? GridLength.Auto : half;
         LegendTrack.Width = banks ? half : new GridLength(0);
+        FitDial(width, Scroller.ActualHeight);
     }
 
     private void ArrangeNavigation(bool vertical)
