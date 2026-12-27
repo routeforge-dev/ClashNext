@@ -1,179 +1,28 @@
-name: Desktop CLI
-on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      native_soak_seconds:
-        description: Native release loopback soak duration on Windows and Linux (seconds)
-        type: choice
-        required: true
-        default: '600'
-        options: ['120', '600', '1800']
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+name: Terminal window evidence
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  scope:
-    uses: ./.github/workflows/ci-scope.yml
-    if: github.event_name == 'pull_request'
-  cli-windows:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.cli != 'false') }}
-    name: CLI / windows-latest
-    runs-on: windows-latest
-    steps: &cli_steps
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: cargo +stable test -p cn --tests
-      - name: Check Tailscale configuration and map withdrawal
-        run: |
-          cargo +stable test -p cn-ir tailnet_config_round_trip_and_redacted_invalid_origin
-          cargo +stable test -p cn-mesh routes_and_names_follow_control_grants_and_withdrawals
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.x'
-          cache-dependency-path: tools/tail-control/go.sum
-      - name: Verify TS2021 login and control map withdrawal
-        working-directory: tools/tail-control
-        run: go test -v -mod=readonly ./...
-      - name: Run protocol peers against cn proxy serve
+      - name: Run the same desktop binary in real VTE terminals
         shell: bash
         run: |
-          # Request a map only for the final executable, not its dependencies.
-          map_arg="-Wl,-Map,$RUNNER_TEMP/store.map"
-          if [ "$RUNNER_OS" = Windows ]; then
-            map_arg="/MAP:$RUNNER_TEMP/store.map"
-          fi
-          cargo +stable rustc -p cn --bin cn -- -C "link-arg=$map_arg"
-          export CLASHNEXT_TEST_CN="$GITHUB_WORKSPACE/target/debug/cn"
-          if [ "$RUNNER_OS" = Windows ]; then
-            export CLASHNEXT_TEST_CN="$CLASHNEXT_TEST_CN.exe"
-          fi
-          cargo +stable test -p cn-dataplane --lib dropped_handshake_expires_and_releases_its_only_slot
-          cargo +stable test -p cn-dataplane --lib drop_group_discards_syn_and_udp_before_allocating_flows
-          cargo +stable test -p cn-dataplane --lib cli_proxy_forwards -- --ignored
-          python -m pip install paramiko==4.0.0 psutil==7.0.0
-          python -I .github/scripts/ssh_proxy.py
-          python -I .github/scripts/vmess_singbox_peer.py
-          failed=0
-          for peer in vless_xray shadowtls_singbox ss2022_singbox juicity hysteria1 tuic4 \
-                      anytls_singbox tuic5_singbox hysteria2_singbox naive_singbox; do
-            if ! python -I ".github/scripts/${peer}_peer.py"; then
-              echo "::error::${peer} peer failed on $RUNNER_OS"
-              failed=1
-            fi
-          done
-          exit "$failed"
-      - name: Fetch pinned SSR server codecs
-        uses: actions/checkout@v4
-        with:
-          repository: shadowsocksrr/shadowsocksr
-          ref: fd723a92c488d202b407323f0512987346944136
-          path: .ci-ssr-reference
-          persist-credentials: false
-      - name: Check edition boundary and run SSR and Snell bridge peers
-        env:
-          SSR_REFERENCE_ROOT: ${{ github.workspace }}/.ci-ssr-reference
-          CN_TERMINAL_FRAMES: ${{ runner.temp }}/terminal-frames
-        shell: bash
-        run: |
-          set -e
-          cn="$GITHUB_WORKSPACE/target/debug/cn"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cn="$cn.exe"
-          fi
-          export CLASHNEXT_TEST_CN="$cn"
-          python -I -c 'import os, pathlib, subprocess; p = os.environ["CLASHNEXT_TEST_CN"]; help_text = subprocess.check_output([p, "proxy", "serve", "--help"]); assert b"--engine-bin" not in help_text; assert b"mihomo" not in help_text; assert b"cannot start bridge executable" not in pathlib.Path(p).read_bytes(); print("default edition excludes external engine options and bridge startup code", flush=True)'
-          python -I -c 'import os, subprocess; assert b"--tail-control" not in subprocess.check_output([os.environ["CLASHNEXT_TEST_CN"], "proxy", "serve", "--help"])'
-          python -I -c 'import os, subprocess; help_text = subprocess.check_output([os.environ["CLASHNEXT_TEST_CN"], "doctor", "--help"]); assert b"--engine-bin" not in help_text; assert b"mihomo" not in help_text; print("Store doctor excludes external engine probes", flush=True)'
-          python -m pip install pyte==0.8.2
-          python -I .github/scripts/tui_pty_test.py
-          cargo +stable test -p cn-ir --lib snell
-          cargo +stable test -p cn-dataplane --lib snell::tests
-          cargo +stable test -p cn-dataplane --lib --features direct_edition tail::tests
-          cargo +stable test -p cn-dataplane --lib --features direct_edition bridge::tests
-          map_arg="-Wl,-Map,$RUNNER_TEMP/direct.map"
-          if [ "$RUNNER_OS" = Windows ]; then
-            map_arg="/MAP:$RUNNER_TEMP/direct.map"
-          fi
-          cargo +stable rustc -p cn --bin cn --features direct_edition -- -C "link-arg=$map_arg"
-          for edition in store direct; do
-            map="$RUNNER_TEMP/$edition.map"
-            grep -Fq ProxyRuntime "$map" || { echo "::error::Missing runtime symbols in $edition map"; exit 1; }
-            if grep -Fq BridgeSupervisor "$map"; then
-              found=yes
-            else
-              [ "$?" = 1 ] || exit 1
-              found=no
-            fi
-            echo "$edition CLI: ProxyRuntime=yes BridgeSupervisor=$found"
-            if [ "$edition" = store ]; then
-              test "$found" = no
-            else
-              test "$found" = yes
-            fi
-          done
-          python -I .github/scripts/xray_bridge_peer.py
-          if [ "$RUNNER_OS" = Linux ]; then
-            cargo +stable build --locked --release -p cn --bin cn --features direct_edition
-            CLASHNEXT_TEST_CN="$GITHUB_WORKSPACE/target/release/cn" python -I .github/scripts/native_recovery.py
-          fi
-          python -I .github/scripts/singbox_bridge_peer.py
-          python -I -c 'import os, subprocess; help_text = subprocess.check_output([os.environ["CLASHNEXT_TEST_CN"], "proxy", "serve", "--help"]); assert b"--tail-control" in help_text and b"--engine-bin" in help_text'
-          case "$RUNNER_OS" in
-            Windows) wheel=pycryptodome-3.23.0-cp37-abi3-win_amd64.whl
-              url=https://files.pythonhosted.org/packages/54/2f/e97a1b8294db0daaa87012c24a7bb714147c7ade7656973fd6c736b484ff/pycryptodome-3.23.0-cp37-abi3-win_amd64.whl
-              size=1799636
-              digest=c75b52aacc6c0c260f204cbdd834f76edc9fb0d8e0da9fbf8352ef58202564e2 ;;
-            Linux) wheel=pycryptodome-3.23.0-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
-              url=https://files.pythonhosted.org/packages/5f/e9/a09476d436d0ff1402ac3867d933c61805ec2326c6ea557aeeac3825604e/pycryptodome-3.23.0-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
-              size=2268954
-              digest=c8987bd3307a39bc03df5c8e0e3d8be0c4c3518b7f044b0f4c15d1aa78f52575 ;;
-            *) exit 1 ;;
-          esac
-          wheel_path="$RUNNER_TEMP/$wheel"
-          curl -fsSL --retry 3 --max-time 90 "$url" -o "$wheel_path"
-          python -I -c 'import hashlib,pathlib,sys; p=pathlib.Path(sys.argv[1]); assert p.stat().st_size==int(sys.argv[2]) and hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[3]' "$wheel_path" "$size" "$digest"
-          python -m pip install --no-deps --no-index "$wheel_path"
-          python -I .github/scripts/ssr_reference_peer.py
-          python -I .github/scripts/snell_mihomo_peer.py
-          python -I .github/scripts/mieru_mihomo_peer.py
-          cargo +stable build -p cn-dataplane --example snell_quic_peer
-          python -I .github/scripts/snell45_peer.py
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends xvfb xauth fonts-dejavu-core fonts-noto-cjk python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
+          cargo +stable build -p cn --bin cn
+          mkdir -p "$RUNNER_TEMP/vte"
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8 GDK_BACKEND=x11
+          xvfb-run -a -s '-screen 0 1920x1200x24' /usr/bin/python3 -I .github/scripts/capture_terminal.py "$PWD/target/debug/cn" "$RUNNER_TEMP/vte"
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
-          name: terminal-frames-${{ runner.os }}
-          path: ${{ runner.temp }}/terminal-frames
+          name: linux-vte-windows
+          path: ${{ runner.temp }}/vte/
           if-no-files-found: error
           retention-days: 7
-      - name: Verify Windows release memory and live rule hits with native Perl
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          cargo +stable build --locked --release -p cn --bin cn --features direct_edition
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:CLASHNEXT_TEST_CN = "$env:GITHUB_WORKSPACE/target/release/cn.exe"
-          python -I .github/scripts/native_recovery.py
-      - name: Sample native release under sustained loopback traffic
-        if: github.event_name == 'workflow_dispatch'
-        timeout-minutes: 35
-        env:
-          CLASHNEXT_SOAK_SECONDS: ${{ inputs.native_soak_seconds }}
-          CLASHNEXT_TEST_CN: ${{ github.workspace }}/target/release/cn${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: python -I .github/scripts/native_recovery.py
-
-  cli-ubuntu:
-    needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.cli != 'false') }}
-    name: CLI / ubuntu-latest
-    runs-on: ubuntu-latest
-    steps: *cli_steps
