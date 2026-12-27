@@ -556,12 +556,14 @@ rules:
                 status = [cn, "status", "--control", ctrl_addr]
                 plain = subprocess.check_output(status, env=terminal_env(colors), timeout=TIMEOUT)
                 assert b"\x1b" not in plain and b"ClashNext Runtime Status" in plain
+                assert any(line.split()[:2] == [b"Mode:", b"RULE"] for line in plain.splitlines()), plain
                 wire = subprocess.check_output([*status, "--json"], env=terminal_env(colors), timeout=TIMEOUT)
                 assert b"\x1b" not in wire and json.loads(wire)["mode"] == "rule"
                 if sys.platform != "win32":
                     cli = spawn_pty(status, colors=colors)
                     try:
                         screen = wait_screen(cli, "规则命中")
+                        assert any(line.split()[:2] == ["Mode:", "RULE"] for line in screen.display)
                         check_ink(screen, expected, {
                             "Runtime Status": "requests", "Mode:": "policy", "Engine:": "diagnostics",
                             "Rules Loaded:": "rules", "DNS Takeover:": "dns", "规则命中": "rules",
@@ -605,6 +607,7 @@ rules:
                                         rest = "".join(screen.buffer[y][x].data for x in range(col, screen.columns))
                                         assert rest.startswith(value + " "), (header, y, rest)
                             else:
+                                assert any(line.split() == ["Routing", "Mode:", "RULE"] for line in screen.display)
                                 label_cell(screen, "socks5, 未采样")
                             if expected in ("e5df19", "d6d119"):
                                 capture(args[0] + "-" + expected, table, screen)
@@ -613,6 +616,9 @@ rules:
                 empty = spawn_pty([cn, "tui", "--control", ctrl_addr], colors=colors)
                 try:
                     screen = wait_screen(empty, "网络路径")
+                    label_cell(screen, "模式 [RULE] │ 接管 仅本地端口")
+                    if sys.platform == "linux":
+                        wait_screen(empty, "F3/F4/F5 端口/系统/增强模式（TUN）")
                     label_cell(screen, "No matching connection")
                     label_cell(screen, "节点 可用/总 未采样/2")
                     check_ink(screen, expected, {
@@ -643,6 +649,9 @@ rules:
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
                 try:
                     screen = wait_screen(cui_cancel, "[socks5] 未采样 hs=", cols=114)
+                    label_cell(screen, "[NODES]  │  RULE  │")
+                    if sys.platform == "linux":
+                        wait_screen(cui_cancel, "F3/F4/F5 端口/系统/增强模式（TUN）", cols=114)
                     check_ink(screen, expected, {
                         "[NODES]": "nodes", "// GROUPS": "policy", "握手 RTT": "nodes", "出口": "trace",
                     }, graphite=True)
@@ -783,6 +792,7 @@ rules:
                     tui_sess.resize(64, 20)
                     tui_sess.send(b"4")
                     wait_screen(tui_sess, "Loaded rules:", 64, 20)
+                    wait_screen(tui_sess, "Routing mode: RULE", 64, 20)
                     tui_sess.send(b"3")
                     wait_screen(tui_sess, "filter='peak'", 64, 20)
                     tui_sess.send(b"/q")
@@ -804,6 +814,7 @@ rules:
                         time.sleep(0.08)
                     else:
                         raise AssertionError("TUI 'm' key did not switch live mode to global")
+                    wait_screen(tui_sess, "Temporary mode: GLOBAL")
                     tui_sess.send(b"q")
                     assert tui_sess.wait_exit() == 0
                 finally:
@@ -834,24 +845,24 @@ rules:
                 pins, = Path(tmp).glob("selection-*.json")
                 assert json.loads(pins.read_text()) == {"Main": "s2-bravo"}
                 picker.send(f7)
-                wait_screen(picker, "Save global?")
+                wait_screen(picker, "Save GLOBAL? [y/Esc] Configured: RULE (inherited)")
                 picker.send(b"\x1b")
                 wait_screen(picker, "Save cancelled")
                 assert json.loads(settings.read_text()) == {}
                 picker.send(f7)
-                wait_screen(picker, "Save global?")
+                wait_screen(picker, "Save GLOBAL? [y/Esc] Configured: RULE (inherited)")
                 settings.write_text('{"ipv6":false}', encoding="utf-8")
                 picker.send(b"y")
                 wait_screen(picker, "settings conflict")
                 assert json.loads(settings.read_text()) == {"ipv6": False}
                 assert control_call(ctrl_port, {"op": "snapshot"})["mode"] == "global"
                 picker.send(f7)
-                wait_screen(picker, "Save global?")
+                wait_screen(picker, "Save GLOBAL? [y/Esc] Configured: RULE (inherited)")
                 picker.send(b"y")
-                wait_screen(picker, "Saved mode: global")
+                wait_screen(picker, "Saved mode: GLOBAL")
                 assert json.loads(settings.read_text()) == {"ipv6": False, "mode": "global"}
                 picker.send(f6)
-                wait_screen(picker, "Temporary mode: direct")
+                wait_screen(picker, "Temporary mode: DIRECT")
                 assert json.loads(settings.read_text())["mode"] == "global"
                 picker.send(b"\x1b")
                 assert picker.wait_exit() == 0
@@ -861,12 +872,12 @@ rules:
             try:
                 wait_screen(panel, "实时连接")
                 panel.send(f7)
-                wait_screen(panel, "Save direct?")
-                wait_screen(panel, "Configured: global (local)")
+                wait_screen(panel, "Save DIRECT?")
+                wait_screen(panel, "Configured: GLOBAL (local)")
                 wait_screen(panel, "// REVIEW")
                 assert secret not in panel.output_text()
                 panel.send(b"y")
-                wait_screen(panel, "Saved mode: direct")
+                wait_screen(panel, "Saved mode: DIRECT")
                 panel.send(b"2")
                 wait_screen(panel, "> // GROUPS")
                 wait_screen(panel, "s1-alpha")
@@ -885,6 +896,17 @@ rules:
                 [cn, "mode", *endpoint, "--settings", "--json"], timeout=TIMEOUT,
             ))
             assert saved["settings"]["mode"] == {"source": "local", "value": "direct"}
+            mode = [cn, "mode", *endpoint]
+            assert subprocess.check_output(mode, timeout=TIMEOUT) == b"Routing Mode: direct\n"
+            configured = subprocess.check_output([*mode, "--settings"], timeout=TIMEOUT)
+            assert configured == f"Configured Mode: direct (local)\nRevision: {saved['revision']}\n".encode()
+            if sys.platform != "win32":
+                cli = spawn_pty([*mode, "--settings"])
+                try:
+                    wait_screen(cli, "Configured Mode: DIRECT (local)")
+                    assert cli.wait_exit() == 0
+                finally:
+                    cli.close()
             assert control_call(ctrl_port, {"op": "snapshot"})["mode"] == "direct"
             print("CUI/TUI mode preview, cancellation, conflict and CLI readback passed", flush=True)
         finally:
