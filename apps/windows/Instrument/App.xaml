@@ -389,8 +389,8 @@
           <VisualStateManager.VisualStateGroups>
             <VisualStateGroup x:Name="CommonStates">
               <VisualState x:Name="Normal"/>
-              <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Plate.Opacity" Value="0.83"/><Setter Target="CutBase.Opacity" Value="0.83"/><Setter Target="CutTip.Opacity" Value="0.83"/></VisualState.Setters></VisualState>
-              <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Plate.Opacity" Value="0.64"/><Setter Target="CutBase.Opacity" Value="0.64"/><Setter Target="CutTip.Opacity" Value="0.64"/></VisualState.Setters></VisualState>
+              <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="FillLayer.Opacity" Value="0.83"/></VisualState.Setters></VisualState>
+              <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="FillLayer.Opacity" Value="0.64"/></VisualState.Setters></VisualState>
               <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Face.Opacity" Value="0.48"/></VisualState.Setters></VisualState>
             </VisualStateGroup>
             <VisualStateGroup x:Name="CheckStates">
@@ -398,23 +398,28 @@
               <VisualState x:Name="Checked">
                 <VisualState.Setters>
                   <Setter Target="Plate.Background" Value="{ThemeResource AccentBrush}"/>
+                  <Setter Target="CutBase.Background" Value="{ThemeResource AccentBrush}"/>
+                  <Setter Target="CutTip.Fill" Value="{ThemeResource AccentBrush}"/>
                   <Setter Target="Label.Foreground" Value="{ThemeResource OnAccentBrush}"/>
                 </VisualState.Setters>
               </VisualState>
             </VisualStateGroup>
           </VisualStateManager.VisualStateGroups>
           <Grid x:Name="Face">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/></Grid.ColumnDefinitions>
-            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="6"/></Grid.RowDefinitions>
-            <Border x:Name="Plate" Grid.ColumnSpan="2" Background="{TemplateBinding Background}"/>
-            <Border x:Name="CutBase" Grid.Row="1" Background="{Binding Background, ElementName=Plate}"/>
-            <Path x:Name="CutTip" Grid.Row="1" Grid.Column="1" Data="M0,0 H6 L0,6 Z" Fill="{Binding Background, ElementName=Plate}"/>
-            <Border Grid.ColumnSpan="2" Grid.RowSpan="2" Margin="3" BorderThickness="1" IsHitTestVisible="False"
+            <!-- Anchor the notch to the arranged face. A spanning label can enlarge the
+                 last row of a two-row Grid when the button is measured in a StackPanel. -->
+            <Grid x:Name="FillLayer" IsHitTestVisible="False">
+              <Border x:Name="Plate" Margin="0,0,0,6" Background="{TemplateBinding Background}"/>
+              <Border x:Name="CutBase" Margin="0,0,6,0" Height="6" VerticalAlignment="Bottom" Background="{TemplateBinding Background}"/>
+              <Path x:Name="CutTip" Width="6" Height="6" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Data="M0,0 H6 L0,6 Z" Fill="{TemplateBinding Background}"/>
+            </Grid>
+            <Border Margin="3" BorderThickness="1" IsHitTestVisible="False"
                     BorderBrush="{Binding Foreground, ElementName=Label}" Opacity="0.65"/>
-            <Path Grid.ColumnSpan="2" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,6,0"
+            <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,6,0"
                   Data="M0,5 L5,0 M4,5 L9,0 M8,5 L13,0" StrokeThickness="1" Opacity="0.30"
                   Stroke="{Binding Foreground, ElementName=Label}" IsHitTestVisible="False"/>
-            <ContentPresenter x:Name="Label" Grid.RowSpan="2" Grid.ColumnSpan="2" Padding="{TemplateBinding Padding}"
+            <ContentPresenter x:Name="Label" Padding="{TemplateBinding Padding}"
                               HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="Center"
                               Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
                               Foreground="{TemplateBinding Foreground}"/>
