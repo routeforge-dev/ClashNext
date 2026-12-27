@@ -204,7 +204,7 @@ private enum class Transfer(val label: String, val series: Series) {
 }
 
 @Composable private fun RowScope.Shortcut(icon: MobileIcon, title: String, value: Long?, series: Series, width: Dp,
-                                 accessibleTitle: String = title, unavailable: String = "未采样", onClick: () -> Unit) {
+                                 unavailable: String = "未采样", onClick: () -> Unit) {
     val color = series.color
     val colors = MaterialTheme.colorScheme
     val count = remember(value, unavailable) { value?.let { String.format(Locale.ROOT, "%,d", it) } ?: unavailable }
@@ -216,7 +216,7 @@ private enum class Transfer(val label: String, val series: Series) {
         .then(if (focused) Modifier.signalPlate() else Modifier.background(colors.surface))
         .drawBehind { drawLine(color, Offset(0f, size.height - 1.5.dp.toPx()), Offset(size.width, size.height - 1.5.dp.toPx()), 3.dp.toPx()) }
         .clickable(interaction, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Button, onClick = onClick)
-        .clearAndSetSemantics { contentDescription = "$accessibleTitle / ${value ?: unavailable}" }
+        .clearAndSetSemantics { contentDescription = "$title / ${value ?: unavailable}" }
         .padding(horizontal = 6.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
         val textWidth = maxOf(60, icon.english.length * 8) + count.length * if (value == null) 13 else 12
         val stacked = width.value < 40 + textWidth * LocalDensity.current.fontScale
@@ -466,7 +466,7 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(pair, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Shortcut(MobileIcon.Policies, "策略组", groups, Series.Steel, width) { policyPage(PolicySection.Groups) }
-                Shortcut(MobileIcon.Requests, "活动请求", counts?.countValue("active_connections"), Series.Teal, width, "活跃连接", onClick = requests)
+                Shortcut(MobileIcon.Requests, "活动请求", counts?.countValue("active_connections"), Series.Teal, width, onClick = requests)
             }
             Row(pair, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Shortcut(MobileIcon.Rules, "规则", rules, Series.Sand, width) { policyPage(PolicySection.Rules) }

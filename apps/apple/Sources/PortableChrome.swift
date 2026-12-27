@@ -278,7 +278,10 @@ struct PortableTabBar: View {
         VStack(spacing: 0) {
             InstrumentRule()
             if typeSize.isAccessibilitySize {
-                ScrollView(.horizontal) { buttons }
+                ViewThatFits(in: .horizontal) {
+                    buttons
+                    ScrollView(.horizontal) { buttons }
+                }
             } else { buttons }
         }
         .frame(maxWidth: .infinity)
@@ -303,6 +306,7 @@ struct PortableTabBar: View {
             VStack(spacing: 4) {
                 icon.glyph
                 Text(title).font(InstrumentType.text(.footnote).weight(selected ? .heavy : .medium))
+                    .fixedSize(horizontal: typeSize.isAccessibilitySize, vertical: true)
             }
             .foregroundStyle(selected ? InstrumentPalette.onSignal : palette.ink(icon.section))
             .padding(.horizontal, 4).frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
