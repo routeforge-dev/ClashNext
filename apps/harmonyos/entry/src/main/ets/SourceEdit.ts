@@ -121,6 +121,16 @@ function spliceRule(draft: ArrayBuffer, plan: RulePatch, action: string, value: 
   return decode(bytes.buffer);
 }
 
+export function routingLabel(mode: string): string {
+  switch (mode) {
+    case 'rule': return '规则';
+    case 'global': return '全局';
+    case 'direct': return '直连';
+    case 'follow': return '跟随配置';
+    default: return '未确认';
+  }
+}
+
 function validScalar(key: string, value: string): boolean {
   const kind = fieldInfo(key).kind;
   if (kind === 'port') return /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535;
@@ -948,7 +958,8 @@ export class SourceEdit {
         !Number.isSafeInteger(result.rules.old_count) || !Number.isSafeInteger(result.rules.new_count)) {
       throw new Error('invalid diff');
     }
-    let summary = `模式 ${result.old_mode} → ${result.new_mode} · 规则 ${result.rules.old_count} → ${result.rules.new_count}`;
+    let summary = `路由模式：${routingLabel(result.old_mode)} → ${routingLabel(result.new_mode)}` +
+      ` │ 规则数：${result.rules.old_count} → ${result.rules.new_count}`;
     if (result.rules.order_changed) summary += '（顺序改变）';
     else if (result.rules.equal === false) summary += '（内容改变）';
     summary += changeSummary('策略组', result.groups) + changeSummary('节点', result.nodes);

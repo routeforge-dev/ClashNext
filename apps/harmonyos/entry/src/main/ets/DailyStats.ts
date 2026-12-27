@@ -330,7 +330,7 @@ export const DNS_ROUTES: DnsRoute[] = [
   { key: 'tailnet', label: 'Tailnet', color: 'mint' }
 ];
 const DNS_KEYS = ['fake_ip', 'cache', 'upstream', 'local', 'blocked', 'failed'];
-const DNS_LABELS = ['Fake IP', '缓存', '上游', '本地', '规则拦截', '失败'];
+const DNS_LABELS = ['Fake-IP', '缓存', '上游', '本地', '规则拦截', '失败'];
 const DNS_COLORS = ['magenta', 'teal', 'sand', 'steel', 'slate', 'orange'];
 export interface ResultRow { label: string; color: string; cells: (number | undefined)[]; total?: number }
 export class DnsMatrix {

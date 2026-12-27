@@ -258,7 +258,17 @@ async function loadLive() {
   });
   try { return await import(live.href); } finally { hooks.deregister(); }
 }
-const { project } = await loadLive();
+const { project, describeRoute } = await loadLive();
+
+test('live route descriptions translate actions without renaming the actual proxy target or protocol', () => {
+  const trace = { schema_version: 3, origin: 'live_runtime', status: 'ok', input: { connection_id: 12 },
+    dns_step: { status: 'numeric_ip' }, rule_step: { kind: null, status: 'bypassed_by_mode', target: 'DIRECT' },
+    group_hops: [], outbound_chain: [], final_action: 'direct' };
+  assert.equal(describeRoute(JSON.stringify(trace), 12), 'DNS / IP 地址\n规则 / 按路由模式跳过 → DIRECT\n最终动作 / 直连');
+  const proxied = { ...trace, rule_step: { kind: 'MATCH', status: 'matched', target: 'rule' },
+    group_hops: [{ group: 'rule', selected: 'global' }], outbound_chain: [{ node: 'global', protocol: 'ss' }], final_action: 'proxy' };
+  assert.equal(describeRoute(JSON.stringify(proxied), 12), 'DNS / IP 地址\n规则 / MATCH → rule\nrule → global\nglobal / ss\n最终动作 / 代理');
+});
 
 function exitNode(code, observed = sampledAt, failed = null) {
   return { protocol: 'ss', active_connections: 0, success_count: 0, failure_count: 0, last_error: null,
@@ -395,7 +405,10 @@ test('the service card never extends a sample on refresh or carries rates into f
   assert.equal(last.checked, sampled + MAX_AGE);
   assert.equal(last.validUntil, cardDisplay(frame, sampled).validUntil);
   assert.equal(last.validUntil, sampled + MAX_AGE);
-  assert.equal(last.policy, frame.policy);
+  assert.equal(last.policy, '规则 / 自动→A');
+  assert.equal(cardDisplay({ ...frame, policy: 'global / rule→DIRECT' }, sampled).policy, '全局 / rule→DIRECT');
+  assert.equal(cardDisplay({ ...frame, policy: 'direct' }, sampled).policy, '直连');
+  assert.equal(cardDisplay({ ...frame, policy: 'rule / 组→private.example' }, sampled).policy, '已隐藏');
   assert.equal(last.down, frame.down);
   assert.doesNotMatch(JSON.stringify(last), /private|secret/);
   const stale = cardDisplay(frame, sampled + MAX_AGE + 1);
@@ -2623,12 +2636,14 @@ test('malformed patches, invalid encoding and overflow leave no publishable draf
 test('review shows only known scalar changes and rejects unsafe values', () => {
   const edit = new SourceEdit(base, false);
   const review = changes => edit.preview(next, () => JSON.stringify({ ...JSON.parse(compare()), setting_changes: changes }));
+  assert.equal(SourceEdit.describe(compare().replace('global', 'direct')), '路由模式：规则 → 直连 │ 规则数：2 → 3');
+  assert.throws(() => SourceEdit.describe(compare().replace('global', '全局')), /invalid diff/);
   assert.equal(review({ 'dns.ipv6': ['false', 'true'], 'dns.enhanced-mode': ['fake-ip', 'redir-host'] }),
-    '模式 rule → global · 规则 2 → 3\ndns.ipv6  false → true\ndns.enhanced-mode  fake-ip → redir-host');
+    '路由模式：规则 → 全局 │ 规则数：2 → 3\ndns.ipv6  false → true\ndns.enhanced-mode  fake-ip → redir-host');
   assert.throws(() => review({ 'dns.enhanced-mode': ['fake-ip', 'unexpected'] }));
   assert.equal(review({ 'log-level': ['info', 'warning'], ipv6: ['false', 'true'], secret: ['a', 'b'],
     'mixed-port': ['7890', '8080'], 'allow-lan': ['false', 'true'] }),
-    '模式 rule → global · 规则 2 → 3\nmixed-port  7890 → 8080\nallow-lan  false → true\nipv6  false → true\nlog-level  info → warning');
+    '路由模式：规则 → 全局 │ 规则数：2 → 3\nmixed-port  7890 → 8080\nallow-lan  false → true\nipv6  false → true\nlog-level  info → warning');
   for (const changes of [{ ipv6: ['false'] }, { 'log-level': ['info', 'secret'] }, { 'mixed-port': [1, 2] }]) {
     assert.throws(() => review(changes), /invalid diff/);
     assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
@@ -2648,7 +2663,7 @@ test('invalid or unchanged drafts never create an applicable replacement', () =>
 
 test('discard never reads or publishes, even after reconnect', () => {
   const edit = new SourceEdit(base, false);
-  assert.equal(edit.preview(next, compare), '模式 rule → global · 规则 2 → 3');
+  assert.equal(edit.preview(next, compare), '路由模式：规则 → 全局 │ 规则数：2 → 3');
   edit.resolve(false, false, base, unexpected, unexpected);
   assert.throws(() => edit.resolve(true, true, base, unexpected, unexpected), /stale edit/);
 });
