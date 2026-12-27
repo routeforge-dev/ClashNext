@@ -512,13 +512,12 @@ public sealed partial class MainWindow : Window
         string state = connectionPhase ?? (live ? "已连接" : connectionFailure != null ? "连接失败" : "未连接");
         string scope = runtime.TunActive ? "增强模式" : owned ? "系统代理" : pending ? "等待恢复" :
             !live && SystemProxyTakeover ? "系统代理" : "仅本地端口";
-        CoreState.Text = $"{state} │ {scope}";
+        QuickScope.Text = CoreState.Text = $"{state} │ {scope}";
         ActiveProfile.Text = profilePath == null ? "导入配置" : adoptedSubscription == null ? (managedBase != null ? "托管配置" : "本地配置") : $"订阅 {adoptedSubscription.Current.Number}";
         ProfileRuntime.Text = live ? "本地核心运行中" : "本地核心已停止";
         SetWing("subscriptions", subscriptions.Count.ToString("N0"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(Run, state);
         icon.Text = $"ClashNext / {state} / {scope}";
-        QuickState.Text = $"{state} │ {scope} │ {ModeReading.Text}";
         foreach (var button in QuickModes.Children.OfType<Button>())
         {
             bool selected = (string)button.Tag == (string?)sample?["mode"];
@@ -537,7 +536,7 @@ public sealed partial class MainWindow : Window
     private void PaintModeControls()
     {
         bool offline = !hadRuntime && !runtime.Running;
-        ModeReading.Text = $"运行 / {ModeLabel((string?)sample?["mode"])} │ {SavedModeLabel}";
+        QuickState.Text = ModeReading.Text = $"运行 / {ModeLabel((string?)sample?["mode"])} │ {SavedModeLabel}";
         Modes.IsEnabled = !busy && (sample != null || (offline && ModeEditable));
         ApplyMode.IsEnabled = !busy && sample != null && Modes.SelectedItem != null;
         QuickSaveMode.IsEnabled = CanSaveCurrentMode;
