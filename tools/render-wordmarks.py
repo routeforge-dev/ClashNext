@@ -30,9 +30,12 @@ def glyph(source, character):
     outline = outline.transform(scale, 0, 0, scale, 500 - scale * (x0+x1)/2, 380 - scale * (y0+y1)/2)
     if character in '终端控制台':
         # Optical sizes: ~1.46 pt at 86 pt and ~1.06 pt at 44 pt.
-        outline.stroke(17 if character in '终端' else 24, pathops.LineCap.BUTT_CAP, pathops.LineJoin.MITER_JOIN, 2)
-        outline.convertConicsToQuads(0.15)
-        outline.simplify(clockwise=True)
+        boundary = pathops.Path(outline)
+        boundary.stroke(34 if character in '终端' else 48, pathops.LineCap.BUTT_CAP, pathops.LineJoin.MITER_JOIN, 2)
+        boundary.convertConicsToQuads(0.15)
+        # Keep the border inside the ink: two close components must never
+        # consume each other's negative space, even on a one-pixel display.
+        outline = pathops.op(outline, boundary, pathops.PathOp.INTERSECTION, clockwise=True)
     pen = TTGlyphPen(None)
     outline.draw(Cu2QuPen(pen, 0.35))
     return pen.glyph()

@@ -42,7 +42,7 @@ jobs:
           image=Image.new('RGB',(1280,660),'#F6F5F0')
           draw=ImageDraw.Draw(image)
           draw.rectangle((640,0,1280,660),fill='#15161C')
-          for weight in [640,710,760,820]:
+          for weight in [660,710,760,800]:
               import subprocess
               from pathlib import Path
               source = Path('tools/render-wordmarks.py').read_text()
