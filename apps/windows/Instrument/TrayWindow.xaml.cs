@@ -56,6 +56,10 @@ public sealed partial class TrayWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
         owner.PaintTray();
         AppWindow.Show(); Activate();
+        // The flyout is reused. A focused item low in the list can scroll it
+        // back down on activation. Reset only on open, never on a live repaint.
+        DismissButton.Focus(FocusState.Programmatic);
+        QuickScroll.ChangeView(null, 0, null, true);
     }
 
     internal void Connection(string phase, string profile, string reading, string integration, object action, bool enabled)

@@ -431,6 +431,31 @@ public sealed partial class MainWindow
         AssertInk(path.Stroke, caption.Foreground, $"{caption.Text} icon ({caption.ActualTheme})");
     }
 
+    private async Task ExerciseTrayReopen(string theme, string commit, string output)
+    {
+        tray.ShowAtTray();
+        var scroll = (ScrollViewer)tray.Root.FindName("QuickScroll");
+        var pages = (Expander)tray.Root.FindName("PageExpander");
+        await WaitForLayout(pages);
+        if (!pages.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus tray navigation");
+        ScrollTo(pages);
+        for (int i = 0; i < 40 && scroll.VerticalOffset < 1; i++) await Task.Delay(50);
+        if (scroll.VerticalOffset < 1) throw new InvalidDataException("Tray did not scroll before reopening");
+        tray.OpenConsole();
+        tray.ShowAtTray();
+        var upload = (TextBlock)tray.Root.FindName("UploadRate");
+        var download = (TextBlock)tray.Root.FindName("DownloadRate");
+        var toggle = (Button)tray.Root.FindName("RuntimeButton");
+        bool Visible(FrameworkElement control)
+        {
+            double top = control.TransformToVisual(scroll).TransformPoint(default).Y;
+            return control.ActualHeight > 0 && top >= 0 && top + control.ActualHeight <= scroll.ViewportHeight;
+        }
+        await Capture(tray.Root, "flyout", theme, commit, output, ready: (_, _) =>
+            scroll.VerticalOffset <= 0.5 && Visible(upload) && Visible(download) && Visible(toggle));
+        Console.WriteLine($"tray-reopen/{theme}: restored both rates and the connection switch after scrolling");
+    }
+
     private void AssertTrayInk()
     {
         if (tray.Root.ActualTheme != Surface.ActualTheme) throw new InvalidDataException("Tray and console themes diverged");

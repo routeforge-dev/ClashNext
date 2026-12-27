@@ -83,8 +83,7 @@ public sealed partial class MainWindow
                     throw new InvalidDataException("Overview missing its dial, connection control or data wings");
                 AssertOverviewLayout();
                 await Capture(Surface, "console", theme, commit, output);
-                tray.ShowAtTray();
-                await Capture(tray.Root, "flyout", theme, commit, output);
+                await ExerciseTrayReopen(theme, commit, output);
                 AssertTrayInk();
                 await ExerciseTrayRefresh(theme);
                 await ExerciseTrayRouting(theme);
