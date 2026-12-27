@@ -144,8 +144,8 @@ def roundtrip(observe=True):
                         raise RuntimeError('Missing device acknowledgement')
                     if observe:
                         tap(app('10.0.2.2:' + port, scroll=True))
-                        app('Observed trace', scroll=True)
-                        app('Action · direct')
+                        app('最近观测的链路', scroll=True)
+                        app('最终动作 / 直连', scroll=True)
                     peer.sendall(b'done\n')
                 out, _ = client.communicate(timeout=15)
                 if client.returncode or out != b'done\n':

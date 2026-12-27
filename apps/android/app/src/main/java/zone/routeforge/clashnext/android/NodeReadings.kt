@@ -117,7 +117,7 @@ internal fun JSONObject.pathSummary(): String {
 @Composable internal fun NodeTags(exit: NodeExit) {
     val protocol = exit.node.field("protocol")
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SeriesTag(protocolSeries(protocol), protocol)
+        SeriesTag(protocolSeries(protocol), protocolLabel(protocol))
         exit.nominal?.let { SeriesTag(regionSeries(it), "标称 $it") }
         SeriesTag(regionSeries(exit.measured), exit.regionLabel)
         if (exit.mismatch == true) SeriesTag(Series.Orange, "出口不符")

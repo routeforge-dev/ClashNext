@@ -374,6 +374,19 @@ struct InstrumentActionRow: Layout {
 }
 
 enum InstrumentFormat {
+    private static let protocols = [
+        "tcp": "TCP", "udp": "UDP", "http": "HTTP", "https": "HTTPS",
+        "ssh": "SSH", "ss": "SS", "ssr": "SSR", "socks4": "SOCKS4",
+        "socks4a": "SOCKS4a", "socks5": "SOCKS5", "vmess": "VMess", "vless": "VLESS",
+        "trojan": "Trojan", "snell": "Snell", "tuic": "TUIC", "hysteria": "Hysteria",
+        "hysteria2": "Hysteria2", "anytls": "AnyTLS", "shadowtls": "ShadowTLS", "naive": "NaïveProxy",
+        "mieru": "Mieru", "juicity": "Juicity", "masque": "MASQUE", "wireguard": "WireGuard",
+        "amnezia-wg": "AmneziaWG", "tailscale": "Tailscale", "direct": "DIRECT", "reject": "REJECT",
+        "reject-drop": "REJECT-DROP",
+    ]
+
+    static func protocolLabel(_ slug: String) -> String { protocols[slug] ?? slug }
+
     static func rate(_ bytesPerSec: UInt64?) -> String {
         guard let bytesPerSec else { return "—" }
         if bytesPerSec == 0 { return "0 B/s" }

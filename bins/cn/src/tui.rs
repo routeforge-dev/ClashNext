@@ -1594,7 +1594,7 @@ mod imp {
             .enumerate()
             .map(|(i, c)| {
                 let mark = if i == state.conn_idx { '>' } else { ' ' };
-                let label = format!("{mark} #{} {}:{}  {}", c.id, c.host, c.destination_port, c.network);
+                let label = format!("{mark} #{} {}:{}  {}", c.id, c.host, c.destination_port, series::protocol_label(&c.network));
                 let color = series::route(&c.chains);
                 let selected = i == state.conn_idx;
                 let style = if selected { state.theme.selected } else { Style::default() };
@@ -1616,7 +1616,7 @@ mod imp {
             distribution(state, fits), page);
         let mut route_lines = Vec::new();
         if let Some(c) = selected {
-            route_lines.push(Line::from(format!(" #{} {} │ {}:{} │ {}", c.id, c.rule, c.host, c.destination_port, c.network)));
+            route_lines.push(Line::from(format!(" #{} {} │ {}:{} │ {}", c.id, c.rule, c.host, c.destination_port, series::protocol_label(&c.network))));
             route_lines.extend(route_rows(c, &state.theme));
         }
         let trace = theme.title(TitleInk::Trace);
@@ -1644,7 +1644,7 @@ mod imp {
                 }
             }
             rows.push(Line::from(format!("#{} @{} │ {} {} │ {}", r.seq, r.unix_ms,
-                r.method.as_deref().unwrap_or(&r.protocol), r.url,
+                r.method.as_deref().unwrap_or_else(|| series::protocol_label(&r.protocol)), r.url,
                 r.status.map_or_else(|| r.failure.as_deref().unwrap_or(NA).to_string(), |n| n.to_string()))));
             let mut chain = Line::from(format!("  {} │ 实际 {}", r.rule, r.node.as_deref().unwrap_or(NA)));
             for name in r.chains.iter().rev() {
@@ -1913,7 +1913,7 @@ mod imp {
                     }
                     push_node_exit(&mut metrics, &state.theme, &exit, exit.mismatch(member));
                     extra.push(metrics);
-                    format!("{} hs={hs} http={pr} ewma={ew} ok/fail={samples} age={age}{err}", n.protocol)
+                    format!("{} hs={hs} HTTP={pr} EWMA={ew} ok/fail={samples} age={age}{err}", series::protocol_label(&n.protocol))
                 } else {
                     "policy/builtin".to_owned()
                 };
@@ -1971,7 +1971,7 @@ mod imp {
                     c.id,
                     c.host,
                     c.destination_port,
-                    c.network,
+                    series::protocol_label(&c.network),
                     c.rule,
                     chain,
                     format_rate(c.download_bps),
@@ -2039,7 +2039,7 @@ mod imp {
                     "target={} port={} net={} id={}",
                     inp.target,
                     inp.port.map(|v| v.to_string()).unwrap_or_else(|| NA.into()),
-                    inp.network,
+                    series::protocol_label(&inp.network),
                     c_id
                 )));
             }
@@ -2069,11 +2069,14 @@ mod imp {
                 )));
             }
             for oh in &tr.outbound_chain {
-                lines.push(Line::from(format!("hop: {} ({})", oh.node, oh.protocol)));
+                lines.push(Line::from(format!("hop: {} ({})", oh.node, series::protocol_label(&oh.protocol))));
             }
             lines.push(Line::from(format!(
                 "final: {}",
-                tr.final_action.as_deref().unwrap_or(NA)
+                match tr.final_action.as_deref() {
+                    Some("direct") => "DIRECT", Some("proxy") => "PROXY", Some("reject") => "REJECT",
+                    Some("reject_drop") => "REJECT-DROP", other => other.unwrap_or(NA),
+                }
             )));
         } else if selected.is_some() {
             lines.push(Line::from("[t/Enter] Load route trace"));
@@ -2729,7 +2732,7 @@ mod imp {
                     let screen: String = buffer.content.iter().map(|c| c.symbol()).collect();
                     assert!(screen.contains(&format!("> // {focused}")));
                     assert!(!screen.contains(&format!("> // {other}")));
-                    assert!(screen.contains("…  socks5 hs=12ms"));
+                    assert!(screen.contains("…  SOCKS5 hs=12ms"));
                     assert_eq!(screen.contains(">* "), key == 'l');
                     assert_eq!(screen.contains("> Main"), key == 'h');
                 }

@@ -295,8 +295,8 @@ mod imp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(MISSING);
         format!(
-            "[{}] {} hs={} probe={} ewma={} ok/fail={} err={}",
-            node.protocol, health, hs, probe, ewma, stability, err
+            "[{}] {} hs={} probe={} EWMA={} ok/fail={} err={}",
+            series::protocol_label(&node.protocol), health, hs, probe, ewma, stability, err
         )
     }
 
@@ -1544,7 +1544,7 @@ mod imp {
 
             let rendered = model.render_lines(120, 24).join("\n");
             assert!(rendered.contains("[ACTIVE] s1-alpha"));
-            assert!(rendered.contains("hs=14ms probe=28ms ewma=25ms ok/fail=12/0"));
+            assert!(rendered.contains("hs=14ms probe=28ms EWMA=25ms ok/fail=12/0"));
             assert!(rendered.contains("198.51.100.10 [SG] AS13335"));
             assert!(rendered.contains("err=tls_handshake"));
             assert!(rendered.contains("203.0.113.88 [JP] AS2516"));

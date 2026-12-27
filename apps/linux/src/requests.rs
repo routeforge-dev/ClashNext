@@ -49,7 +49,7 @@ pub(super) fn live_detail(c: &Live) -> String {
     use std::fmt::Write;
     let t = c.started_unix_ms / 1000;
     let mut detail = format!("连接 #{} │ {:02}:{:02}:{:02} UTC\n地址 {}:{} │ {}\n解析 {}\n{}\n{}\n上传 {} B │ 下载 {} B",
-        c.id, t/3600%24, t/60%60, t%60, c.host, c.destination_port, c.network,
+        c.id, t/3600%24, t/60%60, t%60, c.host, c.destination_port, cn_client::series::protocol_label(&c.network),
         c.dns_status.as_deref().unwrap_or("未记录"), route_line(c), outcome_line(c), c.upload, c.download);
     if let Some(o) = &c.exit_observation {
         let _ = write!(detail, "\n实测出口 {} │ {} │ {}", o.exit_ip, o.country_code.as_deref().unwrap_or("地区未采样"),

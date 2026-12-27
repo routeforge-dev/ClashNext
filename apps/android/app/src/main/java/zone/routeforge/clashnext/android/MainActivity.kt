@@ -1722,8 +1722,8 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
     val capture = vpn.capture
     if (capture != null && !capture.enabled) key(capture.session) { RequestPanel(capture, rule) }
     vpn.observed?.let { trace ->
-        if (rule == null || connections.any { trace.startsWith("Connection #${it.field("id")}\n") }) {
-            Panel("最近观测的链路 · Observed trace", ink = TitleInk.Trace) { Reading(trace) }
+        if (rule == null || connections.any { trace.startsWith("连接 #${it.field("id")}\n") }) {
+            Panel("最近观测的链路", "OBSERVED TRACE", TitleInk.Trace) { Reading(trace) }
         }
     }
     var shown = 0

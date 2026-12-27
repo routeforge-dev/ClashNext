@@ -216,6 +216,22 @@ export function routeSeries(chains: string[]): string {
   return policyColor(chains[chains.length - 1]);
 }
 
+const PROTOCOL_NAMES: Record<string, string> = {
+  'tcp': 'TCP', 'udp': 'UDP', 'http': 'HTTP', 'https': 'HTTPS',
+  'ssh': 'SSH', 'ss': 'SS', 'ssr': 'SSR', 'socks4': 'SOCKS4',
+  'socks4a': 'SOCKS4a', 'socks5': 'SOCKS5', 'vmess': 'VMess', 'vless': 'VLESS',
+  'trojan': 'Trojan', 'snell': 'Snell', 'tuic': 'TUIC', 'hysteria': 'Hysteria',
+  'hysteria2': 'Hysteria2', 'anytls': 'AnyTLS', 'shadowtls': 'ShadowTLS', 'naive': 'NaïveProxy',
+  'mieru': 'Mieru', 'juicity': 'Juicity', 'masque': 'MASQUE', 'wireguard': 'WireGuard',
+  'amnezia-wg': 'AmneziaWG', 'tailscale': 'Tailscale', 'direct': 'DIRECT', 'reject': 'REJECT',
+  'reject-drop': 'REJECT-DROP',
+};
+
+export function protocolLabel(slug: string): string {
+  const label = PROTOCOL_NAMES[slug];
+  return typeof label === 'string' ? label : slug;
+}
+
 export function protocolColor(protocol: string): string {
   switch (protocol.toLowerCase()) {
     case 'ss': case 'ss2022': case 'shadowsocks': case 'shadowsocks 2022': case 'shadowsocks-2022': return 'teal';

@@ -6,7 +6,7 @@ import type { SelectedGroup } from './SourceEdit';
 import type { CaptureCapabilities, CaptureSnapshot } from './RequestCapture';
 import { captureState } from './RequestCapture';
 import type { DailyTraffic, DnsToday, Enhancements, ExitObservation, FakePool, PathSummary } from './DailyStats';
-import { claimedRegion, country, exitState, region } from './DailyStats';
+import { claimedRegion, country, exitState, protocolLabel, region } from './DailyStats';
 
 // Only the VPN extension owns the TUN handle. Publish display fields inside its module cache.
 export const LIVE = '/vpn-view.json';
@@ -200,7 +200,7 @@ interface Trace {
   rule_step: Rule | null; group_hops: GroupHop[]; outbound_chain: Hop[]; final_action: string | null;
 }
 
-// Translate only trace status and action codes. Targets, group names and protocols are identities.
+// Translate status and action codes, never target or group names.
 function traceLabel(code?: string | null): string {
   switch (code) {
     case 'numeric_ip': return 'IP 地址';
@@ -225,7 +225,7 @@ export function describeRoute(json: string, id: number): string {
   const lines: string[] = [`DNS / ${traceLabel(t.dns_step?.status)}`,
     `规则 / ${t.rule_step?.kind ?? traceLabel(t.rule_step?.status)} → ${t.rule_step?.target ?? '—'}`];
   t.group_hops.forEach((hop: GroupHop) => { lines.push(`${hop.group} → ${hop.selected}`); });
-  t.outbound_chain.forEach((hop: Hop) => { lines.push(`${hop.node} / ${hop.protocol}`); });
+  t.outbound_chain.forEach((hop: Hop) => { lines.push(`${hop.node} / ${protocolLabel(hop.protocol)}`); });
   lines.push(`最终动作 / ${traceLabel(t.final_action)}`);
   return lines.join('\n');
 }

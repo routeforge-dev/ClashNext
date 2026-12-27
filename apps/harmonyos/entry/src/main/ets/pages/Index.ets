@@ -10,7 +10,7 @@ import { CardPublisher, speed } from '../form/CardPublisher';
 import { Bar, DailyTraffic, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
   byteSummary, byteTotal, bytesLabel, clock, hasEnhancements, hitRanking, localDate, matchesRule, pathLabel, regionColor,
   ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, DnsRoute, SeriesCount, lineMix, mapColor,
-  pathColor, policyColor, protocolColor, region, routeSeries, ProductPalette, dataPaint, TerminalPalette,
+  pathColor, policyColor, protocolColor, protocolLabel, region, routeSeries, ProductPalette, dataPaint, TerminalPalette,
   terminalEnglish, terminalPaint } from '../DailyStats';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
@@ -2825,7 +2825,7 @@ struct Index {
   currentMember(member: Member | undefined) {
     if (member && member.protocol) {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        seriesTag(member.protocol, protocolColor(member.protocol))
+        seriesTag(protocolLabel(member.protocol), protocolColor(member.protocol))
         if (member.claimed) { seriesTag('标称：' + region(member.claimed), regionColor(member.claimed)) }
         if (member.measured) { seriesTag('实测：' + region(member.measured), regionColor(member.measured)) }
         if (member.mismatch) { seriesTag('出口不符', 'orange') }
@@ -3176,7 +3176,7 @@ struct Index {
       return member.name + (action || '，查看策略组');
     }
     const claimed = member.claimed ? '，名称地区 ' + region(member.claimed) : '';
-    return `${member.name}，${member.protocol}${claimed}，握手 ${this.latency(member.handshake)}，端到端 ${this.latency(member.probe)}，` +
+    return `${member.name}，${protocolLabel(member.protocol)}${claimed}，握手 ${this.latency(member.handshake)}，端到端 ${this.latency(member.probe)}，` +
       `EWMA 成功率 ${successRate(member.success)}，掉线 ${this.count(member.disconnects, ' 次')}，${this.exitReading(member)}` +
       (action || '，查看详情');
   }
@@ -3203,7 +3203,7 @@ struct Index {
           if (this.gridMembers) {
             if (member.mismatch) { seriesTag('出口不符', 'orange') }
             Text(this.measuredLabel(member)).fontFamily(BODY).fontSize(12).fontColor($r('app.color.ink')).textAlign(TextAlign.End)
-            seriesTag(member.protocol, protocolColor(member.protocol))
+            seriesTag(protocolLabel(member.protocol), protocolColor(member.protocol))
             Text(`EWMA ${successRate(member.success)}`).fontFamily(DISPLAY).fontSize(11).fontColor($r('app.color.secondary')).textAlign(TextAlign.End)
             Text(this.latency(member.probe)).fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize(17)
               .fontColor($r('app.color.ink'))
@@ -3280,7 +3280,7 @@ struct Index {
   nodeDetails(member: Member, path: PathSummary | undefined) {
     Column({ space: 6 }) {
       SectionTitle({ title: `[ ${member.name} ]`, label: 'NODE', category: 'NODES' })
-      Detail({ value: `${member.protocol} │ 活动连接 ${quantity(member.active)} │ 样本 ${quantity(member.samples)}` })
+      Detail({ value: `${protocolLabel(member.protocol)} │ 活动连接 ${quantity(member.active)} │ 样本 ${quantity(member.samples)}` })
       this.currentMember(member)
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
         Text('所在策略组　').fontFamily(BODY).fontSize(12).fontColor($r('app.color.policies_text'))

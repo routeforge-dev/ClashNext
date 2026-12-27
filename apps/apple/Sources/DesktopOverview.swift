@@ -387,7 +387,7 @@ struct DesktopOverview: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text(verbatim: c.displayDestination).font(.body.monospaced().bold()).privacySensitive()
-                    Text("\(c.network) │ \(c.rule) │ \(c.routingChain) │ ↓ \(InstrumentFormat.bytes(c.download))").font(InstrumentType.text(.caption))
+                    Text("\(InstrumentFormat.protocolLabel(c.network)) │ \(c.rule) │ \(c.routingChain) │ ↓ \(InstrumentFormat.bytes(c.download))").font(InstrumentType.text(.caption))
                 }
                 Spacer()
                 Button("详情") { store.connectionSearch = c.host.isEmpty ? (c.destination_ip ?? "") : c.host; store.selectedSection = .connections }
@@ -405,7 +405,7 @@ struct DesktopOverview: View {
             LabeledContent("规则", value: trace.ruleSummaryLine)
             ForEach(trace.group_hops) { hop in LabeledContent(hop.group, value: hop.selected) }
             ForEach(trace.outbound_chain) { hop in
-                LabeledContent(hop.node, value: hop.protocolName + " │ " + InstrumentFormat.rtt(hop.rtt_ms))
+                LabeledContent(hop.node, value: InstrumentFormat.protocolLabel(hop.protocolName) + " │ " + InstrumentFormat.rtt(hop.rtt_ms))
                 if trace.isLiveObserved, let snapshot = store.snapshot, let node = snapshot.nodes[hop.node], let path = node.path {
                     RoutingPathView(path: path, exit: NodeExitReading(node, at: snapshot.sampled_unix_ms))
                 }

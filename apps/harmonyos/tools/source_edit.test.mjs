@@ -21,7 +21,7 @@ import { captureState, RequestInspector, requestDetail, requestReply, requestSta
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
 import { DnsMatrix, TrafficChart, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
   pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
-  policyColor, protocolColor, regionColor, routeSeries, dataPaint, terminalEnglish, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
+  policyColor, protocolColor, protocolLabel, regionColor, routeSeries, dataPaint, terminalEnglish, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
 
 const startOfSample = new Date(2026, 11, 23, 8, 20).getTime();
 const sampledAt = new Date(2026, 11, 23, 10, 30).getTime();
@@ -260,14 +260,16 @@ async function loadLive() {
 }
 const { project, describeRoute } = await loadLive();
 
-test('live route descriptions translate actions without renaming the actual proxy target or protocol', () => {
+test('live route descriptions format known protocols and actions but preserve proxy and group names', () => {
+  assert.deepEqual(['ss', 'trojan', 'vmess', 'wireguard', 'MyLink', 'constructor'].map(protocolLabel),
+    ['SS', 'Trojan', 'VMess', 'WireGuard', 'MyLink', 'constructor']);
   const trace = { schema_version: 3, origin: 'live_runtime', status: 'ok', input: { connection_id: 12 },
     dns_step: { status: 'numeric_ip' }, rule_step: { kind: null, status: 'bypassed_by_mode', target: 'DIRECT' },
     group_hops: [], outbound_chain: [], final_action: 'direct' };
   assert.equal(describeRoute(JSON.stringify(trace), 12), 'DNS / IP 地址\n规则 / 按路由模式跳过 → DIRECT\n最终动作 / 直连');
   const proxied = { ...trace, rule_step: { kind: 'MATCH', status: 'matched', target: 'rule' },
     group_hops: [{ group: 'rule', selected: 'global' }], outbound_chain: [{ node: 'global', protocol: 'ss' }], final_action: 'proxy' };
-  assert.equal(describeRoute(JSON.stringify(proxied), 12), 'DNS / IP 地址\n规则 / MATCH → rule\nrule → global\nglobal / ss\n最终动作 / 代理');
+  assert.equal(describeRoute(JSON.stringify(proxied), 12), 'DNS / IP 地址\n规则 / MATCH → rule\nrule → global\nglobal / SS\n最终动作 / 代理');
 });
 
 function exitNode(code, observed = sampledAt, failed = null) {

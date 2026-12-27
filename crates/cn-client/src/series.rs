@@ -45,6 +45,22 @@ pub fn region(cc: &str) -> usize {
     }
 }
 
+/// Presentation only. Protocol slugs are lower-case in snapshots; a node or
+/// group with the same name is still an opaque user identifier.
+pub fn protocol_label(slug: &str) -> &str {
+    match slug {
+        "tcp" => "TCP", "udp" => "UDP", "http" => "HTTP", "https" => "HTTPS",
+        "ssh" => "SSH", "ss" => "SS", "ssr" => "SSR", "socks4" => "SOCKS4",
+        "socks4a" => "SOCKS4a", "socks5" => "SOCKS5", "vmess" => "VMess", "vless" => "VLESS",
+        "trojan" => "Trojan", "snell" => "Snell", "tuic" => "TUIC", "hysteria" => "Hysteria",
+        "hysteria2" => "Hysteria2", "anytls" => "AnyTLS", "shadowtls" => "ShadowTLS", "naive" => "NaïveProxy",
+        "mieru" => "Mieru", "juicity" => "Juicity", "masque" => "MASQUE", "wireguard" => "WireGuard",
+        "amnezia-wg" => "AmneziaWG", "tailscale" => "Tailscale", "direct" => "DIRECT", "reject" => "REJECT",
+        "reject-drop" => "REJECT-DROP",
+        _ => slug,
+    }
+}
+
 pub fn protocol(name: &str) -> usize {
     let is = |value: &str| name.eq_ignore_ascii_case(value);
     if is("ss") || is("ss2022") || is("shadowsocks") || is("shadowsocks 2022") || is("shadowsocks-2022") {
