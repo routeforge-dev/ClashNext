@@ -141,9 +141,8 @@ public sealed partial class MainWindow
             if (i == DateStrip.Children.Count)
             {
                 var stack = new StackPanel { Spacing = 6 };
-                stack.Children.Add(new TextBlock { FontFamily = (FontFamily)Application.Current.Resources["HubFont"] });
-                stack.Children.Add(new TextBlock { FontSize = 16, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right,
-                    FontFamily = (FontFamily)Application.Current.Resources["HubFont"], FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                stack.Children.Add(new TextBlock());
+                stack.Children.Add(new TextBlock { FontSize = 16, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right });
                 DateStrip.Children.Add(new Border { Padding = new Thickness(8), BorderThickness = new Thickness(0, 4, 0, 0), Child = stack });
             }
             var card = (Border)DateStrip.Children[i];
@@ -155,8 +154,9 @@ public sealed partial class MainWindow
             var title = (TextBlock)body.Children[0];
             var amount = (TextBlock)body.Children[1];
             title.Foreground = amount.Foreground = today ? QuickState.Foreground : (Brush)Palette["InkBrush"];
+            title.FontFamily = (FontFamily)Application.Current.Resources[today ? "ContentControlThemeFontFamily" : "HubFont"];
             title.Text = today ? "今日" : date[5..];
-            amount.Text = Volume.Read(days[i]) is Volume value ? HumanBytes(value.Bytes) : Unsampled;
+            SetReadout(amount, Volume.Read(days[i]) is Volume value ? HumanBytes(value.Bytes) : Unsampled);
             AutomationProperties.SetName(card, $"{date}，{amount.Text}");
         }
         LayoutGrid(DateStrip, Math.Clamp((int)(DateStrip.ActualWidth / 110), 1, 7));
@@ -239,7 +239,8 @@ public sealed partial class MainWindow
                 bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom });
                 bar.Children.Add(new Rectangle { StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 }, Opacity = 0.6 });
                 stack.Children.Add(bar);
-                stack.Children.Add(new TextBlock { FontSize = 11, TextAlignment = TextAlignment.Center });
+                stack.Children.Add(new TextBlock { FontSize = 11, TextAlignment = TextAlignment.Center,
+                    FontFamily = (FontFamily)Application.Current.Resources["HubFont"] });
                 var button = new Button { Style = ConsoleStyle("HubLink"), Content = stack, Padding = new Thickness(0), MinWidth = 0,
                     Tag = i, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
                 button.Click += (_, _) => { selectedPeriod = (int)button.Tag; PaintBars(); };

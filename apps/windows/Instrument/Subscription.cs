@@ -262,7 +262,7 @@ public sealed partial class MainWindow
             var kind = picker.SelectedIndex >= 0 && picker.SelectedIndex < fields.Count ? fields[picker.SelectedIndex].Kind : "";
             choice.ItemsSource = kind switch
             {
-                "mode" => new[] { "rule", "global", "direct" },
+                "mode" => RoutingModes,
                 "level" => new[] { "info", "warning", "error", "debug", "silent" },
                 "dns-mode" => new[] { "fake-ip", "redir-host" },
                 _ => new[] { "false", "true" }
@@ -270,6 +270,7 @@ public sealed partial class MainWindow
             choice.SelectedIndex = -1;
             port.Value = double.NaN;
             textValue.Text = "";
+            textValue.FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources[kind == "member" ? "ContentControlThemeFontFamily" : "CodeFont"];
             port.Visibility = kind == "port" ? Visibility.Visible : Visibility.Collapsed;
             choice.Visibility = kind is "mode" or "level" or "dns-mode" or "bool" ? Visibility.Visible : Visibility.Collapsed;
             textValue.Visibility = kind is "server" or "member" or "rule" ? Visibility.Visible : Visibility.Collapsed;
@@ -377,6 +378,7 @@ public sealed partial class MainWindow
                     string? value = field.Kind switch {
                         "port" => port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         "server" or "member" or "rule" => textValue.Text,
+                        "mode" => (choice.SelectedItem as Choice)?.Key,
                         _ => choice.SelectedItem as string
                     };
                     if (value == null) { editor.Header = "请选择目标值。"; continue; }

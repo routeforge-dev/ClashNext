@@ -136,15 +136,15 @@ public sealed partial class MainWindow
     {
         int draft = TakeoverChoice.SelectedIndex < 0 ? takeover : TakeoverChoice.SelectedIndex;
         TakeoverScope.Text = TakeoverScopes[draft];
-        TakeoverReading.Text = runtime.TunActive ? "TUN / Wintun 双栈" :
+        TakeoverReading.Text = runtime.TunActive ? "增强模式 / Wintun 双栈" :
             runtime.Running ? (guard.Active ? "系统代理 / WinINet" : "仅本地端口") :
             (SystemProxyTakeover ? "下次连接 / 系统代理" : "下次连接 / 仅本地端口");
         QuickTakeover.Content = QuickTakeoverTitle;
         QuickTakeover.IsEnabled = CanToggleProxy;
         QuickTun.Content = TunTitle;
         QuickTun.IsEnabled = CanToggleTun;
-        TunAvailability.Text = runtime.TunActive ? "Wintun 双栈已启用" : reviewedDns?.TunBlock ?? tunReason ??
-            "Wintun 系统预检通过，启用前仍需核对配置并单独确认。";
+        TunAvailability.Text = runtime.TunActive ? "增强模式已启用 / Wintun 双栈" : reviewedDns?.TunBlock ??
+            (tunReason != null ? $"增强模式（TUN）/ {tunReason}" : "增强模式（TUN）系统预检通过，启用前仍需核对配置并单独确认。");
         bool changed = draft != takeover;
         TakeoverChoice.IsEnabled = !busy && !hadRuntime;
         TakeoverSave.IsEnabled = changed && TakeoverChoice.IsEnabled;

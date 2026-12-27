@@ -61,7 +61,7 @@ public sealed partial class MainWindow
         catch { dns = new(); dnsUnreadable = true; reviewedDns = null; }
         DnsListen.IsChecked = false;
         DnsNote.Text = "";
-        Modes.SelectedItem = dnsUnreadable ? null : dns.Mode;
+        SelectedMode = dnsUnreadable ? null : dns.Mode;
         if (DnsField.SelectedIndex < 0) DnsField.SelectedIndex = 0;
         ShowDnsChoices();
         ShowDnsField();
@@ -112,7 +112,7 @@ public sealed partial class MainWindow
             "sniffer.skip-domain" => ("每行一个域名，最多 128 项，每项最多 255 字节。[] 表示空列表。", "example.org"),
             "tun.mtu" => ("1280 至 9000。启用 Wintun 后应用并核对双栈 MTU；未在本机覆写时使用 1500。", "1500"),
             "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" =>
-                ("Wintun 只支持自动双栈路由、自动检测接口和严格路由。三项默认开启，任一关闭都无法启用 TUN，不影响本地端口。保存不授权接管，启用仍需单独确认和系统检查。严格路由不是断网保护。", ""),
+                ("Wintun 只支持自动双栈路由、自动检测接口和严格路由。三项默认开启，任一关闭都无法启用增强模式，不影响本地端口。保存不授权接管，启用仍需单独确认和系统检查。严格路由不是断网保护。", ""),
             "dns.default-nameserver" => ("引导解析使用 IP 地址，每行一个或用英文逗号分隔。", "127.0.0.1:5353"),
             _ => ("每行一个地址或用英文逗号分隔。含逗号的地址请用 JSON 数组。", "127.0.0.1:5353")
         };
@@ -250,7 +250,7 @@ public sealed partial class MainWindow
             ShowDnsField();
             DnsNote.Text = (value == null ? "此项已恢复跟随订阅" : "此项已保存") +
                 (key is "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route"
-                    ? "。" + (check.TunBlock ?? "启用 TUN 仍需单独确认和系统检查。")
+                    ? "。" + (check.TunBlock ?? "启用增强模式仍需单独确认和系统检查。")
                     : check.RequiresLan ? "。" : "，待重连。");
         }
         catch (OperationCanceledException) { DnsNote.Text = "校验超时，未保存。请重试。"; }

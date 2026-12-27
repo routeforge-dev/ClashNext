@@ -32,7 +32,7 @@ public static class CnTool
         foreach (var (key, label) in RouteRequirements)
         {
             if ((bool?)effective[key] is not bool enabled) throw new InvalidDataException();
-            if (!enabled) return $"无法启用 TUN：{label}（{key}）已关闭。请在本机覆写中将此项设为 true，或在订阅中开启并恢复跟随。";
+            if (!enabled) return $"无法启用增强模式（TUN）：{label}（{key}）已关闭。请在本机覆写中将此项设为 true，或在订阅中开启并恢复跟随。";
         }
         return null;
     }

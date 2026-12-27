@@ -20,9 +20,10 @@ public sealed partial class MainWindow
     internal static bool SetReadout(TextBlock value, string text)
     {
         if (value.Text == text) return false;
+        bool numeric = text.Length > 0 && char.IsAsciiDigit(text[0]);
         value.Text = text;
-        value.FontWeight = text.Length > 0 && char.IsAsciiDigit(text[0])
-            ? Microsoft.UI.Text.FontWeights.ExtraBold : Microsoft.UI.Text.FontWeights.Normal;
+        value.FontFamily = (FontFamily)Application.Current.Resources[numeric ? "HubFont" : "ContentControlThemeFontFamily"];
+        value.FontWeight = numeric ? Microsoft.UI.Text.FontWeights.ExtraBold : Microsoft.UI.Text.FontWeights.Normal;
         return true;
     }
     private static string ReadingOf(JsonNode? value) => value == null ? Unsampled : Number(value);

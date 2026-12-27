@@ -349,7 +349,7 @@ static async Task VerifyTunRoutes(string directory)
         }
         catch (Runtime.TunRouteException error)
         {
-            Require(error.Message.Contains(key) && error.Message.Contains("已关闭") && error.Message.Contains("true") &&
+            Require(error.Message.Contains("无法启用增强模式（TUN）") && error.Message.Contains(key) && error.Message.Contains("已关闭") && error.Message.Contains("true") &&
                 !error.Message.Contains("private-route"), "Missing, incorrect or unsafe TUN refusal: " + key);
         }
         Require(!session.Running && !session.TunActive && session.Listener == null, "Rejected TUN started a session");

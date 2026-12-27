@@ -54,11 +54,13 @@ public sealed partial class MainWindow
                 throw new InvalidDataException("Live DNS editing allowed or revision mismatch");
             await SwitchMode("direct");
             if (HeroMode.Text != "DIRECT" || !QuickSaveMode.IsEnabled || dns.Mode != null ||
-                (string?)Modes.SelectedItem != "direct") throw new InvalidDataException("Temporary shortcut state mismatch");
+                Modes.SelectedItem is not Choice { Key: "direct", Label: "直连" } || !ModeMessage.Contains("已临时切换 / 直连"))
+                throw new InvalidDataException("Temporary shortcut state mismatch");
             await SwitchMode("direct", persist: true);
+            if (ModeMessage != "已保存并应用 / 直连") throw new InvalidDataException("Saved mode feedback mismatch");
             await SwitchMode("rule");
             if (HeroMode.Text != "RULE" || dns.Mode != "direct" || dns.Ipv6 != false || DnsDirty ||
-                !ModeReading.Text.Contains("direct") || !QuickState.Text.Contains("direct"))
+                ModeReading.Text != "运行 / 规则 │ 已保存 / 直连" || !QuickState.Text.Contains(ModeReading.Text))
                 throw new InvalidDataException("Saved and live modes must remain distinct");
             var versions = await Tool("profile", "revisions", "--state-dir", ManagedDirectory);
             if (managedBase == null || (string?)versions["last_applied"] != managedBase ||
@@ -70,9 +72,11 @@ public sealed partial class MainWindow
             {
                 Target.Text = "localhost";
                 Route.Text = ClashNext.Windows.Presentation.Trace(await runtime.Trace(Target.Text));
-                if (!Route.Text.Contains("direct") || !Status.Text.Contains("监听中")) throw new InvalidDataException();
+                if (!Route.Text.EndsWith("直连", StringComparison.Ordinal) || !Status.Text.Contains("监听中")) throw new InvalidDataException();
                 await SampleLoopbackTraffic();
                 Surface.UpdateLayout();
+                if (UpRate.FontFamily.Source != BrandName.FontFamily.Source || DownRate.FontFamily.Source != BrandName.FontFamily.Source)
+                    throw new InvalidDataException("Live rates kept the unsampled status typeface");
                 if (Home.Visibility != Visibility.Visible || ExitDial.ActualWidth < 1 || Run.ActualWidth < 1 ||
                     West.Children.Count != 4 || East.Children.Count != 4 ||
                     West.Children.Concat(East.Children).OfType<Button>().Any(b => b.ActualWidth <= 0 || !b.IsEnabled))
@@ -819,7 +823,7 @@ public sealed partial class MainWindow
             await PreviewLocalDraft();
             if (!DnsNote.Text.Contains("合成候选") || !dns.Matches(DnsFile) || !DnsDirty || runtime.Running || guard.Active)
                 throw new InvalidDataException($"Preview failed or applied: {key}");
-            if (key == "tun.auto-route" && (!DnsNote.Text.Contains("无法启用 TUN") || !DnsNote.Text.Contains("true")))
+            if (key == "tun.auto-route" && (!DnsNote.Text.Contains("无法启用增强模式（TUN）") || !DnsNote.Text.Contains("true")))
                 throw new InvalidDataException("Disabled auto-route preview did not explain repair");
             await CommitDns(DnsKey, DnsUpstream.Text);
             LoadDns();
@@ -874,7 +878,7 @@ public sealed partial class MainWindow
         DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
         LocalChoice.SelectedItem = "true";
         await PreviewLocalDraft();
-        if (!DnsNote.Text.Contains("开启") || DnsNote.Text.Contains("无法启用 TUN") || !before.Matches(DnsFile))
+        if (!DnsNote.Text.Contains("开启") || DnsNote.Text.Contains("无法启用增强模式（TUN）") || !before.Matches(DnsFile))
             throw new InvalidDataException("Local true preview did not clear the inherited restriction");
         await SaveLocalDraft();
         if (dns.Read(key) != "true" || !DnsNote.Text.Contains("单独确认") || TunAvailability.Text.Contains(key) ||
@@ -1017,7 +1021,7 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Reread preferences could not be saved");
         await File.WriteAllBytesAsync(DnsFile, external.WithMode("global").Encode());
         OpenPage(1);
-        if (dns.Mode != "global" || (string?)Modes.SelectedItem != "global" || !ModeReading.Text.Contains("global"))
+        if (dns.Mode != "global" || Modes.SelectedItem is not Choice { Key: "global", Label: "全局" } || !ModeReading.Text.Contains("已审阅 / 全局"))
             throw new InvalidDataException("Reopened policy showed a stale saved mode");
         await File.WriteAllBytesAsync(DnsFile, external.Encode());
         OpenPage(5);
@@ -1609,7 +1613,7 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Unexpected structured edit");
         bool reviewed = false;
         if (await PreviewEdit(original, structured, summary => {
-            reviewed = summary.Contains("rule → global");
+            reviewed = summary.Contains("路由模式 规则 → 全局");
             return Task.FromResult(false);
         }) || !reviewed || await ReadSource() != original) throw new InvalidDataException("Structured review changed profile");
         var changed = original + "\n# reviewed copy\n";
