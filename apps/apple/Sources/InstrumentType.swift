@@ -1,4 +1,28 @@
+import Foundation
 import SwiftUI
+
+// Host and WidgetKit use the same decimal traffic scale, independent of the
+// system's file-size formatter. Configuration limits are still in KiB/MiB.
+enum InstrumentFormat {
+    private static let units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
+
+    static func bytes(_ total: UInt64?) -> String {
+        guard let total else { return "未采样" }
+        if total < 1_000 { return "\(total) B" }
+        var amount = Double(total) / 1_000
+        var index = 1
+        while amount >= 1_000 {
+            amount /= 1_000
+            index += 1
+        }
+        return String(format: "%.2f %@", amount, units[index])
+    }
+
+    static func rate(_ bytesPerSec: UInt64?) -> String {
+        guard let bytesPerSec else { return "未采样" }
+        return bytes(bytesPerSec) + "/s"
+    }
+}
 
 // Use Apple's semantic type scales for prose; display faces, tabular readings
 // and source editors opt into their own fonts at the point of use.

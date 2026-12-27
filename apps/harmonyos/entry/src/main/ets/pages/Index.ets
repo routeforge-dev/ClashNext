@@ -6,12 +6,12 @@ import picker from '@ohos.file.picker';
 import util from '@ohos.util';
 import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, LIVE, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
 import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
-import { CardPublisher, speed } from '../form/CardPublisher';
+import { CardPublisher } from '../form/CardPublisher';
 import { Bar, DailyTraffic, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
   byteSummary, byteTotal, bytesLabel, clock, hasEnhancements, hitRanking, localDate, matchesRule, pathLabel, regionColor,
   ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, DnsRoute, SeriesCount, lineMix, mapColor,
   pathColor, policyColor, protocolColor, protocolLabel, region, routeSeries, ProductPalette, dataPaint, TerminalPalette,
-  terminalEnglish, terminalPaint } from '../DailyStats';
+  speed, terminalEnglish, terminalPaint } from '../DailyStats';
 import fs from '@ohos.file.fs';
 import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';

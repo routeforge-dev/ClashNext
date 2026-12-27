@@ -60,7 +60,7 @@ struct TunnelStatusView: View {
 
     private func rate(_ bytes: UInt64, upload: Bool) -> some View {
         let label = upload ? "上传" : "下载"
-        let value = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .decimal) + "/s"
+        let value = InstrumentFormat.rate(bytes)
         return HStack(spacing: 4) {
             if fullColor { palette.series(upload ? "steel" : "teal").frame(width: 9, height: 9) }
             Text((upload ? "↑ " : "↓ ") + value)

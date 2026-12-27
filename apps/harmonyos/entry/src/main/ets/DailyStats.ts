@@ -143,11 +143,24 @@ export function localDate(ms: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+const TRAFFIC_UNITS: string[] = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+
 export function bytesLabel(value: number): string {
-  if (value < 1024) return `${value} B`;
-  if (value < 1048576) return `${(value / 1024).toFixed(2)} KiB`;
-  if (value < 1073741824) return `${(value / 1048576).toFixed(2)} MiB`;
-  return `${(value / 1073741824).toFixed(2)} GiB`;
+  if (value < 1000) return `${value.toFixed(0)} B`;
+  let unit = 1;
+  let amount = value / 1000;
+  while (amount >= 1000 && unit < TRAFFIC_UNITS.length - 1) {
+    amount /= 1000;
+    unit++;
+  }
+  return `${amount.toFixed(2)} ${TRAFFIC_UNITS[unit]}`;
+}
+
+// Both the home page and the service card sample counters within a single session.
+export function speed(before: number | undefined, after: number | undefined, ms: number): string {
+  if (before === undefined || after === undefined || !Number.isSafeInteger(before) ||
+    !Number.isSafeInteger(after) || before < 0 || after < before || !Number.isSafeInteger(ms) || ms <= 0) return '未采样';
+  return bytesLabel((after - before) * 1000 / ms) + '/s';
 }
 
 export function byteTotal(pair: BytePair): number {

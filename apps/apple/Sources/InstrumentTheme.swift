@@ -373,7 +373,7 @@ struct InstrumentActionRow: Layout {
     }
 }
 
-enum InstrumentFormat {
+extension InstrumentFormat {
     private static let protocols = [
         "tcp": "TCP", "udp": "UDP", "http": "HTTP", "https": "HTTPS",
         "ssh": "SSH", "ss": "SS", "ssr": "SSR", "socks4": "SOCKS4",
@@ -396,38 +396,6 @@ enum InstrumentFormat {
         case "debug": "调试"
         default: "其他级别"
         }
-    }
-
-    static func rate(_ bytesPerSec: UInt64?) -> String {
-        guard let bytesPerSec else { return "—" }
-        if bytesPerSec == 0 { return "0 B/s" }
-        let units = ["B/s", "KB/s", "MB/s", "GB/s"]
-        var value = Double(bytesPerSec)
-        var idx = 0
-        while value >= 1024.0 && idx < units.count - 1 {
-            value /= 1024.0
-            idx += 1
-        }
-        if idx == 0 {
-            return "\(bytesPerSec) B/s"
-        }
-        return String(format: "%.1f %@", value, units[idx])
-    }
-
-    static func bytes(_ total: UInt64?) -> String {
-        guard let total else { return "—" }
-        if total == 0 { return "0 B" }
-        let units = ["B", "KB", "MB", "GB", "TB"]
-        var value = Double(total)
-        var idx = 0
-        while value >= 1024.0 && idx < units.count - 1 {
-            value /= 1024.0
-            idx += 1
-        }
-        if idx == 0 {
-            return "\(total) B"
-        }
-        return String(format: "%.2f %@", value, units[idx])
     }
 
     static func rtt(_ ms: UInt64?) -> String {

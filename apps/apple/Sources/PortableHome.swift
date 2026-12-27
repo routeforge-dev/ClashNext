@@ -61,7 +61,7 @@ struct PortableHome: View {
             let address = "127.0.0.1:\(store.localProxyPort)"
             (Text("本地代理 / ") + Text(verbatim: address).font(.caption.monospaced()))
                 .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
-                .accessibilityLabel("LISTENING " + address)
+                .accessibilityLabel("本地监听地址 " + address)
                 .accessibilityIdentifier("local-runtime-active-badge")
         } else if let address = store.snapshot?.takeover.listen_addr {
             Text(verbatim: address).font(.caption.monospaced())

@@ -19,7 +19,7 @@ import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/sr
 import { checkAddress, SubscriptionBody, SUBSCRIPTION_LIMIT, REFRESH_INTERVAL, Subscriptions } from '../entry/src/main/ets/Subscriptions.ts';
 import { captureState, RequestInspector, requestDetail, requestReply, requestStatus,
   START_CAPTURE, STOP_CAPTURE } from '../entry/src/main/ets/RequestCapture.ts';
-import { DnsMatrix, TrafficChart, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
+import { DnsMatrix, TrafficChart, bytesLabel, speed, claimedRegion, exitState, hasEnhancements, historyNotice, hitRanking, matchesRule,
   pathLabel, ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, lineMix, mapColor, pathColor,
   policyColor, protocolColor, protocolLabel, regionColor, routeSeries, dataPaint, terminalEnglish, terminalPaint } from '../entry/src/main/ets/DailyStats.ts';
 
@@ -42,6 +42,18 @@ test('history warnings distinguish session-only startup from a later failed save
   assert.match(historyNotice(true, { ...dailyCounters, persisted: false }), /未保存/);
   assert.equal(historyNotice(true, { ...dailyCounters, persisted: true }), '');
   assert.equal(historyNotice(true, dailyCounters), '');
+});
+
+test('daily totals and card rates share decimal units and distinguish zero from invalid intervals', () => {
+  assert.deepEqual([0, 999, 1000, 1_000_000, 1_250_000_000].map(bytesLabel),
+    ['0 B', '999 B', '1.00 KB', '1.00 MB', '1.25 GB']);
+  const live = { sampled: 5000, phase: '已连接', policy: '规则', up: speed(9, 9, 2000), down: speed(17, 3017, 2000) };
+  const display = cardDisplay(live, 5001);
+  assert.deepEqual([display.up, display.down], ['0 B/s', '1.50 KB/s']);
+  assert.equal(cardDisplay({ ...live, up: speed(0, 500_000, 500) }, 5001).up, '1.00 MB/s');
+  for (const interval of [0, -1, NaN]) assert.equal(speed(1, 9, interval), '未采样');
+  assert.equal(speed(25, 2, 1000), '未采样');
+  assert.equal(speed(undefined, 2, 1000), '未采样');
 });
 
 test('traffic shares use the day, merge repeated routes and never guess an exit from the node or DIRECT', () => {
