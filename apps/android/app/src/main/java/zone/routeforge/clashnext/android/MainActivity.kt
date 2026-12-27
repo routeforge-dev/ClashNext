@@ -522,7 +522,7 @@ internal val Phase.label: String get() = when (this) {
                             }
                             Panel("接管方式", "TAKEOVER", TitleInk.Diagnostics) {
                                 TakeoverChoices(inspector, vpn)
-                                Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式 / 系统 VPN")
+                                Reading(if (inspector.localOnly) "本地端口 / 仅前台" else "增强模式（系统 VPN）")
                                 RuntimeOverrides(inspector, vpn)
                             }
                             VpnNotificationSettings()
@@ -651,8 +651,8 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
 }
 
 @Composable private fun ModeConfirmation(edit: SettingsEdit, vpn: VpnState, inspector: ProfileInspector) {
-    val from = edit.before.value.routingMode ?: "跟随订阅"
-    val to = edit.after.value.routingMode ?: "跟随订阅"
+    val from = modeTitle(edit.before.value.routingMode, "跟随订阅")
+    val to = modeTitle(edit.after.value.routingMode, "跟随订阅")
     val online = vpn.phase == Phase.Live
     val enabled = !inspector.busy && (online || vpn.phase == Phase.Offline)
     AlertDialog(onDismissRequest = inspector::dismissMode,
@@ -660,8 +660,8 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("$from → $to")
-                if (online) Reading("当前运行 / ${vpn.liveMode ?: "未采样"}")
-                if (edit.lanBlocked) Text(LAN_WARNING) else Reading("下次连接 / ${edit.effectiveMode ?: "跟随订阅"}")
+                if (online) Reading("当前运行 / ${modeTitle(vpn.liveMode)}")
+                if (edit.lanBlocked) Text(LAN_WARNING) else Reading("下次连接 / ${modeTitle(edit.effectiveMode, "跟随订阅")}")
                 Reading("用于本机所有配置，不修改订阅原文。")
             }
         },
@@ -681,7 +681,7 @@ private fun enhancementNames(caps: RuntimeCapabilities) = buildList {
 internal fun modeReadback(live: String?, expected: String?) = when {
     live == null || expected == null -> "未确认"
     live == expected -> "已生效"
-    else -> "待重连 / $expected"
+    else -> "待重连 / ${modeTitle(expected)}"
 }
 
 @Composable private fun ModePreference(inspector: ProfileInspector, vpn: VpnState, quick: Boolean) {
@@ -696,8 +696,8 @@ internal fun modeReadback(live: String?, expected: String?) = when {
     val enabled = inspector.canChooseTakeover && (vpn.phase == Phase.Live || vpn.phase == Phase.Offline)
     val live = vpn.liveMode
     val expected = settings.routingMode ?: Tunnel.session?.savedMode
-    Reading("本机路由模式 / ${settings.routingMode ?: "跟随订阅"}")
-    if (vpn.phase == Phase.Live) Reading("当前运行 / ${live ?: "未采样"} / ${modeReadback(live, expected)}")
+    Reading("本机路由模式 / ${modeTitle(settings.routingMode, "跟随订阅")}")
+    if (vpn.phase == Phase.Live) Reading("当前运行 / ${modeTitle(live)} / ${modeReadback(live, expected)}")
     else Reading("下次连接使用本机设置。")
     if (quick && vpn.phase == Phase.Live) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -707,7 +707,7 @@ internal fun modeReadback(live: String?, expected: String?) = when {
             Action("恢复继承", Modifier.weight(1f), enabled && settings.routingMode != null) { inspector.previewMode(null) }
         }
     } else {
-        SettingChoice("保存路由模式", listOf("跟随订阅" to null, "规则" to "rule", "全局" to "global", "直连" to "direct"),
+        SettingChoice("保存路由模式", listOf("跟随订阅" to null) + modeNames.zip(routingModes),
             settings.routingMode, enabled, inspector::previewMode)
     }
 }
@@ -1113,8 +1113,8 @@ private val logLevels = listOf("debug", "info", "warning", "error", "silent")
         NestedFields(inspector)
         Text("模式 · mode")
         Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((value, label) in listOf("rule" to "规则", "global" to "全局", "direct" to "直连")) {
-                Action(label, Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft("mode", value) }
+            for (value in routingModes) {
+                Action(modeTitle(value), Modifier.weight(1f), enabled, selected = false) { inspector.patchDraft("mode", value) }
             }
         }
         var port by remember { mutableStateOf("") }
@@ -1543,7 +1543,7 @@ internal fun settingChanges(diff: JSONObject): List<String> {
 
 @Composable internal fun Diff(d: JSONObject) {
     SectionTitle("导入前差异预览", "IMPORT DIFF", TitleInk.Subscriptions)
-    Reading("模式 ${d.field("old_mode")} → ${d.field("new_mode")}")
+    Reading("模式 ${modeTitle(d.field("old_mode"))} → ${modeTitle(d.field("new_mode"))}")
     for (change in settingChanges(d)) Reading(change)
     for (key in listOf("nodes", "groups")) {
         val delta = d.getJSONObject(key)
@@ -1760,13 +1760,15 @@ private val requestTime = java.time.format.DateTimeFormatter.ofPattern("HH╱mm:
                 append(time?.take(5) ?: "未采样")
                 if (time != null) withStyle(SpanStyle(fontSize = 12.sp)) { append(time.takeLast(3)) }
             }, style = FigureStyle)
-            Text(c.field("network"), Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
+            val network = c.field("network")
+            Text(when (network) { "tcp" -> "TCP"; "udp" -> "UDP"; else -> network },
+                Modifier.weight(1f), fontFamily = LabelFace, fontSize = 12.sp, color = colors.onSurfaceVariant)
             Text("下行 ${c.countValue("download")?.let(::byteLabel) ?: "未采样"}", fontSize = 12.sp)
         }
         val address = (if (':' in host && !host.startsWith('[')) "[$host]" else host) + ":${c.field("destination_port")}"
         Text(address, Modifier.clearAndSetSemantics { contentDescription = "查看链路 / $address" },
-            color = TitleInk.Requests.color, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        Text(c.field("rule"), fontSize = 12.sp, color = colors.onSurfaceVariant)
+            color = TitleInk.Requests.color, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
+        Text(c.field("rule"), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Spacer(Modifier.size(9.dp).background(data))
             Text(chain.asReversed().joinToString(" › ") { it.ifEmpty { "策略未确认" } }.ifEmpty { "未采样" }, fontSize = 13.sp)

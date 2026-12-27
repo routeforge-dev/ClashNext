@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from zipfile import ZipFile
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / '.github/scripts'))
 import android_inspect as fixture
@@ -37,6 +37,27 @@ def check_home_ink(frame, nodes, name, dark, density):
     def expect(box, color, subject):
         if pixels(box, color) < 12:
             raise RuntimeError(f'Missing {color} foreground on {subject} in {name}: {box}')
+
+    # Compare each rendered ideograph to its single-fill master, not just the heading frame.
+    mark = next(n for n in nodes if fixture.label(n) == '便携终端')
+    x0, y0, x1, y1 = bounds(mark)
+    em = (x1 - x0) // 2
+    face = ImageFont.truetype('apps/shared/fonts/ClashNextDisplay.ttf', em)
+    for i, glyph in enumerate('便携终端'):
+        x, y = x0 + i % 2 * em, y0 + i // 2 * em
+        cell = frame.crop((x, y, x + em, y + em)).convert('L')
+        ink = cell.point(lambda v: 255 if (v > 128) == dark else 0)
+        reference = Image.new('L', (em, em))
+        ImageDraw.Draw(reference).text((0, 0), glyph, font=face, fill=255, anchor='la')
+        def normalize(mask):
+            box = mask.getbbox()
+            if not box or min(box[:2]) < 1 or max(box[2:]) >= em:
+                raise RuntimeError(f'Missing or touching glyph {glyph} in {name}')
+            return mask.crop(box).resize((64, 64), Image.Resampling.BILINEAR)
+        actual, expected = normalize(ink), normalize(reference)
+        overlap = sum(ImageChops.darker(actual, expected).getdata()) / sum(ImageChops.lighter(actual, expected).getdata())
+        if overlap < .65:
+            raise RuntimeError(f'Wrong or double-stroked glyph {glyph} in {name}: {overlap:.2f}')
 
     for tile, color in zip(tiles, inks):
         node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
@@ -165,6 +186,8 @@ def exercise_live_tile():
                 adb('shell', 'input', 'swipe', '965', '940', '100', '940', '400')
         try:
             tile = fixture.wait(matches, 'SystemUI tile ' + reading + ' / ' + action)
+            if reading not in tile.get('text', ''):
+                raise RuntimeError('SystemUI visible subtitle does not match the spoken routing state')
         finally:
             (evidence / f'tile-{action}.png').write_bytes(
                 subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
@@ -174,20 +197,20 @@ def exercise_live_tile():
 
     try:
         adb('shell', 'cmd', 'statusbar', 'add-tile', component)
-        open_tile('断开', '增强模式 / rule')
+        open_tile('断开', '增强模式 · 规则')
         fixture.app('是否断开连接？')
         fixture.click('取消')
         fixture.app('VPN 已连接')
         # SystemUI collapses asynchronously. Return through the notification and
         # wait for the connected home surface before expanding the next shade.
-        check_vpn_notification('rule', open_home=True)
-        open_tile('断开', '增强模式 / rule')
+        check_vpn_notification('增强模式 · 规则', open_home=True)
+        open_tile('断开', '增强模式 · 规则')
         fixture.app('是否断开连接？')
         fixture.click('断开连接')
         fixture.app('VPN 已停止')
         open_tile('连接', '未连接')
         fixture.app('VPN 已连接')
-        check_vpn_notification('rule', open_home=True)
+        check_vpn_notification('增强模式 · 规则', open_home=True)
         fixture.roundtrip(observe=False)
         print('SystemUI tile: live rule, cancel, disconnect, reconnect, notification and packet echo verified', flush=True)
     finally:
@@ -285,7 +308,7 @@ def exercise_overrides():
     click('仅本地端口')
     app('保存后下次连接生效')
     click('放弃更改')
-    app('增强模式 / 系统 VPN')
+    app('增强模式（系统 VPN）')
     click('仅本地端口')
     click('保存接管方式')
     app('本地端口 / 仅前台')
@@ -446,12 +469,12 @@ def exercise_subscriptions():
     click('取消审阅订阅', scroll=True)
     click('订阅 2')
     click('审阅新版本', scroll=True)
-    app('下次连接 / global')
+    app('下次连接 / 全局')
     click('确认切换订阅', scroll=True)
     app('已切换至订阅 2，尚未连接。')
     click('订阅 1')
     click('审阅新版本', scroll=True)
-    app('模式 global → rule', scroll=True)
+    app('模式 全局 → 规则', scroll=True)
     click('确认切换订阅', scroll=True)
     app('已切换至订阅 1，尚未连接。')
     click('移除订阅', scroll=True)
@@ -586,7 +609,7 @@ def exercise_request_capture():
     send_request()
     fixture.click('首页')
     fixture.click('规则', scroll=True)
-    fixture.app('路由模式 / rule', scroll=True)
+    fixture.app('路由模式 / 规则', scroll=True)
     fixture.click('策略')
     fixture.click('切换 GLOBAL 的成员')
     fixture.click('切换 A 的成员', scroll=True)
@@ -614,7 +637,7 @@ def exercise_request_capture():
     exercise_traffic_detail()
     fixture.tap(fixture.app('今日策略流量'))
     fixture.click('直连', scroll=True)
-    fixture.app('路由模式 / direct', scroll=True)
+    fixture.app('路由模式 / 直连', scroll=True)
     print('daily traffic UI: two live policy arcs verified in both palettes after request history was cleared', flush=True)
 
 
@@ -798,7 +821,7 @@ def exercise_breakpoint():
         check_home_width(900)
         capture('home-wide-live-dark', True, density=2)
         fixture.click('策略组 / 3')
-        fixture.app('路由模式 · rule')
+        fixture.app('路由模式 · 规则')
         fixture.click('首页')
         check_home_width(899)
     finally:
@@ -837,10 +860,13 @@ def main():
         raise RuntimeError('Expected disposable API 35 emulator')
     adb('shell', 'wm', 'size', '1080x2400')
     adb('shell', 'wm', 'density', '360')
-    with ZipFile(fixture.APK) as apk, apk.open('res/font/hytangmeiren55w.ttf') as bundled, \
-            Path('apps/shared/fonts/HYTangMeiRen55W.ttf').open('rb') as source:
-        if hashlib.file_digest(bundled, 'sha256').digest() != hashlib.file_digest(source, 'sha256').digest():
-            raise RuntimeError('APK text face does not match HYTangMeiRen 55W')
+    with ZipFile(fixture.APK) as apk:
+        for path, source in [('font/hytangmeiren55w.ttf', 'HYTangMeiRen55W.ttf'),
+                             ('font/clashnext_display.ttf', 'ClashNextDisplay.ttf'),
+                             ('raw/clashnext_display_ofl.txt', 'ClashNextDisplay-OFL.txt')]:
+            with apk.open('res/' + path) as bundled, (Path('apps/shared/fonts') / source).open('rb') as original:
+                if hashlib.file_digest(bundled, 'sha256').digest() != hashlib.file_digest(original, 'sha256').digest():
+                    raise RuntimeError(f'APK does not match shared {source}')
     adb('install', '-r', fixture.APK)
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
@@ -1000,7 +1026,7 @@ def main():
     click('关闭模块库', scroll=True)
     exercise_managed_replacement(profile)
     fixture.choose('比较新配置', 'instrument-next.yaml')
-    app('模式 rule → global')
+    app('模式 规则 → 全局')
     click('保留当前配置', scroll=True)
     click('首页')
     app('本次连接分布 / 未采样')
@@ -1047,17 +1073,17 @@ def main():
     app('已取消 VPN 授权')
     routing_shortcut()
     click('直连')
-    app('跟随订阅 → direct')
+    app('跟随订阅 → 直连')
     click('取消')
     app('本机路由模式 / 跟随订阅')
     click('直连')
     click('确认保存')
-    app('本机路由模式 / direct')
+    app('本机路由模式 / 直连')
     adb('shell', 'am', 'force-stop', fixture.PACKAGE)
     routing_shortcut()
-    app('本机路由模式 / direct')
+    app('本机路由模式 / 直连')
     click('全局')
-    app('direct → global')
+    app('直连 → 全局')
     # A different editor removes the override while the confirmation is visible.
     adb('shell', 'run-as', fixture.PACKAGE, 'mv', 'no_backup/runtime-settings.json', 'cache/previous-settings.json')
     click('确认保存')
@@ -1065,7 +1091,7 @@ def main():
     app('本机路由模式 / 跟随订阅')
     click('直连')
     click('确认保存')
-    app('本机路由模式 / direct')
+    app('本机路由模式 / 直连')
     exercise_overrides()
     fixture.choose('导入文件', 'inspector-smoke.yaml')
     app('节点 1 · 策略组 2 · 规则 3')
@@ -1108,10 +1134,10 @@ def main():
     print('session rewrite UI: separate consent, refresh, reload cancellation and revoke verified', flush=True)
     exercise_dns('本地端口')
     click('策略')
-    click('路由模式 · direct')
-    app('当前运行 / direct / 已生效')
+    click('路由模式 · 直连')
+    app('当前运行 / 直连 / 已生效')
     click('规则')
-    app('当前运行 / rule / 待重连 / direct')
+    app('当前运行 / 规则 / 待重连 / 直连')
     click('首页')
     click('停止本地端口')
     click('停止端口')
@@ -1129,36 +1155,36 @@ def main():
         raise RuntimeError('Android VPN interface did not take the reviewed MTU')
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
-    details = launcher_action('live VPN widget routing action', ('增强模式 / direct', '打开路由模式'))
+    details = launcher_action('live VPN widget routing action', ('增强模式 · 直连', '打开路由模式'))
     (SYSTEM_CONTROLS / 'widget-live.png').write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.tap(details)
-    app('当前运行 / direct / 已生效')
+    app('当前运行 / 直连 / 已生效')
     print('Launcher widget: live direct mode and routing detail readback verified', flush=True)
     click('首页')
     # The live runtime prepends GLOBAL to the two imported groups, A and B.
     click('策略组 / 3', scroll=True)
-    click('路由模式 · direct')
+    click('路由模式 · 直连')
     click('恢复继承')
-    app('下次连接 / rule')
+    app('下次连接 / 规则')
     click('确认保存')
-    app('当前运行 / direct / 待重连 / rule')
-    check_vpn_notification('direct')
+    app('当前运行 / 直连 / 待重连 / 规则')
+    check_vpn_notification('增强模式 · 直连')
     click('保存当前模式')
     click('确认保存')
-    app('本机路由模式 / direct')
+    app('本机路由模式 / 直连')
     click('恢复继承')
     click('保存并应用')
-    app('当前运行 / rule / 已生效')
-    check_vpn_notification('rule', open_home=True)
+    app('当前运行 / 规则 / 已生效')
+    check_vpn_notification('增强模式 · 规则', open_home=True)
     routing_shortcut()
-    app('当前运行 / rule / 已生效')
+    app('当前运行 / 规则 / 已生效')
     print('apply readback: saved mode pending until the live VPN mode matched', flush=True)
     click('直连')
-    app('路由模式 · direct')
+    app('路由模式 · 直连')
     app('本机路由模式 / 跟随订阅')
     click('规则')
-    click('路由模式 · rule')
+    click('路由模式 · 规则')
     click('切换 GLOBAL 的成员')
     click('切换 A 的成员', scroll=True)
     click('DIRECT')
@@ -1194,13 +1220,13 @@ def main():
     # also contains two real policy shares, irrespective of prior session history.
     click('首页')
     click('直连', scroll=True)
-    app('路由模式 / direct', scroll=True)
+    app('路由模式 / 直连', scroll=True)
     app('直连 › DIRECT', scroll=True)
     fixture.roundtrip(observe=False)
     click('请求')
     click('首页')
     click('规则', scroll=True)
-    app('路由模式 / rule', scroll=True)
+    app('路由模式 / 规则', scroll=True)
     click('策略')
     click('显示规则')
     app('命中最多 / No.')
@@ -1227,17 +1253,17 @@ def main():
         app(label + ' / ', scroll=True)
     page_feedback('今日策略流量')
     fixture.tap(app('今日策略流量'))
-    app('路由模式 / rule', scroll=True)
+    app('路由模式 / 规则', scroll=True)
     app('策略组 GLOBAL / 当前成员 A', scroll=True)
     fixture.tap(app('当前策略'))
-    app('路由模式 · rule')
+    app('路由模式 · 规则')
     click('首页')
     click('全局', scroll=True)
     app('全局 › GLOBAL › A › DIRECT', scroll=True)
     click('请求')
     click('首页')
     click('规则', scroll=True)
-    app('路由模式 / rule', scroll=True)
+    app('路由模式 / 规则', scroll=True)
     click('追踪其他地址', scroll=True)
     app('离线路由模拟')
     click('返回首页')
@@ -1253,7 +1279,7 @@ def main():
         app('VPN 已连接')
         app('订阅 / ', scroll=True)
         fixture.tap(app('当前策略', scroll=True))
-        app('路由模式 · rule', scroll=True)
+        app('路由模式 · 规则', scroll=True)
         click('首页')
         click('追踪其他地址', scroll=True)
         app('离线路由模拟')
