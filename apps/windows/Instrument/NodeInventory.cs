@@ -24,6 +24,18 @@ public sealed partial class MainWindow
 
     private static string Rtt(JsonNode? n) => n == null ? Unsampled : Number(n) + " ms";
 
+    private static string ProtocolLabel(JsonNode? node) => ((string?)node) switch
+    {
+        "tcp" => "TCP", "udp" => "UDP", "http" => "HTTP", "https" => "HTTPS", "ssh" => "SSH",
+        "ss" => "SS", "ssr" => "SSR", "socks4" => "SOCKS4", "socks4a" => "SOCKS4a", "socks5" => "SOCKS5",
+        "vmess" => "VMess", "vless" => "VLESS", "trojan" => "Trojan", "snell" => "Snell", "tuic" => "TUIC",
+        "hysteria" => "Hysteria", "hysteria2" => "Hysteria2", "anytls" => "AnyTLS", "shadowtls" => "ShadowTLS",
+        "naive" => "NaïveProxy", "mieru" => "Mieru", "juicity" => "Juicity", "masque" => "MASQUE",
+        "wireguard" => "WireGuard", "amnezia-wg" => "AmneziaWG", "tailscale" => "Tailscale",
+        "direct" => "DIRECT", "reject" => "REJECT", "reject-drop" => "REJECT-DROP",
+        null or "" => Unsampled, var other => other
+    };
+
     private static string ProtocolColor(string? protocol) => protocol?.ToLowerInvariant() switch
     {
         "ss" or "ss2022" or "shadowsocks" or "shadowsocks 2022" or "shadowsocks-2022" => "teal",
@@ -261,7 +273,7 @@ public sealed partial class MainWindow
             ((TextBlock)content.Children[0]).Text = label + chosen;
             var protocol = (Border)content.Children[1];
             protocol.BorderBrush = SeriesBrush(ProtocolColor((string?)data["protocol"]));
-            string metadata = $"{data["protocol"]}" + (grid ? $" │ {exit.ClaimLabel}" : "");
+            string metadata = ProtocolLabel(data["protocol"]) + (grid ? $" │ {exit.ClaimLabel}" : "");
             ((TextBlock)protocol.Child).Text = metadata;
             string reading = !grid ? $"{ExitDetail(exit, data)}\n{NodeMetrics(data)}" : map ? $"{exit.Label}\n状态 {HealthLabel(data)}" :
                 $"状态 {HealthLabel(data)} │ 测速 {EndToEnd(data)}\n{exit.Label}";
@@ -276,7 +288,7 @@ public sealed partial class MainWindow
         LayoutGrid(NodeCards, columns);
         if (inspect && inventoryKey is string selectedKey && sample?["nodes"]?[selectedKey] is JsonObject node)
         {
-            InventoryName.Text = $"{Alias(selectedKey, "Node")}　{node["protocol"]}";
+            InventoryName.Text = $"{Alias(selectedKey, "Node")}　{ProtocolLabel(node["protocol"])}";
             SetReadout(InventoryRtt, EndToEnd(node));
             InventoryReading.Text = $"{NodeMetrics(node)}\n出口 │ {NodeExit(selectedKey, node)}\n路径 │ {PathReading(node["path"])}";
             PaintPath(InventoryPath, node["path"]);
@@ -332,7 +344,7 @@ public sealed partial class MainWindow
         {
             XamlRoot = Surface.XamlRoot, RequestedTheme = Surface.ActualTheme, Title = Alias(key, "Node"),
             Content = new ScrollViewer { Content = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 24,
-                Text = $"01　协议 │ {data["protocol"]}\n02　延迟与稳定性\n{NodeMetrics(data)}\n" +
+                Text = $"01　协议 │ {ProtocolLabel(data["protocol"])}\n02　延迟与稳定性\n{NodeMetrics(data)}\n" +
                        $"03　连接成功 / 失败 │ {samples}\n04　出口 │ {NodeExit(key, data)}\n" +
                        $"05　网络路径 │ {PathReading(data["path"], details: true)}" } },
             PrimaryButtonText = "测试", SecondaryButtonText = canSelect ? "临时选用" : "", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
