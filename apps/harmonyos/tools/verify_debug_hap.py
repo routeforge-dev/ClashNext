@@ -14,7 +14,10 @@ from zipfile import ZipFile
 BUNDLE = 'zone.routeforge.clashnext'
 NATIVE = 'libs/arm64-v8a/libclashnext.so'
 ROOT = Path(__file__).resolve().parents[1]
-FONTS = (ROOT.parent / 'shared/fonts/HYTangMeiRen55W.ttf', ROOT / 'entry/src/main/resources/rawfile/Saira.ttf')
+SHARED_FONTS = ROOT.parent / 'shared/fonts'
+RAWFILE = ROOT / 'entry/src/main/resources/rawfile'
+FONT_ASSETS = (SHARED_FONTS / 'HYTangMeiRen55W.ttf', SHARED_FONTS / 'ClashNextDisplay.ttf',
+               SHARED_FONTS / 'ClashNextDisplay-OFL.txt', RAWFILE / 'Saira.ttf', RAWFILE / 'Saira-OFL.txt')
 
 
 def require(condition, message):
@@ -58,11 +61,11 @@ def check_package(hap_path, native_sha256):
         require(len(names) == len(set(names)) and hap.testzip() is None, 'Invalid HAP archive')
         for name in ('module.json', 'ets/modules.abc', 'resources.index', NATIVE):
             require(name in names and hap.getinfo(name).file_size > 0, f'Missing HAP content: {name}')
-        for source in FONTS:
+        for source in FONT_ASSETS:
             name = 'resources/rawfile/' + source.name
-            require(name in names and hap.getinfo(name).file_size > 0, f'Missing HAP font: {name}')
+            require(name in names and hap.getinfo(name).file_size > 0, f'Missing HAP font asset: {name}')
             with source.open('rb') as original, hap.open(name) as packaged:
-                require(digest_stream(original) == digest_stream(packaged), f'Unexpected HAP font: {name}')
+                require(digest_stream(original) == digest_stream(packaged), f'Unexpected HAP font asset: {name}')
         manifest = json.loads(hap.read('module.json'))
         app, module = manifest['app'], manifest['module']
         require(app['bundleName'] == BUNDLE and app.get('debug') is True,

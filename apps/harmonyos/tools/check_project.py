@@ -73,11 +73,14 @@ def check_project():
     assert all(f'this.active = {index};' in ui for index in ('1', '2', 'this.profileTab'))
     assert 'barPosition: BarPosition.End' in ui
     assert re.findall(r"this\.themeOption\('[^']+', '([^']+)'\)", ui) == ['light', 'dark', 'system']
-    # PR validation runs before the shared face is staged into the HAP module.
+    # PR validation runs before the shared faces are staged into the HAP module.
     # A missing asset or a Git LFS pointer must not silently fall back to system UI.
-    for face in (ROOT.parent / 'shared/fonts/HYTangMeiRen55W.ttf', MAIN / 'resources/rawfile/Saira.ttf'):
+    shared_fonts = ROOT.parent / 'shared/fonts'
+    for face in (shared_fonts / 'HYTangMeiRen55W.ttf', shared_fonts / 'ClashNextDisplay.ttf',
+                 MAIN / 'resources/rawfile/Saira.ttf'):
         with face.open('rb') as stream:
             assert stream.read(4) in (b'\x00\x01\x00\x00', b'OTTO', b'true'), f'Invalid font: {face.name}'
+    assert 'SIL OPEN FONT LICENSE' in (shared_fonts / 'ClashNextDisplay-OFL.txt').read_text().upper()
     colors = set(re.findall(r"\$r\('app\.color\.(\w+)'\)", ui + card_source))
     for variant in ('base', 'dark'):
         palette = load(MAIN / f'resources/{variant}/element/color.json')['color']

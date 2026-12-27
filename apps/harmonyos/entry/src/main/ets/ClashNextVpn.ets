@@ -204,7 +204,7 @@ export default class ClashNextVpn extends VpnExtensionAbility {
       } else if (cmd.op === 'trace') {
         reply = describeRoute(core.traceConnection(cmd.connection), cmd.connection);
       } else if (cmd.op === 'dns-clear') {
-        reply = core.clearDnsCache() ? '已清空 DNS 上游缓存。Fake IP 映射和已有连接不变。' : '清空 DNS 缓存失败，请刷新后重试。';
+        reply = core.clearDnsCache() ? '已清空 DNS 上游缓存。Fake-IP 映射和已有连接不变。' : '清空 DNS 缓存失败，请刷新后重试。';
       } else if (cmd.op === 'dns' && cmd.dns) {
         reply = await queryDns(cmd.dns, (name: string, kind: number): Promise<string> => core.dnsQuery(name, kind));
       } else {

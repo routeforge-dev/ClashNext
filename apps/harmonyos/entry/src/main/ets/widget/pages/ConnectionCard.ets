@@ -58,7 +58,7 @@ struct ConnectionCard {
       Column() {
         Text(this.status()).fontWeight(FontWeight.Bold).minFontSize('11vp').maxFontSize(17)
           .fontColor($r('app.color.command_text')).maxLines(1).width('100%').layoutWeight(3)
-          .accessibilityText('系统 VPN，' + this.status())
+          .accessibilityText('增强模式（系统 VPN），' + this.status())
         Text(this.awaitingRead() && !this.timedOut ? '刷新中' :
           this.validUntil && this.status() !== '采样已过期' ? 'VPN / ' + this.stamp : '// CLASHNEXT')
           .letterSpacing(0.5).minFontSize('9vp').maxFontSize(11)

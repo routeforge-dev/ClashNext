@@ -17,7 +17,7 @@ import vpnExtension from '@ohos.net.vpnExtension';
 import core from 'libclashnext.so';
 import { DraftUndo, editFailure, EDIT_LIMIT, EditField, PAGE_SIZE, ProfileSession, sameBytes, selectionScope, Selections,
   checkedScope, importModule, ModuleAction, ModuleList, ModuleReview, ModuleRow, readModules, RemoteModuleReview, RewriteReview,
-  SourceEdit } from '../SourceEdit';
+  routingLabel, SourceEdit } from '../SourceEdit';
 import { decodeText, DNS_SETTINGS, encodeText, hashText, OBSERVATION, PROFILE, readImport,
   readProfile, readSelections, replaceFile, reviewedWant, revisionOf, RUNTIME, saveSelections, VPN_WANT } from '../Profile';
 import { applyStatus, DNS_LIMIT, DnsSettings, RuntimeConfig, SAVED_PENDING, SETTINGS_CONFLICT, settingsFailure,
@@ -48,10 +48,11 @@ const PLAINTEXT = '完整配置（可能包含密码和密钥）将以明文保�
 
 PersistentStorage.persistProp('appearance', 'system');
 
-// The shared HYTangMeiRen 55W face is staged as a rawfile before HAP compilation.
-// Saira has priority only for display labels and numbers; CJK falls through to 55W.
+// Names, controls and reading text use 55W for both Chinese and Latin.
 const BODY = 'HYTangMeiRen,HarmonyOS Sans';
 const DISPLAY = 'Saira,' + BODY;
+const CODE = 'monospace,' + BODY;
+const WORDMARK = 'ClashNext Display';
 const LABEL_PALETTE: TerminalPalette<Resource> = {
   policies_text: $r('app.color.policies_text'), requests_text: $r('app.color.requests_text'),
   rules_text: $r('app.color.rules_text'), dns_text: $r('app.color.dns_text'),
@@ -126,7 +127,7 @@ function series(color: string): Resource {
 @Builder function seriesTag(label: string, color: string) {
   Row({ space: 4 }) {
     Row().width(7).height(7).backgroundColor(series(color)).accessibilityLevel('no')
-    Text(label).fontFamily(DISPLAY).fontSize(11).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+    Text(label).fontFamily(BODY).fontSize(11).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
       .flexShrink(1)
   }.padding({ left: 5, right: 5, top: 2, bottom: 2 }).backgroundColor($r('app.color.tint'))
     .constraintSize({ maxWidth: '100%' }).margin({ top: 2, right: 4 }).accessibilityGroup(true)
@@ -358,7 +359,7 @@ struct DisconnectBand {
 
   build() {
     Stack({ alignContent: Alignment.Start }) {
-      Text('CN').fontFamily('Saira').fontWeight(FontWeight.Bolder).fontSize('112vp')
+      Text('CN').fontFamily(DISPLAY).fontWeight(FontWeight.Bolder).fontSize('112vp')
         .fontColor('#191B21').opacity(0.05).margin({ left: '2%' }).accessibilityLevel('no')
       Column({ space: 12 }) {
         Text('断开后，流量不再经过 ClashNext。').fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold)
@@ -397,11 +398,11 @@ const DNS_FIELDS: DnsField[] = [
   { value: '域名解析策略', key: 'dns.nameserver-policy', hint: '每行一组：+.example.org = 1.1.1.1' },
   { value: 'IPv4 地址池', key: 'dns.fake-ip-range', hint: '198.18.0.1/16' },
   { value: 'IPv6 地址池', key: 'dns.fake-ip-range6', hint: 'fd00::/64' },
-  { value: 'Fake IP 排除域名', key: 'dns.fake-ip-filter', hint: '每行一个域名或匹配规则' },
+  { value: 'Fake-IP 排除域名', key: 'dns.fake-ip-filter', hint: '每行一个域名或匹配规则' },
   { value: '本机监听', key: 'dns.listen', hint: '仅限回环，例如 127.0.0.1:1053' },
   { value: '排除单段主机名', key: 'dns.x-clashnext-exclude-simple-hostnames', hint: '' },
   { value: '启用 DNS', key: 'dns.enable', hint: '' },
-  { value: '增强模式', key: 'dns.enhanced-mode', hint: '' }
+  { value: 'DNS 增强模式', key: 'dns.enhanced-mode', hint: '' }
 ];
 
 @Entry
@@ -570,6 +571,7 @@ struct Index {
     const fonts = this.getUIContext().getFont();
     fonts.registerFont({ familyName: 'HYTangMeiRen', familySrc: $rawfile('HYTangMeiRen55W.ttf') });
     fonts.registerFont({ familyName: 'Saira', familySrc: $rawfile('Saira.ttf') });
+    fonts.registerFont({ familyName: WORDMARK, familySrc: $rawfile('ClashNextDisplay.ttf') });
     const path = this.context.cacheDir + PROFILE;
     try {
       if (fs.accessSync(path)) {
@@ -727,7 +729,7 @@ struct Index {
         AlertDialog.show({
           title: `导入订阅 ${scope.slice(0, 8)}？`,
           message: summary + `${counts.rules} 条规则 / ${counts.groups} 个策略组 / ${counts.nodes} 个节点\n` +
-            `下次连接模式：${this.routingLabel(runtime.routing)}，恢复 ${saved.names.length} 个手选策略。` +
+            `下次连接模式：${routingLabel(runtime.routing)}，恢复 ${saved.names.length} 个手选策略。` +
             (saved.names.length ? '' : '默认成员可能直连。') + '\n' +
             (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') + `SHA-256：${revision}\n` + PLAINTEXT,
           cancel: () => book.cancel(review),
@@ -1042,7 +1044,7 @@ struct Index {
       this.readDns().json() === settings.json();
     AlertDialog.show({
       title: undo ? '离线撤销上次采用？' : '采用远端版本？',
-      message: summary + `\n下次连接模式：${this.routingLabel(runtime.routing)}，保留 ${saved.names.length} 个手选策略。` +
+      message: summary + `\n下次连接模式：${routingLabel(runtime.routing)}，保留 ${saved.names.length} 个手选策略。` +
         '默认成员可能直连。\n' + (runtime.vpnBlock ? vpnBlockMessage(runtime.vpnBlock) + '\n' : '') +
         (undo ? '只恢复本地文件，下一次同步视为本地修改，不回退远端。' : '以明文保存到私有副本。') +
         '不会切换当前会话或连接 VPN。',
@@ -1337,20 +1339,10 @@ struct Index {
     }
   }
 
-  private routingLabel(mode: string): string {
-    switch (mode) {
-      case 'rule': return '规则';
-      case 'global': return '全局';
-      case 'direct': return '直连';
-      case 'follow': return '跟随配置';
-      default: return '未确认';
-    }
-  }
-
   private routingSummary(): string {
     if (!this.dnsReady) return '本机偏好 / 未确认';
-    const saved = `本机偏好 / ${this.routingLabel(this.dns.routing)}`;
-    return this.nextRouting ? `${saved}　下次连接 / ${this.routingLabel(this.nextRouting)}` : saved;
+    const saved = `本机偏好 / ${routingLabel(this.dns.routing)}`;
+    return this.nextRouting ? `${saved}　下次连接 / ${routingLabel(this.nextRouting)}` : saved;
   }
 
   private reviewRouting(mode: string): void {
@@ -1362,10 +1354,10 @@ struct Index {
     try {
       const candidate = original.withRouting(mode);
       const preview = this.previewDns(candidate, true);
-      const next = this.imported && !this.sampleOnly ? `下次连接：${this.routingLabel(preview.routing)}。` : '';
+      const next = this.imported && !this.sampleOnly ? `下次连接：${routingLabel(preview.routing)}。` : '';
       AlertDialog.show({
         title: '保存本机路由模式？',
-        message: `${this.routingLabel(original.routing)} → ${this.routingLabel(mode)}\n${next}适用于所有配置，不修改订阅，也不会自动连接。`,
+        message: `${routingLabel(original.routing)} → ${routingLabel(mode)}\n${next}适用于所有配置，不修改订阅，也不会自动连接。`,
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: '确认保存', action: () => {
           if (session !== this.session || !this.dnsEditable()) {
@@ -2313,13 +2305,13 @@ struct Index {
   commandBar() {
     Row({ space: 9 }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
-        Text('C').fontSize('15vp').fontWeight(FontWeight.Bolder).fontFamily('Saira')
+        Text('C').fontSize('15vp').fontWeight(FontWeight.Bolder).fontFamily(DISPLAY)
           .fontColor($r('app.color.command')).width(29).height(29).textAlign(TextAlign.Center)
           .backgroundColor($r('app.color.accent'))
         Path({ width: 6, height: 6, commands: pixelPath('M6 0 L6 6 L0 6 Z') }).fill($r('app.color.graphite'))
       }.accessibilityLevel('no-hide-descendants')
       Text('CLASHNEXT').layoutWeight(1).minFontSize('11vp').maxFontSize(15).maxLines(1)
-        .fontWeight(FontWeight.Bolder).fontFamily('Saira').letterSpacing(1.4).fontColor($r('app.color.command_text'))
+        .fontWeight(FontWeight.Bolder).fontFamily(DISPLAY).letterSpacing(1.4).fontColor($r('app.color.command_text'))
         .accessibilityText('ClashNext')
       this.smallAction('设置', () => this.openTools())
     }.width('100%').constraintSize({ minHeight: 53 }).padding({ left: 16, right: 12 })
@@ -2430,10 +2422,9 @@ struct Index {
   }
 
   @Builder
-  displayWord(word: string, color: Resource, x: number, y: number) {
-    Text(word).fontFamily('HarmonyOS Sans').fontSize(`${this.wordSize()}vp`).lineHeight(`${this.wordSize()}vp`)
-      .fontWeight(900).maxLines(1).fontColor(color).offset({ x: x, y: y })
-      .accessibilityLevel('no')
+  displayWord(word: string) {
+    Text(word).fontFamily(WORDMARK).fontSize(`${this.wordSize()}vp`).lineHeight(`${this.wordSize()}vp`)
+      .fontWeight(FontWeight.Regular).maxLines(1).fontColor($r('app.color.ink')).accessibilityLevel('no')
   }
 
   private wordSize(): number {
@@ -2446,15 +2437,9 @@ struct Index {
   @Builder
   wordmark() {
     Column() {
-      this.displayWord('便携', $r('app.color.ink'), 0, 0)
-      // The paper-coloured face masks the four edges of the same glyphs.
-      Stack() {
-        this.displayWord('终端', $r('app.color.ink'), -1.25, 0)
-        this.displayWord('终端', $r('app.color.ink'), 1.25, 0)
-        this.displayWord('终端', $r('app.color.ink'), 0, -1.25)
-        this.displayWord('终端', $r('app.color.ink'), 0, 1.25)
-        this.displayWord('终端', $r('app.color.launch_bg'), 0, 0)
-      }
+      // Both the solid and hollow shapes are filled glyphs in the same regular face.
+      this.displayWord('便携')
+      this.displayWord('终端')
     }.accessibilityGroup(true).accessibilityText('便携终端')
   }
 
@@ -2498,12 +2483,12 @@ struct Index {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             Text(this.vpnStatus()).fontFamily(BODY).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
               .margin({ right: 8, top: 3, bottom: 3 })
-            Text('增强模式 TUN').fontFamily(DISPLAY).fontSize(11)
+            Text('增强模式').fontFamily(BODY).fontSize(11)
               .fontColor(this.vpnStatus() === '已连接' ? $r('app.color.ink') : $r('app.color.secondary'))
               .padding({ left: 5, right: 5, top: 2, bottom: 2 })
               .border({ width: 1, style: this.vpnStatus() === '已连接' ? BorderStyle.Solid : BorderStyle.Dashed,
                 color: this.vpnStatus() === '已连接' ? $r('app.color.ink') : $r('app.color.secondary') })
-              .accessibilityText('增强模式 TUN，系统 VPN')
+              .accessibilityText('增强模式（系统 VPN）')
           }.width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Column() {
@@ -2528,7 +2513,7 @@ struct Index {
       }
       Divider().strokeWidth(1).color($r('app.color.edge')).margin({ top: 4, bottom: 3 })
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
-        Text(this.sessionLabel()).fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink')).margin({ right: 4 })
+        Text(this.sessionLabel()).fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink')).margin({ right: 4 })
         this.transferPair({ up: this.traffic.up, down: this.traffic.down })
       }.width('100%')
       Button({ type: ButtonType.Normal }) {
@@ -2601,7 +2586,7 @@ struct Index {
     }.width('100%')
     Row({ space: 2 }) {
       ForEach(chart.bars.filter((_bar: Bar, i: number): boolean => this.week || i % 3 === 0), (bar: Bar) => {
-        Text(bar.label).fontFamily('Saira').minFontSize('8vp').maxFontSize(11).maxLines(1)
+        Text(bar.label).fontFamily(DISPLAY).minFontSize('8vp').maxFontSize(11).maxLines(1)
           .fontColor($r('app.color.secondary')).layoutWeight(1)
       })
     }.width('100%')
@@ -2629,7 +2614,7 @@ struct Index {
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(daily.days, (day: Day) => {
           Column({ space: 6 }) {
-            Text(day.date.slice(5)).fontSize(12).fontFamily('Saira')
+            Text(day.date.slice(5)).fontSize(12).fontFamily(DISPLAY)
               .fontColor(day.date === daily.date ? $r('app.color.command_text') : $r('app.color.secondary'))
             Text(bytesLabel(byteTotal(day))).fontFamily(DISPLAY).minFontSize('10vp').maxFontSize(15).maxLines(1).fontWeight(FontWeight.Bold)
               .fontColor(day.date === daily.date ? $r('app.color.command_text') : $r('app.color.ink'))
@@ -2776,7 +2761,7 @@ struct Index {
   @Builder
   categorySegment(label: string, selected: () => boolean, action: () => void, category: string) {
     Button({ type: ButtonType.Normal }) {
-      Text(label).fontFamily(DISPLAY).fontSize(14).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
+      Text(label).fontFamily(BODY).fontSize(14).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
         .fontColor(selected() ? $r('app.color.launch_bg') : category ? labelInk(category) : $r('app.color.ink'))
     }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding(4).borderRadius(0)
       .backgroundColor(selected() ? $r('app.color.ink') : Color.Transparent)
@@ -2814,12 +2799,12 @@ struct Index {
       ForEach(groups, (group: Group) => {
         Row({ space: 5 }) {
           Row().width(8).height(8).backgroundColor(series(policyColor(group.name))).accessibilityLevel('no')
-          Text(group.name).fontFamily(DISPLAY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text(group.name).fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
             .flexShrink(1).wordBreak(WordBreak.BREAK_ALL)
-          Text('›').fontFamily(DISPLAY).fontSize(15).fontColor($r('app.color.secondary'))
+          Text('›').fontFamily(BODY).fontSize(15).fontColor($r('app.color.secondary'))
         }.constraintSize({ maxWidth: '100%' }).margin({ right: 5 })
       })
-      Text(groups[groups.length - 1].now || EMPTY).fontFamily(DISPLAY).fontSize(17).fontWeight(FontWeight.Bold)
+      Text(groups[groups.length - 1].now || EMPTY).fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
     }.width('100%')
     this.currentMember(this.selectedMember(groups[groups.length - 1]))
@@ -2859,7 +2844,7 @@ struct Index {
       Text(`EWMA 成功率 ${successRate(member.success)} │ 掉线 ${this.count(member.disconnects, ' 次')}`)
         .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary'))
       if (this.view?.paths) {
-        Text('路径　' + pathLabel(this.view.paths['node:' + member.name])).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
+        Text('路径　' + pathLabel(this.view.paths['node:' + member.name])).fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary'))
           .wordBreak(WordBreak.BREAK_ALL)
       }
       Text('出口观测　' + this.exitReading(member)).fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary'))
@@ -2870,13 +2855,15 @@ struct Index {
   currentPolicy() {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 4 }) {
-        Text('// CURRENT POLICY / 当前策略').fontFamily(DISPLAY).letterSpacing(1.5).fontSize(11)
-          .fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
+        Text() {
+          Span('// CURRENT POLICY / ').fontFamily(DISPLAY).letterSpacing(1.5)
+          Span('当前策略').fontFamily(BODY)
+        }.fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
         if (this.view?.mode === 'direct' || (!this.view && this.imported && this.nextRouting === 'direct')) {
           Row({ space: 5 }) {
             Row().width(8).height(8).backgroundColor(series(policyColor('DIRECT'))).accessibilityLevel('no')
             Text(this.view ? '直连  ›  DIRECT' : '下次连接  ›  直连  ›  DIRECT')
-              .fontFamily(DISPLAY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).flexShrink(1)
+              .fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).flexShrink(1)
           }
         } else if (this.view && this.view.groups.length) {
           this.policyFacts(this.currentChain(this.view))
@@ -2885,7 +2872,7 @@ struct Index {
             .fontFamily(BODY).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         }
         if (this.view || this.imported) {
-          Text(`路由模式 / ${this.view ? this.routingLabel(this.view.mode) : EMPTY}　${this.routingSummary()}`)
+          Text(`路由模式 / ${this.view ? routingLabel(this.view.mode) : EMPTY}　${this.routingSummary()}`)
             .fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary'))
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -2969,8 +2956,12 @@ struct Index {
   @Builder
   routeSummary(row: ConnectionRow) {
     Column({ space: 6 }) {
-      Text(row.host || row.destination_ip || `连接 #${row.id}`).fontFamily(DISPLAY).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-      Detail({ value: `命中规则　${row.rule || EMPTY}` })
+      Text(row.host || row.destination_ip || `连接 #${row.id}`).fontFamily(row.host || row.destination_ip ? CODE : DISPLAY)
+        .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+      Text() {
+        Span('命中规则　').fontFamily(BODY)
+        Span(row.rule || EMPTY).fontFamily(row.rule ? CODE : BODY)
+      }.fontSize(14).fontColor($r('app.color.secondary'))
       Detail({ value: `策略链　${row.chains.join(' ← ') || EMPTY}` })
       this.requestRouteFacts(row)
       Detail({ value: `建立时出口　${row.exit}` })
@@ -3002,7 +2993,7 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).panel()
       Column({ space: 10 }) {
         SectionTitle({ title: '最近一次扩展观测', label: 'LATEST EXTENSION SAMPLE', category: 'DIAGNOSTICS' })
-        Text(this.observation).fontSize(14).fontFamily('monospace').fontColor($r('app.color.ink'))
+        Text(this.observation).fontSize(14).fontFamily(CODE).fontColor($r('app.color.ink'))
         Detail({ value: '记录可能早于本次启动。流量为采样时的累计字节数。' })
         EfAction({ label: '刷新记录', onPress: () => this.refresh() })
       }.alignItems(HorizontalAlign.Start).panel()
@@ -3019,7 +3010,7 @@ struct Index {
   routingPanel() {
     Column({ space: 12 }) {
       SectionTitle({ title: '路由模式', label: 'ROUTING MODE', category: 'POLICY' })
-      Detail({ value: `运行模式 / ${this.view ? this.routingLabel(this.view.mode) : '未采样'}` })
+      Detail({ value: `运行模式 / ${this.view ? routingLabel(this.view.mode) : '未采样'}` })
       Detail({ value: this.routingSummary() })
       Row({ space: 6 }) {
         this.routingOption('继承', 'follow')
@@ -3139,8 +3130,11 @@ struct Index {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
         Column({ space: 3 }) {
-          Text(`${group.kind.toUpperCase()} / ${group.kind === 'select' ? '手选' : '自动'} / ${group.members.length}`)
-            .fontFamily(DISPLAY).letterSpacing(1).fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
+          Text() {
+            Span(group.kind.toUpperCase()).fontFamily(DISPLAY).letterSpacing(1)
+            Span(group.kind === 'select' ? ' / 手选 / ' : ' / 自动 / ').fontFamily(BODY)
+            Span(String(group.members.length)).fontFamily(DISPLAY)
+          }.fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.policies_text'))
           Row({ space: 6 }) {
             Row().width(10).height(10).backgroundColor(series(policyColor(group.name)))
             Text(group.name).fontFamily(BODY).fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).flexShrink(1)
@@ -3150,7 +3144,7 @@ struct Index {
           Text(group.now || EMPTY).fontFamily(BODY).fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
           Text(this.latency(this.selectedMember(group)?.probe ?? null)).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
         }.alignItems(HorizontalAlign.End).constraintSize({ maxWidth: '42%' })
-        Text(this.expanded.includes(group.name) ? '−' : '+').fontSize(18).fontColor($r('app.color.ink'))
+        Text(this.expanded.includes(group.name) ? '−' : '+').fontFamily(BODY).fontSize(18).fontColor($r('app.color.ink'))
       }.width('100%')
     }.padding({ left: 4, right: 4, top: 10, bottom: 10 }).constraintSize({ minHeight: 60 })
       .width('100%').backgroundColor(Color.Transparent).border({ width: { top: 1 }, color: $r('app.color.edge') })
@@ -3269,8 +3263,11 @@ struct Index {
     }
     ForEach(path.details, (hop: PathHop) => {
       Column({ space: 3 }) {
-        Text(`${hop.ttl} │ ${hop.addr ?? '* * *'} │ ${hop.rtt_ms === null ? EMPTY : hop.rtt_ms.toFixed(1) + ' ms'}`)
-          .fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink'))
+        Text() {
+          Span(`${hop.ttl} │ `)
+          Span(hop.addr ?? '* * *').fontFamily(CODE)
+          Span(' │ ' + (hop.rtt_ms === null ? EMPTY : hop.rtt_ms.toFixed(1) + ' ms'))
+        }.fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink'))
         if (hop.addr) {
           seriesTag(`${hop.asn === null ? 'ASN 未知' : 'AS' + hop.asn} │ ${hop.name ?? '网络未知'} │ ${this.pathClass(hop.class)}`,
             pathColor(hop.class))
@@ -3396,7 +3393,7 @@ struct Index {
           Text('结果').fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary')).width(66)
           ForEach(DNS_ROUTES, (route: DnsRoute) => {
             Column({ space: 3 }) {
-              Text(route.label).fontFamily(DISPLAY).minFontSize('9vp').maxFontSize(12).maxLines(1)
+              Text(route.label).fontFamily(BODY).minFontSize('9vp').maxFontSize(12).maxLines(1)
                 .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
               Row().width('100%').height(3).backgroundColor(series(route.color))
             }.alignItems(HorizontalAlign.End).layoutWeight(1)
@@ -3407,7 +3404,7 @@ struct Index {
           Row({ space: 4 }) {
             Row({ space: 4 }) {
               Row().width(7).height(7).backgroundColor(series(row.color))
-              Text(row.label).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.ink')).layoutWeight(1)
+              Text(row.label).fontFamily(BODY).fontSize(12).fontColor($r('app.color.ink')).layoutWeight(1)
             }.width(66)
             this.matrixCell(this.dnsNumber(row.cells[0]), false)
             this.matrixCell(this.dnsNumber(row.cells[1]), false)
@@ -3432,10 +3429,10 @@ struct Index {
         this.emptyState('今日 DNS 查询 / 未采样')
       }
       if (this.view?.fakePool) {
-        Detail({ value: `Fake IP 池 / 已分配 │ IPv4 ${quantity(this.view.fakePool.ipv4_used)} / ${quantity(this.view.fakePool.ipv4_capacity)}` +
+        Detail({ value: `Fake-IP 池 / 已分配 │ IPv4 ${quantity(this.view.fakePool.ipv4_used)} / ${quantity(this.view.fakePool.ipv4_capacity)}` +
           ` │ IPv6 ${quantity(this.view.fakePool.ipv6_used)} / ${quantity(this.view.fakePool.ipv6_capacity)}` })
       } else {
-        Detail({ value: 'Fake IP 池 / 未采样' })
+        Detail({ value: 'Fake-IP 池 / 未采样' })
       }
     }.alignItems(HorizontalAlign.Start).panel()
   }
@@ -3509,7 +3506,7 @@ struct Index {
     ForEach(this.ruleRows, (field: EditField, index: number) => {
       Column({ space: 4 }) {
         eyebrow({ label: field.label, category: 'RULES' })
-        Text(field.rule || '').fontFamily('monospace').fontSize(14).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+        Text(field.rule || '').fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
         if (this.boundToLive() && this.view?.rule_hits && this.ruleCount === this.view.rules) {
           this.hitRow(this.ruleStart + index, this.view.rule_hits[String(this.ruleStart + index)] ?? 0)
         }
@@ -3580,7 +3577,7 @@ struct Index {
             Row() {
               Row().height(6).width(`${row.count * 100 / (this.view?.nodeCount ?? 1)}%`).backgroundColor(series(row.color))
             }.backgroundColor($r('app.color.tint')).layoutWeight(1)
-            Text(quantity(row.count)).fontFamily('Saira').fontSize(13).fontColor($r('app.color.ink'))
+            Text(quantity(row.count)).fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.ink'))
           }.width('100%').accessibilityGroup(true)
         })
         Detail({ value: '按入口路径统计；探测中断不代表节点故障。' })
@@ -3669,8 +3666,12 @@ struct Index {
 
   @Builder
   requestDirection(label: string, kind: string, count: number) {
-    Button(`${label} ${count}`, { type: ButtonType.Normal }).fontFamily(DISPLAY).fontSize(13).fontColor(this.requestRoute === kind ?
-      $r('app.color.command') : $r('app.color.ink')).padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    Button({ type: ButtonType.Normal }) {
+      Text() {
+        Span(label + ' ').fontFamily(BODY)
+        Span(String(count)).fontFamily(DISPLAY)
+      }.fontSize(13).fontColor(this.requestRoute === kind ? $r('app.color.command') : $r('app.color.ink'))
+    }.padding({ left: 8, right: 8, top: 6, bottom: 6 })
       .borderRadius(0).backgroundColor(this.requestRoute === kind ? $r('app.color.accent') : $r('app.color.tint'))
       .border({ width: this.requestRoute === kind ? 1.5 : 0, color: $r('app.color.command') })
       .margin({ right: 6, bottom: 4 }).constraintSize({ minHeight: 48 })
@@ -3682,7 +3683,7 @@ struct Index {
   requestSearch() {
     if (this.ruleFilter >= 0) {
       Button(`规则 ${ruleNumber(this.ruleFilter)} │ 本次 VPN ${this.view?.startedAt ? clock(this.view.startedAt) + ' 起' : ''}　×`,
-        { type: ButtonType.Normal }).fontFamily(DISPLAY).constraintSize({ minHeight: 48 }).fontSize(13).borderRadius(0)
+        { type: ButtonType.Normal }).fontFamily(BODY).constraintSize({ minHeight: 48 }).fontSize(13).borderRadius(0)
         .backgroundColor($r('app.color.accent')).fontColor($r('app.color.command'))
         .border({ width: 1.5, color: $r('app.color.command') })
         .accessibilityText(`移除规则筛选 ${ruleNumber(this.ruleFilter)}`).onClick(() => {
@@ -3733,7 +3734,7 @@ struct Index {
       Span('╱').fontSize(15).fontColor($r('app.color.secondary'))
       Span(time.slice(3, 5))
       Span(time.slice(5)).fontSize(12)
-    }.fontFamily('Saira').fontSize(20).fontWeight(FontWeight.Bolder).fontColor($r('app.color.ink'))
+    }.fontFamily(DISPLAY).fontSize(20).fontWeight(FontWeight.Bolder).fontColor($r('app.color.ink'))
       .accessibilityText(time)
   }
 
@@ -3769,7 +3770,7 @@ struct Index {
             }.width('100%')
             Text(`${row.method ?? ''} ${requestStatus(row)}`).fontFamily(DISPLAY).fontSize(15).fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.ink'))
-            Text(row.rule || '未观测').fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
+            Text(row.rule || '未观测').fontFamily(row.rule ? CODE : BODY).fontSize(12).fontColor($r('app.color.secondary'))
             Text(row.chains.join(' ← ') || '未观测').fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
             if (this.requests.selected === row.seq) { Detail({ value: requestDetail(row) }) }
             Row().width(38).height(2).backgroundColor(this.routeColor(row.chains)).accessibilityLevel('no')
@@ -3836,14 +3837,14 @@ struct Index {
         Column({ space: 6 }) {
           Row({ space: 8 }) {
             if (row.started_unix_ms !== undefined) { this.requestTime(clock(row.started_unix_ms)) }
-            Text(`#${row.id}`).fontFamily('Saira').fontSize(12).fontColor($r('app.color.secondary'))
-            Text(`${row.network} / ${row.destination_port}`).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
+            Text(`#${row.id}`).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
+            Text(`${row.network.toUpperCase()} / ${row.destination_port}`).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
             Text('下行 ' + bytesLabel(row.download)).fontFamily(DISPLAY).layoutWeight(1).textAlign(TextAlign.End)
               .fontSize(12).fontColor($r('app.color.requests_text'))
           }.width('100%')
-          Text(row.host || row.destination_ip || '未知目标').fontFamily(DISPLAY).fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
-          Text(row.rule || EMPTY).fontFamily(DISPLAY).fontSize(12).fontColor($r('app.color.secondary'))
+          Text(row.host || row.destination_ip || '未知目标').fontFamily(row.host || row.destination_ip ? CODE : BODY)
+            .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+          Text(row.rule || EMPTY).fontFamily(row.rule ? CODE : BODY).fontSize(12).fontColor($r('app.color.secondary'))
           Text(row.chains.join(' ← ') || EMPTY).fontFamily(BODY).fontSize(13).fontColor($r('app.color.ink'))
           this.requestRouteFacts(row)
           if (this.inspecting === row.id) {
@@ -3887,7 +3888,7 @@ struct Index {
 
   @Builder
   syncInput(label: string, value: string, masked: boolean, update: (text: string) => void) {
-    TextInput({ placeholder: label, text: value }).fieldStyle().accessibilityText(label)
+    TextInput({ placeholder: label, text: value }).fieldStyle().fontFamily(CODE).accessibilityText(label)
       .type(masked ? InputType.Password : InputType.Normal).showPasswordIcon(false).enableAutoFill(false)
       .copyOption(masked ? CopyOptions.None : CopyOptions.InApp)
       .enabled(!this.busy).onChange((text: string) => {
@@ -4021,14 +4022,14 @@ struct Index {
     if (this.moduleRemote) {
       Detail({ value: '仅限 HTTPS 公网域名，端口 443，最多 8192 字节。地址不能包含凭据、查询或片段。地址不会保存。' })
       TextInput({ text: this.moduleSource, placeholder: 'HTTPS 模块地址' })
-        .fieldStyle().type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
+        .fieldStyle().fontFamily(CODE).type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
         .accessibilityText('远程模块 HTTPS 地址').enabled(!this.busy)
         .onChange((text: string) => {
           if (this.moduleRemote && !this.remoteReview && !this.busy) this.moduleSource = text;
         })
     } else {
       TextArea({ text: this.moduleSource, placeholder: 'Surge 或 Egern 模块原文，最多 1 MiB' })
-        .fontFamily('monospace').placeholderFont({ family: BODY })
+        .fontFamily(CODE).placeholderFont({ family: BODY })
         .width('100%').height(200).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
         .accessibilityText('本地模块原文').enableAutoFill(false).copyOption(CopyOptions.InApp)
         .onChange((text: string) => {
@@ -4036,7 +4037,7 @@ struct Index {
         })
     }
     TextArea({ text: this.moduleArgs, placeholder: '可选参数，每行一组：名称=值' })
-      .fontFamily('monospace').placeholderFont({ family: BODY })
+      .fontFamily(CODE).placeholderFont({ family: BODY })
       .width('100%').height(96).borderRadius(0).fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
       .accessibilityText('模块参数').enableAutoFill(false).copyOption(CopyOptions.InApp)
       .enabled(!this.busy).onChange((text: string) => {
@@ -4053,7 +4054,7 @@ struct Index {
     SectionTitle({ title: '离线重写', label: 'OFFLINE REWRITES', category: 'ENHANCE' })
     Detail({ value: '仅检查本配置已保存并启用的模块。不发送请求、不读取映射文件、不解密 HTTPS。' })
     TextInput({ text: this.rewriteUrl, placeholder: '试匹配地址（HTTP 或 HTTPS）' })
-      .fieldStyle().type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
+      .fieldStyle().fontFamily(CODE).type(InputType.Password).enableAutoFill(false).copyOption(CopyOptions.InApp)
       .accessibilityText('试匹配地址，不含用户信息，最多 8192 字节')
       .onChange((text: string) => {
         if (this.showModules && !this.moduleForm && !this.modulePreview) {
@@ -4233,7 +4234,7 @@ struct Index {
         this.emptyState('还没有订阅。添加后在此更新和审阅配置。')
       }
       Detail({ value: '最多 8 个 HTTPS 域名地址，限 443 端口，最多 8192 个 ASCII 字符。可含查询参数，不支持用户信息、片段或跳转。' })
-      TextInput({ text: this.subscriptionInput, placeholder: 'HTTPS 订阅地址' }).fieldStyle()
+      TextInput({ text: this.subscriptionInput, placeholder: 'HTTPS 订阅地址' }).fieldStyle().fontFamily(CODE)
         .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
         .accessibilityText('HTTPS 订阅地址')
         .onChange((text: string) => { this.subscriptionInput = text; })
@@ -4288,10 +4289,10 @@ struct Index {
         if (this.imported) {
           Row() {
             SectionTitle({ title: '配置文件', label: 'PROFILES', category: 'PROFILE' }).layoutWeight(1)
-            Text('本地 Clash YAML').fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.secondary'))
+            Text('本地 Clash YAML').fontFamily(BODY).fontSize(13).fontColor($r('app.color.secondary'))
           }.width('100%').padding({ bottom: 6 }).border({ width: { bottom: 1 }, color: $r('app.color.ink') })
           Row({ space: 8 }) {
-            Text('No.01').fontFamily('Saira').fontSize(13).fontWeight(FontWeight.Bold).padding(4)
+            Text('No.01').fontFamily(DISPLAY).fontSize(13).fontWeight(FontWeight.Bold).padding(4)
               .backgroundColor($r('app.color.accent')).fontColor($r('app.color.command'))
               .border({ width: 1, color: $r('app.color.command') })
             Text(this.profileLabel()).fontFamily(BODY).fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -4342,9 +4343,9 @@ struct Index {
   @Builder
   ruleControl(field: EditField, version: number) {
     if (field.rule) {
-      Text(field.rule).fontFamily('monospace').width('100%').fontSize(14).fontColor($r('app.color.ink')).privacySensitive(true)
+      Text(field.rule).fontFamily(CODE).width('100%').fontSize(14).fontColor($r('app.color.ink')).privacySensitive(true)
     }
-    TextInput({ text: this.fieldInput, placeholder: '完整的单行规则' }).fieldStyle().fontFamily('monospace')
+    TextInput({ text: this.fieldInput, placeholder: '完整的单行规则' }).fieldStyle().fontFamily(CODE)
       .accessibilityText('新规则').enableAutoFill(false).copyOption(CopyOptions.InApp).enabled(!this.destination)
       .onChange((value: string) => {
         if (version === this.pageVersion && this.selectedPath === field.path) this.fieldInput = value;
@@ -4360,7 +4361,7 @@ struct Index {
     if (field.kind !== 'append') {
       if (this.fieldTotal > 1) {
         Row({ space: 6 }) {
-          TextInput({ text: this.destination, placeholder: `目标序号 1–${this.fieldTotal}` }).fieldStyle()
+          TextInput({ text: this.destination, placeholder: `目标序号 1–${this.fieldTotal}` }).fieldStyle().fontFamily(DISPLAY)
             .type(InputType.Number).accessibilityText('移动后的规则序号').enabled(!this.fieldInput).layoutWeight(1)
             .onChange((value: string) => {
               if (version === this.pageVersion && this.selectedPath === field.path) this.destination = value;
@@ -4398,8 +4399,8 @@ struct Index {
           EfAction({ label: '直连', onPress: () => this.patchField(field, 'direct', version) }).layoutWeight(1)
         }.width('100%')
       } else if (field.kind === 'dns-mode') {
-        EfAction({ label: '虚拟地址（fake-ip）', onPress: () => this.patchField(field, 'fake-ip', version) })
-        EfAction({ label: '真实地址（redir-host）', onPress: () => this.patchField(field, 'redir-host', version) })
+        EfAction({ label: '虚拟地址（Fake-IP）', onPress: () => this.patchField(field, 'fake-ip', version) })
+        EfAction({ label: '真实地址（Redir-Host）', onPress: () => this.patchField(field, 'redir-host', version) })
       } else if (field.kind === 'level') {
         Select([{ value: 'debug' }, { value: 'info' }, { value: 'warning' }, { value: 'error' }, { value: 'silent' }])
           .menuStyle().value('写入新级别').fontColor($r('app.color.ink')).backgroundColor($r('app.color.tint'))
@@ -4407,7 +4408,8 @@ struct Index {
       } else {
         TextInput({ text: this.fieldInput, placeholder: field.kind === 'port' ? '1–65535' :
           field.kind === 'server' ? '域名或 IP 地址' : field.kind === 'member' ? '节点或策略组名称' : '完整的单行规则' })
-          .fieldStyle().type(field.kind === 'port' ? InputType.Number : InputType.Normal)
+          .fieldStyle().fontFamily(field.kind === 'port' ? DISPLAY : field.kind === 'member' ? BODY : CODE)
+          .type(field.kind === 'port' ? InputType.Number : InputType.Normal)
           .accessibilityText(field.label + '新值')
           .onChange((s: string) => {
             if (version === this.pageVersion && field.path === this.selectedPath) this.fieldInput = s;
@@ -4425,7 +4427,7 @@ struct Index {
   fieldEntry(field: EditField, version: number) {
     Column({ space: 4 }) {
       if (field.rule) {
-        Text(field.rule).fontFamily('monospace').width('100%').fontSize(14).fontColor($r('app.color.ink')).maxLines(3)
+        Text(field.rule).fontFamily(CODE).width('100%').fontSize(14).fontColor($r('app.color.ink')).maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).privacySensitive(true)
       }
       EfAction({ label: field.label, onPress: () => {
@@ -4514,7 +4516,7 @@ struct Index {
           this.fieldEditor()
         } else {
           ForEach([this.pageVersion], (version: number) => {
-            TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily('monospace')
+            TextArea({ text: this.draft }).layoutWeight(1).width('100%').fontFamily(CODE)
               .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).borderRadius(0)
               .accessibilityText('配置源文本')
               .onChange((text: string) => {
@@ -4562,7 +4564,7 @@ struct Index {
         this.dnsChoice('Fake-IP 反查', 'reverse')
       }.width('100%')
       TextInput({ text: this.dnsName, placeholder: this.dnsType === 'reverse' ? 'Fake-IP 地址' : '域名' })
-        .fieldStyle().enabled(!this.dnsPending)
+        .fieldStyle().fontFamily(CODE).enabled(!this.dnsPending)
         .accessibilityText(this.dnsType === 'reverse' ? '待反查的 Fake-IP 地址' : '待查询的域名')
         .onChange((value: string) => {
           this.dnsName = value;
@@ -4572,7 +4574,7 @@ struct Index {
         primary: true, actionEnabled: !!this.view && !this.vpnAction && !this.pending && !!this.dnsName.trim(),
         onPress: () => this.lookupDns() })
       if (this.view?.dns_cache_entries !== undefined) {
-        Detail({ value: `DNS 上游缓存 │ ${quantity(this.view.dns_cache_entries)} 条。清空不影响 Fake IP 映射。` })
+        Detail({ value: `DNS 上游缓存 │ ${quantity(this.view.dns_cache_entries)} 条。清空不影响 Fake-IP 映射。` })
         EfAction({ label: this.dnsPending === 'dns-clear' ? '清空中…' : '清空缓存',
           actionEnabled: !this.vpnAction && !this.pending && this.view.dns_cache_entries > 0,
           onPress: () => this.send('dns-clear', '', '', 0) })
@@ -4580,7 +4582,7 @@ struct Index {
       if (!this.view) {
         Detail({ value: '连接 VPN 后可查询当前运行配置的 DNS。' })
       } else if (this.dnsReply) {
-        Text(this.dnsReply).fontFamily(BODY).fontSize(14).fontColor($r('app.color.ink')).width('100%').copyOption(CopyOptions.InApp)
+        Text(this.dnsReply).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%').copyOption(CopyOptions.InApp)
       }
     }.alignItems(HorizontalAlign.Start).panel()
   }
@@ -4594,17 +4596,20 @@ struct Index {
   @Builder
   advancedDns() {
     Divider().color($r('app.color.outline'))
-    Text('高级 DNS').fontFamily(DISPLAY).fontWeight(FontWeight.Bold).fontColor($r('app.color.dns_text'))
+    Text('高级 DNS').fontFamily(BODY).fontWeight(FontWeight.Bold).fontColor($r('app.color.dns_text'))
     Select(DNS_FIELDS).menuStyle().selected(this.dnsIndex).value(DNS_FIELDS[this.dnsIndex].value)
       .width('100%').height(48).borderRadius(0).backgroundColor($r('app.color.tint')).fontColor($r('app.color.ink'))
       .accessibilityText('高级 DNS 设置项，' + DNS_FIELDS[this.dnsIndex].value)
       .enabled(this.dnsReady && this.advancedText === (this.advancedSaved ?? ''))
       .onSelect((index: number) => this.readAdvanced(index))
-    Detail({ value: DNS_FIELDS[this.dnsIndex].key + (this.advancedSaved === undefined ? ' / 跟随配置' :
-      (this.advancedSaved === '' ? ' / 本机已设置，内容为空或已隐藏' : ' / 本机自定义')) })
+    Text() {
+      Span(DNS_FIELDS[this.dnsIndex].key).fontFamily(CODE)
+      Span(this.advancedSaved === undefined ? ' / 跟随配置' :
+        (this.advancedSaved === '' ? ' / 本机已设置，内容为空或已隐藏' : ' / 本机自定义')).fontFamily(BODY)
+    }.fontSize(14).fontColor($r('app.color.secondary')).wordBreak(WordBreak.BREAK_ALL)
     if (DNS_FIELDS[this.dnsIndex].hint) {
       TextArea({ text: this.advancedText, placeholder: DNS_FIELDS[this.dnsIndex].hint })
-        .fontFamily(BODY).placeholderFont({ family: BODY }).width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
+        .fontFamily(CODE).placeholderFont({ family: BODY }).width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
         .fontColor($r('app.color.ink')).placeholderColor($r('app.color.secondary'))
         .border({ width: 1, color: $r('app.color.outline') })
         .accessibilityText(DNS_FIELDS[this.dnsIndex].value + '，' + DNS_FIELDS[this.dnsIndex].hint)
@@ -4622,8 +4627,8 @@ struct Index {
     } else {
       Row({ space: 6 }) {
         if (DNS_FIELDS[this.dnsIndex].key === 'dns.enhanced-mode') {
-          this.advancedChoice('fake-ip', 'fake-ip')
-          this.advancedChoice('redir-host', 'redir-host')
+          this.advancedChoice('Fake-IP', 'fake-ip')
+          this.advancedChoice('Redir-Host', 'redir-host')
         } else {
           this.advancedChoice('开', 'true')
           this.advancedChoice('关', 'false')
@@ -4642,13 +4647,13 @@ struct Index {
       if (this.dnsLocked || this.view || this.vpnAction) {
         Detail({ value: 'VPN 运行中或状态未确认，断开后才能修改 DNS。' })
       }
-      Text('节点 IPv6').fontFamily(DISPLAY).fontColor($r('app.color.nodes_text'))
+      Text('节点 IPv6').fontFamily(BODY).fontColor($r('app.color.nodes_text'))
       Row({ space: 6 }) {
         this.nodeMode('跟随配置', 'follow')
         this.nodeMode('开', 'on')
         this.nodeMode('关', 'off')
       }.width('100%')
-      Text('DNS AAAA 解析').fontFamily(DISPLAY).fontColor($r('app.color.dns_text'))
+      Text('DNS AAAA 解析').fontFamily(BODY).fontColor($r('app.color.dns_text'))
       Row({ space: 6 }) {
         this.dnsMode('跟随配置', 'follow')
         this.dnsMode('开', 'on')
@@ -4656,7 +4661,7 @@ struct Index {
       }.width('100%')
       Text('自定义上游（每行一个）').fontFamily(BODY).fontColor($r('app.color.dns_text'))
       TextArea({ text: this.dnsDraft, placeholder: 'https://1.1.1.1/dns-query' })
-        .fontFamily(BODY).placeholderFont({ family: BODY }).width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
+        .fontFamily(CODE).placeholderFont({ family: BODY }).width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
         .fontColor($r('app.color.ink')).placeholderColor($r('app.color.secondary'))
         .border({ width: 1, color: $r('app.color.outline') }).accessibilityText('自定义 DNS 上游，每行一个')
         .enabled(this.dnsEditable()).onChange((text: string) => {
@@ -4691,7 +4696,10 @@ struct Index {
   @Builder
   overrideEditor(field: OverrideField) {
     if (field.key !== 'allow-lan') {
-      Detail({ value: field.key + (this.overrideSaved === undefined ? ' / 跟随配置' : ' / 本机覆写') })
+      Text() {
+        Span(field.key).fontFamily(CODE)
+        Span(this.overrideSaved === undefined ? ' / 跟随配置' : ' / 本机覆写').fontFamily(BODY)
+      }.fontSize(14).fontColor($r('app.color.secondary'))
     }
     if (this.savedPreview) {
       Detail({ value: '合成值 / ' + this.savedPreview.candidates[field.key] })
@@ -4703,12 +4711,12 @@ struct Index {
           Detail({ value: '本机列表为空或内容已隐藏。' })
         }
         TextArea({ text: this.overrideText, placeholder: field.hint })
-          .fontFamily(BODY).placeholderFont({ family: BODY }).width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
+          .fontFamily(CODE).placeholderFont({ family: BODY }).width('100%').height(100).borderRadius(0).backgroundColor($r('app.color.surface'))
           .fontColor($r('app.color.ink')).placeholderColor($r('app.color.secondary'))
           .border({ width: 1, color: $r('app.color.outline') }).accessibilityText(field.value + '，' + field.hint)
           .enabled(this.dnsEditable()).onChange((text: string) => { this.overrideText = text; this.overrideMessage = ''; })
       } else {
-        TextInput({ text: this.overrideText, placeholder: field.hint }).fieldStyle()
+        TextInput({ text: this.overrideText, placeholder: field.hint }).fieldStyle().fontFamily(DISPLAY)
           .accessibilityText(field.value + '，' + field.hint).enabled(this.dnsEditable())
           .onChange((text: string) => { this.overrideText = text; this.overrideMessage = ''; })
       }
@@ -4796,7 +4804,7 @@ struct Index {
       Text(this.certificate.message).fontFamily(BODY).fontSize(14).fontColor($r('app.color.ink'))
       if (this.certificate.fingerprint) {
         Detail({ value: 'SHA-256' })
-        Text(this.certificate.fingerprint).fontFamily('monospace').fontSize(14).width('100%')
+        Text(this.certificate.fingerprint).fontFamily(CODE).fontSize(14).width('100%')
           .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.ink'))
       }
       EfAction({ label: '刷新证书状态', actionEnabled: !this.certificate.busy, onPress: () => {
@@ -4820,14 +4828,17 @@ struct Index {
       }.width('100%').border({ width: 1, color: $r('app.color.ink') })
       Row() {
         Text('版本').fontFamily(BODY).fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
-        Text(this.version).fontSize(14).fontFamily('Saira').fontColor($r('app.color.ink'))
+        Text(this.version).fontSize(14).fontFamily(DISPLAY).fontColor($r('app.color.ink'))
       }.width('100%').padding(12).backgroundColor($r('app.color.tint'))
       SectionTitle({ title: '接管方式', label: 'TAKEOVER', category: 'SETTINGS' })
       Row() {
-        Text('系统 VPN').fontFamily(DISPLAY).fontColor($r('app.color.ink')).layoutWeight(1)
-        Text('增强模式 TUN').fontFamily(DISPLAY).fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold)
+        Text('系统 VPN').fontFamily(BODY).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('增强模式（TUN）').fontFamily(BODY).fontColor($r('app.color.ink')).fontWeight(FontWeight.Bold)
       }.width('100%').padding(12).backgroundColor($r('app.color.tint'))
-      Detail({ value: `虚拟网卡地址　${TUN_V4} / ${TUN_V6}` })
+      Text() {
+        Span('虚拟网卡地址　').fontFamily(BODY)
+        Span(`${TUN_V4} / ${TUN_V6}`).fontFamily(CODE)
+      }.fontSize(14).fontColor($r('app.color.secondary'))
       Detail({ value: '范围：整台设备（本应用除外）' })
       Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
       this.routingPanel()
@@ -4843,7 +4854,7 @@ struct Index {
       Column({ space: 12 }) {
         SectionTitle({ title: '离线 TCP 路由模拟', label: 'OFFLINE TCP ROUTE SIMULATION', category: 'TRACE' })
         Detail({ value: this.imported ? '使用配置默认成员模拟，不含临时和已保存的选择。' : '请先在「配置」导入文件。' })
-        TextInput({ placeholder: '域名或 IP 地址', text: this.host }).fieldStyle()
+        TextInput({ placeholder: '域名或 IP 地址', text: this.host }).fieldStyle().fontFamily(CODE)
           .accessibilityText('域名或 IP 地址').onChange((value: string) => {
             this.host = value;
             this.decision = '';
@@ -4851,7 +4862,7 @@ struct Index {
         EfAction({ label: '模拟路由', actionEnabled: this.imported && this.host.trim().length > 0,
           primary: true, onPress: () => this.trace() })
         if (this.decision) {
-          Text(this.decision).fontFamily('monospace').fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text(this.decision).fontFamily(CODE).fontSize(14).fontColor($r('app.color.ink')).width('100%')
         }
       }.alignItems(HorizontalAlign.Start).panel()
       this.probePanel()
@@ -4859,7 +4870,7 @@ struct Index {
       Column({ space: 8 }) {
         SectionTitle({ title: '诊断', label: 'DIAGNOSTICS', category: 'DIAGNOSTICS' })
         Detail({ value: vpnObservation(this.vpnAction, !!this.vpnError, this.view, this.dnsLocked) })
-        Detail({ value: this.observation })
+        Text(this.observation).fontFamily(CODE).fontSize(14).fontColor($r('app.color.secondary'))
         Detail({ value: '扩展记录可能早于本次启动。' })
         EfAction({ label: '刷新记录', onPress: () => this.refresh() })
       }.alignItems(HorizontalAlign.Start).panel()
@@ -4884,7 +4895,7 @@ struct Index {
         this.sheetTab(false, '设置')
         this.sheetTab(true, '工具')
         Text('设置与工具').fontFamily(BODY).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.diagnostics_text')).layoutWeight(1)
-        Button('×', { type: ButtonType.Circle }).height(48).width(48).fontSize(24)
+        Button('×', { type: ButtonType.Circle }).height(48).width(48).fontFamily(BODY).fontSize(24)
           .fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface')).accessibilityText('关闭')
           .onClick(() => { this.showTools = false; })
       }.width('100%').padding({ bottom: 8 }).border({ width: { bottom: 1 }, color: $r('app.color.edge') })
