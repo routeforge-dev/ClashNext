@@ -115,6 +115,49 @@ final class ProfileLaunchLease {
     deinit { _ = Darwin.close(descriptor) }
 }
 
+struct TunnelObservation: Sendable {
+    let phase: TunnelPhase
+    var connectedSince: Date? = nil
+}
+
+struct TunnelEntry: TimelineEntry, Sendable {
+    let date: Date
+    /// Only the redacted gallery placeholder has no phase.
+    let phase: TunnelPhase?
+    let readout: TunnelReadout?
+
+    init(date: Date, phase: TunnelPhase?) {
+        self.date = date
+        self.phase = phase
+        readout = nil
+    }
+
+    init(date: Date, before: TunnelObservation, after: TunnelObservation, sample: TunnelReadout?) {
+        self.date = date
+        phase = after.phase
+        guard before.phase == .connected, after.phase == .connected,
+              let start = before.connectedSince, start == after.connectedSince,
+              let sample, sample.isFresh(at: date, connectedSince: start) else {
+            readout = nil
+            return
+        }
+        readout = sample
+    }
+
+    // WidgetKit renders static entries and recommends at least five minutes
+    // between them. Retire the timestamped sample without another provider
+    // request or a prediction that the tunnel will disconnect.
+    var timeline: Timeline<Self> {
+        let transitional = phase == .connecting || phase == .disconnecting || phase == .reasserting
+        let next = date.addingTimeInterval(transitional ? 15 : 15 * 60)
+        var entries = [self]
+        if readout != nil {
+            entries.append(Self(date: date.addingTimeInterval(5 * 60), phase: phase))
+        }
+        return Timeline(entries: entries, policy: .after(next))
+    }
+}
+
 /// Only the app installs a configuration. All disconnect surfaces disarm it first.
 actor TunnelControl {
     static let shared = TunnelControl()
@@ -196,13 +239,18 @@ actor TunnelControl {
     }
 
     func phase() async -> TunnelPhase {
+        await observation().phase
+    }
+
+    private func observation() async -> TunnelObservation {
         do {
-            guard let manager = try await installedManager() else { return .notConfigured }
-            let phase = TunnelPhase(status: manager.connection.status)
-            if !manager.isEnabled && !phase.isActive { return .disabled }
-            return phase
+            guard let manager = try await installedManager() else { return TunnelObservation(phase: .notConfigured) }
+            let connection = manager.connection
+            let phase = TunnelPhase(status: connection.status)
+            if !manager.isEnabled && !phase.isActive { return TunnelObservation(phase: .disabled) }
+            return TunnelObservation(phase: phase, connectedSince: phase == .connected ? connection.connectedDate : nil)
         } catch {
-            return .unavailable
+            return TunnelObservation(phase: .unavailable)
         }
     }
 
@@ -219,9 +267,16 @@ actor TunnelControl {
         return response
     }
 
-    func readout() async -> TunnelReadout? {
-        guard let response = await providerMessage(["op": "quick_readout"]) else { return nil }
-        return try? JSONDecoder().decode(TunnelReadout.self, from: response)
+    func widgetEntry() async -> TunnelEntry {
+        let before = await observation()
+        guard before.phase == .connected, before.connectedSince != nil else {
+            return TunnelEntry(date: .now, phase: before.phase)
+        }
+        let response = await providerMessage(["op": "quick_readout"])
+        let sample = response.flatMap { try? JSONDecoder().decode(TunnelReadout.self, from: $0) }
+        // Even a failed IPC may mean the system changed phase during the request.
+        let after = await observation()
+        return TunnelEntry(date: .now, before: before, after: after, sample: sample)
     }
 
     func selectPolicy(group: String, member: String) async throws {

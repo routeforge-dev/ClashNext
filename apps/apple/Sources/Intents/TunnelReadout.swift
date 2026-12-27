@@ -8,6 +8,17 @@ struct TunnelReadout: Codable, Equatable, Sendable {
     let up_bps: UInt64
     let down_bps: UInt64
 
+    var sampledAt: Date { Date(timeIntervalSince1970: Double(sampled_unix_ms) / 1000) }
+
+    // Admit only recent provider samples from this connection. Compare dates
+    // directly: converting an invalid wall clock to UInt64 can trap.
+    func isFresh(at now: Date, connectedSince start: Date) -> Bool {
+        let sample = sampledAt
+        return sampled_unix_ms > 0 && now.timeIntervalSince1970.isFinite
+            && start.timeIntervalSince1970 > 0 && start <= sample
+            && sample <= now && now < sample.addingTimeInterval(30)
+    }
+
     var title: String {
         switch mode {
         case "rule": "规则"

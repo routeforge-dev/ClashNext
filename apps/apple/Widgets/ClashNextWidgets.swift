@@ -6,36 +6,17 @@ private extension InstrumentPalette {
     var widgetPaper: Color { isDark ? plane : canvas }
 }
 
-struct TunnelEntry: TimelineEntry {
-    let date: Date
-    /// `nil` only for the gallery placeholder, which renders redacted.
-    let phase: TunnelPhase?
-    var readout: TunnelReadout? = nil
-}
-
 struct TunnelStatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> TunnelEntry {
         TunnelEntry(date: .now, phase: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (TunnelEntry) -> Void) {
-        Task {
-            let phase = await TunnelControl.shared.phase()
-            let data = phase == .connected ? await TunnelControl.shared.readout() : nil
-            completion(TunnelEntry(date: .now, phase: phase, readout: data))
-        }
+        Task { completion(await TunnelControl.shared.widgetEntry()) }
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<TunnelEntry>) -> Void) {
-        Task {
-            let phase = await TunnelControl.shared.phase()
-            // Transitional phases are re-read soon; steady states wait for an explicit reload
-            // from the app or an intent, with a slow fallback for changes made in Settings.
-            let transitional = phase == .connecting || phase == .disconnecting || phase == .reasserting
-            let next = Date.now.addingTimeInterval(transitional ? 15 : 15 * 60)
-            let data = phase == .connected ? await TunnelControl.shared.readout() : nil
-            completion(Timeline(entries: [TunnelEntry(date: .now, phase: phase, readout: data)], policy: .after(next)))
-        }
+        Task { completion(await TunnelControl.shared.widgetEntry().timeline) }
     }
 }
 
@@ -100,7 +81,7 @@ struct TunnelStatusView: View {
                     if phase == .connected, let reading = entry.readout {
                         HStack {
                             Text(reading.title)
-                            Text(Date(timeIntervalSince1970: Double(reading.sampled_unix_ms) / 1000), style: .time)
+                            Text("采样 \(reading.sampledAt, style: .time)")
                         }.font(InstrumentType.text(.caption)).foregroundStyle(ink)
                         rate(reading.up_bps, upload: true)
                         rate(reading.down_bps, upload: false)
