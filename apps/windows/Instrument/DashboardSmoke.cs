@@ -205,11 +205,13 @@ public sealed partial class MainWindow
             await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, ready: NodeHeadingVisible);
             var top = PageHeading.TransformToVisual(PageRegion).TransformPoint(default).Y;
             var bodyTop = Scroller.TransformToVisual(PageRegion).TransformPoint(default).Y;
+            var searchTop = Search.TransformToVisual(Scroller).TransformPoint(default).Y;
             if (tray.AppWindow.IsVisible || currentPage != "nodes" || Scroller.VerticalOffset > 0.5 ||
                 top < 0 || top + PageHeading.ActualHeight > bodyTop + 0.5 || Scroller.ActualHeight < 1 ||
+                searchTop < 0 || Search.ActualHeight <= 0 || searchTop + Search.ActualHeight > Scroller.ActualHeight ||
                 (map ? MapViewTab : GridViewTab).IsChecked != true || inventoryKey != (string)next.Tag)
-                throw new InvalidDataException($"Tray navigation clipped the node heading or lost selection: {top}, {Scroller.VerticalOffset}");
-            Console.WriteLine($"tray-heading/{theme}: both node heading lines visible after tray navigation");
+                throw new InvalidDataException($"Tray navigation clipped the node controls or lost selection: heading={top}, search={searchTop}, scroll={Scroller.VerticalOffset}");
+            Console.WriteLine($"tray-heading/{theme}: both node heading lines visible after tray navigation, search={searchTop}, scroll={Scroller.VerticalOffset}");
         }
     }
 
@@ -219,13 +221,18 @@ public sealed partial class MainWindow
         // blocks separately would miss clipping caused by the parent viewport.
         if (Scroller.VerticalOffset > 0.5) return false;
         double scale = Surface.XamlRoot.RasterizationScale;
+        // RenderTargetBitmap can include transparent stroke bounds above the
+        // opaque client surface. Map both text blocks from the same origin.
+        int origin = 0;
+        while (origin < frame.PixelHeight && pixels[4 * origin * frame.PixelWidth + 3] == 0) origin++;
+        if (origin + Math.Round(Surface.ActualHeight * scale) > frame.PixelHeight) return false;
         var ink = ((SolidColorBrush)DestinationInk("nodes")).Color;
         foreach (var text in new[] { PageLabel, Heading })
         {
             var p = text.TransformToVisual(Surface).TransformPoint(default);
             int left = (int)Math.Round(p.X * scale), right = (int)Math.Round((p.X + text.ActualWidth) * scale);
-            int first = (int)Math.Round(p.Y * scale), last = (int)Math.Round((p.Y + text.ActualHeight) * scale);
-            if (first < 0 || left < 0 || last > frame.PixelHeight || right > frame.PixelWidth) return false;
+            int first = origin + (int)Math.Round(p.Y * scale), last = origin + (int)Math.Round((p.Y + text.ActualHeight) * scale);
+            if (first < origin || left < 0 || last > frame.PixelHeight || right > frame.PixelWidth) return false;
             int rows = 0;
             for (int y = first; y < last; y++)
             {
