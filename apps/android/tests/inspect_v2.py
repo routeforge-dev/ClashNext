@@ -218,19 +218,46 @@ def exercise_live_tile():
         adb('shell', 'cmd', 'statusbar', 'remove-tile', component)
 
 
-def launcher_action(description, expected):
-    # Confirming a pin returns to the requesting activity on Launcher3.
-    # Its first page can be full; find the actual RemoteViews on the next page.
-    fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-    fixture.wait(lambda n: 'launcher' in n.get('package', '').lower(), 'launcher workspace')
-    for page in range(3):
-        for node in fixture.tree():
-            if ('launcher' in node.get('package', '').lower() or node.get('package') == fixture.PACKAGE) and all(
-                    part in node.get('content-desc', '') for part in expected):
-                return node
-        if page < 2:
-            fixture.adb('shell', 'input', 'swipe', '960', '980', '120', '980', '400')
-    raise RuntimeError('Missing ' + description)
+def launcher_widget(mode=None, *, from_app=True):
+    # The private command activity finishes over Launcher3. HOME during its
+    # preflight can interrupt the action; only send it when leaving the host.
+    if from_app:
+        fixture.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+
+    def launcher(node):
+        return 'launcher' in node.get('package', '').lower()
+
+    fixture.wait(launcher, 'launcher workspace')
+    state, action = ('已连接', '断开') if mode else ('未连接', '连接')
+    policy = '增强模式 · ' + mode if mode else '出站模式 · 未采样'
+    prefix = 'ClashNext，' + state + '，'
+    # The first page can be full and HOME may retain the current page.
+    swipes = iter([('960', '120')] * 2 + [('120', '960')] * 2)
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        nodes = fixture.tree()
+        if not any(launcher(n) for n in nodes):
+            continue
+        views = {n.get('content-desc'): n for n in nodes if n.get('content-desc') and
+                 (launcher(n) or n.get('package') == fixture.PACKAGE)}
+        if not any(desc.startswith('ClashNext，') for desc in views):
+            swipe = next(swipes, None)
+            if swipe is not None:
+                fixture.adb('shell', 'input', 'swipe', swipe[0], '980', swipe[1], '980', '400')
+                continue
+        home = views.get(prefix + '打开首页')
+        button = views.get(prefix + action)
+        details = next((node for desc, node in views.items() if desc.startswith(policy + '，') and
+                        desc.endswith('，打开路由模式')), None)
+        if home is not None and button is not None and details is not None:
+            if (button.get('class') != 'android.widget.Button' or button.get('enabled') != 'true' or
+                    button.get('clickable') != 'true'):
+                raise RuntimeError('Launcher widget action not operable: ' + action)
+            if not mode and '上传 未采样，下载 未采样' not in details.get('content-desc'):
+                raise RuntimeError('Offline launcher widget retained live rates')
+            return {'home': home, 'button': button, 'details': details}
+        time.sleep(.3)
+    raise RuntimeError(f'Missing Launcher3 widget: {state} / {action} / {policy}')
 
 
 def exercise_launcher_widget():
@@ -244,7 +271,7 @@ def exercise_launcher_widget():
     evidence = SYSTEM_CONTROLS
     evidence.mkdir(exist_ok=True)
     try:
-        home = launcher_action('offline launcher widget', ('ClashNext，未连接，打开首页',))
+        home = launcher_widget()['home']
     finally:
         (evidence / 'widget-offline.png').write_bytes(
             subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
@@ -252,6 +279,60 @@ def exercise_launcher_widget():
     fixture.app('便携终端')
     fixture.app('VPN 已停止')
     print('Launcher widget: pin approved, offline readback and home navigation verified', flush=True)
+
+
+def exercise_live_widget():
+    def disconnect(choice):
+        fixture.tap(launcher_widget('规则')['button'])
+        fixture.app('是否断开连接？')
+        fixture.click(choice)
+
+    def check_live():
+        launcher_widget('规则', from_app=False)
+        check_vpn_notification('增强模式 · 规则', open_home=True)
+        fixture.app('路由模式 / 规则', scroll=True)
+        # The host also responds offline. Verify that the running VPN saw
+        # the ephemeral destination, not just that the payload was echoed.
+        fixture.click('请求')
+        fixture.app('VPN / 请求摘要已关闭')
+        fixture.roundtrip()
+        fixture.click('首页')
+        fixture.app('VPN 已连接')
+
+    disconnect('取消')
+    check_live()
+    print('Launcher widget: disconnect cancelled, live rule and traced packet echo verified', flush=True)
+    disconnect('断开连接')
+    fixture.tap(launcher_widget(from_app=False)['home'])
+    fixture.app('VPN 已停止 / 未连接 / 增强模式')
+    fixture.app('路由模式 / 未运行', scroll=True)
+    print('Launcher widget: disconnect confirmed, offline widget and home verified', flush=True)
+    fixture.tap(launcher_widget()['button'])
+    check_live()
+    print('Launcher widget: authorized reconnect, notification, home rule and traced packet echo verified', flush=True)
+
+
+def exercise_stale_widget():
+    # API 35 force-stop cancels PendingIntents. Kill only the background
+    # process, so the launcher retains a real command from the old session.
+    fixture.click('首页')
+    fixture.app('VPN 已停止')
+    pid = fixture.adb('shell', 'pidof', fixture.PACKAGE).strip()
+    launcher_widget()
+    fixture.adb('shell', 'am', 'kill', '--user', 'current', fixture.PACKAGE)
+    cached = launcher_widget(from_app=False)['button']
+    if fixture.adb('shell', f'echo "$(pidof {fixture.PACKAGE})"').strip():
+        raise RuntimeError('Expected a cold process for the cached launcher command')
+    fixture.tap(cached)
+    fixture.app('便携终端')
+    fixture.app('VPN 已停止 / 未连接 / 增强模式')
+    fixture.app('还没有配置，先导入一个才能连接。')
+    if fixture.adb('shell', 'pidof', fixture.PACKAGE).strip() == pid:
+        raise RuntimeError('Cached launcher command did not recreate the app process')
+    fixture.tap(launcher_widget()['button'])
+    fixture.app('VPN 已停止 / 待确认 / 增强模式')
+    fixture.app('请在首页核对配置和接管方式后连接。')
+    print('Launcher widget: cached command not replayed after process death, fresh command requires review', flush=True)
 
 
 def open_tools():
@@ -1155,7 +1236,7 @@ def main():
         raise RuntimeError('Android VPN interface did not take the reviewed MTU')
     print('override consumers: loopback port 21879, system consent and VPN interface MTU 1380 verified', flush=True)
     exercise_dns('VPN')
-    details = launcher_action('live VPN widget routing action', ('增强模式 · 直连', '打开路由模式'))
+    details = launcher_widget('直连')['details']
     (SYSTEM_CONTROLS / 'widget-live.png').write_bytes(
         subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30))
     fixture.tap(details)
@@ -1292,6 +1373,7 @@ def main():
         adb('shell', 'wm', 'density', '360')
     exercise_breakpoint()
     exercise_live_tile()
+    exercise_live_widget()
     click('断开 VPN')
     app('是否断开连接？')
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
@@ -1314,6 +1396,7 @@ def main():
     click('关闭订阅')
     click('请求')
     app('连接 VPN 后可查看实时连接')
+    exercise_stale_widget()
 
 
 if __name__ == '__main__':
