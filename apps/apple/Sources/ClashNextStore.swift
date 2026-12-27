@@ -448,6 +448,28 @@ enum ConnectionPhase: Equatable, Sendable {
     }
 }
 
+/// A confirmation belongs to the connection displayed when the user opened it.
+struct ConnectionSwitchTarget: Equatable, Sendable {
+    enum Session: Equatable, Sendable {
+        case local(UInt64)
+        case tunnel(Date?)
+    }
+    let phase: ConnectionPhase
+    let method: TakeoverMethod
+    let profile: UUID
+    let session: Session
+
+    func title(enabled: Bool) -> String {
+        switch phase {
+        case .off: "连接"
+        case .connecting: enabled ? "取消连接" : "正在连接…"
+        case .on: "断开连接"
+        case .stopping: "正在断开…"
+        case .failed: "重试连接"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ClashNextStore {
@@ -1196,10 +1218,7 @@ final class ClashNextStore {
     var connectionStartedAt: Date? {
         isSystemTunnelConnected ? tunnelConnectedDate : localConnectedDate
     }
-    // A shortcut can start a tunnel alongside the selected local listener.
-    var selectedConnectionStartedAt: Date? {
-        takeoverMethod == .tun ? tunnelConnectedDate : localConnectedDate
-    }
+    private var localGeneration: UInt64 = 0
     private(set) var localRewriteSession: UUID?
     private(set) var localRewriteStatus: LocalRewrite.Status?
     private(set) var isRewriteBusy = false
@@ -1743,14 +1762,14 @@ final class ClashNextStore {
                 pendingReplacementProfile = outcome.0
                 pendingReplacementDiff = diff
                 lastProfileDiff = diff
-                statusBanner = "Diff preview ready for \(outcome.0.sourceName). Confirm replacement to apply."
+                statusBanner = "请先核对差异，再决定是否替换当前配置。"
             } else {
                 let digest = outcome.0.report.profile_id ?? outcome.0.bytes.sha256Hex
                 let source = url.map { ProfileSync.Source.file($0, digest) } ?? .session("import:" + digest)
                 let key = url == nil ? source.identity : "file:" + source.identity
                 guard await applyProfile(outcome.0, sourceID: PolicySelections.sourceID(key)) else { return }
                 syncSource = source
-                statusBanner = "Imported \(outcome.0.sourceName)."
+                statusBanner = "已导入配置。"
             }
         } catch let err as ProfileInspectionError {
             errorBanner = err.userMessage
@@ -1818,7 +1837,7 @@ final class ClashNextStore {
         guard await applyProfile(next, sourceID: sourceID, managedRevision: revision, derivedSample: derivedSample) else { return }
         moduleBase = renderedBase
         syncSource = source
-        statusBanner = "Applied replacement profile \(next.sourceName)."
+        statusBanner = "已替换当前配置。"
     }
 
     func discardPendingReplacement() {
@@ -1826,7 +1845,7 @@ final class ClashNextStore {
         pendingModule = nil
         pendingImportURL = nil
         pendingManagedOpen = false
-        if pendingSourceEdit { statusBanner = "已保留当前配置。" }
+        if pendingReplacementProfile != nil { statusBanner = "已保留当前配置。" }
         pendingSourceEdit = false
         if let path = pendingReplacementProfile?.compiledCnrbPath {
             try? FileManager.default.removeItem(atPath: path)
@@ -1856,7 +1875,7 @@ final class ClashNextStore {
                 )
             }.value
             lastProfileDiff = diff
-            statusBanner = "Computed static diff against \(url.lastPathComponent)."
+            statusBanner = "已对比所选文件与当前配置。"
         } catch let err as ProfileInspectionError {
             errorBanner = err.userMessage
         } catch {
@@ -1879,9 +1898,9 @@ final class ClashNextStore {
                 )
             }.value
             lastProfileDiff = diff
-            statusBanner = "Compared active profile against \(SampleProfiles.canaryName)."
+            statusBanner = "已完成示例配置对比。"
         } catch {
-            errorBanner = "Couldn’t compute canary profile diff."
+            errorBanner = "无法对比示例配置。"
         }
     }
 
@@ -1999,9 +2018,14 @@ final class ClashNextStore {
         return !isLocalRuntimeBusy && (isLocalRuntimeRunning || (currentProfile != nil && profileReadyToStart))
     }
 
-    /// A click on a stale menu or window must not reverse another surface's change.
-    func activateConnectionSwitch(phase: ConnectionPhase, method: TakeoverMethod) async {
-        guard !Task.isCancelled, canToggleConnection, phase == connectionPhase, method == takeoverMethod else { return }
+    var connectionTarget: ConnectionSwitchTarget {
+        // A shortcut can start a tunnel alongside the selected local listener.
+        .init(phase: connectionPhase, method: takeoverMethod, profile: sessionRevision,
+              session: takeoverMethod == .tun ? .tunnel(tunnelConnectedDate) : .local(localGeneration))
+    }
+
+    func activateConnectionSwitch(_ target: ConnectionSwitchTarget) async {
+        guard !Task.isCancelled, canToggleConnection, target == connectionTarget else { return }
         await toggleConnection()
     }
 
@@ -2139,7 +2163,7 @@ final class ClashNextStore {
                 errorBanner = "无法启动 127.0.0.1:\(requested)。请检查端口占用和已保存的策略组选择。"
             } else {
                 if !choices.isEmpty { selectionFeedback = Self.invalidSelections }
-                errorBanner = choices.isEmpty ? "Couldn’t bind local Mixed proxy listener." : selectionFeedback
+                errorBanner = choices.isEmpty ? "无法启动本地混合代理，请检查端口占用。" : selectionFeedback
             }
             return
         }
@@ -2168,6 +2192,7 @@ final class ClashNextStore {
         _ = await localDriver.setSystemProxy(offered: true, active: false)
         #endif
         localProxyPort = port
+        localGeneration &+= 1
         localConnectedDate = Date()
         localRewriteSession = library?.session
         isLocalRuntimeRunning = true
@@ -2179,6 +2204,9 @@ final class ClashNextStore {
 
     func stopLocalRuntime() async {
         guard !isLocalRuntimeBusy else { return }
+        // Lock the operation before the first suspension, including proxy restoration.
+        isLocalRuntimeBusy = true
+        defer { isLocalRuntimeBusy = false }
         if !isSystemTunnelConnected {
             resetModeSession()
             await localDriver.endRequestCapture()
@@ -2201,14 +2229,6 @@ final class ClashNextStore {
             return
         }
         #endif
-        await closeLocalRuntime()
-    }
-
-    private func closeLocalRuntime() async {
-        guard !isLocalRuntimeBusy else { return }
-        isLocalRuntimeBusy = true
-        defer { isLocalRuntimeBusy = false }
-
         let note = statusBanner
         localRewriteSession = nil
         localRewriteStatus = nil
@@ -2441,7 +2461,7 @@ final class ClashNextStore {
 
         guard connectionID == 0 else {
             lastTrace = nil
-            errorBanner = "Live connection trace unavailable."
+            errorBanner = "无法读取这条连接的实际路由。"
             return
         }
         guard let profile = currentProfile else { return }
@@ -2457,7 +2477,7 @@ final class ClashNextStore {
             }.value
             lastTrace = offline
         } catch {
-            errorBanner = "Route trace failed for \(host)."
+            errorBanner = "路由追踪失败，请检查目标地址和配置。"
         }
     }
 
@@ -2466,16 +2486,17 @@ final class ClashNextStore {
         defer { dnsLookup.invalidate() }
         var summaries = [String]()
         if isLocalRuntimeRunning, let evicted = await localDriver.trimMemory() {
-            summaries.append("Local runtime evicted \(evicted) Fake-IP entries")
+            summaries.append("本地代理已清理 \(evicted) 条 Fake-IP 映射")
         }
         if isSystemTunnelConnected,
            let data = await sendTunnelIPC(["op": "memory_warning"]),
            let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            reply["status"] as? String == "ok" {
-            summaries.append("Tunnel extension trimmed dynamic caches")
+            summaries.append("系统隧道已清理动态缓存")
         }
         if summaries.isEmpty {
-            lastMemoryTrimSummary = "No live runtime active; CNRB rule table remains mmap-ready."
+            lastMemoryTrimSummary = isLocalRuntimeRunning || isSystemTunnelConnected
+                ? "未收到缓存清理结果。" : "当前没有运行中的连接。"
         } else {
             lastMemoryTrimSummary = summaries.joined(separator: " · ")
         }
@@ -2779,14 +2800,19 @@ final class ClashNextStore {
 
     @discardableResult
     func stopSystemTunnel() async -> Bool {
-        guard canStopSystemTunnel else { return false }
+        guard canStopSystemTunnel, let vpnStatus else { return false }
+        let expected = TunnelObservation(phase: TunnelPhase(status: vpnStatus), connectedSince: tunnelConnectedDate)
         resetModeSession()
         savingOnDemand = true
         defer { savingOnDemand = false }
         do {
-            _ = try await TunnelControl.shared.disconnect()
+            _ = try await TunnelControl.shared.disconnect(expected: expected)
             await refreshTunnelPreferences()
             return true
+        } catch TunnelControl.Failure.sessionChanged {
+            await refreshTunnelPreferences()
+            errorBanner = String(localized: TunnelControl.Failure.sessionChanged.localizedStringResource)
+            return false
         } catch {
             await refreshTunnelPreferences()
             errorBanner = "无法确认已清除按需规则，未请求断开。请检查系统 VPN 配置。"

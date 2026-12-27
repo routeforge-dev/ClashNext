@@ -100,7 +100,7 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertEqual(store.localProxyPort, port)
         XCTAssertEqual(store.takeoverMethod, .localPort)
         XCTAssertNil(store.vpnStatus)
-        await store.activateConnectionSwitch(phase: .on, method: .localPort)
+        await store.activateConnectionSwitch(store.connectionTarget)
         XCTAssertFalse(store.isLocalRuntimeRunning)
         XCTAssertEqual(store.connectionPhase, .off, "A successful stop must not replay the previous takeover failure")
         XCTAssertNil(store.errorBanner)
@@ -347,7 +347,7 @@ final class RuntimeOverrideTests: XCTestCase {
         defaults.set(TakeoverMethod.localPort.rawValue, forKey: "client.takeover")
         let store = ClashNextStore(managedRoot: root, preferencesFile: root.appendingPathComponent("settings.json"), defaults: defaults)
         XCTAssertFalse(store.canToggleConnection)
-        await store.activateConnectionSwitch(phase: .off, method: .localPort)
+        await store.activateConnectionSwitch(store.connectionTarget)
         await store.startLocalRuntime()
         XCTAssertNil(store.currentProfile)
         XCTAssertNil(store.snapshot)
@@ -430,16 +430,18 @@ final class RuntimeOverrideTests: XCTestCase {
         let local = ClashNextStore(preferencesFile: file, defaults: defaults)
         XCTAssertEqual(local.takeoverMethod, .localPort)
         await local.loadSampleProfile()
+        let connect = local.connectionTarget
         await local.startLocalRuntime()
         let port = local.localProxyPort
         XCTAssertEqual(local.connectionPhase, .on)
-        await local.activateConnectionSwitch(phase: .off, method: .localPort)
+        let disconnect = local.connectionTarget
+        await local.activateConnectionSwitch(connect)
         XCTAssertEqual(local.localProxyPort, port, "An old Connect button must not disconnect a newer session")
-        await local.activateConnectionSwitch(phase: .on, method: .tun)
+        await local.activateConnectionSwitch(.init(phase: .on, method: .tun, profile: disconnect.profile, session: disconnect.session))
         XCTAssertEqual(local.localProxyPort, port, "An action for a different takeover must be ignored")
         await Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
-            await local.activateConnectionSwitch(phase: .on, method: .localPort)
+            await local.activateConnectionSwitch(disconnect)
         }.value
         XCTAssertEqual(local.localProxyPort, port, "Cancelling before dispatch must leave the listener running")
         await local.saveTakeoverMethod(.tun)
@@ -447,7 +449,17 @@ final class RuntimeOverrideTests: XCTestCase {
         XCTAssertEqual(local.localProxyPort, port)
         XCTAssertEqual(local.takeoverMethod, .localPort)
         XCTAssertNil(local.vpnStatus)
-        await local.stopLocalRuntime()
+        await local.activateConnectionSwitch(disconnect)
+        XCTAssertFalse(local.isLocalRuntimeRunning)
+        await local.activateConnectionSwitch(local.connectionTarget)
+        let replacement = local.localProxyPort
+        XCTAssertNotEqual(replacement, 0)
+        XCTAssertEqual(local.sessionRevision, disconnect.profile)
+        await local.activateConnectionSwitch(disconnect)
+        XCTAssertEqual(local.connectionPhase, .on)
+        XCTAssertEqual(local.snapshot?.takeover.listen_addr, "127.0.0.1:\(replacement)")
+        await local.activateConnectionSwitch(local.connectionTarget)
+        XCTAssertEqual(local.connectionPhase, .off)
     }
 }
 
