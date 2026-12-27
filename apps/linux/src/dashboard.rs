@@ -3013,7 +3013,7 @@ impl Dashboard {
             sessions = sessions.push(record(
                 row![
                     column![
-                        mono(format!("{}:{} / {}", c.host, c.destination_port, c.network)).size(15),
+                        mono(format!("{}:{} / {}", c.host, c.destination_port, cn_client::series::protocol_label(&c.network))).size(15),
                         row![figure(format!("#{}", c.id)).size(13),
                             ui::upload(text("↑").size(13)), ui::upload(figure(format!("{} B/s", c.upload_bps)).size(13)),
                             ui::download(text("↓").size(13)), ui::download(figure(format!("{} B/s", c.download_bps)).size(13))]
@@ -3759,8 +3759,10 @@ impl Dashboard {
                 heading("NETWORK LISTENER", "网络监听", 20),
                 self.listener_row(15),
                 caption(format!(
-                    "作用域 {} / 增强模式 {}",
-                    self.sample.takeover.network_scope,
+                    "作用域 {} / TUN {}",
+                    match self.sample.takeover.network_scope.as_str() {
+                        "standard" => "标准", "loopback_sandbox" => "仅限回环", other => other,
+                    },
                     enabled(self.sample.takeover.tun_active)
                 )),
             ]),

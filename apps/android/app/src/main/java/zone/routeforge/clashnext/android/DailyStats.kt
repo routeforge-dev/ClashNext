@@ -42,6 +42,18 @@ internal fun routeSeries(leaf: String?, outer: String?) = when (leaf) {
     else -> policySeries(outer)
 }
 
+internal fun protocolLabel(slug: String) = when (slug) {
+    "tcp" -> "TCP"; "udp" -> "UDP"; "http" -> "HTTP"; "https" -> "HTTPS";
+    "ssh" -> "SSH"; "ss" -> "SS"; "ssr" -> "SSR"; "socks4" -> "SOCKS4";
+    "socks4a" -> "SOCKS4a"; "socks5" -> "SOCKS5"; "vmess" -> "VMess"; "vless" -> "VLESS";
+    "trojan" -> "Trojan"; "snell" -> "Snell"; "tuic" -> "TUIC"; "hysteria" -> "Hysteria";
+    "hysteria2" -> "Hysteria2"; "anytls" -> "AnyTLS"; "shadowtls" -> "ShadowTLS"; "naive" -> "NaïveProxy";
+    "mieru" -> "Mieru"; "juicity" -> "Juicity"; "masque" -> "MASQUE"; "wireguard" -> "WireGuard";
+    "amnezia-wg" -> "AmneziaWG"; "tailscale" -> "Tailscale"; "direct" -> "DIRECT"; "reject" -> "REJECT";
+    "reject-drop" -> "REJECT-DROP";
+    else -> slug
+}
+
 internal fun protocolSeries(protocol: String) = when (protocol.lowercase(Locale.ROOT)) {
     "ss", "ss2022", "shadowsocks", "shadowsocks 2022", "shadowsocks-2022" -> Series.Teal
     "trojan" -> Series.Steel

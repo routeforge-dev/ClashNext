@@ -70,7 +70,7 @@ fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now
         background: Some(ui::palette(theme).data[slot].into()), ..Default::default()
     });
     let output = match view {
-        NodeView::List => format!("{} │ 握手 {} │ 端到端 {} │ {}\n{}", node.protocol, ms(node.handshake_rtt_ms),
+        NodeView::List => format!("握手 {} │ 端到端 {} │ {}\n{}", ms(node.handshake_rtt_ms),
             ms(node.probe_rtt_ms), reliability(node), exit_label(node, now)),
         NodeView::Grid if NodeFilter::Timeout.matches(node, now) => "超时".into(),
         NodeView::Grid => ms(node.probe_rtt_ms),

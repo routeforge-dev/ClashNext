@@ -97,10 +97,15 @@ pub(super) fn route_explanation(trace: &cn_client::RouteTraceV2) -> String {
     }
     for group in &trace.group_hops { let _ = writeln!(text, "策略 │ {} › {}", group.group, group.selected); }
     for hop in &trace.outbound_chain {
-        let _ = writeln!(text, "节点 │ {}  {}", hop.node, hop.protocol);
+        let _ = writeln!(text, "节点 │ {}  {}", hop.node, series::protocol_label(&hop.protocol));
         let _ = writeln!(text, "延迟 │ RTT {}  EWMA {}", ms(hop.rtt_ms), ms(hop.ewma_rtt_ms));
     }
-    if let Some(result) = &trace.final_action { let _ = writeln!(text, "结果 │ {result}"); }
+    if let Some(result) = &trace.final_action {
+        let action = match result.as_str() {
+            "direct" => "直连", "proxy" => "代理", "reject" => "拒绝", "reject_drop" => "丢弃", other => other,
+        };
+        let _ = writeln!(text, "结果 │ {action}");
+    }
     if let Ok(raw) = serde_json::to_string_pretty(trace) { let _ = write!(text, "\n// SNAPSHOT\n{raw}"); }
     text
 }
@@ -134,7 +139,7 @@ fn tag<'a>(label: impl Into<Cow<'a, str>>, slot: usize) -> Element<'a, Message> 
 }
 
 pub(super) fn protocol_tag(protocol: &str) -> Element<'_, Message> {
-    tag(protocol, series::protocol(protocol))
+    tag(series::protocol_label(protocol), series::protocol(protocol))
 }
 
 pub(super) fn status_chip(label: &str, warn: bool) -> Element<'_, Message> {

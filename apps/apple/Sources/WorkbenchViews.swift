@@ -1804,7 +1804,7 @@ struct RouteTracePlaneView: View {
         if !trace.outbound_chain.isEmpty {
             let hops = trace.outbound_chain.map { hop in
                 let latency = (hop.ewma_rtt_ms ?? hop.rtt_ms).map { " (\($0) ms)" } ?? ""
-                return "\(hop.node) <\(hop.protocolName)>\(latency)"
+                return "\(hop.node) <\(InstrumentFormat.protocolLabel(hop.protocolName))>\(latency)"
             }.joined(separator: "  →  ")
             traceRow("04 / 出站链路", detail: hops)
         }
@@ -1977,7 +1977,13 @@ struct ClientSettingsView: View {
                 InstrumentRule()
                 LabeledContent("系统隧道", value: store.systemTunnelStatusLabel)
                 InstrumentRule()
-                LabeledContent("网络范围", value: store.snapshot?.takeover.network_scope ?? "未观测")
+                let scope: String = switch store.snapshot?.takeover.network_scope {
+                case "loopback_sandbox": "仅限回环"
+                case "standard": "标准"
+                case let value?: value
+                case nil: "未观测"
+                }
+                LabeledContent("网络范围", value: scope)
             }
         }
     }

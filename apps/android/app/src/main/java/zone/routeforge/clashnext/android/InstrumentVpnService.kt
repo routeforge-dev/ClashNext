@@ -155,7 +155,7 @@ internal class Session(val profile: Profile, val local: Boolean = false) {
     }
 
     fun observed(id: Long): String = try {
-        "Connection #$id\n" + NativeProfile.observed(nativeHandle, local, id).contract(2, "live_runtime").also {
+        "连接 #$id\n" + NativeProfile.observed(nativeHandle, local, id).contract(2, "live_runtime").also {
             check(it.getJSONObject("input").getLong("connection_id") == id)
         }.traceSummary()
     } catch (_: org.json.JSONException) { "无法读取连接链路。" }

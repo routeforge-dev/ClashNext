@@ -601,14 +601,15 @@ rules:
                                 # Both full names (one wide) and the Chinese health label must
                                 # leave the protocol, health and handshake columns aligned.
                                 label_cell(screen, first_name)
-                                for header, value in [("PROTO", "socks5"), ("HEALTH", "未采样"), ("HS_RTT", "-")]:
+                                for header, value in [("PROTO", "SOCKS5"), ("HEALTH", "未采样"), ("HS_RTT", "-")]:
                                     col = screen.display[0].index(header)
                                     for y in (1, 2):
                                         rest = "".join(screen.buffer[y][x].data for x in range(col, screen.columns))
                                         assert rest.startswith(value + " "), (header, y, rest)
                             else:
                                 assert any(line.split() == ["Routing", "Mode:", "RULE"] for line in screen.display)
-                                label_cell(screen, "socks5, 未采样")
+                                label_cell(screen, "peak.corp.test (TCP)")
+                                label_cell(screen, "SOCKS5, 未采样")
                             if expected in ("e5df19", "d6d119"):
                                 capture(args[0] + "-" + expected, table, screen)
                         finally:
@@ -648,7 +649,7 @@ rules:
                     empty.close()
                 cui_cancel = spawn_pty([cn, "cui", "--control", ctrl_addr], cols=114, colors=colors)
                 try:
-                    screen = wait_screen(cui_cancel, "[socks5] 未采样 hs=", cols=114)
+                    screen = wait_screen(cui_cancel, "[SOCKS5] 未采样 hs=", cols=114)
                     label_cell(screen, "[NODES]  │  RULE  │")
                     if sys.platform == "linux":
                         wait_screen(cui_cancel, "F3/F4/F5 端口/系统/增强模式（TUN）", cols=114)
@@ -658,7 +659,7 @@ rules:
                     heading = next(y for y, line in enumerate(screen.display) if "握手 RTT" in line)
                     focus = next(y for y, line in enumerate(screen.display) if "> [ACTIVE]" in line)
                     assert first_name in "\n".join(screen.display)
-                    assert not any("[socks5] UP" in line or "[socks5] DOWN" in line for line in screen.display)
+                    assert not any("[SOCKS5] UP" in line or "[SOCKS5] DOWN" in line for line in screen.display)
                     hs = next(x for x in range(screen.columns) if screen.buffer[heading][x].data == "握")
                     cells = screen.buffer[focus]
                     assert cells[hs - 1].data == " " and cells[hs].data == "未", screen.display[focus]
@@ -787,6 +788,9 @@ rules:
                     tui_sess.send(b"t")
                     wait_screen(tui_sess, "[OBSERVED live_runtime]")
                     screen = wait_screen(tui_sess, "rule: matched idx=0 DOMAIN-SUFFIX -> Main")
+                    label_cell(screen, "net=TCP")
+                    label_cell(screen, "(SOCKS5)")
+                    label_cell(screen, "final: PROXY")
                     assert "Some(" not in "\n".join(screen.display)
                     capture("tui-trace", tui_sess, screen)
                     tui_sess.resize(64, 20)

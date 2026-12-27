@@ -484,6 +484,11 @@ class FixtureInstrumentation : Instrumentation() {
         check(listOf("VLESS", "VLESS Reality", "vless-reality").all { protocolSeries(it) == Series.Violet })
         check(protocolSeries("Trojan") == Series.Steel && protocolSeries("unknown") == Series.Slate)
         check(protocolSeries("HY2") == Series.Orange && protocolSeries("Hysteria2") == Series.Orange)
+        val trace = org.json.JSONObject("""{"dns_step":{"status":"numeric_ip"},
+            "rule_step":{"status":"matched","rule_index":0,"kind":"MATCH","target":"rule"},
+            "group_hops":[{"group":"rule","selected":"global"}],
+            "outbound_chain":[{"node":"global","protocol":"vmess"}],"final_action":"proxy"}""")
+        check(trace.traceSummary() == "DNS / IP 地址\n规则 / 已命中 No.1 MATCH → rule\nrule → global\nglobal / VMess\n最终动作 / 代理")
         val snapshot = org.json.JSONObject("""{
             "sampled_unix_ms":1798070400000,
             "traffic":{"bytes_uploaded":1000,"bytes_downloaded":9000}
@@ -774,7 +779,7 @@ class FixtureInstrumentation : Instrumentation() {
                             publish()
                             val record = current().rows.single()
                             check(record.kind == RequestStatus.Unknown && record.ruleIndex == 0L)
-                            check("Action · direct" in session.observed(record.connection))
+                            check("最终动作 / 直连" in session.observed(record.connection))
                         }
                         // The socket can deliver the response before the forwarding task publishes its counters.
                         val deadline = android.os.SystemClock.elapsedRealtime() + 1000
