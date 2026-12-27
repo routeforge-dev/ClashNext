@@ -41,17 +41,8 @@
           <StackPanel x:Name="CommandHub" Spacing="8">
             <Grid ColumnSpacing="12">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <Viewbox x:Name="Wordmark" MaxHeight="98" HorizontalAlignment="Left" StretchDirection="DownOnly" AutomationProperties.Name="工业控制台" AutomationProperties.HeadingLevel="Level1">
-                <StackPanel AutomationProperties.AccessibilityView="Raw">
-                  <TextBlock Text="工业" Style="{StaticResource HubWord}"/>
-                  <Grid>
-                    <TextBlock Text="控制台" Style="{StaticResource HubWord}" Margin="0,1,2,1" AutomationProperties.AccessibilityView="Raw"/>
-                    <TextBlock Text="控制台" Style="{StaticResource HubWord}" Margin="2,1,0,1" AutomationProperties.AccessibilityView="Raw"/>
-                    <TextBlock Text="控制台" Style="{StaticResource HubWord}" Margin="1,0,1,2" AutomationProperties.AccessibilityView="Raw"/>
-                    <TextBlock Text="控制台" Style="{StaticResource HubWord}" Margin="1,2,1,0" AutomationProperties.AccessibilityView="Raw"/>
-                    <TextBlock Text="控制台" Style="{StaticResource HubWord}" Margin="1" Foreground="{ThemeResource CanvasBrush}"/>
-                  </Grid>
-                </StackPanel>
+              <Viewbox x:Name="Wordmark" MaxHeight="98" HorizontalAlignment="Left" StretchDirection="DownOnly">
+                <TextBlock Text="工业&#xA;控制台" Style="{StaticResource HubWord}" AutomationProperties.Name="工业控制台" AutomationProperties.HeadingLevel="Level1"/>
               </Viewbox>
               <StackPanel Grid.Column="1" x:Name="RatePills" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Border Style="{StaticResource RatePill}">
@@ -164,7 +155,8 @@
               <TextBlock x:Name="DailyBasis" Style="{StaticResource Caption}"/>
               <Grid x:Name="DateStrip" RowSpacing="8" ColumnSpacing="8" SizeChanged="ResizeDates" AutomationProperties.Name="近七天有记录的日期"/>
               <TextBlock Text="今日流量" Style="{StaticResource Section}" Foreground="{ThemeResource RequestsInk}"/>
-              <TextBlock Text="{Binding Text, ElementName=TotalBytes}" Style="{StaticResource HubNumber}" FontSize="32"/>
+              <TextBlock Text="{Binding Text, ElementName=TotalBytes}" Style="{StaticResource HubNumber}" FontSize="32"
+                         FontFamily="{Binding FontFamily, ElementName=TotalBytes}" FontWeight="{Binding FontWeight, ElementName=TotalBytes}"/>
               <Grid x:Name="FlowBar" Height="12" AutomationProperties.AccessibilityView="Raw">
                 <Grid.ColumnDefinitions><ColumnDefinition x:Name="UpShare"/><ColumnDefinition x:Name="DownShare"/></Grid.ColumnDefinitions>
                 <Border x:Name="UpFill"/><Border x:Name="DownFill" Grid.Column="1"/>
@@ -252,7 +244,9 @@
                   <StackPanel x:Name="NodeLeaders" Spacing="4"/>
                 </StackPanel>
                 <TextBlock Text="实时吞吐速率"/>
-                <TextBlock Style="{StaticResource HubNumber}" FontSize="19" TextWrapping="Wrap"><Run x:Name="PaperUp" Foreground="{ThemeResource RulesInk}"/><Run Text=" / "/><Run x:Name="PaperDown" Foreground="{ThemeResource RequestsInk}"/></TextBlock>
+                <TextBlock Style="{StaticResource HubNumber}" FontSize="19" TextWrapping="Wrap">
+                  <Run x:Name="PaperUp" FontFamily="{Binding FontFamily, ElementName=UpRate}" FontWeight="{Binding FontWeight, ElementName=UpRate}" Foreground="{ThemeResource RulesInk}"/><Run Text=" / "/><Run x:Name="PaperDown" FontFamily="{Binding FontFamily, ElementName=DownRate}" FontWeight="{Binding FontWeight, ElementName=DownRate}" Foreground="{ThemeResource RequestsInk}"/>
+                </TextBlock>
                 <Grid x:Name="RateChart" Height="104" Background="{ThemeResource CanvasBrush}" AutomationProperties.AccessibilityView="Raw">
                   <Viewbox Stretch="Fill"><Grid Width="400" Height="88">
                     <Path Data="M0,21 H400 M0,43 H400 M0,65 H400 M0,86 H400" Stroke="{ThemeResource LineBrush}"/>
@@ -553,12 +547,12 @@
                   <ComboBox x:Name="SyncProvider" SelectedIndex="0" SelectionChanged="SyncProviderChanged" Header="存储服务">
                     <ComboBoxItem Content="WebDAV"/><ComboBoxItem Content="S3"/>
                   </ComboBox>
-                  <TextBox x:Name="SyncTarget" Header="HTTPS 对象地址 / S3 端点（可留空）" PlaceholderText="https://"/>
+                  <TextBox x:Name="SyncTarget" Header="HTTPS 对象地址 / S3 端点（可留空）" PlaceholderText="https://" FontFamily="{StaticResource CodeFont}"/>
                   <TextBox x:Name="DavUser" Header="WebDAV 用户名"/>
                   <StackPanel x:Name="S3Fields" Spacing="8" Visibility="Collapsed">
-                    <TextBox x:Name="SyncRegion" Header="区域"/>
-                    <TextBox x:Name="SyncBucket" Header="存储桶"/>
-                    <TextBox x:Name="SyncKey" Header="对象键"/>
+                    <TextBox x:Name="SyncRegion" Header="区域" FontFamily="{StaticResource CodeFont}"/>
+                    <TextBox x:Name="SyncBucket" Header="存储桶" FontFamily="{StaticResource CodeFont}"/>
+                    <TextBox x:Name="SyncKey" Header="对象键" FontFamily="{StaticResource CodeFont}"/>
                     <CheckBox x:Name="PathStyle" Content="路径式寻址"/>
                     <PasswordBox x:Name="AccessId" Header="Access Key ID"/>
                   </StackPanel>
@@ -589,7 +583,7 @@
               <StackPanel x:Name="TraceControls" Spacing="8">
                 <TextBlock Text="// ROUTE SIMULATION" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource TraceInk}"/>
                 <TextBlock Text="路由模拟" Style="{StaticResource Section}" Foreground="{ThemeResource TraceInk}"/>
-                <TextBox x:Name="Target" PlaceholderText="主机名或 IP" AutomationProperties.Name="主机名或 IP" MaxLength="255"/>
+                <TextBox x:Name="Target" PlaceholderText="主机名或 IP" AutomationProperties.Name="主机名或 IP" MaxLength="255" FontFamily="{StaticResource CodeFont}"/>
                 <Button x:Name="TraceButton" Content="查询路由" Style="{StaticResource PrimaryButton}" Click="TraceTarget"/>
                 <TextBlock x:Name="Route" Text="等待查询" Style="{StaticResource CodeReading}"/>
                 <TextBlock Text="网络路径" Style="{StaticResource Section}" Foreground="{ThemeResource TraceInk}"/>
@@ -615,7 +609,7 @@
                   <StackPanel Spacing="8">
                     <TextBlock Text="测试查询" Style="{StaticResource Section}" Foreground="{ThemeResource DnsInk}"/>
                     <CheckBox x:Name="DnsListen" Content="下次连接时启用配置中的 DNS 监听（仅回环）"/>
-                <TextBox x:Name="DnsName" PlaceholderText="域名或 Fake-IP" AutomationProperties.Name="DNS 查询域名或 Fake-IP"
+                <TextBox x:Name="DnsName" PlaceholderText="域名或 Fake-IP" AutomationProperties.Name="DNS 查询域名或 Fake-IP" FontFamily="{StaticResource CodeFont}"
                          IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="255" CornerRadius="0"/>
                 <Grid ColumnSpacing="8" HorizontalAlignment="Left">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -634,8 +628,8 @@
                     <Grid x:Name="DnsRing" MaxWidth="210" HorizontalAlignment="Center"/>
                     <StackPanel x:Name="DnsLegend" Spacing="3"/>
                     <TextBlock x:Name="CacheHit" Style="{StaticResource Caption}"/>
-                    <TextBlock Text="Fake IP 池"/>
-                    <TextBlock x:Name="PoolUsage" Style="{StaticResource Caption}"/>
+                    <TextBlock Text="Fake-IP 池"/>
+                    <TextBlock x:Name="PoolUsage" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"/>
                   </StackPanel>
                 </Grid>
               </StackPanel>
@@ -656,7 +650,8 @@
             <Border x:Name="RulePanel" Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock Text="// SIGNED RULES" Style="{StaticResource Eyebrow}" Foreground="{ThemeResource RulesInk}"/>
-                <TextBlock Text="{Binding Text, ElementName=HeroRules}" Style="{StaticResource HubNumber}"/>
+                <TextBlock Text="{Binding Text, ElementName=HeroRules}" Style="{StaticResource HubNumber}"
+                           FontFamily="{Binding FontFamily, ElementName=HeroRules}" FontWeight="{Binding FontWeight, ElementName=HeroRules}"/>
                 <TextBlock Text="当前配置规则数" Style="{StaticResource Caption}"/>
                 <Button Tag="trace" Click="Jump" Content="测试域名或 IP" Style="{StaticResource CutButton}"/>
                 <TextBlock x:Name="RuleBasis" Style="{StaticResource Caption}"/>
@@ -675,7 +670,7 @@
                 <Grid x:Name="RuleHits" ColumnSpacing="12"/>
                 <StackPanel x:Name="RulePaging" Orientation="Horizontal" Spacing="8">
                   <Button x:Name="PreviousRules" Content="上一页" Style="{StaticResource CutButton}" Click="TurnRules"/>
-                  <TextBlock x:Name="RulePageNumber" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="RulePageNumber" VerticalAlignment="Center" FontFamily="{StaticResource HubFont}"/>
                   <Button x:Name="NextRules" Content="下一页" Style="{StaticResource CutButton}" Click="TurnRules"/>
                 </StackPanel>
                 <TextBlock Text="签名规则更新" Style="{StaticResource Section}" Foreground="{ThemeResource RulesInk}"/>
@@ -773,7 +768,7 @@
             <Border Style="{StaticResource Module}">
               <StackPanel Spacing="8">
                 <TextBlock Text="// LOCAL OVERRIDES" Style="{StaticResource Eyebrow}"/>
-                <TextBlock Text="端口、局域网访问、日志、嗅探、TUN 与高级 DNS" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
+                <TextBlock Text="端口、局域网访问、日志、嗅探、增强模式（TUN）与高级 DNS" Style="{StaticResource Section}" Foreground="{ThemeResource DiagnosticsInk}"/>
                 <ComboBox x:Name="DnsField" Header="本机覆写" CornerRadius="0" MinHeight="44" SelectedIndex="0"
                           AutomationProperties.Name="本机覆写" SelectionChanged="DnsFieldChanged">
                   <ComboBoxItem Content="混合端口" Tag="mixed-port"/>

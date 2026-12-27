@@ -411,7 +411,7 @@ public sealed partial class MainWindow
         var modes = (Grid)tray.Root.FindName("ModeButtons");
         var reading = (TextBlock)tray.Root.FindName("ModeState");
         var session = runtime.SessionId;
-        foreach (string mode in new[] { "direct", "rule" })
+        foreach (var (mode, label) in new[] { ("direct", "直连"), ("rule", "规则") })
         {
             var button = modes.Children.OfType<Button>().Single(b => (string)b.Tag == mode);
             await ActivateReading(button);
@@ -420,7 +420,9 @@ public sealed partial class MainWindow
             await Refresh();
             if (!tray.AppWindow.IsVisible || runtime.SessionId != session || (string?)sample?["mode"] != mode ||
                 AutomationProperties.GetItemStatus(button) != "当前模式" || reading.Text != ModeReading.Text ||
-                HeroMode.Text != mode.ToUpperInvariant() || dns.Mode != "direct" || !QuickState.Text.Contains("已保存 / direct"))
+                HeroMode.Text != mode.ToUpperInvariant() || dns.Mode != "direct" || SelectedMode != mode ||
+                reading.Text != $"运行 / {label} │ 已保存 / 直连" || !QuickState.Text.Contains(reading.Text) ||
+                (string)button.Content != $"✓ {label}" || !((TextBlock)tray.Root.FindName("ModeFeedback")).Text.Contains($"已临时切换 / {label}"))
                 throw new InvalidDataException($"Tray, dashboard and runtime disagree after temporary switch to {mode}");
         }
         Console.WriteLine($"tray-routing/{theme}: direct and rule read back on the same session, saved direct preserved");
@@ -428,25 +430,34 @@ public sealed partial class MainWindow
 
     private async Task AssertBundledType()
     {
-        // Compare the real Chinese status glyphs, not just the requested family name. A bad
-        // ms-appx URI or family silently renders the same pixels as the system fallback.
-        async Task<byte[]> Pixels()
+        // WinUI silently falls back on an invalid ms-appx URI or family. Compare real glyphs too.
+        async Task<byte[]> Pixels(TextBlock text)
         {
             Surface.UpdateLayout();
             var bitmap = new RenderTargetBitmap();
-            await bitmap.RenderAsync(Status);
+            await bitmap.RenderAsync(text);
             return (await bitmap.GetPixelsAsync()).ToArray();
         }
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Fonts", "HYTangMeiRen55W.ttf")) ||
-            !Status.FontFamily.Source.Contains("#HYTangMeiRen") || !BrandName.FontFamily.Source.Contains("#Saira"))
-            throw new InvalidDataException("Missing packaged console fonts");
-        byte[] bundled = await Pixels();
-        try
+        var fonts = Path.Combine(AppContext.BaseDirectory, "Fonts");
+        if (!File.Exists(Path.Combine(fonts, "HYTangMeiRen55W.ttf")) || !File.Exists(Path.Combine(fonts, "Saira.ttf")) ||
+            !File.Exists(Path.Combine(fonts, "ClashNextDisplay.ttf")) || !File.Exists(Path.Combine(fonts, "ClashNextDisplay-OFL.txt")) ||
+            !Status.FontFamily.Source.Contains("#HYTangMeiRen") || !BrandName.FontFamily.Source.Contains("#Saira") ||
+            UpRate.FontFamily.Source != Status.FontFamily.Source || DownRate.FontFamily.Source != Status.FontFamily.Source)
+            throw new InvalidDataException("Missing packaged console fonts or wrong status typeface");
+        if (Wordmark.Child is not TextBlock title || AutomationProperties.GetName(title) != "工业控制台" ||
+            !title.FontFamily.Source.Contains("#ClashNext Display") || title.FontWeight.Weight != 400 ||
+            title.ActualHeight < 2 * title.LineHeight - 1 || title.ActualHeight > 2 * title.LineHeight + 1)
+            throw new InvalidDataException("Expected a single two-line display heading");
+        foreach (var text in new[] { Status, title })
         {
-            Status.FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
-            if (bundled.SequenceEqual(await Pixels())) throw new InvalidDataException("Chinese status fell back to the system font");
+            byte[] bundled = await Pixels(text);
+            try
+            {
+                text.FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
+                if (bundled.SequenceEqual(await Pixels(text))) throw new InvalidDataException("Chinese text fell back to the system font");
+            }
+            finally { text.ClearValue(TextBlock.FontFamilyProperty); Surface.UpdateLayout(); }
         }
-        finally { Status.ClearValue(TextBlock.FontFamilyProperty); Surface.UpdateLayout(); }
     }
 
     private async Task CaptureUnconfigured(string theme, string commit, string directory)

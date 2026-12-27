@@ -160,6 +160,10 @@ public sealed partial class MainWindow
     {
         ".conf" => "surge", ".json" => "singbox", ".yaml" or ".yml" => "clash", _ => throw new InvalidDataException()
     };
+    private static string FormatLabel(string path) => Format(path) switch
+    {
+        "surge" => "Surge CONF", "singbox" => "sing-box JSON", "clash" => "Clash YAML", _ => throw new InvalidDataException()
+    };
 
     // Only structured counters and known diagnostic fields reach the UI.
     private static Task<JsonObject> Tool(params string[] arguments) => ToolInput(null, arguments);
@@ -183,14 +187,14 @@ public sealed partial class MainWindow
         var check = await Tool("profile", "inspect", "--profile", path, "--format", Format(path));
         if ((string?)check["status"] != "ok") throw new InvalidDataException();
         var counts = check["counts"];
-        string summary = $"{Format(path)} · {Number(counts?["nodes"])} 个节点 · {Number(counts?["groups"])} 个组 · {Number(counts?["rules"])} 条规则";
+        string summary = $"{FormatLabel(path)} · {Number(counts?["nodes"])} 个节点 · {Number(counts?["groups"])} 个组 · {Number(counts?["rules"])} 条规则";
         var original = compareWith ?? profilePath;
         if (original != null && restoredRevision == null)
         {
             var diff = await Tool("profile", "diff", "--old", original, "--new", path, "--old-format", Format(original), "--new-format", Format(path), "--json");
             if ((string?)diff["status"] != "ok") throw new InvalidDataException();
             if ((string?)diff["old_mode"] != (string?)diff["new_mode"])
-                summary += $"\n路由模式 {diff["old_mode"]} → {diff["new_mode"]}";
+                summary += $"\n路由模式 {ModeLabel((string?)diff["old_mode"])} → {ModeLabel((string?)diff["new_mode"])}";
             if (diff["setting_changes"] is JsonObject settings)
                 foreach (var (key, label) in new[] { ("mixed-port", "混合端口"), ("allow-lan", "允许局域网访问"), ("ipv6", "IPv6"), ("log-level", "日志级别"),
                     ("dns.enable", "启用 DNS"), ("dns.ipv6", "DNS IPv6"), ("dns.enhanced-mode", "DNS 模式") })
@@ -325,8 +329,10 @@ public sealed partial class MainWindow
     private sealed class RemoteModulePanel
     {
         public readonly TextBox Address = new() { Header = "模块网址（HTTPS）", IsSpellCheckEnabled = false,
+            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"],
             IsTextPredictionEnabled = false, AcceptsReturn = true, MaxHeight = 80, TextWrapping = TextWrapping.Wrap };
         public readonly TextBox Arguments = new() { Header = "参数（每行 名称=值，更新时留空将清除旧参数）",
+            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"],
             Height = 70, AcceptsReturn = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
         public readonly StackPanel View;
 
@@ -475,7 +481,7 @@ public sealed partial class MainWindow
         var scope = new Runtime.RewriteScope(ModuleDirectory, revision, counts);
         if (!await confirm($"{identity}\n模块版本 {revision[..12]}\n{summary}\n\n" +
             "仅用于你拥有或获准处理的流量。本机 Mixed 端口会按已开启模块的快照映射或改写明文 HTTP/1.x 请求和响应。" +
-            "不解密 HTTPS，不启用脚本、系统代理或 TUN。暂停后可恢复同一快照；断开即撤销，再次加载须重新审阅。")) return;
+            "不解密 HTTPS，不启用脚本、系统代理或增强模式。暂停后可恢复同一快照；断开即撤销，再次加载须重新审阅。")) return;
         if (!ReferenceEquals(source, selections) || hadRuntime || runtime.Running || quitting || ruleStore != null)
             throw new InvalidOperationException();
         connectionFailure = null;
@@ -517,6 +523,7 @@ public sealed partial class MainWindow
     private sealed class RewritePanel
     {
         public readonly TextBox Input = new() { Header = "试匹配网址（HTTP 或 HTTPS）", IsSpellCheckEnabled = false,
+            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["CodeFont"],
             IsTextPredictionEnabled = false, AcceptsReturn = true, MaxHeight = 80, TextWrapping = TextWrapping.Wrap };
         public readonly Button Inspect = new() { Content = "重写检查" };
         public readonly Button Test = new() { Content = "试匹配" };

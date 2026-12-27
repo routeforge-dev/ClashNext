@@ -107,7 +107,7 @@
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
       </Style>
       <Style TargetType="NumberBox">
-        <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
+        <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
       </Style>
       <Style TargetType="CheckBox">
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
@@ -117,6 +117,7 @@
       </Style>
       <Style x:Key="HubNumber" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource HubFont}"/>
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
         <Setter Property="FontWeight" Value="ExtraBold"/>
         <Setter Property="FontSize" Value="28"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
@@ -175,9 +176,9 @@
         <Setter Property="Foreground" Value="{ThemeResource CommandInkBrush}"/>
       </Style>
       <Style x:Key="HubWord" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI, Microsoft YaHei, Segoe UI"/>
+        <Setter Property="FontFamily" Value="ms-appx:///Fonts/ClashNextDisplay.ttf#ClashNext Display"/>
         <Setter Property="FontSize" Value="44"/>
-        <Setter Property="FontWeight" Value="Black"/>
+        <Setter Property="FontWeight" Value="Normal"/>
         <Setter Property="Foreground" Value="{ThemeResource InkBrush}"/>
         <Setter Property="LineHeight" Value="49"/>
         <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
