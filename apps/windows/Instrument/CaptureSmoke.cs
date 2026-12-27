@@ -1522,8 +1522,9 @@ public sealed partial class MainWindow
 
     private async Task ClickAndWait(Button button)
     {
-        if (button.ActualTheme != Surface.RequestedTheme || button.ActualWidth <= 0 || !button.IsEnabled)
-            throw new InvalidDataException("WinUI control unavailable");
+        await WaitForLayout(button);
+        if (button.ActualTheme != Surface.RequestedTheme || !button.IsEnabled)
+            throw new InvalidDataException($"Unavailable {button.Name} control: theme={button.ActualTheme}/{Surface.RequestedTheme}, enabled={button.IsEnabled}");
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var token = button.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) =>
         {

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 final class MacMenuTests: XCTestCase {
@@ -36,9 +37,7 @@ final class MacMenuTests: XCTestCase {
             let saved = app.staticTexts["saved-mode-readout"].firstMatch
             requireText("已保存 / 跟随订阅", in: saved)
 
-            // The second AXMenuBar belongs to our status items, not the app's File/Edit menu.
-            let status = app.statusItems.firstMatch
-            let item = status.exists ? status : app.menuBars.element(boundBy: 1).menuBarItems.firstMatch
+            let item = app.statusItems["clashnext-status-item"].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 10), app.debugDescription)
             XCTAssertTrue(item.isHittable)
             item.click()
@@ -46,10 +45,20 @@ final class MacMenuTests: XCTestCase {
             XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
             let mode = panel.staticTexts["menu-active-mode"].firstMatch
             requireText("当前模式 / 规则", in: mode)
-            let attachment = XCTAttachment(screenshot: panel.screenshot())
+            let shot = panel.screenshot()
+            let attachment = XCTAttachment(screenshot: shot)
             attachment.name = "menu-" + theme
             attachment.lifetime = .keepAlways
             add(attachment)
+            // The popover has its own presentation. Do not infer the panel's
+            // appearance from the launch argument or the main window.
+            let pixels = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+            // Sample the clear right gutter, outside the readings, divider and scrollbar.
+            let x = pixels.pixelsWide * 9 / 10
+            let y = pixels.pixelsHigh / 2
+            let background = try XCTUnwrap(pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            if theme == "light" { XCTAssertGreaterThan(background.redComponent, 0.85) }
+            else { XCTAssertLessThan(background.redComponent, 0.20) }
 
             // Only the foreground menu may receive the action; the dock also has mode buttons.
             let direct = panel.buttons["mode-direct"].firstMatch

@@ -47,6 +47,12 @@ def check_home_ink(frame, nodes, name, dark, density):
         x, y = x0 + i % 2 * em, y0 + i // 2 * em
         cell = frame.crop((x, y, x + em, y + em)).convert('L')
         ink = cell.point(lambda v: 255 if (v > 128) == dark else 0)
+        # A small contact can escape a whole-glyph similarity check. Inspect
+        # the gap between radicals in 终 and the final return in 端 directly.
+        if glyph in '终端':
+            gap = (.370, .25, .380, .37) if glyph == '终' else (.765, .80, .780, .93)
+            if ink.crop(tuple(round(frac * em) for frac in gap)).getbbox():
+                raise RuntimeError(f'Joined strokes in {glyph} in {name}')
         reference = Image.new('L', (em, em))
         ImageDraw.Draw(reference).text((0, 0), glyph, font=face, fill=255, anchor='la')
         def normalize(mask):
