@@ -29,8 +29,8 @@ pub(super) fn wordmark() -> Element<'static, Message> {
     // Both weights, including the open counters of 控制台, are in the glyphs.
     let heading = ui::text("工业\n控制台")
         .font(iced::Font::with_name("ClashNext Display"))
-        .size(42)
-        .line_height(iced::advanced::text::LineHeight::Absolute(44.0.into()));
+        .size(44)
+        .line_height(iced::advanced::text::LineHeight::Relative(1.0));
     iced::widget::container(heading).width(136).height(94)
         .padding(iced::Padding { left: 3.0, ..Default::default() }).into()
 }

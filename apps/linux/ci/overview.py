@@ -51,23 +51,24 @@ def verify_caption(title, paper, label, size):
 def verify_wordmark(home, paper, ink, pad):
     # Compare each full cell, not only the outside box: an extra contour
     # inside a hollow stroke adds ink where the shared glyph has none.
-    size, pitch = 42, 44
+    size = 44
     font = ImageFont.truetype('../shared/fonts/ClashNextDisplay.ttf', size)
+    ascent, _ = font.getmetrics()
     contrast = abs(int(ink[:2], 16) - int(paper[:2], 16))
     for row, line in enumerate(('工业', '控制台')):
-        top = pad + row * pitch
+        top = pad + row * size
         for index, char in enumerate(line):
             left = 116 + pad + 3 + index * size
-            cell = home.crop((left, top, left + size, top + pitch)).getchannel('R')
+            cell = home.crop((left, top, left + size, top + size)).getchannel('R')
             actual = ImageChops.difference(cell, Image.new('L', cell.size, int(paper[:2], 16)))
             actual = actual.point(lambda p: min(255, p * 255 / contrast))
             expected = Image.new('L', cell.size)
-            ImageDraw.Draw(expected).text((0, 38), char, anchor='ls', font=font, fill=255)
+            ImageDraw.Draw(expected).text((0, ascent), char, anchor='ls', font=font, fill=255)
             area = sum(expected.getdata())
             assert area > 0 and .80 < sum(actual.getdata()) / area < 1.20, f'{char}: incorrect ink coverage'
             # Allow only pixel rounding at the baseline and character origin.
             def overlap(dx, dy):
-                aligned = expected.crop((dx, dy, size + dx, pitch + dy))
+                aligned = expected.crop((dx, dy, size + dx, size + dy))
                 return (sum(ImageChops.darker(actual, aligned).getdata()) /
                         sum(ImageChops.lighter(actual, aligned).getdata()))
             score = max(overlap(x, y) for x in range(-1, 2) for y in range(-2, 3))
