@@ -29,8 +29,8 @@ def glyph(source, character):
     scale = min(0.99, 900 / max(x1 - x0, y1 - y0))
     outline = outline.transform(scale, 0, 0, scale, 500 - scale * (x0+x1)/2, 380 - scale * (y0+y1)/2)
     if character in '终端控制台':
-        # Optical sizes: ~1.55 pt at 86 pt and ~1.23 pt at 44 pt.
-        outline.stroke(18 if character in '终端' else 28, pathops.LineCap.BUTT_CAP, pathops.LineJoin.MITER_JOIN, 2)
+        # Optical sizes: ~1.46 pt at 86 pt and ~1.06 pt at 44 pt.
+        outline.stroke(17 if character in '终端' else 24, pathops.LineCap.BUTT_CAP, pathops.LineJoin.MITER_JOIN, 2)
         outline.convertConicsToQuads(0.15)
         outline.simplify(clockwise=True)
     pen = TTGlyphPen(None)
@@ -42,7 +42,7 @@ def build(path, destination):
     with TTFont(path) as parent:
         cmap = parent.getBestCmap()
         bold = parent.getGlyphSet(location={'wght': 900})
-        heavy = parent.getGlyphSet(location={'wght': 820})
+        heavy = parent.getGlyphSet(location={'wght': 710})
         names = {ord(c): f'uni{ord(c):04X}' for c in MARKS}
         glyphs = {'.notdef': TTGlyphPen(None).glyph()}
         for code, name in names.items():

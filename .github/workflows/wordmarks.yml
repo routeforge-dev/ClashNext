@@ -42,6 +42,15 @@ jobs:
           image=Image.new('RGB',(1280,660),'#F6F5F0')
           draw=ImageDraw.Draw(image)
           draw.rectangle((640,0,1280,660),fill='#15161C')
+          for weight in [640,710,760,820]:
+              import subprocess
+              from pathlib import Path
+              source = Path('tools/render-wordmarks.py').read_text()
+              Path('compare.py').write_text(source.replace("'wght': 710",f"'wght': {weight}"))
+              subprocess.run(['python','-I','compare.py','original.ttf',f'{weight}.ttf'],check=True)
+              check=Image.new('RGB',(1510,305),'#F6F5F0')
+              ImageDraw.Draw(check).text((0,0),'终端控制台',font=ImageFont.truetype(f'{weight}.ttf',300),fill='#1E2027',anchor='la')
+              check.save(f'lettering/outline-{weight}.png')
           for i, ink in enumerate(('#1E2027','#ECEDEF')):
               for x,y,size,words in [(16,20,120,('便携','终端')),(260,20,116,('工业','控制台')),(16,288,84,('便携','终端')),(219,288,44,('工业','控制台')),(16,476,76,('便携','终端')),(219,436,60,('工业','控制台'))]:
                   face=ImageFont.truetype('lettering/ClashNextDisplay.ttf',size)
