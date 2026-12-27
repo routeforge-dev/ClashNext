@@ -76,7 +76,13 @@ public sealed partial class MainWindow
         else InspectorViewport.MaxHeight = NodeViewport.MaxHeight = splitContent ? Math.Max(170, Surface.ActualHeight - 290) : double.PositiveInfinity;
     }
 
-    private void ResizePageBody(object sender, SizeChangedEventArgs e) => FitInventory();
+    private void ResizePageBody(object sender, SizeChangedEventArgs e)
+    {
+        FitInventory();
+        // A new banner or a wrapped listener can change the available height without a window resize.
+        if (currentPage == "overview" && Scroller.ActualWidth <= 940)
+            FitDial(Scroller.ActualWidth, Scroller.ActualHeight);
+    }
 
     private void FitInventory()
     {

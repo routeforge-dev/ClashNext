@@ -116,6 +116,15 @@ public sealed partial class MainWindow
                     throw new InvalidDataException("Compact toolbar clipped the active state or theme control");
                 AssertOverviewLayout();
                 await Capture(Surface, "compact", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);
+                var listener = Status.TransformToVisual(Scroller).TransformPoint(default);
+                if (listener.Y < 0 || listener.Y + Status.ActualHeight > Scroller.ActualHeight + 0.5 ||
+                    Status.IsTextTrimmed || QuickState.IsTextTrimmed || QuickState.Text != ModeReading.Text ||
+                    QuickState.ActualHeight > QuickState.FontSize * 2 || QuickScope.Text != CoreState.Text ||
+                    QuickUp.Text != "↑ " + UpRate.Text || QuickDown.Text != "↓ " + DownRate.Text ||
+                    QuickTraffic.ActualHeight > QuickTraffic.FontSize * 2 || ActionViewport.ScrollableWidth > 0.5 ||
+                    DockTools.Children.OfType<Button>().Any(tool => string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(tool))))
+                    throw new InvalidDataException($"Clipped compact listener or dock: bottom={listener.Y + Status.ActualHeight}/{Scroller.ActualHeight}, modes={QuickState.ActualHeight}, rates={QuickTraffic.ActualHeight}");
+                Console.WriteLine($"compact-dock/{theme}: listener and tools visible; rates and saved vs live modes fit on two lines");
                 Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
                 for (int i = 0; i < 30 && Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight; i++) await Task.Delay(30);
                 Surface.UpdateLayout();
