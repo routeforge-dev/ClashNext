@@ -198,9 +198,10 @@ public sealed partial class MainWindow
             var stats = (Grid)tray.Root.FindName("QuickStats");
             await ActivateReading(stats.Children.OfType<Button>().Single(b => (string)b.Tag == "nodes"));
             await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, ready: NodeHeadingVisible);
-            var top = PageHeading.TransformToVisual(Scroller).TransformPoint(default).Y;
+            var top = PageHeading.TransformToVisual(PageRegion).TransformPoint(default).Y;
+            var bodyTop = Scroller.TransformToVisual(PageRegion).TransformPoint(default).Y;
             if (tray.AppWindow.IsVisible || currentPage != "nodes" || Scroller.VerticalOffset > 0.5 ||
-                top < 0 || top + PageHeading.ActualHeight > Scroller.ActualHeight ||
+                top < 0 || top + PageHeading.ActualHeight > bodyTop + 0.5 || Scroller.ActualHeight < 1 ||
                 (map ? MapViewTab : GridViewTab).IsChecked != true || inventoryKey != (string)next.Tag)
                 throw new InvalidDataException($"Tray navigation clipped the node heading or lost selection: {top}, {Scroller.VerticalOffset}");
             Console.WriteLine($"tray-heading/{theme}: both node heading lines visible after tray navigation");

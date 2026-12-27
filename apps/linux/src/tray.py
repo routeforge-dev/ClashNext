@@ -142,6 +142,9 @@ def set_markup(label, markup):
 
 def heading(parent, english, title='', expand=False):
     label = reading(parent, kind='heading', expand=expand)
+    # Reserve the whole English caption. GTK otherwise allocates its width
+    # before applying Saira's tracking and leaves the slashes on a line alone.
+    label.set_line_wrap(False)
     set_markup(label, f'<span font_family="Saira" weight="800" letter_spacing="1024">// {english}</span>'
                + ('   ' + title if title else ''))
     return label

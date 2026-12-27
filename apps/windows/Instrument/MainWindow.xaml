@@ -22,9 +22,9 @@
         </Button>
       </Grid>
     </ScrollViewer>
-    <ScrollViewer Grid.Row="1" Grid.Column="1" x:Name="Scroller" Background="{ThemeResource CanvasBrush}" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled" SizeChanged="ResizeViewport">
-      <StackPanel x:Name="PageBody" Padding="24,20" Spacing="12" MaxWidth="1536">
-        <Grid x:Name="PageHeading" ColumnSpacing="12">
+    <Grid Grid.Row="1" Grid.Column="1" x:Name="PageRegion">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <Grid x:Name="PageHeading" ColumnSpacing="12" MaxWidth="1536" Visibility="Collapsed">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <StackPanel Spacing="2">
             <TextBlock x:Name="PageLabel" Style="{StaticResource Eyebrow}"/>
@@ -34,7 +34,9 @@
             <Line X1="0" X2="1" Y1="0" Y2="0" Stretch="Fill" VerticalAlignment="Center" StrokeDashArray="0.1,0.55" StrokeThickness="14" Stroke="{ThemeResource InkBrush}" Opacity="0.22"/>
             <Border Width="14" HorizontalAlignment="Left" Background="{ThemeResource InkBrush}"/>
           </Grid>
-        </Grid>
+      </Grid>
+      <ScrollViewer Grid.Row="1" x:Name="Scroller" Background="{ThemeResource CanvasBrush}" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled" SizeChanged="ResizeViewport">
+        <StackPanel x:Name="PageBody" Padding="24,20" Spacing="12" MaxWidth="1536">
         <TextBlock x:Name="Notice" Style="{StaticResource Caption}" Foreground="{ThemeResource InkBrush}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
         <InfoBar x:Name="Unavailable" Title="该功能在当前设备不可用，已返回总览。" IsClosable="True"/>
         <StackPanel x:Name="Home" Spacing="16">
@@ -822,6 +824,7 @@
           </StackPanel>
         </StackPanel>
       </ScrollViewer>
+    </Grid>
     <Grid Grid.Row="2" Grid.Column="1" x:Name="Dock" Background="{ThemeResource CommandBrush}" Padding="10,8" RowSpacing="6" ColumnSpacing="8" AutomationProperties.Name="工具栏">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

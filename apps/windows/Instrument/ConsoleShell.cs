@@ -310,6 +310,7 @@ public sealed partial class MainWindow
         DoctorPanel.Visibility = Show(currentPage is "advanced" or "diag");
         SettingsPage.Visibility = Show(currentPage is "settings" or "mitm");
         PageHeading.Visibility = Show(currentPage != "overview");
+        ArrangePageInsets(Surface.ActualWidth - RailTrack.ActualWidth);
         Heading.Text = page.Title;
         PageLabel.Text = "// " + page.English;
         Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
@@ -324,19 +325,12 @@ public sealed partial class MainWindow
         if (currentPage is "rules" or "advanced") PaintRules();
         if (currentPage == "traffic") PaintBreakdown();
         if (!PageBody.IsLoaded) return;
-        // Submit the origin as the last bring-into-view request. An immediate
-        // ChangeView can run before the previously focused cell scrolls into view.
         switch (currentPage)
         {
             case "mitm": ScrollTo(CertificatePanel); break;
             case "rewrite": ScrollTo(RewriteState); break;
             case "modules": ScrollTo(LocalModules); break;
-            default:
-                PageBody.StartBringIntoView(new BringIntoViewOptions {
-                    AnimationDesired = false, VerticalAlignmentRatio = 0,
-                    TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1)
-                });
-                break;
+            default: Scroller.ChangeView(null, 0, null, true); break;
         }
     }
 
