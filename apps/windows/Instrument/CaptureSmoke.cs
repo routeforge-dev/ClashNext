@@ -1681,7 +1681,7 @@ public sealed partial class MainWindow
     }
 
     private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory,
-        int? outerWidth = null, int? outerHeight = null)
+        int? outerWidth = null, int? outerHeight = null, Action<RenderTargetBitmap, byte[]>? inspect = null)
     {
         for (int i = 0; i < 40 && (!element.IsLoaded || element.ActualWidth < 1); i++) await Task.Delay(100);
         element.UpdateLayout();
@@ -1703,5 +1703,6 @@ public sealed partial class MainWindow
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
                 "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
+        inspect?.Invoke(bitmap, pixels);
     }
 }
