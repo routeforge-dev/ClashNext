@@ -4,10 +4,30 @@ import XCTest
 final class InspectorTests: XCTestCase {
     @MainActor
     private func capture(_ name: String, app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        // XCUIApplication crops in portrait backing coordinates after an iPad rotation.
+        // Keep the full device capture, including the native document picker.
+        let landscape = XCUIDevice.shared.orientation.isLandscape
+        let shot = landscape ? XCUIScreen.main.screenshot() : app.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        guard landscape else { return }
+        guard let pixels = shot.image.cgImage,
+              let sample = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = sample.data else { return XCTFail("Missing landscape pixels in \(name)") }
+        // The backing image may carry rotation in EXIF. A cropped screenshot still
+        // has the right dimensions, but an entire edge is filled with black.
+        let ratio = CGFloat(max(pixels.width, pixels.height)) / CGFloat(min(pixels.width, pixels.height))
+        XCTAssertEqual(ratio, app.frame.width / app.frame.height, accuracy: 0.01, name)
+        sample.interpolationQuality = .high
+        sample.draw(pixels, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        let gray = data.assumingMemoryBound(to: UInt8.self)
+        for (start, stride) in [(1, 16), (14, 16), (16, 1), (224, 1)] {
+            XCTAssertTrue((1...14).contains { gray[start + $0 * stride] > 8 }, "Blank edge in \(name)")
+        }
+        print("Landscape capture: \(name), \(pixels.width) × \(pixels.height), four edges checked")
     }
 
     @MainActor
@@ -143,7 +163,7 @@ final class InspectorTests: XCTestCase {
             XCTAssertEqual(app.staticTexts["home-classification"].firstMatch.label, "今日策略流量 / 未采样")
             XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].firstMatch.exists)
             var previous = open.frame.maxY
-            for (west, east) in [("策略组", "活跃连接"), ("规则", "今日 DNS"), ("节点", "订阅")] {
+            for (west, east) in [("策略组", "活动请求"), ("规则", "今日 DNS"), ("节点", "订阅")] {
                 let left = app.buttons["home-" + west].firstMatch
                 let right = app.buttons["home-" + east].firstMatch
                 XCTAssertEqual(left.label, west + " / 未采样")
@@ -158,7 +178,7 @@ final class InspectorTests: XCTestCase {
             let pixels = try XCTUnwrap(screen.image.cgImage)
             let scale = CGFloat(pixels.width) / app.frame.width
             let strips: [(String, Int, Int)] = [
-                ("策略组", 0x3E7BFA, 0x5A8CFF), ("活跃连接", 0x1A9A9F, 0x2EC4C9),
+                ("策略组", 0x3E7BFA, 0x5A8CFF), ("活动请求", 0x1A9A9F, 0x2EC4C9),
                 ("规则", 0xA88540, 0xC9A86A), ("今日 DNS", 0xD2367A, 0xE64A8C),
                 ("节点", 0xD9701A, 0xFF8A2A), ("订阅", 0x8457F0, 0x9B6BFF)
             ]
@@ -224,6 +244,11 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(dial.waitForExistence(timeout: 10))
         XCTAssertLessThan(mark.frame.maxY, dial.frame.minY)
         XCTAssertGreaterThanOrEqual(app.buttons["home-settings"].firstMatch.frame.height, 44)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let profiles = app.buttons["配置"].firstMatch
+            XCTAssertTrue(profiles.isHittable)
+            XCTAssertGreaterThan(profiles.frame.maxX, app.frame.maxX - 24)
+        }
         capture("Portable-large-text", app: app)
     }
 
@@ -346,7 +371,7 @@ final class InspectorTests: XCTestCase {
         try selectTab("首页", in: app)
 
         // 5. Navigate to Route Trace and evaluate `video.sample.example` against the live runtime.
-        tapMakingVisible(app.buttons["home-活跃连接"].firstMatch, in: app)
+        tapMakingVisible(app.buttons["home-活动请求"].firstMatch, in: app)
         XCTAssertTrue(app.staticTexts["实时连接"].firstMatch.waitForExistence(timeout: 10))
         try selectTab("首页", in: app)
         try selectTab("请求", in: app)
@@ -403,8 +428,11 @@ final class InspectorTests: XCTestCase {
             let readings = app.staticTexts["overview-readings"].firstMatch
             assertWordmark("工业控制台", in: app)
             XCTAssertEqual(app.staticTexts["active-mode-readout"].firstMatch.label, "当前模式 / 规则")
-            XCTAssertTrue(app.buttons["hub-rules"].firstMatch.exists)
-            XCTAssertTrue(app.buttons["hub-nodes"].firstMatch.exists)
+            for target in ["hub-rules", "hub-nodes", "toggle-local-runtime"] {
+                let button = app.buttons[target].firstMatch
+                XCTAssertTrue(button.isHittable, target)
+                XCTAssertTrue(app.frame.contains(button.frame), target)
+            }
             if app.frame.width - 116 >= 900 {
                 XCTAssertTrue(controls.waitForExistence(timeout: 10))
                 XCTAssertTrue(readings.waitForExistence(timeout: 10))

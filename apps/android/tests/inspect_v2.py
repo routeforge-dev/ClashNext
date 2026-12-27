@@ -19,10 +19,10 @@ import android_inspect as fixture
 
 
 SYSTEM_CONTROLS = Path('system-controls')
+HOME_TILES = ('策略组', '活动请求', '规则', '今日 DNS', '节点', '订阅')
 
 
 def check_home_ink(frame, nodes, name, dark, density):
-    tiles = ('策略组', '活跃连接', '规则', '今日 DNS', '节点', '订阅')
     inks = ('90B5FF', '56D5D8', 'FFAA65', 'FF85B7', '78DEAD', 'BEA3FF') if dark else (
         '2256AE', '006C71', '954409', '9E2058', '176843', '633DA9')
 
@@ -41,7 +41,7 @@ def check_home_ink(frame, nodes, name, dark, density):
     mark = next(n for n in nodes if fixture.label(n) == '便携终端')
     check_wordmark(frame, bounds(mark), name, dark)
 
-    for tile, color in zip(tiles, inks):
+    for tile, color in zip(HOME_TILES, inks):
         node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
         left, top, right, bottom = bounds(node)
         # Split the icon, Latin caption, Chinese title and reading. A colored icon alone,
@@ -159,9 +159,8 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25):
                 if missing:
                     raise RuntimeError(f'Missing command strip or shortcut series on {name}: {missing}')
                 # A matching chart elsewhere must not mask swapped or missing tile underlines.
-                tiles = ('策略组', '活跃连接', '规则', '今日 DNS', '节点', '订阅')
                 nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
-                for tile, color in zip(tiles, series):
+                for tile, color in zip(HOME_TILES, series):
                     node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
                     left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
                     strip = frame.crop((left, max(top, bottom - 10), right, bottom))
@@ -882,7 +881,7 @@ def check_phone_home(connected):
     mark, dial = box('便携终端'), box('流量 / ')
     switch = box(action)
     if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] + mark[3] - dial[1] - dial[3]) <= 2
-            and mark[0] == box('策略组 / ')[0] and dial[2] == box('活跃连接 / ')[2]
+            and mark[0] == box('策略组 / ')[0] and dial[2] == box('活动请求 / ')[2]
             and 413 <= mark[2] - mark[0] <= 415 and 385 <= dial[2] - dial[0] <= 389
             and switch[0] == dial[0] and switch[2] == dial[2] and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
         raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
@@ -893,7 +892,7 @@ def check_phone_home(connected):
     if connected and not any(label.startswith('今日策略流量') and '↑' in label and '↓' in label for label in labels):
         raise RuntimeError('Connected home should report both directions from the daily snapshot')
     bottom = switch[3]
-    for a, b in [('策略组', '活跃连接'), ('规则', '今日 DNS'), ('节点', '订阅')]:
+    for a, b in zip(HOME_TILES[::2], HOME_TILES[1::2]):
         left, right = box(a + ' / '), box(b + ' / ')
         if not (left[2] < right[0] and left[1] == right[1] and left[3] == right[3] and left[1] > bottom):
             raise RuntimeError(f'Incorrect shortcut pairing: {left}, {right}')
@@ -958,7 +957,7 @@ def exercise_empty_home():
         check_phone_home(False)
         nodes = [n for n in fixture.tree() if n.get('package') == fixture.PACKAGE]
         labels = {fixture.label(n) for n in nodes}
-        if any(tile + ' / 未采样' not in labels for tile in ('策略组', '活跃连接', '规则', '今日 DNS', '节点')):
+        if any(tile + ' / 未采样' not in labels for tile in HOME_TILES if tile != '订阅'):
             raise RuntimeError('Missing samples must not become zero counts on first launch')
         if next(n for n in nodes if fixture.label(n) == '连接 VPN').get('enabled') != 'false':
             raise RuntimeError('An empty profile must not enable the connection action')
@@ -1175,7 +1174,7 @@ def main():
     app('配置订阅')
     click('关闭订阅')
     click('首页')
-    click('活跃连接 / 未采样', scroll=True)
+    click('活动请求 / 未采样', scroll=True)
     app('连接 VPN 后可查看实时连接')
     click('首页')
     fixture.roundtrip(observe=False)

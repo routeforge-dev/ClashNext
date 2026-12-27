@@ -205,7 +205,7 @@ struct PortableHome: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
         return LazyVGrid(columns: columns, spacing: 6) {
             shortcut(.policies, "策略组", live?.groups.count ?? counts?.groups, series: "steel") { showPolicy(.groups) }
-            shortcut(.requests, "活动请求", live?.counts.active_connections, series: "teal", identifier: "活跃连接") {
+            shortcut(.requests, "活动请求", live?.counts.active_connections, series: "teal") {
                 store.selectedSection = .connections
             }
             shortcut(.rules, "规则", live.map { Int($0.rule_count) } ?? counts?.rules, series: "sand") { showPolicy(.rules) }
@@ -229,8 +229,7 @@ struct PortableHome: View {
     }
 
     private func shortcut(_ icon: PortableIcon, _ title: String, _ count: Int?, series: String,
-                          identifier: String? = nil, action: @escaping () -> Void) -> some View {
-        let name = identifier ?? title
+                          action: @escaping () -> Void) -> some View {
         let ink = palette.ink(icon.section)
         return Button(action: action) {
             HStack(spacing: 4) {
@@ -249,8 +248,8 @@ struct PortableHome: View {
             .background(palette.plane).overlay(alignment: .bottom) { palette.series(series).frame(height: 3).accessibilityHidden(true) }
         }
         .buttonStyle(PortablePress())
-        .accessibilityLabel(Text(verbatim: "\(name) / \(count.map { String($0) } ?? "未采样")"))
-        .accessibilityIdentifier("home-\(name)")
+        .accessibilityLabel(Text(verbatim: "\(title) / \(count.map { String($0) } ?? "未采样")"))
+        .accessibilityIdentifier("home-\(title)")
     }
 
     private var currentPolicy: some View {
