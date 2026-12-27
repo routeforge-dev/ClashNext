@@ -225,7 +225,7 @@ impl Dashboard {
         if recent.is_empty() { rows = rows.push(empty("有活动连接时，这里会按时间列出最近的连接。")); }
         for c in &recent {
             let label = column![mono(c.host.as_str()).size(15), caption(format!("{} │ {} │ 下行 {}",
-                daily::clock(c.started_unix_ms), c.network, bytes(c.download))),
+                daily::clock(c.started_unix_ms), series::protocol_label(&c.network), bytes(c.download))),
                 live_tag(c), caption(requests::route_line(c)), caption(requests::outcome_line(c))].spacing(4).width(Length::Fill);
             rows = rows.push(row![label, action("详情", Tone::Panel, Some(Message::InspectConnection(c.id)))].spacing(8)).push(ui::rule());
         }

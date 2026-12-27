@@ -251,7 +251,7 @@ private struct RoutingExplanation: View {
                             LabeledContent("策略", value: trace.group_hops.map { "\($0.group) › \($0.selected)" }.joined(separator: " / "))
                         }
                         ForEach(trace.outbound_chain) { hop in
-                            LabeledContent("节点", value: "\(hop.node) │ \(hop.protocolName)")
+                            LabeledContent("节点", value: "\(hop.node) │ \(InstrumentFormat.protocolLabel(hop.protocolName))")
                             if let rtt = hop.rtt_ms { LabeledContent("延迟") { Text(InstrumentFormat.rtt(rtt)).instrumentReading(.subheadline) } }
                             if let ewma = hop.ewma_rtt_ms { LabeledContent("EWMA 延迟") { Text(InstrumentFormat.rtt(ewma)).instrumentReading(.subheadline) } }
                         }

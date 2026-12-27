@@ -1339,6 +1339,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
 
     let mut buf = String::new();
     let theme = CliTheme::detect();
+    let protocol = protocol_formatter();
     buf.push_str(&format!("{} {badge}\n", theme.label(TitleInk::Trace, "Route Trace")));
     buf.push_str(&format!("  {:<16} {}\n", "Origin:", origin));
     if let Some(pid) = doc["profile_id"].as_str() {
@@ -1351,7 +1352,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
         target_desc.push_str(&format!(":{p}"));
     }
     if let Some(net) = input["network"].as_str() {
-        target_desc.push_str(&format!(" ({net})"));
+        target_desc.push_str(&format!(" ({})", protocol(net)));
     }
     if let Some(cid) = input["connection_id"].as_u64() {
         target_desc.push_str(&format!(" [conn #{cid}]"));
@@ -1451,7 +1452,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
                     let name = h["node"].as_str().unwrap_or("?");
                     let proto = h["protocol"].as_str().unwrap_or("?");
                     let mut extras = Vec::new();
-                    extras.push(proto.to_owned());
+                    extras.push(protocol(proto).to_owned());
                     if let Some(healthy) = h["healthy"].as_bool() {
                         extras.push(if healthy { "healthy" } else { "unhealthy" }.to_owned());
                     } else if origin == "live_runtime" {
@@ -1655,6 +1656,12 @@ pub(crate) fn mode_label(mode: &str) -> &str {
 
 pub(crate) fn network_scope_label(scope: &str) -> &str {
     if scope.eq_ignore_ascii_case("tun") { "TUN" } else { scope }
+}
+
+// Select once per command, not per row, and keep machine-readable output stable.
+fn protocol_formatter() -> fn(&str) -> &str {
+    use std::io::IsTerminal;
+    if io::stdout().is_terminal() { cn_client::series::protocol_label } else { |slug| slug }
 }
 
 // Unlike dashboard labels, `cn mode` plain output is also consumed by scripts.
@@ -2184,6 +2191,7 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     }
 
     let theme = CliTheme::detect();
+    let protocol = protocol_formatter();
     let nodes = snap["nodes"].as_object();
     let width = |s: &str| {
         #[cfg(not(target_os = "ios"))]
@@ -2212,7 +2220,7 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     let pad = |value: &str, cells: usize| value.chars().count() + cells.saturating_sub(width(value));
     if let Some(nodes_map) = nodes {
         for (name, n) in nodes_map {
-            let proto = n["protocol"].as_str().unwrap_or("-");
+            let proto = protocol(n["protocol"].as_str().unwrap_or("-"));
             let ok = n["success_count"].as_u64();
             let fail = n["failure_count"].as_u64();
             let rtt = n["probe_rtt_ms"].as_u64().or_else(|| n["last_rtt_ms"].as_u64());
@@ -2384,9 +2392,10 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
             "DOWN_BYTES",
             "AGE"
         ));
+        let protocol = protocol_formatter();
         for c in &conns {
             let id = c["id"].as_u64().unwrap_or(0);
-            let net = c["network"].as_str().unwrap_or("tcp");
+            let net = protocol(c["network"].as_str().unwrap_or("tcp"));
             let host = c["host"].as_str().unwrap_or("");
             let dip = c["destination_ip"].as_str().unwrap_or("");
             let dport = c["destination_port"].as_u64().unwrap_or(0);
@@ -2512,10 +2521,9 @@ pub(crate) fn run_requests(args: RequestsArgs) -> Result<Option<Value>, String> 
             "  {:<8} {:<7} {:<5} {:<44} {:<18} {}\n",
             "SEQ", "METHOD", "CODE", "URL", "RULE", "POLICY"
         ));
+        let protocol = protocol_formatter();
         for r in &requests {
-            let method = r["method"]
-                .as_str()
-                .unwrap_or(r["protocol"].as_str().unwrap_or("-"));
+            let method = r["method"].as_str().unwrap_or_else(|| protocol(r["protocol"].as_str().unwrap_or("-")));
             let code = r["status"]
                 .as_u64()
                 .map_or_else(|| "-".to_string(), |c| c.to_string());

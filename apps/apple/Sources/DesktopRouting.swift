@@ -322,7 +322,7 @@ struct RoutingProtocol: View {
         let palette = InstrumentPalette(isDark: scheme == .dark)
         HStack(spacing: 4) {
             palette.series(node.routingProtocolColor).frame(width: 6, height: 6).accessibilityHidden(true)
-            Text(verbatim: node.protocolName.uppercased()).font(InstrumentPalette.saira(11, weight: 600, width: 112))
+            Text(verbatim: InstrumentFormat.protocolLabel(node.protocolName)).font(InstrumentPalette.saira(11, weight: 600, width: 112))
         }
         .padding(.horizontal, 5).padding(.vertical, 2).background(palette.recessed)
     }

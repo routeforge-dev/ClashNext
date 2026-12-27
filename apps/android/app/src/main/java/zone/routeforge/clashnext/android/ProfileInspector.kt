@@ -88,11 +88,39 @@ internal fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 internal fun JSONArray.strings() = (0 until length()).map { getString(it) }
 internal fun JSONObject.field(key: String) = if (isNull(key)) "—" else getString(key)
 internal fun JSONObject.traceSummary(): String = buildList {
-    add("DNS · ${optJSONObject("dns_step")?.field("status") ?: "—"}")
-    optJSONObject("rule_step")?.let { add("Rule · ${it.field("status")}  ${it.field("kind")} #${it.field("rule_index")}") }
+    val dns = when (val code = optJSONObject("dns_step")?.field("status")) {
+        "numeric_ip" -> "IP 地址"
+        "domain_passthrough" -> "域名透传"
+        "fake_ip_recovered" -> "已还原 Fake-IP 对应的域名"
+        "dns_resolved" -> "已解析"
+        else -> code ?: "—"
+    }
+    add("DNS / $dns")
+    optJSONObject("rule_step")?.let { step ->
+        val status = when (val code = step.field("status")) {
+            "matched" -> "已命中"
+            "bypassed_by_mode" -> "按路由模式跳过"
+            else -> code
+        }
+        val kind = step.opt("kind") as? String
+        val index = step.countValue("rule_index")
+        add(buildString {
+            append("规则 / $status")
+            if (index != null) append(" No.${index + 1}")
+            if (kind != null) append(" $kind")
+            (step.opt("target") as? String)?.let { append(" → $it") }
+        })
+    }
     getJSONArray("group_hops").objects().forEach { add("${it.field("group")} → ${it.field("selected")}") }
-    getJSONArray("outbound_chain").objects().forEach { add("${it.field("node")} · ${it.field("protocol")}") }
-    add("Action · ${field("final_action")}")
+    getJSONArray("outbound_chain").objects().forEach { add("${it.field("node")} / ${protocolLabel(it.field("protocol"))}") }
+    val action = when (val code = field("final_action")) {
+        "direct" -> "直连"
+        "proxy" -> "代理"
+        "reject" -> "拒绝"
+        "reject_drop" -> "丢弃"
+        else -> code
+    }
+    add("最终动作 / $action")
 }.joinToString("\n")
 
 internal class Profile(val format: Int, val bytes: ByteArray, val counts: JSONObject,

@@ -14,6 +14,13 @@ Every client has a single **Connect / Disconnect** control: on the overview, in 
 
 The previous separate "system tunnel" and "local proxy" buttons are removed. The overview shows the active takeover mode and its listen address as read-only information.
 
+## Endfield v6: text and readings
+
+- **便携终端** and **工业控制台** are single, two-line headings. The upper row is solid and the lower row is hollow. Both are filled once with ClashNext Display, not overprinted with a second stroke. Ordinary Chinese and English use HYTangMeiRen 55W. Saira distinguishes section labels and measurements from prose. Addresses, source and commands use monospace. The OS draws native menu items and system tiles; terminal clients use the user's terminal font.
+- **规则 / 全局 / 直连** describe routing. **增强模式** describes how traffic reaches ClashNext, not how a route is chosen. The full mobile setting names the system VPN. **TUN** identifies a virtual interface, its addresses or technical options. A Quick Settings tile reading **增强模式 · 规则** reports both choices from the running session.
+- Instrument and terminal mode labels use **RULE / GLOBAL / DIRECT**. Protocol names keep their customary spelling, such as **TCP**, **SOCKS5**, **VMess**, **VLESS**, **Trojan** and **WireGuard**. Source keys such as `tun.mtu`, mode values such as `rule`, user-supplied group and node names, JSON, and `cn mode` output sent to a pipe are not display labels.
+- Unmeasured values say **未采样**, not zero. The icon and title colors still identify each section before a profile is imported. Measurements use their own legend, not selection colors.
+
 ## Desktop: industrial console
 
 | Group | Page | Data source | Main actions | Terminal | Capability |

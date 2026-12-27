@@ -151,6 +151,8 @@ final class RoutingPresentationTests: XCTestCase {
                        "JP": "violet", "SG": "mint", "ZZ": "slate"]
         for (code, color) in regions { XCTAssertEqual(DailyBreakdown.color(code, region: true), color, code) }
         XCTAssertEqual(RoutingRegion.series(nil), "slate")
+        XCTAssertEqual(["ss", "trojan", "vless", "vmess", "anytls", "wireguard", "MyLink"].map(InstrumentFormat.protocolLabel),
+                       ["SS", "Trojan", "VLESS", "VMess", "AnyTLS", "WireGuard", "MyLink"])
         let protocols = ["teal": ["SS", "SS2022", "Shadowsocks", "Shadowsocks 2022", "shadowsocks-2022"],
                          "violet": ["vless", "VLESS Reality", "vless-reality"], "steel": ["Trojan"],
                          "orange": ["HY2", "hysteria2"], "slate": ["unknown"]]
