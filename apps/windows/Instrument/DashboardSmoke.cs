@@ -191,8 +191,16 @@ public sealed partial class MainWindow
                     content.Children[3].Visibility != Visibility.Collapsed)
                     throw new InvalidDataException("Claim, alias, hatch or exit warning disagrees with the unprobed profile");
             }
-            ScrollTo(PageBody);
-            await Task.Yield();
+            tray.ShowAtTray();
+            var stats = (Grid)tray.Root.FindName("QuickStats");
+            await ActivateReading(stats.Children.OfType<Button>().Single(b => (string)b.Tag == "nodes"));
+            for (int i = 0; i < 30 && Scroller.VerticalOffset > 0.5; i++) await Task.Delay(30);
+            Surface.UpdateLayout();
+            var top = PageHeading.TransformToVisual(Scroller).TransformPoint(default).Y;
+            if (tray.AppWindow.IsVisible || currentPage != "nodes" || Scroller.VerticalOffset > 0.5 ||
+                top < 0 || top + PageHeading.ActualHeight > Scroller.ActualHeight ||
+                (map ? MapViewTab : GridViewTab).IsChecked != true || inventoryKey != (string)next.Tag)
+                throw new InvalidDataException($"Tray navigation clipped the node heading or lost selection: {top}, {Scroller.VerticalOffset}");
             await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output);
         }
     }
@@ -396,6 +404,26 @@ public sealed partial class MainWindow
                 AutomationProperties.GetHelpText(wingValues[id].Button) != NodeHealthSummary.Text))
                 throw new InvalidDataException("Tray and overview disagree on node availability or unmeasured nodes");
         }
+    }
+
+    private async Task ExerciseTrayRouting(string theme)
+    {
+        var modes = (Grid)tray.Root.FindName("ModeButtons");
+        var reading = (TextBlock)tray.Root.FindName("ModeState");
+        var session = runtime.SessionId;
+        foreach (string mode in new[] { "direct", "rule" })
+        {
+            var button = modes.Children.OfType<Button>().Single(b => (string)b.Tag == mode);
+            await ActivateReading(button);
+            for (int i = 0; i < 100 && busy; i++) await Task.Delay(30);
+            if (busy) throw new TimeoutException("Tray mode change did not complete");
+            await Refresh();
+            if (!tray.AppWindow.IsVisible || runtime.SessionId != session || (string?)sample?["mode"] != mode ||
+                AutomationProperties.GetItemStatus(button) != "当前模式" || reading.Text != ModeReading.Text ||
+                HeroMode.Text != mode.ToUpperInvariant() || dns.Mode != "direct" || !QuickState.Text.Contains("已保存 / direct"))
+                throw new InvalidDataException($"Tray, dashboard and runtime disagree after temporary switch to {mode}");
+        }
+        Console.WriteLine($"tray-routing/{theme}: direct and rule read back on the same session, saved direct preserved");
     }
 
     private async Task AssertBundledType()
