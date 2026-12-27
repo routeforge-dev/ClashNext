@@ -560,6 +560,7 @@ rules:
                 status = [cn, "status", "--control", ctrl_addr]
                 plain = subprocess.check_output(status, env=terminal_env(colors), timeout=TIMEOUT)
                 assert b"\x1b" not in plain and b"ClashNext Runtime Status" in plain
+                assert b"up " in plain and b"down " in plain and b"disabled" in plain
                 assert any(line.split()[:2] == [b"Mode:", b"RULE"] for line in plain.splitlines()), plain
                 wire = subprocess.check_output([*status, "--json"], env=terminal_env(colors), timeout=TIMEOUT)
                 assert b"\x1b" not in wire and json.loads(wire)["mode"] == "rule"
@@ -572,8 +573,11 @@ rules:
                         check_ink(screen, expected, {
                             "Runtime Status": "requests", "Mode:": "policy", "Engine:": "diagnostics",
                             "Rules Loaded:": "rules", "DNS Takeover:": "dns", "规则命中": "rules",
-                            "up ": "rules", "down ": "requests", "↑": "rules", "↓": "requests",
+                            "UP ": "rules", "DOWN ": "requests", "↑": "rules", "↓": "requests",
                         })
+                        label_cell(screen, "TUN Stack:     OFF")
+                        assert len({line.index(title) for line, title in zip(screen.display[1:5],
+                                    ("Engine:", "TUN Stack:", "Scope:", "Fake-IP Pool:"))}) == 1
                         if expected != "default":
                             assert label_cell(screen, "[STATUS]").bg == expected
                         else:
@@ -625,7 +629,7 @@ rules:
                 empty = spawn_pty([cn, "tui", "--control", ctrl_addr], colors=colors)
                 try:
                     screen = wait_screen(empty, "网络路径")
-                    label_cell(screen, "模式 [RULE] │ 接管 仅本地端口")
+                    label_cell(screen, "端口监听中 │ 模式 [RULE] │ 接管 仅本地端口")
                     if sys.platform == "linux":
                         wait_screen(empty, "F3/F4/F5 端口/系统/增强模式（TUN）")
                     label_cell(screen, "没有匹配的连接")
@@ -659,6 +663,7 @@ rules:
                 try:
                     screen = wait_screen(cui_cancel, "[SOCKS5] 未采样 HS=", cols=114)
                     label_cell(screen, "Main (SELECT ->")
+                    label_cell(screen, "活动连接 0 │ 最近采样 未采样")
                     label_cell(screen, "[NODES]  │  RULE  │")
                     if sys.platform == "linux":
                         wait_screen(cui_cancel, "F3/F4/F5 端口/系统/增强模式（TUN）", cols=114)
@@ -694,6 +699,22 @@ rules:
             try:
                 held.sendall(b"1")
                 assert held.recv(4) == b"S1:1"
+                if sys.platform != "win32":
+                    # The connection has an observed handshake now. Interactive
+                    # labels change case; piped data and identifiers do not.
+                    for args, marker, plain_text in [
+                        (["trace", "peak.corp.test"], "SOCKS5, UP, RTT=", "healthy, rtt="),
+                        (["nodes"], "SOCKS5     UP", "up"),
+                        (["connections"], "Main › " + first_name, first_name + " <- Main"),
+                    ]:
+                        argv = [cn, *args, "--control", ctrl_addr]
+                        assert plain_text in subprocess.check_output(argv, timeout=TIMEOUT).decode()
+                        live = spawn_pty(argv, cols=200)
+                        try:
+                            wait_screen(live, marker, cols=200)
+                            assert live.wait_exit() == 0
+                        finally:
+                            live.close()
 
                 # 3. Cancel a pending change with an open connection and read back the JSON result.
                 cancel_json = spawn_pty([cn, "cui", "--control", ctrl_addr, "--json"])
@@ -798,6 +819,8 @@ rules:
                     wait_screen(tui_sess, "[OBSERVED / 已观测]")
                     screen = wait_screen(tui_sess, "最终动作: PROXY")
                     label_cell(screen, "规则: 已命中  索引 0  DOMAIN-SUFFIX -> Main")
+                    label_cell(screen, "DOMAIN-SUFFIX[0] › Main › s1-alpha")
+                    label_cell(screen, "策略链: ▪ Main › ▪ s1-alpha")
                     active = control_call(ctrl_port, {"op": "snapshot"})["connections"]
                     held_id, = (c["id"] for c in active if c["host"] == "peak.corp.test")
                     label_cell(screen, f"端口 443  TCP  ID {held_id}")
