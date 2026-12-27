@@ -324,7 +324,7 @@ mod imp {
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_age_ms, format_bytes, format_rate,
-        format_total, group_kind_label, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
+        format_total, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
         traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
@@ -1834,7 +1834,7 @@ mod imp {
             .map(|(idx, gname)| {
                 let g = state.snapshot.groups.get(gname);
                 let now = g.map(|x| x.now.as_str()).unwrap_or(NA);
-                let kind = g.map(|x| group_kind_label(&x.kind)).unwrap_or("?");
+                let kind = g.map(|x| series::group_kind_label(&x.kind)).unwrap_or("?");
                 let (prefix, style) = match (focused, idx == state.group_idx) {
                     (true, true) => ('>', state.theme.selected),
                     (false, true) => ('*', Style::default().add_modifier(Modifier::BOLD)),
@@ -2041,7 +2041,11 @@ mod imp {
             selected.is_some_and(|c| tr.input.as_ref().and_then(|i| i.connection_id) == Some(c.id))
         }) {
             lines.push(Line::styled(
-                format!("[OBSERVED {}] 路由追踪", tr.origin),
+                match tr.origin.as_str() {
+                    "live_runtime" => "[OBSERVED / 已观测] 路由追踪",
+                    "offline_profile" => "[ESTIMATED / 离线估算] 路由追踪",
+                    _ => "路由追踪 / 来源未确认",
+                },
                 state.theme.title(TitleInk::Trace).add_modifier(Modifier::BOLD),
             ));
             if let Some(inp) = &tr.input {
@@ -2057,14 +2061,14 @@ mod imp {
             if let Some(dns) = &tr.dns_step {
                 lines.push(Line::from(format!(
                     "DNS: {}  IP {}",
-                    dns.status,
+                    series::trace_step_label(&dns.status),
                     dns.resolved_ip.as_deref().unwrap_or(NA)
                 )));
             }
             if let Some(rule) = &tr.rule_step {
                 lines.push(Line::from(format!(
                     "规则: {}  索引 {}  {} -> {}",
-                    rule.status,
+                    series::trace_step_label(&rule.status),
                     rule.rule_index.map(|i| i.to_string()).unwrap_or_else(|| NA.into()),
                     rule.kind.as_deref().unwrap_or(NA),
                     rule.target.as_deref().unwrap_or(NA)
@@ -2076,7 +2080,7 @@ mod imp {
             for gh in &tr.group_hops {
                 lines.push(Line::from(format!(
                     "策略组: {} ({}) -> {}",
-                    gh.group, group_kind_label(&gh.kind), gh.selected
+                    gh.group, series::group_kind_label(&gh.kind), gh.selected
                 )));
             }
             for oh in &tr.outbound_chain {

@@ -109,9 +109,10 @@ public static class Presentation
     }
     private static string TraceLabel(string? code) => code switch
     {
-        "matched" => "已匹配", "no_match" => "未匹配", "needs_address" => "需要地址", "bypassed_by_mode" => "当前模式跳过规则",
+        "matched" => "已命中", "no_match" => "未命中", "needs_address" => "需要解析 IP", "bypassed_by_mode" => "按路由模式跳过",
         "direct" => "直连", "proxy" => "代理", "reject" => "拒绝", "reject_drop" => "丢弃",
-        "dns_resolved" => "已解析", "domain_passthrough" => "透传域名", "numeric_ip" => "IP 地址",
-        "fake_ip_recovered" => "已还原 Fake-IP", "not_requested" => "未请求", "not_resolved" => "未解析", _ => "—"
+        "dns_resolved" => "已解析", "domain_passthrough" => "域名透传", "numeric_ip" => "IP 地址",
+        "fake_ip_cached" => "已缓存 Fake-IP", "fake_ip_recovered" => "已还原 Fake-IP 对应的域名",
+        "not_requested" => "未请求", "not_resolved" => "未解析", _ => "—"
     };
 }

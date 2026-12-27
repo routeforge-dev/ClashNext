@@ -138,7 +138,7 @@ export const OVERRIDES: OverrideField[] = [
   { key: 'sniffer.protocols', value: '嗅探协议', hint: '', scope: '仅在域名嗅探开启时使用。' },
   { key: 'sniffer.skip-domain', value: '跳过嗅探的域名', hint: '每行一个域名，最多 128 行，每行最多 255 字节',
     scope: '仅在域名嗅探开启时使用。保存会替换整个列表，留空表示不跳过任何域名。' },
-  { key: 'tun.mtu', value: '隧道 MTU', hint: '1280–9000', scope: '下次连接时同时提交给系统 VPN 和内核。未覆写时沿用鸿蒙默认值 1500。' },
+  { key: 'tun.mtu', value: 'TUN MTU', hint: '1280–9000', scope: '下次连接时同时提交给系统 VPN 和内核。未覆写时沿用鸿蒙默认值 1500。' },
   { key: 'tun.auto-route', value: '自动路由', hint: '', scope: ROUTE_SCOPE },
   { key: 'tun.auto-detect-interface', value: '自动检测网卡', hint: '', scope: ROUTE_SCOPE },
   { key: 'tun.strict-route', value: '严格路由', hint: '', scope: ROUTE_SCOPE }

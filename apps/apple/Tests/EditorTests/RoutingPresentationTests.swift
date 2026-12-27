@@ -146,6 +146,20 @@ final class RoutingPresentationTests: XCTestCase {
         XCTAssertEqual(request([]).routingChain, "未采样")
     }
 
+    func testTraceLabelsKeepIdentifiersSeparateFromCodes() throws {
+        let data = Data(#"""
+        {"schema_version":3,"origin":"live_runtime","status":"ok",
+         "dns_step":{"status":"fake_ip_cached","mapped_fake_ip":"198.18.0.1"},
+         "group_hops":[{"group":"rule","kind":"smart-ewma","selected":"global"}],
+         "outbound_chain":[],"final_action":"reject_drop"}
+        """#.utf8)
+        let trace = try JSONDecoder().decode(RouteTraceV2.self, from: data)
+        XCTAssertEqual(trace.group_hops.first?.summary, "rule [SMART-EWMA] → global")
+        XCTAssertEqual(trace.dns_step?.summary, "已缓存 Fake-IP / Fake-IP：198.18.0.1")
+        XCTAssertEqual(trace.actionLabel, "REJECT-DROP")
+        XCTAssertEqual(trace.final_action, "reject_drop")
+    }
+
     func testRegionProtocolAndLocalDNSLegends() {
         let regions = ["CN": "sand", "TW": "teal", "US": "steel", "KR": "magenta", "HK": "orange",
                        "JP": "violet", "SG": "mint", "ZZ": "slate"]

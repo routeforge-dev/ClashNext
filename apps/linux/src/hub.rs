@@ -87,12 +87,13 @@ pub(super) fn route_explanation(trace: &cn_client::RouteTraceV2) -> String {
     if let Some(error) = &trace.error { let _ = writeln!(text, "无法追踪 │ {}", error.category); }
     if let Some(input) = &trace.input { let _ = writeln!(text, "地址 │ {}", input.target); }
     if let Some(dns) = &trace.dns_step {
-        let _ = writeln!(text, "解析 │ {}  {}", dns.status, dns.resolved_ip.as_deref().unwrap_or(""));
+        let _ = writeln!(text, "解析 │ {}  {}", series::trace_step_label(&dns.status), dns.resolved_ip.as_deref().unwrap_or(""));
     }
     if let Some(rule) = &trace.rule_step {
         let _ = write!(text, "规则 │ ");
         if let Some(index) = rule.rule_index { let _ = write!(text, "No.{:02}  ", index+1); }
-        let _ = writeln!(text, "{}  {}", rule.kind.as_deref().unwrap_or(&rule.status), rule.target.as_deref().unwrap_or(""));
+        let _ = writeln!(text, "{}  {}", rule.kind.as_deref().unwrap_or_else(|| series::trace_step_label(&rule.status)),
+            rule.target.as_deref().unwrap_or(""));
         for sub in &rule.sub_rules { let _ = writeln!(text, "    {sub}"); }
     }
     for group in &trace.group_hops { let _ = writeln!(text, "策略 │ {} › {}", group.group, group.selected); }
@@ -589,6 +590,20 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_readings_distinguish_cached_fake_ips_from_resolution_and_keep_the_snapshot() {
+        let trace = serde_json::from_value(serde_json::json!({
+            "schema_version":3, "origin":"live_runtime", "status":"ok",
+            "dns_step":{"status":"fake_ip_cached"}, "rule_step":{"status":"needs_address"},
+            "group_hops":[], "outbound_chain":[]
+        })).unwrap();
+        let report = route_explanation(&trace);
+        let (summary, raw) = report.split_once("// SNAPSHOT\n").unwrap();
+        assert!(summary.contains("解析 │ 已缓存 Fake-IP"));
+        assert!(summary.contains("规则 │ 需要解析 IP"));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(raw).unwrap()["dns_step"]["status"], "fake_ip_cached");
+    }
 
     #[test]
     fn exit_failure_is_not_a_latency_timeout_and_zero_is_a_real_sample() {

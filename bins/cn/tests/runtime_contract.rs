@@ -306,6 +306,8 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
         String::from_utf8(run_cn(&["trace", "stream.corp.test", "--profile", new_str]).stdout)
             .unwrap();
     assert!(trace_off_human.contains("[ESTIMATED / 预计]"));
+    assert!(trace_off_human.contains("offline_profile"));
+    assert!(trace_off_human.contains("estimated"));
 
     // 3. Spawn live `cn proxy serve --sandbox-loopback --control 127.0.0.1:0 --http-controller 127.0.0.1:0`
     let mut child = Command::new(env!("CARGO_BIN_EXE_cn"))
@@ -487,6 +489,8 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
         String::from_utf8(run_cn(&["trace", "stream.corp.test", "--control", &ctrl_str]).stdout)
             .unwrap();
     assert!(trace_live_human.contains("[OBSERVED / 已观测]"));
+    assert!(trace_live_human.contains("live_runtime"));
+    assert!(trace_live_human.contains("Main (select) -> s2-chained"));
 
     let trace_by_id = run_cn_json(&[
         "trace",

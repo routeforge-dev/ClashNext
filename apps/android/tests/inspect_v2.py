@@ -38,32 +38,8 @@ def check_home_ink(frame, nodes, name, dark, density):
         if pixels(box, color) < 12:
             raise RuntimeError(f'Missing {color} foreground on {subject} in {name}: {box}')
 
-    # Compare each rendered ideograph to its single-fill master, not just the heading frame.
     mark = next(n for n in nodes if fixture.label(n) == '便携终端')
-    x0, y0, x1, y1 = bounds(mark)
-    em = (x1 - x0) // 2
-    face = ImageFont.truetype('apps/shared/fonts/ClashNextDisplay.ttf', em)
-    for i, glyph in enumerate('便携终端'):
-        x, y = x0 + i % 2 * em, y0 + i // 2 * em
-        cell = frame.crop((x, y, x + em, y + em)).convert('L')
-        ink = cell.point(lambda v: 255 if (v > 128) == dark else 0)
-        # A small contact can escape a whole-glyph similarity check. Inspect
-        # the gap between radicals in 终 and the final return in 端 directly.
-        if glyph in '终端':
-            gap = (.370, .25, .380, .37) if glyph == '终' else (.765, .80, .780, .93)
-            if ink.crop(tuple(round(frac * em) for frac in gap)).getbbox():
-                raise RuntimeError(f'Joined strokes in {glyph} in {name}')
-        reference = Image.new('L', (em, em))
-        ImageDraw.Draw(reference).text((0, 0), glyph, font=face, fill=255, anchor='la')
-        def normalize(mask):
-            box = mask.getbbox()
-            if not box or min(box[:2]) < 1 or max(box[2:]) >= em:
-                raise RuntimeError(f'Missing or touching glyph {glyph} in {name}')
-            return mask.crop(box).resize((64, 64), Image.Resampling.BILINEAR)
-        actual, expected = normalize(ink), normalize(reference)
-        overlap = sum(ImageChops.darker(actual, expected).getdata()) / sum(ImageChops.lighter(actual, expected).getdata())
-        if overlap < .65:
-            raise RuntimeError(f'Wrong or double-stroked glyph {glyph} in {name}: {overlap:.2f}')
+    check_wordmark(frame, bounds(mark), name, dark)
 
     for tile, color in zip(tiles, inks):
         node = next(n for n in nodes if fixture.label(n).startswith(tile + ' / '))
@@ -112,6 +88,54 @@ def check_home_ink(frame, nodes, name, dark, density):
         expect(bounds(rate), inks[1], 'download')
         address = next(n for n in nodes if fixture.label(n).startswith('TUN · '))
         expect(bounds(address), 'E0BE82' if dark else '795818', 'interface addresses')
+
+
+def check_wordmark(frame, box, name, dark):
+    x0, y0, x1, y1 = box
+    if abs((x1 - x0) - (y1 - y0)) > 1 or min(x0, y0) < 0 or x1 > frame.width or y1 > frame.height:
+        raise RuntimeError(f'Clipped portable heading in {name}: {box}')
+    em = (x1 - x0) // 2
+    face = ImageFont.truetype('apps/shared/fonts/ClashNextDisplay.ttf', em)
+    for i, glyph in enumerate('便携终端'):
+        x, y = x0 + i % 2 * em, y0 + i // 2 * em
+        cell = frame.crop((x, y, x + em, y + em)).convert('L')
+        ink = cell.point(lambda v: 255 if (v > 128) == dark else 0)
+        # A small contact can escape a whole-glyph similarity check. Inspect
+        # the gap between radicals in 终 and the final return in 端 directly.
+        if glyph in '终端':
+            gap = (.370, .25, .380, .37) if glyph == '终' else (.765, .80, .780, .93)
+            if ink.crop(tuple(round(frac * em) for frac in gap)).getbbox():
+                raise RuntimeError(f'Joined strokes in {glyph} in {name}')
+        reference = Image.new('L', (em, em))
+        ImageDraw.Draw(reference).text((0, 0), glyph, font=face, fill=255, anchor='la')
+        def normalize(mask):
+            box = mask.getbbox()
+            if not box or min(box[:2]) < 1 or max(box[2:]) >= em:
+                raise RuntimeError(f'Missing or touching glyph {glyph} in {name}')
+            return mask.crop(box).resize((64, 64), Image.Resampling.BILINEAR)
+        actual, expected = normalize(ink), normalize(reference)
+        overlap = sum(ImageChops.darker(actual, expected).getdata()) / sum(ImageChops.lighter(actual, expected).getdata())
+        if overlap < .65:
+            raise RuntimeError(f'Wrong or double-stroked glyph {glyph} in {name}: {overlap:.2f}')
+
+
+def capture_heading(name, expected, dark):
+    def ready(node):
+        if node.get('package') != fixture.PACKAGE or fixture.label(node) != '便携终端':
+            return False
+        x, _, right, _ = map(int, re.findall(r'\d+', node.get('bounds')))
+        return abs(right - x - expected) <= 1
+
+    mark = fixture.wait(ready, f'{name} heading at {expected} px')
+    box = tuple(map(int, re.findall(r'\d+', mark.get('bounds'))))
+    dial = fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n).startswith('流量 / '), 'traffic dial')
+    if box[2] >= int(re.findall(r'\d+', dial.get('bounds'))[0]):
+        raise RuntimeError(f'Heading touches dial in {name}')
+    png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+    with Image.open(io.BytesIO(png)) as frame:
+        check_wordmark(frame, box, name, dark)
+    (SYSTEM_CONTROLS / f'{name}.png').write_bytes(png)
+    print(f'{name}: {expected} px wordmark, open counters and clear dial verified', flush=True)
 
 
 def capture(name, dark, output=fixture.OUTPUT, density=2.25):
@@ -400,7 +424,7 @@ def exercise_overrides():
     click('保存接管方式')
     app('本地端口 / 仅前台')
     click('端口、局域网、日志、嗅探与 TUN')
-    for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'VPN MTU',
+    for title in ('本地混合端口', '局域网访问', '日志级别', '流量嗅探', '嗅探协议', '跳过嗅探的域名', 'TUN MTU',
                   '自动路由', '自动检测接口', '严格路由'):
         app(title + ' / 跟随订阅', scroll=True)
     click('重新读取本机设置', scroll=True)
@@ -455,7 +479,7 @@ def exercise_overrides():
 
     restrict_lan()
     number('本地混合端口', '21879')
-    number('VPN MTU', '1380')
+    number('TUN MTU', '1380')
     expected = {'mode': 'direct', 'dns.ipv6': True, 'mixed-port': 21879, 'tun.mtu': 1380}
     saved = json.loads(private_file(settings))
     if saved.pop('allow-lan', None) is not False or saved != expected:
@@ -481,7 +505,7 @@ def exercise_overrides():
     if json.loads(private_file(settings)) != expected:
         raise RuntimeError('Restoring LAN inheritance did not remove only allow-lan')
     click('返回列表')
-    app('VPN MTU / 1380', scroll=True)
+    app('TUN MTU / 1380', scroll=True)
     click('关闭', scroll=True)
     click('返回配置')
     click('首页')
@@ -852,7 +876,7 @@ def check_phone_home(connected):
     switch = box(action)
     if not (labels.count(action) == 1 and mark[2] <= dial[0] and abs(mark[1] + mark[3] - dial[1] - dial[3]) <= 2
             and mark[0] == box('策略组 / ')[0] and dial[2] == box('活跃连接 / ')[2]
-            and 385 <= mark[2] - mark[0] <= 389 and 385 <= dial[2] - dial[0] <= 389
+            and 413 <= mark[2] - mark[0] <= 415 and 385 <= dial[2] - dial[0] <= 389
             and switch[0] == dial[0] and switch[2] == dial[2] and switch[1] >= dial[3] and box('设置')[3] < dial[1]):
         raise RuntimeError(f'Expected two large peer instruments and one connect pill: {mark}, {dial}, {switch}')
     if not connected and '流量 / 未采样 / 今日，按字节' not in labels:
@@ -932,6 +956,14 @@ def exercise_empty_home():
         if next(n for n in nodes if fixture.label(n) == '连接 VPN').get('enabled') != 'false':
             raise RuntimeError('An empty profile must not enable the connection action')
         capture('home-empty-' + theme, dark, output=SYSTEM_CONTROLS)
+    try:
+        adb('shell', 'wm', 'density', '320')
+        for width, em in [(360, 76), (390, 84), (430, 92)]:
+            adb('shell', 'wm', 'size', f'{width * 2}x1920')
+            capture_heading(f'title-{width}-light', 4 * em, False)
+    finally:
+        adb('shell', 'wm', 'size', '1080x2400')
+        adb('shell', 'wm', 'density', '360')
     fixture.click('节点 / 未采样')
     fixture.app('启动本地端口或连接 VPN 后显示节点样本。')
     fixture.click('首页')
@@ -1358,9 +1390,8 @@ def main():
     try:
         adb('shell', 'wm', 'density', '480')  # 360dp phone
         adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
-        app('便携终端')
-        app('流量 / ')
         app('断开 VPN')
+        capture_heading('title-360-large-dark', 456, True)
         click('设置')
         click('返回首页')
         app('VPN 已连接')

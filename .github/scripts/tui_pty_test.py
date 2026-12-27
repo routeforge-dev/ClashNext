@@ -395,7 +395,7 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
             "".join(screen.buffer[y][x].data for x in range(cols)) for y in range(rows)
         )
         if marker in visible:
-            if marker == "[OBSERVED live_runtime]":
+            if marker == "[OBSERVED / 已观测]":
                 print(f"{sys.platform} route inspector ({cols}x{rows})", flush=True)
                 sys.stdout.buffer.write((visible + "\n").encode("utf-8"))
                 sys.stdout.buffer.flush()
@@ -568,6 +568,7 @@ rules:
                     try:
                         screen = wait_screen(cli, "规则命中")
                         assert any(line.split()[:2] == ["Mode:", "RULE"] for line in screen.display)
+                        label_cell(screen, "Loopback sandbox")
                         check_ink(screen, expected, {
                             "Runtime Status": "requests", "Mode:": "policy", "Engine:": "diagnostics",
                             "Rules Loaded:": "rules", "DNS Takeover:": "dns", "规则命中": "rules",
@@ -613,6 +614,8 @@ rules:
                             else:
                                 assert any(line.split() == ["Routing", "Mode:", "RULE"] for line in screen.display)
                                 label_cell(screen, "peak.corp.test (TCP)")
+                                label_cell(screen, "域名透传")
+                                label_cell(screen, "运行中配置")
                                 label_cell(screen, "Main (SELECT) -> s1-alpha")
                                 label_cell(screen, "SOCKS5, 未采样")
                             if expected in ("e5df19", "d6d119"):
@@ -792,13 +795,13 @@ rules:
                     wait_screen(tui_sess, "所选节点: s1-alpha")
                     wait_screen(tui_sess, "连接时出口: 出口未确认")
                     tui_sess.send(b"t")
-                    wait_screen(tui_sess, "[OBSERVED live_runtime]")
+                    wait_screen(tui_sess, "[OBSERVED / 已观测]")
                     screen = wait_screen(tui_sess, "最终动作: PROXY")
-                    label_cell(screen, "规则: matched  索引 0  DOMAIN-SUFFIX -> Main")
+                    label_cell(screen, "规则: 已命中  索引 0  DOMAIN-SUFFIX -> Main")
                     active = control_call(ctrl_port, {"op": "snapshot"})["connections"]
                     held_id, = (c["id"] for c in active if c["host"] == "peak.corp.test")
                     label_cell(screen, f"端口 443  TCP  ID {held_id}")
-                    label_cell(screen, "DNS: domain_passthrough  IP 未采样")
+                    label_cell(screen, "DNS: 域名透传  IP 未采样")
                     label_cell(screen, "策略组: Main (SELECT) ->")
                     label_cell(screen, "(SOCKS5)")
                     assert "Some(" not in "\n".join(screen.display)

@@ -2824,7 +2824,8 @@ impl Dashboard {
             groups = groups.push(empty("加载包含策略组的配置后将在此显示组和成员。"));
         }
         for group in s.group_order.iter().filter_map(|name| s.groups.get(name)) {
-            let summary = format!("{} / {} │ {} 个 → {}", group.name, group.kind, group.all.len(), group.now);
+            let summary = format!("{} / {} │ {} 个 → {}", group.name,
+                cn_client::series::group_kind_label(&group.kind), group.all.len(), group.now);
             let expanded = self.expanded_group.as_deref() == Some(group.name.as_str());
             if group.kind != "select" {
                 groups = groups.push(record(row![hub::policy_key(&group.name), text(summary).width(Length::Fill),

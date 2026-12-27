@@ -489,6 +489,12 @@ class FixtureInstrumentation : Instrumentation() {
             "group_hops":[{"group":"rule","selected":"global"}],
             "outbound_chain":[{"node":"global","protocol":"vmess"}],"final_action":"proxy"}""")
         check(trace.traceSummary() == "DNS / IP 地址\n规则 / 已命中 No.1 MATCH → rule\nrule → global\nglobal / VMess\n最终动作 / 代理")
+        trace.put("dns_step", org.json.JSONObject().put("status", "estimated"))
+        trace.put("rule_step", org.json.JSONObject().put("status", "needs_address").put("rule_index", 0))
+        check(trace.traceSummary().startsWith("DNS / 离线估算\n规则 / 需要解析 IP No.1\nrule → global"))
+        trace.getJSONObject("dns_step").put("status", "fake_ip_cached")
+        trace.put("rule_step", org.json.JSONObject().put("status", "no_match"))
+        check(trace.traceSummary().startsWith("DNS / 已缓存 Fake-IP\n规则 / 未命中\n"))
         val snapshot = org.json.JSONObject("""{
             "sampled_unix_ms":1798070400000,
             "traffic":{"bytes_uploaded":1000,"bytes_downloaded":9000}

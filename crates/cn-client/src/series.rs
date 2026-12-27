@@ -61,6 +61,33 @@ pub fn protocol_label(slug: &str) -> &str {
     }
 }
 
+pub fn group_kind_label(kind: &str) -> &str {
+    match kind {
+        "select" => "SELECT",
+        "url-test" => "URL-TEST",
+        "fallback" => "FALLBACK",
+        "load-balance" => "LOAD-BALANCE",
+        "smart-ewma" => "SMART-EWMA",
+        _ => kind,
+    }
+}
+
+pub fn trace_step_label(status: &str) -> &str {
+    match status {
+        "estimated" => "离线估算",
+        "numeric_ip" => "IP 地址",
+        "domain_passthrough" => "域名透传",
+        "fake_ip_cached" => "已缓存 Fake-IP",
+        "fake_ip_recovered" => "已还原 Fake-IP 对应的域名",
+        "dns_resolved" => "已解析",
+        "matched" => "已命中",
+        "bypassed_by_mode" => "按路由模式跳过",
+        "needs_address" => "需要解析 IP",
+        "no_match" => "未命中",
+        _ => status,
+    }
+}
+
 pub fn protocol(name: &str) -> usize {
     let is = |value: &str| name.eq_ignore_ascii_case(value);
     if is("ss") || is("ss2022") || is("shadowsocks") || is("shadowsocks 2022") || is("shadowsocks-2022") {

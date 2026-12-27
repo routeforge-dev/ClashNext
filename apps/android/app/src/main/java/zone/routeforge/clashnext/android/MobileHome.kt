@@ -352,12 +352,17 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
     val date = LocalDate.now()
     Text(remember(date) { "// PORTABLE TERMINAL / ${date.format(dateFormat)}" }, style = EyebrowStyle, color = TitleInk.Requests.color)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Anchor the wordmark and dial to the same outside edges as the two shortcut columns.
+        // At 380/414 dp the two columns have 170/187 dp after the page insets and gutter.
         val half = (maxWidth - 8.dp) / 2
+        val mark = when {
+            half >= 187.dp -> 184.dp
+            half >= 170.dp -> 168.dp
+            else -> half.coerceAtMost(152.dp)
+        }
         val dial = half.coerceAtMost(172.dp)
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                TerminalMark(Modifier.size(dial))
+                TerminalMark(Modifier.size(mark))
                 ShareDial(Modifier.size(dial), "流量", daily?.let { byteLabel(it.bytes.total) }.orEmpty(),
                     "今日，按字节", daily?.bytes?.total, daily?.policies.orEmpty(), highlighted) { legend = !legend }
             }

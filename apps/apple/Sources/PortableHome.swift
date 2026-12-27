@@ -287,7 +287,7 @@ struct PortableHome: View {
                 else {
                     Text(trace.ruleSummaryLine)
                     ForEach(trace.group_hops) { hop in Text("\(hop.group)  ›  \(hop.selected)") }
-                    if let action = trace.final_action { Text(verbatim: action.uppercased()).bold() }
+                    if let action = trace.actionLabel { Text(verbatim: action).bold() }
                 }
             } else { Text("追踪地址后，这里会显示规则和出站链路。").font(InstrumentType.text(.footnote)) }
             Button("追踪其他地址") { store.selectedSection = .advanced }.buttonStyle(PortablePillStyle(small: true))
