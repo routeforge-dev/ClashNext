@@ -13,18 +13,30 @@ abstract class PrepareUiFont : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val source: RegularFileProperty
 
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val display: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val license: RegularFileProperty
+
     @get:OutputDirectory
     abstract val resources: DirectoryProperty
 
     @TaskAction
     fun prepare() {
         source.get().asFile.copyTo(resources.file("font/hytangmeiren55w.ttf").get().asFile, overwrite = true)
+        display.get().asFile.copyTo(resources.file("font/clashnext_display.ttf").get().asFile, overwrite = true)
+        license.get().asFile.copyTo(resources.file("raw/clashnext_display_ofl.txt").get().asFile, overwrite = true)
     }
 }
 
 androidComponents.onVariants { variant ->
     val font = tasks.register<PrepareUiFont>("prepare${variant.name.replaceFirstChar { it.uppercaseChar() }}UiFont") {
         source.set(layout.projectDirectory.file("../../shared/fonts/HYTangMeiRen55W.ttf"))
+        display.set(layout.projectDirectory.file("../../shared/fonts/ClashNextDisplay.ttf"))
+        license.set(layout.projectDirectory.file("../../shared/fonts/ClashNextDisplay-OFL.txt"))
     }
     variant.sources.res?.addGeneratedSourceDirectory(font, PrepareUiFont::resources)
 }

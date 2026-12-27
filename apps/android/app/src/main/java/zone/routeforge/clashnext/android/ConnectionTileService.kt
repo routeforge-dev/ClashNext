@@ -26,11 +26,11 @@ internal data class ConnectionStatus(
         Phase.Live -> "断开"
         Phase.Stopping -> "断开中"
     }
-    val policy: String get() = "${scope ?: "出站模式"} / $mode"
+    val policy: String get() = "${scope ?: "出站模式"} · ${modeTitle(mode)}"
     val summary: String get() = when {
         phase != Phase.Live -> label
-        modeNotice != null -> "$modeNotice / $mode"
-        scope == null -> "未确认 / $mode"
+        modeNotice != null -> "$modeNotice · ${modeTitle(mode)}"
+        scope == null -> "未确认 · ${modeTitle(mode)}"
         else -> policy
     }
     val tileState: Int get() = when {
