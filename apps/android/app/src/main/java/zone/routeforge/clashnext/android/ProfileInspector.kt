@@ -846,8 +846,8 @@ internal class ProfileInspector internal constructor(application: Application, p
             try { block() }
             catch (e: CancellationException) { throw e }
             catch (e: InputFailure) { feedback = e.feedback }
-            catch (_: LinkageError) { feedback = "Native library unavailable." }
-            catch (_: Exception) { feedback = "Could not read or process this input." }
+            catch (_: LinkageError) { feedback = "无法加载代理内核。" }
+            catch (_: Exception) { feedback = "无法读取或处理输入内容，请检查后重试。" }
             finally { busy = false }
         }
     }
@@ -857,20 +857,20 @@ internal class ProfileInspector internal constructor(application: Application, p
         val old = profile
         val (next, diff) = withContext(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
-            if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw InputFailure("Choose a document from the system picker.")
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw InputFailure("请通过系统文件选择器选择配置文件。")
             val bytes = resolver.openInputStream(uri)?.use { input ->
                 val output = ByteArrayOutputStream()
                 val chunk = ByteArray(65536)
                 while (true) {
                     val n = input.read(chunk)
                     if (n == -1) break
-                    if (n == 0) throw InputFailure("Document could not be read.")
-                    if (output.size() + n > LIMIT) throw InputFailure("Document exceeds 8 MiB.")
+                    if (n == 0) throw InputFailure("无法读取配置文件。")
+                    if (output.size() + n > LIMIT) throw InputFailure("配置文件超过 8 MiB，无法导入。")
                     output.write(chunk, 0, n)
                 }
                 output.toByteArray()
-            } ?: throw InputFailure("Document could not be opened.")
-            if (bytes.isEmpty()) throw InputFailure("Document is empty.")
+            } ?: throw InputFailure("无法打开配置文件。")
+            if (bytes.isEmpty()) throw InputFailure("配置文件为空，无法导入。")
             // Keep only the picker basename in memory. Never show the document URI or a query string.
             val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
@@ -893,7 +893,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         }
         comparison = diff
         if (diff == null) profile = next else candidate = next
-        feedback = if (diff == null) "Profile parsed" else "Review changes before replacing the offline profile."
+        feedback = if (diff == null) "配置已解析，未启动连接。" else "请先核对差异，再决定是否替换当前配置。"
     }
 
     /** Loads the teaching sample through the same diff-and-confirm path as a file import. */
@@ -901,7 +901,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (draft != null || comparison != null || Tunnel.session != null) return@work
         val old = profile
         val (next, diff) = withContext(Dispatchers.Default) {
-            val bytes = NativeProfile.sample() ?: throw InputFailure("Sample profile unavailable.")
+            val bytes = NativeProfile.sample() ?: throw InputFailure("无法打开示例配置。")
             val counts = NativeProfile.inspect(0, bytes).contract(1, "offline_profile").getJSONObject("counts")
             Profile(0, bytes, counts, sampleOnly = true) to old?.let {
                 NativeProfile.diff(it.format, it.bytes, 0, bytes).contract(2, "offline_profile")
@@ -1527,7 +1527,7 @@ internal class ProfileInspector internal constructor(application: Application, p
         if (apply) { profile = candidate ?: return; estimate = null }
         candidate = null
         comparison = null
-        feedback = if (apply) "Profile replaced" else "Current profile retained"
+        feedback = if (apply) "已替换当前配置，未启动连接。" else "已保留当前配置。"
     }
 
     fun trace(target: String, port: Int, udp: Boolean) = work {
