@@ -19,6 +19,11 @@ using System.Runtime.InteropServices.WindowsRuntime;
 
 namespace ClashNext.Instrument;
 
+public sealed partial class TrayWindow
+{
+    internal ContentDialog? DisconnectPrompt => confirmation;
+}
+
 public sealed partial class MainWindow
 {
     private async Task WaitForLayout(Control control)
@@ -507,6 +512,137 @@ public sealed partial class MainWindow
                 throw new InvalidDataException($"Tray, dashboard and runtime disagree after temporary switch to {mode}");
         }
         Console.WriteLine($"tray-routing/{theme}: direct and rule read back on the same session, saved direct preserved");
+    }
+
+    private async Task ExerciseTraySession(string theme, string commit, string output)
+    {
+        var toggle = (Button)tray.Root.FindName("RuntimeButton");
+        var reading = (TextBlock)tray.Root.FindName("Reading");
+        var mode = (TextBlock)tray.Root.FindName("ModeState");
+        const string connected = "已连接 │ 仅本地端口", stopped = "未连接 │ 仅本地端口";
+
+        async Task OpenTray()
+        {
+            await ActivateReading(TrayAction);
+            if (AppWindow.IsVisible || !tray.AppWindow.IsVisible) throw new InvalidDataException("Main window did not minimize to tray");
+        }
+
+        async Task ReturnToOverview(string phase)
+        {
+            tray.Root.UpdateLayout();
+            AssertTrayPresentation(phase);
+            if (!toggle.IsEnabled || !Equals(toggle.Content, Run.Content) || !reading.Text.EndsWith(Status.Text, StringComparison.Ordinal) ||
+                mode.Text != ModeReading.Text) throw new InvalidDataException("Tray and overview disagree on connection details");
+            var pages = (Expander)tray.Root.FindName("PageExpander");
+            pages.IsExpanded = true;
+            var sections = (StackPanel)pages.Content;
+            var overview = sections.Children.OfType<Grid>().SelectMany(g => g.Children.OfType<Button>())
+                .Single(b => AutomationProperties.GetAutomationId(b) == "tray-overview");
+            await ActivateReading(overview);
+            if (tray.AppWindow.IsVisible || !AppWindow.IsVisible || currentPage != "overview" || !Run.IsEnabled ||
+                CoreState.Text != phase || QuickState.Text != $"{phase} │ {ModeReading.Text}")
+                throw new InvalidDataException("Tray did not return to the live overview");
+        }
+
+        async Task CheckLive(ulong session, string endpoint, string expectedMode)
+        {
+            var snapshot = await runtime.Snapshot();
+            var saved = await runtime.ReadMode();
+            if (!hadRuntime || guard.Active || runtime.TunActive || runtime.SessionId != session || runtime.Listener != endpoint ||
+                (string?)snapshot["takeover"]?["listen_addr"] != endpoint || (string?)snapshot["mode"] != expectedMode ||
+                saved is not { Value: "direct", Inherited: false } || SelectedMode != expectedMode ||
+                ModeReading.Text != $"运行 / {ModeLabel(expectedMode)} │ 已保存 / 直连" || HeroMode.Text != expectedMode.ToUpperInvariant() ||
+                Run.Content is not "断开连接" || !Status.Text.StartsWith($"监听中 / {endpoint} / ", StringComparison.Ordinal))
+                throw new InvalidDataException("Overview disagrees with the live listener, runtime mode or saved preference");
+            var listener = IPEndPoint.Parse(endpoint);
+            if (!IPAddress.IsLoopback(listener.Address)) throw new InvalidDataException("Expected a sandbox listener");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var client = new TcpClient();
+            await client.ConnectAsync(listener.Address, listener.Port, timeout.Token);
+        }
+
+        async Task Decide(bool cancel, bool replace = false)
+        {
+            if (!toggle.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus the tray connection control");
+            await ActivateReading(toggle);
+            var dialog = tray.DisconnectPrompt ?? throw new InvalidDataException("Missing tray disconnect confirmation");
+            await WaitForLayout(dialog);
+            var primary = DialogButton(dialog, "断开连接");
+            var close = DialogButton(dialog, "取消");
+            if (primary == null || close == null || dialog.DefaultButton != ContentDialogButton.Close ||
+                dialog.ActualTheme != Surface.ActualTheme || dialog.XamlRoot != tray.Root.XamlRoot || !tray.AppWindow.IsVisible)
+                throw new InvalidDataException("Disconnect confirmation must offer cancellation on the visible themed tray");
+            await WaitForLayout(primary);
+            await WaitForLayout(close);
+            if (cancel) await Capture(dialog, "tray-disconnect", theme, commit, output);
+            if (replace)
+            {
+                // WinUI automation can operate the other visible HWND without dismissing this prompt.
+                var previous = runtime.SessionId;
+                await ClickAndWait(Run);
+                await ClickAndWait(Run);
+                if (runtime.SessionId == previous || !runtime.Running || tray.DisconnectPrompt != dialog || !tray.AppWindow.IsVisible)
+                    throw new InvalidDataException("Could not replace the child while a tray confirmation was pending");
+            }
+            var pendingSession = runtime.SessionId;
+            var pendingListener = runtime.Listener;
+            await ActivateReading(cancel ? close : primary);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (tray.DisconnectPrompt != null || busy) await Task.Delay(16, timeout.Token);
+            if (replace && (!runtime.Running || runtime.SessionId != pendingSession || runtime.Listener != pendingListener))
+                throw new InvalidDataException("Stale approval changed the replacement session");
+            if (!tray.AppWindow.IsVisible || toggle.FocusState == FocusState.Unfocused)
+                throw new InvalidDataException("Tray lost keyboard focus after disconnect confirmation");
+        }
+
+        var original = runtime.SessionId;
+        string endpoint = runtime.Listener!;
+        using var child = System.Diagnostics.Process.GetProcessById(runtime.Pid);
+        await OpenTray();
+        await Decide(cancel: true);
+        await ReturnToOverview(connected);
+        await CheckLive(original, endpoint, "rule");
+        Console.WriteLine($"tray-session/{theme}: cancelled in WinUI; same session {original}, RULE, saved DIRECT and {endpoint} on overview and TCP");
+
+        await OpenTray();
+        await Decide(cancel: false);
+        await ReturnToOverview(stopped);
+        if (hadRuntime || runtime.Running || !child.HasExited || runtime.Listener != null || sample != null ||
+            Run.Content is not "连接" || Status.Text.Contains(endpoint) || HeroMode.Text != "—" || ModeReading.Text != "运行 / — │ 已审阅 / 直连")
+            throw new InvalidDataException("Tray disconnect left a running child or stale overview");
+        var old = IPEndPoint.Parse(endpoint);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        using (var client = new TcpClient())
+        {
+            try
+            {
+                await client.ConnectAsync(old.Address, old.Port, timeout.Token);
+                throw new InvalidDataException("Disconnected listener still accepted TCP");
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused) { }
+        }
+        Console.WriteLine($"tray-session/{theme}: confirmed in WinUI; child exited, {endpoint} refused TCP, overview stopped");
+
+        await OpenTray();
+        await ClickAndWait(toggle);
+        await ReturnToOverview(connected);
+        if (runtime.SessionId == original || runtime.DnsListener != null) throw new InvalidDataException("Reused session or DNS opt-in");
+        await CheckLive(runtime.SessionId, runtime.Listener!, "direct");
+        Console.WriteLine($"tray-session/{theme}: reconnected via tray; session {runtime.SessionId}, saved DIRECT and {runtime.Listener} on overview and TCP");
+
+        tray.ShowAtTray();
+        await Decide(cancel: false, replace: true);
+        await ReturnToOverview(connected);
+        await CheckLive(runtime.SessionId, runtime.Listener!, "direct");
+        Console.WriteLine($"tray-session/{theme}: stale confirmation left replacement session {runtime.SessionId} and {runtime.Listener} live");
+    }
+
+    private static Button? DialogButton(DependencyObject root, string text)
+    {
+        if (root is Button button && Equals(button.Content, text)) return button;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (DialogButton(VisualTreeHelper.GetChild(root, i), text) is { } match) return match;
+        return null;
     }
 
     private async Task AssertBundledType()
