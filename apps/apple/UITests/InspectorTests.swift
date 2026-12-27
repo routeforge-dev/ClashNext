@@ -195,6 +195,24 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testPortableHeadingClearsDialAtAccessibilitySize() {
+        let original = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { if original != .unknown { XCUIDevice.shared.orientation = original } }
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue,
+                               "-client.appearance", "深色", "-client.takeover", "localPort"]
+        app.launch()
+        assertWordmark("便携终端", in: app)
+        let mark = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "便携终端")).firstMatch
+        let dial = app.staticTexts["home-classification"].firstMatch
+        XCTAssertTrue(dial.waitForExistence(timeout: 10))
+        XCTAssertLessThan(mark.frame.maxY, dial.frame.minY)
+        XCTAssertGreaterThanOrEqual(app.buttons["home-settings"].firstMatch.frame.height, 44)
+        capture("Portable-large-text", app: app)
+    }
+
+    @MainActor
     func testInstrumentWorkbenchDocumentPickerSampleRuntimeAndLiveTrace() throws {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let initialOrientation = XCUIDevice.shared.orientation

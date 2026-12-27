@@ -34,7 +34,7 @@ pub(crate) fn run(_args: CuiArgs) -> Result<Option<Value>, String> {
 #[cfg(not(target_os = "ios"))]
 mod imp {
     use super::{CuiArgs, NON_TTY_CUI_HINT};
-    use crate::live_cli::{block_on_cli, group_kind_label, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
+    use crate::live_cli::{block_on_cli, mode_label, node_exit, optional_count, success_rate, write_stdout, LiveClient};
     use crate::tui::terminal_ui::{column, field, query_tail, review_rows, rule_line, takeover_keys, truncate_to_cols, Sample};
     use crate::tui::TitleInk;
     use cn_client::{series, GroupSnapshotV2, RuntimeNodeSnapshotV2, RuntimeSnapshotV2};
@@ -659,8 +659,8 @@ mod imp {
                         };
                         if group.kind != "select" {
                             self.status_note = format!(
-                                "Group '{}' is automatic ({}); press Tab/← to pick a 'select' group",
-                                group.name, group_kind_label(&group.kind)
+                                "策略组「{}」由 {} 自动选择，请按 Tab/← 切换到手选组",
+                                group.name, series::group_kind_label(&group.kind)
                             );
                             return CuiCommand::None;
                         }
@@ -777,7 +777,7 @@ mod imp {
                     .snapshot
                     .groups
                     .get(name)
-                    .map(|g| format!("{} -> {}", group_kind_label(&g.kind), g.now))
+                    .map(|g| format!("{} -> {}", series::group_kind_label(&g.kind), g.now))
                     .unwrap_or_else(|| MISSING.to_owned());
                 let label = format!("{mark}{number} {name} ({detail})");
                 let tone = if focused { Tone::Current } else { Tone::Body };
@@ -819,7 +819,7 @@ mod imp {
                 };
                 (format_node_metrics(n), address)
             } else if let Some(g) = self.snapshot.groups.get(member) {
-                (format!("[GROUP: {} -> {}]", group_kind_label(&g.kind), g.now), String::new())
+                (format!("[GROUP: {} -> {}]", series::group_kind_label(&g.kind), g.now), String::new())
             } else {
                 ("[BUILTIN]".to_owned(), String::new())
             };
@@ -1590,6 +1590,19 @@ mod imp {
                 model.handle_key(key_press(KeyCode::Esc)),
                 CuiCommand::Cancel
             );
+        }
+
+        #[test]
+        fn automatic_group_labels_do_not_change_the_selected_identifier() {
+            let mut snap = sample_snapshot();
+            let group = snap.groups.get_mut("Main").unwrap();
+            group.kind = "smart-ewma".into();
+            group.now = "rule".into();
+            group.all[0] = "rule".into();
+            let mut model = CuiModel::new(snap, "local".into(), Some("Main")).unwrap();
+            assert!(model.render_lines(96, 24).join("\n").contains("Main (SMART-EWMA -> rule)"));
+            assert_eq!(model.handle_key(key_press(KeyCode::Enter)), CuiCommand::None);
+            assert!(model.status_note.contains("SMART-EWMA 自动选择"));
         }
 
         #[test]

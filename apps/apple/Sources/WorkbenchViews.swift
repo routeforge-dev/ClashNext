@@ -1779,15 +1779,12 @@ struct RouteTracePlaneView: View {
     }
 
     @ViewBuilder private func traceSteps(_ trace: RouteTraceV2) -> some View {
-        let action = (trace.final_action ?? "pending").uppercased()
+        let action = trace.actionLabel ?? "PENDING"
         Text("FINAL: \(action)")
             .font(InstrumentType.text(.subheadline).weight(.bold).width(.expanded))
             .accessibilityIdentifier("trace-final-action")
         if let dns = trace.dns_step {
-            traceRow("01 / DNS", detail: "status=\(dns.status)"
-                     + (dns.mapped_fake_ip.map { " / fake_ip=\($0)" } ?? "")
-                     + (dns.recovered_domain.map { " / domain=\($0)" } ?? "")
-                     + (dns.resolved_ip.map { " / ip=\($0)" } ?? ""))
+            traceRow("01 / DNS", detail: dns.summary)
         }
         InstrumentRule()
         VStack(alignment: .leading, spacing: 4) {
@@ -1798,7 +1795,7 @@ struct RouteTracePlaneView: View {
                 .accessibilityIdentifier("trace-rule-summary")
         }
         if !trace.group_hops.isEmpty {
-            let chain = trace.group_hops.map { "\($0.group) [\($0.kind)] → \($0.selected)" }.joined(separator: "  /  ")
+            let chain = trace.group_hops.map(\.summary).joined(separator: "  /  ")
             traceRow("03 / 策略组", detail: chain)
         }
         if !trace.outbound_chain.isEmpty {
@@ -2110,7 +2107,7 @@ private struct RuntimeOverrideEditor: View {
             note("最多 128 行，每行最多 255 字节。留空会清空列表，关闭覆写则跟随订阅。")
         }
         InstrumentRule()
-        number("隧道 MTU", "tun.mtu", "1280–9000", draft.mtu)
+        number("TUN MTU", "tun.mtu", "1280–9000", draft.mtu)
         note("系统 VPN 未覆写时使用 MTU 1500，默认开启嗅探。")
         flag("自动路由", "tun.auto-route", draft.autoRoute)
         flag("自动检测接口", "tun.auto-detect-interface", draft.autoDetectInterface)
@@ -2175,7 +2172,7 @@ private struct RuntimeOverrideEditor: View {
         row("域名嗅探", values.sniffEnabled) { $0 ? "开启" : "关闭" }
         row("嗅探协议", values.sniffProtocols) { $0.map { $0.uppercased() }.joined(separator: " + ") }
         row("跳过域名", values.skipDomains) { "\($0.count) 项" }
-        row("隧道 MTU", values.mtu) { String($0) }
+        row("TUN MTU", values.mtu) { String($0) }
         row("自动路由", values.autoRoute) { $0 ? "开启" : "关闭" }
         row("自动检测接口", values.autoDetectInterface) { $0 ? "开启" : "关闭" }
         row("严格路由", values.strictRoute) { $0 ? "开启" : "关闭" }

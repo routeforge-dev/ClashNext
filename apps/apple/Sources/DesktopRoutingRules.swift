@@ -264,7 +264,7 @@ private struct RoutingExplanation: View {
                                 RoutingPathView(path: path, exit: NodeExitReading(node, at: snapshot.sampled_unix_ms))
                             } else { LabeledContent("当前路径", value: "未探测") }
                         }
-                        if let action = trace.final_action { LabeledContent("结果", value: action.uppercased()) }
+                        if let action = trace.actionLabel { LabeledContent("结果", value: action) }
                     }
                     .font(InstrumentType.text(.subheadline).monospacedDigit()).privacySensitive()
                 }

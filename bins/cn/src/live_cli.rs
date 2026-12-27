@@ -1341,7 +1341,11 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     let theme = CliTheme::detect();
     let protocol = terminal_formatter(cn_client::series::protocol_label);
     buf.push_str(&format!("{} {badge}\n", theme.label(TitleInk::Trace, "Route Trace")));
-    buf.push_str(&format!("  {:<16} {}\n", "Origin:", origin));
+    let step_label = terminal_formatter(cn_client::series::trace_step_label);
+    let origin_label = terminal_formatter(|slug| match slug {
+        "live_runtime" => "运行中配置", "offline_profile" => "离线配置", _ => slug,
+    });
+    buf.push_str(&format!("  {:<16} {}\n", "Origin:", origin_label(origin)));
     if let Some(pid) = doc["profile_id"].as_str() {
         let short = &pid[..12.min(pid.len())];
         buf.push_str(&format!("  {:<16} {short}...\n", "Profile SHA256:"));
@@ -1365,7 +1369,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     ));
 
     let dns = &doc["dns_step"];
-    let mut dns_desc = dns["status"].as_str().unwrap_or("-").to_owned();
+    let mut dns_desc = step_label(dns["status"].as_str().unwrap_or("-")).to_owned();
     if let Some(rec) = dns["recovered_domain"].as_str() {
         dns_desc.push_str(&format!(" (recovered={rec})"));
     }
@@ -1390,14 +1394,13 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
             rule["target"].as_str().unwrap_or("-")
         ),
         "needs_address" => format!(
-            "needs_address at rule #{}",
+            "{} at rule #{}", step_label(rule_status),
             rule["rule_index"].as_u64().unwrap_or(0)
         ),
         "bypassed_by_mode" => format!(
-            "bypassed_by_mode -> {}",
-            rule["target"].as_str().unwrap_or("-")
+            "{} -> {}", step_label(rule_status), rule["target"].as_str().unwrap_or("-")
         ),
-        other => other.to_owned(),
+        other => step_label(other).to_owned(),
     };
     buf.push_str(&format!("  {:<16} {rule_desc}\n", theme.label(TitleInk::Rules, "Rule Step:")));
     if let Some(steps) = rule["sub_rules"].as_array() {
@@ -1407,7 +1410,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     }
 
     if let Some(ghops) = doc["group_hops"].as_array() {
-        let group_kind = terminal_formatter(group_kind_label);
+        let group_kind = terminal_formatter(cn_client::series::group_kind_label);
         if ghops.is_empty() {
             buf.push_str(&format!("  {:<16} (direct target)\n", "Group Hops:"));
         } else {
@@ -1473,14 +1476,9 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
         }
     }
 
-    buf.push_str(&format!(
-        "  {:<16} {}\n",
-        "Final Action:",
-        doc["final_action"]
-            .as_str()
-            .unwrap_or("unresolved")
-            .to_ascii_uppercase()
-    ));
+    let action = terminal_formatter(|slug| if slug == "reject_drop" { "REJECT-DROP" } else { slug });
+    let action = action(doc["final_action"].as_str().unwrap_or("unresolved"));
+    buf.push_str(&format!("  {:<16} {}\n", "Final Action:", action.to_ascii_uppercase()));
 
     write_stdout(&buf)?;
     Ok(None)
@@ -1559,7 +1557,7 @@ pub(crate) fn run_status(args: StatusArgs) -> Result<Option<Value>, String> {
         theme.label(TitleInk::Dns, "DNS Takeover:"),
         dns_desc,
         theme.label(TitleInk::Diagnostics, "Scope:"),
-        network_scope_label(takeover["network_scope"].as_str().unwrap_or("-"))
+        terminal_formatter(network_scope_label)(takeover["network_scope"].as_str().unwrap_or("-"))
     ));
     buf.push_str(&format!(
         "  {:<16} {:<14} {:<14} {}\n",
@@ -1656,23 +1654,18 @@ pub(crate) fn mode_label(mode: &str) -> &str {
 }
 
 pub(crate) fn network_scope_label(scope: &str) -> &str {
-    if scope.eq_ignore_ascii_case("tun") { "TUN" } else { scope }
+    match scope {
+        "loopback_sandbox" => "Loopback sandbox",
+        "standard" => "Standard",
+        _ if scope.eq_ignore_ascii_case("tun") => "TUN",
+        _ => scope,
+    }
 }
 
 // Select once per command, not per row, and keep machine-readable output stable.
 fn terminal_formatter(display: fn(&str) -> &str) -> fn(&str) -> &str {
     use std::io::IsTerminal;
     if io::stdout().is_terminal() { display } else { |slug| slug }
-}
-
-pub(crate) fn group_kind_label(kind: &str) -> &str {
-    match kind {
-        "select" => "SELECT",
-        "url-test" => "URL-TEST",
-        "fallback" => "FALLBACK",
-        "load-balance" => "LOAD-BALANCE",
-        _ => kind,
-    }
 }
 
 // Unlike dashboard labels, `cn mode` plain output is also consumed by scripts.
@@ -2162,7 +2155,7 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
             "{:<22} {:<14} {:<22} {:<8} {}\n",
             "GROUP", "KIND", "SELECTED (NOW)", "MEMBERS", "PROXIES"
         ));
-        let group_kind = terminal_formatter(group_kind_label);
+        let group_kind = terminal_formatter(cn_client::series::group_kind_label);
         for gname in &order {
             let Some(g) = groups_obj.get(gname) else {
                 continue;

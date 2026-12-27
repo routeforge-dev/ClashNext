@@ -270,6 +270,8 @@ test('live route descriptions format known protocols and actions but preserve pr
   const proxied = { ...trace, rule_step: { kind: 'MATCH', status: 'matched', target: 'rule' },
     group_hops: [{ group: 'rule', selected: 'global' }], outbound_chain: [{ node: 'global', protocol: 'ss' }], final_action: 'proxy' };
   assert.equal(describeRoute(JSON.stringify(proxied), 12), 'DNS / IP 地址\n规则 / MATCH → rule\nrule → global\nglobal / SS\n最终动作 / 代理');
+  const cached = { ...trace, dns_step: { status: 'fake_ip_cached' }, rule_step: { status: 'needs_address' }, final_action: null };
+  assert.equal(describeRoute(JSON.stringify(cached), 12), 'DNS / 已缓存 Fake-IP\n规则 / 需要解析 IP → —\n最终动作 / —');
 });
 
 function exitNode(code, observed = sampledAt, failed = null) {

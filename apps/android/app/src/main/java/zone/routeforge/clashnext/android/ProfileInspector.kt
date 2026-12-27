@@ -92,7 +92,9 @@ internal fun JSONObject.traceSummary(): String = buildList {
         "numeric_ip" -> "IP 地址"
         "domain_passthrough" -> "域名透传"
         "fake_ip_recovered" -> "已还原 Fake-IP 对应的域名"
+        "fake_ip_cached" -> "已缓存 Fake-IP"
         "dns_resolved" -> "已解析"
+        "estimated" -> "离线估算"
         else -> code ?: "—"
     }
     add("DNS / $dns")
@@ -100,6 +102,8 @@ internal fun JSONObject.traceSummary(): String = buildList {
         val status = when (val code = step.field("status")) {
             "matched" -> "已命中"
             "bypassed_by_mode" -> "按路由模式跳过"
+            "needs_address" -> "需要解析 IP"
+            "no_match" -> "未命中"
             else -> code
         }
         val kind = step.opt("kind") as? String

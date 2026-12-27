@@ -206,7 +206,10 @@ function traceLabel(code?: string | null): string {
     case 'numeric_ip': return 'IP 地址';
     case 'domain_passthrough': return '域名透传';
     case 'fake_ip_recovered': return '已还原 Fake-IP 对应的域名';
+    case 'fake_ip_cached': return '已缓存 Fake-IP';
     case 'dns_resolved': return '已解析';
+    case 'needs_address': return '需要解析 IP';
+    case 'no_match': return '未命中';
     case 'bypassed_by_mode': return '按路由模式跳过';
     case 'matched': return '已命中';
     case 'direct': return '直连';

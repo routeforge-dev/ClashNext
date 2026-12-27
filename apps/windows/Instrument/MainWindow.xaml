@@ -779,7 +779,7 @@
                   <ComboBoxItem Content="启用嗅探" Tag="sniffer.enable"/>
                   <ComboBoxItem Content="嗅探协议" Tag="sniffer.protocols"/>
                   <ComboBoxItem Content="跳过嗅探的域名" Tag="sniffer.skip-domain"/>
-                  <ComboBoxItem Content="TUN / MTU" Tag="tun.mtu"/>
+                  <ComboBoxItem Content="TUN MTU" Tag="tun.mtu"/>
                   <ComboBoxItem Content="TUN / 自动路由" Tag="tun.auto-route"/>
                   <ComboBoxItem Content="TUN / 自动检测接口" Tag="tun.auto-detect-interface"/>
                   <ComboBoxItem Content="TUN / 严格路由" Tag="tun.strict-route"/>

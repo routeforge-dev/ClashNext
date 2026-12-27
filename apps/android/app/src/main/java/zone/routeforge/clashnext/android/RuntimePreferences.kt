@@ -166,7 +166,7 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
     Sniff("sniffer.enable", "流量嗅探", "连接后可在 DNS 与 Fake-IP 查看内核回读。"),
     Protocols("sniffer.protocols", "嗅探协议", "至少选择一种协议。"),
     Skip("sniffer.skip-domain", "跳过嗅探的域名", "每行一项，最多 128 项，每项不超过 255 字节。留空保存空列表。"),
-    Mtu("tun.mtu", "VPN MTU", "1280 至 9000 字节。未覆盖时使用 1500。"),
+    Mtu("tun.mtu", "TUN MTU", "1280 至 9000 字节。未覆盖时使用 1500。"),
     AutoRoute("tun.auto-route", "自动路由", "增强模式需要自动接管 IPv4 和 IPv6 默认路由。关闭后无法启动 VPN。"),
     Detect("tun.auto-detect-interface", "自动检测接口", "增强模式需要系统自动选择出口网络。关闭后无法启动 VPN。"),
     Strict("tun.strict-route", "严格路由", "增强模式需要严格路由。关闭后无法启动 VPN；开启不代表断线后阻断流量。");

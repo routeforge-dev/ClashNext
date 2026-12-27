@@ -158,6 +158,10 @@ foreach (var invalid in new[] { """{"start":1,"end":3,"parts":[]}""", """{"start
 Console.WriteLine("rule-splice: UTF-8 offsets checked before replay");
 await VerifyDns(profile);
 Require(!Presentation.Alias("https://token@host/path", "Group").Contains("token"), "redaction");
+var cachedTrace = System.Text.Json.Nodes.JsonNode.Parse("""
+    {"dns_step":{"status":"fake_ip_cached"},"rule_step":{"status":"needs_address"},"group_hops":[],"outbound_chain":[]}
+    """)!.AsObject();
+Require(Presentation.Trace(cachedTrace).Contains("DNS 已缓存 Fake-IP → 规则 需要解析 IP"), "cached address is not a DNS response");
 VerifyManagedVersion();
 VerifyManagedUndo();
 string directory = Directory.CreateTempSubdirectory().FullName;
