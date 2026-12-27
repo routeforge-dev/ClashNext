@@ -186,7 +186,7 @@ struct MacRouteStatusMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image("RouteStatus").renderingMode(.template).accessibilityHidden(true)
-                Text("ClashNext").font(InstrumentPalette.saira(18, weight: 800))
+                Text("ClashNext").font(InstrumentType.fixed(18, weight: .bold))
                 Spacer()
                 Text(phase.label).font(InstrumentType.text(.caption).bold()).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -213,7 +213,7 @@ struct MacRouteStatusMenu: View {
                     if let error = store.errorBanner, error != store.connectionFailure {
                         Text(error).font(InstrumentType.text(.caption))
                     }
-                    Text(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : "本地代理已停止")
+                    Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "本地代理已停止")
                     Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     if store.takeoverMethod == .tun, let notice = store.tunnelNotice,
                        notice != store.connectionFailure, notice != store.errorBanner {
@@ -235,7 +235,7 @@ struct MacRouteStatusMenu: View {
                         let metrics = DailyBreakdown(store.snapshot)
                         Button { showWindow(.traffic) } label: {
                             VStack(alignment: .leading, spacing: 5) {
-                                LabeledContent("今日流量", value: DailyBreakdown.amount(metrics.total))
+                                LabeledContent("今日流量") { Text(DailyBreakdown.amount(metrics.total)).instrumentReading(.caption) }
                                 if metrics.total > 0 {
                                     GeometryReader { area in
                                         HStack(spacing: 0) {
@@ -245,7 +245,7 @@ struct MacRouteStatusMenu: View {
                                         }
                                     }.frame(height: 6).accessibilityHidden(true)
                                     ForEach(metrics.policies.prefix(3)) { item in
-                                        LabeledContent { Text(item.percent) } label: { RoutingSwatch(name: item.id) }
+                                        LabeledContent { Text(item.percent).instrumentReading(.caption) } label: { RoutingSwatch(name: item.id) }
                                     }
                                 }
                                 Text("上传 + 下载 │ " + routingDate(daily.from_unix_ms) + " 起").foregroundStyle(palette.inkSecondary)
@@ -276,9 +276,9 @@ struct MacRouteStatusMenu: View {
                         InstrumentEyebrow("CONNECTIONS", section: .connections)
                         ForEach(sessions) { connection in
                             HStack {
-                                Text(connection.displayDestination).lineLimit(1).truncationMode(.middle)
+                                Text(verbatim: connection.displayDestination).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                Text(InstrumentFormat.rate(connection.download_bps + connection.upload_bps)).monospacedDigit()
+                                Text(InstrumentFormat.rate(connection.download_bps + connection.upload_bps)).instrumentReading(.caption)
                             }.font(InstrumentType.text(.caption)).privacySensitive()
                         }
                     }

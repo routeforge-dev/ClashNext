@@ -72,6 +72,7 @@ struct SubscriptionPlane: View {
         Group {
             Text("HTTPS 配置地址").font(InstrumentType.text(.headline))
             SecureField("https://", text: $address)
+                .font(.body.monospaced())
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .keyboardType(.URL).textInputAutocapitalization(.never)
@@ -116,7 +117,7 @@ struct SubscriptionPlane: View {
                 let selected = library.selectedID == source.id
                 InstrumentRule()
                 Button { library.select(source.id); feedback = "" } label: {
-                    Text(source.title).monospacedDigit()
+                    Text(source.title).font(InstrumentType.text(.body))
                 }
                 .buttonStyle(InstrumentButtonStyle(selected: selected))
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -156,7 +157,8 @@ struct SubscriptionPlane: View {
         Text("默认关闭。仅在应用活跃时每 15 分钟检查一次，失败后可手动重试。只下载并校验，不覆盖待审阅候选，不自动应用或连接。")
             .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         if let confirmed = source.confirmed {
-            Text("已确认 / \(confirmed.digest.prefix(12))").font(InstrumentType.text(.headline).monospacedDigit())
+            (Text("已确认 / ") + Text(verbatim: String(confirmed.digest.prefix(12))).font(.headline.monospaced()))
+                .font(InstrumentType.text(.headline))
             Text(store.subscriptionInSession(source) ? "应用内：当前配置" : "应用内：不是当前配置")
             if store.isSystemTunnelConnected {
                 Text(store.subscriptionInTunnel(source) ? "系统隧道：使用此版本" : "系统隧道：未确认使用此版本")
@@ -197,7 +199,7 @@ struct SubscriptionPlane: View {
         Text(item.choice.source.title).font(InstrumentType.text(.headline))
         Text("\(profile.format.label) / SHA-256 \((profile.report.profile_id ?? "").prefix(20))…").font(.caption.monospaced())
         if let counts = profile.report.counts {
-            Text("节点 \(counts.nodes) / 策略组 \(counts.groups) / 规则 \(counts.rules)").monospacedDigit()
+            Text("节点 \(counts.nodes) / 策略组 \(counts.groups) / 规则 \(counts.rules)").instrumentReading()
         }
         if let diff = item.diff {
             Text("相比当前配置：节点 +\(diff.nodes?.added.count ?? 0) / −\(diff.nodes?.removed.count ?? 0) / 修改 \(diff.nodes?.changed.count ?? 0)，样本路由变化 \(diff.target_changes.count)/\(diff.evaluated_targets)。")

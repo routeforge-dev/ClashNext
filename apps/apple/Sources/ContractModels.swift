@@ -56,29 +56,26 @@ enum RoutingModeOption: UInt32, CaseIterable, Codable, Sendable, Identifiable {
 
     var title: String {
         switch self {
-        case .rule: "Rule"
-        case .global: "Global"
-        case .direct: "Direct"
+        case .rule: "规则"
+        case .global: "全局"
+        case .direct: "直连"
         }
     }
 
-    var upperLabel: String {
+    var slug: String {
         switch self {
-        case .rule: "RULE"
-        case .global: "GLOBAL"
-        case .direct: "DIRECT"
+        case .rule: "rule"
+        case .global: "global"
+        case .direct: "direct"
         }
     }
 
-    var accessibilityID: String {
-        switch self {
-        case .rule: "mode-rule"
-        case .global: "mode-global"
-        case .direct: "mode-direct"
-        }
-    }
+    var upperLabel: String { slug.uppercased() }
+    var accessibilityID: String { "mode-" + slug }
 
-    var slug: String { title.lowercased() }
+    static func displayName(for slug: String) -> String {
+        Self(slug: slug)?.title ?? slug
+    }
 
     init?(slug: String) {
         switch slug {

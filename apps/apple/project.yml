@@ -77,7 +77,7 @@ targetTemplates:
         CNKeychainGroup: $(AppIdentifierPrefix)zone.routeforge.clashnext.tunnel
         CNSubscriptionKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         CNAppGroup: group.zone.routeforge.clashnext
-        UIAppFonts: [Saira.ttf, HYTangMeiRen55W.ttf]
+        UIAppFonts: [Saira.ttf, HYTangMeiRen55W.ttf, ClashNextDisplay.ttf]
         ATSApplicationFontsPath: .
         ITSAppUsesNonExemptEncryption: false
     settings:
@@ -125,7 +125,13 @@ targets:
         embed: true
     type: application
     platform: iOS
-    sources: [Sources, Assets.xcassets, Fonts, ../shared/fonts/HYTangMeiRen55W.ttf]
+    sources: &hostSources
+      - Sources
+      - Assets.xcassets
+      - Fonts
+      - ../shared/fonts/HYTangMeiRen55W.ttf
+      - ../shared/fonts/ClashNextDisplay.ttf
+      - ../shared/fonts/ClashNextDisplay-OFL.txt
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext
@@ -146,7 +152,7 @@ targets:
         embed: true
     type: application
     platform: macOS
-    sources: [Sources, Assets.xcassets, Fonts, ../shared/fonts/HYTangMeiRen55W.ttf]
+    sources: *hostSources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.routeforge.clashnext
@@ -155,7 +161,7 @@ targets:
   ClashNext-macOS-Direct:
     templates: [DirectMac]
     type: application
-    sources: [Sources, Assets.xcassets, Fonts, ../shared/fonts/HYTangMeiRen55W.ttf]
+    sources: *hostSources
     dependencies:
       - sdk: SystemExtensions.framework
       - sdk: SystemConfiguration.framework

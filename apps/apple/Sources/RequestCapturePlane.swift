@@ -92,9 +92,9 @@ struct RecentRequests: View {
                 } label: {
                     InstrumentActionRow {
                         Text(Date(timeIntervalSince1970: Double(row.unix_ms) / 1000), style: .time)
-                            .font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
+                            .instrumentReading(.caption).foregroundStyle(.secondary)
                         Text(row.scheme.rawValue.uppercased() + (row.method.map { " " + $0 } ?? ""))
-                            .font(InstrumentType.text(.subheadline).bold())
+                            .instrumentReading(.subheadline, weight: 700)
                         InstrumentBadge(label: row.statusLabel, tone: row.outcome == .error ? .blocked : .neutral,
                                         showDot: row.outcome == .error)
                     }
@@ -120,14 +120,16 @@ struct RecentRequests: View {
 
     private func detail(_ row: RequestSummaryV2) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("连接号", value: "#\(row.connection_id)")
+            LabeledContent("连接号") { Text("#\(row.connection_id)").instrumentReading(.subheadline) }
             LabeledContent("响应状态", value: row.statusLabel)
             if let reason = row.failureReason {
                 LabeledContent("失败原因", value: reason)
             }
-            LabeledContent("连接上传", value: "\(row.upload) 字节")
-            LabeledContent("连接下载", value: "\(row.download) 字节")
-            LabeledContent("命中规则", value: row.rule ?? "未观测")
+            LabeledContent("连接上传") { Text("\(row.upload) 字节").instrumentReading(.subheadline) }
+            LabeledContent("连接下载") { Text("\(row.download) 字节").instrumentReading(.subheadline) }
+            LabeledContent("命中规则") {
+                if let rule = row.rule { Text(verbatim: rule).font(.subheadline.monospaced()) } else { Text("未观测") }
+            }
             Text("策略链（出口在前）").foregroundStyle(.secondary)
             Text(row.chains.isEmpty ? "未观测" : row.chains.joined(separator: " → "))
                 .fixedSize(horizontal: false, vertical: true)

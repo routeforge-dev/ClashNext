@@ -1,3 +1,5 @@
+import CoreText
+import UIKit
 import XCTest
 @testable import ClashNext_iOS
 
@@ -11,6 +13,24 @@ final class RoutingPresentationTests: XCTestCase {
                               healthy: healthy, handshake_rtt_ms: handshake, probe_rtt_ms: probe,
                               last_rtt_ms: lastRTT, ewma_rtt_ms: nil, last_error: nil,
                               last_sample_unix_ms: sampledAt, exit_observation: exit, success_ewma_ppm: ppm)
+    }
+
+    @MainActor
+    func testHostFontsCoverBothWordmarksAndBilingualReadingWithoutFallback() throws {
+        let display = try XCTUnwrap(UIFont(name: InstrumentWordmark.postScriptName, size: 44))
+        XCTAssertEqual(display.fontName, "ClashNextDisplay-Regular")
+        XCTAssertEqual(display.familyName, "ClashNext Display")
+        let reading = try XCTUnwrap(UIFont(name: InstrumentType.family, size: 17))
+        XCTAssertEqual(reading.fontName, "HYTangMeiRen-55W")
+        for (font, text) in [(display, "便携终端工业控制台"), (reading, "规则全局直连ClashNext")] {
+            let characters = Array(text.utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+            XCTAssertTrue(CTFontGetGlyphsForCharacters(font as CTFont, characters, &glyphs, characters.count), text)
+            if font == display {
+                let advance = CTFontGetAdvancesForGlyphs(font as CTFont, .horizontal, glyphs, nil, glyphs.count)
+                XCTAssertEqual(advance, 44 * Double(glyphs.count), accuracy: 0.1)
+            }
+        }
     }
 
     func testRoutingDefaultHandshakeAndExitAreNotHealthSamples() {

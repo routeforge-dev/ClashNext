@@ -43,8 +43,13 @@ struct DNSSettingRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Text(field.title).font(InstrumentType.text(.subheadline).bold())
-                Text(summary).font(InstrumentType.text(.caption).monospacedDigit()).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("dns-\(field.rawValue)-summary")
+                Group {
+                    if case .scalar(let key) = field.kind, store.runtimeSettings[keyPath: key] != nil {
+                        Text(verbatim: summary).font(.caption.monospaced())
+                    } else {
+                        Text(summary).instrumentReading(.caption)
+                    }
+                }.foregroundStyle(.secondary).accessibilityIdentifier("dns-\(field.rawValue)-summary")
             }
             Spacer(minLength: 6)
             if draft == nil && !inline {
@@ -88,6 +93,7 @@ struct DNSSettingRow: View {
         })
         Text(field.hint).font(InstrumentType.text(.caption)).foregroundStyle(.secondary)
         TextField(field.rawValue, text: input, axis: .vertical)
+            .font(.body.monospaced())
             .lineLimit(1...6).autocorrectionDisabled().privacySensitive()
             #if os(iOS)
             .textInputAutocapitalization(.never)
