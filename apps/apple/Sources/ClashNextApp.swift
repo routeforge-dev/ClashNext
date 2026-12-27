@@ -42,7 +42,11 @@ struct ClashNextApp: App {
         MenuBarExtra {
             MacRouteStatusMenu(store: store)
                 .font(InstrumentType.text(.body))
-                .preferredColorScheme(appearance.scheme)
+                .transformEnvironment(\.colorScheme) { scheme in
+                    // MenuBarExtra is a separate presentation. Apply an explicit
+                    // override to its controls too, or inherit the system theme.
+                    if let explicitScheme = appearance.scheme { scheme = explicitScheme }
+                }
                 .tint(.primary)
         } label: {
             let rate = menuRate ? store.snapshot.map { InstrumentFormat.rate($0.traffic.down_bps) } ?? "未采样" : ""

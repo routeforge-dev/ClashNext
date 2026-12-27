@@ -21,11 +21,10 @@ namespace ClashNext.Instrument;
 
 public sealed partial class MainWindow
 {
-    // Exercise the real WinUI command paths, including their Checked / Click handlers.
-    private async Task ActivateReading(Control control)
+    private async Task WaitForLayout(Control control)
     {
-        // Dynamically generated inventory cells receive Loaded on a later
-        // dispatcher pass. A synchronous UpdateLayout cannot deliver that event.
+        // Dynamic inventory cells and ContentDialog children can receive Loaded
+        // on a later dispatcher pass than their parent or its Opened event.
         using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         while (!control.IsLoaded || control.ActualWidth <= 0 || control.ActualHeight <= 0)
         {
@@ -34,6 +33,12 @@ public sealed partial class MainWindow
                 throw new InvalidDataException($"Unarranged {currentPage} control {control.Name}: loaded={control.IsLoaded}, {control.ActualWidth}×{control.ActualHeight}");
             await Task.Delay(16);
         }
+    }
+
+    // Exercise the real WinUI command paths, including their Checked / Click handlers.
+    private async Task ActivateReading(Control control)
+    {
+        await WaitForLayout(control);
         ScrollTo(control);
         await Task.Yield();
         Surface.UpdateLayout();

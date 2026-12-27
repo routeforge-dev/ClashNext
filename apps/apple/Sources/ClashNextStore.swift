@@ -1390,34 +1390,33 @@ final class ClashNextStore {
         vpnStatus == .connected
     }
 
-    var systemTunnelStatusLabel: String {
-        if vpnEntitlementRequired || providerBundleID == nil {
-            return "VPN Entitlement Required for System Tunnel"
-        }
+    var systemTunnelStatusLabel: String { systemTunnelStatus.title }
+
+    // Preserve the diagnostic export independently from localized menu labels.
+    private var systemTunnelStatus: (title: String, diagnostic: String) {
+        let missing = ("系统 VPN / 缺少网络扩展权限", "VPN Entitlement Required for System Tunnel")
+        if vpnEntitlementRequired || providerBundleID == nil { return missing }
         #if !(os(macOS) && CN_MACOS_DIRECT)
-        if keychain == nil { return "VPN Entitlement Required for System Tunnel" }
+        if keychain == nil { return missing }
         #endif
         switch tunnelPreferences {
-        case .unavailable:
-            return "VPN Entitlement Required for System Tunnel"
-        case .unknown:
-            return "Checking VPN configuration…"
-        case .empty:
-            return "System Tunnel Not Installed"
-        case .multiple:
-            return "Multiple VPN Configurations"
-        case .installed:
-            break
+        case .unavailable: return ("系统 VPN / 无法读取配置", missing.1)
+        case .unknown: return ("系统 VPN / 正在读取配置…", "Checking VPN configuration…")
+        case .empty: return ("系统 VPN / 未安装配置", "System Tunnel Not Installed")
+        case .multiple: return ("系统 VPN / 存在多份配置", "Multiple VPN Configurations")
+        case .installed: break
         }
-        switch vpnStatus {
-        case .connected: return "System Tunnel Connected"
-        case .connecting: return "System Tunnel Connecting…"
-        case .reasserting: return "System Tunnel Reasserting…"
-        case .disconnecting: return "System Tunnel Disconnecting…"
-        case .disconnected: return "System Tunnel Disconnected"
-        case .invalid: return "System Tunnel Disabled"
-        default: return "System Tunnel Idle"
+        guard let vpnStatus else { return ("系统 VPN / 当前空闲", "System Tunnel Idle") }
+        let diagnostic = switch vpnStatus {
+        case .connected: "System Tunnel Connected"
+        case .connecting: "System Tunnel Connecting…"
+        case .reasserting: "System Tunnel Reasserting…"
+        case .disconnecting: "System Tunnel Disconnecting…"
+        case .disconnected: "System Tunnel Disconnected"
+        case .invalid: "System Tunnel Disabled"
+        @unknown default: "System Tunnel Idle"
         }
+        return ("系统 VPN / " + TunnelPhase(status: vpnStatus).title, diagnostic)
     }
 
     var canStartSystemTunnel: Bool {
@@ -2551,7 +2550,7 @@ final class ClashNextStore {
                 let description = error.localizedDescription
                 Task { @MainActor [weak self] in
                     guard let self, self.vpnStatus == .disconnected else { return }
-                    self.tunnelNotice = "Tunnel disconnected: \(description)"
+                    self.tunnelNotice = "系统 VPN 已断开：\(description)"
                 }
             }
         }
@@ -2633,11 +2632,11 @@ final class ClashNextStore {
         let tunnelFormat = runtime.format
         do {
             try await DirectSystemExtensionActivation.activate(identifier: providerBundleID) { [weak self] in
-                self?.tunnelNotice = "Approve the ClashNext network extension in System Settings to continue."
+                self?.tunnelNotice = "请在系统设置中允许 ClashNext 网络扩展。"
             }
             tunnelNotice = nil
         } catch {
-            tunnelNotice = "Couldn’t activate the system extension: \(error.localizedDescription) Move ClashNext to /Applications and check System Settings."
+            tunnelNotice = "无法启用系统扩展：\(error.localizedDescription) 请将 ClashNext 移至“应用程序”，并检查系统设置。"
             return
         }
         #else
@@ -2652,11 +2651,11 @@ final class ClashNextStore {
             }.value
         } catch TunnelProfileKeychain.StorageError.missingEntitlement {
             vpnEntitlementRequired = true
-            tunnelNotice = "Unsigned build: VPN Entitlement Required for System Tunnel. Use Local Mixed Proxy for live inspection."
+            tunnelNotice = "此版本缺少系统 VPN 权限。可切换为“仅本地端口”检查连接。"
             return
         } catch {
             vpnEntitlementRequired = true
-            tunnelNotice = "Shared Keychain unavailable (VPN Entitlement Required for System Tunnel)."
+            tunnelNotice = "无法使用共享钥匙串，请检查系统 VPN 权限。"
             return
         }
         #endif
@@ -2670,11 +2669,11 @@ final class ClashNextStore {
             manager = existing
         case .multiple, .unavailable:
             #if os(macOS) && CN_MACOS_DIRECT
-            tunnelNotice = "Couldn’t select a unique ClashNext VPN configuration. Check VPN settings and try again."
+            tunnelNotice = "无法确定要使用的 ClashNext 配置。请检查系统 VPN 设置后重试。"
             #else
             _ = await Task.detached { keychain.removeUnreferenced(keychainItem) }.value
             vpnEntitlementRequired = true
-            tunnelNotice = "VPN Entitlement Required for System Tunnel."
+            tunnelNotice = "无法确定要使用的 ClashNext 配置。请检查系统 VPN 设置与权限。"
             #endif
             return
         }
@@ -2723,7 +2722,7 @@ final class ClashNextStore {
             _ = await Task.detached { keychain.removeUnreferenced(keychainItem) }.value
             #endif
             await refreshTunnelPreferences()
-            tunnelNotice = "Couldn’t save VPN configuration: \(saveError)"
+            tunnelNotice = "无法保存 VPN 配置：\(saveError)"
             return
         }
 
@@ -2734,14 +2733,14 @@ final class ClashNextStore {
         }
         #if os(macOS) && CN_MACOS_DIRECT
         guard let session = installedTunnelManager?.connection as? NETunnelProviderSession else {
-            tunnelNotice = "Couldn’t verify saved NetworkExtension configuration."
+            tunnelNotice = "无法确认已保存的网络扩展配置。"
             return
         }
         #else
         guard let activeManager = installedTunnelManager,
               (keepOnDemand ? TunnelOnDemand.isEnabled(activeManager) : TunnelOnDemand.isClear(activeManager)),
               activeManager.protocolConfiguration?.passwordReference == keychainItem.reference else {
-            tunnelNotice = "Couldn’t verify saved NetworkExtension configuration."
+            tunnelNotice = "无法确认已保存的网络扩展配置。"
             return
         }
         if let previousRef, previousRef != keychainItem.reference {
@@ -2768,9 +2767,9 @@ final class ClashNextStore {
             #endif
             nextConnectionMode = nil
             updateTunnelStatus()
-            tunnelNotice = "System Tunnel start requested."
+            tunnelNotice = "已请求启动系统 VPN，正在确认连接。"
         } catch {
-            tunnelNotice = "Couldn’t start System Tunnel: \(error.localizedDescription)"
+            tunnelNotice = "无法启动系统 VPN：\(error.localizedDescription)"
         }
     }
 
@@ -2827,7 +2826,7 @@ final class ClashNextStore {
             cnrb_compiled_rules: currentProfile?.compiledRuleCount,
             local_proxy_listening: isLocalRuntimeRunning,
             local_proxy_port: localProxyPort,
-            system_vpn_status: systemTunnelStatusLabel,
+            system_vpn_status: systemTunnelStatus.diagnostic,
             system_vpn_entitlement_ready: !vpnEntitlementRequired,
             active_mode: activeMode?.upperLabel ?? "UNAVAILABLE",
             traffic: snapshot?.traffic,

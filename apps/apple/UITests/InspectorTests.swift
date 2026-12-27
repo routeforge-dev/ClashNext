@@ -20,6 +20,30 @@ final class InspectorTests: XCTestCase {
         XCTAssertGreaterThan(frame.height, 0)
         XCTAssertEqual(frame.width, frame.height * (title == "便携终端" ? 1 : 1.5), accuracy: 2)
         XCTAssertTrue(app.frame.contains(frame))
+        guard title == "便携终端" else { return }
+        guard let image = heading.screenshot().image.cgImage else { return XCTFail("Missing portable title pixels") }
+        // Narrow clearances inside the lower row must stay open after rasterization.
+        // Compare to the same cell's paper so this works in both appearances.
+        let em = CGFloat(image.width) / 2
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return XCTFail("No sRGB context for the title")
+        }
+        func red(_ x: CGFloat, _ y: CGFloat) -> Int {
+            let area = CGRect(x: floor(x * em), y: floor((1 + y) * em), width: 1, height: 1)
+            guard let pixel = image.cropping(to: area), let data = sample.data else { XCTFail("Clipped heading"); return -1 }
+            sample.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Int(data.load(as: UInt8.self))
+        }
+        let paper = red(0.01, 0.01)
+        for offset in 0...10 {
+            let delta = CGFloat(offset) * 0.01
+            XCTAssertLessThan(abs(red(0.375, 0.27 + delta) - paper), 50, "终: radicals touch")
+            XCTAssertLessThan(abs(red(1.77, 0.82 + delta) - paper), 50, "端: hook touches stem")
+        }
+        let stem = (538...568).map { abs(red(1 + CGFloat($0) / 1000, 0.72) - paper) }.max() ?? 0
+        XCTAssertGreaterThan(stem, 100, "Missing 端 stem")
     }
 
     @MainActor
