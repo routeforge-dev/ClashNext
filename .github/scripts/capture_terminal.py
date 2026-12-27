@@ -131,13 +131,14 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         ctrl = ready['control']
         port = int(ready['listening'].rsplit(':', 1)[1])
         for i, host in enumerate(hosts):
-            conn = open_socks5_stream(port, host, 443)
+            conn = stack.enter_context(open_socks5_stream(port, host, 443))
             size = (4 - i) * 64
             conn.sendall(b'x' * size)
-            assert conn.recv(size * 4, socket.MSG_WAITALL) == b'OK:x' * size
-            if i == 0:
-                stack.enter_context(conn)
-            else:
+            # The peer returns a separate tagged response for each byte. Sockets
+            # with a timeout may return a short read even with MSG_WAITALL.
+            with conn.makefile('rb') as replies:
+                assert replies.read(size * 4) == b'OK:x' * size
+            if i:
                 conn.close()
         snapshot = control_call(int(ctrl.rsplit(':', 1)[1]), {'op':'snapshot'})
         assert snapshot['mode'] == 'rule' and snapshot['takeover']['proxy_listening']
