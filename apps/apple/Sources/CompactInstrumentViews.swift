@@ -189,6 +189,7 @@ struct MacRouteStatusMenu: View {
                 Text("ClashNext").font(InstrumentType.fixed(18, weight: .bold))
                 Spacer()
                 Text(phase.label).font(InstrumentType.text(.caption).bold()).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("menu-connection-state")
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(Rectangle().strokeBorder(InstrumentPalette.commandInk.opacity(0.65)))
             }
@@ -201,10 +202,7 @@ struct MacRouteStatusMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     InstrumentEyebrow("CONNECTION", section: .overview)
-                    InstrumentActionRow {
-                        QuickTakeoverMenu(store: store)
-                        ConnectionSwitch(store: store)
-                    }
+                    ConnectionSwitch(store: store, placement: .statusMenu)
                     if store.currentProfile == nil && phase == .off {
                         Button("先导入配置才能连接") { showWindow(.profiles) }
                             .buttonStyle(InstrumentButtonStyle()).accessibilityIdentifier("menu-import-profile")
@@ -214,6 +212,7 @@ struct MacRouteStatusMenu: View {
                         Text(error).font(InstrumentType.text(.caption))
                     }
                     Text.endpoint(store.isLocalRuntimeRunning ? "127.0.0.1:\(store.localProxyPort)" : nil, missing: "本地代理已停止")
+                        .accessibilityIdentifier("menu-local-endpoint")
                     Text(store.systemTunnelStatusLabel).font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     if store.isLocalRuntimeRunning || store.isSystemTunnelConnected {
                         Text("当前模式 / \(store.activeMode?.title ?? "未采样")")

@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import XCTest
 
 final class MacMenuTests: XCTestCase {
@@ -11,13 +12,51 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
-    private func listener(_ badge: XCUIElement) throws -> String {
+    private func listener(_ badge: XCUIElement) throws -> UInt16 {
         let endpoint = try XCTUnwrap(badge.value as? String, badge.debugDescription)
         let prefix = "本地监听地址 127.0.0.1:"
         XCTAssertTrue(endpoint.hasPrefix(prefix))
         let port = try XCTUnwrap(UInt16(endpoint.dropFirst(prefix.count)))
         XCTAssertGreaterThan(port, 0)
-        return endpoint
+        return port
+    }
+
+    @MainActor
+    private func requireListener(_ port: UInt16, accepting: Bool) throws {
+        // Constrain the probe to the sample's displayed loopback port. A timeout
+        // or a permission failure is not evidence that the listener stopped.
+        let connection = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)), using: .tcp)
+        let result = XCTestExpectation(description: "Loopback \(port) accepting: \(accepting)")
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                XCTAssertTrue(accepting, "Port \(port) still accepts connections")
+            case .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
+                XCTAssertFalse(accepting, "Port \(port) refused the connection")
+            case .waiting(let error), .failed(let error):
+                XCTFail("Loopback probe: \(error)")
+            default: return
+            }
+            result.fulfill()
+        }
+        connection.start(queue: .main)
+        defer { connection.cancel() }
+        XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 5), .completed)
+    }
+
+    @MainActor
+    private func requireSwitch(_ button: XCUIElement, action: String) {
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertTrue(button.title == action || button.label == action, "\(action): \(button.debugDescription)")
+    }
+
+    @MainActor
+    private func capture(_ shot: XCUIScreenshot, _ name: String) {
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor
@@ -31,7 +70,7 @@ final class MacMenuTests: XCTestCase {
             defer { app.terminate() }
             let listening = app.staticTexts["local-runtime-active-badge"].firstMatch
             XCTAssertTrue(listening.waitForExistence(timeout: 20))
-            let endpoint = try listener(listening)
+            let port = try listener(listening)
             let active = app.staticTexts["active-mode-readout"].firstMatch
             requireText("当前模式 / 规则", in: active)
             let saved = app.staticTexts["saved-mode-readout"].firstMatch
@@ -46,10 +85,7 @@ final class MacMenuTests: XCTestCase {
             let mode = panel.staticTexts["menu-active-mode"].firstMatch
             requireText("当前模式 / 规则", in: mode)
             let shot = panel.screenshot()
-            let attachment = XCTAttachment(screenshot: shot)
-            attachment.name = "menu-" + theme
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            capture(shot, "menu-" + theme)
             // The popover has its own presentation. Do not infer the panel's
             // appearance from the launch argument or the main window.
             let pixels = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
@@ -60,19 +96,106 @@ final class MacMenuTests: XCTestCase {
             if theme == "light" { XCTAssertGreaterThan(background.redComponent, 0.85) }
             else { XCTAssertLessThan(background.redComponent, 0.20) }
 
-            // Only the foreground menu may receive the action; the dock also has mode buttons.
-            let direct = panel.buttons["mode-direct"].firstMatch
-            XCTAssertTrue(direct.waitForExistence(timeout: 5))
-            if !direct.isHittable { panel.scroll(byDeltaX: 0, deltaY: -200) }
-            XCTAssertTrue(direct.isHittable)
-            direct.click()
-            requireText("当前模式 / 直连", in: mode)
-            requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
-            item.click()
-            XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
+            let window = app.windows.containing(.staticText, identifier: "connection-state").firstMatch
+            let windowState = window.staticTexts["connection-state"].firstMatch
+            let windowSwitch = window.buttons["toggle-local-runtime"].firstMatch
+            let menuState = panel.staticTexts["menu-connection-state"].firstMatch
+            let endpoint = panel.staticTexts["menu-local-endpoint"].firstMatch
+            let toggle = panel.buttons["toggle-local-runtime"].firstMatch
+            let question = panel.staticTexts["menu-disconnect-question"].firstMatch
+            let cancel = panel.buttons["menu-disconnect-cancel"].firstMatch
+            let confirm = panel.buttons["menu-disconnect-confirm"].firstMatch
+
+            @MainActor func openMenu() {
+                item.click()
+                XCTAssertTrue(panel.waitForExistence(timeout: 5), app.debugDescription)
+            }
+            @MainActor func closeMenu() {
+                item.click()
+                XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+            }
+            @MainActor func selectDirect() {
+                // Scope actions to the foreground menu, not the window underneath it.
+                let direct = panel.buttons["mode-direct"].firstMatch
+                XCTAssertTrue(direct.waitForExistence(timeout: 5))
+                if !direct.isHittable { panel.scroll(byDeltaX: 0, deltaY: -200) }
+                XCTAssertTrue(direct.isHittable)
+                direct.click()
+                requireText("当前模式 / 直连", in: mode)
+                requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
+                closeMenu()
+                requireText("当前模式 / 直连", in: active)
+                requireText("已保存 / 跟随订阅", in: saved)
+            }
+            @MainActor func requestDisconnect() {
+                openMenu()
+                requireText("已连接", in: menuState)
+                requireText("127.0.0.1:\(port)", in: endpoint)
+                requireSwitch(toggle, action: "断开连接")
+                if !toggle.isHittable { panel.scroll(byDeltaX: 0, deltaY: 400) }
+                XCTAssertTrue(toggle.isHittable)
+                toggle.click()
+                requireText("是否断开连接？", in: question)
+                XCTAssertTrue(cancel.isHittable && confirm.isHittable)
+                requireText("当前模式 / 直连", in: mode)
+            }
+
+            selectDirect()
+            XCTAssertEqual(try listener(listening), port)
+            requestDisconnect()
+            capture(panel.screenshot(), "disconnect-question-" + theme)
+            cancel.click()
+            XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+            requireSwitch(toggle, action: "断开连接")
+            closeMenu()
+            requireText("已连接", in: windowState)
+            requireSwitch(windowSwitch, action: "断开连接")
             requireText("当前模式 / 直连", in: active)
             requireText("已保存 / 跟随订阅", in: saved)
-            XCTAssertEqual(try listener(listening), endpoint)
+            XCTAssertEqual(try listener(listening), port)
+            try requireListener(port, accepting: true)
+            capture(window.screenshot(), "cancelled-window-" + theme)
+
+            requestDisconnect()
+            confirm.click()
+            requireText("未连接", in: menuState)
+            requireText("本地代理已停止", in: endpoint)
+            XCTAssertFalse(mode.exists)
+            requireSwitch(toggle, action: "连接")
+            capture(panel.screenshot(), "stopped-menu-" + theme)
+            closeMenu()
+            requireText("未连接", in: windowState)
+            requireSwitch(windowSwitch, action: "连接")
+            XCTAssertFalse(listening.exists)
+            requireText("当前模式 / —", in: active)
+            try requireListener(port, accepting: false)
+            capture(window.screenshot(), "stopped-window-" + theme)
+
+            openMenu()
+            requireSwitch(toggle, action: "连接")
+            XCTAssertTrue(toggle.isHittable)
+            toggle.click()
+            requireText("已连接", in: menuState)
+            requireSwitch(toggle, action: "断开连接")
+            requireText("当前模式 / 规则", in: mode)
+            requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
+            let reopened = try XCTUnwrap(endpoint.value as? String)
+            capture(panel.screenshot(), "reconnected-menu-" + theme)
+            closeMenu()
+            requireText("已连接", in: windowState)
+            requireSwitch(windowSwitch, action: "断开连接")
+            requireText("当前模式 / 规则", in: active)
+            requireText("已保存 / 跟随订阅", in: saved)
+            let newPort = try listener(listening)
+            XCTAssertEqual(reopened, "127.0.0.1:\(newPort)")
+            try requireListener(newPort, accepting: true)
+            capture(window.screenshot(), "reconnected-window-" + theme)
+
+            // Leave an unsaved override in place before the dark relaunch.
+            if theme == "light" {
+                openMenu()
+                selectDirect()
+            }
         }
     }
 }
