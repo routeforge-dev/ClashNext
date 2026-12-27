@@ -1765,8 +1765,8 @@ mod imp {
                 let selected = lines.iter().find(|s| s.contains("> [ACTIVE]")).unwrap();
                 assert!(selected.contains('…'));
                 if cols >= 73 {
-                    let header = lines.iter().find(|s| s.contains("成员")).unwrap();
-                    let (heading, _) = header.split_once("握手 RTT").unwrap();
+                    let (heading, _) = lines.iter().find_map(|line| line.split_once("握手 RTT")).unwrap();
+                    assert!(heading.trim_end().ends_with("成员"));
                     let (label, values) = selected.split_once(MISSING).unwrap();
                     assert!(label.ends_with(' '));
                     assert_eq!(Span::raw(heading).width(), Span::raw(label).width());

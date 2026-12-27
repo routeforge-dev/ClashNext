@@ -795,7 +795,9 @@ rules:
                     wait_screen(tui_sess, "[OBSERVED live_runtime]")
                     screen = wait_screen(tui_sess, "最终动作: PROXY")
                     label_cell(screen, "规则: matched  索引 0  DOMAIN-SUFFIX -> Main")
-                    label_cell(screen, "端口 443  TCP  ID 1")
+                    active = control_call(ctrl_port, {"op": "snapshot"})["connections"]
+                    held_id, = (c["id"] for c in active if c["host"] == "peak.corp.test")
+                    label_cell(screen, f"端口 443  TCP  ID {held_id}")
                     label_cell(screen, "DNS: domain_passthrough  IP 未采样")
                     label_cell(screen, "策略组: Main (SELECT) ->")
                     label_cell(screen, "(SOCKS5)")
