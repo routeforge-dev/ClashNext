@@ -199,6 +199,14 @@ internal enum class RuntimeField(val key: String, val title: String, val hint: S
     fun summary(text: String?): String = when {
         text == null -> "跟随订阅"
         this == Lan -> "仅本机"
+        this == Log -> when (text) {
+            "silent" -> "静默"
+            "error" -> "错误"
+            "warning" -> "警告"
+            "info" -> "信息"
+            "debug" -> "调试"
+            else -> "其他级别"
+        }
         this == Skip -> "已覆盖 ${if (text.isEmpty()) 0 else text.count { it == '\n' } + 1} 项"
         this == Protocols -> text.replace("\n", " + ").uppercase()
         text == "true" -> "开启"

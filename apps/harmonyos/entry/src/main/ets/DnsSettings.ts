@@ -146,6 +146,17 @@ export const OVERRIDES: OverrideField[] = [
 const OVERRIDE_KEYS = OVERRIDES.map((field: OverrideField) => field.key);
 export const LOG_LEVELS = ['silent', 'error', 'warning', 'info', 'debug'];
 
+export function logLevelLabel(value: string): string {
+  switch (value) {
+    case 'silent': return '静默';
+    case 'error': return '错误';
+    case 'warning': return '警告';
+    case 'info': return '信息';
+    case 'debug': return '调试';
+    default: return '其他级别';
+  }
+}
+
 export function vpnObservation(action: string, failed: boolean, live: LiveReadback | null, locked: boolean): string {
   if (failed) return (live ? '仍有连接采样' : '未确认连接') + '，VPN 请求失败或超时。授权状态未确认。';
   if (action) return `${action}，等待系统确认。`;
@@ -209,7 +220,7 @@ function candidateLabel(key: string, value: SettingValue, local?: SettingValue):
     if (JSON.stringify(value) !== JSON.stringify(normalized)) throw new Error('override mismatch');
   }
   if (key === 'sniffer.skip-domain' && Array.isArray(value)) return `${value.length} 项`;
-  if (key === 'log-level' && typeof value === 'string' && !LOG_LEVELS.includes(value)) return '其他级别';
+  if (key === 'log-level' && typeof value === 'string') return logLevelLabel(value);
   if (key === 'mixed-port' && value === 0 && local === undefined) return '0';
   if (key === 'allow-lan' && value === true && local === undefined) return '订阅要求开放，无法启动';
   checkOverride(key, value);

@@ -816,7 +816,7 @@ public sealed partial class MainWindow
         foreach (var (key, value) in edits)
         {
             Select(key);
-            if (LocalChoice.Visibility == Visibility.Visible) LocalChoice.SelectedItem = value;
+            if (LocalChoice.Visibility == Visibility.Visible) LocalChoice.SelectedItem = LocalChoice.Items.OfType<Choice>().Single(item => item.Key == value);
             else DnsUpstream.Text = value;
             if (!LocalPreview.IsEnabled || !DnsSave.IsEnabled || Run.IsEnabled) throw new InvalidDataException($"Draft controls: {key}");
             await PreviewLocalDraft();
@@ -828,7 +828,7 @@ public sealed partial class MainWindow
             LoadDns();
             PaintControls();
             if (DnsDirty || !DnsClear.IsEnabled || DnsUpstream.Text != value || dns.Ipv6 != false ||
-                (LocalChoice.Visibility == Visibility.Visible && (string?)LocalChoice.SelectedItem != value))
+                (LocalChoice.Visibility == Visibility.Visible && (LocalChoice.SelectedItem as Choice)?.Key != value))
                 throw new InvalidDataException($"Local setting not restored: {key}");
             if (key == "tun.strict-route" && (!TunAvailability.Text.Contains("tun.auto-route") || !Run.IsEnabled))
                 throw new InvalidDataException("Reload lost the first disabled route or blocked Mixed");
@@ -875,7 +875,7 @@ public sealed partial class MainWindow
         await StopConnection();
         OpenPage(5);
         DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
-        LocalChoice.SelectedItem = "true";
+        LocalChoice.SelectedItem = SwitchValues.Single(item => item.Label == "开启");
         await PreviewLocalDraft();
         if (!DnsNote.Text.Contains("开启") || DnsNote.Text.Contains("无法启用增强模式（TUN）") || !before.Matches(DnsFile))
             throw new InvalidDataException("Local true preview did not clear the inherited restriction");
@@ -902,12 +902,12 @@ public sealed partial class MainWindow
         void Select(string key) => DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
         Select("allow-lan");
         if (LocalChoice.Visibility != Visibility.Visible || LocalChoice.Items.Count != 2 ||
-            (string?)LocalChoice.SelectedItem != "跟随订阅" || DnsClear.IsEnabled || !DnsStatus.Text.Contains("无法启动"))
+            LocalChoice.SelectedItem is not Choice { Label: "跟随订阅" } || DnsClear.IsEnabled || !DnsStatus.Text.Contains("无法启动"))
             throw new InvalidDataException("Missing inherited LAN option or warning");
         await Action(StartConnection);
         if (!Status.Text.Contains("无法启动") || runtime.Running || guard.Active || hadRuntime)
             throw new InvalidDataException("Inherited LAN request did not block startup");
-        LocalChoice.SelectedItem = "仅本机";
+        LocalChoice.SelectedItem = LanChoices.Single(item => item.Label == "仅本机");
         if (!DnsSave.IsEnabled || !LocalPreview.IsEnabled || Run.IsEnabled) throw new InvalidDataException("LAN draft not isolated");
         await PreviewLocalDraft();
         if (!DnsNote.Text.Contains("局域网访问：仅本机") || DnsNote.Text.Contains("无法启动") || !before.Matches(DnsFile))
@@ -916,16 +916,18 @@ public sealed partial class MainWindow
         OpenPage(0);
         LoadDns();
         OpenPage(5);
-        if ((string?)LocalChoice.SelectedItem != "仅本机" || dns.Read("allow-lan") != "false" ||
+        if (LocalChoice.SelectedItem is not Choice { Label: "仅本机" } || dns.Read("allow-lan") != "false" ||
             !DnsClear.IsEnabled || DnsDirty || connectionFailure != null)
             throw new InvalidDataException("LAN restriction lost on reopen");
         Select("log-level");
-        LocalChoice.SelectedItem = "warning";
+        LocalChoice.SelectedItem = LogLevels.Single(item => item.Label == "警告");
+        await PreviewLocalDraft();
+        if (!DnsNote.Text.Contains("警告") || DnsUpstream.Text != "warning") throw new InvalidDataException("Log level label leaked into the profile");
         await SaveLocalDraft();
         var restricted = before.Edit("allow-lan", "false").Edit("log-level", "warning");
         if (!restricted.Matches(DnsFile)) throw new InvalidDataException("Log edit lost LAN restriction");
         Select("allow-lan");
-        LocalChoice.SelectedItem = "跟随订阅";
+        LocalChoice.SelectedItem = LanChoices.Single(item => item.Label == "跟随订阅");
         if (!LocalPreview.IsEnabled || !DnsSave.IsEnabled || Run.IsEnabled) throw new InvalidDataException("Missing LAN reset draft");
         await PreviewLocalDraft();
         if (!DnsNote.Text.Contains("无法启动") || !restricted.Matches(DnsFile)) throw new InvalidDataException("Unsafe LAN reset preview");
@@ -952,7 +954,8 @@ public sealed partial class MainWindow
         LoadDns();
         PaintControls();
         if (DnsIpv6.SelectedIndex != 2 || NodeIpv6.SelectedIndex != 0 || DnsExcludeSimple.SelectedIndex != 2 ||
-            DnsEnhanced.SelectedIndex != 1 || DnsEnable.SelectedIndex != 0)
+            DnsEnhanced.SelectedIndex != 1 || DnsEnable.SelectedIndex != 0 ||
+            (string)DnsEnhanced.Header != FieldTitle("dns.enhanced-mode") || DnsEnhanced.SelectedItem is not ComboBoxItem { Content: "Fake-IP" })
             throw new InvalidDataException("DNS choices lost provenance");
 
         void Select(string key) => DnsField.SelectedItem = DnsField.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == key);
@@ -1589,6 +1592,10 @@ public sealed partial class MainWindow
         var listing = await WithDraft(ruleDraft, (path, _) => Tool("profile", "fields", "--profile", path));
         if ((string?)listing["fields"]?[0]?["path"] != "rule.0" || FieldTitle("rule.0") != "规则 1")
             throw new InvalidDataException("Missing rule selector");
+        const string dnsSource = "dns:\r\n  enhanced-mode: fake-ip # keep\r\nrules: []\r\n";
+        var dnsMode = DnsModes.Single(item => item.Label == "Redir-Host");
+        if (await PatchDraft(dnsSource, "dns.enhanced-mode", dnsMode.Key) != dnsSource.Replace("fake-ip", "redir-host"))
+            throw new InvalidDataException("DNS display value changed the source spelling or layout");
         var rule = await PatchDraft(ruleDraft, "rule.0", "MATCH,REJECT");
         if (rule != ruleDraft.Replace("MATCH,DIRECT", "MATCH,REJECT") || await ReadSource() != original)
             throw new InvalidDataException("Unexpected rule edit");

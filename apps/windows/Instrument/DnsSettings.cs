@@ -13,6 +13,10 @@ public sealed partial class MainWindow
 {
     private string DnsFile => Path.Combine(smoke ? smokeDirectory : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClashNext"), "dns-overrides.json");
+    private static readonly Choice[] LogLevels = [new("silent", "静默"), new("error", "错误"), new("warning", "警告"), new("info", "信息"), new("debug", "调试")];
+    private static readonly Choice[] SwitchValues = [new("true", "开启"), new("false", "关闭")];
+    private static readonly Choice[] LanChoices = [new("", "跟随订阅"), new("false", "仅本机")];
+    private static readonly Choice[] DnsModes = [new("fake-ip", "Fake-IP"), new("redir-host", "Redir-Host")];
     private DnsOverrides dns = new();
     private bool dnsReady, dnsUnreadable;
     private DnsCheck? reviewedDns;
@@ -35,7 +39,7 @@ public sealed partial class MainWindow
         {
             "allow-lan" => requiresLan ? "跟随订阅" : "仅本机",
             "mixed-port" or "tun.mtu" => effective[key]?.GetValue<int>().ToString() ?? "未指定",
-            "log-level" when (string?)effective[key] is "silent" or "error" or "warning" or "info" or "debug" => (string)effective[key]!,
+            "log-level" => Array.Find(LogLevels, level => level.Key == (string?)effective[key])?.Label ?? "其他级别",
             "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => Label(key),
             "sniffer.protocols" or "sniffer.skip-domain" => $"{effective[key]?.AsArray().Count ?? 0} 项",
             _ => summary
@@ -120,11 +124,11 @@ public sealed partial class MainWindow
         DnsUpstream.PlaceholderText = example;
         AutomationProperties.SetName(DnsUpstream, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
         AutomationProperties.SetHelpText(DnsUpstream, hint);
-        string[]? choices = key switch
+        Choice[]? choices = key switch
         {
-            "allow-lan" => ["跟随订阅", "仅本机"],
-            "log-level" => ["silent", "error", "warning", "info", "debug"],
-            "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => ["true", "false"],
+            "allow-lan" => LanChoices,
+            "log-level" => LogLevels,
+            "sniffer.enable" or "tun.auto-route" or "tun.auto-detect-interface" or "tun.strict-route" => SwitchValues,
             _ => null
         };
         LocalChoice.Visibility = choices == null ? Visibility.Collapsed : Visibility.Visible;
@@ -132,16 +136,15 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(LocalChoice, $"{((ComboBoxItem)DnsField.SelectedItem).Content}，{source}");
         AutomationProperties.SetHelpText(LocalChoice, hint);
         LocalChoice.ItemsSource = choices;
-        if (key == "allow-lan") LocalChoice.SelectedIndex = dnsUnreadable ? -1 : current == null ? 0 : 1;
-        else LocalChoice.SelectedItem = current;
         dnsBaseline = current ?? "";
+        LocalChoice.SelectedItem = choices == null || dnsUnreadable ? null : Array.Find(choices, item => item.Key == dnsBaseline);
         DnsUpstream.Text = dnsBaseline;
     }
 
     private void LocalChoiceChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!dnsReady || busy || LocalChoice.SelectedItem is not string value) return;
-        DnsUpstream.Text = DnsKey == "allow-lan" ? (LocalChoice.SelectedIndex == 1 ? "false" : "") : value;
+        if (!dnsReady || busy || LocalChoice.SelectedItem is not Choice value) return;
+        DnsUpstream.Text = value.Key;
     }
 
     private void RequireDnsReviewed()

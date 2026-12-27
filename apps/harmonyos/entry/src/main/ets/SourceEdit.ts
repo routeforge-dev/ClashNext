@@ -24,7 +24,7 @@ function fieldInfo(path: string): EditField {
     case 'log-level': return { path: path, kind: 'level', label: '日志级别' };
     case 'dns.enable': return { path: path, kind: 'bool', label: 'DNS 开关' };
     case 'dns.ipv6': return { path: path, kind: 'bool', label: 'DNS 解析 IPv6' };
-    case 'dns.enhanced-mode': return { path: path, kind: 'dns-mode', label: 'DNS 增强模式' };
+    case 'dns.enhanced-mode': return { path: path, kind: 'dns-mode', label: 'DNS 解析模式' };
   }
   const parts = path.split('.');
   const n = Number(parts[1]);
