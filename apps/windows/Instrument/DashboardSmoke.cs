@@ -186,6 +186,9 @@ public sealed partial class MainWindow
                 AssertInk(protocol.BorderBrush, SeriesBrush(slot), $"node protocol {slot}");
                 AssertInk(card.BorderBrush, SeriesBrush(map ? "slate" : GridRegions[i]), $"node region {region}");
                 string text = AutomationProperties.GetName(card);
+                string expected = (i % 3) switch { 0 => "SS", 1 => "Trojan", _ => "VLESS" };
+                if (!text.Contains($"，{expected} │") || !((TextBlock)protocol.Child).Text.StartsWith(expected + " │"))
+                    throw new InvalidDataException($"Protocol differs between card and accessibility label: {expected}");
                 if (card.BorderThickness.Top <= 1 || face.Children[1].Visibility != Visibility.Visible ||
                     !text.Contains($"标称{region}") || !text.Contains("未核验") || text.Contains("出口不符") || text.Contains(key) ||
                     content.Children[3].Visibility != Visibility.Collapsed)
@@ -194,31 +197,21 @@ public sealed partial class MainWindow
             tray.ShowAtTray();
             var stats = (Grid)tray.Root.FindName("QuickStats");
             await ActivateReading(stats.Children.OfType<Button>().Single(b => (string)b.Tag == "nodes"));
-            // ChangeView updates layout before the compositor moves the visual.
-            // Rendering runs *before* a frame; cross a full frame before reading it.
-            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            int frames = 0;
-            void Rendering(object? sender, object args)
-            {
-                if (Scroller.VerticalOffset > 0.5) frames = 0;
-                else if (++frames == 2) ready.TrySetResult();
-            }
-            CompositionTarget.Rendering += Rendering;
-            try { await ready.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
-            finally { CompositionTarget.Rendering -= Rendering; }
+            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, ready: NodeHeadingVisible);
             var top = PageHeading.TransformToVisual(Scroller).TransformPoint(default).Y;
             if (tray.AppWindow.IsVisible || currentPage != "nodes" || Scroller.VerticalOffset > 0.5 ||
                 top < 0 || top + PageHeading.ActualHeight > Scroller.ActualHeight ||
                 (map ? MapViewTab : GridViewTab).IsChecked != true || inventoryKey != (string)next.Tag)
                 throw new InvalidDataException($"Tray navigation clipped the node heading or lost selection: {top}, {Scroller.VerticalOffset}");
-            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, inspect: AssertNodeHeading);
+            Console.WriteLine($"tray-heading/{theme}: both node heading lines visible after tray navigation");
         }
     }
 
-    private void AssertNodeHeading(RenderTargetBitmap frame, byte[] pixels)
+    private bool NodeHeadingVisible(RenderTargetBitmap frame, byte[] pixels)
     {
         // Check both lines in the exact saved BGRA frame. Rendering the text
         // blocks separately would miss clipping caused by the parent viewport.
+        if (Scroller.VerticalOffset > 0.5) return false;
         double scale = Surface.XamlRoot.RasterizationScale;
         var ink = ((SolidColorBrush)DestinationInk("nodes")).Color;
         foreach (var text in new[] { PageLabel, Heading })
@@ -226,6 +219,7 @@ public sealed partial class MainWindow
             var p = text.TransformToVisual(Surface).TransformPoint(default);
             int left = (int)Math.Round(p.X * scale), right = (int)Math.Round((p.X + text.ActualWidth) * scale);
             int first = (int)Math.Round(p.Y * scale), last = (int)Math.Round((p.Y + text.ActualHeight) * scale);
+            if (first < 0 || left < 0 || last > frame.PixelHeight || right > frame.PixelWidth) return false;
             int rows = 0;
             for (int y = first; y < last; y++)
             {
@@ -238,10 +232,9 @@ public sealed partial class MainWindow
                     break;
                 }
             }
-            if (rows < text.FontSize * scale * .45)
-                throw new InvalidDataException($"Tray returned to a clipped {text.Text}: {rows} ink rows at {first}..{last}");
+            if (rows < text.FontSize * scale * .45) return false;
         }
-        Console.WriteLine($"tray-heading/{Surface.ActualTheme}: both node heading lines visible after tray navigation");
+        return true;
     }
 
     private async Task ExerciseRuleDrill(bool privateGrant)

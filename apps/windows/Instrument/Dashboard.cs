@@ -331,7 +331,7 @@ public sealed partial class MainWindow
             entry.Tag = (ulong)c["id"]!;
             var mark = (Border)entry.Content;
             mark.BorderBrush = RouteColor(c);
-            string text = $"{StartedAt(c)} │ #{Number(c["id"])}　{c["network"]} │ 规则 #{Number(c["rule_index"])} │ ↓ {Number(c["download"])} B\n{RecordedRoute(c)}";
+            string text = $"{StartedAt(c)} │ #{Number(c["id"])}　{ProtocolLabel(c["network"])} │ 规则 #{Number(c["rule_index"])} │ ↓ {Number(c["download"])} B\n{RecordedRoute(c)}";
             ((TextBlock)mark.Child).Text = text;
             AutomationProperties.SetName(entry, text + "，查看详情");
         }
@@ -376,7 +376,7 @@ public sealed partial class MainWindow
                 (c["chains"] is JsonArray { Count: > 0 } chain && Alias((string?)chain[0], "Node").Contains(SessionSearch.Text, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(c => (ulong?)c["started_unix_ms"])
             .Select(c => new Session((ulong)c["id"]!,
-            $"{StartedAt(c)} │ {Host(c)}:{Number(c["destination_port"])}  │  {c["network"]}\n规则 #{Number(c["rule_index"])}   ↑ {Number(c["upload"])} B   ↓ {Number(c["download"])} B\n{RecordedRoute(c)}", c, RouteColor(c))).ToArray() ?? [];
+            $"{StartedAt(c)} │ {Host(c)}:{Number(c["destination_port"])}  │  {ProtocolLabel(c["network"])}\n规则 #{Number(c["rule_index"])}   ↑ {Number(c["upload"])} B   ↓ {Number(c["download"])} B\n{RecordedRoute(c)}", c, RouteColor(c))).ToArray() ?? [];
         Sessions.ItemsSource = rows; Sessions.SelectedItem = rows.FirstOrDefault(r => r.Id == selected) ?? rows.FirstOrDefault();
         SessionHint.Text = rows.Length != 0 ? $"{rows.Length} 个活动连接" : sessionRule != null ? "当前没有匹配的活动连接。已结束的请求仅在事先授权且仍在摘要窗口内时可见。" : "有活动连接时将在此显示连接记录。";
         PaintDetail();

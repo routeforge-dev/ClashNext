@@ -1681,12 +1681,24 @@ public sealed partial class MainWindow
     }
 
     private static async Task Capture(FrameworkElement element, string view, string theme, string commit, string directory,
-        int? outerWidth = null, int? outerHeight = null, Action<RenderTargetBitmap, byte[]>? inspect = null)
+        int? outerWidth = null, int? outerHeight = null, Func<RenderTargetBitmap, byte[], bool>? ready = null)
     {
         for (int i = 0; i < 40 && (!element.IsLoaded || element.ActualWidth < 1); i++) await Task.Delay(100);
-        element.UpdateLayout();
-        var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(element);
-        var pixels = (await bitmap.GetPixelsAsync()).ToArray();
+        // A hosted session need not continuously fire CompositionTarget.Rendering.
+        // Wait for the actual target pixels, and save the final frame even on failure.
+        var bitmap = new RenderTargetBitmap();
+        byte[] pixels;
+        bool visible;
+        long start = Environment.TickCount64;
+        do
+        {
+            element.UpdateLayout();
+            await bitmap.RenderAsync(element);
+            pixels = (await bitmap.GetPixelsAsync()).ToArray();
+            visible = ready == null || ready(bitmap, pixels);
+            if (visible || Environment.TickCount64 - start >= 2000) break;
+            await Task.Delay(50);
+        } while (true);
         if (bitmap.PixelWidth < 200 || bitmap.PixelHeight < 100 || pixels.Distinct().Take(16).Count() < 16)
             throw new InvalidDataException("Empty capture");
         string name = $"{view}-{theme}-{bitmap.PixelWidth}x{bitmap.PixelHeight}-{commit}";
@@ -1703,6 +1715,6 @@ public sealed partial class MainWindow
             scale = element.XamlRoot.RasterizationScale, source = "WinUI RenderTargetBitmap",
             origin = view switch { "certificate" => "isolated_local_certificate", "subscriptions" => "isolated_subscription_recovery",
                 "overview-empty" or "navigation-empty" or "flyout-empty" => "unconfigured", _ => "live_runtime" } }));
-        inspect?.Invoke(bitmap, pixels);
+        if (!visible) throw new InvalidDataException($"Clipped or missing content in {name}");
     }
 }
