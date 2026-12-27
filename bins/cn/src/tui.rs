@@ -324,7 +324,7 @@ mod imp {
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_age_ms, format_bytes, format_rate,
-        format_total, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
+        format_total, group_kind_label, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
         traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
@@ -414,9 +414,9 @@ mod imp {
 
         fn label(self) -> &'static str {
             match self {
-                Self::Rate => "rate",
-                Self::TotalBytes => "bytes",
-                Self::Age => "age",
+                Self::Rate => "速率",
+                Self::TotalBytes => "流量",
+                Self::Age => "连接时长",
             }
         }
     }
@@ -766,7 +766,7 @@ mod imp {
                 KeyCode::Char('s') | KeyCode::Char('S') if self.pane.page() == 2 => {
                     self.sort = self.sort.next();
                     self.clamp_indices();
-                    self.status_note = format!("Sorted connections by {}", self.sort.label());
+                    self.status_note = format!("已按{}排序", self.sort.label());
                     TuiAction::None
                 }
                 KeyCode::Char('t' | 'T') if self.pane.page() == 2 => self.request_trace(),
@@ -1147,7 +1147,7 @@ mod imp {
         }
         line.push_span(exit.region_label(mismatch).into_owned());
         if let Some(current) = &exit.current {
-            line.push_span(format!(" exit={}", current.ip));
+            line.push_span(format!(" 出口 {}", current.ip));
         }
     }
 
@@ -1424,8 +1424,8 @@ mod imp {
             None => "—",
         };
         let mut rows = vec![
-            Line::from(format!("Selected node: {}", c.selected_node.as_deref().unwrap_or(NA))),
-            Line::from(format!("Actual outbound: {}", outbound(c).unwrap_or(NA))),
+            Line::from(format!("所选节点: {}", c.selected_node.as_deref().unwrap_or(NA))),
+            Line::from(format!("实际出站: {}", outbound(c).unwrap_or(NA))),
             Line::from(format!("回退原因: {fallback}")),
         ];
         let cc = c.exit_observation.as_ref().and_then(|obs| obs.country_code.as_deref());
@@ -1607,7 +1607,7 @@ mod imp {
             })
             .collect();
         if rows.is_empty() {
-            rows.push(Line::from("No matching connection"));
+            rows.push(Line::from("没有匹配的连接"));
         }
         let theme = &state.theme;
         panel(frame, live, "实时连接", theme.title(TitleInk::Requests), rows, page);
@@ -1739,7 +1739,7 @@ mod imp {
                     let color = snap.rule_targets.get(&i).map_or(series::SLATE, |target| series::policy(target));
                     rows.push(Line::from(vec![Span::styled("▪ ", state.theme.data[color]), Span::styled(label, style)]));
                 }
-                return panel(frame, rect, "Active configuration", state.theme.title(TitleInk::Subscriptions), rows, 0);
+                return panel(frame, rect, "ACTIVE CONFIGURATION 当前配置", state.theme.title(TitleInk::Subscriptions), rows, 0);
             }
             TuiPane::Advanced => {
                 let dns = state.theme.title(TitleInk::Dns);
@@ -1782,10 +1782,10 @@ mod imp {
                 rows.extend(snap.events.iter().rev().map(|ev| {
                     Line::from(format!("#{} {:?} {} - {}", ev.seq, ev.kind, ev.subject, ev.detail))
                 }));
-                return panel(frame, rect, "Runtime diagnostics", state.theme.title(TitleInk::Diagnostics), rows, state.diagnostics_page);
+                return panel(frame, rect, "RUNTIME DIAGNOSTICS 运行诊断", state.theme.title(TitleInk::Diagnostics), rows, state.diagnostics_page);
             }
             TuiPane::Settings => (
-                "Controller settings",
+                "CONTROLLER SETTINGS 控制器设置",
                 vec![
                     format!("Endpoint: {}", state.endpoint),
                     format!(
@@ -1834,7 +1834,7 @@ mod imp {
             .map(|(idx, gname)| {
                 let g = state.snapshot.groups.get(gname);
                 let now = g.map(|x| x.now.as_str()).unwrap_or(NA);
-                let kind = g.map(|x| x.kind.as_str()).unwrap_or("?");
+                let kind = g.map(|x| group_kind_label(&x.kind)).unwrap_or("?");
                 let (prefix, style) = match (focused, idx == state.group_idx) {
                     (true, true) => ('>', state.theme.selected),
                     (false, true) => ('*', Style::default().add_modifier(Modifier::BOLD)),
@@ -1897,7 +1897,7 @@ mod imp {
                     let err = n
                         .last_error
                         .as_deref()
-                        .map(|e| format!(" err={e}"))
+                        .map(|e| format!(" ERR={e}"))
                         .unwrap_or_default();
                     let samples = if n.success_count == 0 && n.failure_count == 0 {
                         NA.to_owned()
@@ -1913,9 +1913,9 @@ mod imp {
                     }
                     push_node_exit(&mut metrics, &state.theme, &exit, exit.mismatch(member));
                     extra.push(metrics);
-                    format!("{} hs={hs} HTTP={pr} EWMA={ew} ok/fail={samples} age={age}{err}", series::protocol_label(&n.protocol))
+                    format!("{} HS={hs} PROBE={pr} EWMA={ew} OK/FAIL={samples} AGE={age}{err}", series::protocol_label(&n.protocol))
                 } else {
-                    "policy/builtin".to_owned()
+                    "策略组或内置动作".to_owned()
                 };
                 let style = if cursor {
                     state.theme.selected
@@ -1987,21 +1987,32 @@ mod imp {
                     Span::styled(column(&line, rect.width.saturating_sub(2).into()), style)]))
             })
             .collect();
-        let mut filter_label = if state.filter_editing {
-            format!("filter='{}|'", state.filter_query)
-        } else if state.filter_query.is_empty() {
-            "filter=*".to_owned()
+        let mut title = if rect.width < 52 {
+            format!("{} {} │ ", conns.len(), state.sort.label())
         } else {
-            format!("filter='{}'", state.filter_query)
+            format!("CONNECTIONS  /  {}  /  {}  /  ", conns.len(), state.sort.label())
         };
         if let Some(index) = state.rule_filter {
-            filter_label = format!("No.{:04} 活动连接 [r清除] {filter_label}", index + 1);
+            title.push_str(&format!("No.{:04} 活动连接 [r清除] ", index + 1));
         }
-        let title = if rect.width < 52 {
-            format!("{filter_label} / {} {}", conns.len(), state.sort.label())
+        title.push_str("筛选 ");
+        if state.filter_query.is_empty() && !state.filter_editing {
+            title.push_str("全部");
         } else {
-            format!("CONNECTIONS  /  {}  /  sort={}  /  {filter_label}", conns.len(), state.sort.label())
-        };
+            // Keep both delimiters and the most recent whole graphemes visible.
+            let reserved = 6 + 4 + usize::from(state.filter_editing);
+            let space = usize::from(rect.width).saturating_sub(Span::raw(title.as_str()).width() + reserved);
+            let query = &state.filter_query;
+            title.push('「');
+            if Span::raw(query.as_str()).width() > space {
+                title.push('…');
+                title.push_str(query_tail(query, space.saturating_sub(1)));
+            } else {
+                title.push_str(query);
+            }
+            if state.filter_editing { title.push('|'); }
+            title.push('」');
+        }
         let block = pane_block(title, focused, state.theme.title(TitleInk::Requests));
         frame.render_widget(List::new(items).block(block), rect);
     }
@@ -2012,11 +2023,11 @@ mod imp {
         let selected = conns.get(state.conn_idx);
         if let Some(c) = selected {
             lines.push(Line::from(format!(
-                "Route #{}  {}:{}",
+                "连接 #{}  {}:{}",
                 c.id, c.host, c.destination_port
             )));
             lines.push(Line::from(format!(
-                "Matched rule: {}  index={}",
+                "命中规则: {}  索引 {}",
                 c.rule,
                 c.rule_index
                     .map(|i| i.to_string())
@@ -2024,19 +2035,19 @@ mod imp {
             )));
             lines.extend(route_rows(c, &state.theme));
         } else {
-            lines.push(Line::from("No matching connection"));
+            lines.push(Line::from("没有匹配的连接"));
         }
         if let Some(tr) = state.active_trace.as_ref().filter(|tr| {
             selected.is_some_and(|c| tr.input.as_ref().and_then(|i| i.connection_id) == Some(c.id))
         }) {
             lines.push(Line::styled(
-                format!("[OBSERVED {}] Route Trace", tr.origin),
+                format!("[OBSERVED {}] 路由追踪", tr.origin),
                 state.theme.title(TitleInk::Trace).add_modifier(Modifier::BOLD),
             ));
             if let Some(inp) = &tr.input {
                 let c_id = inp.connection_id.map(|id| id.to_string()).unwrap_or_else(|| NA.into());
                 lines.push(Line::from(format!(
-                    "target={} port={} net={} id={}",
+                    "目标 {}  端口 {}  {}  ID {}",
                     inp.target,
                     inp.port.map(|v| v.to_string()).unwrap_or_else(|| NA.into()),
                     series::protocol_label(&inp.network),
@@ -2045,41 +2056,41 @@ mod imp {
             }
             if let Some(dns) = &tr.dns_step {
                 lines.push(Line::from(format!(
-                    "dns: {} ip={}",
+                    "DNS: {}  IP {}",
                     dns.status,
                     dns.resolved_ip.as_deref().unwrap_or(NA)
                 )));
             }
             if let Some(rule) = &tr.rule_step {
                 lines.push(Line::from(format!(
-                    "rule: {} idx={} {} -> {}",
+                    "规则: {}  索引 {}  {} -> {}",
                     rule.status,
                     rule.rule_index.map(|i| i.to_string()).unwrap_or_else(|| NA.into()),
                     rule.kind.as_deref().unwrap_or(NA),
                     rule.target.as_deref().unwrap_or(NA)
                 )));
                 for step in &rule.sub_rules {
-                    lines.push(Line::from(format!("  Sub-rule: {step}")));
+                    lines.push(Line::from(format!("  子规则: {step}")));
                 }
             }
             for gh in &tr.group_hops {
                 lines.push(Line::from(format!(
-                    "group: {} ({}) -> {}",
-                    gh.group, gh.kind, gh.selected
+                    "策略组: {} ({}) -> {}",
+                    gh.group, group_kind_label(&gh.kind), gh.selected
                 )));
             }
             for oh in &tr.outbound_chain {
-                lines.push(Line::from(format!("hop: {} ({})", oh.node, series::protocol_label(&oh.protocol))));
+                lines.push(Line::from(format!("出站: {} ({})", oh.node, series::protocol_label(&oh.protocol))));
             }
             lines.push(Line::from(format!(
-                "final: {}",
+                "最终动作: {}",
                 match tr.final_action.as_deref() {
                     Some("direct") => "DIRECT", Some("proxy") => "PROXY", Some("reject") => "REJECT",
                     Some("reject_drop") => "REJECT-DROP", other => other.unwrap_or(NA),
                 }
             )));
         } else if selected.is_some() {
-            lines.push(Line::from("[t/Enter] Load route trace"));
+            lines.push(Line::from("[t/Enter] 查看路由追踪"));
         }
 
         lines
@@ -2088,7 +2099,7 @@ mod imp {
     fn render_trace_events_pane(frame: &mut Frame<'_>, rect: Rect, state: &TuiState) {
         let mut lines = trace_rows(state);
         let focused = state.pane == TuiPane::TraceEvents;
-        let block = pane_block("Route inspector".into(), focused, state.theme.title(TitleInk::Trace));
+        let block = pane_block("ROUTE INSPECTOR 路由说明".into(), focused, state.theme.title(TitleInk::Trace));
         let offset = if focused { state.trace_scroll } else { 0 };
         lines.drain(..offset.min(lines.len().saturating_sub(1)));
         frame.render_widget(
@@ -2732,7 +2743,7 @@ mod imp {
                     let screen: String = buffer.content.iter().map(|c| c.symbol()).collect();
                     assert!(screen.contains(&format!("> // {focused}")));
                     assert!(!screen.contains(&format!("> // {other}")));
-                    assert!(screen.contains("…  SOCKS5 hs=12ms"));
+                    assert!(screen.contains("…  SOCKS5 HS=12ms"));
                     assert_eq!(screen.contains(">* "), key == 'l');
                     assert_eq!(screen.contains("> Main"), key == 'h');
                 }
@@ -2898,7 +2909,7 @@ mod imp {
             st.handle_key(press(KeyCode::Enter));
             assert_eq!(st.filtered_connections().len(), 1);
             let trace = trace_rows(&st).iter().map(line_text).collect::<String>();
-            assert!(trace.contains("Selected node: original") && trace.contains("Actual outbound: s1"));
+            assert!(trace.contains("所选节点: original") && trace.contains("实际出站: s1"));
             assert!(trace.contains("candidate_failed") && trace.contains("192.0.2.45 HK"));
             st.handle_key(press(KeyCode::Char('r')));
             assert_eq!(st.filtered_connections().len(), 2);

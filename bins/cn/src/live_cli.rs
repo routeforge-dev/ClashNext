@@ -1339,7 +1339,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
 
     let mut buf = String::new();
     let theme = CliTheme::detect();
-    let protocol = protocol_formatter();
+    let protocol = terminal_formatter(cn_client::series::protocol_label);
     buf.push_str(&format!("{} {badge}\n", theme.label(TitleInk::Trace, "Route Trace")));
     buf.push_str(&format!("  {:<16} {}\n", "Origin:", origin));
     if let Some(pid) = doc["profile_id"].as_str() {
@@ -1407,6 +1407,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
     }
 
     if let Some(ghops) = doc["group_hops"].as_array() {
+        let group_kind = terminal_formatter(group_kind_label);
         if ghops.is_empty() {
             buf.push_str(&format!("  {:<16} (direct target)\n", "Group Hops:"));
         } else {
@@ -1429,7 +1430,7 @@ pub(crate) fn run_trace(args: TraceArgs) -> Result<Option<Value>, String> {
                     format!(
                         "{} ({}) -> {}{members}",
                         g["group"].as_str().unwrap_or("?"),
-                        g["kind"].as_str().unwrap_or("?"),
+                        group_kind(g["kind"].as_str().unwrap_or("?")),
                         g["selected"].as_str().unwrap_or("?")
                     )
                 })
@@ -1659,9 +1660,19 @@ pub(crate) fn network_scope_label(scope: &str) -> &str {
 }
 
 // Select once per command, not per row, and keep machine-readable output stable.
-fn protocol_formatter() -> fn(&str) -> &str {
+fn terminal_formatter(display: fn(&str) -> &str) -> fn(&str) -> &str {
     use std::io::IsTerminal;
-    if io::stdout().is_terminal() { cn_client::series::protocol_label } else { |slug| slug }
+    if io::stdout().is_terminal() { display } else { |slug| slug }
+}
+
+pub(crate) fn group_kind_label(kind: &str) -> &str {
+    match kind {
+        "select" => "SELECT",
+        "url-test" => "URL-TEST",
+        "fallback" => "FALLBACK",
+        "load-balance" => "LOAD-BALANCE",
+        _ => kind,
+    }
 }
 
 // Unlike dashboard labels, `cn mode` plain output is also consumed by scripts.
@@ -2151,11 +2162,12 @@ pub(crate) fn run_groups(args: GroupsArgs) -> Result<Option<Value>, String> {
             "{:<22} {:<14} {:<22} {:<8} {}\n",
             "GROUP", "KIND", "SELECTED (NOW)", "MEMBERS", "PROXIES"
         ));
+        let group_kind = terminal_formatter(group_kind_label);
         for gname in &order {
             let Some(g) = groups_obj.get(gname) else {
                 continue;
             };
-            let kind = g["kind"].as_str().unwrap_or("-");
+            let kind = group_kind(g["kind"].as_str().unwrap_or("-"));
             let now = g["now"].as_str().unwrap_or("-");
             let all_vec: Vec<&str> = g["all"]
                 .as_array()
@@ -2191,7 +2203,7 @@ pub(crate) fn run_nodes(args: NodesArgs) -> Result<Option<Value>, String> {
     }
 
     let theme = CliTheme::detect();
-    let protocol = protocol_formatter();
+    let protocol = terminal_formatter(cn_client::series::protocol_label);
     let nodes = snap["nodes"].as_object();
     let width = |s: &str| {
         #[cfg(not(target_os = "ios"))]
@@ -2392,7 +2404,7 @@ pub(crate) fn run_connections(args: ConnectionsArgs) -> Result<Option<Value>, St
             "DOWN_BYTES",
             "AGE"
         ));
-        let protocol = protocol_formatter();
+        let protocol = terminal_formatter(cn_client::series::protocol_label);
         for c in &conns {
             let id = c["id"].as_u64().unwrap_or(0);
             let net = protocol(c["network"].as_str().unwrap_or("tcp"));
@@ -2521,7 +2533,7 @@ pub(crate) fn run_requests(args: RequestsArgs) -> Result<Option<Value>, String> 
             "  {:<8} {:<7} {:<5} {:<44} {:<18} {}\n",
             "SEQ", "METHOD", "CODE", "URL", "RULE", "POLICY"
         ));
-        let protocol = protocol_formatter();
+        let protocol = terminal_formatter(cn_client::series::protocol_label);
         for r in &requests {
             let method = r["method"].as_str().unwrap_or_else(|| protocol(r["protocol"].as_str().unwrap_or("-")));
             let code = r["status"]
