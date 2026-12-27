@@ -2,6 +2,16 @@ import XCTest
 @testable import ClashNext_iOS
 
 final class ActiveTrafficTests: XCTestCase {
+    func testDailyTotalsAndWidgetRatesUseDecimalUnitsWithoutInventingSamples() {
+        XCTAssertEqual(InstrumentFormat.rate(nil), "未采样")
+        XCTAssertEqual(InstrumentFormat.rate(0), "0 B/s")
+        XCTAssertEqual(InstrumentFormat.bytes(999), "999 B")
+        XCTAssertEqual(InstrumentFormat.rate(1_000), "1.00 KB/s")
+        XCTAssertEqual(InstrumentFormat.rate(1_500), "1.50 KB/s")
+        XCTAssertEqual(DailyBreakdown.amount(1_000_000), "1.00 MB")
+        XCTAssertEqual(InstrumentFormat.bytes(UInt64.max), "18.45 EB")
+    }
+
     func testMeasuredExitIsIndependentOfNameAndCurrentPolicyChoice() throws {
         let snapshot = try JSONDecoder().decode(RuntimeSnapshotV2.self, from: Data(#"""
         {

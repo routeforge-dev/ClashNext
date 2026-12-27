@@ -1,18 +1,9 @@
 import fs from '@ohos.file.fs';
 import { Group, View } from '../Live';
 import { cardPolicy, CardFrame, EMPTY, fresh } from '../ConnectionState';
+import { speed } from '../DailyStats';
 import { replaceFile } from '../Profile';
 import { FRAME, updateAll } from './CardStore';
-
-// Rates come only from two valid byte counters of the same VPN session.
-export function speed(before: number | undefined, after: number | undefined, ms: number): string {
-  if (before === undefined || after === undefined || !Number.isSafeInteger(before) ||
-    !Number.isSafeInteger(after) || before < 0 || after < before || ms <= 0) return EMPTY;
-  const bps = (after - before) * 1000 / ms;
-  if (bps >= 1048576) return (bps / 1048576).toFixed(1) + ' MiB/s';
-  if (bps >= 1024) return (bps / 1024).toFixed(1) + ' KiB/s';
-  return bps.toFixed(0) + ' B/s';
-}
 
 function policyOf(view: View): string {
   // Match the app's current group. Other selections are neither a route nor

@@ -76,7 +76,7 @@ function countLabel(value?: number): string {
 }
 
 function rateLabel(value: string): string {
-  return /^\d{1,16}(\.\d+)? (MiB|KiB|B)\/s$/.test(value) ? value : EMPTY;
+  return /^\d{1,16}(\.\d{1,2})? ([KMGTPE]?B|KiB|MiB)\/s$/.test(value) ? value : EMPTY;
 }
 
 class CardDisplay extends CardFrame {

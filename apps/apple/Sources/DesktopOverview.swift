@@ -251,7 +251,7 @@ struct DesktopOverview: View {
                 if store.isLocalRuntimeRunning {
                     let endpoint = "127.0.0.1:\(store.localProxyPort)"
                     Text(endpoint).font(.system(size: 13, design: .monospaced))
-                        .accessibilityLabel("LISTENING " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
+                        .accessibilityLabel("本地监听地址 " + endpoint).accessibilityIdentifier("local-runtime-active-badge")
                 }
             }
             if store.currentProfile == nil && store.connectionPhase == .off {

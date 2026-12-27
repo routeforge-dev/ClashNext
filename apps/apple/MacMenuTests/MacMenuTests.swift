@@ -13,7 +13,7 @@ final class MacMenuTests: XCTestCase {
     @MainActor
     private func listener(_ badge: XCUIElement) throws -> String {
         let endpoint = try XCTUnwrap(badge.value as? String, badge.debugDescription)
-        let prefix = "LISTENING 127.0.0.1:"
+        let prefix = "本地监听地址 127.0.0.1:"
         XCTAssertTrue(endpoint.hasPrefix(prefix))
         let port = try XCTUnwrap(UInt16(endpoint.dropFirst(prefix.count)))
         XCTAssertGreaterThan(port, 0)
