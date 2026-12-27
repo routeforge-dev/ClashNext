@@ -1196,6 +1196,10 @@ final class ClashNextStore {
     var connectionStartedAt: Date? {
         isSystemTunnelConnected ? tunnelConnectedDate : localConnectedDate
     }
+    // A shortcut can start a tunnel alongside the selected local listener.
+    var selectedConnectionStartedAt: Date? {
+        takeoverMethod == .tun ? tunnelConnectedDate : localConnectedDate
+    }
     private(set) var localRewriteSession: UUID?
     private(set) var localRewriteStatus: LocalRewrite.Status?
     private(set) var isRewriteBusy = false
@@ -1289,7 +1293,7 @@ final class ClashNextStore {
     }
 
     let dnsLookup = DNSLookup()
-    @ObservationIgnored private var tunnelConnectedDate: Date?
+    private var tunnelConnectedDate: Date?
 
     var canQueryDNS: Bool {
         !changingTakeover && !isLocalRuntimeBusy && !isTunnelBusy && !savingOnDemand && !isCheckingProfile

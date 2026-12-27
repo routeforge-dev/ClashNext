@@ -239,7 +239,7 @@ struct DesktopOverview: View {
 
     private var controls: some View {
         VStack(spacing: 4) {
-            ConnectionSwitch(store: store, hub: true)
+            ConnectionSwitch(store: store, placement: .hub)
             if case .failed(let reason) = store.connectionPhase { Text(reason).font(InstrumentType.text(.callout)).multilineTextAlignment(.center) }
             InstrumentActionRow {
                 Text(store.connectionPhase.label).bold().accessibilityIdentifier("connection-state")

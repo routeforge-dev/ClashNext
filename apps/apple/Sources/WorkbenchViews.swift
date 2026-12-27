@@ -359,13 +359,35 @@ private struct LocalRewriteSheet: View {
 
 @MainActor
 struct ConnectionSwitch: View {
+    enum Placement { case hub, statusMenu }
+    private struct Target: Equatable {
+        let phase: ConnectionPhase
+        let method: TakeoverMethod
+        let profile: UUID
+        let startedAt: Date?
+    }
+
     let store: ClashNextStore
-    var hub = false
-    @State private var pendingDisconnect: TakeoverMethod?
+    let placement: Placement
+    @State private var pendingDisconnect: Target?
+
+    private var target: Target {
+        Target(phase: store.connectionPhase, method: store.takeoverMethod,
+               profile: store.sessionRevision, startedAt: store.selectedConnectionStartedAt)
+    }
+
+    private func activate(_ chosen: Target) {
+        Task {
+            // The same method may already be on again for a different session.
+            guard chosen == target else { return }
+            await store.activateConnectionSwitch(phase: chosen.phase, method: chosen.method)
+        }
+    }
 
     var body: some View {
-        let phase = store.connectionPhase
-        let method = store.takeoverMethod
+        let current = target
+        let phase = current.phase
+        let method = current.method
         let enabled = store.canToggleConnection
         let title = switch phase {
         case .off: "连接"
@@ -374,20 +396,55 @@ struct ConnectionSwitch: View {
         case .stopping: "正在断开…"
         case .failed: "重试连接"
         }
-        Button(title) {
-            if phase == .on { pendingDisconnect = method }
-            else { Task { await store.activateConnectionSwitch(phase: phase, method: method) } }
+        let control = Button(title) {
+            if phase == .on { pendingDisconnect = current }
+            else { activate(current) }
         }
-        .confirmationDialog("是否断开连接？", isPresented: Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }), titleVisibility: .visible, presenting: pendingDisconnect) { chosen in
-            Button("断开连接") { Task { await store.activateConnectionSwitch(phase: .on, method: chosen) } }
-            Button("取消", role: .cancel) {}
-        } message: { _ in Text("断开后，流量不再经过 ClashNext。") }
-        .onChange(of: phase) { _, value in if value != .on { pendingDisconnect = nil } }
-        .onChange(of: method) { _, _ in pendingDisconnect = nil }
-        .buttonStyle(SignalPill(primary: true, hub: hub, busy: phase == .connecting || phase == .stopping))
+        .buttonStyle(SignalPill(primary: true, hub: placement == .hub, busy: phase == .connecting || phase == .stopping))
         .disabled(!enabled)
         .accessibilityValue("\(method.title)，\(phase.label)")
         .accessibilityIdentifier(method == .localPort ? "toggle-local-runtime" : "connection-switch")
+
+        let question = Text("是否断开连接？")
+        let message = Text("断开后，流量不再经过 ClashNext。")
+        Group {
+            switch placement {
+            case .hub:
+                control.confirmationDialog(question, isPresented: Binding(
+                    get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }
+                ), titleVisibility: .visible, presenting: pendingDisconnect) { chosen in
+                    Button("断开连接") { activate(chosen) }
+                    Button("取消", role: .cancel) {}
+                } message: { _ in message }
+            case .statusMenu:
+                // Keep confirmation inside the transient MenuBarExtra window.
+                VStack(alignment: .leading, spacing: 8) {
+                    if let chosen = pendingDisconnect {
+                        question.bold().accessibilityIdentifier("menu-disconnect-question")
+                        message.font(InstrumentType.text(.caption))
+                        InstrumentActionRow {
+                            Button("取消", role: .cancel) { pendingDisconnect = nil }
+                                .buttonStyle(InstrumentButtonStyle())
+                                .accessibilityIdentifier("menu-disconnect-cancel")
+                            Button("断开连接") {
+                                pendingDisconnect = nil
+                                activate(chosen)
+                            }
+                            .buttonStyle(InstrumentButtonStyle(treatment: .primary))
+                            .disabled(!enabled || chosen != current)
+                            .accessibilityIdentifier("menu-disconnect-confirm")
+                        }
+                    } else {
+                        InstrumentActionRow {
+                            QuickTakeoverMenu(store: store)
+                            control
+                        }
+                    }
+                }
+                .onDisappear { pendingDisconnect = nil }
+            }
+        }
+        .onChange(of: current) { _, _ in pendingDisconnect = nil }
     }
 }
 
