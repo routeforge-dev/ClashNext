@@ -278,7 +278,7 @@ impl Candidate {
         let pins = Pins::review(self.tx.store.scope.clone(), &ir)?;
         let (source, diff) = compare_source(&session.source, "clash", bytes, String::new()).map_err(|_| INVALID)?;
         let mut report = format!("{} · 端口 {} · {}\n{}\n当前会话 SHA256 {:x}\n候选 SHA256 {:x}\n{diff}",
-            cn_client::routing_mode_slug(ir.mode), config.port, config.readback["allow-lan"], config.summary,
+            super::mode_label(cn_client::routing_mode_slug(ir.mode)), config.port, config.readback["allow-lan"], config.summary,
             Sha256::digest(&*session.source.1), Sha256::digest(&*source.1));
         if session.builtin {
             if let Some(local) = self.tx.before.current.as_ref().filter(|v| *v != &session.source.1) {

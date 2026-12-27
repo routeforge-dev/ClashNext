@@ -129,6 +129,7 @@ impl Drop for TakeoverInbox {
 
 pub const DISPLAY_FONT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Saira-Display.ttf"));
 pub const UI_FONT: &[u8] = include_bytes!("../../shared/fonts/HYTangMeiRen55W.ttf");
+pub const WORDMARK_FONT: &[u8] = include_bytes!("../../shared/fonts/ClashNextDisplay.ttf");
 
 pub struct Tray {
     pub actions: Receiver<String>,

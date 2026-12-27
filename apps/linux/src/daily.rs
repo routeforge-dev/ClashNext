@@ -52,7 +52,7 @@ pub(super) fn ranked(day: &DailyTraffic, group: Group) -> Vec<(Option<&str>, u64
 
 fn bar(label: String, note: String, share: Option<f32>, current: bool) -> Element<'static, Message> {
     let plot = Canvas::new(Bar { share, current }).width(Length::Fill).height(120);
-    tooltip(column![plot, text(label).size(11)].spacing(4).align_x(Center).width(Length::Fill),
+    tooltip(column![plot, display(label, 11)].spacing(4).align_x(Center).width(Length::Fill),
         container(text(note).size(13)).padding(8).style(ui::board), tooltip::Position::Top).into()
 }
 
@@ -107,7 +107,7 @@ fn date_strip(day: &DailyTraffic) -> Element<'_, Message> {
             let p = ui::palette(theme);
             container::Style { background: Some(if current { p.data[0] } else { p.rule }.into()), ..Default::default() }
         });
-        let figures = column![title(d.date.get(5..).unwrap_or(&d.date), 15),
+        let figures = column![figure(d.date.get(5..).unwrap_or(&d.date)),
             display(bytes(d.uploaded.saturating_add(d.downloaded)), 16)].spacing(8);
         days = days.push(container(column![stripe, container(figures).padding(8)]).width(Length::Fill)
             .style(move |theme| if current { ui::command(theme) } else { ui::board(theme) }));
@@ -133,9 +133,9 @@ fn distribution<'a>(day: &'a DailyTraffic, now: u64, show_dial: bool) -> Column<
         let name = policy.unwrap_or("策略未确认");
         body = body.push(row![swatch(policy_slot(name)), display(format!("{:02}", i+1), 13),
             text(name).size(14).width(Length::Fill), display(bytes(size), 16),
-            caption(format!("{:.1}%", 100.0 * size as f64 / sum as f64))].spacing(8).align_y(Center)).push(ui::rule());
+            display(format!("{:.1}%", 100.0 * size as f64 / sum as f64), 13)].spacing(8).align_y(Center)).push(ui::rule());
     }
-    body = body.push(title(format!("合计  {}", bytes(sum)), 16));
+    body = body.push(row![title("合计", 16), display(bytes(sum), 16)].spacing(8).align_y(Center));
     let nodes = ranked(day, Group::Node);
     let peak = nodes.first().map_or(0, |n| n.1);
     body = body.push(Page::Nodes.tint(title(if show_dial { "按节点 │ 今日流量前五" } else { "按节点" }, 15)));
@@ -143,7 +143,7 @@ fn distribution<'a>(day: &'a DailyTraffic, now: u64, show_dial: bool) -> Column<
         let name = name.unwrap_or("节点未确认");
         body = body.push(row![text(name).size(14).width(Length::Fill),
             meter(amount, peak, if name == "DIRECT" { 6 } else { 3 }, None), display(bytes(amount), 14),
-            caption(format!("{:.1}%", 100.0 * amount as f64 / sum as f64))].spacing(8).align_y(Center));
+            display(format!("{:.1}%", 100.0 * amount as f64 / sum as f64), 13)].spacing(8).align_y(Center));
     }
     body
 }
@@ -162,10 +162,10 @@ impl Dashboard {
         };
         let now = self.sample.sampled_unix_ms;
         let sum = total(day);
-        let mut split = row![title(format!("今日 {}", bytes(sum)), 20)].spacing(12).align_y(Center);
+        let mut split = row![title("今日", 20), display(bytes(sum), 20)].spacing(8).align_y(Center);
         if sum > 0 { split = split.push(meter(day.uploaded, sum, 3, Some(0))); }
-        split = split.push(swatch(3)).push(ui::upload(text(format!("上传 {}", bytes(day.uploaded))).size(14)))
-            .push(swatch(0)).push(ui::download(text(format!("下载 {}", bytes(day.downloaded))).size(14)));
+        split = split.push(swatch(3)).push(ui::upload(text("上传").size(14))).push(ui::upload(display(bytes(day.uploaded), 14)))
+            .push(swatch(0)).push(ui::download(text("下载").size(14))).push(ui::download(display(bytes(day.downloaded), 14)));
         let mut route_table = column![Page::Advanced.tint(title("按出口", 18)), caption("今日 │ 实际节点 / 来自策略 / 实测出口 / 流量")];
         for route in &day.routes {
             let size = route.uploaded.saturating_add(route.downloaded);
@@ -176,9 +176,9 @@ impl Dashboard {
                 column![title(route.node.as_deref().unwrap_or("节点未确认"), 14),
                     row![policy_key(policy), caption(format!("{policy} │ {}", region(country)))].spacing(4).align_y(Center)]
                     .width(Length::Fill),
-                display(bytes(size), 15), caption(format!("{:.1}%", size as f64 * 100.0 / sum as f64))].spacing(8).align_y(Center)));
+                display(bytes(size), 15), display(format!("{:.1}%", size as f64 * 100.0 / sum as f64), 13)].spacing(8).align_y(Center)));
         }
-        route_table = route_table.push(title(format!("合计  {}", bytes(sum)), 16));
+        route_table = route_table.push(row![title("合计", 16), display(bytes(sum), 16)].spacing(8).align_y(Center));
         let left = panel(column![Page::Routing.tint(title("按策略", 18)), distribution(day, now, false)]);
         let height = (self.viewport.height - 196.0).min(300.0 + 58.0 * day.routes.len() as f32);
         column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now),

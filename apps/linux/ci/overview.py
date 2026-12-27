@@ -48,6 +48,32 @@ def verify_caption(title, paper, label, size):
     assert overlap > .50, f'{label} does not match bundled HYTangMeiRen: {overlap:.2f}'
 
 
+def verify_wordmark(home, paper, ink, pad):
+    # Compare each full cell, not only the outside box: an extra contour
+    # inside a hollow stroke adds ink where the shared glyph has none.
+    size, pitch = 42, 44
+    font = ImageFont.truetype('../shared/fonts/ClashNextDisplay.ttf', size)
+    contrast = abs(int(ink[:2], 16) - int(paper[:2], 16))
+    for row, line in enumerate(('工业', '控制台')):
+        top = pad + row * pitch
+        for index, char in enumerate(line):
+            left = 116 + pad + 3 + index * size
+            cell = home.crop((left, top, left + size, top + pitch)).getchannel('R')
+            actual = ImageChops.difference(cell, Image.new('L', cell.size, int(paper[:2], 16)))
+            actual = actual.point(lambda p: min(255, p * 255 / contrast))
+            expected = Image.new('L', cell.size)
+            ImageDraw.Draw(expected).text((0, 38), char, anchor='ls', font=font, fill=255)
+            area = sum(expected.getdata())
+            assert area > 0 and .80 < sum(actual.getdata()) / area < 1.20, f'{char}: incorrect ink coverage'
+            # Allow only pixel rounding at the baseline and character origin.
+            def overlap(dx, dy):
+                aligned = expected.crop((dx, dy, size + dx, pitch + dy))
+                return (sum(ImageChops.darker(actual, aligned).getdata()) /
+                        sum(ImageChops.lighter(actual, aligned).getdata()))
+            score = max(overlap(x, y) for x in range(-1, 2) for y in range(-2, 3))
+            assert score > .70, f'{char}: not ClashNext Display at {home.size}: {score:.2f}'
+
+
 def verify_banks(home, light, switch_y):
     main = home.width - 116
     compact = main <= 1100
@@ -128,6 +154,7 @@ def exercise(window, directory, theme):
                    all(pixels(im, (515, 702, 970, 758), ink) >= 5 for ink in ('ffaa65', '56d5d8')))
     assert pixels(home, (138, 66, 153, 111), body, 50) > 25, 'missing left stroke of 控'
     assert pixels(home, (140, 22, 225, 63), body, 30) > 300, 'missing solid 工业'
+    verify_wordmark(home, paper, body, 20)
     for x, color in ((822, 'ffaa65'), (985, '56d5d8')):
         assert pixels(home, (x, 43, x+155, 91), color) > 20, f'{color}: rate capsule missing'
     verify_banks(home, light, 424)
@@ -185,6 +212,7 @@ def exercise(window, directory, theme):
             for left in (132, width-180):
                 assert pixels(frame, (left, dock+10, left+150, 890), 'ecedef', 35) > 100, 'dock controls'
             verify_banks(frame, light, sy)
+            verify_wordmark(frame, paper, body, 20 if main <= 1100 else 28)
             # Prove the switch receives the click, then cancel without ever
             # disconnecting the real loopback listener.
             mouse(cx, sy+26)

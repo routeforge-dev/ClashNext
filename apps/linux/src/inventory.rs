@@ -25,7 +25,7 @@ pub(super) fn path_summary(node: &RuntimeNodeSnapshotV2) -> Column<'_, Message> 
             let line = container(Space::new(Length::Fill, 4)).style(move |theme| container::Style {
                 background: Some(ui::palette(theme).data[slot].into()), ..Default::default()
             });
-            strip = strip.push(column![line, caption(format!("AS{}", segment.asn)), caption(format!("{} 跳", segment.hops))]
+            strip = strip.push(column![line, display(format!("AS{}", segment.asn), 13), caption(format!("{} 跳", segment.hops))]
                 .width(Length::FillPortion(u16::from(segment.hops.max(1)))));
         }
         view = view.push(strip);
@@ -42,7 +42,8 @@ pub(super) fn path_summary(node: &RuntimeNodeSnapshotV2) -> Column<'_, Message> 
             LineClass::Metro => "城域网", LineClass::Backbone => "骨干网", LineClass::Premium => "精品网",
             LineClass::International => "国际", LineClass::Unknown => "—",
         };
-        view = view.push(caption(format!("{:02} │ {address}  {asn}  {}  {class}  {time}", hop.ttl, hop.name.as_deref().unwrap_or(""))));
+        view = view.push(row![display(format!("{:02}", hop.ttl), 13), mono(address).size(13), display(asn, 13),
+            caption(hop.name.as_deref().unwrap_or("")), caption(class), display(time, 13)].spacing(6).align_y(Center));
     }
     view
 }
@@ -86,7 +87,7 @@ fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now
             label = label.push(text(format!("标称 {}", nominal.map(region).unwrap_or("未确认"))).size(12));
         }
     }
-    label = label.push(text(output).size(13));
+    label = label.push(if view == NodeView::Grid { display(output, 13) } else { text(output).size(13) });
     let tint = (view == NodeView::Map).then_some(slot);
     column![key, ui::press(label, Tone::Node { selected, tint },
         Some(Message::NodeSelect(node.name.clone())), Length::Fill, if view == NodeView::List { 90 } else { 112 })]
@@ -160,13 +161,13 @@ impl Dashboard {
         }
         let groups: Vec<_> = self.sample.groups.values().filter(|g| g.all.contains(&selected.name)).map(|g| g.name.as_str()).collect();
         let reading = if NodeFilter::Timeout.matches(selected, now) { "超时".into() } else { ms(selected.probe_rtt_ms) };
-        let dial = stack![instruments::rtt_ticks(), container(column![caption("端到端"), title(reading, 21)]
+        let dial = stack![instruments::rtt_ticks(), container(column![caption("端到端"), display(reading, 21)]
             .align_x(Center)).center_x(148).center_y(148)];
         let mut readout = column![title(selected.name.as_str(), 20), node_tags(selected, now),
             caption(format!("标称地区 │ {}", claim(selected).map(region).unwrap_or("未确认"))),
             container(dial).center_x(Length::Fill),
-            caption(format!("握手 RTT  {}", ms(selected.handshake_rtt_ms))),
-            caption(format!("EWMA RTT  {}", ms(selected.ewma_rtt_ms))),
+            row![caption("握手 RTT"), display(ms(selected.handshake_rtt_ms), 13)].spacing(6),
+            row![caption("EWMA RTT"), display(ms(selected.ewma_rtt_ms), 13)].spacing(6),
             reliability_label(selected),
             caption(if selected.success_count != 0 || selected.failure_count != 0 {
                 format!("成功 {} │ 失败 {}", selected.success_count, selected.failure_count)

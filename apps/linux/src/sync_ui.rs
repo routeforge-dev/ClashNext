@@ -1,5 +1,5 @@
 use super::*;
-use crate::dashboard::{action, caption, input, mono, panel, record, Tone};
+use crate::dashboard::{action, caption, code_input, input, panel, record, report_text, Tone};
 use iced::{widget::{column, row, Column}, Element};
 
 impl Dashboard {
@@ -145,7 +145,9 @@ impl Dashboard {
         let editable = self.can_choose_file();
         let ready = editable && self.sync_ready();
         let field = |index: usize, label: &'static str| {
-            let mut entry = input(label, &fields.values[index]).secure(index == 1 || index >= 5);
+            let value = &fields.values[index];
+            let mut entry = if index == 1 { input(label, value) } else { code_input(label, value) }
+                .secure(index == 1 || index >= 5);
             if editable { entry = entry.on_input(move |s| Message::Sync(Event::Input(index, Field(s)))); }
             column![caption(label), entry]
         };
@@ -207,6 +209,6 @@ impl Dashboard {
             buttons = buttons.push(action(if op == Operation::Undo { "确认离线回退" } else { "确认采用此版本" },
                 Tone::Primary, (self.sync_ready() && !review.pins.blocked()).then(|| Message::Sync(Event::Confirm(nonce.clone())))));
         }
-        Some(column![panel(body.push(buttons).push(caption(self.sync.note)).push(record(mono(&self.profile_report))))])
+        Some(column![panel(body.push(buttons).push(caption(self.sync.note)).push(record(report_text(&self.profile_report))))])
     }
 }

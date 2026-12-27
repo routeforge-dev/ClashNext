@@ -60,10 +60,6 @@ pub(super) const DISPLAY: Font = Font {
     weight: iced::font::Weight::ExtraBold,
     ..Font::with_name("Saira")
 };
-const FIGURES: Font = Font {
-    weight: iced::font::Weight::Bold,
-    ..Font::MONOSPACE
-};
 
 static LIGHT_THEME: LazyLock<Theme> = LazyLock::new(|| make_theme("Endfield Light", &LIGHT));
 static DARK_THEME: LazyLock<Theme> = LazyLock::new(|| make_theme("Endfield Dark", &DARK));
@@ -165,11 +161,9 @@ pub(super) fn text<'a>(value: impl label::IntoFragment<'a>) -> Text<'a> {
 }
 
 pub(super) fn title<'a>(value: impl Into<Cow<'a, str>>, size: u16) -> Text<'a> {
-    let value = value.into();
-    // cosmic-text 0.12 requires an exact weight match. Requesting Bold for
-    // 55W (400) silently replaces it with an unrelated system CJK face.
-    let font = if value.is_ascii() { DISPLAY } else { CJK };
-    text(value).font(font).size(size)
+    // Names and controls use the same 55W face in both scripts. cosmic-text
+    // requires its exact weight (400) to avoid switching to a system font.
+    text(value.into()).font(CJK).size(size)
 }
 
 pub(super) fn caption<'a>(value: impl Into<Cow<'a, str>>) -> Text<'a> {
@@ -180,7 +174,8 @@ pub(super) fn caption<'a>(value: impl Into<Cow<'a, str>>) -> Text<'a> {
 
 pub(super) fn figure<'a>(value: impl Into<Cow<'a, str>>) -> Text<'a> {
     let value = value.into();
-    let font = if value.is_ascii() { DISPLAY } else { FIGURES };
+    // A missing measurement can be a Chinese status instead of a number.
+    let font = if value.is_ascii() { DISPLAY } else { CJK };
     text(value).font(font).size(15)
 }
 
@@ -260,6 +255,10 @@ pub(super) fn input<'a>(placeholder: &str, value: &str) -> TextInput<'a, Message
                 selection: p.chip,
             }
         })
+}
+
+pub(super) fn code_input<'a>(placeholder: &str, value: &str) -> TextInput<'a, Message> {
+    input(placeholder, value).font(if value.is_empty() { CJK } else { Font::MONOSPACE })
 }
 
 pub(super) fn with_submit<'a>(
