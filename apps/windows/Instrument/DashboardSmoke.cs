@@ -194,15 +194,54 @@ public sealed partial class MainWindow
             tray.ShowAtTray();
             var stats = (Grid)tray.Root.FindName("QuickStats");
             await ActivateReading(stats.Children.OfType<Button>().Single(b => (string)b.Tag == "nodes"));
-            for (int i = 0; i < 30 && Scroller.VerticalOffset > 0.5; i++) await Task.Delay(30);
-            Surface.UpdateLayout();
+            // ChangeView updates layout before the compositor moves the visual.
+            // Rendering runs *before* a frame; cross a full frame before reading it.
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int frames = 0;
+            void Rendering(object? sender, object args)
+            {
+                if (Scroller.VerticalOffset > 0.5) frames = 0;
+                else if (++frames == 2) ready.TrySetResult();
+            }
+            CompositionTarget.Rendering += Rendering;
+            try { await ready.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
+            finally { CompositionTarget.Rendering -= Rendering; }
             var top = PageHeading.TransformToVisual(Scroller).TransformPoint(default).Y;
             if (tray.AppWindow.IsVisible || currentPage != "nodes" || Scroller.VerticalOffset > 0.5 ||
                 top < 0 || top + PageHeading.ActualHeight > Scroller.ActualHeight ||
                 (map ? MapViewTab : GridViewTab).IsChecked != true || inventoryKey != (string)next.Tag)
                 throw new InvalidDataException($"Tray navigation clipped the node heading or lost selection: {top}, {Scroller.VerticalOffset}");
-            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output);
+            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, inspect: AssertNodeHeading);
         }
+    }
+
+    private void AssertNodeHeading(RenderTargetBitmap frame, byte[] pixels)
+    {
+        // Check both lines in the exact saved BGRA frame. Rendering the text
+        // blocks separately would miss clipping caused by the parent viewport.
+        double scale = Surface.XamlRoot.RasterizationScale;
+        var ink = ((SolidColorBrush)DestinationInk("nodes")).Color;
+        foreach (var text in new[] { PageLabel, Heading })
+        {
+            var p = text.TransformToVisual(Surface).TransformPoint(default);
+            int left = (int)Math.Round(p.X * scale), right = (int)Math.Round((p.X + text.ActualWidth) * scale);
+            int first = (int)Math.Round(p.Y * scale), last = (int)Math.Round((p.Y + text.ActualHeight) * scale);
+            int rows = 0;
+            for (int y = first; y < last; y++)
+            {
+                for (int x = left; x < right; x++)
+                {
+                    int i = 4 * (frame.PixelWidth * y + x);
+                    if (Math.Abs(pixels[i] - ink.B) > 36 || Math.Abs(pixels[i + 1] - ink.G) > 36 ||
+                        Math.Abs(pixels[i + 2] - ink.R) > 36) continue;
+                    rows++;
+                    break;
+                }
+            }
+            if (rows < text.FontSize * scale * .45)
+                throw new InvalidDataException($"Tray returned to a clipped {text.Text}: {rows} ink rows at {first}..{last}");
+        }
+        Console.WriteLine($"tray-heading/{Surface.ActualTheme}: both node heading lines visible after tray navigation");
     }
 
     private async Task ExerciseRuleDrill(bool privateGrant)
