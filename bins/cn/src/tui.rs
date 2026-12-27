@@ -486,7 +486,7 @@ mod imp {
                 endpoint,
                 connected: true,
                 last_error: None,
-                status_note: "Ready".to_owned(),
+                status_note: "就绪".to_owned(),
                 pane: TuiPane::Home,
                 group_idx: 0,
                 node_idx: 0,
@@ -1087,7 +1087,11 @@ mod imp {
         } else {
             takeover
         };
-        let phase = runtime_state(raw, &s.status);
+        let phase = match runtime_state(raw, &s.status) {
+            NA if s.takeover.mode == cn_client::TakeoverMode::LocalPort && s.takeover.proxy_listening => "端口监听中",
+            NA => "连接状态未采样",
+            phase => phase,
+        };
         let mode = mode_label(&s.mode);
         let command = match rect.width {
             68.. => format!(" // {phase} │ 模式 [{mode}] │ 接管 {scope} │ CTRL {transport} │ {}", state.endpoint),
@@ -1961,22 +1965,29 @@ mod imp {
             .map(|(idx, c)| {
                 let cursor = focused && idx == state.conn_idx;
                 let cur = if cursor { ">" } else { " " };
-                let chain = if c.chains.is_empty() {
-                    NA.to_owned()
-                } else {
-                    c.chains.join("->")
-                };
-                let line = format!(
-                    "{cur} #{} {}:{} [{}] {} -> {} | v {} ({})",
-                    c.id,
-                    c.host,
-                    c.destination_port,
-                    series::protocol_label(&c.network),
-                    c.rule,
-                    chain,
-                    format_rate(c.download_bps),
-                    format_bytes(c.download),
-                );
+                let mut line = format!("{cur} #{} {}:{} [{}] {}", c.id, c.host, c.destination_port,
+                    series::protocol_label(&c.network), c.rule);
+                // The wire order starts at the leaf. Read from rule to outbound
+                // here, just as in the inspector, even after a group switch.
+                for name in c.chains.iter().rev() {
+                    line.push_str(" › ");
+                    line.push_str(name);
+                }
+                if c.chains.is_empty() {
+                    line.push_str(" › ");
+                    line.push_str(NA);
+                }
+                let width = usize::from(rect.width.saturating_sub(2));
+                // Reserve the last cell for the gutter. Do not leave half a
+                // measurement on narrow rows; the inspector has both readings.
+                let remaining = width.saturating_sub(Span::raw(line.as_str()).width() + 1);
+                if remaining >= 9 {
+                    let rate = format_rate(c.download_bps);
+                    if rate.len() + 4 <= remaining {
+                        line.push_str(" │ ↓");
+                        line.push_str(&rate);
+                    }
+                }
                 let style = if cursor {
                     state.theme.selected
                 } else {
@@ -1984,7 +1995,7 @@ mod imp {
                 };
                 let color = series::route(&c.chains);
                 ListItem::new(Line::from(vec![Span::styled("▪ ", state.theme.data[color]),
-                    Span::styled(column(&line, rect.width.saturating_sub(2).into()), style)]))
+                    Span::styled(column(&line, width), style)]))
             })
             .collect();
         let mut title = if rect.width < 52 {
@@ -2034,6 +2045,7 @@ mod imp {
                     .unwrap_or_else(|| NA.into())
             )));
             lines.extend(route_rows(c, &state.theme));
+            lines.push(Line::from(format!("下载: {} │ {}", format_rate(c.download_bps), format_bytes(c.download))));
         } else {
             lines.push(Line::from("没有匹配的连接"));
         }
@@ -2373,7 +2385,7 @@ mod imp {
                                         continue;
                                     }
                                     state.active_trace = Some(tr);
-                                    state.status_note = format!("Loaded live trace for #{id}");
+                                    state.status_note = format!("已读取连接 #{id} 的路由追踪");
                                 }
                                 Err(e) => state.status_note = format!("Trace failed: {e}"),
                             }

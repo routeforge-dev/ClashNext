@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -127,12 +128,15 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) navigateShortcut(intent)
         setContent {
             val navigation = rememberSaveable { mutableStateOf(Page.Home) }
+            // A system shortcut can target Home while it is already the selected tab.
+            val homeScroll = key(navigation.value == Page.Home) { rememberScrollState() }
             val policySection = rememberSaveable { mutableStateOf(PolicySection.Groups) }
             val modeExpanded = rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(shortcutPage) {
                 val page = shortcutPage ?: return@LaunchedEffect
                 if (page == Page.Policy) policySection.value = PolicySection.Groups
                 modeExpanded.value = page == Page.Policy
+                if (page == Page.Home && navigation.value == Page.Home) homeScroll.scrollTo(0)
                 navigation.value = page
                 shortcutPage = null
             }
@@ -149,7 +153,7 @@ class MainActivity : ComponentActivity() {
             EndfieldTheme(dark) {
                 val vpn by Tunnel.state.collectAsState()
                 val scope = rememberCoroutineScope()
-                Instrument(inspector, vpn, navigation, policySection, modeExpanded, theme, setTheme = { choice ->
+                Instrument(inspector, vpn, navigation, homeScroll, policySection, modeExpanded, theme, setTheme = { choice ->
                     theme = choice
                     prefs.edit().putString("theme", choice).apply()
                 }, open = {
@@ -315,7 +319,7 @@ internal val Phase.label: String get() = when (this) {
     }
 }
 
-@Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, navigation: MutableState<Page>,
+@Composable private fun Instrument(inspector: ProfileInspector, vpn: VpnState, navigation: MutableState<Page>, homeScroll: ScrollState,
                                    policySection: MutableState<PolicySection>, modeExpanded: MutableState<Boolean>,
                                    theme: String, setTheme: (String) -> Unit,
                                    open: () -> Unit, connect: () -> Unit, share: (String) -> Unit) {
@@ -382,7 +386,7 @@ internal val Phase.label: String get() = when (this) {
                 val viewport = Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 if (page == Page.Home) {
                     BoxWithConstraints(viewport.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        Console(inspector, vpn, connect, { session?.let(Tunnel::stop) }, command,
+                        Console(inspector, vpn, homeScroll, connect, { session?.let(Tunnel::stop) }, command,
                             openProfile = { navigate(Page.Profile) }, openPolicy = { section = it; page = Page.Policy },
                             openRequests = { navigate(Page.Connections) }, openSubscriptions = { showSubscriptions = true; page = Page.Profile },
                             tools = { settings(true) }, wide = maxWidth >= 900.dp)
@@ -980,7 +984,7 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
-@Composable private fun Console(inspector: ProfileInspector, vpn: VpnState, connect: () -> Unit,
+@Composable private fun Console(inspector: ProfileInspector, vpn: VpnState, homeScroll: ScrollState, connect: () -> Unit,
                                 disconnect: () -> Unit, command: (Command) -> Unit, openProfile: () -> Unit,
                                 openPolicy: (PolicySection) -> Unit, openRequests: () -> Unit, openSubscriptions: () -> Unit,
                                 tools: () -> Unit, wide: Boolean) {
@@ -994,14 +998,14 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     if (wide) {
         Row(Modifier.widthIn(max = 1440.dp).fillMaxSize().padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            HomePane("隧道控制", "TUNNEL", Modifier.weight(1f)) { controls() }
+            HomePane("隧道控制", "TUNNEL", Modifier.weight(1f), homeScroll) { controls() }
             HomePane("实时流量", "LIVE TRAFFIC", Modifier.weight(1f)) {
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp), content = traffic)
             }
         }
     } else {
-        Column(Modifier.widthIn(max = 536.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+        Column(Modifier.widthIn(max = 536.dp).fillMaxWidth().verticalScroll(homeScroll)
             .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             controls()
             Panel("实时流量", "LIVE TRAFFIC", content = traffic)
@@ -1009,10 +1013,11 @@ internal fun classifiedCounts(counts: JSONObject?): List<Long>? {
     }
 }
 
-@Composable private fun HomePane(title: String, label: String, modifier: Modifier, content: @Composable () -> Unit) {
+@Composable private fun HomePane(title: String, label: String, modifier: Modifier, scroll: ScrollState = rememberScrollState(),
+                                 content: @Composable () -> Unit) {
     Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionTitle(title, label)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
     }
 }
