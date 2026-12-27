@@ -144,6 +144,7 @@ public sealed partial class MainWindow
     {
         // Use the viewport left by the wrapped navigation and dock, not the outer window.
         if (ExitDial != null) FitDial(e.NewSize.Width, e.NewSize.Height);
+        FitInventory();
     }
 
     private void FitDial(double width, double height)

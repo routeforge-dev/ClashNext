@@ -70,10 +70,23 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(NodePanel, paired ? 1 : 2);
         Grid.SetRow(NodePanel, paired || inventory ? 0 : 1);
         InventoryTabs.Visibility = Show(inventory);
-        double height = Math.Max(170, Surface.ActualHeight - (inventory ? 424 : 290));
-        InspectorViewport.MaxHeight = NodeViewport.MaxHeight = splitContent ? height : double.PositiveInfinity;
         InspectorViewport.VerticalScrollMode = NodeViewport.VerticalScrollMode;
         InspectorViewport.VerticalScrollBarVisibility = NodeViewport.VerticalScrollBarVisibility;
+        if (splitContent && inventory) FitInventory();
+        else InspectorViewport.MaxHeight = NodeViewport.MaxHeight = splitContent ? Math.Max(170, Surface.ActualHeight - 290) : double.PositiveInfinity;
+    }
+
+    private void ResizePageBody(object sender, SizeChangedEventArgs e) => FitInventory();
+
+    private void FitInventory()
+    {
+        if (!splitContent || currentPage != "nodes" || !InventoryBody.IsLoaded || Scroller.ActualHeight <= 0) return;
+        // Measure in content coordinates: scrolling to a selected card must not
+        // change the height budget or push the filter bar out of the page.
+        double top = InventoryBody.TransformToVisual(PageBody).TransformPoint(default).Y;
+        double bottom = NodePanel.Padding.Bottom + Policy.RowSpacing + PageBody.Padding.Bottom;
+        double available = Math.Max(170, Math.Floor(Scroller.ActualHeight - top - bottom));
+        InspectorViewport.MaxHeight = NodeViewport.MaxHeight = available;
     }
 
     private void ArrangeCards(double paneHeight)
