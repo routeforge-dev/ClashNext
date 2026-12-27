@@ -115,9 +115,15 @@ final class ProfileLaunchLease {
     deinit { _ = Darwin.close(descriptor) }
 }
 
-struct TunnelObservation: Sendable {
+struct TunnelObservation: Sendable, Equatable {
     let phase: TunnelPhase
     var connectedSince: Date? = nil
+
+    func validateDisconnect(_ current: TunnelObservation) throws {
+        guard self == current, phase.isActive, phase != .connected || connectedSince != nil else {
+            throw TunnelControl.Failure.sessionChanged
+        }
+    }
 }
 
 struct TunnelEntry: TimelineEntry, Sendable {
@@ -174,6 +180,7 @@ actor TunnelControl {
         case preferences(String)
         case start(String)
         case unconfirmed(TunnelPhase)
+        case sessionChanged
 
         /// The fix is in the app (VPN authorization / configuration), so callers must open it.
         var requiresApp: Bool {
@@ -181,7 +188,7 @@ actor TunnelControl {
             case .notConfigured, .notEnabled, .invalidConfiguration, .multipleConfigurations, .directRequiresApp,
                  .reviewRequired, .routes, .routesUnavailable:
                 true
-            case .preferences, .start, .unconfirmed:
+            case .preferences, .start, .unconfirmed, .sessionChanged:
                 false
             }
         }
@@ -208,6 +215,8 @@ actor TunnelControl {
                 "VPN 配置操作失败：\(message)"
             case .start(let message):
                 "无法启动系统隧道：\(message)"
+            case .sessionChanged:
+                "连接状态已变化或无法核实，未断开当前连接。请重新确认。"
             case .unconfirmed(let phase):
                 "系统尚未确认切换，当前状态：\(phase.title)。请稍后查看连接状态。"
             }
@@ -375,15 +384,20 @@ actor TunnelControl {
         _ = try await saveOnDemand(enabled, manager: manager)
     }
 
-    func disconnect() async throws -> TunnelPhase {
-        guard let manager = try await installedManager() else { return .notConfigured }
-        return try await disconnect(manager)
+    func disconnect(expected: TunnelObservation) async throws -> TunnelPhase {
+        guard let manager = try await installedManager() else { throw Failure.sessionChanged }
+        return try await disconnect(manager, expected: expected)
     }
 
-    private func disconnect(_ installed: NETunnelProviderManager) async throws -> TunnelPhase {
+    private func disconnect(_ installed: NETunnelProviderManager, expected: TunnelObservation? = nil) async throws -> TunnelPhase {
         var manager = installed
+        // Loading or saving preferences may yield to a replacement connection.
+        try expected?.validateDisconnect(.init(phase: TunnelPhase(status: manager.connection.status),
+                                               connectedSince: manager.connection.connectedDate))
         if !TunnelOnDemand.isClear(manager) {
             manager = try await saveOnDemand(false, manager: manager)
+            try expected?.validateDisconnect(.init(phase: TunnelPhase(status: manager.connection.status),
+                                                   connectedSince: manager.connection.connectedDate))
         }
         let current = TunnelPhase(status: manager.connection.status)
         guard current.isActive else { return current }

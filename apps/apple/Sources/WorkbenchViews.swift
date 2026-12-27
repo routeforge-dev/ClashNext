@@ -360,43 +360,20 @@ private struct LocalRewriteSheet: View {
 @MainActor
 struct ConnectionSwitch: View {
     enum Placement { case hub, statusMenu }
-    private struct Target: Equatable {
-        let phase: ConnectionPhase
-        let method: TakeoverMethod
-        let profile: UUID
-        let startedAt: Date?
-    }
-
     let store: ClashNextStore
     let placement: Placement
-    @State private var pendingDisconnect: Target?
+    @State private var pendingDisconnect: ConnectionSwitchTarget?
 
-    private var target: Target {
-        Target(phase: store.connectionPhase, method: store.takeoverMethod,
-               profile: store.sessionRevision, startedAt: store.selectedConnectionStartedAt)
-    }
-
-    private func activate(_ chosen: Target) {
-        Task {
-            // The same method may already be on again for a different session.
-            guard chosen == target else { return }
-            await store.activateConnectionSwitch(phase: chosen.phase, method: chosen.method)
-        }
+    private func activate(_ chosen: ConnectionSwitchTarget) {
+        Task { await store.activateConnectionSwitch(chosen) }
     }
 
     var body: some View {
-        let current = target
+        let current = store.connectionTarget
         let phase = current.phase
         let method = current.method
         let enabled = store.canToggleConnection
-        let title = switch phase {
-        case .off: "连接"
-        case .connecting: enabled ? "取消连接" : "正在连接…"
-        case .on: "断开连接"
-        case .stopping: "正在断开…"
-        case .failed: "重试连接"
-        }
-        let control = Button(title) {
+        let control = Button(current.title(enabled: enabled)) {
             if phase == .on { pendingDisconnect = current }
             else { activate(current) }
         }
@@ -414,6 +391,7 @@ struct ConnectionSwitch: View {
                     get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }
                 ), titleVisibility: .visible, presenting: pendingDisconnect) { chosen in
                     Button("断开连接") { activate(chosen) }
+                        .accessibilityIdentifier("confirm-disconnect")
                     Button("取消", role: .cancel) {}
                 } message: { _ in message }
             case .statusMenu:

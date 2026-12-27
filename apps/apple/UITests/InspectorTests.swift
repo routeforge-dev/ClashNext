@@ -487,6 +487,48 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testDisconnectAndReconnectInBothHomeLayouts() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let initial = device.orientation
+        defer { if initial != .unknown { device.orientation = initial } }
+        device.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--load-sample", "--start-local-runtime", "-client.takeover", "localPort"]
+        app.launch()
+        let badge = app.staticTexts["local-runtime-active-badge"].firstMatch
+        let toggle = app.buttons["toggle-local-runtime"].firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 15))
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(app.buttons["hub-rules"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(badge.waitForExistence(timeout: 10))
+        }
+        tapMakingVisible(toggle, in: app)
+        // A regular-width iPad presents a native popover. Exclude its anchor button.
+        let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "断开连接", "toggle-local-runtime")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), app.debugDescription)
+        capture(wide ? "Wide-disconnect" : "Portable-disconnect", app: app)
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(badge.waitForNonExistence(timeout: 10))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '连接' AND enabled == true"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        toggle.tap()
+        XCTAssertTrue(badge.waitForExistence(timeout: 10))
+        XCTAssertTrue(badge.label.hasPrefix("本地监听地址 127.0.0.1:"))
+        let endpoint = badge.label
+        if wide {
+            device.orientation = .portrait
+            XCTAssertTrue(app.buttons["home-规则"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertEqual(badge.label, endpoint)
+        }
+        XCTAssertEqual(toggle.label, "断开")
+        capture("Portable-reconnected", app: app)
+    }
+
+    @MainActor
     func testSubscriptionAddressPrivacySwitchRemovalAndProbeConsent() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
