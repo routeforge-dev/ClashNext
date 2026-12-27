@@ -85,6 +85,14 @@ pub(crate) mod terminal_ui {
         }
     }
 
+    pub fn takeover_keys(cols: usize) -> &'static str {
+        if cols >= 100 {
+            "F3/F4/F5 端口/系统/增强模式（TUN）"
+        } else {
+            "F3/F4/F5 端口/系统/TUN"
+        }
+    }
+
     pub fn rule_line(snapshot: &RuntimeSnapshotV2, sampled: bool, index: usize) -> String {
         let hits = sampled.then(|| snapshot.rule_hits.get(&index).copied().unwrap_or(0));
         let mut label = format!("命中 {}", crate::live_cli::optional_count(hits));
@@ -312,11 +320,11 @@ pub(crate) mod terminal_ui {
 
 #[cfg(not(target_os = "ios"))]
 mod imp {
-    use super::terminal_ui::{column, query_tail, review_rows, rule_line, Palette, Sample};
+    use super::terminal_ui::{column, query_tail, review_rows, rule_line, takeover_keys, Palette, Sample};
     use super::{TitleInk, TuiArgs, NON_TTY_TUI_HINT};
     use crate::live_cli::{
         block_on_cli, daily_window, dns_report, format_age_ms, format_bytes, format_rate,
-        format_total, node_exit, optional_count, share, sparkline, success_rate,
+        format_total, mode_label, network_scope_label, node_exit, optional_count, share, sparkline, success_rate,
         traffic_chart, Breakdown, LiveClient, NodeExit, UNSAMPLED as NA,
     };
     use cn_client::{series, ConnectionSnapshotV2, RouteTraceV2, RuntimeSnapshotV2};
@@ -978,7 +986,9 @@ mod imp {
         let area = frame.area();
         frame.render_widget(Block::default().style(state.theme.paper), area);
         if area.width < 12 || area.height < 10 {
-            let tiny = Paragraph::new(format!("cn tui [{}]", state.snapshot.mode));
+            let mode = mode_label(&state.snapshot.mode);
+            let prefix = if usize::from(area.width) >= "cn tui []".len() + mode.len() { "cn tui " } else { "" };
+            let tiny = Paragraph::new(format!("{prefix}[{mode}]"));
             frame.render_widget(tiny, area);
             return;
         }
@@ -1066,15 +1076,19 @@ mod imp {
         } else {
             "RECONNECTING │ 上次快照"
         };
-        let mode = text_of(&raw["takeover"]["mode"]).unwrap_or(NA);
-        let scope = match mode.to_ascii_lowercase().as_str() {
-            _ if s.takeover.tun_active => "TUN",
-            "localport" | "local_port" | "local-port" => "仅本地端口",
-            "systemproxy" | "system_proxy" | "system-proxy" => "系统代理",
-            _ => mode,
+        let takeover = text_of(&raw["takeover"]["mode"]).unwrap_or(NA);
+        let matches = |name: &str| takeover.eq_ignore_ascii_case(name);
+        let scope = if s.takeover.tun_active || matches("tun") {
+            "增强模式"
+        } else if matches("local_port") || matches("local-port") || matches("localport") {
+            "仅本地端口"
+        } else if matches("system_proxy") || matches("system-proxy") || matches("systemproxy") {
+            "系统代理"
+        } else {
+            takeover
         };
         let phase = runtime_state(raw, &s.status);
-        let mode = s.mode.to_ascii_uppercase();
+        let mode = mode_label(&s.mode);
         let command = match rect.width {
             68.. => format!(" // {phase} │ 模式 [{mode}] │ 接管 {scope} │ CTRL {transport} │ {}", state.endpoint),
             44.. => format!(" // CLASHNEXT [{mode}] │ {phase} │ {scope}"),
@@ -1704,7 +1718,7 @@ mod imp {
                         Span::styled(format!("Policy groups: {}", snap.groups.len()), state.theme.title(TitleInk::Policies)),
                         Span::styled(format!("   Nodes: {}", snap.nodes.len()), state.theme.title(TitleInk::Nodes)),
                     ]),
-                    Line::from(format!("Routing mode: {}", snap.mode)),
+                    Line::from(format!("Routing mode: {}", mode_label(&snap.mode))),
                 ];
                 let sampled = state.raw["rule_hits"].is_object();
                 let mut title = String::from("本次规则集加载以来");
@@ -1780,7 +1794,7 @@ mod imp {
                     ),
                     format!(
                         "Network scope: {}   TUN active: {}",
-                        snap.takeover.network_scope, snap.takeover.tun_active
+                        network_scope_label(&snap.takeover.network_scope), snap.takeover.tun_active
                     ),
                 ],
             ),
@@ -2109,7 +2123,8 @@ mod imp {
             if rect.height >= 3 {
                 let mut nav = Line::from(global);
                 if cfg!(target_os = "linux") && rect.width >= 90 {
-                    nav.push_span(" │ F3/F4/F5 端口/系统/TUN");
+                    nav.push_span(" │ ");
+                    nav.push_span(takeover_keys(usize::from(rect.width)));
                 }
                 lines.push(nav);
             }
@@ -2527,6 +2542,24 @@ mod imp {
         }
 
         #[test]
+        fn active_tunnel_uses_chinese_scope_and_technical_settings_labels() {
+            let mut snap = fixture_snapshot();
+            snap.takeover.tun_active = true;
+            snap.takeover.network_scope = "tun".into();
+            let mut state = TuiState::new(snap, String::new());
+            state.pane = TuiPane::Settings;
+            let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+            term.draw(|f| draw_ui(f, &state)).unwrap();
+            let cells = &term.backend().buffer().content;
+            // Ignore the filler cell following each double-width glyph in the header.
+            let header: String = cells[120..240].iter().map(|c| c.symbol()).filter(|s| *s != " ").collect();
+            assert!(header.contains("接管增强模式"));
+            let body: String = cells[240..].iter().map(|c| c.symbol()).collect();
+            assert!(body.contains("Network scope: TUN"));
+            assert!(body.contains("TUN active: true"));
+        }
+
+        #[test]
         fn tui_renders_wide_narrow_and_tiny_sizes_sorts_peak_filters_and_reconnects() {
             let mut state = TuiState::new(fixture_snapshot(), "ctrl://127.0.0.1:9000".to_owned());
             // Peak bandwidth connection (#2) sorts first by default
@@ -2536,6 +2569,8 @@ mod imp {
                 let backend = TestBackend::new(w, h);
                 let mut term = Terminal::new(backend).unwrap();
                 term.draw(|f| draw_ui(f, &state)).unwrap();
+                let screen: String = term.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                assert!(screen.contains("[RULE]"));
             }
 
             // Filter `/` narrows connections to `idle`
