@@ -1142,7 +1142,9 @@ pub(crate) fn daily_window(d: &DailyTraffic, sampled_ms: Option<u64>) -> DailyWi
     let start = local(d.from_unix_ms);
     let end = sampled_ms.filter(|&ms| ms >= d.from_unix_ms).and_then(local);
     let mut covered = [false; 24];
-    if let (Some(a), Some(b)) = (start, end) {
+    if let Some(mask) = d.observed_hours {
+        covered = std::array::from_fn(|h| mask & (1 << h) != 0);
+    } else if let (Some(a), Some(b)) = (start, end) {
         for hour in a.hour()..=b.hour() {
             // Local clock hours can be skipped when the UTC offset changes.
             covered[hour as usize] = a.offset() == b.offset() || hour == a.hour() || hour == b.hour()
@@ -3005,7 +3007,7 @@ mod daily_window_tests {
         DailyTraffic {
             persisted: false, date: "2026-12-23".into(), from_unix_ms: sample(23, 9, 58),
             uploaded: 0, downloaded: 0, hourly: [cn_client::TrafficAmount::default(); 24],
-            days: vec![], routes: vec![],
+            observed_hours: None, days: vec![], routes: vec![],
         }
     }
 
@@ -3021,6 +3023,18 @@ mod daily_window_tests {
         let chart = traffic_chart(&d, &window, false);
         assert_eq!(chart[0], "00 ---------·█·------------ 23");
         assert!(chart.iter().any(|row| row == "峰值 10:00 │ 1 B"));
+    }
+
+    #[test]
+    fn a_restarted_runtime_reports_its_gap_even_between_valid_endpoints() {
+        let mut d = daily();
+        d.observed_hours = Some((1 << 9) | (1 << 11));
+        let w = daily_window(&d, Some(sample(23, 11, 0)));
+        assert_eq!(traffic_chart(&d, &w, false)[0], "00 ---------·-·------------ 23");
+        d.observed_hours = Some(0);
+        d.hourly[9].uploaded = 7;
+        let w = daily_window(&d, None);
+        assert_eq!(traffic_chart(&d, &w, false)[0], "00 ---------█-------------- 23");
     }
 
     #[test]
