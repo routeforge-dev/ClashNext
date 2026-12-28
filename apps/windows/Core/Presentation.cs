@@ -87,8 +87,9 @@ public static class Presentation
         if (report.addresses == null) return status;
         string source = report.source switch
         {
-            "local" => "本地记录", "nameserver_policy" => "分流策略", "direct" => "直连 DNS",
-            "magic_dns" => "MagicDNS", "upstream" => "上游", "aaaa_disabled" => "AAAA 已关闭",
+            "local" => "本地记录", "cache" => "DNS 缓存", "nameserver_policy" => "域名策略",
+            "direct" => "直连 DNS", "magic_dns" => "MagicDNS", "upstream" => "默认上游",
+            "aaaa_disabled" => "已关闭 AAAA 解析",
             _ => throw new InvalidDataException()
         };
         var ttl = report.ttl is uint seconds ? $"{seconds} s" : "—";
