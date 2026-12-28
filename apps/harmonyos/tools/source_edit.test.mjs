@@ -826,6 +826,8 @@ test('live DNS preserves both families, multiple answers, zero TTL and an existi
     return JSON.stringify(report);
   });
   assert.equal(answer, 'A / 域名策略 / 17 ms\n192.0.2.1\n192.0.2.2\nTTL / 0 秒\nFake-IP / 198.18.0.2');
+  const cached = await queryDns(input, async () => JSON.stringify({ ...report, source: 'cache', elapsed_ms: 0 }));
+  assert.equal(cached, 'A / DNS 缓存 / 0 ms\n192.0.2.1\n192.0.2.2\nTTL / 0 秒\nFake-IP / 198.18.0.2');
   const aaaa = { ...input, type: 'AAAA' };
   const ipv6 = { ...report, type: 'AAAA', source: 'local', addresses: ['2001:db8::3'], ttl: null, fake_ip: null };
   assert.match(await queryDns(aaaa, async (_, kind) => {
