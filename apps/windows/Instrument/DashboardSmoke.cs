@@ -306,7 +306,9 @@ public sealed partial class MainWindow
             double bottom = PeriodDetail.TransformToVisual(Scroller).TransformPoint(default).Y + PeriodDetail.ActualHeight;
             return Scroller.VerticalOffset <= 0.5 && start >= 0 && DailyBasis.ActualHeight > 0 &&
                 DateStrip.ActualHeight > 0 && PeriodBars.ActualHeight >= 118 && bottom <= Scroller.ViewportHeight + 0.5 &&
-                PageHeadingVisible(frame, pixels);
+                PageHeadingVisible(frame, pixels) &&
+                PaintedRows(Surface, WeekRange.IsChecked == true ? WeekRange : TodayRange,
+                    (Brush)Palette["AccentBrush"], 24, frame, pixels);
         }
         await Capture(Surface, "traffic", theme, commit, output, ready: AtTop);
         Console.WriteLine($"traffic-origin/{theme}: date strip and full hourly chart visible at scroll={Scroller.VerticalOffset}");
