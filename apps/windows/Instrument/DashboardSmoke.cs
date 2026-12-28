@@ -280,6 +280,18 @@ public sealed partial class MainWindow
             DialArcs.Children.Count != 1 || TotalBytes.Text != HumanBytes(unknown))
             throw new InvalidDataException("Closed DIRECT traffic must survive with an unconfirmed exit");
         if (!HubTotal.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus the traffic shortcut");
+        // Exercise actual keyboard activation from the visible shortcut. Also
+        // request alignment in ActivateReading to cover a late outgoing scroll.
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+        {
+            while (true)
+            {
+                double y = HubTotal.TransformToVisual(Scroller).TransformPoint(default).Y;
+                if (y >= -0.5 && y + HubTotal.ActualHeight <= Scroller.ViewportHeight + 0.5) break;
+                await Task.Delay(16, deadline.Token);
+            }
+        }
+        Console.WriteLine($"traffic-shortcut/{theme}: keyboard focus has brought today's total into view at scroll={Scroller.VerticalOffset}");
         await ActivateReading(HubTotal);
         if (currentPage != "traffic" || PeriodBars.Children.Count != 24 || !NodeBytes.Text.Contains("DIRECT") ||
             NodeBytes.Text.Contains("Local") || PolicyBytes.Text.Contains("Local") || DateStrip.Children.Count == 0 ||
@@ -343,6 +355,9 @@ public sealed partial class MainWindow
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             while (Scroller.VerticalOffset < 1 || Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight)
                 await Task.Delay(16, deadline.Token);
+            // Request a scroll on a descendant of the about-to-be-hidden page.
+            // The destination must win even if that request arrives after Checked.
+            ScrollTo(target == "traffic" ? DnsName : RateCard);
             await ActivateReading(destinations[target]);
             if (currentPage != target || destinations[target].FocusState == FocusState.Unfocused)
                 throw new InvalidDataException($"Lost destination focus entering {target} from the end of the page");
