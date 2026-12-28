@@ -527,12 +527,26 @@ final class InspectorTests: XCTestCase {
             .allElementsBoundByIndex.first { $0.isHittable }
         let bar = try XCTUnwrap(hour, app.debugDescription)
         XCTAssertGreaterThanOrEqual(bar.frame.width, 44)
+        let axis = app.scrollViews["daily-axis"].firstMatch
+        XCTAssertTrue(axis.waitForExistence(timeout: 5))
+        @MainActor func checkEdges() {
+            let bounds = axis.frame
+            let bars = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'daily-hour-'"))
+            let visible = bars.allElementsBoundByIndex.map { $0.frame }.filter { bounds.intersection($0).width > 1 }
+            XCTAssertGreaterThan(visible.count, 1)
+            XCTAssertEqual(visible.first?.minX ?? -1, bounds.minX, accuracy: 1)
+            XCTAssertEqual(visible.last?.maxX ?? -1, bounds.maxX, accuracy: 1)
+            XCTAssertTrue(visible.allSatisfy { $0.width >= 44 })
+        }
+        checkEdges()
         let time = bar.label
         bar.tap()
         let selection = app.descendants(matching: .any)["daily-selection"].firstMatch
         XCTAssertTrue(selection.waitForExistence(timeout: 5))
         XCTAssertTrue(selection.label.hasPrefix(time + "，合计 "))
         XCTAssertTrue(selection.label.contains("，上传 ") && selection.label.contains("，下载 "))
+        let tab = app.buttons["首页"].firstMatch
+        XCTAssertLessThanOrEqual(selection.frame.maxY + 8, tab.frame.minY, "Hourly readout touched the tab bar")
         capture("Traffic-hours", app: app)
         let week = app.buttons["近 7 天"].firstMatch
         XCTAssertGreaterThanOrEqual(week.frame.height, 44)
@@ -550,11 +564,28 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(selection.waitForExistence(timeout: 5))
         XCTAssertTrue(selection.label.hasPrefix(date + "，合计 "))
         XCTAssertTrue(selection.label.contains("，上传 ") && selection.label.contains("，下载 "))
+        XCTAssertLessThanOrEqual(selection.frame.maxY + 8, tab.frame.minY, "Day readout touched the tab bar")
         capture("Traffic-week", app: app)
         app.buttons["今日"].firstMatch.tap()
         XCTAssertTrue(selection.waitForNonExistence(timeout: 5))
         XCTAssertTrue(bar.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertFalse(bar.isSelected)
+        checkEdges()
+        let first = app.buttons["daily-hour-0"].firstMatch
+        let last = app.buttons["daily-hour-23"].firstMatch
+        for _ in 0..<6 {
+            if first.frame.minX >= axis.frame.minX - 1 { break }
+            axis.swipeRight()
+        }
+        checkEdges()
+        XCTAssertEqual(first.frame.minX, axis.frame.minX, accuracy: 1)
+        for _ in 0..<6 {
+            if last.frame.maxX <= axis.frame.maxX + 1 { break }
+            axis.swipeLeft()
+        }
+        checkEdges()
+        XCTAssertEqual(last.frame.maxX, axis.frame.maxX, accuracy: 1)
+        capture("Traffic-end", app: app)
     }
     @MainActor
     func testDisconnectAndReconnectInBothHomeLayouts() throws {

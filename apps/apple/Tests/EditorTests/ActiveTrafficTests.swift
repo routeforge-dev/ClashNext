@@ -40,6 +40,24 @@ final class ActiveTrafficTests: XCTestCase {
         }
     }
 
+    func testTrafficAxisFitsWholeTargetsAtBothDayEdgesAndAfterRotation() {
+        for width: CGFloat in [300, 330, 354, 342, 476, 625, 952] {
+            for hour in 0..<24 {
+                let axis = TrafficAxis(available: width, minimum: 44, week: false, count: 24, current: hour)
+                XCTAssertGreaterThanOrEqual(axis.width, 44)
+                XCTAssertEqual((axis.width + 4) * CGFloat(axis.columns) - 4, width, accuracy: 0.01)
+                XCTAssertTrue((axis.leading..<(axis.leading + axis.columns)).contains(hour))
+                XCTAssertLessThanOrEqual(axis.leading + axis.columns, 24)
+            }
+        }
+        let sparse = TrafficAxis(available: 476, minimum: 54, week: true, count: 1, current: 0)
+        XCTAssertEqual(sparse.leading, 0)
+        XCTAssertEqual(sparse.width, (476.0 - 24) / 7, accuracy: 0.01)
+        let small = TrafficAxis(available: 300, minimum: 64, week: true, count: 7, current: 6)
+        XCTAssertEqual(small.leading, 3)
+        XCTAssertEqual(small.width, 72)
+    }
+
     func testSelectionTracksRestoredDatesAndNeverMovesToAnotherHourOrDay() throws {
         let date = "2026-01-03"
         func history(_ dates: [String], covered: UInt32 = 1) -> DailyTraffic {
