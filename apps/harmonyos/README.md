@@ -22,6 +22,8 @@ VPN requires automatic dual-stack routing, automatic interface detection and str
 
 Under **局域网访问**, **仅本机** overrides `allow-lan` with `false` without editing the subscription. **跟随订阅** removes that override. If the subscription requests LAN access, the preview warns that VPN startup is blocked. Neither choice enables a LAN listener.
 
+In **流量明细 → 今日**, a dashed box means **未采样** (no sample), a thin line means **未到** (future), and a thick baseline means a measured zero. Only recorded hours can be selected for upload and download details.
+
 **首页 → 路由模式**, **策略** and **配置 → 工具与设置** share one local routing preference. Tap **打开路由策略** on the service card to open the same controls. Disconnect the VPN, choose 规则, 全局, 直连 or 继承 and confirm the preview. Inheritance removes only the mode override. The preference survives restarts and applies across profiles without editing or syncing the subscription. A version conflict requires a fresh review. The next connection still requires normal system authorization; only a fresh extension sample supplies the running mode.
 
 Tap **刷新** on the service card to reread the last result. **已刷新** confirms this read, not VPN authorization. **取消** stops waiting without changing the VPN. If the card receives no matching reply within seven seconds, tap **重试**. Automatic updates and replies to previous attempts cannot confirm the new read.
