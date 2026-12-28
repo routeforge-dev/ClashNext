@@ -3,11 +3,15 @@ import SwiftUI
 // The final desktop pass in deskHTML converts command buttons (not chips) to ef-pill.
 struct SignalContour: View {
     var body: some View {
-        GeometryReader { box in
-            Image("signal-contour").resizable().foregroundStyle(Color.black)
-                .frame(width: box.size.height * 3, height: box.size.height)
-                .frame(width: box.size.width, alignment: .trailing)
-        }.clipped().allowsHitTesting(false).accessibilityHidden(true)
+        // Clipping an oversized Image still expands the button's accessibility
+        // frame. Paint the trailing slice inside the actual control instead.
+        Canvas { context, size in
+            var contour = context.resolve(Image("signal-contour"))
+            contour.shading = .color(.black)
+            let width = size.height * 3
+            context.clip(to: Path(CGRect(origin: .zero, size: size)))
+            context.draw(contour, in: CGRect(x: size.width - width, y: 0, width: width, height: size.height))
+        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -203,6 +207,8 @@ struct DesktopWorkbenchView: View {
                             .background(Color.black.offset(x: 2, y: 2))
                         if !compact { Text("CLASHNEXT").font(InstrumentPalette.saira(12, weight: 800)).tracking(0.48) }
                     }.padding(.vertical, 8)
+                        .frame(minWidth: 44, maxWidth: compact ? nil : .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain).keyboardShortcut("o", modifiers: .command)
                     .disabled(!store.canImportProfile).accessibilityIdentifier("header-open-profile-button").accessibilityLabel("打开配置")
                 let firstEnhancement = pages.first { [.modules, .rewrite, .scripts, .mitm].contains($0) }

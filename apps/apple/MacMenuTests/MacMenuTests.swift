@@ -112,6 +112,9 @@ final class MacMenuTests: XCTestCase {
                 for edge in [left, right] {
                     XCTAssertTrue(edge.exists && !edge.frame.isEmpty && frame.contains(edge.frame), edge.debugDescription)
                 }
+                let rail = window.scrollViews["主导航"].firstMatch
+                XCTAssertTrue(rail.frame.contains(left.frame), "\(left.frame) outside navigation \(rail.frame)")
+                XCTAssertGreaterThanOrEqual(left.frame.width, 44)
                 print("Workbench \(theme) / \(name): \(frame), navigation and appearance controls in bounds")
             }
             let windowState = window.staticTexts["connection-state"].firstMatch
