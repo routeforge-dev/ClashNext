@@ -40,6 +40,7 @@ struct Day {
     from_unix_ms: u64,
     total: TrafficAmount,
     hourly: [TrafficAmount; 24],
+    observed_hours: u32,
     routes: BTreeMap<Arc<Route>, TrafficAmount>,
     other: TrafficAmount,
 }
@@ -98,8 +99,10 @@ impl Window {
         if second == self.second { return; }
         let local = Local.timestamp_opt(second as i64, 0).single().unwrap_or_else(Local::now);
         self.second = second;
-        self.hour = local.hour() as usize;
+        let hour = local.hour() as usize;
         let date = local.date_naive();
+        if hour == self.hour && date == self.date { return; }
+        self.hour = hour;
         if date != self.date {
             // Use calendar dates rather than 24-hour durations across DST boundaries.
             self.date = date;
@@ -107,6 +110,12 @@ impl Window {
             self.days.retain(|d, _| (0..7).contains(&date.signed_duration_since(*d).num_days()));
             self.days.entry(date).or_insert_with(|| Day { from_unix_ms: now, ..Day::default() });
         }
+        // Time can jump over hours during suspension, a restart or a clock change.
+        // Only an actual observation establishes a zero; never interpolate the gap.
+        let day = self.days.get_mut(&date).expect("current date");
+        let bit = 1 << hour;
+        self.dirty |= day.observed_hours & bit == 0;
+        day.observed_hours |= bit;
     }
 
     fn record(&mut self, now: u64, route: &Arc<Route>, up: u64, down: u64) {
@@ -121,7 +130,7 @@ impl Window {
             persisted: false,
             date: self.date.to_string(), from_unix_ms: day.from_unix_ms,
             uploaded: day.total.uploaded, downloaded: day.total.downloaded,
-            hourly: day.hourly, routes: day.breakdown(),
+            hourly: day.hourly, observed_hours: Some(day.observed_hours), routes: day.breakdown(),
             days: self.days.iter().map(|(date, data)| TrafficDay {
                 date: date.to_string(), uploaded: data.total.uploaded, downloaded: data.total.downloaded,
             }).collect(),
@@ -223,7 +232,10 @@ impl Window {
             let today = self.days.get_mut(&last).expect("current date");
             today.from_unix_ms = today.from_unix_ms.min(saved.from_unix_ms);
             add(&mut today.total, totals.uploaded, totals.downloaded);
-            for (current, previous) in today.hourly.iter_mut().zip(saved.hourly) {
+            today.observed_hours |= saved.observed_hours.unwrap_or(0) & 0x00ff_ffff;
+            for (hour, (current, previous)) in today.hourly.iter_mut().zip(saved.hourly).enumerate() {
+                // A legacy checkpoint proves only the buckets that contain bytes.
+                if previous != TrafficAmount::default() { today.observed_hours |= 1 << hour; }
                 add(current, previous.uploaded, previous.downloaded);
             }
             for r in saved.routes {
@@ -265,7 +277,14 @@ impl Ledger {
     }
 
     pub fn checkpoint(&self) {
-        if self.store.try_lock().is_some_and(|slot| slot.is_some()) && self.window.lock().dirty {
+        // Tick even when idle or unbound. A new observed hour dirties the file
+        // once, not on every one-second sample. Do not wait on a writer here.
+        let dirty = {
+            let mut window = self.window.lock();
+            window.advance(crate::telemetry::now_unix_ms());
+            window.dirty
+        };
+        if dirty && self.store.try_lock().is_some_and(|slot| slot.is_some()) {
             self.snapshot();
         }
     }
@@ -324,6 +343,33 @@ mod tests {
         let last = w.snapshot();
         assert_eq!(last.days.iter().map(|day| day.date.as_str()).collect::<Vec<_>>(), ["2026-01-02", "2026-01-08"]);
         assert!(last.routes.is_empty());
+    }
+
+    #[test]
+    fn idle_hours_survive_restart_but_gaps_are_not_zeros() {
+        let mut first = Window::new(at(1, 7));
+        first.record(at(1, 8), &Arc::default(), 17, 9);
+        first.dirty = false;
+        first.advance(at(1, 9));
+        assert!(first.dirty);
+        let mut saved = serde_json::to_value(first.snapshot()).unwrap();
+        let mut restarted = Window::new(at(1, 15));
+        restarted.restore(serde_json::from_value(saved.clone()).unwrap()).unwrap();
+        let sample = restarted.snapshot();
+        assert_eq!(sample.observed_hours, Some((1 << 7) | (1 << 8) | (1 << 9) | (1 << 15)));
+        assert_eq!(sample.from_unix_ms, at(1, 7));
+        assert_eq!(sample.hourly[8].uploaded, 17);
+        restarted.advance(at(1, 12));
+        assert_eq!(restarted.snapshot().observed_hours, Some(sample.observed_hours.unwrap() | (1 << 12)));
+        restarted.advance(at(2, 0));
+        assert_eq!(restarted.snapshot().observed_hours, Some(1));
+        assert_eq!(restarted.snapshot().days[0].downloaded, 9);
+
+        saved.as_object_mut().unwrap().remove("observed_hours");
+        let mut legacy = Window::new(at(1, 23));
+        legacy.restore(serde_json::from_value(saved).unwrap()).unwrap();
+        assert_eq!(legacy.snapshot().observed_hours, Some((1 << 8) | (1 << 23)));
+        assert_eq!(legacy.snapshot().downloaded, 9);
     }
 
     #[test]
