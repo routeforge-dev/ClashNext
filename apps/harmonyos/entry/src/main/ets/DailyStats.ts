@@ -138,9 +138,65 @@ export function clock(ms: number): string {
   return new Date(ms).toTimeString().slice(0, 8);
 }
 
-export function localDate(ms: number): string {
-  const d = new Date(ms);
+function calendarDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function localDate(ms: number): string {
+  return calendarDate(new Date(ms));
+}
+
+function endpoint(ms: number, date: string): Date | undefined {
+  if (!Number.isSafeInteger(ms) || ms <= 0) return undefined;
+  const instant = new Date(ms);
+  return calendarDate(instant) === date ? instant : undefined;
+}
+
+// A snapshot has one local calendar and one window for all of its breakdowns.
+export class DailyWindow {
+  daily: DailyTraffic;
+  label: string;
+  lastHour: number = -1;
+  total?: number;
+  private covered: number = 0;
+
+  constructor(daily: DailyTraffic, sampled: number) {
+    this.daily = daily;
+    const first = endpoint(daily.from_unix_ms, daily.date);
+    const last = sampled < daily.from_unix_ms ? undefined : endpoint(sampled, daily.date);
+    const notice = daily.persisted === false ? ' │ 最新统计未保存' : '';
+    this.label = `${daily.date} ${first?.toTimeString().slice(0, 8) ?? '未采样'}–${last?.toTimeString().slice(0, 8) ?? '未采样'}${notice}`;
+    if (last) this.lastHour = last.getHours();
+    if (first && last) {
+      if (first.getTimezoneOffset() === last.getTimezoneOffset()) {
+        this.covered = (1 << (this.lastHour + 1)) - (1 << first.getHours());
+      } else {
+        // Advance in elapsed milliseconds, not setHours: a skipped hour is
+        // absent, and both occurrences of a repeated hour share one bit.
+        this.covered = 1 << this.lastHour;
+        while (first.getTime() < sampled) {
+          this.covered |= 1 << first.getHours();
+          const remaining = (60 - first.getMinutes()) * 60000 - first.getSeconds() * 1000 - first.getMilliseconds();
+          first.setTime(first.getTime() + remaining);
+        }
+      }
+    }
+    const bytes = byteTotal(daily);
+    if (bytes > 0 || this.covered) this.total = bytes;
+  }
+
+  dayCovered(day: Day): boolean {
+    return day.date !== this.daily.date || this.total !== undefined || byteTotal(day) > 0;
+  }
+
+  daySpoken(day: Day): string {
+    return `${day.date}，${this.dayCovered(day) ? spokenBytes(day, byteTotal(day)) : '未采样'}`;
+  }
+
+  hour(index: number, bytes: number): string {
+    if (bytes > 0 || (this.covered & (1 << index)) !== 0) return '已采样';
+    return this.lastHour >= 0 && index > this.lastHour ? '未到' : '未采样';
+  }
 }
 
 const TRAFFIC_UNITS: string[] = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
@@ -207,7 +263,7 @@ export class Ring {
   }
 
   legend(): string {
-    if (this.total === undefined) return `${this.title} / 未采样`;
+    if (this.total === undefined) return `${this.window || this.title} / 未采样`;
     const unit = this.queries ? '次' : 'B';
     return `${this.window} │ 分母 ${this.total} ${unit} │ ${this.basis}`;
   }
@@ -294,11 +350,12 @@ export function mapColor(code: string, state: string): string {
   return state === '已核验' ? regionColor(code) : 'slate';
 }
 
-export function trafficRing(kind: string, daily?: DailyTraffic, sampled: number = 0): Ring {
+export function trafficRing(kind: string, window?: DailyWindow): Ring {
   const title = kind === 'exit' ? '实测出口' : kind === 'node' ? '实际节点' : '流量';
-  if (!daily) return new Ring(title);
-  const total = byteTotal(daily);
-  const ring = new Ring(title, total, `${daily.date} ${clock(daily.from_unix_ms)}–${clock(sampled)}`);
+  if (!window) return new Ring(title);
+  const daily = window.daily;
+  const total = window.total;
+  const ring = new Ring(title, total, window.label);
   if (kind === 'exit') ring.basis += '；没有实测地区的流量计入出口未确认';
   if (!total) return ring;
   const grouped = new Map<string, number>();
@@ -321,34 +378,84 @@ export function trafficRing(kind: string, daily?: DailyTraffic, sampled: number 
   return ring;
 }
 
-export interface Bar { label: string; value: number; detail: string; current: boolean; covered: boolean }
+function spokenBytes(pair: BytePair, value: number): string {
+  return `合计 ${bytesLabel(value)}，上传 ${bytesLabel(pair.uploaded)}，下载 ${bytesLabel(pair.downloaded)}`;
+}
+
+export class Bar {
+  key: string;
+  label: string;
+  title: string;
+  value: number;
+  pair: BytePair;
+  current: boolean;
+  state: string;
+
+  constructor(scope: string, title: string, label: string, pair: BytePair, value: number, current: boolean, state: string) {
+    this.key = `${scope}:${title}`;
+    this.title = title;
+    this.label = label;
+    this.pair = pair;
+    this.value = value;
+    this.current = current;
+    this.state = state;
+  }
+
+  get covered(): boolean { return this.state === '已采样'; }
+
+  get detail(): string {
+    return this.covered ? `${bytesLabel(this.value)} │ ${byteSummary(this.pair)}` : this.state;
+  }
+
+  spoken(selected: boolean): string {
+    const reading = this.covered ? spokenBytes(this.pair, this.value) : this.state;
+    return `${this.title}${this.current ? '，快照所在时段' : ''}，${reading}${selected && this.covered ? '，已选中' : ''}`;
+  }
+}
+
 export class TrafficChart {
   bars: Bar[] = [];
   peak: number = 0;
   caption: string = '';
+  week: boolean;
+  scope: string;
+  initialIndex: number = 0;
 
-  constructor(daily: DailyTraffic, sampled: number, week: boolean) {
+  constructor(window: DailyWindow, week: boolean) {
+    const daily = window.daily;
+    this.week = week;
+    this.scope = `${daily.date}:${week ? 'day' : 'hour'}`;
     let sum = 0;
-    const from = new Date(daily.from_unix_ms).getHours();
-    const now = new Date(sampled).getHours();
+    let recorded = 0;
     const rows = week ? daily.days : daily.hourly;
     let peakAt = '';
     for (let i = 0; i < rows.length; i++) {
       const pair = rows[i];
       const value = byteTotal(pair);
       const label = week ? daily.days[i].date.slice(5) : String(i).padStart(2, '0');
-      const covered = week || (i >= from && i <= now) || value > 0;
-      const detail = covered ? `${bytesLabel(value)} │ ${byteSummary(pair)}` : i > now ? '还没到' : '未采样';
-      this.bars.push({ label: label, detail: detail, covered: covered, value: value,
-        current: week ? daily.days[i].date === daily.date : i === now });
+      const title = week ? daily.days[i].date : `${label} 时`;
+      const current = week ? title === daily.date : i === window.lastHour;
+      // Historical day records are explicit measurements, never seven padded slots.
+      const state = week ? (window.dayCovered(daily.days[i]) ? '已采样' : '未采样') : window.hour(i, value);
+      const bar = new Bar(this.scope, title, label, pair, value, current, state);
+      this.bars.push(bar);
+      if (current) this.initialIndex = Math.max(0, i - 2);
+      if (!bar.covered) continue;
+      recorded++;
       sum += value;
       if (value > this.peak) {
         this.peak = value;
-        peakAt = label;
+        peakAt = title;
       }
     }
-    if (week) this.caption = rows.length ? `已有 ${rows.length} 天 │ 合计 ${bytesLabel(sum)}` : '未采样';
-    else this.caption = this.peak ? `最高 ${peakAt} 时 │ ${bytesLabel(this.peak)}` : '覆盖时段内暂无流量';
+    if (!recorded) this.caption = '未采样';
+    else if (week) this.caption = `已记录 ${recorded} 天 │ 合计 ${bytesLabel(sum)}`;
+    else this.caption = this.peak ? `最高 ${peakAt} │ ${bytesLabel(this.peak)}` : '统计时段内暂无流量';
+  }
+
+  selection(key: string): Bar | null {
+    if (!key) return null;
+    return this.bars.find((bar: Bar): boolean => bar.key === key && bar.covered) ?? null;
   }
 }
 
