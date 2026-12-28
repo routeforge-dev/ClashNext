@@ -52,11 +52,28 @@ impl NodeFilter {
     fn matches(self, node: &RuntimeNodeSnapshotV2, now: u64) -> bool {
         match self {
             Self::All => true,
-            Self::Timeout => node.last_error.as_deref() == Some("timed_out"),
+            Self::Timeout => timed_out(node),
             Self::Mismatch => mismatch(node, now) == Some(true),
             Self::Unverified => Exit::of(node, now).country().is_none(),
         }
     }
+}
+
+fn timed_out(node: &RuntimeNodeSnapshotV2) -> bool {
+    node.last_error.as_deref() == Some("timed_out")
+}
+
+fn matches_search(node: &RuntimeNodeSnapshotV2, query: &str, now: u64) -> bool {
+    if query.is_empty() || node.name.to_lowercase().contains(query) || node.protocol.contains(query) { return true; }
+    let label = series::protocol_label(&node.protocol);
+    (!label.is_ascii() && label.to_lowercase().contains(query))
+        || (query.len() == 2 && claim(node).is_some_and(|code| code.eq_ignore_ascii_case(query)))
+        || Exit::of(node, now).country().is_some_and(|code| code.eq_ignore_ascii_case(query) || region(&code).contains(query))
+}
+
+fn latency_order(node: &RuntimeNodeSnapshotV2) -> (bool, u64) {
+    let reading = node.probe_rtt_ms.filter(|_| !timed_out(node));
+    (reading.is_none(), reading.unwrap_or_default())
 }
 
 fn cell<'a>(node: &'a RuntimeNodeSnapshotV2, selected: bool, view: NodeView, now: u64) -> Element<'a, Message> {
@@ -110,16 +127,15 @@ impl Dashboard {
         };
         let views = row![tab("列表", NodeView::List, Page::Rules), tab("方格", NodeView::Grid, Page::Status),
             tab("出口地图", NodeView::Map, Page::Dns)].spacing(4);
-        let search = row![input("节点名称、地区或协议", &self.search).on_input(Message::Search),
+        let search = row![input("搜索节点名、地区或协议", &self.search).on_input(Message::Search),
+            action("延迟排序", Tone::Range(self.sort), Some(Message::Sort)),
             action("测速", Tone::Panel, jump(Page::Speed))].spacing(6).align_y(Center).width(Length::Fill);
-        let controls: Element<'_, Message> = if self.main_width() <= 580.0 {
+        let controls: Element<'_, Message> = if self.main_width() <= 640.0 {
             column![views, search].spacing(8).into()
         } else { row![views, search].spacing(12).align_y(Center).into() };
-        let query = self.search.to_lowercase();
+        let query = self.search.trim().to_lowercase();
         let now = self.sample.sampled_unix_ms;
-        let visible = |node: &RuntimeNodeSnapshotV2| self.node_filter.matches(node, now) && (query.is_empty()
-            || node.name.to_lowercase().contains(&query) || node.protocol.to_lowercase().contains(&query)
-            || Exit::of(node, now).country().is_some_and(|code| code.eq_ignore_ascii_case(&query) || region(&code).contains(&query)));
+        let visible = |node: &RuntimeNodeSnapshotV2| self.node_filter.matches(node, now) && matches_search(node, &query, now);
         let counts = self.exit_counts();
         let total = self.sample.nodes.len();
         let timeouts = self.sample.nodes.values().filter(|node| NodeFilter::Timeout.matches(node, now)).count();
@@ -133,9 +149,15 @@ impl Dashboard {
         let test = if self.can_probe_node() && !self.sample.nodes.is_empty() { Some(Message::Probe(None)) } else { None };
         filters = filters.push(action("测试全部", Tone::Panel, test));
         let map = self.node_view == NodeView::Map;
-        let mut nodes = self.sample.nodes.values().filter(|node| !map || mismatch(node, now) == Some(true))
-            .chain(self.sample.nodes.values().take(if map { usize::MAX } else { 0 }).filter(|node| mismatch(node, now) != Some(true)))
-            .filter(|node| visible(node)).peekable();
+        let mut matches = self.sample.nodes.values().filter(|node| visible(node));
+        // Stream normal name order. In map view evaluate each conflict just
+        // once and keep the snapshot order within equal priority and RTT.
+        let mut ordered = Vec::new();
+        if self.sort || map {
+            ordered.extend(matches.by_ref().map(|node| (map && mismatch(node, now) == Some(true), node)));
+            ordered.sort_by_key(|&(fault, node)| (!fault, self.sort.then(|| latency_order(node))));
+        }
+        let mut nodes = ordered.into_iter().map(|(_, node)| node).chain(matches).peekable();
         let legend = match self.node_view {
             NodeView::Grid => "顶条表示名称中的标称地区，斜纹表示标称不明。",
             NodeView::Map => "顶条和底色表示 24 小时内的实测地区，斜纹表示地区未确认。",
@@ -150,15 +172,14 @@ impl Dashboard {
             "暂无同时具备明确标称地区和有效实测地区的节点。"
         } else { "没有符合条件的节点。" })); };
         let selected = self.selected_node.as_ref().and_then(|name| self.sample.nodes.get(name))
-            .filter(|node| visible(node))
-            .unwrap_or(first);
+            .filter(|node| visible(node)).unwrap_or(first);
         let width = self.main_width() - if self.wide() { 360.0 } else { 40.0 };
         let columns = if self.node_view == NodeView::List { 1 } else { (width / 142.0).floor().max(1.0) as usize };
         let mut grid = column![].spacing(12);
         let mut line = row![].spacing(12);
         let mut col = 0;
         for node in nodes {
-            line = line.push(cell(node, node.name == selected.name, self.node_view, self.sample.sampled_unix_ms));
+            line = line.push(cell(node, node.name == selected.name, self.node_view, now));
             col += 1;
             if col == columns { grid = grid.push(line); line = row![].spacing(12); col = 0; }
         }
@@ -192,5 +213,40 @@ impl Dashboard {
                 scrollable(panel(readout)).width(300).height(height).id(scrollable::Id::new("node-reader"))].spacing(16));
         } else { page = page.push(grid).push(panel(readout)); }
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, ms: Option<u64>) -> RuntimeNodeSnapshotV2 {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "protocol":"socks5", "udp":true, "healthy":true,
+            "active_connections":0, "success_count":0, "failure_count":0, "probe_rtt_ms":ms
+        })).unwrap()
+    }
+
+    #[test]
+    fn sort_places_real_zero_first_and_never_reuses_a_timed_out_measurement() {
+        let mut expired = node("旧读数", Some(1));
+        expired.last_error = Some("timed_out".into());
+        let mut rows = [node("缺测", None), node("甲", Some(20)), expired, node("零", Some(0)), node("乙", Some(20))];
+        rows.sort_by_key(latency_order);
+        assert_eq!(rows.each_ref().map(|n| n.name.as_str()), ["零", "甲", "乙", "缺测", "旧读数"]);
+    }
+
+    #[test]
+    fn region_search_distinguishes_declared_and_expired_exit_evidence() {
+        let mut relay = node("新加坡 01", None);
+        relay.exit_observation = Some(serde_json::from_value(serde_json::json!({
+            "exit_ip":"192.0.2.10", "country_code":"JP", "observed_unix_ms":7
+        })).unwrap());
+        assert!(matches_search(&relay, "sg", 6));
+        assert!(!matches_search(&relay, "jp", 6));
+        assert!(matches_search(&relay, "日本", 7));
+        assert!(!matches_search(&relay, "jp", 86_400_007));
+        relay.name = "新加坡 / 香港".into();
+        assert!(!matches_search(&relay, "sg", 7));
     }
 }

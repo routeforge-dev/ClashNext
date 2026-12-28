@@ -252,6 +252,25 @@ def exercise(binary, out, theme):
             subprocess.run(['xdotool', 'key', 'Return'], check=True)
             node_view('node-grid-return', 216, lambda p: 400 < min(p[4], p[5], p[7]) < 1000)
             print(f'{theme}: node grid, map and list switched with intact icons, labels and keyboard return', flush=True)
+            # Keep the real window at the minimum supported size. A padded,
+            # mixed-case code matches the one unambiguous declared location.
+            subprocess.run(['xdotool', 'windowsize', '--sync', window, '720', '520'], check=True, timeout=5)
+            capture(window, out, theme, 'node-minimum', lambda p: min(p[4], p[5], p[7]) > 400,
+                    ready=lambda im: im.size == (720, 520))
+            def click_at(x, y):
+                subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1',
+                                'mousemove', '--window', window, '125', '50'], check=True, timeout=4)
+            click_at(575, 162)
+            signal = 'e5df19' if theme == 'light' else 'd6d119'
+            def sorted_view(im):
+                return pixels(im, (530, 145, 615, 179), signal, 3) > 800
+            capture(window, out, theme, 'node-sorted', lambda p: min(p[4], p[5], p[7]) > 400, ready=sorted_view)
+            click_at(255, 162)
+            subprocess.run(['xdotool', 'type', '--delay', '25', '  jP  '], check=True, timeout=4)
+            capture(window, out, theme, 'node-filtered', lambda p: p[5] > 400 and p[4] < 100, ready=sorted_view)
+            subprocess.run(['xdotool', 'key', 'ctrl+a', 'BackSpace'], check=True, timeout=4)
+            capture(window, out, theme, 'node-cleared', lambda p: min(p[4], p[5], p[7]) > 400, ready=sorted_view)
+            print(f'{theme}: 720x520 sorted grid, declared JP search and clear passed', flush=True)
         finally:
             app.terminate()
             app.wait(timeout=5)
