@@ -126,7 +126,9 @@ def exercise_bars(window, out, theme, image):
     for _ in range(32):
         subprocess.run(['xdotool', 'key', 'Tab'], check=True)
         time.sleep(.08)
-        if frame().getpixel((x - 1, 415)) == ink:
+        focus = frame()
+        if all(focus.getpixel((x - 1, y)) == ink for y in (365, 415, 455)):
+            focus.save(out / f'week-focus-{theme}.png')
             break
     else:
         raise AssertionError(f'{theme}: week bar not reachable by keyboard')
