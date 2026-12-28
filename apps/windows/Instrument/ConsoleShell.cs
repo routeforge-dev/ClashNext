@@ -54,6 +54,18 @@ public sealed partial class MainWindow
 
     private void BuildConsole()
     {
+        // Focus and automation bring requests bubble asynchronously. A visible
+        // button can still belong to a page that has since been collapsed.
+        PageBody.BringIntoViewRequested += (_, request) =>
+        {
+            for (DependencyObject target = request.TargetElement; target != null && target != PageBody;
+                 target = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(target))
+            {
+                if (target is not UIElement { Visibility: Visibility.Collapsed }) continue;
+                request.Handled = true;
+                break;
+            }
+        };
         Notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Notice.Visibility = Show(Notice.Text.Length != 0));
         foreach (var (id, title, english, _) in Pages)
         {
@@ -350,11 +362,13 @@ public sealed partial class MainWindow
             case "rewrite": ScrollTo(RewriteState); break;
             case "modules": ScrollTo(LocalModules); break;
             default:
-                // Flush the outgoing control's pending BringIntoView against
-                // the new extent before setting an absolute offset. An origin
-                // request alone can be coalesced with the old control's scroll.
-                PageRegion.UpdateLayout();
-                Scroller.ChangeView(null, 0, null, true);
+                // Use the same layout queue as the outgoing focus scroll. A
+                // synchronous ChangeView(0) is a no-op if the old request has
+                // been accepted but the viewport still reports offset zero.
+                PageBody.StartBringIntoView(new BringIntoViewOptions {
+                    TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1),
+                    VerticalAlignmentRatio = 0, AnimationDesired = false
+                });
                 break;
         }
     }
