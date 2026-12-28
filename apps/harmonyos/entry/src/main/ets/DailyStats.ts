@@ -7,6 +7,7 @@ export interface RouteBytes extends BytePair {
 }
 export interface DailyTraffic extends Day {
   from_unix_ms: number; hourly: BytePair[]; days: Day[]; routes: RouteBytes[]; persisted?: boolean;
+  observed_hours?: number;
 }
 export function historyNotice(bound: boolean, daily?: DailyTraffic): string {
   if (!bound) return '流量历史不可用，仅统计本次会话。';
@@ -167,7 +168,9 @@ export class DailyWindow {
     const notice = daily.persisted === false ? ' │ 最新统计未保存' : '';
     this.label = `${daily.date} ${first?.toTimeString().slice(0, 8) ?? '未采样'}–${last?.toTimeString().slice(0, 8) ?? '未采样'}${notice}`;
     if (last) this.lastHour = last.getHours();
-    if (first && last) {
+    if (daily.observed_hours !== undefined) {
+      this.covered = daily.observed_hours;
+    } else if (first && last) {
       if (first.getTimezoneOffset() === last.getTimezoneOffset()) {
         this.covered = (1 << (this.lastHour + 1)) - (1 << first.getHours());
       } else {
@@ -401,6 +404,16 @@ export class Bar {
     this.state = state;
   }
 
+  height: number = 0;
+  uploadHeight: number = 0;
+
+  scale(peak: number): void {
+    if (!this.value) return;
+    this.height = Math.max(2, 104 * this.value / peak);
+    this.uploadHeight = !this.pair.uploaded ? 0 : !this.pair.downloaded ? this.height :
+      Math.min(this.height - 1, Math.max(1, this.height * this.pair.uploaded / this.value));
+  }
+
   get covered(): boolean { return this.state === '已采样'; }
 
   get detail(): string {
@@ -448,6 +461,7 @@ export class TrafficChart {
         peakAt = title;
       }
     }
+    for (const bar of this.bars) bar.scale(this.peak);
     if (!recorded) this.caption = '未采样';
     else if (week) this.caption = `已记录 ${recorded} 天 │ 合计 ${bytesLabel(sum)}`;
     else this.caption = this.peak ? `最高 ${peakAt} │ ${bytesLabel(this.peak)}` : '统计时段内暂无流量';

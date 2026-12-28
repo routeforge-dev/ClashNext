@@ -78,7 +78,7 @@ internal data class DayVolume(val date: LocalDate, val bytes: Volume)
 internal enum class Observation { Sampled, Missing, Future }
 
 private val sampleTime = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
-internal class DailyWindow(date: LocalDate, from: Long?, until: Long?, zone: ZoneId) {
+internal class DailyWindow(date: LocalDate, from: Long?, until: Long?, zone: ZoneId, observed: Int?) {
     val label: String
     val current: Int?
     private val covered: Int
@@ -90,8 +90,8 @@ internal class DailyWindow(date: LocalDate, from: Long?, until: Long?, zone: Zon
         current = last?.hour
         label = "今日 $date ${first?.format(sampleTime) ?: "未采样"}–${last?.format(sampleTime) ?: "未采样"}"
         // Split at actual offset transitions. A skipped civil hour is absent; a repeated one shares a bucket.
-        var mask = 0
-        if (first != null && last != null) {
+        var mask = observed ?: 0
+        if (observed == null && first != null && last != null) {
             fun include(start: Int, end: Int) { mask = mask or ((2 shl end) - (1 shl start)) }
             if (first.offset == last.offset) include(first.hour, last.hour)
             else {
@@ -170,7 +170,8 @@ internal class DailyTraffic private constructor(
                 add(exits, code?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } })
             }
             if (remaining != 0L) return null
-            return DailyTraffic(date, DailyWindow(date, from, until, zone), row.opt("persisted") != false,
+            val observed = row.countValue("observed_hours")?.toInt()
+            return DailyTraffic(date, DailyWindow(date, from, until, zone, observed), row.opt("persisted") != false,
                 amount, hourly, days,
                 policies.map { (label, n) -> Share(label ?: "其他策略", n, policySeries(label)) }.sortedByDescending { it.value },
                 nodes.map { (label, n) -> Share(label ?: "节点未确认", n, if (label == "DIRECT") Series.Sand else regionSeries(nominalRegion(label))) }.sortedByDescending { it.value },

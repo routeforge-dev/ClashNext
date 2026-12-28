@@ -212,6 +212,17 @@ test('hourly coverage, selection and spoken readings distinguish zero, missing a
     assert.equal(hours.bars[i].spoken(false), reading);
     assert.equal(hours.selection(hours.bars[i].key), null);
   }
+  const resumed = new TrafficChart(new DailyWindow({ ...dailyCounters, observed_hours: (1 << 8) | (1 << 10) }, sampledAt), false);
+  assert.equal(resumed.bars[9].spoken(false), '09 时，未采样');
+  assert.equal(resumed.selection(hours.bars[9].key), null);
+  assert.equal(resumed.selection(hours.bars[8].key).value, 20);
+  assert.equal(resumed.bars[8].uploadHeight, resumed.bars[8].height);
+  assert.equal(resumed.bars[10].uploadHeight, 0);
+  const skewed = new TrafficChart(new DailyWindow({ ...dailyCounters,
+    days: [{ date: dailyCounters.date, uploaded: 1, downloaded: 999 }] }, sampledAt), true);
+  assert.equal(skewed.bars[0].uploadHeight, 1);
+  assert.equal(skewed.bars[0].height, 104);
+  assert.match(skewed.bars[0].spoken(true), /上传 1 B，下载 999 B/);
   const zero = hours.selection(hours.bars[9].key);
   assert.equal(zero.detail, '0 B │ ↑ 0 B　↓ 0 B');
   assert.equal(zero.spoken(true), '09 时，合计 0 B，上传 0 B，下载 0 B，已选中');

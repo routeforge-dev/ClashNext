@@ -24,8 +24,8 @@ struct DailyWindow {
         lastHour = last?.hour
         let notice = daily.persisted == false ? " │ 最新统计未保存" : ""
         label = "\(daily.date)  \(first?.text ?? "未采样")–\(last?.text ?? "未采样")\(notice)"
-        var mask: UInt32 = 0
-        if let first, let last {
+        var mask = daily.observed_hours ?? 0
+        if daily.observed_hours == nil, let first, let last {
             if zone.secondsFromGMT(for: start) == zone.secondsFromGMT(for: end) {
                 for hour in first.hour..<(last.hour + 1) { mask |= 1 << hour }
             } else {
@@ -166,12 +166,14 @@ struct DailyBars: View {
                     } else {
                         palette.recessed
                         if value.bytes > 0 {
-                            let height = max(2, 112 * CGFloat(value.bytes / peak))
+                            let height = max(2, 108 * CGFloat(value.bytes / peak))
+                            let up = value.uploaded == 0 ? 0 : value.downloaded == 0 ? height :
+                                min(height - 1, max(1, height * CGFloat(Double(value.uploaded) / value.bytes)))
                             VStack(spacing: 0) {
-                                palette.series("steel").frame(height: height * CGFloat(Double(value.uploaded) / value.bytes))
-                                palette.series("teal").frame(height: height * CGFloat(Double(value.downloaded) / value.bytes))
-                            }
-                        } else { palette.inkSecondary.frame(height: 2) }
+                                palette.series("steel").frame(height: up)
+                                palette.series("teal").frame(height: height - up)
+                            }.padding(.bottom, 2)
+                        } else { palette.inkSecondary.frame(height: 3).padding(.bottom, 2) }
                     }
                 }
                 .frame(height: 112)

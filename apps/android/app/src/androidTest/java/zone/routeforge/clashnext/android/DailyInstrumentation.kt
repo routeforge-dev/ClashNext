@@ -32,6 +32,12 @@ internal fun exerciseDayBoundaries(snapshot: JSONObject, daily: JSONObject) {
     check(spring.at(2) == Observation.Missing && spring.at(3) == Observation.Sampled)
     check(spring.at(4) == Observation.Future && spring.at(8) == Observation.Sampled)
     check(spring.days.isEmpty())
+    daily.put("observed_hours", (1 shl 1) or (1 shl 5))
+    val resumed = sample("2026-03-08", start, "2026-03-08T09:30:00Z")
+    check(resumed.at(1) == Observation.Sampled && resumed.at(5) == Observation.Sampled)
+    check(resumed.at(3) == Observation.Missing && resumed.at(4) == Observation.Missing)
+    check(resumed.at(8) == Observation.Sampled)
+    daily.remove("observed_hours")
     val fall = sample("2026-11-01", "2026-11-01T05:59:59Z", "2026-11-01T06:00:00Z")
     check(fall.at(0) == Observation.Missing && fall.at(1) == Observation.Sampled && fall.at(2) == Observation.Future)
     val rolled = sample("2026-03-08", "2026-03-08T07:00:00.001Z", end)
@@ -71,6 +77,8 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
     fun await(prefix: String, exact: Boolean = false): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 10000
         do {
+            // Recomposition can reuse the window and root IDs when a legend expands.
+            if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
             val root = automation.rootInActiveWindow
             if (root?.packageName == targetContext.packageName) {
                 find(root, prefix, exact)?.let { return it }
@@ -80,16 +88,27 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
         // Only test-owned labels, never the contents of an accessibility tree.
         error("Missing daily chart control: $prefix")
     }
-    fun tap(node: AccessibilityNodeInfo) {
+    fun activate(label: String, exact: Boolean = true, touch: Boolean = false) {
+        // Resolve the bounds after the window transition, not on the first
+        // accessibility event (which can arrive under the launch screen).
+        automation.waitForIdle(200, 3000)
+        val node = await(label, exact)
         val button = generateSequence(node) { it.parent }.first { it.isClickable }
         val bounds = Rect().also(button::getBoundsInScreen)
-        check(button.isEnabled && bounds.width() >= minimum && bounds.height() >= minimum)
-        automation.waitForIdle(150, 3000)
+        check(button.isEnabled && bounds.width() >= minimum && bounds.height() >= minimum) {
+            "Missing daily chart control: $label / target $bounds / minimum $minimum"
+        }
+        if (!touch) {
+            check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                "Missing daily chart control: $label / accessibility click refused"
+            }
+            return
+        }
         val down = SystemClock.uptimeMillis()
         for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
-            try { sendPointerSync(event) } finally { event.recycle() }
+            try { check(automation.injectInputEvent(event, true)) } finally { event.recycle() }
         }
     }
     fun capture(name: String) {
@@ -110,26 +129,30 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
     }
     fun select(label: String, volume: Volume, name: String) {
         val reading = "$label / 合计 ${volume.total} B / 上传 ${volume.up} B / 下载 ${volume.down} B"
-        tap(await(reading))
+        activate(reading, exact = false, touch = true)
         await("已选 $reading")
         val bar = await(reading)
         check(bar.isChecked || bar.isSelected)
         capture(name)
     }
     try {
-        tap(await("流量 / ${byteLabel(day.bytes.total)} / 今日，按字节"))
-        tap(await("流量详情", exact = true))
+        await("流量 / ${byteLabel(day.bytes.total)} / 今日，按字节")
+        check(await("今日策略流量").stateDescription == "已收起")
+        activate("今日策略流量", exact = false)
+        await("${day.window} │ 分母 ${day.bytes.total} B")
+        check(await("今日策略流量").stateDescription == "已展开")
+        activate("流量详情")
         await("关闭流量详情")
         await("每小时 / 最高")
         val hour = day.hourly.indexOfFirst { it.total > 0 }
         select(hour.toString().padStart(2, '0') + " 时", day.hourly[hour], "traffic-hour-large")
-        tap(await("近 7 天", exact = true))
+        activate("近 7 天", touch = true)
         await("每天 / 合计 ${byteLabel(day.days.sumOf { it.bytes.total })} / 已记录 ${day.days.size} 天")
         check(find(automation.rootInActiveWindow, "已选 ") == null)
         select(day.date.toString(), day.days.single { it.date == day.date }.bytes, "traffic-week-large")
-        tap(await("今日", exact = true))
+        activate("今日", touch = true)
         await("每小时 / 最高")
         check(find(automation.rootInActiveWindow, "已选 ") == null)
-        tap(await("关闭流量详情"))
+        activate("关闭流量详情")
     } finally { runOnMainSync { activity.finish() } }
 }

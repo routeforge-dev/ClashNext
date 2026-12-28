@@ -25,6 +25,13 @@ final class ActiveTrafficTests: XCTestCase {
         XCTAssertEqual(window.hour(8, bytes: 0), .missing)
         for hour in 9...11 { XCTAssertEqual(window.hour(hour, bytes: 0), .sampled) }
         XCTAssertEqual(window.hour(12, bytes: 0), .future)
+        var restarted = day
+        restarted.observed_hours = (1 << 9) | (1 << 11)
+        let sparse = DailyWindow(restarted, through: end, zone: zone)
+        XCTAssertEqual(sparse.hour(9, bytes: 0), .sampled)
+        XCTAssertEqual(sparse.hour(10, bytes: 0), .missing)
+        XCTAssertEqual(sparse.hour(10, bytes: 3), .sampled)
+        XCTAssertEqual(sparse.hour(11, bytes: 0), .sampled)
         for invalidEnd in [start - 1, midnight + 86_400_000] {
             let changed = DailyWindow(day, through: invalidEnd, zone: zone)
             XCTAssertEqual(changed.hour(10, bytes: 0), .missing)
