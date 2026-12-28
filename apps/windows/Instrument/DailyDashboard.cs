@@ -247,6 +247,12 @@ public sealed partial class MainWindow
     {
         if (e.NewSize.Width == e.PreviousSize.Width) return;
         bool narrow = e.NewSize.Width < 580;
+        if (narrow != compactPlot)
+        {
+            compactPlot = narrow;
+            PeriodBars.ColumnSpacing = narrow ? 2 : 4;
+            PaintBars();
+        }
         DirectionTrack.Width = narrow ? new GridLength(0) : GridLength.Auto;
         Grid.SetRow(TrafficDirections, narrow ? 1 : 0);
         Grid.SetColumn(TrafficDirections, narrow ? 0 : 2);
@@ -257,6 +263,7 @@ public sealed partial class MainWindow
     {
         if (e.NewSize.Width != e.PreviousSize.Width) LayoutGrid((Grid)sender, Math.Clamp((int)(e.NewSize.Width / 110), 1, 7));
     }
+    private bool compactPlot;
     // Restoring the ledger may prepend records or evict the first day. A
     // selection belongs to the measured date, not the button at its old index.
     private (string Date, int? Hour)? selectedPeriod;
@@ -284,7 +291,7 @@ public sealed partial class MainWindow
             for (int i = 0; i < rows.Count; i++)
             {
                 var stack = new StackPanel { Spacing = 4 };
-                var bar = new Grid { Height = 118 };
+                var bar = new Grid();
                 bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom }); // Download or measured zero
                 bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom }); // Upload
                 bar.Children.Add(new Rectangle { StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 } });
@@ -333,11 +340,15 @@ public sealed partial class MainWindow
         }
         var upload = SeriesBrush("steel");
         var download = SeriesBrush("teal");
+        // Leave the tick labels and the full directional readout above the
+        // two-row command bar, without shrinking the type or removing hours.
+        int plotHeight = compactPlot ? 54 : 118;
         for (int i = 0; i < rows.Count; i++)
         {
             var button = (Button)PeriodBars.Children[i];
             var stack = (StackPanel)button.Content;
             var grid = (Grid)stack.Children[0];
+            grid.Height = plotHeight;
             var down = (Border)grid.Children[0];
             var up = (Border)grid.Children[1];
             var outline = (Rectangle)grid.Children[2];
@@ -355,7 +366,7 @@ public sealed partial class MainWindow
             // a one-pixel minimum without changing the total height of the stack.
             var volume = value.GetValueOrDefault();
             bool both = volume.Up > 0 && volume.Down > 0;
-            double height = blank ? 0 : zero ? 3 : Math.Max(2, (double)(114m * volume.Bytes / max));
+            double height = blank ? 0 : zero ? 3 : Math.Max(2, (double)((plotHeight - 4) * volume.Bytes / max));
             // XAML stores Height at float precision. Subtracting its rounded
             // readback can give an upload-only bar a negative download height.
             double upHeight = volume.Up == 0 ? 0 : !both ? height : Math.Clamp(height * (double)(volume.Up / volume.Bytes), 1, height - 1);

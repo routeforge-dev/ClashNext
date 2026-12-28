@@ -127,6 +127,15 @@ public sealed partial class MainWindow
             PaintDestination(tab);
             tab.HorizontalContentAlignment = HorizontalAlignment.Center;
             tab.Padding = new Thickness(12, 8, 12, 8);
+            // Measure the caption without the active rail's decorative path,
+            // whose intrinsic width must not shift adjacent targets on selection.
+            void SizeTab()
+            {
+                label.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                tab.Width = Math.Max(52, Math.Ceiling(label.DesiredSize.Width) + 28);
+            }
+            tab.Loaded += (_, _) => SizeTab();
+            label.SizeChanged += (_, _) => SizeTab();
             tab.Content = stack;
         }
         GridViewTab.IsChecked = true;
