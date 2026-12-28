@@ -120,6 +120,13 @@ def exercise_bars(window, out, theme, image):
             time.sleep(.08)
         raise AssertionError(f'{theme}: {action}')
 
+    def selected_range(im, week):
+        # The range chip, not the Traffic navigation item or the date label.
+        today = Counter(im.crop((160, 265, 208, 297)).getdata())[signal]
+        days = Counter(im.crop((222, 265, 278, 297)).getdata())[signal]
+        return (days > 400 and today < 10) if week else (today > 400 and days < 10)
+
+    assert selected_range(image, False), f'{theme}: expected Today to be selected'
     hourly = columns(image)
     assert 15 < len(hourly) < 90, f'{theme}: missing two-colour hour or padded hours: {len(hourly)}'
     click(hourly[len(hourly) // 2], 415)
@@ -130,7 +137,7 @@ def exercise_bars(window, out, theme, image):
     def sparse_week(im):
         day = columns(im)
         pitch = (len(hourly) + 4) * 24 / 7
-        return (day and abs(len(day) + 4 - pitch) < 9 and day[0] < 180 and
+        return (day and abs(len(day) + 4 - pitch) < 9 and day[0] < 180 and selected_range(im, True) and
                 day[-1] - day[0] + 1 == len(day) and not selection(im))
 
     week = wait_for(sparse_week, 'week stretched a single day, added data or kept the hour')
@@ -150,7 +157,8 @@ def exercise_bars(window, out, theme, image):
     subprocess.run(['xdotool', 'key', 'Return'], check=True)
     wait_for(selected_reading, 'Enter did not show both day directions').save(out / f'week-selected-{theme}.png')
     click(180, 281)
-    wait_for(lambda im: 15 < len(columns(im)) < 90 and not selection(im), 'stale day selection after returning')
+    wait_for(lambda im: 15 < len(columns(im)) < 90 and selected_range(im, False) and not selection(im),
+             'stale range or day selection after returning')
     print(f'{theme}: traffic bars verified both directions, pointer, keyboard and range reset; '
           f'one measured day {len(columns(week))} px, hour {len(hourly)} px', flush=True)
 
