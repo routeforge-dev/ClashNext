@@ -113,6 +113,24 @@ final class RoutingPresentationTests: XCTestCase {
         XCTAssertEqual(NodeExitCounts([other], at: 7).mismatches, 1)
     }
 
+    func testHomePolicySkipsOnlyTheSyntheticGlobalSelectorInRuleMode() {
+        func display(_ mode: RoutingModeOption?, _ order: [String]) -> String? {
+            let groups = Dictionary(uniqueKeysWithValues: order.map { name in
+                (name, GroupSnapshotV2(name: name, kind: "select", now: "DIRECT", all: ["DIRECT"], url: nil))
+            })
+            return RuntimeSnapshotV2.homePolicyGroup(mode: mode, groups: groups, order: order)?.name
+        }
+        let names = ["GLOBAL", "Office-3", "A", "节点选择"]
+        XCTAssertEqual(display(.rule, names), "节点选择")
+        XCTAssertEqual(display(.global, names), "GLOBAL")
+        XCTAssertEqual(display(.rule, ["GLOBAL", "Office-3", "A"]), "Office-3")
+        XCTAssertEqual(display(.rule, ["GLOBAL", "global"]), "global")
+        XCTAssertNil(display(.rule, ["GLOBAL"]))
+        XCTAssertNil(display(.global, ["节点选择"]))
+        XCTAssertNil(display(.direct, names))
+        XCTAssertNil(display(nil, names))
+    }
+
     func testPolicyAliasesAndRawUTF16Names() {
         let aliases = ["teal": ["流媒体", "Streaming"], "magenta": ["AI 服务", "AI"],
                        "orange": ["漏网之鱼", "Final"], "steel": ["节点选择", "代理", "Proxy", "PROXY", "GLOBAL"],
@@ -173,11 +191,12 @@ final class RoutingPresentationTests: XCTestCase {
         for (color, names) in protocols {
             for name in names { XCTAssertEqual(node("节点", protocolName: name).routingProtocolColor, color, name) }
         }
-        let dns = DNSDistribution(["direct": ["local": 2, "cache": 1], "proxy": ["local": 3]])
+        let dns = DNSDistribution(["direct": ["local": 2, "cache": 1], "proxy": ["local": 3, "fake_ip": 4]])
+        XCTAssertEqual(dns.results.first { $0.label == "Fake-IP" }?.count, 4)
         let local = dns.results.first { $0.id == "local" }
         XCTAssertEqual(local?.color, "steel")
         XCTAssertEqual(local?.count, 5)
-        XCTAssertEqual(dns.total, 6)
+        XCTAssertEqual(dns.total, 10)
         XCTAssertEqual(DNSDistribution([:]).percent(0), "未采样")
     }
 }

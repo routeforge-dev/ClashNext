@@ -13,6 +13,21 @@ enum PortablePolicyPage: String, CaseIterable {
 }
 
 extension RuntimeSnapshotV2 {
+    // GLOBAL is ordered first for global mode even when rules choose the route.
+    static func homePolicyGroup(mode: RoutingModeOption?, groups: [String: GroupSnapshotV2], order: [String]) -> GroupSnapshotV2? {
+        if mode == .global { return groups["GLOBAL"] }
+        guard mode == .rule else { return nil }
+        if let primary = groups["节点选择"] { return primary }
+        for name in order where name != "GLOBAL" {
+            if let group = groups[name] { return group }
+        }
+        return nil
+    }
+
+    var homePolicy: GroupSnapshotV2? {
+        Self.homePolicyGroup(mode: routingMode, groups: groups, order: group_order)
+    }
+
     // A selected member can itself be a group. Stop on cycles rather than
     // inventing a final node from an incomplete snapshot.
     func portableChain(from name: String) -> [String] {
@@ -72,11 +87,12 @@ struct PortablePolicies: View {
             SelectionStatusView(store: store)
             if let snapshot = store.snapshot, !snapshot.groups.isEmpty {
                 let groups = snapshot.orderedGroups
+                let initialGroup = snapshot.homePolicy?.id
                 VStack(spacing: 0) {
                     InstrumentRule()
                     ForEach(groups) { group in
                         PortableGroup(store: store, snapshot: snapshot, group: group,
-                                      initiallyOpen: group.id == groups.first?.id, grid: grid)
+                                      initiallyOpen: group.id == initialGroup, grid: grid)
                         InstrumentRule()
                     }
                 }
@@ -103,7 +119,7 @@ struct PortablePolicies: View {
     private func layoutButton(_ value: Bool, _ title: String) -> some View {
         Button { grid = value } label: {
             Text(title).font(InstrumentType.text(.subheadline).bold()).padding(.horizontal, 14)
-                .frame(minWidth: 56, minHeight: 40)
+                .frame(minWidth: 56, minHeight: 44)
                 .foregroundStyle(grid == value ? InstrumentPalette.onSignal : .white)
                 .background(grid == value ? Color.white : Color.clear, in: Capsule())
         }.buttonStyle(PortablePress()).accessibilityAddTraits(grid == value ? .isSelected : [])

@@ -361,9 +361,23 @@ final class InspectorTests: XCTestCase {
                 predicate: NSPredicate(format: "label == %@", "当前模式 / " + title), object: modeReadout)
             XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
             XCTAssertEqual(savedMode.label, savedLabel)
+            let policy = app.buttons["home-current-policy"].firstMatch
+            XCTAssertTrue(policy.waitForExistence(timeout: 5))
+            let headline = policy.label
+            if mode == "global" {
+                XCTAssertTrue(headline.contains("全局") && headline.contains("GLOBAL"), headline)
+            } else if mode == "direct" {
+                XCTAssertTrue(headline.contains("直连") && headline.contains("DIRECT"), headline)
+                XCTAssertFalse(headline.contains("GLOBAL"), headline)
+            } else {
+                XCTAssertTrue(headline.contains("节点选择") && headline.contains("实际路径以请求为准"), headline)
+                XCTAssertFalse(headline.contains("GLOBAL"), headline)
+            }
         }
 
-        try selectTab("策略", in: app)
+        tapMakingVisible(app.buttons["home-current-policy"].firstMatch, in: app)
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '节点选择，当前 ' AND value == '已展开'")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
         let saveMember = app.buttons["save-group-member"].firstMatch
         XCTAssertTrue(saveMember.waitForExistence(timeout: 10))
         XCTAssertTrue(saveMember.label.contains("当前选择"))
@@ -515,14 +529,23 @@ final class InspectorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(bar.frame.width, 44)
         let time = bar.label
         bar.tap()
-        let selection = app.staticTexts["daily-selection"].firstMatch
+        let selection = app.descendants(matching: .any)["daily-selection"].firstMatch
         XCTAssertTrue(selection.waitForExistence(timeout: 5))
-        XCTAssertTrue(selection.label.hasPrefix(time))
+        XCTAssertTrue(selection.label.hasPrefix(time + "，合计 "))
+        XCTAssertTrue(selection.label.contains("，上传 ") && selection.label.contains("，下载 "))
         capture("Traffic-hours", app: app)
         app.buttons["近 7 天"].firstMatch.tap()
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH '每天 │ 已记录'"), object: summary)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
         XCTAssertFalse(selection.exists)
+        let day = app.buttons["daily-day-0"].firstMatch
+        XCTAssertTrue(day.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertGreaterThanOrEqual(day.frame.width, 44)
+        let date = day.label
+        day.tap()
+        XCTAssertTrue(selection.waitForExistence(timeout: 5))
+        XCTAssertTrue(selection.label.hasPrefix(date + "，合计 "))
+        XCTAssertTrue(selection.label.contains("，上传 ") && selection.label.contains("，下载 "))
         capture("Traffic-week", app: app)
     }
     @MainActor
