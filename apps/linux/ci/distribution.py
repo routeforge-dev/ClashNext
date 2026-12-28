@@ -98,7 +98,8 @@ def exercise_bars(window, out, theme, image):
                 if data[x, 356] == colors[3] and data[x, 415] == colors[0]]
 
     def selection(im):
-        return Counter(im.crop((150, 485, 220, 538)).getdata())[signal] > 150
+        # The current date also has a yellow axis label, above this detail row.
+        return Counter(im.crop((150, 498, 220, 533)).getdata())[signal] > 150
 
     def selected_reading(im):
         # Only the line below the axis, never the daily totals, bars or navigation.
@@ -124,7 +125,15 @@ def exercise_bars(window, out, theme, image):
     click(hourly[len(hourly) // 2], 415)
     wait_for(selected_reading, 'hour click did not display both directions').save(out / f'hour-selected-{theme}.png')
     click(253, 281)
-    week = wait_for(lambda im: len(columns(im)) > 450 and not selection(im), 'week did not clear hour')
+    # One recorded day must occupy one of seven equal slots, not span the row.
+    # Include the four-pixel gutter when deriving the slot pitch from the hour.
+    def sparse_week(im):
+        day = columns(im)
+        pitch = (len(hourly) + 4) * 24 / 7
+        return (day and abs(len(day) + 4 - pitch) < 9 and day[0] < 180 and
+                day[-1] - day[0] + 1 == len(day) and not selection(im))
+
+    week = wait_for(sparse_week, 'week stretched a single day, added data or kept the hour')
     # In this clean history the only day is today. Focus its bar via the keyboard,
     # not by counting tabs through a capability-dependent list of destinations.
     x = columns(week)[0]
@@ -142,7 +151,8 @@ def exercise_bars(window, out, theme, image):
     wait_for(selected_reading, 'Enter did not show both day directions').save(out / f'week-selected-{theme}.png')
     click(180, 281)
     wait_for(lambda im: 15 < len(columns(im)) < 90 and not selection(im), 'stale day selection after returning')
-    print(f'{theme}: traffic bars verified both directions, pointer, keyboard and range reset', flush=True)
+    print(f'{theme}: traffic bars verified both directions, pointer, keyboard and range reset; '
+          f'one measured day {len(columns(week))} px, hour {len(hourly)} px', flush=True)
 
 
 def exercise(binary, out, theme):
