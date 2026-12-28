@@ -951,6 +951,36 @@ def exercise_dns(scope):
     fixture.app('每次查询只按最后结果计一次', scroll=True)
 
 
+def exercise_daily_large_text():
+    adb = fixture.adb
+    previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
+    try:
+        adb('shell', 'wm', 'size', '1080x3120')
+        adb('shell', 'wm', 'density', '480')  # 360 dp with room for the readings below the chart
+        adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
+        result = adb('shell', 'am', 'instrument', '-w', '-r', '-e', 'dailyUi', '1',
+                     fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation')
+        if 'INSTRUMENTATION_RESULT: daily=selected' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
+            raise RuntimeError('Large-text traffic inspector failed: ' + result)
+        for name in ('traffic-hour-large.png', 'traffic-week-large.png'):
+            png = subprocess.check_output(['adb', '-e', 'exec-out', 'run-as', fixture.PACKAGE,
+                                           'cat', 'cache/' + name], timeout=30)
+            (SYSTEM_CONTROLS / name).write_bytes(png)
+            with Image.open(io.BytesIO(png)) as image:
+                colors = image.convert('RGB').getcolors(image.width * image.height)
+                counts = {rgb: count for count, rgb in colors}
+                for color in ('3E7BFA', '1A9A9F', 'E5DF19'):
+                    if counts.get(tuple(bytes.fromhex(color)), 0) < 100:
+                        raise RuntimeError(f'Missing traffic chart color {color} in {name}')
+    finally:
+        if previous == 'null':
+            adb('shell', 'settings', 'delete', 'system', 'font_scale')
+        else:
+            adb('shell', 'settings', 'put', 'system', 'font_scale', previous)
+        adb('shell', 'wm', 'size', '1080x2400')
+        adb('shell', 'wm', 'density', '360')
+
+
 def exercise_traffic_detail():
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and
                  re.fullmatch(r'流量 / [1-9][\d.]* [KMGTPE]?B / 今日，按字节', fixture.label(n)),
@@ -1099,6 +1129,7 @@ def main():
     adb('install', '-r', '-t', 'apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')
     adb('shell', 'pm', 'grant', fixture.PACKAGE, 'android.permission.POST_NOTIFICATIONS')
     exercise_empty_home()
+    exercise_daily_large_text()
     base, rules = fixture.FIXTURE.split('\nrules: ', 1)
     profile = "hosts: {v4.example: '192.0.2.44'}\n" + base + '\nrules:\n' + ''.join(
         f"  - '{rule}'\n" for rule in ast.literal_eval(rules))

@@ -19,10 +19,12 @@ import kotlinx.coroutines.launch
 class FixtureInstrumentation : Instrumentation() {
     private lateinit var payload: ByteArray
     private lateinit var filename: String
+    private var dailyUi = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
-        payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
+        dailyUi = arguments?.getString("dailyUi") == "1"
+        if (!dailyUi) payload = Base64.decode(requireNotNull(arguments?.getString("fixture")), Base64.DEFAULT)
         filename = if (arguments?.getString("candidate") == "1") "instrument-next.yaml" else "inspector-smoke.yaml"
         start()
     }
@@ -524,6 +526,7 @@ class FixtureInstrumentation : Instrumentation() {
             Share("𠮷", 9L, Series.Magenta), Share("其他策略", 7L, Series.Slate)))
         check(bytes.nodes.first().value == 9L && bytes.exits.single { it.unconfirmed }.value == 7L)
         check(bytes.exits.single { !it.unconfirmed }.series == Series.Orange)
+        exerciseDayBoundaries(snapshot, daily)
         daily.put("downloaded", Long.MAX_VALUE)
         check(DailyTraffic.read(snapshot) == null)
         snapshot.put("dns_today", org.json.JSONObject("""{"direct":{"cache":0,"local":3},"proxy":{"fake_ip":2,"cache":1,"failed":1}}"""))
@@ -807,6 +810,10 @@ class FixtureInstrumentation : Instrumentation() {
                         check(readback.getJSONObject("rule_hits").getLong("0") == 2L)
                         val report = diagnostics(Tunnel.state.value)
                         check("private-sentinel" !in report && "MATCH[0]" !in report && "GET" !in report)
+                        if (dailyUi) {
+                            exerciseDailyChart(day)
+                            return
+                        }
                     }
                     change(false)
                     check(current().rows.isEmpty())
@@ -1833,6 +1840,11 @@ class FixtureInstrumentation : Instrumentation() {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         try {
+            if (dailyUi) {
+                exerciseRequestCapture()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("daily", "selected") })
+                return
+            }
             val service = targetContext.packageManager.getServiceInfo(
                 android.content.ComponentName(targetContext, InstrumentVpnService::class.java), 0)
             check(!service.exported && service.permission == android.Manifest.permission.BIND_VPN_SERVICE)
@@ -1970,7 +1982,7 @@ class FixtureInstrumentation : Instrumentation() {
             }
             finish(Activity.RESULT_OK, Bundle().apply { putString("fixture", "published") })
         } catch (e: Exception) {
-            val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt", "SyncInstrumentation.kt") }
+            val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
             })
