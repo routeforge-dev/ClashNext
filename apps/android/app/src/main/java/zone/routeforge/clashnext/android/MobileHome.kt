@@ -263,18 +263,27 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
     CurrentPolicy(vpn, activeProfile, current, openGroups)
 }
 
+// The core prepends GLOBAL even when rules decide the route. Only show a
+// profile group in rule mode, in the same order as the Policies tab.
+internal fun JSONObject.homePolicyGroup(mode: String?): String? {
+    val groups = optJSONObject("groups") ?: return null
+    if (mode == "global") return "GLOBAL".takeIf { groups.has(it) }
+    if (mode != "rule") return null
+    if (groups.has("节点选择")) return "节点选择"
+    val order = optJSONArray("group_order") ?: return null
+    for (index in 0 until order.length()) {
+        val name = order.opt(index) as? String ?: continue
+        if (name != "GLOBAL" && groups.has(name)) return name
+    }
+    return null
+}
+
 @Composable private fun CurrentPolicy(vpn: VpnState, profile: Profile?, mode: String?, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val snapshot = vpn.snapshot?.takeIf { vpn.phase == Phase.Live }
     val groups = snapshot?.optJSONObject("groups")
-    // GLOBAL is also synthesized for rule mode. It is a selector, not evidence of a rule hit.
-    val group = when {
-        profile == null || groups == null -> null
-        mode == "rule" && groups.has("节点选择") -> "节点选择"
-        (mode == "global" || mode == "rule") && groups.has("GLOBAL") -> "GLOBAL"
-        else -> null
-    }
-    val direct = profile != null && mode == "direct"
+    val group = if (profile != null) snapshot?.homePolicyGroup(mode) else null
+    val direct = profile != null && snapshot != null && mode == "direct"
     val chain = remember(group, groups, direct, profile) {
         when {
             profile == null -> listOf("还没有配置")
@@ -295,7 +304,7 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
         }
     }
     val headline = buildAnnotatedString {
-        if (mode == "global" && profile != null) append("全局 › ")
+        if (mode == "global" && group != null) append("全局 › ")
         chain.forEachIndexed { i, part ->
             if (i > 0) withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(" › ") }
             withStyle(SpanStyle(fontWeight = if (i == 0) FontWeight.ExtraBold else FontWeight.Normal)) { append(part) }
@@ -314,7 +323,8 @@ internal enum class PolicySection(val title: String, val icon: MobileIcon) {
         }
         val modeLabel = when {
             vpn.phase == Phase.Offline -> "未运行" + (mode?.let { " │ 下次连接 / ${modeTitle(it)}" } ?: "")
-            group != null && mode == "rule" -> "规则 │ 实际策略由请求匹配的规则决定"
+            mode == "rule" && group != null && group != "节点选择" -> "规则 │ 首个策略组，实际路径以请求为准"
+            mode == "rule" -> "规则 │ 实际路径以请求为准"
             else -> modeTitle(mode)
         }
         Reading("路由模式 / $modeLabel")

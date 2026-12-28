@@ -192,8 +192,8 @@ internal enum class DnsRoute(val key: String, val label: String, val series: Ser
     Proxy("proxy", "代理", Series.Magenta), Direct("direct", "直连", Series.Sand), Tailnet("tailnet", "Tailnet", Series.Mint)
 }
 internal enum class DnsResult(val key: String, val label: String, val series: Series) {
-    Fake("fake_ip", "Fake IP", Series.Magenta), Cache("cache", "缓存", Series.Teal),
-    Local("local", "本地", Series.Steel), Upstream("upstream", "上游", Series.Sand),
+    Fake("fake_ip", "Fake-IP", Series.Magenta), Cache("cache", "缓存", Series.Teal),
+    Upstream("upstream", "上游", Series.Sand), Local("local", "本地", Series.Steel),
     Blocked("blocked", "规则拦截", Series.Slate), Failed("failed", "失败", Series.Orange)
 }
 

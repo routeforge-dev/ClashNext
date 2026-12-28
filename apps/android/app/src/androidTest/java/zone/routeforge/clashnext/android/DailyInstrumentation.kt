@@ -179,7 +179,12 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
         val hour = day.hourly.indexOfFirst { it.total > 0 }
         select(hour.toString().padStart(2, '0') + " 时", day.hourly[hour], "traffic-hour-large")
         activate("近 7 天", touch = true, forward = false)
-        await("每天 / 合计 ${byteLabel(day.days.sumOf { it.bytes.total })} / 已记录 ${day.days.size} 天")
+        await("每天 / 合计 ${byteLabel(day.days.sumOf { it.bytes.total })}", exact = true)
+        val recorded = await("已记录 ${day.days.size} 天", exact = true)
+        val countBounds = Rect().also(recorded::getBoundsInScreen)
+        check(countBounds.width() > countBounds.height() * 2 && countBounds.height() > 0) {
+            "The recorded-day count must fit on one line: $countBounds"
+        }
         check(find(automation.rootInActiveWindow, "已选 ") == null)
         select(day.date.toString(), day.days.single { it.date == day.date }.bytes, "traffic-week-large")
         activate("今日", touch = true, forward = false)

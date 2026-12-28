@@ -186,6 +186,7 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun TrafficBars(daily: DailyTraffic, week: Boolean) {
     val days = daily.days
     val hours = daily.hourly
@@ -197,14 +198,21 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
         if (week) days.maxOf { it.bytes.total } else hours.maxOf { it.total }
     }
     val current = if (week) days.indexOfLast { it.date == daily.date } else daily.sampling.current
-    val summary = when {
-        week -> "每天 / 合计 ${byteLabel(days.sumOf { it.bytes.total })} / 已记录 ${days.size} 天"
-        peak > 0 -> "每小时 / 最高 ${hourLabel(hours.indexOfFirst { it.total == peak })} ${byteLabel(peak)}"
-        hours.indices.any { daily.sampling.observation(it, hours[it]) == Observation.Sampled } -> "每小时 / 统计时段内暂无流量"
-        else -> "每小时 / 未采样"
+    if (week) {
+        // Wrap the entire date count, never the final unit alone at large font scales.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("每天 / 合计 ${byteLabel(days.sumOf { it.bytes.total })}", fontWeight = FontWeight.Bold)
+            Text("已记录 ${days.size} 天", color = TitleInk.Requests.color, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        val summary = when {
+            peak > 0 -> "每小时 / 最高 ${hourLabel(hours.indexOfFirst { it.total == peak })} ${byteLabel(peak)}"
+            hours.indices.any { daily.sampling.observation(it, hours[it]) == Observation.Sampled } -> "每小时 / 统计时段内暂无流量"
+            else -> "每小时 / 未采样"
+        }
+        Text(summary, fontWeight = FontWeight.Bold)
+        Reading("左右滑动查看时段。虚线框为未采样，短横线为未到，实心底线为实测零。")
     }
-    Text(summary, fontWeight = FontWeight.Bold)
-    if (!week) Reading("左右滑动查看时段。虚线框为未采样，短横线为未到，实心底线为实测零。")
     var selected by remember { mutableStateOf<Long?>(null) }
     val count = if (week) days.size else hours.size
     fun slot(i: Int) = if (week) days[i].date.toEpochDay() else i.toLong()
@@ -226,14 +234,16 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
             val title = label(index)
             val amount = value(index)
             val reading = "$title / ${amount.reading()}"
+            val upload = TitleInk.Rules.color
+            val download = TitleInk.Requests.color
             Text(buildAnnotatedString {
                 append("$title / 合计 ")
                 val figure = FigureStyle.copy(fontSize = 15.sp).toSpanStyle()
                 withStyle(figure) { append(byteLabel(amount.total)) }
                 append("\n上传 ")
-                withStyle(figure) { append("${amount.up} B") }
+                withStyle(figure.copy(color = upload)) { append("${amount.up} B") }
                 append("\n下载 ")
-                withStyle(figure) { append("${amount.down} B") }
+                withStyle(figure.copy(color = download)) { append("${amount.down} B") }
             }, Modifier.clearAndSetSemantics { contentDescription = "已选 $reading"; liveRegion = LiveRegionMode.Polite })
         }
     }
@@ -272,10 +282,10 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Spacer(Modifier.size(9.dp).background(steel)); Text("上传 ${byteLabel(bytes.up)}")
+            Spacer(Modifier.size(9.dp).background(steel)); Text("上传 ${byteLabel(bytes.up)}", color = TitleInk.Rules.color)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Spacer(Modifier.size(9.dp).background(teal)); Text("下载 ${byteLabel(bytes.down)}")
+            Spacer(Modifier.size(9.dp).background(teal)); Text("下载 ${byteLabel(bytes.down)}", color = TitleInk.Requests.color)
         }
     }
     Segments(listOf("今日", "近 7 天"), if (week) 1 else 0) { week = it == 1 }
@@ -300,7 +310,7 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
                 Pill("关闭流量详情", small = true, description = "关闭流量详情", onClick = dismiss)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Panel("流量详情", "TRAFFIC") {
+                Panel("流量详情") {
                     Reading(daily.window)
                     if (snapshot.capabilities.trafficHistory) TrafficHistory(daily)
                     else Reading("今日 ${byteLabel(total)} / 上传 ${byteLabel(daily.bytes.up)} / 下载 ${byteLabel(daily.bytes.down)}")

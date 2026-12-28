@@ -79,7 +79,7 @@ internal fun exitSummary(nodes: JSONObject, sample: Long?): String {
     Row(Modifier.background(Color(0xFF50535C), CircleShape).padding(2.dp).selectableGroup()) {
         for (cells in listOf(true, false)) {
             val active = cells == grid
-            Box(Modifier.widthIn(min = 56.dp).heightIn(min = 44.dp)
+            Box(Modifier.sizeIn(minWidth = 56.dp, minHeight = 48.dp)
                 .then(if (active) Modifier.background(Color.White, CircleShape) else Modifier)
                 .selectable(active, role = Role.RadioButton) { setGrid(cells) }.padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center) {
@@ -187,6 +187,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
     val nodes = s?.optJSONObject("nodes")
     val groups = s?.optJSONObject("groups")
     val order = s?.optJSONArray("group_order")
+    val initialGroup = if (nodesOnly) null else s?.homePolicyGroup(vpn.liveMode)
     val matches = remember(nodesOnly, nodes, sample, query, sort, filter) {
         if (!nodesOnly || nodes == null) emptyList() else {
             val names = nodes.keys().asSequence().filter { name ->
@@ -234,7 +235,7 @@ private fun LazyListScope.cells(snapshot: JSONObject, count: Int, columns: Int, 
                         val current = group.opt("now") as? String
                         val members = group.getJSONArray("all")
                         val manual = group.opt("kind") == "select"
-                        val open = expanded[name] ?: (index == 0)
+                        val open = expanded[name] ?: (name == initialGroup)
                         item(key = "group:$name") {
                             GroupHeader(name, group, members, current, manual, open, s.resolvedNode(name)) { expanded[name] = !open }
                         }
