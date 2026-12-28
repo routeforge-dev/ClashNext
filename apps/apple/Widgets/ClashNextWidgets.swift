@@ -1,4 +1,5 @@
 import AppIntents
+import OSLog
 import SwiftUI
 import WidgetKit
 
@@ -195,7 +196,11 @@ struct TunnelControlValueProvider: ControlValueProvider {
     var previewValue: TunnelObservation { .init(phase: .disconnected) }
 
     func currentValue() async throws -> TunnelObservation {
-        await TunnelControl.shared.observation()
+        let observation = await TunnelControl.shared.observation()
+        #if targetEnvironment(simulator)
+        Logger(subsystem: "io.routeforge.clashnext.controls", category: "provider").notice("Control value provider returned; authorization missing: \(observation.phase == .notConfigured, privacy: .public)")
+        #endif
+        return observation
     }
 }
 
