@@ -509,8 +509,10 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                 let stroke = if signal || focused { focus } else { mix(fill, text_color, 0.20) };
                 plate(renderer, bounds, fill, 0.0, stroke, edge);
                 if matches!(self.tone, Tone::ViewTab(_)) && (focused || cursor.is_over(bounds)) {
-                    plate(renderer, Rectangle { x: bounds.x + 5.0, y: bounds.y + bounds.height - 5.0,
-                        width: (bounds.width - 10.0).max(0.0), height: 2.0 }, focus, 0.0, focus, 0.0);
+                    // The heading can end on a fractional pixel. Snap the
+                    // underline to keep two full-contrast rows below the label.
+                    plate(renderer, Rectangle { x: (bounds.x + 5.0).round(), y: (bounds.y + bounds.height - 5.0).round(),
+                        width: (bounds.width - 10.0).max(0.0).round(), height: 2.0 }, focus, 0.0, focus, 0.0);
                 }
                 if signal {
                     for i in 0..6 {
