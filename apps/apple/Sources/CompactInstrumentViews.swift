@@ -261,18 +261,7 @@ struct MacRouteStatusMenu: View {
                     InstrumentEyebrow("ROUTING", section: .policies)
                     RoutingModeSelectorStrip(store: store)
                     SelectionStatusView(store: store)
-                    if let group = store.snapshot?.orderedGroups.first(where: { $0.isSelectable }) {
-                        Picker("临时 / \(group.name)", selection: Binding(
-                            get: { group.now },
-                            set: { member in Task { await store.selectGroupMember(group: group.name, member: member) } }
-                        )) {
-                            ForEach(group.all, id: \.self) { member in Text(member).tag(member) }
-                        }.pickerStyle(.menu)
-                        .accessibilityLabel("临时切换策略组，\(group.name)")
-                        .accessibilityValue(group.now)
-                        .disabled(!store.canSelectMember)
-                        SaveGroupSelectionRow(store: store, group: group)
-                    }
+                    if let snapshot = store.snapshot { quickPolicy(snapshot) }
                     Button("复制代理环境变量") { InstrumentFormat.copyToClipboard(store.proxyEnvCommand) }
                         .buttonStyle(InstrumentButtonStyle()).disabled(!store.isLocalRuntimeRunning)
                     let sessions = Array(store.filteredConnections.prefix(3))
@@ -302,6 +291,34 @@ struct MacRouteStatusMenu: View {
         }.frame(width: 360).background(palette.canvas).foregroundStyle(palette.inkPrimary)
         .accessibilityElement(children: .contain).accessibilityIdentifier("route-status-menu")
         .task { await store.refreshTunnelPreferences() }
+    }
+
+    @ViewBuilder private func quickPolicy(_ snapshot: RuntimeSnapshotV2) -> some View {
+        if snapshot.routingMode == .direct {
+            Text("直连 › DIRECT").font(InstrumentType.text(.body)).accessibilityIdentifier("menu-policy")
+        } else if let group = snapshot.homePolicy {
+            let session = store.sessionRevision
+            Text(verbatim: "\(group.name) › \(group.now)").font(InstrumentType.text(.body))
+                .fixedSize(horizontal: false, vertical: true).privacySensitive().accessibilityIdentifier("menu-policy")
+            if group.isSelectable {
+                Picker("临时切换", selection: Binding(
+                    get: { group.now },
+                    set: { member in Task {
+                        guard session == store.sessionRevision, store.snapshot?.homePolicy?.id == group.id else { return }
+                        await store.selectGroupMember(group: group.name, member: member)
+                    } }
+                )) {
+                    ForEach(group.all, id: \.self) { member in Text(verbatim: member).tag(member) }
+                }.pickerStyle(.menu).privacySensitive().accessibilityIdentifier("menu-member")
+                    .accessibilityLabel("临时切换策略组，\(group.name)")
+                    .accessibilityValue(group.now).disabled(!store.canSelectMember)
+                SaveGroupSelectionRow(store: store, group: group)
+            } else {
+                Text("自动组 / 只读").font(InstrumentType.text(.caption))
+            }
+        } else {
+            Text("当前策略未采样").font(InstrumentType.text(.body)).accessibilityIdentifier("menu-policy")
+        }
     }
 
     private func showWindow(_ page: WorkbenchSection? = nil) {

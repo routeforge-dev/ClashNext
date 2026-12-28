@@ -367,11 +367,13 @@ struct DesktopOverview: View {
     private var selections: some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("当前选择", "overview-readings", "切换", .policies)
-            if let groups = store.snapshot?.orderedGroups, !groups.isEmpty {
-                ForEach(groups.prefix(3)) { group in
-                    InstrumentRule(); LabeledContent { Text(group.now) } label: { RoutingSwatch(name: group.name) }
+            if store.activeMode == .direct {
+                InstrumentRule(); LabeledContent { Text("DIRECT") } label: { RoutingSwatch(name: "直连") }
+            } else if let groups = store.snapshot?.summaryGroups, !groups.isEmpty {
+                ForEach(groups) { group in
+                    InstrumentRule(); LabeledContent { Text(verbatim: group.now) } label: { RoutingSwatch(name: group.name) }
                 }
-            } else { InstrumentEmpty(message: "连接后显示当前策略组选择。") }
+            } else { InstrumentEmpty(message: store.snapshot == nil ? "连接后显示当前策略组选择。" : "没有可显示的策略组选择。") }
             Text("MODE: \(store.activeMode?.upperLabel ?? "—")").instrumentReading()
                 .accessibilityLabel("当前模式 / \(store.activeMode?.title ?? "—")").accessibilityIdentifier("active-mode-readout")
             Text("已保存 / " + store.savedModeLabel).accessibilityIdentifier("saved-mode-readout")

@@ -436,7 +436,7 @@ struct DesktopPolicies: View {
             SelectionStatusView(store: store)
             if let snapshot = store.snapshot, !snapshot.groups.isEmpty {
                 let groups = snapshot.orderedGroups
-                let group = selectedGroup.flatMap { snapshot.groups[$0] } ?? groups[0]
+                let group = selectedGroup.flatMap { snapshot.groups[$0] } ?? snapshot.homePolicy ?? groups[0]
                 Text("\(snapshot.groups.count) 个运行中策略组；在手选的组里点“选用”临时切换节点。")
                     .font(InstrumentType.text(.subheadline)).foregroundStyle(.secondary)
                 RoutingPair(viewport: viewport, firstWidth: 225, titles: ("策略组", "策略成员")) {

@@ -455,6 +455,34 @@ struct RuntimeSnapshotV2: Decodable, Sendable, Equatable {
         return RoutingModeOption(slug: mode)
     }
 
+    // The runtime puts GLOBAL first even when rules choose the route. Home,
+    // the status menu and the initial group in Policies share this selection.
+    static func homePolicyGroup(mode: RoutingModeOption?, groups: [String: GroupSnapshotV2], order: [String]) -> GroupSnapshotV2? {
+        if mode == .global { return groups["GLOBAL"] }
+        guard mode == .rule else { return nil }
+        if let primary = groups["节点选择"] { return primary }
+        for name in order where name != "GLOBAL" {
+            if let group = groups[name] { return group }
+        }
+        return nil
+    }
+
+    var homePolicy: GroupSnapshotV2? {
+        Self.homePolicyGroup(mode: routingMode, groups: groups, order: group_order)
+    }
+
+    var summaryGroups: [GroupSnapshotV2] {
+        guard let first = homePolicy else { return [] }
+        var result = [first]
+        if routingMode == .rule {
+            for key in group_order where key != "GLOBAL" && key != first.name {
+                if let group = groups[key] { result.append(group) }
+                if result.count == 3 { break }
+            }
+        }
+        return result
+    }
+
     func confirms(_ choices: [String: String]) -> Bool {
         routingMode != nil && choices.allSatisfy { name, member in
             guard let group = groups[name], group.isSelectable,
