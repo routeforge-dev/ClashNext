@@ -56,7 +56,7 @@ public sealed partial class MainWindow
     };
     private static string SuccessRate(JsonNode node) => (uint?)node["success_ewma_ppm"] is uint ppm and <= 1_000_000
         ? $"{ppm / 1_000_000m:P1}" : Unsampled;
-    private static string EndToEnd(JsonNode node) => Rtt(node["probe_rtt_ms"]);
+    private static string EndToEnd(JsonNode node) => TimedOut(node) ? "超时" : Rtt(node["probe_rtt_ms"]);
     private static string NodeMetrics(JsonNode node) =>
         $"状态 {HealthLabel(node)}\n最近 RTT {Rtt(node["last_rtt_ms"])} │ EWMA RTT {Rtt(node["ewma_rtt_ms"])}\n" +
         $"握手 RTT {Rtt(node["handshake_rtt_ms"])} │ 端到端 RTT {EndToEnd(node)}\n" +
@@ -185,6 +185,17 @@ public sealed partial class MainWindow
         if (!splitContent) ScrollTo(NodePanel);
     }
 
+    private static bool MatchesNode(string query, string key, JsonNode data, ExitEvidence exit)
+    {
+        const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+        // Raw names may contain credentials. Only search the displayed alias,
+        // the public protocol and region metadata, never the underlying key.
+        return query.Equals(exit.Claim, ignoreCase) || query.Equals(exit.Measured, ignoreCase) ||
+            exit.ClaimLabel.Contains(query, ignoreCase) || RegionName(exit.Measured ?? "").Contains(query, ignoreCase) ||
+            ((string?)data["protocol"])?.Contains(query, ignoreCase) == true || ProtocolLabel(data["protocol"]).Contains(query, ignoreCase) ||
+            Alias(key, "Node").Contains(query, ignoreCase);
+    }
+
     private void PaintInventory()
     {
         bool inventory = currentPage == "nodes";
@@ -202,10 +213,11 @@ public sealed partial class MainWindow
             1 => TimedOut(n.Data), 2 => n.Exit.Mismatch == true, 3 => n.Exit.Measured == null, _ => true
         });
         if (query.Length != 0)
-            nodes = nodes.Where(n => $"{Alias(n.Key, "Node")} {n.Data["protocol"]} {n.Exit.ClaimLabel} {RegionName(n.Exit.Measured ?? "")}"
-                .Contains(query, StringComparison.OrdinalIgnoreCase));
-        if (Sort.IsChecked == true) nodes = nodes.OrderBy(n => TimedOut(n.Data) ? ulong.MaxValue : (ulong?)n.Data["probe_rtt_ms"] ?? ulong.MaxValue);
-        else if (map) nodes = nodes.OrderByDescending(n => n.Exit.Mismatch == true);
+            nodes = nodes.Where(n => MatchesNode(query, n.Key, n.Data, n.Exit));
+        bool byLatency = Sort.IsChecked == true;
+        if (byLatency || map)
+            nodes = nodes.OrderBy(n => (map && n.Exit.Mismatch != true,
+                byLatency && !TimedOut(n.Data) ? (ulong?)n.Data["probe_rtt_ms"] ?? ulong.MaxValue : ulong.MaxValue));
         var visible = nodes.ToArray();
         nodePage = Math.Clamp(nodePage, 0, Math.Max(0, (visible.Length - 1) / NodePageSize));
         int offset = nodePage * NodePageSize;
