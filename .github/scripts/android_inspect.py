@@ -174,7 +174,7 @@ def main():
     click('Keep current')
     click('Connect VPN')
     tap(consent_button('cancel'))
-    app('VPN permission declined')
+    app('已取消 VPN 授权，仍可离线检查配置。')
     app('OFFLINE ·')
     click('Connect VPN')
     tap(consent_button('ok'))
