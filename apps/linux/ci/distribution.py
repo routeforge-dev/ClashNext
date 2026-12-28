@@ -70,13 +70,71 @@ def capture(window, out, theme, page, accept, y=None):
             if page == 'closed-exits':
                 verify_banks(im, theme == 'light', 424)
             print(f'{page} {theme}: series pixels {pixels}', flush=True)
-            return
+            return im
         if time.monotonic() >= end:
             raise AssertionError(f'{path.name}: missing data series {pixels}')
         if page == 'policy-wheel':
             # Scroll over the page gutter, not either independently scrolling panel.
             subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '440', 'click', '5'], check=True)
         time.sleep(.2)
+
+
+def exercise_bars(window, out, theme, image):
+    # Inspect the plot only, not the two swatches or the daily split above it.
+    colors = [tuple(bytes.fromhex(c)) for c in PALETTES[theme].split()]
+    signal = tuple(bytes.fromhex('e5df19' if theme == 'light' else 'd6d119'))
+    ink = tuple(bytes.fromhex('1e2027' if theme == 'light' else 'ecedef'))
+    path = out / f'traffic-selection-{theme}.png'
+
+    def frame():
+        subprocess.run(['import', '-window', window, path], check=True, timeout=5)
+        with Image.open(path) as shot:
+            return shot.convert('RGB')
+
+    def columns(im):
+        # A completed upload sits directly above its matching download.
+        data = im.load()
+        return [x for x in range(145, im.width - 24)
+                if data[x, 356] == colors[3] and data[x, 415] == colors[0]]
+
+    def selection(im):
+        return Counter(im.crop((150, 485, 220, 538)).getdata())[signal] > 150
+
+    def click(x, y):
+        subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1',
+                        'mousemove', '--window', window, '125', '50'], check=True)
+
+    def wait_for(test, action):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            shot = frame()
+            if test(shot):
+                return shot
+            time.sleep(.08)
+        raise AssertionError(f'{theme}: {action}')
+
+    hourly = columns(image)
+    assert 15 < len(hourly) < 90, f'{theme}: missing two-colour hour or padded hours: {len(hourly)}'
+    click(hourly[len(hourly) // 2], 415)
+    wait_for(selection, 'hour click did not display the reading').save(out / f'hour-selected-{theme}.png')
+    click(253, 281)
+    week = wait_for(lambda im: len(columns(im)) > 450 and not selection(im), 'week did not clear hour')
+    # In this clean history the only day is today. Focus its bar via the keyboard,
+    # not by counting tabs through a capability-dependent list of destinations.
+    x = columns(week)[0]
+    subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True, timeout=3)
+    for _ in range(32):
+        subprocess.run(['xdotool', 'key', 'Tab'], check=True)
+        time.sleep(.08)
+        if frame().getpixel((x - 1, 415)) == ink:
+            break
+    else:
+        raise AssertionError(f'{theme}: week bar not reachable by keyboard')
+    subprocess.run(['xdotool', 'key', 'Return'], check=True)
+    wait_for(selection, 'Enter did not select a day').save(out / f'week-selected-{theme}.png')
+    click(180, 281)
+    wait_for(lambda im: 15 < len(columns(im)) < 90 and not selection(im), 'stale day selection after returning')
+    print(f'{theme}: traffic bars verified both directions, pointer, keyboard and range reset', flush=True)
 
 
 def exercise(binary, out, theme):
@@ -126,8 +184,9 @@ def exercise(binary, out, theme):
             capture(window, out, theme, 'policy-wheel', lambda p: min(p) > 50)
             # Traffic, DNS and Rules are fixed destinations in the first two
             # groups. Visit DNS between the ledgers so no previous frame can pass.
-            capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
-                    and sum(n > 40 for n in p) >= 4, 180)
+            daily = capture(window, out, theme, 'daily-traffic', lambda p: p[0] > 150 and p[3] > 30
+                            and sum(n > 40 for n in p) >= 4, 180)
+            exercise_bars(window, out, theme, daily)
             capture(window, out, theme, 'dns-matrix', lambda p: p[5] < 30 and sum(n >= 40 for n in p) == 7, 309)
             # Every policy must have a nonempty hit bar, not just a legend key.
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)

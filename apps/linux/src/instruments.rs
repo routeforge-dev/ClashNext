@@ -360,7 +360,8 @@ pub(super) fn meter(value: u64, max: u64, slot: usize, rest: Option<usize>) -> E
 }
 
 pub(super) struct Bar {
-    pub share: Option<f32>,
+    pub amount: Option<cn_client::TrafficAmount>,
+    pub peak: u64,
     pub current: bool,
 }
 
@@ -370,10 +371,24 @@ impl Program<Message> for Bar {
             cursor: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let p = ui::palette(theme);
-        if let Some(share) = self.share {
-            let height = (bounds.height * share).max(2.0);
-            let color = if self.current || cursor.is_over(bounds) { p.ink } else { Color { a: 0.45, ..p.quiet } };
-            frame.fill_rectangle(Point::new(0.0, bounds.height-height), iced::Size::new(bounds.width, height), color);
+        if let Some(amount) = self.amount {
+            let total = amount.uploaded.saturating_add(amount.downloaded);
+            let size = |height: f32| iced::Size::new(bounds.width, height);
+            let base = bounds.height - 2.0;
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), p.chip);
+            if total == 0 {
+                frame.fill_rectangle(Point::new(0.0, base - 3.0), size(3.0), p.quiet);
+            } else {
+                let height = ((base - 2.0) * total as f32 / self.peak as f32).max(2.0);
+                let up = if amount.uploaded == 0 { 0.0 } else if amount.downloaded == 0 { height }
+                    else { (height * (amount.uploaded as f32 / total as f32)).clamp(1.0, height - 1.0) };
+                let top = base - height;
+                if up > 0.0 { frame.fill_rectangle(Point::new(0.0, top), size(up), p.data[3]); }
+                if up < height { frame.fill_rectangle(Point::new(0.0, top + up), size(height - up), p.data[0]); }
+            }
+            if self.current || cursor.is_over(bounds) {
+                frame.fill_rectangle(Point::ORIGIN, size(2.0), p.ink);
+            }
         } else {
             let edge = Path::new(|b| {
                 for x in [0.5, bounds.width - 0.5] {

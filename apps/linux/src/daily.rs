@@ -2,7 +2,7 @@
 //! lifetime totals. Missing calendar days are not observations of zero bytes.
 use super::*;
 use super::super::daily_note;
-use cn_client::DailyTraffic;
+use cn_client::{DailyTraffic, TrafficAmount};
 use iced::widget::{canvas::Canvas, column, mouse_area, tooltip};
 use instruments::{meter, Bar, Readout};
 
@@ -30,19 +30,24 @@ pub(super) fn clock(ms: u64) -> String {
 }
 
 pub(super) fn window(day: &DailyTraffic, now: u64) -> String {
-    let end = match local_time(now) {
+    let end = match local_time(now).filter(|_| now >= day.from_unix_ms) {
         Some(tm) => {
             let end_date = date(&tm);
             if end_date == day.date { time(&tm) } else { format!("{end_date} {}", time(&tm)) }
         }
-        None => format!("{now} ms UTC"),
+        None => "未采样".into(),
     };
-    format!("今日 {} {}–{end}{}", day.date, clock(day.from_unix_ms), daily_note(Some(day)))
+    let start = local_time(day.from_unix_ms).as_ref().filter(|tm| date(tm) == day.date)
+        .map(time).unwrap_or_else(|| "未采样".into());
+    format!("今日 {} {start}–{end}{}", day.date, daily_note(Some(day)))
 }
 
-fn observed(hour: usize, size: u64, first: Option<usize>, current: Option<usize>) -> bool {
-    // A clock rollback can leave real traffic outside the current clock range.
-    size > 0 || matches!((first, current), (Some(start), Some(end)) if (start..=end).contains(&hour))
+fn observed(day: &DailyTraffic, hour: usize, size: u64, first: Option<usize>, current: Option<usize>) -> bool {
+    // Only old snapshots need to infer an interval. A restart can split it.
+    size > 0 || match day.observed_hours {
+        Some(mask) => mask & (1 << hour) != 0,
+        None => matches!((first, current), (Some(start), Some(end)) if (start..=end).contains(&hour)),
+    }
 }
 
 pub(super) fn total(day: &DailyTraffic) -> u64 { day.uploaded.saturating_add(day.downloaded) }
@@ -69,14 +74,18 @@ pub(super) fn ranked(day: &DailyTraffic, group: Group) -> Vec<(Option<&str>, u64
     rows
 }
 
-fn bar(label: String, note: String, share: Option<f32>, current: bool) -> Element<'static, Message> {
-    let plot = Canvas::new(Bar { share, current }).width(Length::Fill).height(120);
-    tooltip(column![plot, display(label, 11)].spacing(4).align_x(Center).width(Length::Fill),
-        container(text(note).size(13)).padding(8).style(ui::board), tooltip::Position::Top).into()
+fn bar(label: String, note: String, plot: Bar, slot: usize, selected: bool) -> Element<'static, Message> {
+    let click = plot.amount.map(|_| Message::TrafficPeriod(slot));
+    let plot = Canvas::new(plot).width(Length::Fill).height(120);
+    let contents = column![plot, display(label, 11)].spacing(4).align_x(Center).width(Length::Fill);
+    let target = ui::press(contents, Tone::Period(selected), click, Length::Fill, 148);
+    tooltip(target, container(text(note).size(13)).padding(8).style(ui::board), tooltip::Position::Top).into()
 }
 
-fn chart(day: &DailyTraffic, week: bool, now: u64) -> Element<'static, Message> {
-    let mut bars = row![].spacing(4).width(Length::Fill);
+fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>) -> Element<'static, Message> {
+    // Each target includes two pixels on either side, preserving the four-pixel visual gap.
+    let mut bars = row![].width(Length::Fill);
+    let mut detail = None;
     let mut body = column![row![
         action("今日", Tone::PanelChoice(!week), Some(Message::TrafficWeek(false))),
         action("近 7 天", Tone::PanelChoice(week), Some(Message::TrafficWeek(true))),
@@ -85,18 +94,21 @@ fn chart(day: &DailyTraffic, week: bool, now: u64) -> Element<'static, Message> 
         if day.days.is_empty() { return panel(body.push(empty("近 7 天未采样。"))); }
         let peak = day.days.iter().map(|d| d.uploaded.saturating_add(d.downloaded)).max().unwrap_or(0).max(1);
         let mut sum = 0u64;
-        for d in &day.days {
+        for (slot, d) in day.days.iter().enumerate() {
             let size = d.uploaded.saturating_add(d.downloaded);
             sum = sum.saturating_add(size);
             let note = format!("{}  {} │ ↑ {}  ↓ {}", d.date, bytes(size), bytes(d.uploaded), bytes(d.downloaded));
+            let amount = Some(TrafficAmount { uploaded: d.uploaded, downloaded: d.downloaded });
+            if selected == Some(slot) { detail = Some(note.clone()); }
             bars = bars.push(bar(d.date.get(5..).unwrap_or(&d.date).to_owned(), note,
-                Some(size as f32 / peak as f32), d.date == day.date));
+                Bar { amount, peak, current: d.date == day.date }, slot, selected == Some(slot)));
         }
         body = body.push(title(format!("每天 │ 合计 {} │ 仅含有记录的 {} 天", bytes(sum), day.days.len()), 16));
     } else {
         let hour = |ms| local_time(ms).filter(|tm| date(tm) == day.date).map(|tm| tm.tm_hour as usize);
-        let first = hour(day.from_unix_ms);
-        let current = hour(now);
+        let first = if day.observed_hours.is_none() { hour(day.from_unix_ms) } else { None };
+        let current = if now >= day.from_unix_ms { hour(now) } else { None };
+        let mut any = false;
         let mut peak = (0, 0u64);
         for (hour, bucket) in day.hourly.iter().enumerate() {
             let size = bucket.uploaded.saturating_add(bucket.downloaded);
@@ -105,18 +117,28 @@ fn chart(day: &DailyTraffic, week: bool, now: u64) -> Element<'static, Message> 
         for (h, bucket) in day.hourly.iter().enumerate() {
             let size = bucket.uploaded.saturating_add(bucket.downloaded);
             let future = current.is_some_and(|now| h > now);
-            let sampled = observed(h, size, first, current);
+            let sampled = observed(day, h, size, first, current);
+            any |= sampled;
             let note = if sampled {
                 format!("{h:02} 时  {} │ ↑ {}  ↓ {}", bytes(size), bytes(bucket.uploaded), bytes(bucket.downloaded))
             } else if future { format!("{h:02} 时，还没到") } else { format!("{h:02} 时，未采样") };
             let label = if h % 3 == 0 { format!("{h:02}") } else { String::new() };
-            bars = bars.push(bar(label, note, sampled.then(|| size as f32 / peak.1.max(1) as f32), current == Some(h)));
+            let chosen = selected == Some(h) && sampled;
+            if chosen { detail = Some(note.clone()); }
+            bars = bars.push(bar(label, note, Bar { amount: sampled.then_some(*bucket), peak: peak.1,
+                current: current == Some(h) }, h, chosen));
         }
-        let description = if peak.1 == 0 { "这个时段还没有流量".into() }
+        let description = if !any { "未采样".into() } else if peak.1 == 0 { "这个时段还没有流量".into() }
             else { format!("最高 {:02} 时  {}", peak.0, bytes(peak.1)) };
         body = body.push(title(format!("每小时 │ {description} │ 虚线格为未覆盖或未来时段"), 16));
     }
-    panel(body.push(bars))
+    let detail: Element<'_, Message> = match detail {
+        Some(note) => row![container(title("已选", 13).color(ui::ON_SIGNAL)).padding([2,8]).style(|theme| container::Style {
+            background: Some(ui::palette(theme).signal.into()), ..Default::default()
+        }), text(note).size(14)].spacing(8).align_y(Center).into(),
+        None => caption("选择柱条查看上传和下载。实心底线表示 0 B。").into(),
+    };
+    panel(body.push(bars).push(detail))
 }
 
 fn date_strip(day: &DailyTraffic) -> Element<'_, Message> {
@@ -201,7 +223,7 @@ impl Dashboard {
         route_table = route_table.push(row![title("合计", 16), display(bytes(sum), 16)].spacing(8).align_y(Center));
         let left = panel(column![Page::Routing.tint(title("按策略", 18)), distribution(day, now, false)]);
         let height = (self.viewport.height - 196.0).min(300.0 + 58.0 * day.routes.len() as f32);
-        column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now),
+        column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now, self.traffic_period),
             self.pair("distribution", left, "egress", panel(route_table), height), self.flow()].spacing(16)
     }
 }
@@ -212,13 +234,20 @@ mod tests {
 
     #[test]
     fn hourly_zero_requires_coverage_but_real_bytes_survive_clock_changes() {
-        assert!(!observed(7, 0, Some(8), Some(10)));
-        assert!(observed(8, 0, Some(8), Some(10)));
-        assert!(observed(10, 0, Some(8), Some(10)));
-        assert!(!observed(11, 0, Some(8), Some(10)));
-        assert!(!observed(9, 0, Some(8), None));
-        assert!(observed(11, 1, Some(10), Some(8)));
-        assert!(observed(7, 1, Some(8), None));
+        let mut day = DailyTraffic { date: "2026-01-01".into(), from_unix_ms: 0, persisted: false,
+            uploaded: 0, downloaded: 0, hourly: [TrafficAmount::default(); 24],
+            observed_hours: None, days: vec![], routes: vec![] };
+        assert!(!observed(&day, 7, 0, Some(8), Some(10)));
+        assert!(observed(&day, 8, 0, Some(8), Some(10)));
+        assert!(observed(&day, 10, 0, Some(8), Some(10)));
+        assert!(!observed(&day, 11, 0, Some(8), Some(10)));
+        assert!(!observed(&day, 9, 0, Some(8), None));
+        assert!(observed(&day, 11, 1, Some(10), Some(8)));
+        assert!(observed(&day, 7, 1, Some(8), None));
+        day.observed_hours = Some((1 << 8) | (1 << 10));
+        assert!(!observed(&day, 9, 0, Some(8), Some(10)));
+        assert!(observed(&day, 10, 0, None, None));
+        assert!(observed(&day, 9, 1, None, None));
     }
 
     #[tokio::test]
