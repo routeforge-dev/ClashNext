@@ -229,7 +229,7 @@ public sealed partial class MainWindow
     {
         // Check both labels in the exact saved BGRA frame. Rendering the text
         // blocks separately would miss clipping caused by the parent viewport.
-        if (Scroller.VerticalOffset > 0.5) return false;
+        if (Scroller.VerticalOffset > 0.5 || pixels[3] == 0) return false;
         var ink = (SolidColorBrush)DestinationInk(currentPage);
         if (Heading.IsTextTrimmed || !PaintedRows(Surface, Heading, ink, Heading.FontSize * .45, frame, pixels)) return false;
         var page = Pages.Single(p => p.Id == currentPage);
@@ -710,15 +710,18 @@ public sealed partial class MainWindow
         tray.ShowAtTray();
         var scroll = (ScrollViewer)tray.Root.FindName("QuickScroll");
         var pages = (Expander)tray.Root.FindName("PageExpander");
-        await WaitForLayout(pages);
-        if (!pages.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus tray navigation");
-        ScrollTo(pages);
-        for (int i = 0; i < 40 && scroll.VerticalOffset < 1; i++) await Task.Delay(50);
-        if (scroll.VerticalOffset < 1) throw new InvalidDataException("Tray did not scroll before reopening");
-        // Cover a pending descendant request as well as the committed scroll.
-        ScrollTo(pages);
-        tray.OpenConsole();
-        tray.ShowAtTray();
+        async Task ReopenFrom(Control target)
+        {
+            await WaitForLayout(target);
+            if (!target.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus tray navigation");
+            ScrollTo(target);
+            for (int i = 0; i < 40 && scroll.VerticalOffset < 1; i++) await Task.Delay(50);
+            if (scroll.VerticalOffset < 1) throw new InvalidDataException("Tray did not scroll before reopening");
+            // Cover a pending descendant request as well as the committed scroll.
+            ScrollTo(target);
+            tray.OpenConsole();
+            tray.ShowAtTray();
+        }
         var dismiss = (Button)tray.Root.FindName("DismissButton");
         var upload = (TextBlock)tray.Root.FindName("UploadRate");
         var download = (TextBlock)tray.Root.FindName("DownloadRate");
@@ -728,16 +731,18 @@ public sealed partial class MainWindow
             double top = control.TransformToVisual(scroll).TransformPoint(default).Y;
             return control.ActualHeight > 0 && top >= 0 && top + control.ActualHeight <= scroll.ViewportHeight;
         }
+        bool AtOrigin(RenderTargetBitmap frame, byte[] pixels) =>
+            dismiss.FocusState != FocusState.Unfocused && scroll.VerticalOffset <= 0.5 &&
+            Visible(upload) && Visible(download) && Visible(toggle) &&
+            PaintedRows(tray.Root, upload, upload.Foreground, upload.FontSize * .45, frame, pixels) &&
+            PaintedRows(tray.Root, download, download.Foreground, download.FontSize * .45, frame, pixels) &&
+            PaintedRows(tray.Root, toggle, (Brush)Palette["AccentBrush"], toggle.ActualHeight * .65, frame, pixels);
         try
         {
-            // The layout can report offset zero while the compositor is still
-            // showing the bottom of the old list. Check the actual flyout bitmap.
-            await Capture(tray.Root, "flyout", theme, commit, output, ready: (frame, pixels) =>
-                dismiss.FocusState != FocusState.Unfocused && scroll.VerticalOffset <= 0.5 &&
-                Visible(upload) && Visible(download) && Visible(toggle) &&
-                PaintedRows(tray.Root, upload, upload.Foreground, upload.FontSize * .45, frame, pixels) &&
-                PaintedRows(tray.Root, download, download.Foreground, download.FontSize * .45, frame, pixels) &&
-                PaintedRows(tray.Root, toggle, (Brush)Palette["AccentBrush"], toggle.ActualHeight * .65, frame, pixels));
+            await ReopenFrom(pages);
+            await Capture(tray.Root, "flyout", theme, commit, output, ready: AtOrigin);
+            await ReopenFrom((Expander)tray.Root.FindName("MemberExpander"));
+            await Capture(tray.Root, "reopened-flyout", theme, commit, output, ready: AtOrigin);
             Console.WriteLine($"tray-frame/{theme}: both live rates and the connection switch painted at the top after reopening");
         }
         finally

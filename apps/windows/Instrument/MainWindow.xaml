@@ -31,7 +31,8 @@
             <TextBlock x:Name="PageLabel" Style="{StaticResource Eyebrow}" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
           </StackPanel>
           <Grid Grid.Column="1" Height="14" Margin="8,0,0,0" AutomationProperties.AccessibilityView="Raw">
-            <Line X1="0" X2="1" Y1="0" Y2="0" Stretch="Fill" VerticalAlignment="Center" StrokeDashArray="0.1,0.55" StrokeThickness="14" StrokeMiterLimit="1" Stroke="{ThemeResource InkBrush}" Opacity="0.22"/>
+            <Path HorizontalAlignment="Stretch" VerticalAlignment="Stretch" SizeChanged="ArrangeHeadingHatch"
+                  StrokeThickness="1.5" Stroke="{ThemeResource InkBrush}" Opacity="0.22"/>
             <Border Width="14" HorizontalAlignment="Left" Background="{ThemeResource InkBrush}"/>
           </Grid>
       </Grid>
