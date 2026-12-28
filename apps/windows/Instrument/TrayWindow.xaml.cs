@@ -19,6 +19,7 @@ public sealed partial class TrayWindow : Window
     private readonly MainWindow owner;
     private string? displayedMode, displayedGroup;
     private ContentDialog? confirmation;
+    private bool restoringOrigin;
     internal FrameworkElement Root => Surface;
     internal TrayWindow(MainWindow owner)
     {
@@ -31,18 +32,31 @@ public sealed partial class TrayWindow : Window
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) HideTray(); };
         PageExpander.Expanding += (_, _) => owner.PaintTrayPages(PageSections);
         QuickStats.SizeChanged += (_, e) => owner.ArrangeTrayStats(QuickStats, e.NewSize.Width);
-        // A focus scroll must not keep animating across a hide/show cycle.
-        // Keep keyboard and accessibility requests, but apply them immediately.
-        QuickContent.BringIntoViewRequested += (_, request) => request.AnimationDesired = false;
+        // A descendant's queued alignment can arrive *after* the header has
+        // taken focus. Discard it only while restoring the previous viewport.
+        QuickContent.BringIntoViewRequested += (_, request) =>
+        {
+            if (!restoringOrigin) return;
+            if (!ReferenceEquals(request.OriginalSource, QuickContent)) request.Handled = true;
+            else QuickContent.DispatcherQueue.TryEnqueue(FinishRestore);
+        };
+        QuickContent.GettingFocus += (_, _) => restoringOrigin = false;
+        QuickScroll.PointerPressed += (_, _) => restoringOrigin = false;
+        QuickScroll.PointerWheelChanged += (_, _) => restoringOrigin = false;
+    }
+
+    private void FinishRestore()
+    {
+        if (!restoringOrigin || !AppWindow.IsVisible) return;
+        restoringOrigin = false;
+        QuickScroll.ChangeView(null, 0, null, true);
     }
 
     private void HideTray()
     {
         confirmation?.Hide();
-        // WinUI restores the focused descendant on activation. Retire the old
-        // target while this HWND is still active, before it can be restored.
         DismissButton.Focus(FocusState.Programmatic);
-        QuickScroll.ChangeView(null, 0, null, true);
+        restoringOrigin = true;
         AppWindow.Hide();
     }
 
@@ -66,8 +80,7 @@ public sealed partial class TrayWindow : Window
         owner.PaintTray();
         AppWindow.Show(); Activate();
         DismissButton.Focus(FocusState.Programmatic);
-        // ChangeView needs a visible viewport. Queue the origin after any
-        // layout requests already issued by the outgoing controls as well.
+        restoringOrigin = true;
         QuickScroll.ChangeView(null, 0, null, true);
         QuickContent.StartBringIntoView(new BringIntoViewOptions {
             TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1),

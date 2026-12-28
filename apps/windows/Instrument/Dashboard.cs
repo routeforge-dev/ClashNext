@@ -50,6 +50,19 @@ public sealed partial class MainWindow
         if (width != e.PreviousSize.Width) PaintNodes();
     }
 
+    private void ArrangeHeadingHatch(object sender, SizeChangedEventArgs e)
+    {
+        // Match the 9.2 DIP header pitch without stretching the stroke itself.
+        var geometry = new PathGeometry();
+        for (double x = 14; x + 14 <= e.NewSize.Width; x += 9.2)
+        {
+            var stripe = new PathFigure { StartPoint = new Point(x, 13.5) };
+            stripe.Segments.Add(new LineSegment { Point = new Point(x + 13, .5) });
+            geometry.Figures.Add(stripe);
+        }
+        ((Microsoft.UI.Xaml.Shapes.Path)sender).Data = geometry;
+    }
+
     private void ArrangePageInsets(double width)
     {
         var pad = width switch { < 580 => new Thickness(12), < 1100 => new Thickness(20), _ => new Thickness(32, 24, 32, 36) };
