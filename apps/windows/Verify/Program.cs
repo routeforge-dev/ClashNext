@@ -455,6 +455,12 @@ static async Task VerifyDns(string profile)
     await resolver.Start(profile, sandbox: true, port: 0, enableDns: true);
     var a = await resolver.QueryDns("cached.example", "A");
     Require(a is { status: "ok", source: "local", addresses: ["192.0.2.44"], ttl: null, fake_ip: null }, "local A lookup");
+    Require(Presentation.DnsResult(a).Contains("来源：本地记录"), "local DNS source");
+    var cached = new Runtime.DnsReport("ok", "cache", "A", ["192.0.2.1", "192.0.2.2"], 0, "198.18.0.2", 0, null);
+    var shown = Presentation.DnsResult(cached);
+    Require(shown.Contains("来源：DNS 缓存 │ 0 ms") && shown.Contains("192.0.2.1\n192.0.2.2") &&
+        shown.Contains("TTL 0 s │ Fake-IP 198.18.0.2"), "cached DNS answers and zero TTL");
+    Console.WriteLine("DNS: local and cached answers retain their sources, addresses and zero TTL");
     var v6 = await resolver.QueryDns("cached-v6.example", "AAAA");
     Require(v6 is { status: "ok", source: "local", addresses: ["2001:db8::44"], fake_ip: null }, "local AAAA lookup");
     Require((await resolver.QueryDns("cached.example", "AAAA")) is { status: "no_records", addresses: [] },
