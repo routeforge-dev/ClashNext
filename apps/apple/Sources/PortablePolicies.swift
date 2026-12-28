@@ -13,21 +13,6 @@ enum PortablePolicyPage: String, CaseIterable {
 }
 
 extension RuntimeSnapshotV2 {
-    // GLOBAL is ordered first for global mode even when rules choose the route.
-    static func homePolicyGroup(mode: RoutingModeOption?, groups: [String: GroupSnapshotV2], order: [String]) -> GroupSnapshotV2? {
-        if mode == .global { return groups["GLOBAL"] }
-        guard mode == .rule else { return nil }
-        if let primary = groups["节点选择"] { return primary }
-        for name in order where name != "GLOBAL" {
-            if let group = groups[name] { return group }
-        }
-        return nil
-    }
-
-    var homePolicy: GroupSnapshotV2? {
-        Self.homePolicyGroup(mode: routingMode, groups: groups, order: group_order)
-    }
-
     // A selected member can itself be a group. Stop on cycles rather than
     // inventing a final node from an incomplete snapshot.
     func portableChain(from name: String) -> [String] {

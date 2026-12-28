@@ -84,6 +84,9 @@ final class MacMenuTests: XCTestCase {
             XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
             let mode = panel.staticTexts["menu-active-mode"].firstMatch
             requireText("当前模式 / 规则", in: mode)
+            let policy = panel.staticTexts["menu-policy"].firstMatch
+            requireText("节点选择 › 自动选择", in: policy)
+            XCTAssertTrue(panel.descendants(matching: .any)["menu-member"].firstMatch.waitForExistence(timeout: 5))
             let shot = panel.screenshot()
             capture(shot, "menu-" + theme)
             // The popover has its own presentation. Do not infer the panel's
@@ -142,6 +145,8 @@ final class MacMenuTests: XCTestCase {
                 XCTAssertTrue(direct.isHittable)
                 direct.click()
                 requireText("当前模式 / 直连", in: mode)
+                requireText("直连 › DIRECT", in: policy)
+                XCTAssertFalse(panel.descendants(matching: .any)["menu-member"].exists)
                 requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
                 closeMenu()
                 requireText("当前模式 / 直连", in: active)
@@ -160,6 +165,13 @@ final class MacMenuTests: XCTestCase {
                 requireText("当前模式 / 直连", in: mode)
             }
 
+            let global = panel.buttons["mode-global"].firstMatch
+            if !global.isHittable { panel.scroll(byDeltaX: 0, deltaY: -200) }
+            XCTAssertTrue(global.isHittable)
+            global.click()
+            requireText("当前模式 / 全局", in: mode)
+            requireText("GLOBAL › 节点选择", in: policy)
+            requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
             selectDirect()
             XCTAssertEqual(try listener(listening), port)
             requestDisconnect()
@@ -181,6 +193,7 @@ final class MacMenuTests: XCTestCase {
             requireText("未连接", in: menuState)
             requireText("本地代理已停止", in: endpoint)
             XCTAssertFalse(mode.exists)
+            XCTAssertFalse(policy.exists)
             requireSwitch(toggle, action: "连接")
             capture(panel.screenshot(), "stopped-menu-" + theme)
             closeMenu()
@@ -198,6 +211,8 @@ final class MacMenuTests: XCTestCase {
             requireText("已连接", in: menuState)
             requireSwitch(toggle, action: "断开连接")
             requireText("当前模式 / 规则", in: mode)
+            requireText("节点选择 › 自动选择", in: policy)
+            print("Menu policy / \(theme): rules, global, direct, stopped and reconnected verified")
             requireText("已保存 / 跟随订阅", in: panel.staticTexts["saved-mode-readout"].firstMatch)
             let reopened = try XCTUnwrap(endpoint.value as? String)
             capture(panel.screenshot(), "reconnected-menu-" + theme)
