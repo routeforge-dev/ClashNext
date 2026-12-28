@@ -732,6 +732,7 @@ class FixtureInstrumentation : Instrumentation() {
                     val handle = session.adoptHandle(if (local) NativeProfile.localOpen(runtime.format, runtime.bytes,
                         runtime.dnsEnabled, 0, null) else NativeProfile.open(InstrumentVpnService(), runtime.bytes,
                         runtime.vpnMtu, null), runtime)
+                    if (dailyUi) session.bindHistory(dir)
                     fun sample() = (if (local) NativeProfile.localSnapshot(handle) else NativeProfile.snapshot(handle))
                         .contract(3, "live_runtime")
                     fun current() = checkNotNull(Tunnel.state.value.capture)
@@ -758,6 +759,7 @@ class FixtureInstrumentation : Instrumentation() {
                     val first = sample()
                     session.verifyStartup(runtime, first)
                     check(!first.capabilities.requests && (first.optJSONArray("requests")?.length() ?: 0) == 0)
+                    if (dailyUi) check(first.capabilities.trafficHistory && session.historyNote(first).isEmpty())
                     check(checkNotNull(DailyTraffic.read(first)).bytes.total == 0L && first.getJSONObject("rule_hits").length() == 0)
                     kotlinx.coroutines.runBlocking {
                         check("192.0.2.99" in checkNotNull(session.queryDns("daily.example", DnsKind.A)))
@@ -1985,6 +1987,10 @@ class FixtureInstrumentation : Instrumentation() {
             val frame = e.stackTrace.firstOrNull { it.fileName in listOf("FixtureInstrumentation.kt", "SubscriptionInstrumentation.kt", "SyncInstrumentation.kt", "DailyInstrumentation.kt") }
             finish(Activity.RESULT_CANCELED, Bundle().apply {
                 putString("fixture", "${e.javaClass.simpleName}:${frame?.fileName}:${frame?.lineNumber}")
+                if (dailyUi) {
+                    putString("steps", e.stackTrace.filter { it.fileName == "DailyInstrumentation.kt" }.joinToString(",") { it.lineNumber.toString() })
+                    e.message?.takeIf { it.startsWith("Missing daily chart control: ") }?.let { putString("control", it) }
+                }
             })
         }
     }
