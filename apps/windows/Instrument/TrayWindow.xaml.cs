@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -185,8 +187,8 @@ public sealed partial class TrayWindow : Window
 
     private async void MemberClick(object sender, RoutedEventArgs args)
     {
-        if (displayedGroup is not string group) return;
-        string key = (string)((Button)sender).Tag;
+        if (displayedGroup is not string group || sender is not Button button || !Choices.Children.Contains(button)) return;
+        string key = (string)button.Tag;
         MemberFeedback.Visibility = Visibility.Collapsed;
         await owner.TrayMember(group, key);
         if (group != displayedGroup) return;
@@ -243,18 +245,25 @@ public sealed partial class MainWindow
         tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, DestinationInk("dns"));
         tray.Stat(3, "nodes", "可用节点", wingValues["nodes"].Value.Text, DestinationInk("nodes"), NodeHealthSummary.Text);
         tray.Routing((string?)sample?["mode"], ModeReading.Text, !busy && sample != null);
-        var group = Groups.SelectedItem as Choice;
-        var data = group == null ? null : sample?["groups"]?[group.Key];
+        string? key = SummaryGroups(sample).FirstOrDefault();
+        if (key == null)
+        {
+            bool direct = (string?)sample?["mode"] == "direct";
+            tray.Group(null, direct ? "当前选择 │ 直连 → DIRECT" : "当前策略 │ 未采样",
+                direct ? SeriesBrush(PolicyColor("DIRECT")) : null, 0);
+            return;
+        }
+        var data = sample?["groups"]?[key];
         bool manual = (string?)data?["kind"] is "select" or "selector";
         string? current = (string?)data?["now"];
-        string reading = group == null ? "当前策略 │ 未采样" :
-            $"{(manual ? "当前选择" : "自动组 / 只读")} │ {group.Label} → {Alias(current, "Node")}";
-        int count = manual ? Members.Items.Count : 0;
-        tray.Group(group?.Key, reading, group == null ? null : SeriesBrush(PolicyColor(group.Key)), count);
-        for (int i = 0; i < Math.Min(count, 8); i++)
+        var members = manual ? data?["all"] as JsonArray : null;
+        string reading = $"{(manual ? "当前选择" : "自动组 / 只读")} │ {Alias(key, "Group")} → {MemberLabel(current)}";
+        tray.Group(key, reading, SeriesBrush(PolicyColor(key)), members?.Count ?? 0);
+        if (members == null) return;
+        for (int i = 0; i < Math.Min(members.Count, 8); i++)
         {
-            var member = (Choice)Members.Items[i];
-            tray.Member(i, member.Key, member.Label, member.Key == current, !busy);
+            string member = (string)members[i]!;
+            tray.Member(i, member, MemberLabel(member), member == current, !busy);
         }
     }
 
