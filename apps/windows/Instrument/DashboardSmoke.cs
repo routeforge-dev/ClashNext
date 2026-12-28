@@ -150,13 +150,13 @@ public sealed partial class MainWindow
             await Capture(Surface, "policy-series", theme, commit, output);
             await ActivateReading(destinations["rules"]);
             if (RuleHits.Children.Count != policies.Length) throw new InvalidDataException("Port-specific policy counts disagree");
-            await Capture(Surface, "rule-series", theme, commit, output);
+            await Capture(Surface, "rule-series", theme, commit, output, ready: PageHeadingVisible);
             await ActivateReading(destinations["nodes"]);
             if (NodeCards.Children.Count != GridRegions.Length || wingValues["nodes"].Value.Text != Unsampled ||
                 NodeHealthSummary.Text != $"共 {GridRegions.Length} 个节点 │ 可用性未采样" ||
                 NodeCards.Children.OfType<Button>().Any(cell => !AutomationProperties.GetName(cell).Contains("状态 未采样")))
                 throw new InvalidDataException("Unprobed nodes must be counted without reporting availability");
-            await Capture(Surface, "node-series", theme, commit, output);
+            await Capture(Surface, "node-series", theme, commit, output, ready: PageHeadingVisible);
             await ExerciseInventoryViews(theme, commit, output);
             await StopConnection();
         }
@@ -306,7 +306,36 @@ public sealed partial class MainWindow
         if (DnsMatrix.Visibility != Visibility.Visible || DnsLegend.Children.Count == 0 ||
             !DnsBasis.Text.Contains("分母") || !CacheHit.Text.Contains("缓存命中"))
             throw new InvalidDataException("Live DNS outcomes or cache denominator missing");
-        await Capture(Surface, "dns", theme, commit, output);
+        // Navigation raises Checked before the scroll viewer has presented
+        // the new origin. A visible heading alone doesn't prove the matrix fits.
+        bool DnsAtTop(RenderTargetBitmap frame, byte[] pixels)
+        {
+            double top = DnsPanel.TransformToVisual(Scroller).TransformPoint(default).Y;
+            double bottom = DnsMatrix.TransformToVisual(Scroller).TransformPoint(default).Y + DnsMatrix.ActualHeight;
+            if (top < -0.5 || bottom > Scroller.ViewportHeight + 0.5 || DnsMatrix.ActualHeight <= 0 ||
+                DnsMatrix.Children.Count != (DnsRoutes.Length + 2) * (DnsOutcomes.Length + 2) ||
+                !PageHeadingVisible(frame, pixels)) return false;
+            // These six header stripes exist only above the values, not in
+            // the result legend. Check them in the frame that will be saved.
+            double scale = Surface.XamlRoot.RasterizationScale;
+            int origin = 0;
+            while (origin < frame.PixelHeight && pixels[4 * origin * frame.PixelWidth + 3] == 0) origin++;
+            for (int c = 0; c < DnsOutcomes.Length; c++)
+            {
+                var cell = (Border)DnsMatrix.Children[c + 1];
+                if (cell.ActualWidth < 1 || ((TextBlock)cell.Child).IsTextTrimmed) return false;
+                var pt = cell.TransformToVisual(Surface).TransformPoint(default);
+                int x = (int)Math.Round((pt.X + cell.ActualWidth / 2) * scale);
+                int y = origin + (int)Math.Round((pt.Y + 1) * scale);
+                if (x < 0 || x >= frame.PixelWidth || y < 0 || y >= frame.PixelHeight) return false;
+                int i = 4 * (frame.PixelWidth * y + x);
+                var color = ((SolidColorBrush)cell.BorderBrush).Color;
+                if (pixels[i] != color.B || pixels[i + 1] != color.G || pixels[i + 2] != color.R) return false;
+            }
+            return true;
+        }
+        await Capture(Surface, "dns", theme, commit, output, ready: DnsAtTop);
+        Console.WriteLine($"dns-origin/{theme}: all route rows and six outcome headers visible at scroll={Scroller.VerticalOffset}");
         await ExerciseRuleDrill(false);
         await ActivateReading(destinations["overview"]);
     }
