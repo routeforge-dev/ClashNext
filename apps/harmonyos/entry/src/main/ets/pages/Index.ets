@@ -2606,9 +2606,10 @@ struct Index {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
         Stack({ alignContent: Alignment.Bottom }) {
-          if (!bar.covered) {
-            Row().width('100%').height('100%').border({ width: 1, color: $r('app.color.outline'), style: BorderStyle.Dashed })
-            Text(bar.state).fontFamily(BODY).fontSize(11).fontColor($r('app.color.secondary')).margin({ bottom: 6 })
+          if (bar.state === '未到') {
+            Row().width('100%').height(1).backgroundColor($r('app.color.secondary'))
+          } else if (!bar.covered) {
+            Row().width('100%').height('100%').border({ width: 1, color: $r('app.color.secondary'), style: BorderStyle.Dashed })
           } else if (bar.value === 0) {
             Row().width('100%').height(3).backgroundColor($r('app.color.secondary')).margin({ bottom: 2 })
           } else {
@@ -2640,7 +2641,7 @@ struct Index {
           }.width(this.trafficDetails?.chart.week ? '14%' : 48).constraintSize({ minWidth: 48 })
         }, (bar: Bar): string => `${bar.key}:${bar.state}:${bar.current}:${bar.pair.uploaded}:${bar.pair.downloaded}:${bar.height}`)
       }.width('100%').height(142).listDirection(Axis.Horizontal)
-      if (!this.trafficDetails.chart.week) { Detail({ value: '横滑查看各小时。底线表示 0 B，虚线格表示未采样或未到。' }) }
+      if (!this.trafficDetails.chart.week) { Detail({ value: '左右滑动查看时段。虚线框为未采样，短横线为未到，实心底线为实测零。' }) }
       if (this.pickedBar) {
         Text() {
           Span(`${this.pickedBar.title} │ 合计 ${bytesLabel(this.pickedBar.value)}`)

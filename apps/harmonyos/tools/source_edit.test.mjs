@@ -213,6 +213,14 @@ test('hourly coverage, selection and spoken readings distinguish zero, missing a
     assert.equal(hours.bars[i].spoken(false), reading);
     assert.equal(hours.selection(hours.bars[i].key), null);
   }
+  const rollback = quietDay('2026-12-23', startOfSample);
+  rollback.observed_hours = (1 << 8) | (1 << 12);
+  rollback.hourly[13].downloaded = 9;
+  const shifted = new TrafficChart(new DailyWindow(rollback, sampledAt), false);
+  assert.equal(shifted.bars[9].spoken(true), '09 时，未采样');
+  assert.equal(shifted.bars[11].spoken(true), '11 时，未到');
+  assert.equal(shifted.selection(shifted.bars[12].key).value, 0);
+  assert.equal(shifted.selection(shifted.bars[13].key).value, 9);
   const resumed = new TrafficChart(new DailyWindow({ ...dailyCounters, observed_hours: (1 << 8) | (1 << 10) }, sampledAt), false);
   assert.equal(resumed.bars[9].spoken(false), '09 时，未采样');
   assert.equal(resumed.selection(hours.bars[9].key), null);
