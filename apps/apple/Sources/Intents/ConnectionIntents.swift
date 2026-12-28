@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import OSLog
 
 // Compiled into the app targets and the ClashNextWidgets extension
 // (CN_WIDGET_EXTENSION). In the app, a state only the app can fix
@@ -98,6 +99,9 @@ struct SetConnectionIntent: SetValueIntent, TunnelControlIntent {
     init(observation: TunnelObservation) { displayedID = observation.disconnectID ?? "" }
 
     func perform() async throws -> some IntentResult {
+        #if targetEnvironment(simulator)
+        Logger(subsystem: "io.routeforge.clashnext.controls", category: "intent").notice("Control toggle invoked")
+        #endif
         _ = try await runTunnelAction(value ? .connect : .disconnect, displayedID: displayedID)
         return .result()
     }

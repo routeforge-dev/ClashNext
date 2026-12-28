@@ -227,7 +227,7 @@ jobs:
              | ($runtime | split("iOS-")[1] | split("-") | map(tonumber)) as $version
              | select($version[0] >= 18) | .value[]
              | select((.name | startswith("iPhone")) and (.name | contains(" SE") | not) and .state == "Shutdown")
-             | {runtime: $runtime, version: $version, udid}] | max_by([.version[0] == 18, .version])
+             | {runtime: $runtime, version: $version, udid}] | max_by(.version)
              | select(.udid) | [.runtime, .udid] | @tsv')
           echo "Control Center runtime: $runtime"
           xcrun simctl bootstatus "$device" -b
@@ -235,9 +235,18 @@ jobs:
           result=0
           xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-WidgetEntry \
             -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= CODE_SIGN_STYLE=Manual \
             OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
             CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
+          if (( result != 0 )); then
+            xcrun simctl spawn "$device" log show --style compact --last 10m --predicate '
+              (subsystem == "io.routeforge.clashnext.controls") OR
+              ((process IN {"SpringBoard", "chronod", "controlcenterd", "appintentsd"}) AND
+               (eventMessage CONTAINS[c] "clashnext") AND
+               (eventMessage CONTAINS[c] "control" OR messageType == error))' |
+              sed -E 's/[[:xdigit:]]{8}-[[:xdigit:]-]{27,}/<id>/g' | cut -c1-350 | tail -60
+          fi
           frames="$RUNNER_TEMP/widget-frames"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Widget.xcresult" --output-path "$frames"
           mkdir -p "$RUNNER_TEMP/screens"

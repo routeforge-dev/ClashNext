@@ -57,7 +57,7 @@ final class WidgetEntryTests: XCTestCase {
             return XCTFail("Tapping the provider did not close the control gallery")
         }
         let controls = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "identifier CONTAINS %@ OR label BEGINSWITH 'ClashNext 连接' OR label == 'ClashNext' OR label CONTAINS '未授权'", kind))
+            "identifier CONTAINS %@ OR label BEGINSWITH 'ClashNext 连接' OR label CONTAINS '未授权'", kind))
         @MainActor func describeControls(_ step: String) {
             for item in controls.allElementsBoundByIndex {
                 print("Control \(step): \(item.elementType.rawValue) \(item.identifier) \(item.label) \(item.value as? String ?? "") \(item.frame) hittable=\(item.isHittable)")
@@ -79,18 +79,16 @@ final class WidgetEntryTests: XCTestCase {
             XCTAssertTrue(add.waitForNonExistence(timeout: 5))
         }
         describeControls("installed")
-        let denied = controls.matching(NSPredicate(format: "value CONTAINS '未授权' OR label CONTAINS '未授权'")).firstMatch
+        let control = try require(springboard.buttons[kind].firstMatch, "installed")
+        XCTAssertGreaterThanOrEqual(control.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        let denied = springboard.descendants(matching: .any).matching(NSPredicate(format:
+            "value CONTAINS '未授权' OR label CONTAINS '未授权'")).firstMatch
         let statusShown = denied.waitForExistence(timeout: 10)
-        guard let control = controls.allElementsBoundByIndex.first(where: {
-            $0.isHittable && $0.elementType != .icon && $0.frame.width >= 44 && $0.frame.height >= 44
-        }) else {
-            capture("missing-control-installed")
-            return XCTFail("No tappable installed control")
-        }
         capture("control-installed")
         control.tap()
         let message = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext' OR value CONTAINS '尚未安装或授权'")).firstMatch
+            "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext' OR value CONTAINS '尚未安装或授权' OR value CONTAINS '请打开 ClashNext'")).firstMatch
         let explained = message.waitForExistence(timeout: 10)
         capture(explained ? "control-denied" : "missing-control-feedback")
         describeControls("after-tap")
