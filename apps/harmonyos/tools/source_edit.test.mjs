@@ -421,6 +421,7 @@ test('the service card never extends a sample on refresh or carries rates into f
   assert.equal(last.checked, sampled + MAX_AGE);
   assert.equal(last.validUntil, cardDisplay(frame, sampled).validUntil);
   assert.equal(last.validUntil, sampled + MAX_AGE);
+  assert.match(last.stamp, /^VPN \/ \d\d:\d\d:\d\d$/);
   assert.equal(last.policy, '规则 / 自动→A');
   assert.equal(cardDisplay({ ...frame, policy: 'global / rule→DIRECT' }, sampled).policy, '全局 / rule→DIRECT');
   assert.equal(cardDisplay({ ...frame, policy: 'direct' }, sampled).policy, '直连');
@@ -442,6 +443,32 @@ test('the service card never extends a sample on refresh or carries rates into f
   for (const invalid of [null, { ...frame, phase: '已授权' }, { ...frame, sampled: sampled + 1 },
     { ...frame, sampled: String(sampled) }, { ...frame, up: null }]) {
     assert.equal(cardDisplay(invalid, sampled).phase, '未采样');
+  }
+});
+
+test('card restores the last dated VPN outcome after restart, not expired rates or policy', () => {
+  const sampled = new Date(2026, 11, 27, 23, 58, 30).getTime();
+  const now = sampled + 120000;
+  const frame = { sampled, session: 'previous', policy: 'rule / private', up: '1 KB/s', down: '3 KB/s',
+    active: 3, groups: 9, nodes: 10, rules: 11 };
+  for (const phase of [releasePhase(false, true), releasePhase(true, true), releasePhase(false, false)]) {
+    const saved = JSON.parse(JSON.stringify({ ...frame, phase }));
+    const view = cardDisplay(saved, now);
+    assert.equal(view.phase, publicationPhase(saved, now));
+    assert.equal(view.phase, phase);
+    assert.equal(view.stamp, '上次 12-27 23:58');
+    assert.equal(view.validUntil, 0);
+    assert.equal(view.sampled, sampled);
+    assert.equal(view.checked, now);
+    assert.deepEqual([view.up, view.down, view.policy, view.activeCount, view.groupCount, view.nodeCount, view.ruleCount],
+      Array(7).fill('未采样'));
+    assert.equal(cardDisplay(saved, sampled - 1).phase, '未采样');
+    assert.equal(cardDisplay(saved, now, true).phase, '读取失败');
+  }
+  for (const phase of ['正在连接', '已连接', '正在断开']) {
+    const stale = cardDisplay({ ...frame, phase }, now);
+    assert.equal(stale.phase, '采样已过期');
+    assert.equal(stale.sampled, 0);
   }
 });
 

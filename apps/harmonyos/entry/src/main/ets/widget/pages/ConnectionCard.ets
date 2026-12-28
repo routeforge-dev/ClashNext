@@ -15,6 +15,7 @@ struct ConnectionCard {
   @LocalStorageProp('ruleCount') ruleCount: string = '未采样';
   @LocalStorageProp('nodeCount') nodeCount: string = '未采样';
   @LocalStorageProp('stamp') stamp: string = '点此刷新';
+  @LocalStorageProp('sampled') sampled: number = 0;
   @LocalStorageProp('checked') checked: number = 0;
   @LocalStorageProp('validUntil') validUntil: number = 0;
   @LocalStorageProp('wide') wide: boolean = false;
@@ -38,7 +39,7 @@ struct ConnectionCard {
   private refreshLabel(): string {
     if (this.awaitingRead()) return this.timedOut ? '重试' : '取消';
     if (this.phase === '读取失败' || this.status() === '采样已过期') return '重试';
-    return this.requested && this.validUntil ? '已刷新' : '刷新';
+    return this.requested && this.sampled ? '已刷新' : '刷新';
   }
 
   private tick(): void {
@@ -60,7 +61,7 @@ struct ConnectionCard {
           .fontColor($r('app.color.command_text')).maxLines(1).width('100%').layoutWeight(3)
           .accessibilityText('增强模式（系统 VPN），' + this.status())
         Text(this.awaitingRead() && !this.timedOut ? '刷新中' :
-          this.validUntil && this.status() !== '采样已过期' ? 'VPN / ' + this.stamp : '// CLASHNEXT')
+          this.sampled && this.status() !== '采样已过期' ? this.stamp : '// CLASHNEXT')
           .letterSpacing(0.5).minFontSize('9vp').maxFontSize(11)
           .fontColor($r('app.color.command_down')).maxLines(1).width('100%').layoutWeight(2)
       }.layoutWeight(1).height('100%').padding({ top: 3, bottom: 4 })
