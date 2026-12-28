@@ -279,6 +279,7 @@ pub(super) enum Tone {
     Range(bool),
     Period(bool),
     Destination(bool),
+    ViewTab(bool),
     Bank(bool),
     Node { selected: bool, tint: Option<usize> },
     Switch,
@@ -295,7 +296,9 @@ impl Tone {
             Self::Node { tint, .. } => (tint.map_or(p.panel, |slot| mix(p.panel, p.data[slot], 0.24)), p.ink, p.ink),
             Self::Tool(false, _) | Self::Dock(false) => (p.command, COMMAND_INK, COMMAND_INK),
             Self::Dock(true) => (COMMAND_INK, p.command, p.command),
-            Self::Destination(true) | Self::Tool(true, _) | Self::Switch | Self::Primary | Self::Range(true) if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
+            Self::Destination(true) | Self::Tool(true, _) | Self::Switch | Self::Primary | Self::Range(true) |
+                Self::ViewTab(true) if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
+            Self::ViewTab(false) => (p.paper, p.ink, p.ink),
             Self::PanelChoice(true) if enabled => (p.ink, p.paper, p.ink),
             _ => (p.chip, if enabled { p.ink } else { p.quiet }, p.ink),
         }
@@ -384,6 +387,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
             Tone::Bank(_) => 19.0,
             Tone::Period(_) => 2.0,
             Tone::Destination(_) | Tone::Dock(_) => 10.0,
+            Tone::ViewTab(_) => 12.0,
             Tone::Tool(..) | Tone::Flat | Tone::Node { .. } => 6.0,
             Tone::Switch => 46.0,
             Tone::Panel | Tone::Primary => 23.0,
@@ -489,7 +493,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                 plate(renderer, Rectangle { x: bounds.x + 16.0, y, width: (to - bounds.x - 26.0).max(0.0), height: 1.0 },
                     mix(fill, text_color, 0.35), 0.0, text_color, 0.0);
             }
-            Tone::Destination(selected) | Tone::Tool(selected, _) | Tone::Dock(selected) => {
+            Tone::ViewTab(selected) | Tone::Destination(selected) | Tone::Tool(selected, _) | Tone::Dock(selected) => {
                 let signal = highlighted || (selected && !matches!(self.tone, Tone::Dock(_)));
                 // Keep the full rail hit target. Inset only the visible plate so
                 // the hard shadow does not cross the divider into the page.
@@ -504,6 +508,10 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                     else if matches!(self.tone, Tone::Dock(_)) { 0.8 } else { 0.0 };
                 let stroke = if signal || focused { focus } else { mix(fill, text_color, 0.20) };
                 plate(renderer, bounds, fill, 0.0, stroke, edge);
+                if matches!(self.tone, Tone::ViewTab(_)) && (focused || cursor.is_over(bounds)) {
+                    plate(renderer, Rectangle { x: bounds.x + 5.0, y: bounds.y + bounds.height - 5.0,
+                        width: (bounds.width - 10.0).max(0.0), height: 2.0 }, focus, 0.0, focus, 0.0);
+                }
                 if signal {
                     for i in 0..6 {
                         for j in 0..32 {

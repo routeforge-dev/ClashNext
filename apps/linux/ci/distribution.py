@@ -218,10 +218,35 @@ def exercise(binary, out, theme):
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
             # The two unambiguous claims get mint/violet strips, the relay
             # gets slate. All three must become slate on the measured map.
-            capture(window, out, theme, 'node-grid', lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
-            subprocess.run(['xdotool', 'mousemove', '--window', window, '305', '105', 'click', '1',
-                            'mousemove', '--window', window, '125', '50'], check=True)
-            capture(window, out, theme, 'node-map', lambda p: p[7] > 1200 and max(p[:7]) < 100)
+            grid = capture(window, out, theme, 'node-grid', lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
+            def verify_tab(im, x):
+                signal = 'e5df19' if theme == 'light' else 'd6d119'
+                assert pixels(im, (x - 10, 89, x + 10, 136), signal) > 400, f'{theme}: missing selected plate at {x}'
+                assert pixels(im, (x - 10, 90, x + 10, 113), '161616', 48) > 18, f'{theme}: missing node icon at {x}'
+                assert pixels(im, (x - 12, 115, x + 12, 133), '161616', 64) > 12, f'{theme}: missing node label at {x}'
+            verify_tab(grid, 216)
+            def select_view(x):
+                subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), '105', 'click', '1',
+                                'mousemove', '--window', window, '125', '50'], check=True)
+            select_view(280)
+            verify_tab(capture(window, out, theme, 'node-map', lambda p: p[7] > 1200 and max(p[:7]) < 100), 280)
+            select_view(164)
+            verify_tab(capture(window, out, theme, 'node-list', lambda p: min(p[4], p[5]) > 1000), 164)
+            # Tab into the unselected grid and activate it without moving the pointer.
+            ink = '1e2027' if theme == 'light' else 'ecedef'
+            focus = out / f'node-view-focus-{theme}.png'
+            for _ in range(44):
+                subprocess.run(['xdotool', 'key', 'Tab'], check=True)
+                time.sleep(.08)
+                subprocess.run(['import', '-window', window, focus], check=True, timeout=5)
+                with Image.open(focus) as frame:
+                    if pixels(frame.convert('RGB'), (198, 134, 234, 137), ink) >= 48:
+                        break
+            else:
+                raise AssertionError(f'{theme}: node grid keyboard focus not visible')
+            subprocess.run(['xdotool', 'key', 'Return'], check=True)
+            verify_tab(capture(window, out, theme, 'node-grid-return', lambda p: 400 < min(p[4], p[5], p[7]) < 1000), 216)
+            print(f'{theme}: node grid, map and list switched with intact icons, labels and keyboard return', flush=True)
         finally:
             app.terminate()
             app.wait(timeout=5)
