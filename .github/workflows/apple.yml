@@ -10,6 +10,10 @@ on:
         description: Run just the macOS hosts and menu UI tests on this branch
         type: boolean
         default: false
+      widget_only:
+        description: Test Home Screen installation and override reloads on disposable iOS simulators only
+        type: boolean
+        default: false
       alternate_pool:
         description: Use macOS 15 ARM64 with Xcode 26.3 when macOS 26 runners are unavailable
         type: boolean
@@ -25,7 +29,7 @@ jobs:
     if: github.event_name == 'pull_request'
   apple-darwin:
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && !inputs.widget_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-darwin
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
@@ -215,8 +219,59 @@ jobs:
           path: ${{ runner.temp }}/macos-screens/*.png
           if-no-files-found: error
           retention-days: 7
+      - name: Add the ClashNext widget from SpringBoard and cold-open the app
+        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | select((.key | split("iOS-")[1] | split("-")[0] | tonumber) >= 18) | .value[]
+             | select(.name | startswith("iPhone")) | select(.state == "Shutdown")][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          trap 'xcrun simctl shutdown "$device"' EXIT
+          result=0
+          xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-WidgetEntry \
+            -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
+            CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
+          frames="$RUNNER_TEMP/widget-frames"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Widget.xcresult" --output-path "$frames"
+          mkdir -p "$RUNNER_TEMP/screens"
+          # Only retain the named screen evidence, not XCTest's automatic event attachments.
+          jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
+            | select($name | test("^(widget-(sizes|installed|reopened)|missing-[a-z-]+)_"))
+            | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$frames/manifest.json" |
+          while IFS=$'\t' read -r file name; do
+            cp "$frames/$file" "$RUNNER_TEMP/screens/$name.png"
+          done
+          if (( result != 0 )); then exit "$result"; fi
+          for name in widget-sizes widget-installed widget-reopened; do
+            test -s "$RUNNER_TEMP/screens/$name.png"
+          done
+      - name: Verify local override readback on iPhone and iPad
+        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
+        run: |
+          for family in iPhone iPad; do
+            device=$(xcrun simctl list devices available -j | jq -er --arg family "$family" '
+              [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+               | select(.name | startswith($family)) | select(.state == "Shutdown")
+               | select($family != "iPad" or (.name | test("12[.]9|13-inch") | not))][0].udid')
+            xcrun simctl bootstatus "$device" -b
+            trap 'xcrun simctl shutdown "$device"' EXIT
+            xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" \
+              -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" \
+              -only-testing:InspectorUITests/InspectorTests/testLocalOverridePreviewRestartAndInheritance \
+              ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
+              CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test
+            frames="$RUNNER_TEMP/$family-frames"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$family.xcresult" --output-path "$frames"
+            png=$(jq -er '[.[].attachments[] | select(.suggestedHumanReadableName | startswith("Local-inherited_")) | .exportedFileName]
+              | if length == 1 then .[0] else error("Missing inherited settings") end' "$frames/manifest.json")
+            cp "$frames/$png" "$RUNNER_TEMP/screens/$family-inherited.png"
+            xcrun simctl shutdown "$device"
+            trap - EXIT
+          done
       - name: Launch iOS app in simulator
-        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim'
+        if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && !inputs.widget_only
         run: |
           mkdir -p "$RUNNER_TEMP/screens"
           for family in iPhone iPad; do
@@ -251,14 +306,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && env.APPLE_TARGET == 'aarch64-apple-ios-sim' }}
         with:
-          name: ios-inspector-home
+          name: ${{ inputs.widget_only && 'ios-widget-entry' || 'ios-inspector-home' }}
           path: ${{ runner.temp }}/screens
           if-no-files-found: error
           retention-days: 7
 
   apple-ios:
     needs: scope
-    if: ${{ !cancelled() && !inputs.macos_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && !inputs.macos_only && !inputs.widget_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
@@ -269,7 +324,7 @@ jobs:
 
   apple-ios-sim:
     needs: scope
-    if: ${{ !cancelled() && !inputs.macos_only && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
+    if: ${{ !cancelled() && (inputs.widget_only || !inputs.macos_only) && (needs.scope.result != 'success' || needs.scope.outputs.apple != 'false') }}
     name: Apple / aarch64-apple-ios-sim
     runs-on: ${{ inputs.alternate_pool && 'macos-15' || 'macos-26' }}
     env:
