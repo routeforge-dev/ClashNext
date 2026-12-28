@@ -68,12 +68,28 @@ enum TrafficPeriod: Equatable {
     }
 }
 
+// Compute an integral number of columns, including the gaps. Centering an
+// individual bar in an even-width viewport used to leave two half labels.
+struct TrafficAxis {
+    let columns: Int
+    let width: CGFloat
+    let leading: Int
+
+    init(available: CGFloat, minimum: CGFloat, week: Bool, count: Int, current: Int?) {
+        let slots = min(week ? 7 : 24, max(1, Int((available + 4) / (minimum + 4))))
+        columns = slots
+        width = max(minimum, (available + 4) / CGFloat(slots) - 4)
+        leading = max(0, min((current ?? 0) - slots / 2, count - slots))
+    }
+}
+
 struct DailyBars: View {
     let daily: DailyTraffic
     let window: DailyWindow
     @Environment(\.colorScheme) private var scheme
     @State private var week = false
     @State private var selected: TrafficPeriod?
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var palette: InstrumentPalette { InstrumentPalette(isDark: scheme == .dark) }
     private var rows: [TrafficAmount] {
         week ? daily.days.map { TrafficAmount(uploaded: $0.uploaded, downloaded: $0.downloaded) } : daily.hourly
@@ -152,7 +168,7 @@ struct DailyBars: View {
             Text(summary(values, peak: peak)).font(InstrumentType.text(.headline))
                 .accessibilityIdentifier("daily-chart-summary")
             if !week {
-                Text("虚线框为未采样，短横线为未到，实心底线为实测零。")
+                Text("虚线框：未采样　短横：未到　实心底线：0 B")
                     .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
             }
             chart(values, peak: peak, selection: selection)
@@ -177,35 +193,48 @@ struct DailyBars: View {
     @ScaledMetric(relativeTo: .caption2) private var axisHeight: CGFloat = 22
 
     @ScaledMetric(relativeTo: .caption2) private var dayWidth: CGFloat = 54
+    #if os(iOS)
+    private let hourWidth = InstrumentLayout.minimumTarget
+    #else
+    private let hourWidth: CGFloat = 24
+    #endif
 
     private func chart(_ values: [TrafficAmount], peak: Double, selection: Int?) -> some View {
         let current = week ? daily.days.firstIndex(where: { $0.date == daily.date }) : window.lastHour
         return GeometryReader { area in
+            let minimum = week ? max(hourWidth, dayWidth) : max(hourWidth, axisHeight)
+            let axis = TrafficAxis(available: area.size.width, minimum: minimum, week: week,
+                                   count: values.count, current: selection ?? current)
             ScrollViewReader { scroll in
                 ScrollView(.horizontal) {
                     HStack(alignment: .bottom, spacing: 4) {
                         ForEach(values.indices, id: \.self) { index in
                             bar(index, value: values[index], peak: peak, current: index == current, selectedBar: selection == index)
-                                .frame(width: week ? max(dayWidth, (area.size.width - 24) / 7) : nil).id(index)
+                                .frame(width: axis.width).id(index)
                         }
-                    }.frame(minWidth: area.size.width, alignment: .leading)
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onChange(of: week, initial: true) { _, _ in
-                    if let current { scroll.scrollTo(current, anchor: .center) }
+                .accessibilityIdentifier("daily-axis")
+                .onChange(of: axis.width, initial: true) { _, _ in
+                    if values.indices.contains(axis.leading) { scroll.scrollTo(axis.leading, anchor: .leading) }
                 }
-            }
-        }.frame(height: 120 + axisHeight)
+            }.id(week)
+        }.frame(height: plotHeight + 8 + axisHeight)
+    }
+
+    private var plotHeight: CGFloat {
+        #if os(iOS)
+        // Reserve room for both detail lines above the fixed navigation bar.
+        if typeSize >= .xxLarge { return 92 }
+        #endif
+        return 112
     }
 
     private func bar(_ index: Int, value: TrafficAmount, peak: Double, current: Bool, selectedBar: Bool) -> some View {
         let state = week ? DailyWindow.Hour.sampled : window.hour(index, bytes: value.bytes)
         let reading = state == .sampled ? DailyBreakdown.amount(value.bytes) : (state == .future ? "未到" : "未采样")
-        #if os(iOS)
-        let minimum = InstrumentLayout.minimumTarget
-        #else
-        let minimum: CGFloat = 24
-        #endif
         return Button {
             selected = week ? .day(daily.days[index].date) : .hour(daily.date, index)
         } label: {
@@ -218,7 +247,7 @@ struct DailyBars: View {
                     } else {
                         palette.recessed
                         if value.bytes > 0 {
-                            let height = max(2, 108 * CGFloat(value.bytes / peak))
+                            let height = max(2, (plotHeight - 4) * CGFloat(value.bytes / peak))
                             let up = value.uploaded == 0 ? 0 : value.downloaded == 0 ? height :
                                 min(height - 1, max(1, height * CGFloat(Double(value.uploaded) / value.bytes)))
                             VStack(spacing: 0) {
@@ -228,14 +257,14 @@ struct DailyBars: View {
                         } else { palette.inkSecondary.frame(height: 3).padding(.bottom, 2) }
                     }
                 }
-                .frame(height: 112)
+                .frame(height: plotHeight)
                 .overlay { if selectedBar { Rectangle().strokeBorder(palette.inkPrimary, lineWidth: 2) } }
                 Text(week ? String(daily.days[index].date.suffix(5)) : String(format: "%02d", index))
                     .instrumentReading(.caption2, weight: current ? 800 : 600).lineLimit(1).minimumScaleFactor(0.7)
                     .frame(maxWidth: .infinity, minHeight: axisHeight)
                     .foregroundStyle(current ? InstrumentPalette.onSignal : palette.inkPrimary)
                     .background(current ? palette.signal : Color.clear)
-            }.frame(minWidth: minimum, maxWidth: .infinity).contentShape(Rectangle())
+            }.frame(minWidth: hourWidth, maxWidth: .infinity).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(state != .sampled)
             .accessibilityLabel(label(index)).accessibilityValue(reading)
             .accessibilityIdentifier("daily-\(week ? "day" : "hour")-\(index)")
