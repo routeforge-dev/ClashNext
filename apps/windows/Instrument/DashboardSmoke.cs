@@ -181,9 +181,27 @@ public sealed partial class MainWindow
         NodeFilter.SelectedIndex = 3;
         if (NodeCards.Children.Count != GridRegions.Length) throw new InvalidDataException("Unconfirmed exits missing from filter");
         NodeFilter.SelectedIndex = 0;
+        async Task SelectView(RadioButton tab, string label)
+        {
+            if (!tab.Focus(FocusState.Keyboard)) throw new InvalidDataException("Node view did not accept keyboard focus");
+            await InvokeReading(tab);
+            var body = (StackPanel)tab.Content;
+            var caption = (TextBlock)body.Children[1];
+            var glyph = (Viewbox)body.Children[0];
+            if (tab.IsChecked != true || tab.FocusState == FocusState.Unfocused || AutomationProperties.GetName(tab) != label || caption.Text != label ||
+                tab.ActualWidth < 44 || tab.ActualHeight < 44 || caption.IsTextTrimmed || glyph.ActualWidth < 20 ||
+                glyph.TransformToVisual(tab).TransformPoint(default).Y + glyph.ActualHeight > caption.TransformToVisual(tab).TransformPoint(default).Y)
+                throw new InvalidDataException($"Missing node view glyph, full label or hit area for {label}");
+            AssertGlyph(glyph, caption, (Brush)Palette["OnAccentBrush"]);
+        }
+        await SelectView(ListViewTab, "列表");
+        await Capture(Surface, "node-list", theme, commit, output, ready: PageHeadingVisible);
+        if (InspectorViewport.Visibility != Visibility.Collapsed ||
+            NodeCards.Children.OfType<Button>().Any(b => !AutomationProperties.GetName(b).Contains("握手 RTT 未采样")))
+            throw new InvalidDataException("List lost handshake status or retained the grid inspector");
         foreach (bool map in new[] { true, false })
         {
-            await ActivateReading(map ? MapViewTab : GridViewTab);
+            await SelectView(map ? MapViewTab : GridViewTab, map ? "出口地图" : "方格");
             var next = NodeCards.Children.OfType<Button>().First(b => (string)b.Tag != inventoryKey);
             await ActivateReading(next);
             if (inventoryKey != (string)next.Tag || !InventoryName.Text.Contains(ClashNext.Windows.Presentation.Alias(inventoryKey, "Node")) ||
@@ -197,6 +215,10 @@ public sealed partial class MainWindow
                 var face = (Grid)card.Content;
                 var content = (StackPanel)face.Children[2];
                 var protocol = (Border)content.Children[1];
+                var reading = (TextBlock)content.Children[2];
+                if (reading.IsTextTrimmed || reading.ActualHeight <= 0 || reading.ActualHeight > (map ? 2 : 3) * reading.LineHeight + 1 ||
+                    (!map && !reading.Text.Contains("测速 未采样")))
+                    throw new InvalidDataException($"Node reading wrapped a status or omitted a measurement: {reading.Text}, {reading.ActualHeight}");
                 string slot = (i % 3) switch { 0 => "teal", 1 => "steel", _ => "violet" };
                 AssertInk(protocol.BorderBrush, SeriesBrush(slot), $"node protocol {slot}");
                 AssertInk(card.BorderBrush, SeriesBrush(map ? "slate" : GridRegions[i]), $"node region {region}");
@@ -223,6 +245,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException($"Tray navigation clipped the node controls or lost selection: heading={top}, search={searchTop}, scroll={Scroller.VerticalOffset}");
             Console.WriteLine($"tray-heading/{theme}: both node heading labels visible after tray navigation, search={searchTop}, scroll={Scroller.VerticalOffset}");
         }
+        Console.WriteLine($"inventory-tabs/{theme}: list, map and grid icons, labels, keyboard focus and unmeasured readings passed");
     }
 
     private bool PageHeadingVisible(RenderTargetBitmap frame, byte[] pixels)
