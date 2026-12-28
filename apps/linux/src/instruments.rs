@@ -359,8 +359,15 @@ pub(super) fn meter(value: u64, max: u64, slot: usize, rest: Option<usize>) -> E
     Canvas::new(Meter { share, slot, rest }).width(Length::Fill).height(if rest.is_some() { 12 } else { 6 }).into()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Bucket {
+    Sample(cn_client::TrafficAmount),
+    Missing,
+    Future,
+}
+
 pub(super) struct Bar {
-    pub amount: Option<cn_client::TrafficAmount>,
+    pub bucket: Bucket,
     pub peak: u64,
     pub current: bool,
 }
@@ -371,7 +378,7 @@ impl Program<Message> for Bar {
             cursor: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let p = ui::palette(theme);
-        if let Some(amount) = self.amount {
+        if let Bucket::Sample(amount) = self.bucket {
             let total = amount.uploaded.saturating_add(amount.downloaded);
             let size = |height: f32| iced::Size::new(bounds.width, height);
             let base = bounds.height - 2.0;
@@ -389,6 +396,8 @@ impl Program<Message> for Bar {
             if self.current || cursor.is_over(bounds) {
                 frame.fill_rectangle(Point::ORIGIN, size(2.0), p.ink);
             }
+        } else if matches!(self.bucket, Bucket::Future) {
+            frame.fill_rectangle(Point::new(0.0, bounds.height - 1.0), iced::Size::new(bounds.width, 1.0), p.quiet);
         } else {
             let edge = Path::new(|b| {
                 for x in [0.5, bounds.width - 0.5] {
@@ -404,7 +413,7 @@ impl Program<Message> for Bar {
                     }
                 }
             });
-            frame.stroke(&edge, Stroke::default().with_color(p.rule).with_width(1.0));
+            frame.stroke(&edge, Stroke::default().with_color(p.quiet).with_width(1.0));
         }
         finish(frame)
     }
