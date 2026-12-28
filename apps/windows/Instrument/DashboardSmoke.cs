@@ -279,6 +279,7 @@ public sealed partial class MainWindow
             distribution.Count != 1 || !distribution.TryGetValue("", out var unknown) || unknown != measuredBytes ||
             DialArcs.Children.Count != 1 || TotalBytes.Text != HumanBytes(unknown))
             throw new InvalidDataException("Closed DIRECT traffic must survive with an unconfirmed exit");
+        if (!HubTotal.Focus(FocusState.Keyboard)) throw new InvalidDataException("Cannot focus the traffic shortcut");
         await ActivateReading(HubTotal);
         if (currentPage != "traffic" || PeriodBars.Children.Count != 24 || !NodeBytes.Text.Contains("DIRECT") ||
             NodeBytes.Text.Contains("Local") || PolicyBytes.Text.Contains("Local") || DateStrip.Children.Count == 0 ||
@@ -336,6 +337,21 @@ public sealed partial class MainWindow
         }
         await Capture(Surface, "dns", theme, commit, output, ready: DnsAtTop);
         Console.WriteLine($"dns-origin/{theme}: all route rows and six outcome headers visible at scroll={Scroller.VerticalOffset}");
+        async Task LeaveFromBottom(string target)
+        {
+            Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (Scroller.VerticalOffset < 1 || Scroller.VerticalOffset + 1 < Scroller.ScrollableHeight)
+                await Task.Delay(16, deadline.Token);
+            await ActivateReading(destinations[target]);
+            if (currentPage != target || destinations[target].FocusState == FocusState.Unfocused)
+                throw new InvalidDataException($"Lost destination focus entering {target} from the end of the page");
+        }
+        await LeaveFromBottom("traffic");
+        await Capture(Surface, "traffic-return", theme, commit, output, ready: AtTop);
+        await LeaveFromBottom("dns");
+        await Capture(Surface, "dns-return", theme, commit, output, ready: DnsAtTop);
+        Console.WriteLine($"return-origin/{theme}: traffic and DNS returned from the bottom with navigation focus and full headers");
         await ExerciseRuleDrill(false);
         await ActivateReading(destinations["overview"]);
     }
