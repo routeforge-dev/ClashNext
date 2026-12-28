@@ -45,15 +45,32 @@ final class WidgetEntryTests: XCTestCase {
         try require(edit, "edit").tap()
         let add = NSPredicate(format: "label BEGINSWITH 'Add Widget'")
         try require(home.descendants(matching: .any).matching(add).firstMatch, "add-widget-menu").tap()
-        // Tapping the search field opens a separate sheet. A positional query
-        // then resolves to the offscreen App Library field instead of the sheet.
-        let search = home.searchFields["Search Widgets"].firstMatch
-        try require(search, "search-widgets").tap()
-        try require(search, "widget-search-sheet").typeText("ClashNext")
+        // Browse the installed providers. The gallery's search sheet can be
+        // hittable without accepting keyboard events on a hosted simulator.
+        let search = try require(home.searchFields["Search Widgets"].firstMatch, "search-widgets")
+        capture("widget-providers")
         let results = home.descendants(matching: .any).matching(NSPredicate(
-            format: "(label == 'ClashNext' OR label BEGINSWITH 'ClashNext,') AND elementType != %d AND elementType != %d",
+            format: "label BEGINSWITH 'ClashNext' AND elementType != %d AND elementType != %d",
             XCUIElement.ElementType.icon.rawValue, XCUIElement.ElementType.searchField.rawValue))
-        try require(results.firstMatch, "clashnext-result").tap()
+        let screen = home.frame
+        let top = max(search.frame.maxY, screen.height * 0.35)
+        let start = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.83))
+        let end = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: top / screen.height))
+        @MainActor func provider() -> XCUIElement? {
+            results.allElementsBoundByIndex.first { row in
+                row.frame.midY > search.frame.maxY && row.frame.midY < screen.maxY && row.isHittable
+            }
+        }
+        for _ in 0..<8 {
+            if provider() != nil { break }
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        guard let row = provider() else {
+            capture("missing-provider")
+            return XCTFail("ClashNext missing from the widget gallery\n\(home.debugDescription)")
+        }
+        capture("widget-provider-row")
+        row.tap()
         let install = try require(home.buttons.matching(add).firstMatch, "add-widget")
         capture("widget-gallery")
         install.tap()
