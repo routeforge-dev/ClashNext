@@ -43,15 +43,12 @@ final class WidgetEntryTests: XCTestCase {
             try require(home.descendants(matching: .any)["Edit Home Screen"].firstMatch, "edit-home").tap()
         }
         try require(edit, "edit").tap()
-        let add = NSPredicate(format: "label BEGINSWITH 'Add Widget'")
-        try require(home.descendants(matching: .any).matching(add).firstMatch, "add-widget-menu").tap()
+        try require(home.buttons["Add Widget"].firstMatch, "add-widget-menu").tap()
         // Browse the installed providers. The gallery's search sheet can be
         // hittable without accepting keyboard events on a hosted simulator.
         let search = try require(home.searchFields["Search Widgets"].firstMatch, "search-widgets")
         capture("widget-providers")
-        let results = home.descendants(matching: .any).matching(NSPredicate(
-            format: "label BEGINSWITH 'ClashNext' AND elementType != %d AND elementType != %d",
-            XCUIElement.ElementType.icon.rawValue, XCUIElement.ElementType.searchField.rawValue))
+        let results = home.cells.matching(NSPredicate(format: "label == 'ClashNext'"))
         let screen = home.frame
         let top = max(search.frame.maxY, screen.height * 0.35)
         let start = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.83))
@@ -71,14 +68,20 @@ final class WidgetEntryTests: XCTestCase {
         }
         capture("widget-provider-row")
         row.tap()
-        let install = try require(home.buttons.matching(add).firstMatch, "add-widget")
+        let preview = home.buttons.matching(NSPredicate(
+            format: "label == 'ClashNext, ClashNext 连接' AND value == 'Widget, Small'")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15), home.debugDescription)
+        // The detail sheet includes a leading space for its plus symbol.
+        let install = try require(home.buttons.matching(NSPredicate(format: "label ENDSWITH 'Add Widget'")).firstMatch, "add-widget")
         capture("widget-gallery")
         install.tap()
+        XCTAssertTrue(install.waitForNonExistence(timeout: 10))
         try require(home.buttons["Done"].firstMatch, "finish-editing").tap()
         let widget = home.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS 'ClashNext 系统隧道' AND (value CONTAINS '未授权' OR value CONTAINS '状态不可用' OR label CONTAINS '未授权' OR label CONTAINS '状态不可用')")).firstMatch
         let status = try require(widget, "installed-status")
         XCTAssertFalse(home.buttons["连接 ClashNext 系统隧道"].exists)
+        XCTAssertFalse(home.buttons["取消 ClashNext 系统隧道连接"].exists)
         XCTAssertFalse(home.buttons["断开 ClashNext 系统隧道"].exists)
         capture("widget-installed")
         status.tap()
