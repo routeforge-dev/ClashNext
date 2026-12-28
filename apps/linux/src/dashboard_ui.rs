@@ -276,6 +276,7 @@ pub(super) enum Tone {
     Primary,
     Panel,
     PanelChoice(bool),
+    Period(bool),
     Destination(bool),
     Bank(bool),
     Node { selected: bool, tint: Option<usize> },
@@ -289,7 +290,7 @@ impl Tone {
     fn colors(self, theme: &Theme, enabled: bool) -> (Color, Color, Color) {
         let p = palette(theme);
         match self {
-            Self::Destination(false) | Self::Bank(_) | Self::Flat => (p.panel, p.ink, p.ink),
+            Self::Destination(false) | Self::Bank(_) | Self::Flat | Self::Period(_) => (p.panel, p.ink, p.ink),
             Self::Node { tint, .. } => (tint.map_or(p.panel, |slot| mix(p.panel, p.data[slot], 0.24)), p.ink, p.ink),
             Self::Tool(false, _) | Self::Dock(false) => (p.command, COMMAND_INK, COMMAND_INK),
             Self::Dock(true) => (COMMAND_INK, p.command, p.command),
@@ -380,6 +381,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         let limits = limits.width(self.width).height(height);
         let inset = match self.tone {
             Tone::Bank(_) => 19.0,
+            Tone::Period(_) => 2.0,
             Tone::Destination(_) | Tone::Dock(_) => 10.0,
             Tone::Tool(..) | Tone::Flat | Tone::Node { .. } => 6.0,
             Tone::Switch => 46.0,
@@ -511,6 +513,10 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                         }
                     }
                 }
+            }
+            Tone::Period(selected) => {
+                let edge = if focused { 3.0 } else if selected { 2.0 } else { 0.0 };
+                plate(renderer, bounds, fill, 0.0, focus, edge);
             }
             Tone::Node { selected, .. } => {
                 let edge = if focused { 3.0 } else if selected || cursor.is_over(bounds) { 2.0 } else { 0.0 };
