@@ -89,6 +89,9 @@ public sealed partial class MainWindow
     {
         seriesBrushes.Clear();
         foreach (var item in destinations.Values) PaintDestination(item);
+        PaintDestination(ListViewTab);
+        PaintDestination(GridViewTab);
+        PaintDestination(MapViewTab);
         Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
         RateHeading.Foreground = DestinationInk(currentPage == "traffic" ? "traffic" : "policies");
         ColorSeries(); ColorDial(); PaintDaily(themeChanged: true); PaintDnsToday(); PaintNodes(); PaintGroupRows(); PaintLiveRows(); PaintSessions();

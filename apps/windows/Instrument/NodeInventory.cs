@@ -58,8 +58,8 @@ public sealed partial class MainWindow
         ? $"{ppm / 1_000_000m:P1}" : Unsampled;
     private static string EndToEnd(JsonNode node) => Rtt(node["probe_rtt_ms"]);
     private static string NodeMetrics(JsonNode node) =>
-        $"状态 {HealthLabel(node)} │ 最近 RTT {Rtt(node["last_rtt_ms"])} │ EWMA RTT {Rtt(node["ewma_rtt_ms"])}\n" +
-        $"握手 {Rtt(node["handshake_rtt_ms"])} │ 端到端测速 {EndToEnd(node)}\n" +
+        $"状态 {HealthLabel(node)}\n最近 RTT {Rtt(node["last_rtt_ms"])} │ EWMA RTT {Rtt(node["ewma_rtt_ms"])}\n" +
+        $"握手 RTT {Rtt(node["handshake_rtt_ms"])} │ 端到端 RTT {EndToEnd(node)}\n" +
         $"连接成功率 EWMA {SuccessRate(node)} │ 掉线 {ReadingOf(node["disconnect_count"])}";
 
     private string NodeExit(string key, JsonNode data) => ExitDetail(ExitFor(key, data), data);
@@ -276,7 +276,7 @@ public sealed partial class MainWindow
             string metadata = ProtocolLabel(data["protocol"]) + (grid ? $" │ {exit.ClaimLabel}" : "");
             ((TextBlock)protocol.Child).Text = metadata;
             string reading = !grid ? $"{ExitDetail(exit, data)}\n{NodeMetrics(data)}" : map ? $"{exit.Label}\n状态 {HealthLabel(data)}" :
-                $"状态 {HealthLabel(data)} │ 测速 {EndToEnd(data)}\n{exit.Label}";
+                $"状态 {HealthLabel(data)}\n测速 {EndToEnd(data)}\n{exit.Label}";
             ((TextBlock)content.Children[2]).Text = reading;
             var flag = (Border)content.Children[3];
             bool alert = grid && exit.Mismatch == true;

@@ -355,9 +355,9 @@
             </Grid>
             <StackPanel x:Name="InventoryTabs" Grid.Row="2" Spacing="6" Visibility="Collapsed" AutomationProperties.Name="节点视图">
               <StackPanel Orientation="Horizontal" Spacing="4">
-                <RadioButton GroupName="Inventory" Content="列表" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
-                <RadioButton x:Name="GridViewTab" GroupName="Inventory" Content="方格" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
-                <RadioButton x:Name="MapViewTab" GroupName="Inventory" Content="出口地图" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+                <RadioButton x:Name="ListViewTab" GroupName="Inventory" AutomationProperties.Name="列表" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+                <RadioButton x:Name="GridViewTab" GroupName="Inventory" AutomationProperties.Name="方格" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
+                <RadioButton x:Name="MapViewTab" GroupName="Inventory" AutomationProperties.Name="出口地图" Style="{StaticResource RailItem}" Checked="NodeViewChanged"/>
               </StackPanel>
               <ComboBox x:Name="NodeFilter" AutomationProperties.Name="筛选节点" SelectionChanged="FilterInventory" CornerRadius="0" HorizontalAlignment="Stretch"/>
               <TextBlock x:Name="NodeHealthSummary" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"/>
@@ -377,7 +377,7 @@
                       <TextBlock x:Name="InventoryRtt" Style="{StaticResource HubNumber}" FontSize="20"/>
                     </StackPanel>
                   </Grid>
-                  <TextBlock x:Name="InventoryReading" FontFamily="{StaticResource HubFont}" TextWrapping="Wrap" LineHeight="24"/>
+                  <TextBlock x:Name="InventoryReading" FontFamily="{StaticResource HubFont}" FontSize="13" TextWrapping="Wrap" LineHeight="24"/>
                   <Grid x:Name="InventoryPath" ColumnSpacing="3"/>
                   <TextBlock x:Name="InventoryGroups" Style="{StaticResource Caption}"/>
                   <StackPanel Orientation="Horizontal" Spacing="8">
