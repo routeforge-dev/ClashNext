@@ -102,14 +102,25 @@ jobs:
       - name: Open the menu bar status item and verify live routing in both appearances
         if: env.APPLE_TARGET == 'aarch64-apple-darwin'
         run: |
+          result=0
           xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-macOS \
             -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/menu-tests" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Menu.xcresult" \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= CODE_SIGN_STYLE=Manual \
             OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
-            CN_RUST_LIB_DIR="$PWD/target/$APPLE_TARGET/debug" test
+            CN_RUST_LIB_DIR="$PWD/target/$APPLE_TARGET/debug" test || result=$?
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Menu.xcresult" --output-path "$RUNNER_TEMP/menu-frames"
           mkdir -p "$RUNNER_TEMP/macos-screens"
+          if (( result != 0 )); then
+            # Keep named frames for diagnosis only, never XCTest's automatic attachments.
+            jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
+              | select($name | test("^(menu|disconnect-question|cancelled-window|stopped-menu|stopped-window|reconnected-menu|reconnected-window)-(light|dark)_"))
+              | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$RUNNER_TEMP/menu-frames/manifest.json" |
+            while IFS=$'\t' read -r file name; do
+              cp "$RUNNER_TEMP/menu-frames/$file" "$RUNNER_TEMP/macos-screens/failed-$name.png"
+            done
+            exit "$result"
+          fi
           for theme in light dark; do
             for view in menu disconnect-question cancelled-window stopped-menu stopped-window reconnected-menu reconnected-window; do
               png=$(jq -er --arg prefix "$view-${theme}_" '
