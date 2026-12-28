@@ -40,12 +40,41 @@ final class WidgetEntryTests: XCTestCase {
         let add = springboard.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH[c] 'Add a Control'")).firstMatch
         try require(add, "add").tap()
         let search = try require(springboard.searchFields.firstMatch, "search")
-        search.tap()
-        search.typeText("ClashNext")
-        let result = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'ClashNext'")).firstMatch
-        try require(result, "provider").tap()
-        XCTAssertTrue(search.waitForNonExistence(timeout: 10))
-        if add.exists && add.isHittable { try require(edit, "finish").tap() }
+        capture("control-gallery")
+        // SpringBoard exposes two Search Controls fields at the same position.
+        // Neither is a reliable text input target. Use the actual Control gallery
+        // and avoid tapping the app name in a section heading or a Home icon.
+        let matches = springboard.descendants(matching: .any).matching(NSPredicate(format:
+            "label CONTAINS[c] 'ClashNext' AND elementType != %d AND elementType != %d AND elementType != %d",
+            XCUIElement.ElementType.staticText.rawValue, XCUIElement.ElementType.icon.rawValue,
+            XCUIElement.ElementType.searchField.rawValue))
+        @MainActor func visibleControl() -> XCUIElement? {
+            matches.allElementsBoundByIndex.first { $0.isHittable && $0.frame.midY > search.frame.maxY }
+        }
+        let startSwipe = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let endSwipe = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        for _ in 0..<18 {
+            if visibleControl() != nil { break }
+            startSwipe.press(forDuration: 0.06, thenDragTo: endSwipe, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        guard let result = visibleControl() else {
+            capture("missing-control-provider")
+            let names = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'ClashNext'"))
+            XCTFail("Gallery has no actionable ClashNext control: \(names.debugDescription)")
+            return
+        }
+        capture("control-provider")
+        result.tap()
+        guard search.waitForNonExistence(timeout: 10) else {
+            capture("missing-control-dismissal")
+            return XCTFail("Tapping the provider did not close the control gallery")
+        }
+        capture("control-editing")
+        if add.exists && add.isHittable {
+            // In edit mode the + control can be hidden. An empty spot between
+            // the status strip and the first row finishes editing.
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.105)).tap()
+        }
         let denied = springboard.descendants(matching: .any).matching(NSPredicate(format:
             "(label CONTAINS[c] 'ClashNext' AND (value CONTAINS '未授权' OR label CONTAINS '未授权'))")).firstMatch
         let control = try require(denied, "not-authorized")
@@ -53,7 +82,10 @@ final class WidgetEntryTests: XCTestCase {
         control.tap()
         let message = springboard.descendants(matching: .any).matching(NSPredicate(format:
             "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext'")).firstMatch
-        _ = try require(message, "feedback")
+        guard message.waitForExistence(timeout: 10) else {
+            capture("missing-control-feedback")
+            return XCTFail("The system did not explain why the connection was refused")
+        }
         capture("control-denied")
         XCUIDevice.shared.press(.home)
         app.activate()
