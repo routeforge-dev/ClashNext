@@ -104,10 +104,17 @@ impl Dashboard {
     }
 
     pub(super) fn inventory(&self) -> Column<'_, Message> {
-        let tab = |label, mode| action(label, Tone::PanelChoice(self.node_view == mode), Some(Message::NodeView(mode)));
-        let controls = row![tab("列表", NodeView::List), tab("方格", NodeView::Grid), tab("出口地图", NodeView::Map),
-            input("节点名称、地区或协议", &self.search).on_input(Message::Search),
-            action("测速", Tone::Panel, jump(Page::Speed))].spacing(6).align_y(Center);
+        let tab = |label: &'static str, mode, glyph: Page| {
+            let face = column![icon(glyph, 20), glyph.tint(title(label, 12))].spacing(4).align_x(Center);
+            ui::press(face, Tone::ViewTab(self.node_view == mode), Some(Message::NodeView(mode)), Length::Shrink, 56)
+        };
+        let views = row![tab("列表", NodeView::List, Page::Rules), tab("方格", NodeView::Grid, Page::Status),
+            tab("出口地图", NodeView::Map, Page::Dns)].spacing(4);
+        let search = row![input("节点名称、地区或协议", &self.search).on_input(Message::Search),
+            action("测速", Tone::Panel, jump(Page::Speed))].spacing(6).align_y(Center).width(Length::Fill);
+        let controls: Element<'_, Message> = if self.main_width() <= 580.0 {
+            column![views, search].spacing(8).into()
+        } else { row![views, search].spacing(12).align_y(Center).into() };
         let query = self.search.to_lowercase();
         let now = self.sample.sampled_unix_ms;
         let visible = |node: &RuntimeNodeSnapshotV2| self.node_filter.matches(node, now) && (query.is_empty()
@@ -120,7 +127,7 @@ impl Dashboard {
         for (mode, label, count) in [(NodeFilter::All, "全部", Some(total)), (NodeFilter::Timeout, "超时", Some(timeouts)),
             (NodeFilter::Mismatch, "出口不符", counts.mismatches), (NodeFilter::Unverified, "出口未确认", Some(total - counts.confirmed_regions))] {
             let reading = count.map_or_else(|| format!("{label} —"), |n| format!("{label} {n}"));
-            filters = filters.push(ui::press(title(reading, 13), Tone::PanelChoice(self.node_filter == mode),
+            filters = filters.push(ui::press(title(reading, 13), Tone::Range(self.node_filter == mode),
                 Some(Message::NodeFilter(mode)), Length::Shrink, 36));
         }
         let test = if self.can_probe_node() && !self.sample.nodes.is_empty() { Some(Message::Probe(None)) } else { None };
