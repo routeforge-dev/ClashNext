@@ -97,6 +97,23 @@ final class MacMenuTests: XCTestCase {
             else { XCTAssertLessThan(background.redComponent, 0.20) }
 
             let window = app.windows.containing(.staticText, identifier: "connection-state").firstMatch
+            @MainActor func captureWindow(_ name: String) throws {
+                let screen = try XCTUnwrap(NSScreen.screens.first)
+                let bounds = CGRect(origin: .zero, size: screen.frame.size).insetBy(dx: -1, dy: -1)
+                let shot = window.screenshot()
+                capture(shot, name + "-window-" + theme)
+                let frame = window.frame
+                XCTAssertTrue(bounds.contains(frame), "\(name): \(frame) outside \(bounds)")
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+                XCTAssertEqual(CGFloat(bitmap.pixelsWide), frame.width * screen.backingScaleFactor, accuracy: 2)
+                XCTAssertEqual(CGFloat(bitmap.pixelsHigh), frame.height * screen.backingScaleFactor, accuracy: 2)
+                let left = window.buttons["header-open-profile-button"].firstMatch
+                let right = window.buttons["跟随系统"].firstMatch
+                for edge in [left, right] {
+                    XCTAssertTrue(edge.exists && !edge.frame.isEmpty && frame.contains(edge.frame), edge.debugDescription)
+                }
+                print("Workbench \(theme) / \(name): \(frame), navigation and appearance controls in bounds")
+            }
             let windowState = window.staticTexts["connection-state"].firstMatch
             let windowSwitch = window.buttons["toggle-local-runtime"].firstMatch
             let menuState = panel.staticTexts["menu-connection-state"].firstMatch
@@ -154,7 +171,7 @@ final class MacMenuTests: XCTestCase {
             requireText("已保存 / 跟随订阅", in: saved)
             XCTAssertEqual(try listener(listening), port)
             try requireListener(port, accepting: true)
-            capture(window.screenshot(), "cancelled-window-" + theme)
+            try captureWindow("cancelled")
 
             requestDisconnect()
             confirm.click()
@@ -169,7 +186,7 @@ final class MacMenuTests: XCTestCase {
             XCTAssertFalse(listening.exists)
             requireText("当前模式 / —", in: active)
             try requireListener(port, accepting: false)
-            capture(window.screenshot(), "stopped-window-" + theme)
+            try captureWindow("stopped")
 
             openMenu()
             requireSwitch(toggle, action: "连接")
@@ -189,7 +206,7 @@ final class MacMenuTests: XCTestCase {
             let newPort = try listener(listening)
             XCTAssertEqual(reopened, "127.0.0.1:\(newPort)")
             try requireListener(newPort, accepting: true)
-            capture(window.screenshot(), "reconnected-window-" + theme)
+            try captureWindow("reconnected")
 
             // Leave an unsaved override in place before the dark relaunch.
             if theme == "light" {
