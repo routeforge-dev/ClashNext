@@ -324,11 +324,14 @@ impl Dashboard {
         if self.sample.capabilities.requests && !sample.capabilities.requests && self.requests.pending.is_none() {
             self.requests.reset();
         }
-        if self.traffic_period.is_some() {
+        if self.traffic_period.is_some() || self.traffic_hover.is_some() {
             let unchanged = self.sample.traffic.daily.as_ref().zip(sample.traffic.daily.as_ref())
                 .is_some_and(|(before, after)| before.date == after.date && (!self.traffic_week ||
                     before.days.iter().map(|d| &d.date).eq(after.days.iter().map(|d| &d.date))));
-            if !unchanged { self.traffic_period = None; }
+            if !unchanged {
+                self.traffic_period = None;
+                self.traffic_hover = None;
+            }
         }
         self.requests.readback(&sample);
         self.sample = sample;

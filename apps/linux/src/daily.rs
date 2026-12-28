@@ -3,7 +3,7 @@
 use super::*;
 use super::super::daily_note;
 use cn_client::{DailyTraffic, TrafficAmount};
-use iced::widget::{canvas::Canvas, column, mouse_area, tooltip};
+use iced::widget::{canvas::Canvas, column, mouse_area};
 use instruments::{meter, Bar, Readout};
 
 fn local_time(ms: u64) -> Option<libc::tm> {
@@ -74,17 +74,19 @@ pub(super) fn ranked(day: &DailyTraffic, group: Group) -> Vec<(Option<&str>, u64
     rows
 }
 
-fn bar(label: String, note: String, plot: Bar, slot: usize, selected: bool) -> Element<'static, Message> {
+fn bar(label: String, plot: Bar, slot: usize, selected: bool) -> Element<'static, Message> {
     let click = plot.amount.map(|_| Message::TrafficPeriod(slot));
     let plot = Canvas::new(plot).width(Length::Fill).height(120);
     let contents = column![plot, display(label, 11)].spacing(4).align_x(Center).width(Length::Fill);
     let target = ui::press(contents, Tone::Period(selected), click, Length::Fill, 148);
-    tooltip(target, container(text(note).size(13)).padding(8).style(ui::board), tooltip::Position::Top).into()
+    // Unlike Tooltip in iced 0.13, MouseArea forwards keyboard focus operations.
+    mouse_area(target).on_enter(Message::TrafficHover(slot, true)).on_exit(Message::TrafficHover(slot, false)).into()
 }
 
-fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>) -> Element<'static, Message> {
+fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>, hover: Option<usize>) -> Element<'static, Message> {
     // Each target includes two pixels on either side, preserving the four-pixel visual gap.
     let mut bars = row![].width(Length::Fill);
+    let shown = hover.or(selected);
     let mut detail = None;
     let mut body = column![row![
         action("今日", Tone::PanelChoice(!week), Some(Message::TrafficWeek(false))),
@@ -97,10 +99,11 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>) -> E
         for (slot, d) in day.days.iter().enumerate() {
             let size = d.uploaded.saturating_add(d.downloaded);
             sum = sum.saturating_add(size);
-            let note = format!("{}  {} │ ↑ {}  ↓ {}", d.date, bytes(size), bytes(d.uploaded), bytes(d.downloaded));
+            if shown == Some(slot) {
+                detail = Some(format!("{}  {} │ ↑ {}  ↓ {}", d.date, bytes(size), bytes(d.uploaded), bytes(d.downloaded)));
+            }
             let amount = Some(TrafficAmount { uploaded: d.uploaded, downloaded: d.downloaded });
-            if selected == Some(slot) { detail = Some(note.clone()); }
-            bars = bars.push(bar(d.date.get(5..).unwrap_or(&d.date).to_owned(), note,
+            bars = bars.push(bar(d.date.get(5..).unwrap_or(&d.date).to_owned(),
                 Bar { amount, peak, current: d.date == day.date }, slot, selected == Some(slot)));
         }
         body = body.push(title(format!("每天 │ 合计 {} │ 仅含有记录的 {} 天", bytes(sum), day.days.len()), 16));
@@ -116,16 +119,17 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>) -> E
         }
         for (h, bucket) in day.hourly.iter().enumerate() {
             let size = bucket.uploaded.saturating_add(bucket.downloaded);
-            let future = current.is_some_and(|now| h > now);
             let sampled = observed(day, h, size, first, current);
             any |= sampled;
-            let note = if sampled {
-                format!("{h:02} 时  {} │ ↑ {}  ↓ {}", bytes(size), bytes(bucket.uploaded), bytes(bucket.downloaded))
-            } else if future { format!("{h:02} 时，还没到") } else { format!("{h:02} 时，未采样") };
+            if shown == Some(h) && (sampled || hover.is_some()) {
+                detail = Some(if sampled {
+                    format!("{h:02} 时  {} │ ↑ {}  ↓ {}", bytes(size), bytes(bucket.uploaded), bytes(bucket.downloaded))
+                } else if current.is_some_and(|now| h > now) { format!("{h:02} 时，还没到") }
+                else { format!("{h:02} 时，未采样") });
+            }
             let label = if h % 3 == 0 { format!("{h:02}") } else { String::new() };
             let chosen = selected == Some(h) && sampled;
-            if chosen { detail = Some(note.clone()); }
-            bars = bars.push(bar(label, note, Bar { amount: sampled.then_some(*bucket), peak: peak.1,
+            bars = bars.push(bar(label, Bar { amount: sampled.then_some(*bucket), peak: peak.1,
                 current: current == Some(h) }, h, chosen));
         }
         let description = if !any { "未采样".into() } else if peak.1 == 0 { "这个时段还没有流量".into() }
@@ -133,6 +137,7 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>) -> E
         body = body.push(title(format!("每小时 │ {description} │ 虚线格为未覆盖或未来时段"), 16));
     }
     let detail: Element<'_, Message> = match detail {
+        Some(note) if shown != selected => caption(note).into(),
         Some(note) => row![container(title("已选", 13).color(ui::ON_SIGNAL)).padding([2,8]).style(|theme| container::Style {
             background: Some(ui::palette(theme).signal.into()), ..Default::default()
         }), text(note).size(14)].spacing(8).align_y(Center).into(),
@@ -223,7 +228,7 @@ impl Dashboard {
         route_table = route_table.push(row![title("合计", 16), display(bytes(sum), 16)].spacing(8).align_y(Center));
         let left = panel(column![Page::Routing.tint(title("按策略", 18)), distribution(day, now, false)]);
         let height = (self.viewport.height - 196.0).min(300.0 + 58.0 * day.routes.len() as f32);
-        column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now, self.traffic_period),
+        column![caption(window(day, now)), date_strip(day), split, chart(day, self.traffic_week, now, self.traffic_period, self.traffic_hover),
             self.pair("distribution", left, "egress", panel(route_table), height), self.flow()].spacing(16)
     }
 }

@@ -576,6 +576,7 @@ enum Message {
     ClearCache,
     TrafficWeek(bool),
     TrafficPeriod(usize),
+    TrafficHover(usize, bool),
     NodeFilter(hub::NodeFilter),
     DiagnosticExport,
     DiagnosticSaved(String),
@@ -860,6 +861,7 @@ struct Dashboard {
     rule_filter: Option<usize>,
     traffic_week: bool,
     traffic_period: Option<usize>,
+    traffic_hover: Option<usize>,
     node_filter: hub::NodeFilter,
     diagnostic_note: String,
     live_search: String,
@@ -972,6 +974,7 @@ pub fn run(
                 rule_filter: None,
                 traffic_week: false,
                 traffic_period: None,
+                traffic_hover: None,
                 node_filter: hub::NodeFilter::All,
                 diagnostic_note: String::new(),
                 live_search: String::new(),
@@ -1602,10 +1605,20 @@ impl Dashboard {
                 self.disconnect_confirm = true;
             }
             Message::TrafficWeek(week) => {
-                if self.traffic_week != week { self.traffic_period = None; }
+                if self.traffic_week != week {
+                    self.traffic_period = None;
+                    self.traffic_hover = None;
+                }
                 self.traffic_week = week;
             }
-            Message::TrafficPeriod(slot) => self.traffic_period = Some(slot),
+            Message::TrafficPeriod(slot) => {
+                self.traffic_period = Some(slot);
+                self.traffic_hover = None;
+            }
+            Message::TrafficHover(slot, entered) => {
+                if entered { self.traffic_hover = Some(slot); }
+                else if self.traffic_hover == Some(slot) { self.traffic_hover = None; }
+            }
             Message::NodeFilter(filter) => self.node_filter = filter,
             Message::DiagnosticExport if self.page == Page::Diagnostics => return self.export_diagnostics(),
             Message::DiagnosticSaved(note) => self.diagnostic_note = note,
@@ -1651,6 +1664,7 @@ impl Dashboard {
                 if self.page != page {
                     self.node_filter = hub::NodeFilter::All;
                     self.traffic_period = None;
+                    self.traffic_hover = None;
                     self.rule_offset = 0;
                     self.selected_node = None;
                     if matches!(self.page, Page::Settings | Page::Mitm) { self.certificate.leave(); }
