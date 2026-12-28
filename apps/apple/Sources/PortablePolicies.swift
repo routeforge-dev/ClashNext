@@ -111,7 +111,7 @@ struct PortablePolicies: View {
     }
 
     @ViewBuilder private func nodes(_ snapshot: RuntimeSnapshotV2) -> some View {
-        TextField("搜索节点或协议", text: $query).instrumentField().autocorrectionDisabled().textInputAutocapitalization(.never)
+        TextField("搜索节点名、地区或协议", text: $query).instrumentField().autocorrectionDisabled().textInputAutocapitalization(.never)
         Toggle("按探测延迟排序", isOn: $sortByRTT).toggleStyle(InstrumentToggleStyle())
         InstrumentActionRow {
             ForEach(NodeFilter.allCases, id: \.self) { option in
@@ -120,8 +120,9 @@ struct PortablePolicies: View {
                     .accessibilityAddTraits(filter == option ? .isSelected : [])
             }
         }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let nodes = routingSortedNodes(snapshot, byRTT: sortByRTT) { node in
-            node.routingMatches(query, at: snapshot.sampled_unix_ms) && filter.includes(node, at: snapshot.sampled_unix_ms)
+            node.routingMatches(needle, at: snapshot.sampled_unix_ms) && filter.includes(node, at: snapshot.sampled_unix_ms)
         }
         Text("格子顶边按名称标注地区。点按查看实测出口和逐跳路径，不会切换节点。")
             .font(InstrumentType.text(.caption)).foregroundStyle(.secondary)

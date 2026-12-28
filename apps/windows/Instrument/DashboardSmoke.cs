@@ -181,6 +181,15 @@ public sealed partial class MainWindow
         NodeFilter.SelectedIndex = 3;
         if (NodeCards.Children.Count != GridRegions.Length) throw new InvalidDataException("Unconfirmed exits missing from filter");
         NodeFilter.SelectedIndex = 0;
+        Search.Text = "  jP  ";
+        await Task.Yield();
+        if (NodeCards.Children.Count != 1 || (string)((Button)NodeCards.Children[0]).Tag != "日本 1")
+            throw new InvalidDataException("Region search did not select the sole declared Japanese node");
+        Search.Text = "";
+        await Task.Yield();
+        if (NodeCards.Children.Count != GridRegions.Length)
+            throw new InvalidDataException("Clearing the region query did not restore the inventory");
+        Console.WriteLine($"inventory-search/{theme}: padded JP query and clear restored all readings");
         var tabs = new[] { ListViewTab, GridViewTab, MapViewTab };
         Surface.UpdateLayout();
         var positions = tabs.Select(t => t.TransformToVisual(InventoryTabs).TransformPoint(default).X).ToArray();
@@ -631,6 +640,11 @@ public sealed partial class MainWindow
         if (fresh.Slot(false) != "SG" || fresh.Slot(true) != "JP" || fresh.Mismatch != true ||
             !ExitDetail(fresh, node).Contains("出口不符") || !fresh.Label.Contains("实测日本"))
             throw new InvalidDataException("A fresh exit lost its region to an old failure, claim or warning color");
+        if (!MatchesNode("JP", name, node, fresh) || !MatchesNode("sg", name, node, stale) ||
+            MatchesNode("jp", name, node, stale) || MatchesNode("jp", name, node, failed) || MatchesNode("secret", name, node, fresh))
+            throw new InvalidDataException("Search exposed a raw name or mixed up declared and current exit regions");
+        var timeout = new JsonObject { ["healthy"] = false, ["last_error"] = "timed_out", ["probe_rtt_ms"] = 1UL };
+        if (EndToEnd(timeout) != "超时") throw new InvalidDataException("A timeout displayed an old probe");
         var ambiguous = ReadExit("日本经新加坡", node, now);
         if (ambiguous.Slot(false) != "slate" || ambiguous.Measured != "JP" || ambiguous.Mismatch != null)
             throw new InvalidDataException("Ambiguous name was compared to a measured region");

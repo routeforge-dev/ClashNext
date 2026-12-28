@@ -72,7 +72,7 @@ In **今日**, a dashed outline indicates an hour with no measurement, a thin li
 | | MITM | local CA and separate session authorization | Create, verify and revoke a CA. Creating it does not install or trust it. | `cn mitm init`, `cn mitm status`, `cn mitm revoke` | `mitm` for an active session |
 | **Profiles** | Profiles | local profile files | Import, preview, activate, edit source | `cn profile` | always |
 | | Subscriptions | remote sources, last update, node count | Check health and update | `cn sub list`, `cn sub update` | host or local cache |
-| | Nodes | all nodes + engine tier | Test, view details | `cn nodes` | always |
+| | Nodes | all nodes + engine tier | Search by displayed name, region or protocol; sort by latency; test, view details | `cn nodes` | always |
 | **Tools** | Trace | `cn trace` output | Run trace to host | `cn trace` | always |
 | | Speed test | probe results | Run | `cn latency` | always |
 | | Diagnostics | `cn doctor` report | Run, export | `cn doctor` | always |
@@ -99,6 +99,7 @@ The bottom bar has four or five items. Open Settings from the top right of Home 
 ## Platform surfaces (F7)
 
 - **Desktop:** the macOS menu bar and Windows and Linux trays show the connection, current routing and traffic. A temporary switch must not change the saved preference. Browsing a group in the policy editor must not redirect a tray action.
+- **Node search:** A two-letter region code matches a single unambiguous region stated in a name or a current verified exit. A declared region does not verify the exit. Windows searches the displayed alias rather than private profile names. A measured zero sorts before positive latency; a timeout must not reuse an older latency.
 - **Policy summaries:** in Rule mode, show `节点选择` when available, otherwise the first group in profile order other than the synthetic `GLOBAL`. A user group named `global` is distinct. Global mode shows `GLOBAL`; Direct shows `DIRECT` without a group picker. The selected member is not proof of the route a request took. Inspect the recorded request for that.
 - **Apple:** WidgetKit, Shortcuts and the iOS 18 Control Center toggle use an authorized system tunnel. A local listener is not a VPN. The widget accepts a timestamped sample only when it is less than 30 seconds old and the tunnel has not changed during the read. The next timeline entry drops the rates after five minutes; WidgetKit controls when the screen refreshes.
 - **Android:** tapping **首页**, the notification or the widget status returns to the connection switch, even when Home was scrolled down. Tap the policy row or long-press the Quick Settings tile to review routing.
