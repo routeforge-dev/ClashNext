@@ -237,12 +237,15 @@ def exercise(binary, out, theme):
             # Tab into the unselected grid and activate it without moving the pointer.
             ink = '1e2027' if theme == 'light' else 'ecedef'
             focus = out / f'node-view-focus-{theme}.png'
+            subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True, timeout=3)
             for _ in range(44):
                 subprocess.run(['xdotool', 'key', 'Tab'], check=True)
                 time.sleep(.08)
                 subprocess.run(['import', '-window', window, focus], check=True, timeout=5)
                 with Image.open(focus) as frame:
-                    if pixels(frame.convert('RGB'), (198, 134, 234, 137), ink) >= 48:
+                    rgb = frame.convert('RGB')
+                    # Two solid rows inside the plate, separate from its outer focus ring.
+                    if any(pixels(rgb, (199, y, 233, y + 2), ink) == 68 for y in range(134, 137)):
                         break
             else:
                 raise AssertionError(f'{theme}: node grid keyboard focus not visible')
