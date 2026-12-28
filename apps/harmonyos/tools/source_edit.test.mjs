@@ -13,6 +13,7 @@ import { checkedRouting, DnsSettings, DNS_LIMIT, applyStatus, settingsFailure, S
   stagedVpnBlock } from '../entry/src/main/ets/DnsSettings.ts';
 import { queryDns } from '../entry/src/main/ets/DnsQuery.ts';
 import { cardDisplay, cardPolicy, MAX_AGE, publicationPhase, releasePhase, vpnReply } from '../entry/src/main/ets/ConnectionState.ts';
+import { CardRefresh } from '../entry/src/main/ets/widget/CardRefresh.ts';
 import { SyncSlot, syncStatus } from '../entry/src/main/ets/SyncSlot.ts';
 import { LocalCertificate } from '../entry/src/main/ets/LocalCertificate.ts';
 import { probeState, ProbeConsent, START_PROBES, STOP_PROBES } from '../entry/src/main/ets/HealthProbes.ts';
@@ -558,6 +559,54 @@ test('the service card never extends a sample on refresh or carries rates into f
     { ...frame, sampled: String(sampled) }, { ...frame, up: null }]) {
     assert.equal(cardDisplay(invalid, sampled).phase, '未采样');
   }
+});
+
+test('card refresh waits for its own reply despite pushes, cancellation and overlapping reads', () => {
+  const refresh = new CardRefresh();
+  const frame = { sampled: 1000, phase: '已连接', up: '0 B/s', down: '2 KB/s', policy: '直连' };
+  const first = refresh.tap(1200);
+  const push = cardDisplay({ ...frame, refreshAck: first }, 1300);
+  refresh.receive(push.refreshAck, 1300);
+  assert.equal(refresh.label(push.phase, push.sampled), '取消');
+  assert.equal(refresh.tap(1400), '');
+  const stale = cardDisplay(frame, 1400, false, first);
+  refresh.receive(stale.refreshAck, 1400);
+  assert.equal(refresh.label(stale.phase, stale.sampled), '刷新');
+  const retry = refresh.tap(1400);
+  refresh.receive(stale.refreshAck, 1450);
+  assert.equal(refresh.label(stale.phase, stale.sampled), '取消');
+  const reply = cardDisplay(frame, 4400, false, retry);
+  refresh.receive(reply.refreshAck, 4500);
+  assert.equal(reply.validUntil, frame.sampled + MAX_AGE);
+  assert.equal(refresh.label(reply.phase, reply.sampled), '已刷新');
+  refresh.tick(6499);
+  assert.equal(refresh.label(reply.phase, reply.sampled), '已刷新');
+  refresh.tick(6500);
+  assert.equal(refresh.label(reply.phase, reply.sampled), '刷新');
+  assert.equal(cardDisplay(frame, 7000, false, 'private@example.org').refreshAck, undefined);
+});
+
+test('late receipts do not clear timeout or complete a retry; failed reads and stale samples never report success', () => {
+  const refresh = new CardRefresh();
+  const old = refresh.tap(10000);
+  refresh.receive(old, 17000);
+  assert.equal(refresh.label('已连接', 16900), '重试');
+  const next = refresh.tap(17001);
+  refresh.receive(old, 17002);
+  assert.equal(refresh.label('已连接', 16900), '取消');
+  const failed = cardDisplay(null, 17003, true, next);
+  refresh.receive(failed.refreshAck, 17004);
+  assert.equal(refresh.label(failed.phase, failed.sampled), '重试');
+  const stale = cardDisplay({ sampled: 100, phase: '已连接' }, 17006, false, refresh.tap(17005));
+  refresh.receive(stale.refreshAck, 17006);
+  assert.equal(refresh.label(stale.phase, stale.sampled), '重试');
+  const request = refresh.tap(18000);
+  refresh.tick(17999);
+  refresh.receive(request, 18001);
+  assert.equal(refresh.label('未连接', 15000), '重试');
+  refresh.tap(18002);
+  refresh.tick(25002);
+  assert.equal(refresh.label('未连接', 15000), '重试');
 });
 
 test('card restores the last dated VPN outcome after restart, not expired rates or policy', () => {
