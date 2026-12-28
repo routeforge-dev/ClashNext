@@ -4,6 +4,7 @@ import { subscribe, unsubscribe, readCard, updateOne } from './CardStore';
 
 interface CardMessage {
   op?: string;
+  request?: string;
 }
 
 export default class ConnectionFormAbility extends FormExtensionAbility {
@@ -31,7 +32,8 @@ export default class ConnectionFormAbility extends FormExtensionAbility {
     try {
       const event = JSON.parse(message) as CardMessage;
       if (event.op === 'refresh') {
-        this.onUpdateForm(formId);
+        subscribe(this.context.filesDir, formId);
+        updateOne(this.context.cacheDir, formId, event.request);
       }
     } catch (_) {
       // Unknown messages are ignored; the card cannot perform connection actions.

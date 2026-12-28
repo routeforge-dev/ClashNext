@@ -88,6 +88,7 @@ class CardDisplay extends CardFrame {
   ruleCount: string = EMPTY;
   nodeCount: string = EMPTY;
   checked: number = 0;
+  refreshAck?: string;
   validUntil: number = 0;
   stamp: string = '点此刷新';
 }
@@ -96,10 +97,12 @@ function two(n: number): string {
   return n < 10 ? '0' + n : n.toString();
 }
 
-// checked acknowledges a refresh even when the sample has not changed. It must never extend its lifetime.
-export function cardDisplay(saved: CardFrame | null, now: number, readFailed: boolean = false): CardDisplay {
+// Only the reply to a manual read carries a receipt. Neither a receipt nor a
+// background push extends the lifetime of the original VPN observation.
+export function cardDisplay(saved: CardFrame | null, now: number, readFailed: boolean = false, request?: string): CardDisplay {
   const data = new CardDisplay();
   data.checked = now;
+  if (typeof request === 'string' && /^[0-9]{1,16}-[0-9]{1,10}$/.test(request)) data.refreshAck = request;
   if (readFailed) {
     data.phase = '读取失败';
     return data;
