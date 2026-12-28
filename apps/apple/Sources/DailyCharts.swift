@@ -140,8 +140,14 @@ struct DailyBars: View {
             PortableSegment(options: [false, true], current: week,
                             label: { $0 ? "近 7 天" : "今日" }, id: { $0 ? "近 7 天" : "今日" }) { week = $0 }
             #else
-            Picker("时间范围", selection: $week) { Text("今日").tag(false); Text("近 7 天").tag(true) }
-                .pickerStyle(.segmented)
+            HStack(spacing: 6) {
+                ForEach([false, true], id: \.self) { range in
+                    Button(range ? "近 7 天" : "今日") { week = range }
+                        .buttonStyle(InstrumentButtonStyle(selected: week == range))
+                        .accessibilityIdentifier(range ? "daily-week" : "daily-today")
+                        .accessibilityAddTraits(week == range ? .isSelected : [])
+                }
+            }.accessibilityElement(children: .contain).accessibilityLabel("时间范围")
             #endif
             Text(summary(values, peak: peak)).font(InstrumentType.text(.headline))
                 .accessibilityIdentifier("daily-chart-summary")
