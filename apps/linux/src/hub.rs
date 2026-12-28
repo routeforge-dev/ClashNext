@@ -119,7 +119,10 @@ fn quantity(value: u64, suffix: &str) -> String {
         0..=999 => format!("{value} B{suffix}"),
         1_000..=999_999 => format!("{:.2} KB{suffix}", value as f64 / 1e3),
         1_000_000..=999_999_999 => format!("{:.2} MB{suffix}", value as f64 / 1e6),
-        _ => format!("{:.2} GB{suffix}", value as f64 / 1e9),
+        1_000_000_000..=999_999_999_999 => format!("{:.2} GB{suffix}", value as f64 / 1e9),
+        1_000_000_000_000..=999_999_999_999_999 => format!("{:.2} TB{suffix}", value as f64 / 1e12),
+        1_000_000_000_000_000..=999_999_999_999_999_999 => format!("{:.2} PB{suffix}", value as f64 / 1e15),
+        _ => format!("{:.2} EB{suffix}", value as f64 / 1e18),
     }
 }
 
@@ -415,14 +418,12 @@ impl Dashboard {
 
     fn dock(&self) -> Element<'_, Message> {
         let compact = self.main_width() <= 940.0;
-        let labels = self.main_width() > 1100.0;
-        let eyebrow = |en, zh: &'static str| row![display(en, 11).color(ui::COMMAND_INK),
-            text(zh).size(11).color(ui::COMMAND_INK)].spacing(3).align_y(Center);
-        let mut dock = row![].align_y(Center).spacing(if compact { 6 } else { 12 });
-        if labels { dock = dock.push(eyebrow("MODE /", "模式")); }
-        dock = dock.push(self.mode_controls(true));
-        if labels { dock = dock.push(eyebrow("TOOLS /", "工具")); }
-        let mut tools = row![].spacing(2).align_y(Center);
+        let expanded = self.main_width() > 1100.0;
+        // Keep the focusable groups at the same tree indices across both breakpoints.
+        let eyebrow = |en: &'static str, zh: &'static str| row![].push_maybe(expanded.then(|| {
+            row![display(en, 11), text(zh).size(11), Space::new(5, 1)].spacing(3).align_y(Center)
+        }));
+        let mut tools = row![].spacing(4).align_y(Center);
         for (page, key) in [(Page::Advanced,"追"), (Page::Speed,"测"), (Page::Diagnostics,"诊"), (Page::Dns,"D")] {
             let selected = page == self.page;
             let stroke = if selected { ui::ON_SIGNAL } else { ui::COMMAND_INK };
@@ -430,28 +431,34 @@ impl Dashboard {
                 border: Border::default().color(stroke).width(1), ..Default::default()
             });
             let mut label = row![badge].align_y(Center).spacing(4);
-            if !compact { label = label.push(text(page.label().0).size(12)); }
-            tools = tools.push(ui::press(label, Tone::Tool(selected), jump(page), Length::Shrink, 36));
+            let name = page.label().0;
+            if !compact { label = label.push(text(name).size(12)); }
+            let tone = Tone::Tool(selected, compact.then_some(name));
+            tools = tools.push(ui::press(label, tone, jump(page), Length::Shrink, 36));
         }
-        dock = dock.push(tools);
-        if compact { dock = dock.push(Space::new(Length::Fill, 1)); }
-        else {
+        let status: Element<'_, Message> = if expanded {
+            // Give the scope and both live rates separate lines within the 36px track.
+            let scope = text(format!("{} │ {}", self.connection_state(), self.takeover_scope())).size(12);
             let t = &self.sample.traffic;
-            let mut status = row![text(format!("{} │ {} │", self.connection_state(), self.takeover_scope())).size(12)]
-                .align_y(Center).spacing(6);
+            let mut rates = row![].align_y(Center).spacing(4);
             if t.history.is_empty() {
-                status = status.push(text("未采样").size(12));
+                rates = rates.push(text("未采样").size(12));
             } else {
                 for (arrow, value, ink) in [("↑", t.up_bps, ui::UPLOAD), ("↓", t.down_bps, ui::DOWNLOAD)] {
-                    status = status.push(text(arrow).size(13).color(ink))
+                    rates = rates.push(text(arrow).size(13).color(ink))
                         .push(display(rate(value), 12).color(ink));
                 }
             }
-            dock = dock.push(container(status).center_x(Length::Fill));
-        }
-        if labels { dock = dock.push(eyebrow("THEME /", "外观")); }
-        container(dock.push(self.theme_controls(true))).width(Length::Fill)
-            .padding(if compact { [8,8] } else { [12,16] }).style(ui::command).into()
+            container(column![scope, rates].align_x(Center)).center_x(Length::Fill).into()
+        } else {
+            Space::new(Length::Fill, 1).into()
+        };
+        let gap = if expanded { Length::Fixed(12.0) } else { Length::Fill };
+        let dock = row![eyebrow("MODE /", "模式"), self.mode_controls(true), Space::new(gap, 1),
+            eyebrow("TOOLS /", "工具"), tools, status, eyebrow("THEME /", "外观"), self.theme_controls(true)]
+            .align_y(Center);
+        container(dock).width(Length::Fill)
+            .padding(if compact { [8,8] } else { [12,20] }).style(ui::command).into()
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
@@ -590,6 +597,14 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_totals_and_rates_fit_the_same_decimal_scale() {
+        assert_eq!(rate(0), "0 B/s");
+        assert_eq!(rate(1_000_000_000_000), "1.00 TB/s");
+        assert_eq!(bytes(1_500_000_000_000_000), "1.50 PB");
+        assert_eq!(rate(u64::MAX), "18.45 EB/s");
+    }
 
     #[test]
     fn route_readings_distinguish_cached_fake_ips_from_resolution_and_keep_the_snapshot() {
