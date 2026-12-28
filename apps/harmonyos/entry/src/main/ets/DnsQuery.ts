@@ -17,6 +17,7 @@ interface DnsReport {
 function sourceLabel(source: string): string {
   switch (source) {
     case 'local': return '本地记录';
+    case 'cache': return 'DNS 缓存';
     case 'nameserver_policy': return '域名策略';
     case 'direct': return '直连 DNS';
     case 'magic_dns': return 'MagicDNS';
