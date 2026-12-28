@@ -45,11 +45,13 @@ final class WidgetEntryTests: XCTestCase {
         try require(edit, "edit").tap()
         let add = NSPredicate(format: "label BEGINSWITH 'Add Widget'")
         try require(home.descendants(matching: .any).matching(add).firstMatch, "add-widget-menu").tap()
-        let search = try require(home.searchFields.firstMatch, "search-widgets")
-        search.tap()
-        search.typeText("ClashNext")
+        // Tapping the search field opens a separate sheet. A positional query
+        // then resolves to the offscreen App Library field instead of the sheet.
+        let search = home.searchFields["Search Widgets"].firstMatch
+        try require(search, "search-widgets").tap()
+        try require(search, "widget-search-sheet").typeText("ClashNext")
         let results = home.descendants(matching: .any).matching(NSPredicate(
-            format: "label BEGINSWITH 'ClashNext' AND elementType != %d AND elementType != %d",
+            format: "(label == 'ClashNext' OR label BEGINSWITH 'ClashNext,') AND elementType != %d AND elementType != %d",
             XCUIElement.ElementType.icon.rawValue, XCUIElement.ElementType.searchField.rawValue))
         try require(results.firstMatch, "clashnext-result").tap()
         let install = try require(home.buttons.matching(add).firstMatch, "add-widget")

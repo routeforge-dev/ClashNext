@@ -222,10 +222,19 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/Widget.xcresult" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
             OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
             CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Widget.xcresult" --output-path "$RUNNER_TEMP/screens"
+          frames="$RUNNER_TEMP/widget-frames"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Widget.xcresult" --output-path "$frames"
+          mkdir -p "$RUNNER_TEMP/screens"
+          # Only retain the named screen evidence, not XCTest's automatic event attachments.
+          jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
+            | select($name | test("^(widget-(gallery|installed|reopened)|missing-[a-z-]+)_"))
+            | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$frames/manifest.json" |
+          while IFS=$'\t' read -r file name; do
+            cp "$frames/$file" "$RUNNER_TEMP/screens/$name.png"
+          done
           if (( result != 0 )); then exit "$result"; fi
           for name in widget-gallery widget-installed widget-reopened; do
-            jq -e --arg name "${name}_" 'any(.[].attachments[]; .suggestedHumanReadableName | startswith($name))' "$RUNNER_TEMP/screens/manifest.json"
+            test -s "$RUNNER_TEMP/screens/$name.png"
           done
       - name: Launch iOS app in simulator
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && !inputs.widget_only
