@@ -7,7 +7,7 @@ import util from '@ohos.util';
 import { classifiedTotal, COMMAND, Command, ConnectionRow, Group, LIVE, Member, Snapshot, TUN_V4, TUN_V6, View } from '../Live';
 import { EMPTY, fresh, MAX_AGE, publicationPhase, VpnPublication, vpnReply } from '../ConnectionState';
 import { CardPublisher } from '../form/CardPublisher';
-import { Bar, DailyTraffic, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
+import { Bar, DailyWindow, Day, DnsMatrix, PathHop, PathSpan, PathSummary, ResultRow, Ring, RuleHit, Slice, TrafficChart,
   byteSummary, byteTotal, bytesLabel, clock, hasEnhancements, hitRanking, localDate, matchesRule, pathLabel, regionColor,
   ruleNumber, rulePolicies, successRate, trafficRing, DNS_ROUTES, DnsRoute, SeriesCount, lineMix, mapColor,
   pathColor, policyColor, protocolColor, protocolLabel, region, routeSeries, ProductPalette, dataPaint, TerminalPalette,
@@ -136,20 +136,40 @@ function series(color: string): Resource {
 class TerminalTraffic {
   up: string = EMPTY;
   down: string = EMPTY;
-  policy: Ring = new Ring('流量');
-  matrix: DnsMatrix = new DnsMatrix();
+  window?: DailyWindow;
+  scope: string = '';
+  policy: Ring;
+  matrix: DnsMatrix;
   summary: string = EMPTY;
 
   constructor(view?: View, previous?: View | null) {
-    if (!view) return;
-    if (previous && previous.session === view.session && fresh(previous.sampled, view.sampled)) {
+    if (view && previous && previous.session === view.session && fresh(previous.sampled, view.sampled)) {
       const ms = view.sampled - previous.sampled;
       this.up = speed(previous.uploaded, view.uploaded, ms);
       this.down = speed(previous.downloaded, view.downloaded, ms);
     }
-    this.policy = trafficRing('policy', view.daily, view.sampled);
-    if (view.daily) this.summary = byteSummary(view.daily);
-    if (view.dns_today) this.matrix = new DnsMatrix(view.dns_today, view.sampled);
+    if (view?.daily) {
+      this.scope = `${view.session}:${view.daily.date}`;
+      this.window = new DailyWindow(view.daily, view.sampled);
+      if (this.window.total !== undefined) this.summary = byteSummary(view.daily);
+    }
+    this.policy = trafficRing('policy', this.window);
+    this.matrix = new DnsMatrix(view?.dns_today, view?.sampled);
+  }
+}
+
+// Only group node/exit routes and build bars while the sheet is visible.
+class TrafficDetails {
+  window: DailyWindow;
+  node: Ring;
+  exit: Ring;
+  chart: TrafficChart;
+
+  constructor(window: DailyWindow, week: boolean) {
+    this.window = window;
+    this.node = trafficRing('node', window);
+    this.exit = trafficRing('exit', window);
+    this.chart = new TrafficChart(window, week);
   }
 }
 
@@ -207,10 +227,16 @@ function dialArc(size: number, start: number, end: number): string {
 struct TrafficDial {
   @Prop dialSize: number = 168;
   @Prop @Watch('readingChanged') reading: Ring = new Ring('流量');
+  @Prop @Watch('resetPick') scope: string = '';
   @Prop center: string = '';
   @Prop note: string = '';
   @State picked: number = -1;
   private pickedKey: string = '';
+
+  private resetPick(): void {
+    this.picked = -1;
+    this.pickedKey = '';
+  }
 
   private readingChanged(): void {
     if (this.picked >= 0) this.picked = this.reading.segments.findIndex((s: Slice): boolean => s.key === this.pickedKey);
@@ -259,7 +285,8 @@ struct TrafficDial {
           Text(this.picked >= 0 ? `占 ${this.reading.segments[this.picked]?.share}` : this.note || '今日，按字节')
             .fontFamily(DISPLAY).minFontSize('8vp').maxFontSize(10).maxLines(1).fontColor($r('app.color.secondary'))
         } else {
-          Text(this.reading.total === undefined ? EMPTY : '暂无数据').fontFamily(BODY).fontWeight(FontWeight.Bold)
+          Text(this.reading.total === undefined ? EMPTY : this.reading.queries ? '暂无数据' : this.reading.amount(0))
+            .fontFamily(this.reading.total === 0 && !this.reading.queries ? DISPLAY : BODY).fontWeight(FontWeight.Bold)
             .minFontSize('12vp').maxFontSize(17).maxLines(1).fontColor($r('app.color.ink'))
         }
       }.width('58%').accessibilityGroup(true)
@@ -417,8 +444,8 @@ struct Index {
   @State legendOpen: boolean = false;
   @State focusedShortcut: string = '';
   @State showTraffic: boolean = false;
-  @State week: boolean = false;
-  @State barLabel: string = '';
+  @State trafficDetails: TrafficDetails | null = null;
+  @State pickedBar: Bar | null = null;
   @State nodeFilter: string = '';
   @State ruleFilter: number = -1;
   @State hitOffset: number = 0;
@@ -1969,7 +1996,6 @@ struct Index {
     if (record && phase === '已连接') {
       const view = record as View;
       const today = localDate(now.getTime());
-      if (view.daily?.date !== today) view.daily = undefined;
       if (localDate(view.sampled) !== today) view.dns_today = undefined;
       if (this.view?.session !== view.session) {
         this.ruleFilter = -1;
@@ -1997,9 +2023,16 @@ struct Index {
         this.pending = '';
       }
       if (rollover || this.view?.session !== view.session || this.view?.sampled !== view.sampled) {
-        if (this.view?.daily?.date !== view.daily?.date) this.barLabel = '';
-        if (!view.daily || !view.history) this.showTraffic = false;
         this.traffic = new TerminalTraffic(view, this.view);
+        if (this.showTraffic) {
+          if (view.history && this.traffic.window) {
+            const key = this.view?.session === view.session ? this.pickedBar?.key : undefined;
+            this.trafficDetails = new TrafficDetails(this.traffic.window, this.trafficDetails?.chart.week ?? false);
+            this.pickedBar = this.trafficDetails.chart.selection(key ?? '');
+          } else {
+            this.showTraffic = false;
+          }
+        }
         this.view = view;
       }
       if (revoke) this.submit(view.session, STOP_CAPTURE);
@@ -2456,7 +2489,7 @@ struct Index {
 
   @Builder
   policyLegend() {
-    if (this.traffic.policy.total === undefined) {
+    if (!this.traffic.window) {
       this.emptyState('收到 VPN 流量采样后，这里会按策略列出今日用量和占比。')
     } else {
       this.ringLegend({ ring: this.traffic.policy })
@@ -2492,7 +2525,7 @@ struct Index {
           }.width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Column() {
-          TrafficDial({ dialSize: Math.min(this.terminalSize, 172), reading: this.traffic.policy })
+          TrafficDial({ dialSize: Math.min(this.terminalSize, 172), reading: this.traffic.policy, scope: this.traffic.scope })
           EfAction({ label: this.switchLabel(), primary: true, actionEnabled: this.switchEnabled(),
             onPress: () => this.reviewVpn() }).id('connection-switch').width('100%')
             .constraintSize({ maxWidth: 172 }).margin({ top: -4 })
@@ -2523,8 +2556,8 @@ struct Index {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             Text('今日策略流量').fontFamily(BODY).fontWeight(FontWeight.Medium).fontSize(12)
               .fontColor($r('app.color.policies_text')).margin({ right: 10 })
-            if (this.view?.daily) {
-              this.transferPair({ up: bytesLabel(this.view.daily.uploaded), down: bytesLabel(this.view.daily.downloaded) })
+            if (this.traffic.window && this.traffic.window.total !== undefined) {
+              this.transferPair({ up: bytesLabel(this.traffic.window.daily.uploaded), down: bytesLabel(this.traffic.window.daily.downloaded) })
             } else {
               Text(EMPTY).fontFamily(BODY).fontSize(12).fontColor($r('app.color.secondary'))
             }
@@ -2539,7 +2572,7 @@ struct Index {
 
   @Builder
   ringLegend(data: Legend) {
-    Detail({ value: data.ring.total === 0 ? `${data.ring.window} │ 这个时段还没有数据` : data.ring.legend() })
+    Detail({ value: data.ring.total === 0 ? `${data.ring.window} │ ${data.ring.queries ? '这个时段还没有数据' : data.ring.amount(0)}` : data.ring.legend() })
     ForEach(data.ring.segments, (slice: Slice) => {
       Row({ space: 8 }) {
         Row().width(9).height(9).backgroundColor(series(slice.color)).accessibilityLevel('no')
@@ -2554,108 +2587,135 @@ struct Index {
   @Builder
   trafficLink() {
     EfAction({ label: '流量明细', onPress: () => {
-      this.week = false;
-      this.barLabel = '';
+      if (!this.traffic.window) return;
+      this.trafficDetails = new TrafficDetails(this.traffic.window, false);
+      this.pickedBar = null;
       this.showTraffic = true;
     } })
   }
 
+  private switchTraffic(week: boolean): void {
+    if (!this.trafficDetails || this.trafficDetails.chart.week === week) return;
+    this.pickedBar = null;
+    this.trafficDetails.chart = new TrafficChart(this.trafficDetails.window, week);
+  }
+
   @Builder
-  trafficBars(chart: TrafficChart) {
-    SectionTitle({ title: this.week ? '每天' : '每小时', label: this.week ? 'DAILY' : 'HOURLY' })
-    Detail({ value: chart.caption })
-    Row({ space: 2 }) {
-      ForEach(chart.bars, (bar: Bar) => {
-        Column() {
-          Stack({ alignContent: Alignment.Bottom }) {
-            if (bar.covered) {
-              if (bar.value > 0) {
-                Row().width('100%').height(Math.max(1, 108 * bar.value / chart.peak))
-                  .backgroundColor(bar.current ? series('teal') : $r('app.color.ink'))
-              }
-            } else {
-              Row().width('100%').height('100%').border({ width: 1, color: $r('app.color.outline'), style: BorderStyle.Dashed })
-            }
-          }.width('100%').height(108).backgroundColor(bar.covered ? $r('app.color.tint') : Color.Transparent)
-          Row().height(4).width('100%').margin({ top: 3 })
-            .backgroundColor(this.barLabel === bar.label ? series('steel') : Color.Transparent)
-        }.layoutWeight(1).focusable(true).accessibilityGroup(true)
-          .accessibilityText(`${bar.label}${this.week ? '' : ' 时'}，${bar.detail}`)
-          .onClick(() => { this.barLabel = bar.label; })
-      })
-    }.width('100%')
-    Row({ space: 2 }) {
-      ForEach(chart.bars.filter((_bar: Bar, i: number): boolean => this.week || i % 3 === 0), (bar: Bar) => {
+  trafficBar(bar: Bar) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 3 }) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          if (!bar.covered) {
+            Row().width('100%').height('100%').border({ width: 1, color: $r('app.color.outline'), style: BorderStyle.Dashed })
+            Text(bar.state).fontFamily(BODY).fontSize(11).fontColor($r('app.color.secondary')).margin({ bottom: 6 })
+          } else if (bar.value === 0) {
+            Row().width('100%').height(2).backgroundColor($r('app.color.secondary'))
+          } else {
+            Column() {
+              if (bar.pair.uploaded) { Row().width('100%').layoutWeight(bar.pair.uploaded).backgroundColor(series('steel')) }
+              if (bar.pair.downloaded) { Row().width('100%').layoutWeight(bar.pair.downloaded).backgroundColor(series('teal')) }
+            }.width('100%').height(Math.max(2, 108 * bar.value / (this.trafficDetails?.chart.peak ?? bar.value)))
+          }
+        }.width('100%').height(108).backgroundColor(bar.covered ? $r('app.color.tint') : Color.Transparent)
+          .border({ width: this.pickedBar?.key === bar.key ? 2 : 0, color: $r('app.color.ink') })
         Text(bar.label).fontFamily(DISPLAY).minFontSize('8vp').maxFontSize(11).maxLines(1)
-          .fontColor($r('app.color.secondary')).layoutWeight(1)
-      })
-    }.width('100%')
-    if (!this.week) { Detail({ value: '虚线格表示未覆盖或还没到的时段。' }) }
-    ForEach(chart.bars.filter((bar: Bar): boolean => bar.label === this.barLabel), (bar: Bar) => {
-      Detail({ value: `${bar.label}${this.week ? '' : ' 时'} │ ${bar.detail}` })
-    })
-  }
-
-  @Builder
-  measuredExits(ring: Ring) {
-    SectionTitle({ title: '今日按实测出口', label: 'MEASURED EXITS', category: 'TRACE' })
-    Row() {
-      TrafficDial({ reading: ring, dialSize: 184,
-        center: `${ring.segments.filter((s: Slice): boolean => !!s.key).length} 个地区`,
-        note: `当前 IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)}` })
-    }.width('100%').justifyContent(FlexAlign.Center)
-    this.ringLegend({ ring: ring })
-  }
-
-  @Builder
-  trafficContent(daily: DailyTraffic, sampled: number) {
-    Column({ space: 10 }) {
-      SectionTitle({ title: `今日 ${bytesLabel(byteTotal(daily))}`, label: 'TODAY' })
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(daily.days, (day: Day) => {
-          Column({ space: 6 }) {
-            Text(day.date.slice(5)).fontSize(12).fontFamily(DISPLAY)
-              .fontColor(day.date === daily.date ? $r('app.color.command_text') : $r('app.color.secondary'))
-            Text(bytesLabel(byteTotal(day))).fontFamily(DISPLAY).minFontSize('10vp').maxFontSize(15).maxLines(1).fontWeight(FontWeight.Bold)
-              .fontColor(day.date === daily.date ? $r('app.color.command_text') : $r('app.color.ink'))
-          }.width(this.wideHome ? '14%' : '25%').padding(6).alignItems(HorizontalAlign.Start)
-            .backgroundColor(day.date === daily.date ? $r('app.color.graphite') : $r('app.color.surface'))
-            .border({ width: { top: 3 }, color: day.date === daily.date ? series('teal') : $r('app.color.edge') })
-            .accessibilityGroup(true).accessibilityText(`${day.date}，${byteSummary(day)}`)
-        })
+          .fontWeight(bar.current ? FontWeight.Bold : FontWeight.Medium).textAlign(TextAlign.Center)
+          .fontColor(bar.current ? $r('app.color.command') : $r('app.color.secondary')).width('100%').height(22)
+          .backgroundColor(bar.current ? $r('app.color.accent') : Color.Transparent)
+          .border({ width: bar.current ? 1 : 0, color: $r('app.color.command') })
       }.width('100%')
-      if (byteTotal(daily) > 0) {
-        Row() {
-          if (daily.uploaded) { Row().layoutWeight(daily.uploaded).height(12).backgroundColor(series('steel')) }
-          if (daily.downloaded) { Row().layoutWeight(daily.downloaded).height(12).backgroundColor(series('teal')) }
+    }.width('100%').height(133).padding(0).backgroundColor(Color.Transparent).enabled(bar.covered)
+      .accessibilityGroup(true).accessibilityText(bar.spoken(this.pickedBar?.key === bar.key))
+      .onClick(() => { this.pickedBar = this.trafficDetails?.chart.selection(bar.key) ?? null; })
+  }
+
+  @Builder
+  trafficBars() {
+    if (this.trafficDetails && this.trafficDetails.chart.bars.length) {
+      List({ space: 4, initialIndex: this.trafficDetails.chart.initialIndex }) {
+        ForEach(this.trafficDetails.chart.bars, (bar: Bar) => {
+          ListItem() {
+            this.trafficBar(bar)
+          }.width(this.trafficDetails?.chart.week ? '14%' : 48).constraintSize({ minWidth: 48 })
+        }, (bar: Bar): string => `${bar.key}:${bar.state}:${bar.current}:${bar.pair.uploaded}:${bar.pair.downloaded}`)
+      }.width('100%').height(142).listDirection(Axis.Horizontal)
+      if (!this.trafficDetails.chart.week) { Detail({ value: '横滑查看各小时。底线表示 0 B，虚线格表示未采样或未到。' }) }
+      if (this.pickedBar) {
+        Text(`${this.pickedBar.title} │ ${this.pickedBar.detail}`).fontFamily(DISPLAY).fontSize(14)
+          .fontColor($r('app.color.ink')).accessibilityText(this.pickedBar.spoken(true))
+      }
+    }
+  }
+
+  @Builder
+  trafficContent() {
+    if (this.trafficDetails) {
+      Column({ space: 10 }) {
+        SectionTitle({ title: `今日 ${this.traffic.policy.amount(this.trafficDetails.window.total)}`, label: 'TODAY' })
+        Detail({ value: this.trafficDetails.window.label })
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(this.trafficDetails.window.daily.days, (day: Day) => {
+            Column({ space: 6 }) {
+              Text(day.date.slice(5)).fontSize(12).fontFamily(DISPLAY)
+                .fontColor(day.date === this.trafficDetails?.window.daily.date ? $r('app.color.command_text') : $r('app.color.secondary'))
+              if (this.trafficDetails?.window.dayCovered(day)) {
+                Text(bytesLabel(byteTotal(day))).fontFamily(DISPLAY).minFontSize('10vp').maxFontSize(15).maxLines(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(day.date === this.trafficDetails?.window.daily.date ? $r('app.color.command_text') : $r('app.color.ink'))
+              } else {
+                Text(EMPTY).fontFamily(BODY).fontSize(13).fontColor($r('app.color.command_text'))
+              }
+            }.width(this.wideHome ? '14%' : '25%').padding(6).alignItems(HorizontalAlign.Start)
+              .backgroundColor(day.date === this.trafficDetails?.window.daily.date ? $r('app.color.graphite') : $r('app.color.surface'))
+              .border({ width: { top: 3 }, color: day.date === this.trafficDetails?.window.daily.date ? series('teal') : $r('app.color.edge') })
+              .accessibilityGroup(true).accessibilityText(this.trafficDetails?.window.daySpoken(day) ?? EMPTY)
+          })
         }.width('100%')
-      }
-      Row({ space: 6 }) {
-        Row().width(9).height(9).backgroundColor(series('steel'))
-        Text('上传 ' + bytesLabel(daily.uploaded)).fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.rules_text')).layoutWeight(1)
-        Row().width(9).height(9).backgroundColor(series('teal'))
-        Text('下载 ' + bytesLabel(daily.downloaded)).fontFamily(DISPLAY).fontSize(13).fontColor($r('app.color.requests_text')).layoutWeight(1)
-      }.width('100%')
-      Row() {
-        this.segment('今日', () => !this.week, () => { this.week = false; this.barLabel = ''; })
-        this.segment('近 7 天', () => this.week, () => { this.week = true; this.barLabel = ''; })
-      }.width('100%').border({ width: 1, color: $r('app.color.ink') })
-      if (this.week) {
-        this.trafficBars(new TrafficChart(daily, sampled, true))
-      } else {
-        this.trafficBars(new TrafficChart(daily, sampled, false))
-      }
-    }.alignItems(HorizontalAlign.Start).panel()
-    Column({ space: 8 }) {
-      SectionTitle({ title: '今日按策略', label: 'POLICIES', category: 'POLICY' })
-      this.ringLegend({ ring: this.traffic.policy })
-      SectionTitle({ title: '今日按节点', label: 'NODES', category: 'NODES' })
-      this.ringLegend({ ring: trafficRing('node', daily, sampled) })
-    }.alignItems(HorizontalAlign.Start).panel()
-    Column({ space: 8 }) {
-      this.measuredExits(trafficRing('exit', daily, sampled))
-    }.alignItems(HorizontalAlign.Start).panel()
-    Detail({ value: `本次 VPN 累计上传 ${this.count(this.view?.uploaded, ' B')} │ 累计下载 ${this.count(this.view?.downloaded, ' B')}` })
+        if (this.trafficDetails.window.total) {
+          Row() {
+            if (this.trafficDetails.window.daily.uploaded) {
+              Row().layoutWeight(this.trafficDetails.window.daily.uploaded).height(12).backgroundColor(series('steel'))
+            }
+            if (this.trafficDetails.window.daily.downloaded) {
+              Row().layoutWeight(this.trafficDetails.window.daily.downloaded).height(12).backgroundColor(series('teal'))
+            }
+          }.width('100%')
+        }
+        if (this.trafficDetails.window.total !== undefined) {
+          Row({ space: 6 }) {
+            Row().width(9).height(9).backgroundColor(series('steel'))
+            Text('上传 ' + bytesLabel(this.trafficDetails.window.daily.uploaded)).fontFamily(DISPLAY).fontSize(13)
+              .fontColor($r('app.color.rules_text')).layoutWeight(1)
+            Row().width(9).height(9).backgroundColor(series('teal'))
+            Text('下载 ' + bytesLabel(this.trafficDetails.window.daily.downloaded)).fontFamily(DISPLAY).fontSize(13)
+              .fontColor($r('app.color.requests_text')).layoutWeight(1)
+          }.width('100%')
+        }
+        Row() {
+          this.segment('今日', () => !this.trafficDetails?.chart.week, () => this.switchTraffic(false))
+          this.segment('近 7 天', () => this.trafficDetails?.chart.week ?? false, () => this.switchTraffic(true))
+        }.width('100%').border({ width: 1, color: $r('app.color.ink') })
+        SectionTitle({ title: this.trafficDetails.chart.week ? '每天' : '每小时', label: this.trafficDetails.chart.week ? 'DAILY' : 'HOURLY' })
+        Detail({ value: this.trafficDetails.chart.caption })
+        ForEach([this.trafficDetails.chart.scope], (_scope: string) => { this.trafficBars() })
+      }.alignItems(HorizontalAlign.Start).panel()
+      Column({ space: 8 }) {
+        SectionTitle({ title: '今日按策略', label: 'POLICIES', category: 'POLICY' })
+        this.ringLegend({ ring: this.traffic.policy })
+        SectionTitle({ title: '今日按节点', label: 'NODES', category: 'NODES' })
+        this.ringLegend({ ring: this.trafficDetails.node })
+      }.alignItems(HorizontalAlign.Start).panel()
+      Column({ space: 8 }) {
+        SectionTitle({ title: '今日按实测出口', label: 'MEASURED EXITS', category: 'TRACE' })
+        Row() {
+          TrafficDial({ reading: this.trafficDetails.exit, scope: this.traffic.scope, dialSize: 184,
+            center: `${this.trafficDetails.exit.segments.filter((s: Slice): boolean => !!s.key).length} 个地区`,
+            note: `当前 IP 已核验 ${quantity(this.view?.verifiedCount)} / ${quantity(this.view?.nodeCount)}` })
+        }.width('100%').justifyContent(FlexAlign.Center)
+        this.ringLegend({ ring: this.trafficDetails.exit })
+      }.alignItems(HorizontalAlign.Start).panel()
+      Detail({ value: `本次 VPN 累计上传 ${this.count(this.view?.uploaded, ' B')} │ 累计下载 ${this.count(this.view?.downloaded, ' B')}` })
+    }
   }
 
   @Builder
@@ -2667,11 +2727,7 @@ struct Index {
       }.width('100%')
       Scroll() {
         Column({ space: 16 }) {
-          if (this.view?.history && this.view.daily) {
-            ForEach([this.view.daily], (daily: DailyTraffic) => {
-              this.trafficContent(daily, this.view?.sampled ?? daily.from_unix_ms)
-            }, (daily: DailyTraffic): string => `${daily.date}:${this.view?.sampled}`)
-          }
+          this.trafficContent()
         }.width('100%').constraintSize({ maxWidth: 720 }).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').padding(16).backgroundColor($r('app.color.launch_bg'))
@@ -4984,7 +5040,7 @@ struct Index {
         })
         .bindSheet($$this.showTraffic, this.trafficSheet(), {
           height: SheetSize.LARGE, showClose: false, dragBar: true, backgroundColor: $r('app.color.launch_bg'),
-          onDisappear: () => { this.showTraffic = false; }
+          onDisappear: () => { this.showTraffic = false; this.trafficDetails = null; this.pickedBar = null; }
         })
     }.width('100%').height('100%').backgroundColor($r('app.color.launch_bg'))
       .bindSheet($$this.showTools, this.settingsSheet(), {
