@@ -28,7 +28,7 @@ export function unsubscribe(filesDir: string, id: string): void {
   }
 }
 
-export function readCard(cacheDir: string, wide?: boolean): formBindingData.FormBindingData {
+export function readCard(cacheDir: string, wide?: boolean, request?: string): formBindingData.FormBindingData {
   const path = cacheDir + FRAME;
   let saved: CardFrame | null = null;
   let readFailed = false;
@@ -37,7 +37,7 @@ export function readCard(cacheDir: string, wide?: boolean): formBindingData.Form
   } catch (_) {
     readFailed = true;
   }
-  const display = cardDisplay(saved, Date.now(), readFailed);
+  const display = cardDisplay(saved, Date.now(), readFailed, request);
   if (wide !== undefined) display.wide = wide;
   return formBindingData.createFormBindingData(JSON.stringify(display));
 }
@@ -50,8 +50,8 @@ async function deliver(id: string, data: formBindingData.FormBindingData): Promi
   }
 }
 
-export async function updateOne(cacheDir: string, id: string): Promise<void> {
-  if (ID.test(id)) await deliver(id, readCard(cacheDir));
+export async function updateOne(cacheDir: string, id: string, request?: string): Promise<void> {
+  if (ID.test(id)) await deliver(id, readCard(cacheDir, undefined, request));
 }
 
 let pushing: boolean = false;
