@@ -170,7 +170,9 @@
               </StackPanel>
               <TextBlock x:Name="PeriodSummary" Style="{StaticResource Reading}"/>
               <Grid x:Name="PeriodBars" ColumnSpacing="4" AutomationProperties.Name="流量柱图"/>
-              <TextBlock x:Name="PeriodDetail" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+              <TextBlock x:Name="PeriodDetail" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite">
+                <Run x:Name="PeriodAmount"/><Run x:Name="PeriodUp" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource RulesInk}"/><Run x:Name="PeriodDown" FontFamily="{StaticResource HubFont}" Foreground="{ThemeResource RequestsInk}"/>
+              </TextBlock>
             </StackPanel>
             <Border x:Name="PolicyBytesPanel" Grid.Row="1" Style="{StaticResource Module}">
               <StackPanel Spacing="10">

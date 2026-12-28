@@ -17,7 +17,8 @@ public sealed partial class MainWindow
     private readonly record struct Volume(ulong Up, ulong Down)
     {
         public decimal Bytes => (decimal)Up + Down;
-        public string Directions => $"↑ 上传 {HumanBytes(Up)}　↓ 下载 {HumanBytes(Down)}";
+        public string Upload => $"↑ 上传 {HumanBytes(Up)}";
+        public string Download => $"↓ 下载 {HumanBytes(Down)}";
         public static Volume? Read(JsonNode? row) => (ulong?)row?["uploaded"] is ulong up &&
             (ulong?)row?["downloaded"] is ulong down ? new Volume(up, down) : null;
     }
@@ -133,8 +134,8 @@ public sealed partial class MainWindow
         if (daily?.Date != previous?.Date) selectedPeriod = null;
         SetReadout(TotalBytes, daily == null ? Unsampled : HumanBytes(daily.Total.Bytes));
         DailyDirections.Visibility = TrafficDirections.Visibility = Show(daily != null);
-        DayUp.Text = TrafficUp.Text = daily == null ? "" : $"↑ 上传 {HumanBytes(daily.Total.Up)}";
-        DayDown.Text = TrafficDown.Text = daily == null ? "" : $"↓ 下载 {HumanBytes(daily.Total.Down)}";
+        DayUp.Text = TrafficUp.Text = daily?.Total.Upload ?? "";
+        DayDown.Text = TrafficDown.Text = daily?.Total.Download ?? "";
         PaintDial();
         DailyBasis.Text = PolicyBasis.Text = daily == null ? "今日流量未采样" :
             $"{daily.Window} │ 分母 {TotalBytes.Text} │ 按上传与下载字节计，含已结束的连接";
@@ -261,7 +262,7 @@ public sealed partial class MainWindow
             selectedPeriod = null;
             PeriodBars.Children.Clear(); PeriodBars.ColumnDefinitions.Clear();
             PeriodSummary.Text = daily == null || !HasHistory ? "" : week ? "每日流量未采样" : "每小时流量未采样";
-            PeriodDetail.Text = "";
+            PeriodAmount.Text = PeriodUp.Text = PeriodDown.Text = "";
             return;
         }
         if (PeriodBars.Children.Count != rows.Count)
@@ -300,7 +301,11 @@ public sealed partial class MainWindow
         PeriodSummary.Text = week ? $"每天 │ 已记录 {observed} 天，合计 {(observed == 0 ? Unsampled : HumanBytes(sum))}" :
             $"每小时 │ {(observed == 0 ? Unsampled : max == 0 ? "尚无流量" : $"最高 {peak} 时 {HumanBytes(max)}")} │ 虚线为未覆盖或未到时段";
         int selected = selectedPeriod is int index && index < rows.Count ? index : week ? rows.Count - 1 : daily!.LastHour ?? (max > 0 ? peak : -1);
-        if (selected < 0) PeriodDetail.Text = Unsampled;
+        if (selected < 0)
+        {
+            PeriodAmount.Text = Unsampled;
+            PeriodUp.Text = PeriodDown.Text = "";
+        }
         var upload = SeriesBrush("steel");
         var download = SeriesBrush("teal");
         for (int i = 0; i < rows.Count; i++)
@@ -335,10 +340,18 @@ public sealed partial class MainWindow
             marker.Visibility = Show(selected == i && !blank);
             AutomationProperties.SetItemStatus(button, selected == i ? "当前查看" : "");
             ((TextBlock)stack.Children[1]).Text = week ? time[5..] : i % 3 == 0 ? $"{i:00}" : "";
-            string detail = $"{time} │ " + (future ? "还没到" : blank ? Unsampled : $"{HumanBytes(value!.Value.Bytes)} │ {value.Value.Directions}");
+            string amount = $"{time} │ " + (future ? "还没到" : blank ? Unsampled : HumanBytes(volume.Bytes));
+            string uploadText = blank ? "" : " │ " + volume.Upload;
+            string downloadText = blank ? "" : "　" + volume.Download;
+            string detail = amount + uploadText + downloadText;
             ToolTipService.SetToolTip(button, detail);
             AutomationProperties.SetName(button, detail);
-            if (selected == i) PeriodDetail.Text = detail;
+            if (selected == i)
+            {
+                PeriodAmount.Text = amount;
+                PeriodUp.Text = uploadText;
+                PeriodDown.Text = downloadText;
+            }
         }
     }
 }
