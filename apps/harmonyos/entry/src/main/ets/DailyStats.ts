@@ -416,10 +416,6 @@ export class Bar {
 
   get covered(): boolean { return this.state === '已采样'; }
 
-  get detail(): string {
-    return this.covered ? `${bytesLabel(this.value)} │ ${byteSummary(this.pair)}` : this.state;
-  }
-
   spoken(selected: boolean): string {
     const reading = this.covered ? spokenBytes(this.pair, this.value) : this.state;
     return `${this.title}${this.current ? '，快照所在时段' : ''}，${reading}${selected && this.covered ? '，已选中' : ''}`;

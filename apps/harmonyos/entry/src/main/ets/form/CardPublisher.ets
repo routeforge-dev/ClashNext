@@ -1,16 +1,12 @@
 import fs from '@ohos.file.fs';
-import { Group, View } from '../Live';
+import { homePolicyGroup, View } from '../Live';
 import { cardPolicy, CardFrame, EMPTY, fresh } from '../ConnectionState';
 import { speed } from '../DailyStats';
 import { replaceFile } from '../Profile';
 import { FRAME, updateAll } from './CardStore';
 
 function policyOf(view: View): string {
-  // Match the app's current group. Other selections are neither a route nor
-  // evidence of which node served a request, and stay inside the app.
-  if (view.mode === 'direct') return cardPolicy(view.mode, '', '');
-  const group = view.groups.find((g: Group): boolean => view.mode === 'global' ?
-    g.name.toUpperCase() === 'GLOBAL' : g.name === '节点选择') ?? view.groups[0];
+  const group = homePolicyGroup(view);
   return cardPolicy(view.mode, group?.name ?? '', group?.now ?? '');
 }
 

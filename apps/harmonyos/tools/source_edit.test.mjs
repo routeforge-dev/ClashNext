@@ -225,7 +225,7 @@ test('hourly coverage, selection and spoken readings distinguish zero, missing a
   assert.equal(skewed.bars[0].height, 104);
   assert.match(skewed.bars[0].spoken(true), /上传 1 B，下载 999 B/);
   const zero = hours.selection(hours.bars[9].key);
-  assert.equal(zero.detail, '0 B │ ↑ 0 B　↓ 0 B');
+  assert.deepEqual(zero.pair, { uploaded: 0, downloaded: 0 });
   assert.equal(zero.spoken(true), '09 时，合计 0 B，上传 0 B，下载 0 B，已选中');
   assert.match(hours.bars[10].spoken(false), /10 时，快照所在时段，合计 80 B，上传 0 B，下载 80 B/);
   assert.match(hours.caption, /10 时.*80 B/);
@@ -244,10 +244,10 @@ test('a selection follows fresh counters, not a stale object, another day or a l
   assert.equal(initial.caption, '统计时段内暂无流量');
   const key = initial.bars[10].key;
   const fresh = new TrafficChart(new DailyWindow(dailyCounters, sampledAt + 1000), false);
-  assert.equal(fresh.selection(key).detail, '80 B │ ↑ 0 B　↓ 80 B');
+  assert.match(fresh.selection(key).spoken(true), /合计 80 B，上传 0 B，下载 80 B，已选中$/);
   const earlier = new TrafficChart(new DailyWindow(day, startOfSample), false);
   assert.equal(earlier.selection(key), null);
-  assert.equal(earlier.bars[8].detail, '0 B │ ↑ 0 B　↓ 0 B');
+  assert.match(earlier.bars[8].spoken(false), /合计 0 B，上传 0 B，下载 0 B$/);
   const tomorrow = new Date(2026, 11, 24, 10).getTime();
   const next = new TrafficChart(new DailyWindow(quietDay('2026-12-24', tomorrow), tomorrow), false);
   assert.equal(next.bars[10].covered, true);
@@ -265,7 +265,7 @@ test('inclusive millisecond boundaries apply to all rings; a missing or reversed
     const invalid = new DailyWindow(day, end);
     const hours = new TrafficChart(invalid, false);
     assert.equal(hours.caption, '未采样');
-    assert.ok(hours.bars.every(bar => !bar.current && bar.detail === '未采样'));
+    assert.ok(hours.bars.every(bar => !bar.current && bar.state === '未采样'));
     assert.equal(new TrafficChart(invalid, true).caption, '未采样');
     for (const kind of ['policy', 'node', 'exit']) {
       const ring = trafficRing(kind, invalid);
@@ -286,7 +286,7 @@ test('clock changes retain real bytes outside the inferred window and explicit h
   for (const end of [startOfSample - 1, startOfSample, new Date(2026, 11, 24, 10).getTime()]) {
     const window = new DailyWindow(dailyCounters, end);
     const hours = new TrafficChart(window, false);
-    assert.equal(hours.selection(hours.bars[10].key).detail, '80 B │ ↑ 0 B　↓ 80 B');
+    assert.match(hours.selection(hours.bars[10].key).spoken(true), /合计 80 B，上传 0 B，下载 80 B，已选中$/);
     assert.match(hours.caption, /10 时.*80 B/);
     assert.equal(trafficRing('policy', window).segments[0].value, 65);
   }
@@ -298,7 +298,7 @@ test('clock changes retain real bytes outside the inferred window and explicit h
   assert.equal(window.daySpoken(day.days[1]), '2026-12-23，未采样');
   assert.equal(sparse.caption, '已记录 1 天 │ 合计 0 B');
   assert.equal(sparse.selection(sparse.bars[1].key), null);
-  assert.match(sparse.selection(sparse.bars[0].key).detail, /^0 B/);
+  assert.match(sparse.selection(sparse.bars[0].key).spoken(true), /合计 0 B，上传 0 B，下载 0 B，已选中$/);
 });
 
 test('local calendar boundaries, skipped spring hours and repeated autumn hours use elapsed time', () => {
@@ -385,7 +385,22 @@ async function loadLive() {
   });
   try { return await import(live.href); } finally { hooks.deregister(); }
 }
-const { project, describeRoute } = await loadLive();
+const { project, describeRoute, homePolicyGroup } = await loadLive();
+
+test('Home and the card follow rule groups, never a synthetic GLOBAL or a stale group from another mode', () => {
+  const group = name => ({ name, kind: 'select', all: ['DIRECT'], now: 'DIRECT' });
+  const view = published({}, { GLOBAL: group('GLOBAL'), 'Office-3': group('Office-3'), A: group('A') });
+  assert.equal(homePolicyGroup(view).name, 'Office-3');
+  view.groups.push(group('节点选择'));
+  assert.equal(homePolicyGroup(view).name, '节点选择');
+  assert.equal(homePolicyGroup({ ...view, mode: 'global' }).name, 'GLOBAL');
+  assert.equal(homePolicyGroup({ ...view, mode: 'global', groups: [group('节点选择')] }), undefined);
+  assert.equal(homePolicyGroup({ ...view, mode: 'direct' }), undefined);
+  view.groups = [group('GLOBAL')];
+  assert.equal(homePolicyGroup(view), undefined);
+  view.groups.push(group('global'));
+  assert.equal(homePolicyGroup(view).name, 'global');
+});
 
 test('live route descriptions format known protocols and actions but preserve proxy and group names', () => {
   assert.deepEqual(['ss', 'trojan', 'vmess', 'wireguard', 'MyLink', 'constructor'].map(protocolLabel),
