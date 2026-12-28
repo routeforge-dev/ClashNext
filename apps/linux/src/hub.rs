@@ -75,6 +75,10 @@ pub(super) fn top() -> Task<Message> {
     scrollable::snap_to(scrollable::Id::new("dashboard-body"), scrollable::RelativeOffset::START)
 }
 
+pub(super) fn inventory_top() -> Task<Message> {
+    scrollable::snap_to(scrollable::Id::new("inventory"), scrollable::RelativeOffset::START)
+}
+
 fn display<'a>(value: impl Into<Cow<'a, str>>, size: u16) -> iced::widget::Text<'a> {
     figure(value).size(size)
 }
