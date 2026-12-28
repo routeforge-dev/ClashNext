@@ -32,6 +32,21 @@ struct DNSReport: Decodable, Sendable {
         return report
     }
 
+    var sourceTitle: String? {
+        switch source {
+        case "local": "本地记录"
+        case "cache": "DNS 缓存"
+        case "nameserver_policy": "域名策略"
+        case "direct": "直连 DNS"
+        case "magic_dns": "MagicDNS"
+        case "upstream": "默认上游"
+        case "aaaa_disabled": "已关闭 AAAA 解析"
+        case "fake_ip_pool": "Fake-IP 地址池"
+        case nil: nil
+        default: "未知来源"
+        }
+    }
+
     var summary: String {
         switch status {
         case .ok where source == "fake_ip_pool": domain == nil ? "未找到 Fake-IP 映射" : "已找到映射"
