@@ -1,6 +1,8 @@
 import AppIntents
 import Foundation
+#if targetEnvironment(simulator)
 import OSLog
+#endif
 
 // Compiled into the app targets and the ClashNextWidgets extension
 // (CN_WIDGET_EXTENSION). In the app, a state only the app can fix
@@ -19,6 +21,11 @@ extension TunnelControlIntent {
         do {
             return try await TunnelControl.shared.performShortcut(action, displayedID: displayedID)
         } catch let failure as TunnelControl.Failure where failure.requiresApp {
+            #if targetEnvironment(simulator)
+            if #available(iOS 18.0, *), self is SetConnectionIntent, action == .connect, failure == .notConfigured {
+                Logger(subsystem: "io.routeforge.clashnext.controls", category: "intent").notice("Control Center refused unconfigured VPN start")
+            }
+            #endif
             #if CN_WIDGET_EXTENSION
             throw failure
             #else
@@ -99,9 +106,6 @@ struct SetConnectionIntent: SetValueIntent, TunnelControlIntent {
     init(observation: TunnelObservation) { displayedID = observation.disconnectID ?? "" }
 
     func perform() async throws -> some IntentResult {
-        #if targetEnvironment(simulator)
-        Logger(subsystem: "io.routeforge.clashnext.controls", category: "intent").notice("Control toggle invoked")
-        #endif
         _ = try await runTunnelAction(value ? .connect : .disconnect, displayedID: displayedID)
         return .result()
     }
