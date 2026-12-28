@@ -955,8 +955,10 @@ def exercise_daily_large_text():
     adb = fixture.adb
     previous = adb('shell', 'settings', 'get', 'system', 'font_scale').strip()
     try:
-        adb('shell', 'wm', 'size', '1080x3120')
-        adb('shell', 'wm', 'density', '480')  # 360 dp with room for the readings below the chart
+        # Use the same 360 dp viewport as the wordmark pass. A taller-than-panel
+        # override can clip accessibility bounds to the emulator's physical screen.
+        adb('shell', 'wm', 'size', '720x1920')
+        adb('shell', 'wm', 'density', '320')
         adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
         result = subprocess.check_output(['adb', '-e', 'shell', 'am', 'instrument', '-w', '-r', '-e', 'dailyUi', '1',
                                           fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation'],

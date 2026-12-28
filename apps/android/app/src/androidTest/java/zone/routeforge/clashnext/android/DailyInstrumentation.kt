@@ -65,8 +65,30 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
     // leaves the activity on Import; use the normal launcher shortcut to Home.
     val automation = checkNotNull(uiAutomation)
     val activity = startActivitySync(mainScreen(targetContext))
-    val minimum = (48 * activity.resources.displayMetrics.density).toInt()
-    check(activity.resources.configuration.fontScale >= 1.5f)
+    val metrics = activity.resources.displayMetrics
+    val minimum = (48 * metrics.density).toInt()
+    check(metrics.widthPixels / metrics.density == 360f && activity.resources.configuration.fontScale >= 1.5f)
+    fun pointer(down: Long, action: Int, x: Float, y: Float) {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        try { check(automation.injectInputEvent(event, true)) } finally { event.recycle() }
+    }
+    // Scroll in short strokes, avoiding the controls at the edges and the
+    // horizontal bar scroller. Stop before lifting so the page does not fling.
+    fun scroll(forward: Boolean) {
+        val down = SystemClock.uptimeMillis()
+        val x = metrics.widthPixels * 0.5f
+        val y = metrics.heightPixels * (if (forward) 0.64f else 0.34f)
+        val step = metrics.heightPixels * (if (forward) -0.024f else 0.024f)
+        pointer(down, MotionEvent.ACTION_DOWN, x, y)
+        for (i in 1..10) {
+            SystemClock.sleep(20)
+            pointer(down, MotionEvent.ACTION_MOVE, x, y + i * step)
+        }
+        SystemClock.sleep(150)
+        pointer(down, MotionEvent.ACTION_UP, x, y + 10 * step)
+        automation.waitForIdle(200, 3000)
+    }
     fun find(node: AccessibilityNodeInfo?, prefix: String, exact: Boolean = false): AccessibilityNodeInfo? {
         if (node == null) return null
         fun matches(value: CharSequence?) = value != null && if (exact) value.toString() == prefix else value.startsWith(prefix)
@@ -74,27 +96,39 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
         for (i in 0 until node.childCount) find(node.getChild(i), prefix, exact)?.let { return it }
         return null
     }
-    fun await(prefix: String, exact: Boolean = false): AccessibilityNodeInfo {
+    fun await(prefix: String, exact: Boolean = false, forward: Boolean? = null): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 10000
+        var nextScroll = SystemClock.uptimeMillis() + 1000
+        var strokes = 0
         do {
             // Recomposition can reuse the window and root IDs when a legend expands.
             if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
             val root = automation.rootInActiveWindow
             if (root?.packageName == targetContext.packageName) {
                 find(root, prefix, exact)?.let { return it }
+                if (forward != null && strokes < 4 && SystemClock.uptimeMillis() >= nextScroll) {
+                    scroll(forward)
+                    strokes++
+                    nextScroll = SystemClock.uptimeMillis() + 500
+                }
             }
             SystemClock.sleep(80)
         } while (SystemClock.uptimeMillis() < deadline)
         // Only test-owned labels, never the contents of an accessibility tree.
         error("Missing daily chart control: $prefix")
     }
-    fun activate(label: String, exact: Boolean = true, touch: Boolean = false) {
+    fun activate(label: String, exact: Boolean = true, touch: Boolean = false, forward: Boolean = true) {
         // Resolve the bounds after the window transition, not on the first
         // accessibility event (which can arrive under the launch screen).
         automation.waitForIdle(200, 3000)
-        val node = await(label, exact)
-        val button = generateSequence(node) { it.parent }.first { it.isClickable }
+        fun target() = generateSequence(await(label, exact, forward)) { it.parent }.first { it.isClickable }
+        var button = target()
         val bounds = Rect().also(button::getBoundsInScreen)
+        if (bounds.height() < minimum) {
+            scroll(bounds.centerY() > metrics.heightPixels / 2)
+            button = target()
+            button.getBoundsInScreen(bounds)
+        }
         check(button.isEnabled && bounds.width() >= minimum && bounds.height() >= minimum) {
             "Missing daily chart control: $label / target $bounds / minimum $minimum"
         }
@@ -105,11 +139,9 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
             return
         }
         val down = SystemClock.uptimeMillis()
-        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            try { check(automation.injectInputEvent(event, true)) } finally { event.recycle() }
-        }
+        pointer(down, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY())
+        SystemClock.sleep(65)
+        pointer(down, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY())
     }
     fun capture(name: String) {
         // Draw the actual dialog decor in the test process; leave FLAG_SECURE in place for screen capture.
@@ -130,27 +162,27 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
     fun select(label: String, volume: Volume, name: String) {
         val reading = "$label / 合计 ${volume.total} B / 上传 ${volume.up} B / 下载 ${volume.down} B"
         activate(reading, exact = false, touch = true)
-        await("已选 $reading")
+        await("已选 $reading", forward = true)
         val bar = await(reading)
         check(bar.isChecked || bar.isSelected)
         capture(name)
     }
     try {
         await("流量 / ${byteLabel(day.bytes.total)} / 今日，按字节")
-        check(await("今日策略流量").stateDescription == "已收起")
+        check(await("今日策略流量", forward = true).stateDescription == "已收起")
         activate("今日策略流量", exact = false)
-        await("${day.window} │ 分母 ${day.bytes.total} B")
-        check(await("今日策略流量").stateDescription == "已展开")
+        await("${day.window} │ 分母 ${day.bytes.total} B", forward = true)
+        check(await("今日策略流量", forward = false).stateDescription == "已展开")
         activate("流量详情")
         await("关闭流量详情")
         await("每小时 / 最高")
         val hour = day.hourly.indexOfFirst { it.total > 0 }
         select(hour.toString().padStart(2, '0') + " 时", day.hourly[hour], "traffic-hour-large")
-        activate("近 7 天", touch = true)
+        activate("近 7 天", touch = true, forward = false)
         await("每天 / 合计 ${byteLabel(day.days.sumOf { it.bytes.total })} / 已记录 ${day.days.size} 天")
         check(find(automation.rootInActiveWindow, "已选 ") == null)
         select(day.date.toString(), day.days.single { it.date == day.date }.bytes, "traffic-week-large")
-        activate("今日", touch = true)
+        activate("今日", touch = true, forward = false)
         await("每小时 / 最高")
         check(find(automation.rootInActiveWindow, "已选 ") == null)
         activate("关闭流量详情")
