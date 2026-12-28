@@ -31,11 +31,18 @@ public sealed partial class TrayWindow : Window
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) HideTray(); };
         PageExpander.Expanding += (_, _) => owner.PaintTrayPages(PageSections);
         QuickStats.SizeChanged += (_, e) => owner.ArrangeTrayStats(QuickStats, e.NewSize.Width);
+        // A focus scroll must not keep animating across a hide/show cycle.
+        // Keep keyboard and accessibility requests, but apply them immediately.
+        QuickContent.BringIntoViewRequested += (_, request) => request.AnimationDesired = false;
     }
 
     private void HideTray()
     {
         confirmation?.Hide();
+        // WinUI restores the focused descendant on activation. Retire the old
+        // target while this HWND is still active, before it can be restored.
+        DismissButton.Focus(FocusState.Programmatic);
+        QuickScroll.ChangeView(null, 0, null, true);
         AppWindow.Hide();
     }
 
@@ -57,14 +64,11 @@ public sealed partial class TrayWindow : Window
         int height = Math.Min(area.Height - 16, (int)(664 * scale));
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
         owner.PaintTray();
-        // Reopening reuses the last composed viewport. Reset it before showing
-        // the window, not just after activation has queued a focus scroll.
-        if (QuickScroll.VerticalOffset > 0) QuickScroll.ChangeView(null, 0, null, true);
         AppWindow.Show(); Activate();
-        // Activation can queue a bring-into-view for the previously focused
-        // member. Request the content origin on the same layout queue, after
-        // moving focus out of the list. Live repaints never move focus.
         DismissButton.Focus(FocusState.Programmatic);
+        // ChangeView needs a visible viewport. Queue the origin after any
+        // layout requests already issued by the outgoing controls as well.
+        QuickScroll.ChangeView(null, 0, null, true);
         QuickContent.StartBringIntoView(new BringIntoViewOptions {
             TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1),
             VerticalAlignmentRatio = 0, AnimationDesired = false
