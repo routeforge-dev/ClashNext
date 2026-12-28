@@ -165,8 +165,13 @@ struct DesktopWorkbenchView: View {
                             VStack(alignment: .leading, spacing: 16) {
                                 HStack(spacing: 20) {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                        Text(store.selectedSection.desktopTitle).font(InstrumentType.fixed(min(37, max(28, width * 0.03)), weight: .heavy)).accessibilityAddTraits(.isHeader)
-                                        Text(store.selectedSection.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54)
+                                        let page = store.selectedSection
+                                        let titleSize = min(37, max(28, width * 0.03))
+                                        let acronym = page.desktopTitle == page.english
+                                        Text(page.desktopTitle)
+                                            .font(acronym ? InstrumentPalette.saira(titleSize, weight: 800) : InstrumentType.fixed(titleSize, weight: .heavy))
+                                            .accessibilityAddTraits(.isHeader)
+                                        if !acronym { Text(page.english).font(InstrumentPalette.saira(11, weight: 600)).tracking(1.54) }
                                     }.foregroundStyle(palette.ink(store.selectedSection))
                                     Canvas { ctx, size in
                                         ctx.fill(Path(CGRect(x: 0, y: 0, width: 14, height: 14)), with: .color(palette.inkPrimary))

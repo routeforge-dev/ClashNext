@@ -214,7 +214,7 @@ struct DailyBars: View {
                         }
                     }.scrollTargetLayout()
                 }
-                .scrollTargetBehavior(.viewAligned)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .accessibilityIdentifier("daily-axis")
                 .onChange(of: axis.width, initial: true) { _, _ in
