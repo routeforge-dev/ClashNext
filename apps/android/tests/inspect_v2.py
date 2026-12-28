@@ -958,8 +958,9 @@ def exercise_daily_large_text():
         adb('shell', 'wm', 'size', '1080x3120')
         adb('shell', 'wm', 'density', '480')  # 360 dp with room for the readings below the chart
         adb('shell', 'settings', 'put', 'system', 'font_scale', '1.5')
-        result = adb('shell', 'am', 'instrument', '-w', '-r', '-e', 'dailyUi', '1',
-                     fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation')
+        result = subprocess.check_output(['adb', '-e', 'shell', 'am', 'instrument', '-w', '-r', '-e', 'dailyUi', '1',
+                                          fixture.PACKAGE + '.test/' + fixture.NAMESPACE + '.FixtureInstrumentation'],
+                                         text=True, timeout=75)
         if 'INSTRUMENTATION_RESULT: daily=selected' not in result or 'INSTRUMENTATION_CODE: -1' not in result:
             raise RuntimeError('Large-text traffic inspector failed: ' + result)
         for name in ('traffic-hour-large.png', 'traffic-week-large.png'):
@@ -972,6 +973,7 @@ def exercise_daily_large_text():
                 for color in ('3E7BFA', '1A9A9F', 'E5DF19'):
                     if counts.get(tuple(bytes.fromhex(color)), 0) < 100:
                         raise RuntimeError(f'Missing traffic chart color {color} in {name}')
+        print('Daily traffic: selected an hour and a day at 360 dp, 1.5x text; verified byte readings, reset and both series', flush=True)
     finally:
         if previous == 'null':
             adb('shell', 'settings', 'delete', 'system', 'font_scale')
