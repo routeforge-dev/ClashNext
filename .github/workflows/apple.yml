@@ -239,14 +239,6 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS= CODE_SIGN_STYLE=Manual \
             OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
             CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test || result=$?
-          if (( result != 0 )); then
-            xcrun simctl spawn "$device" log show --style compact --last 10m --predicate '
-              (subsystem == "io.routeforge.clashnext.controls") OR
-              ((process IN {"SpringBoard", "chronod", "controlcenterd", "appintentsd"}) AND
-               (eventMessage CONTAINS[c] "clashnext") AND
-               (eventMessage CONTAINS[c] "control" OR messageType == error))' |
-              sed -E 's/[[:xdigit:]]{8}-[[:xdigit:]-]{27,}/<id>/g' | cut -c1-350 | tail -60
-          fi
           frames="$RUNNER_TEMP/widget-frames"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Widget.xcresult" --output-path "$frames"
           mkdir -p "$RUNNER_TEMP/screens"
@@ -261,6 +253,11 @@ jobs:
           for name in control-installed control-denied control-returned widget-sizes widget-installed widget-reopened; do
             test -s "$RUNNER_TEMP/screens/$name.png"
           done
+          # An unchanged tile and a disconnected host alone don't prove that
+          # SpringBoard reached the intent. Check the real refusal on this simulator.
+          xcrun simctl spawn "$device" log show --style compact --last 15m --predicate \
+            'subsystem == "io.routeforge.clashnext.controls" AND category == "intent"' |
+            grep -F 'Control Center refused unconfigured VPN start'
       - name: Verify local override readback on iPhone and iPad
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
         run: |
@@ -273,6 +270,8 @@ jobs:
             trap 'xcrun simctl shutdown "$device"' EXIT
             xcodebuild -project apps/apple/ClashNext.xcodeproj -scheme ClashNext-iOS -destination "id=$device" \
               -derivedDataPath "$RUNNER_TEMP/derived" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$family.xcresult" \
+              -only-testing:EditorTests/SourceEditTests/testControlGuidanceNeverClaimsAuthorizationOrASessionItCannotVerify \
+              -only-testing:EditorTests/SourceEditTests/testRenderedDisconnectCannotStopAReplacementOrAnUnidentifiedSession \
               -only-testing:InspectorUITests/InspectorTests/testLocalOverridePreviewRestartAndInheritance \
               ARCHS=arm64 CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -D CN_NATIVE_SCRIPTS -Xcc -DCN_ENABLE_NATIVE_SCRIPTS' \
               CN_RUST_LIB_DIR="$PWD/target/aarch64-apple-ios-sim/debug" test

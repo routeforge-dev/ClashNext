@@ -488,6 +488,18 @@ final class SourceEditTests: XCTestCase {
         }
     }
 
+    func testControlGuidanceNeverClaimsAuthorizationOrASessionItCannotVerify() {
+        XCTAssertEqual(TunnelObservation(phase: .notConfigured).controlStatus, "未授权，打开 App")
+        XCTAssertEqual(TunnelObservation(phase: .disabled).controlStatus, "未启用，打开 App")
+        XCTAssertEqual(TunnelObservation(phase: .invalid).controlStatus, "配置无效，打开 App")
+        XCTAssertEqual(TunnelObservation(phase: .unavailable).controlStatus, "状态不可用")
+        XCTAssertEqual(TunnelObservation(phase: .disconnected).controlStatus, "未连接")
+        for phase in [TunnelPhase.connecting, .connected, .reasserting] {
+            XCTAssertEqual(TunnelObservation(phase: phase).controlStatus, "请在应用中确认")
+            XCTAssertEqual(TunnelObservation(phase: phase, connectedSince: Date(timeIntervalSince1970: 20)).controlStatus, phase.title)
+        }
+    }
+
     func testRenderedDisconnectCannotStopAReplacementOrAnUnidentifiedSession() throws {
         let time = Date(timeIntervalSinceReferenceDate: 800_000_000.125)
         for phase in [TunnelPhase.connected, .connecting, .reasserting] {
