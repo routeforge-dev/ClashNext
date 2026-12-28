@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       widget_only:
-        description: Exercise the iPhone SpringBoard widget gallery on a fresh simulator only
+        description: Install a widget on the Home Screen of a disposable iPhone simulator
         type: boolean
         default: false
       alternate_pool:
@@ -208,7 +208,7 @@ jobs:
           path: ${{ runner.temp }}/macos-screens/*.png
           if-no-files-found: error
           retention-days: 7
-      - name: Add the installed widget from SpringBoard and reopen the app
+      - name: Add the ClashNext widget from SpringBoard and cold-open the app
         if: env.APPLE_TARGET == 'aarch64-apple-ios-sim' && inputs.widget_only
         run: |
           device=$(xcrun simctl list devices available -j | jq -er '
@@ -227,13 +227,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/screens"
           # Only retain the named screen evidence, not XCTest's automatic event attachments.
           jq -r '.[].attachments[] | .suggestedHumanReadableName as $name
-            | select($name | test("^(widget-(providers|provider-row|gallery|placed|installed|reopened)|missing-[a-z-]+)_"))
+            | select($name | test("^(widget-(actions|sizes|providers|provider-row|gallery|placed|installed|reopened)|missing-[a-z-]+)_"))
             | [.exportedFileName, ($name | split("_")[0])] | @tsv' "$frames/manifest.json" |
           while IFS=$'\t' read -r file name; do
             cp "$frames/$file" "$RUNNER_TEMP/screens/$name.png"
           done
           if (( result != 0 )); then exit "$result"; fi
-          for name in widget-gallery widget-installed widget-reopened; do
+          test -s "$RUNNER_TEMP/screens/widget-gallery.png" || test -s "$RUNNER_TEMP/screens/widget-sizes.png"
+          for name in widget-placed widget-installed widget-reopened; do
             test -s "$RUNNER_TEMP/screens/$name.png"
           done
       - name: Launch iOS app in simulator
