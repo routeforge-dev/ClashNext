@@ -131,7 +131,8 @@ public sealed partial class MainWindow
         var previous = daily;
         renderedDay = raw;
         daily = SummarizeDay(raw, sample?["sampled_unix_ms"], runtime.TrafficHistoryBound, same ? previous : null);
-        if (daily?.Date != previous?.Date) selectedPeriod = null;
+        if (daily == null || !HasHistory || (daily.Date != previous?.Date && selectedPeriod?.Hour != null))
+            selectedPeriod = null;
         SetReadout(TotalBytes, daily == null ? Unsampled : HumanBytes(daily.Total.Bytes));
         DailyDirections.Visibility = TrafficDirections.Visibility = Show(daily != null);
         DayUp.Text = TrafficUp.Text = daily?.Total.Upload ?? "";
@@ -246,7 +247,9 @@ public sealed partial class MainWindow
     {
         if (e.NewSize.Width != e.PreviousSize.Width) LayoutGrid((Grid)sender, Math.Clamp((int)(e.NewSize.Width / 110), 1, 7));
     }
-    private int? selectedPeriod;
+    // Restoring the ledger may prepend records or evict the first day. A
+    // selection belongs to the measured date, not the button at its old index.
+    private (string Date, int? Hour)? selectedPeriod;
     private void ChangePeriod(object sender, RoutedEventArgs e)
     {
         selectedPeriod = null;
@@ -276,31 +279,43 @@ public sealed partial class MainWindow
                 bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom }); // Upload
                 bar.Children.Add(new Rectangle { StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 } });
                 bar.Children.Add(new Rectangle { StrokeThickness = 2 });
+                bar.Children.Add(new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom }); // Future
                 stack.Children.Add(bar);
-                stack.Children.Add(new TextBlock { FontSize = 11, TextAlignment = TextAlignment.Center,
-                    FontFamily = (FontFamily)Application.Current.Resources["HubFont"] });
+                stack.Children.Add(new Border { Child = new TextBlock { FontSize = 11, TextAlignment = TextAlignment.Center,
+                    FontFamily = (FontFamily)Application.Current.Resources["HubFont"] } });
                 var button = new Button { Style = ConsoleStyle("HubLink"), Content = stack, Padding = new Thickness(0), MinWidth = 0,
-                    Tag = i, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-                button.Click += (_, _) => { selectedPeriod = (int)button.Tag; PaintBars(); };
-                PeriodBars.ColumnDefinitions.Add(new ColumnDefinition());
-                Grid.SetColumn(button, i);
+                    HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                button.Click += (_, _) =>
+                {
+                    if (button.Tag is string date) selectedPeriod = (date, null);
+                    else selectedPeriod = (daily!.Date, Grid.GetColumn(button));
+                    PaintBars();
+                };
                 PeriodBars.Children.Add(button);
             }
+            // Empty columns reserve width only. They have no date, value or focus target.
+            LayoutGrid(PeriodBars, week ? 7 : 24);
         }
         decimal sum = 0, max = 0;
         var ink = (Brush)Palette["InkBrush"];
-        int peak = 0, observed = 0;
+        int peak = -1, observed = 0, selected = -1, latest = -1;
         bool Covered(int hour) => week || (daily!.CoveredHours & (1 << hour)) != 0;
         for (int i = 0; i < rows.Count; i++)
         {
             if (Volume.Read(rows[i]) is not Volume value || (value.Bytes == 0 && !Covered(i))) continue;
             observed++;
             sum += value.Bytes;
+            if (week || daily!.LastHour == i) latest = i;
+            if (selectedPeriod is { } pick && (week ? pick.Date == (string?)rows[i]!["date"] : pick.Hour == i)) selected = i;
             if (value.Bytes > max) { max = value.Bytes; peak = i; }
         }
-        PeriodSummary.Text = week ? $"每天 │ 已记录 {observed} 天，合计 {(observed == 0 ? Unsampled : HumanBytes(sum))}" :
-            $"每小时 │ {(observed == 0 ? Unsampled : max == 0 ? "尚无流量" : $"最高 {peak} 时 {HumanBytes(max)}")} │ 虚线为未覆盖或未到时段";
-        int selected = selectedPeriod is int index && index < rows.Count ? index : week ? rows.Count - 1 : daily!.LastHour ?? (max > 0 ? peak : -1);
+        PeriodSummary.Text = week ? $"每天 │ 已记录 {observed} 天 │ 合计 {(observed == 0 ? Unsampled : HumanBytes(sum))}" :
+            $"每小时 │ {(observed == 0 ? Unsampled : max == 0 ? "尚无流量" : $"最高 {peak:00} 时 {HumanBytes(max)}")} │ 虚线框为未采样，短横线为未到，实心底线为实测零。";
+        if (selected < 0)
+        {
+            selectedPeriod = null;
+            selected = latest >= 0 ? latest : peak;
+        }
         if (selected < 0)
         {
             PeriodAmount.Text = Unsampled;
@@ -317,8 +332,11 @@ public sealed partial class MainWindow
             var up = (Border)grid.Children[1];
             var outline = (Rectangle)grid.Children[2];
             var marker = (Rectangle)grid.Children[3];
+            var upcoming = (Border)grid.Children[4];
             var value = Volume.Read(rows[i]);
             string time = week ? (string)rows[i]!["date"]! : $"{i:00} 时";
+            bool current = week ? time == daily!.Date : daily!.LastHour == i;
+            button.Tag = week ? time : null;
             // A clock adjustment can put a measured bucket outside the current local range.
             bool blank = !value.HasValue || (value.Value.Bytes == 0 && !Covered(i));
             bool future = blank && !week && daily!.LastHour is int last && i > last;
@@ -334,16 +352,23 @@ public sealed partial class MainWindow
             down.Margin = new Thickness(0, 0, 0, 2);
             up.Background = upload;
             down.Background = zero ? ink : download;
-            outline.Stroke = (Brush)Palette["MutedBrush"];
-            outline.Visibility = Show(blank);
+            grid.Background = blank ? null : (Brush)Palette["ChipBrush"];
+            outline.Stroke = upcoming.Background = (Brush)Palette["MutedBrush"];
+            outline.Visibility = Show(blank && !future);
+            upcoming.Visibility = Show(future);
             marker.Stroke = ink;
-            marker.Visibility = Show(selected == i && !blank);
+            marker.Visibility = Show(selected == i);
+            button.IsEnabled = !blank;
             AutomationProperties.SetItemStatus(button, selected == i ? "当前查看" : "");
-            ((TextBlock)stack.Children[1]).Text = week ? time[5..] : i % 3 == 0 ? $"{i:00}" : "";
-            string amount = $"{time} │ " + (future ? "还没到" : blank ? Unsampled : HumanBytes(volume.Bytes));
+            var axis = (Border)stack.Children[1];
+            var label = (TextBlock)axis.Child;
+            axis.Background = current ? (Brush)Palette["AccentBrush"] : null;
+            label.Foreground = current ? (Brush)Palette["OnAccentBrush"] : ink;
+            label.Text = week ? time[5..] : current || i % 3 == 0 ? $"{i:00}" : "";
+            string amount = $"{time} │ " + (future ? "未到" : blank ? Unsampled : HumanBytes(volume.Bytes));
             string uploadText = blank ? "" : " │ " + volume.Upload;
             string downloadText = blank ? "" : "　" + volume.Download;
-            string detail = amount + uploadText + downloadText;
+            string detail = amount + uploadText + downloadText + (current ? " │ 快照所在时段" : "");
             ToolTipService.SetToolTip(button, detail);
             AutomationProperties.SetName(button, detail);
             if (selected == i)

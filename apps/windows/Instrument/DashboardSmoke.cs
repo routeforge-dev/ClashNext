@@ -319,8 +319,19 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Date, daily total or transfer directions disagree");
         AssertInk(PeriodUp.Foreground, TrafficUp.Foreground, "selected upload");
         AssertInk(PeriodDown.Foreground, TrafficDown.Foreground, "selected download");
+        var dayBar = (Button)PeriodBars.Children[PeriodBars.Children.Count - 1];
+        double pitch = (PeriodBars.ActualWidth + PeriodBars.ColumnSpacing) / 7;
+        if (Math.Abs(dayBar.ActualWidth + PeriodBars.ColumnSpacing - pitch) > 1 ||
+            AutomationProperties.GetItemStatus(dayBar) != "当前查看")
+            throw new InvalidDataException("A sparse week stretched the selected day or lost its reading");
+        var plot = (Grid)((StackPanel)dayBar.Content).Children[0];
+        Scroller.ChangeView(null, 0, null, true);
+        await Capture(Surface, "traffic-week", theme, commit, output, ready: (frame, pixels) => AtTop(frame, pixels) &&
+            PaintedRows(Surface, plot, SeriesBrush("teal"), 1, frame, pixels) &&
+            PaintedRows(Surface, plot, SeriesBrush("steel"), 1, frame, pixels));
+        Console.WriteLine($"traffic-week/{theme}: {PeriodBars.Children.Count} recorded days, day={dayBar.ActualWidth}, plot={PeriodBars.ActualWidth}");
         await ActivateReading(TodayRange);
-        ExerciseDailyCoverage(theme);
+        await ExerciseDailyCoverage(theme);
         await ActivateReading(destinations["dns"]);
         if (DnsMatrix.Visibility != Visibility.Visible || DnsLegend.Children.Count == 0 ||
             !DnsBasis.Text.Contains("分母") || !CacheHit.Text.Contains("缓存命中"))
@@ -379,7 +390,7 @@ public sealed partial class MainWindow
         await ActivateReading(destinations["overview"]);
     }
 
-    private void ExerciseDailyCoverage(string theme)
+    private async Task ExerciseDailyCoverage(string theme)
     {
         // Detached samples only, after the live capture. Never publish these as runtime readings.
         var live = sample ?? throw new InvalidDataException("Missing live traffic");
@@ -416,13 +427,19 @@ public sealed partial class MainWindow
         {
             Render(reading);
             if (!Hour(7).Contains("3 B") || !Hour(8).Contains("0 B") || !Hour(10).Contains(Unsampled) ||
-                !Hour(13).Contains("8 B") || !Hour(14).Contains("还没到") || !PeriodSummary.Text.Contains("13 时 8 B"))
+                !Hour(13).Contains("8 B") || !Hour(14).Contains("未到") || !PeriodSummary.Text.Contains("13 时 8 B"))
                 throw new InvalidDataException("Hourly traffic confused missing, zero and measured hours after a clock change");
             Grid Plot(int index) => (Grid)((StackPanel)((Button)PeriodBars.Children[index]).Content).Children[0];
             var baseline = (Border)Plot(8).Children[0];
-            if (baseline.Height < 1 || ((Border)Plot(10).Children[0]).Height != 0 ||
-                Plot(10).Children[2].Visibility != Visibility.Visible || Plot(8).Children[2].Visibility != Visibility.Collapsed)
-                throw new InvalidDataException("Measured zero must have a baseline and missing data a dashed outline");
+            if (baseline.Height != 3 || ((Border)Plot(10).Children[0]).Height != 0 ||
+                Plot(10).Children[2].Visibility != Visibility.Visible || Plot(8).Children[2].Visibility != Visibility.Collapsed ||
+                Plot(14).Children[2].Visibility != Visibility.Collapsed || Plot(14).Children[4].Visibility != Visibility.Visible ||
+                Plot(10).Children[4].Visibility != Visibility.Collapsed || Plot(8).Children[4].Visibility != Visibility.Collapsed ||
+                ((Button)PeriodBars.Children[10]).IsEnabled || ((Button)PeriodBars.Children[14]).IsEnabled)
+                throw new InvalidDataException("Measured zero, missing data and future hours need distinct markers and actions");
+            await ActivateReading((Button)PeriodBars.Children[9]);
+            if (!PeriodAmount.Text.Contains("09 时") || !PeriodAmount.Text.Contains("0 B"))
+                throw new InvalidDataException("An observed zero was not selectable");
             AssertInk(((Border)Plot(13).Children[1]).Background, SeriesBrush("steel"), "hourly upload");
             var smallUp = (Border)Plot(7).Children[1];
             var largeDown = (Border)Plot(7).Children[0];
@@ -436,8 +453,8 @@ public sealed partial class MainWindow
             day["observed_hours"] = (1 << 8) | (1 << 12);
             Render(reading);
             if (!Hour(8).Contains("0 B") || !Hour(9).Contains(Unsampled) || !Hour(11).Contains(Unsampled) ||
-                !Hour(12).Contains("0 B") || !Hour(13).Contains("8 B"))
-                throw new InvalidDataException("A restart gap became a measured zero or hid a real bucket");
+                !Hour(12).Contains("0 B") || !Hour(13).Contains("8 B") || !PeriodAmount.Text.Contains("12 时"))
+                throw new InvalidDataException("A restart gap retained a selection, became a measured zero or hid a real bucket");
             day.Remove("observed_hours");
             reading["sampled_unix_ms"] = At(8) - 1;
             Render(reading);
@@ -462,6 +479,32 @@ public sealed partial class MainWindow
             Render(reading);
             if (Status.Text.Contains("未保存") || DailyBasis.Text.Contains("未保存") || trayDay.Text.Contains("未保存"))
                 throw new InvalidDataException("Saving recovered but the warning stayed visible");
+            static JsonObject DateRow(string date, ulong bytes)
+            {
+                var row = Amount(bytes);
+                row["date"] = date;
+                return row;
+            }
+            var history = new JsonArray(DateRow("2026-01-02", 5), DateRow("2026-01-04", 11));
+            day["days"] = history;
+            Render(reading);
+            await ActivateReading(WeekRange);
+            await ActivateReading((Button)PeriodBars.Children[0]);
+            history.Insert(0, DateRow("2025-12-31", 20));
+            history[1]!["uploaded"] = 6UL;
+            Render(reading);
+            if (PeriodBars.Children.Count != 3 || !PeriodAmount.Text.Contains("2026-01-02") ||
+                !PeriodUp.Text.Contains("6 B") || AutomationProperties.GetItemStatus(PeriodBars.Children[1]) != "当前查看")
+                throw new InvalidDataException("Restoring an earlier day moved the selection or retained old counters");
+            history[1] = DateRow("2026-01-03", 99);
+            Render(reading);
+            if (!PeriodAmount.Text.Contains("2026-01-04") || !PeriodUp.Text.Contains("11 B"))
+                throw new InvalidDataException("A new day silently took the place of an evicted selection");
+            history[1] = DateRow("2026-01-02", 6);
+            Render(reading);
+            if (!PeriodAmount.Text.Contains("2026-01-04")) throw new InvalidDataException("Evicted selection returned");
+            await ActivateReading(TodayRange);
+            Console.WriteLine($"traffic-refresh/{theme}: sparse history, fresh counters, eviction and lost coverage passed");
             var zero = Amount(0);
             zero["routes"] = new JsonArray();
             zero["hourly"] = new JsonArray(new JsonNode?[24]);
