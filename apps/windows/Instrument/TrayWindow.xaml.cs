@@ -279,9 +279,6 @@ public sealed partial class MainWindow
         AppWindow.Show(); Activate();
         if (id == "requests") SessionTab.IsChecked = true;
         SelectPage(id);
-        // Reactivating a scrolled window can restore focus to a node deep in the
-        // previous view. The destination, not that cell, owns keyboard focus now.
-        destinations[currentPage].Focus(FocusState.Programmatic);
     }
 
     internal void PaintTrayPages(StackPanel host)

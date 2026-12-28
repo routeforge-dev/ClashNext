@@ -300,8 +300,13 @@ public sealed partial class MainWindow
 
     private void Navigate(object sender, RoutedEventArgs e)
     {
-        if (currentPage != (string)((RadioButton)sender).Tag) nodePage = 0;
-        currentPage = (string)((RadioButton)sender).Tag;
+        var destination = (RadioButton)sender;
+        // A collapsed shortcut can transfer focus to a control far down the
+        // replacement page. Move it outside the shared scroller before hiding it.
+        if (PageBody.IsLoaded && destination.FocusState == FocusState.Unfocused)
+            destination.Focus(FocusState.Programmatic);
+        if (currentPage != (string)destination.Tag) nodePage = 0;
+        currentPage = (string)destination.Tag;
         var page = Pages.Single(p => p.Id == currentPage);
         Unavailable.IsOpen = false;
         CommandHub.Visibility = Show(currentPage == "overview");
@@ -345,12 +350,11 @@ public sealed partial class MainWindow
             case "rewrite": ScrollTo(RewriteState); break;
             case "modules": ScrollTo(LocalModules); break;
             default:
-                // Queue the new page's origin after the outgoing button's focus
-                // and bring-into-view requests. ChangeView uses the old extent.
-                PageBody.StartBringIntoView(new BringIntoViewOptions {
-                    TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1),
-                    VerticalAlignmentRatio = 0, AnimationDesired = false
-                });
+                // Flush the outgoing control's pending BringIntoView against
+                // the new extent before setting an absolute offset. An origin
+                // request alone can be coalesced with the old control's scroll.
+                PageRegion.UpdateLayout();
+                Scroller.ChangeView(null, 0, null, true);
                 break;
         }
     }
