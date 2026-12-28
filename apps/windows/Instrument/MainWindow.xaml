@@ -165,8 +165,8 @@
               </Grid>
               <TextBlock x:Name="TrafficDirections" Style="{StaticResource Caption}" FontFamily="{StaticResource HubFont}"><Run x:Name="TrafficUp" Foreground="{ThemeResource RulesInk}"/><Run Text="　"/><Run x:Name="TrafficDown" Foreground="{ThemeResource RequestsInk}"/></TextBlock>
               <StackPanel x:Name="PeriodTools" Orientation="Horizontal" Spacing="6" AutomationProperties.Name="时间范围">
-                <RadioButton x:Name="TodayRange" GroupName="Period" Content="今日" Style="{StaticResource RailItem}" Checked="ChangePeriod"/>
-                <RadioButton x:Name="WeekRange" GroupName="Period" Content="近 7 天" Style="{StaticResource RailItem}" Checked="ChangePeriod"/>
+                <RadioButton x:Name="TodayRange" GroupName="Period" Content="今日" Style="{StaticResource CutToggle}" Checked="ChangePeriod"/>
+                <RadioButton x:Name="WeekRange" GroupName="Period" Content="近 7 天" Style="{StaticResource CutToggle}" Checked="ChangePeriod"/>
               </StackPanel>
               <TextBlock x:Name="PeriodSummary" Style="{StaticResource Reading}"/>
               <Grid x:Name="PeriodBars" ColumnSpacing="4" AutomationProperties.Name="流量柱图"/>
