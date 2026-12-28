@@ -60,7 +60,7 @@ These are running applications on GitHub Actions desktops, simulators and an And
 </table>
 
 <details>
-<summary>Menu bar, trays, home screen, Quick Settings and VPN notification</summary>
+<summary>Menu bar, trays, Control Center, Home Screen, Quick Settings and VPN notification</summary>
 
 | macOS · Menu bar | Windows · Tray | Linux · LXQt |
 |:---:|:---:|:---:|
@@ -70,7 +70,11 @@ These are running applications on GitHub Actions desktops, simulators and an And
 |:---:|:---:|
 | [![Without VPN authorization the widget offers only Open App](docs/screenshots/ios-widget.png)](docs/screenshots/ios-widget.png) | [![A cold launch from the widget leaves the app disconnected with no traffic samples](docs/screenshots/ios-widget-home.png)](docs/screenshots/ios-widget-home.png) |
 
-On the [iPhone simulator](https://github.com/routeforge-dev/ClashNext/actions/runs/52219502788), a long press on the app icon added the small widget. Without VPN authorization, tapping the widget opens the app without connecting.
+| iPhone · Control Center | iPhone · Back in the app |
+|:---:|:---:|
+| [![Control Center shows that VPN authorization is missing and directs you to the app](docs/screenshots/ios-control.png)](docs/screenshots/ios-control.png) | [![The app remains disconnected after the unauthorized start request](docs/screenshots/ios-control-home.png)](docs/screenshots/ios-control-home.png) |
+
+On the [iOS 26.2 simulator](https://github.com/routeforge-dev/ClashNext/actions/runs/52252689658/job/161595955256), tapping the Home Screen widget without VPN authorization opens the app. The Control Center toggle refuses to start the VPN. Open ClashNext to authorize it first.
 
 | Android · Home widget | Android · Quick Settings |
 |:---:|:---:|
@@ -93,7 +97,7 @@ Local scripts run only while the settings page is active in this experimental bu
 
 </details>
 
-[Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733), but no verified device screenshot yet.
+[Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52258746788/job/161607152971) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733), but no verified device screenshot yet.
 
 ## Try the CLI
 
