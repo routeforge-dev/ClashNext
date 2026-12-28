@@ -4,6 +4,7 @@ export class CardRefresh {
   private sequence: number = 0;
   private request: string = '';
   private since: number = 0;
+  private validUntil: number = 0;
   timedOut: boolean = false;
   completed: boolean = false;
 
@@ -24,12 +25,16 @@ export class CardRefresh {
   }
 
   receive(receipt: string | undefined, now: number): void {
-    if (!this.waiting || receipt !== this.request) return;
+    if (!this.waiting || !receipt || !receipt.startsWith(this.request + ':')) return;
     // The timer can be suspended while the launcher is not visible.
     this.tick(now);
     if (!this.waiting) return;
+    const result = receipt.slice(this.request.length + 1);
     this.request = '';
-    this.completed = true;
+    if (!/^[0-9]{1,16}$/.test(result)) return;
+    this.validUntil = Number(result);
+    // A dated terminal result has no expiry. A heartbeat may have expired in transit.
+    this.completed = this.validUntil === 0 || now <= this.validUntil;
     this.since = now;
   }
 
@@ -38,7 +43,7 @@ export class CardRefresh {
     if (this.waiting && (age < 0 || age >= 7000)) {
       this.request = '';
       this.timedOut = true;
-    } else if (this.completed && (age < 0 || age >= 2000)) {
+    } else if (this.completed && (age < 0 || age >= 2000 || (this.validUntil > 0 && now > this.validUntil))) {
       this.completed = false;
     }
   }

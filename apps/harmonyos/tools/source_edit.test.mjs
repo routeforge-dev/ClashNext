@@ -612,10 +612,11 @@ test('card refresh waits for its own reply despite pushes, cancellation and over
 test('late receipts do not clear timeout or complete a retry; failed reads and stale samples never report success', () => {
   const refresh = new CardRefresh();
   const old = refresh.tap(10000);
-  refresh.receive(old, 17000);
+  const delayed = cardDisplay({ phase: '未连接', sampled: 10000 }, 10001, false, old);
+  refresh.receive(delayed.refreshAck, 17000);
   assert.equal(refresh.label('已连接', 16900), '重试');
   const next = refresh.tap(17001);
-  refresh.receive(old, 17002);
+  refresh.receive(delayed.refreshAck, 17002);
   assert.equal(refresh.label('已连接', 16900), '取消');
   const failed = cardDisplay(null, 17003, true, next);
   refresh.receive(failed.refreshAck, 17004);
@@ -625,11 +626,33 @@ test('late receipts do not clear timeout or complete a retry; failed reads and s
   assert.equal(refresh.label(stale.phase, stale.sampled), '重试');
   const request = refresh.tap(18000);
   refresh.tick(17999);
-  refresh.receive(request, 18001);
+  refresh.receive(cardDisplay({ phase: '未连接', sampled: 15000 }, 18001, false, request).refreshAck, 18001);
   assert.equal(refresh.label('未连接', 15000), '重试');
   refresh.tap(18002);
   refresh.tick(25002);
   assert.equal(refresh.label('未连接', 15000), '重试');
+});
+
+test('a later automatic heartbeat cannot turn a failed, empty or expired manual read into a success', () => {
+  const live = { phase: '已连接', sampled: 10000, up: '0 B/s', down: '1 KB/s', policy: '直连' };
+  for (const [saved, failed] of [[null, true], [null, false], [{ ...live, sampled: 1 }, false],
+    [{ ...live, sampled: 30001 }, false], [{ ...live, up: null }, false], [live, false]]) {
+    const refresh = new CardRefresh();
+    const manual = cardDisplay(saved, 17000, failed, refresh.tap(16999));
+    refresh.receive(manual.refreshAck, 17001);
+    const push = cardDisplay({ ...live, sampled: 17002 }, 17002);
+    refresh.receive(push.refreshAck, 17002);
+    assert.equal(refresh.label(push.phase, push.sampled), '刷新');
+    const retry = cardDisplay({ phase: '未连接', sampled: 1 }, 17004, false, refresh.tap(17003));
+    refresh.receive(retry.refreshAck, 17005);
+    assert.equal(refresh.label(retry.phase, retry.sampled), '已刷新');
+  }
+  const refresh = new CardRefresh();
+  const last = cardDisplay(live, 16999, false, refresh.tap(16998));
+  refresh.receive(last.refreshAck, 17000);
+  assert.equal(refresh.label(last.phase, last.sampled), '已刷新');
+  refresh.tick(17001);
+  assert.equal(refresh.label('已连接', 17001), '刷新');
 });
 
 test('card restores the last dated VPN outcome after restart, not expired rates or policy', () => {
