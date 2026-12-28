@@ -181,6 +181,9 @@ public sealed partial class MainWindow
         NodeFilter.SelectedIndex = 3;
         if (NodeCards.Children.Count != GridRegions.Length) throw new InvalidDataException("Unconfirmed exits missing from filter");
         NodeFilter.SelectedIndex = 0;
+        var tabs = new[] { ListViewTab, GridViewTab, MapViewTab };
+        Surface.UpdateLayout();
+        var positions = tabs.Select(t => t.TransformToVisual(InventoryTabs).TransformPoint(default).X).ToArray();
         async Task SelectView(RadioButton tab, string label)
         {
             if (!tab.Focus(FocusState.Keyboard)) throw new InvalidDataException("Node view did not accept keyboard focus");
@@ -193,6 +196,9 @@ public sealed partial class MainWindow
                 glyph.TransformToVisual(tab).TransformPoint(default).Y + glyph.ActualHeight > caption.TransformToVisual(tab).TransformPoint(default).Y)
                 throw new InvalidDataException($"Missing node view glyph, full label or hit area for {label}");
             AssertGlyph(glyph, caption, (Brush)Palette["OnAccentBrush"]);
+            for (int i = 0; i < tabs.Length; i++)
+                if (Math.Abs(positions[i] - tabs[i].TransformToVisual(InventoryTabs).TransformPoint(default).X) > .5)
+                    throw new InvalidDataException("Selecting a node view moved the next target");
         }
         await SelectView(ListViewTab, "列表");
         await Capture(Surface, "node-list", theme, commit, output, ready: PageHeadingVisible);
@@ -385,7 +391,11 @@ public sealed partial class MainWindow
         {
             var start = TrafficDirections.TransformToVisual(Scroller).TransformPoint(default);
             double split = FlowBar.TransformToVisual(Scroller).TransformPoint(default).Y + FlowBar.ActualHeight;
+            double bottom = PeriodDetail.TransformToVisual(Scroller).TransformPoint(default).Y + PeriodDetail.ActualHeight;
             return PageHeadingVisible(frame, pixels) && Grid.GetRow(TrafficDirections) == 1 && start.Y >= split &&
+                PeriodBars.Children.Count == 24 && bottom + 4 <= Scroller.ViewportHeight &&
+                PaintedRows(Surface, PeriodDetail, PeriodUp.Foreground, 4, frame, pixels) &&
+                PaintedRows(Surface, PeriodDetail, PeriodDown.Foreground, 4, frame, pixels) &&
                 !TrafficDirections.IsTextTrimmed && start.X >= 0 && start.X + TrafficDirections.ActualWidth <= Scroller.ViewportWidth + .5 &&
                 PaintedRows(Surface, TrafficDirections, TrafficUp.Foreground, 4, frame, pixels) &&
                 PaintedRows(Surface, TrafficDirections, TrafficDown.Foreground, 4, frame, pixels);
