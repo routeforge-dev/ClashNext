@@ -1,0 +1,127 @@
+package zone.routeforge.clashnext.android
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
+import java.time.Instant
+import java.time.ZoneId
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal fun exerciseDayBoundaries(snapshot: JSONObject, daily: JSONObject) {
+    val zone = ZoneId.of("America/New_York")
+    fun read() = checkNotNull(DailyTraffic.read(snapshot, zone))
+    fun sample(date: String, start: String?, end: String?): DailyTraffic {
+        daily.put("date", date).put("from_unix_ms", start?.let { Instant.parse(it).toEpochMilli() })
+        snapshot.put("sampled_unix_ms", end?.let { Instant.parse(it).toEpochMilli() })
+        return read()
+    }
+    fun DailyTraffic.at(hour: Int) = sampling.observation(hour, hourly[hour])
+    val start = "2026-03-08T06:59:59.999Z"
+    val end = "2026-03-08T07:00:00Z"
+    val spring = sample("2026-03-08", start, end)
+    check(spring.window.endsWith("01:59:59–03:00:00"))
+    check(spring.at(0) == Observation.Missing && spring.at(1) == Observation.Sampled)
+    check(spring.at(2) == Observation.Missing && spring.at(3) == Observation.Sampled)
+    check(spring.at(4) == Observation.Future && spring.at(8) == Observation.Sampled)
+    check(spring.days.isEmpty())
+    val fall = sample("2026-11-01", "2026-11-01T05:59:59Z", "2026-11-01T06:00:00Z")
+    check(fall.at(0) == Observation.Missing && fall.at(1) == Observation.Sampled && fall.at(2) == Observation.Future)
+    val rolled = sample("2026-03-08", "2026-03-08T07:00:00.001Z", end)
+    check(rolled.sampling.current == null && rolled.at(3) == Observation.Missing && rolled.at(8) == Observation.Sampled)
+    val noStart = sample("2026-03-08", null, end)
+    check(noStart.at(3) == Observation.Missing && noStart.at(4) == Observation.Future)
+    val noEnd = sample("2026-03-08", start, null)
+    check(noEnd.sampling.current == null && noEnd.at(1) == Observation.Missing && noEnd.at(8) == Observation.Sampled)
+    val previous = sample("2026-03-08", "2026-03-08T04:59:59Z", end)
+    check(previous.at(0) == Observation.Missing && previous.at(3) == Observation.Missing)
+    val next = sample("2026-03-08", start, "2026-03-09T04:00:00Z")
+    check(next.sampling.current == null && next.at(1) == Observation.Missing && next.at(8) == Observation.Sampled)
+    daily.put("days", JSONArray())
+    check(read().days.isEmpty())
+    val week = JSONArray("""[{"date":"2026-03-08","uploaded":4,"downloaded":12},
+        {"date":"2026-03-01","uploaded":10,"downloaded":11},{"date":"2026-03-02","uploaded":0,"downloaded":0}]""")
+    daily.put("days", week)
+    check(read().days.map { it.bytes.total } == listOf(0L, 16L))
+}
+
+// Only the disposable inspector's foreground loopback session is running. Drive the installed
+// activity through its actual accessibility tree, not a second composition or a preview.
+internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
+    val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val automation = checkNotNull(uiAutomation)
+    val minimum = (48 * activity.resources.displayMetrics.density).toInt()
+    check(activity.resources.configuration.fontScale >= 1.5f)
+    fun find(node: AccessibilityNodeInfo?, prefix: String, exact: Boolean = false): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val text = (node.contentDescription ?: node.text)?.toString()
+        if (node.isVisibleToUser && text?.startsWith(prefix) == true && (!exact || text == prefix)) return node
+        for (i in 0 until node.childCount) find(node.getChild(i), prefix, exact)?.let { return it }
+        return null
+    }
+    fun await(prefix: String, exact: Boolean = false): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 5000
+        do {
+            find(automation.rootInActiveWindow, prefix, exact)?.let { return it }
+            SystemClock.sleep(60)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Missing daily chart control: $prefix")
+    }
+    fun tap(node: AccessibilityNodeInfo) {
+        val button = generateSequence(node) { it.parent }.first { it.isClickable }
+        val bounds = Rect().also(button::getBoundsInScreen)
+        check(button.isEnabled && bounds.width() >= minimum && bounds.height() >= minimum)
+        val down = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { sendPointerSync(event) } finally { event.recycle() }
+        }
+    }
+    fun capture(name: String) {
+        // Draw the actual dialog decor in the test process; leave FLAG_SECURE in place for screen capture.
+        lateinit var bitmap: Bitmap
+        runOnMainSync {
+            val view = WindowInspector.getGlobalWindowViews().single { it.hasWindowFocus() }
+            val params = view.layoutParams as WindowManager.LayoutParams
+            check(params.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+        }
+        try {
+            java.io.File(targetContext.cacheDir, "$name.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { bitmap.recycle() }
+    }
+    fun select(label: String, volume: Volume, name: String) {
+        val reading = "$label / 合计 ${volume.total} B / 上传 ${volume.up} B / 下载 ${volume.down} B"
+        tap(await(reading))
+        await("已选 $reading")
+        val bar = await(reading)
+        check(bar.isChecked || bar.isSelected)
+        capture(name)
+    }
+    try {
+        tap(await("今日策略流量"))
+        tap(await("流量详情"))
+        val hour = day.hourly.indexOfFirst { it.total > 0 }
+        select(hour.toString().padStart(2, '0') + " 时", day.hourly[hour], "traffic-hour-large")
+        tap(await("近 7 天"))
+        await("每天 / 合计 ${byteLabel(day.days.sumOf { it.bytes.total })} / 已记录 ${day.days.size} 天")
+        check(find(automation.rootInActiveWindow, "已选 ") == null)
+        select(day.date.toString(), day.days.single { it.date == day.date }.bytes, "traffic-week-large")
+        tap(await("今日", exact = true))
+        await("每小时 / 最高")
+        check(find(automation.rootInActiveWindow, "已选 ") == null)
+        tap(await("关闭流量详情"))
+    } finally { runOnMainSync { activity.finish() } }
+}

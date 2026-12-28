@@ -4,15 +4,21 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
@@ -118,46 +124,124 @@ import org.json.JSONObject
     }
 }
 
-@Composable private fun TrafficBars(daily: DailyTraffic, week: Boolean) {
+private fun hourLabel(hour: Int) = hour.toString().padStart(2, '0') + " 时"
+
+private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
+
+@Composable private fun TrafficBar(label: String, axis: String, amount: Volume, peak: Long,
+                                   state: Observation, current: Boolean, selected: Boolean, select: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val samples = if (week) daily.days.map { it.bytes } else daily.hourly
-    val peak = samples.indices.maxByOrNull { samples[it].total } ?: return
-    val max = samples[peak].total
-    val current = if (week) daily.days.indexOfFirst { it.date == daily.date } else daily.lastHour
-    val summary = if (week) "每天 / 合计 ${byteLabel(samples.sumOf { it.total })}" else if (max > 0)
-        "每小时 / 最高 $peak 时 ${byteLabel(max)}" else "每小时 / 暂无流量"
-    Text(summary, fontWeight = FontWeight.Bold)
-    if (!week) Reading("虚线格为采样开始前或尚未到的时段。")
-    Row(Modifier.fillMaxWidth().height(120.dp), horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.Bottom) {
-        samples.forEachIndexed { index, volume ->
-            val time = if (week) daily.days[index].date.toString() else "$index 时"
-            val missing = !week && volume.total == 0L && index !in daily.firstHour..daily.lastHour
-            val description = if (missing) "$time / 无覆盖" else "$time / 上传 ${volume.up} B / 下载 ${volume.down} B"
-            Canvas(Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = description }) {
-                if (missing) drawRect(colors.outlineVariant, style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))))
-                else if (volume.total > 0L) {
-                    val height = (size.height * volume.total.toDouble() / max).toFloat().coerceAtLeast(1.dp.toPx())
-                    drawRect(if (index == current) colors.onSurface else colors.onSurfaceVariant.copy(alpha = .45f),
-                        Offset(0f, size.height - height), Size(size.width, height))
-                }
-            }
+    val steel = Series.Steel.color
+    val teal = Series.Teal.color
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val description = remember(label, amount, state, current) {
+        val reading = when (state) {
+            Observation.Sampled -> amount.reading()
+            Observation.Future -> "未到"
+            Observation.Missing -> "未采样"
         }
+        "$label / $reading" + if (current) " / 当前" else ""
     }
-    HorizontalDivider(color = colors.onSurface)
-    Row(Modifier.fillMaxWidth()) {
-        if (week) for (day in daily.days) Text(day.date.toString().takeLast(5), Modifier.weight(1f),
-            textAlign = TextAlign.Center, fontSize = 10.sp, lineHeight = 14.sp)
-        else for (hour in 0 until 24 step 3) Text(hour.toString().padStart(2, '0'), Modifier.weight(1f), fontSize = 11.sp)
+    Column(Modifier.widthIn(min = 52.dp).width(IntrinsicSize.Max)
+        .selectable(selected, source, indication = null, enabled = state == Observation.Sampled,
+            role = Role.RadioButton, onClick = select)
+        .clearAndSetSemantics { contentDescription = description }
+        .then(if (focused) Modifier.border(2.dp, colors.onSurface) else Modifier).padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Spacer(Modifier.fillMaxWidth().height(108.dp)
+            .then(if (selected) Modifier.border(2.dp, colors.onSurface) else Modifier)
+            .drawWithCache {
+                val line = 1.dp.toPx()
+                val dash = if (state == Observation.Missing) Stroke(line, pathEffect =
+                    PathEffect.dashPathEffect(floatArrayOf(4 * line, 4 * line))) else null
+                onDrawBehind {
+                    when {
+                        dash != null -> drawRect(colors.onSurfaceVariant, style = dash)
+                        state == Observation.Future -> drawLine(colors.outline, Offset(0f, size.height),
+                            Offset(size.width, size.height), line)
+                        else -> {
+                            drawRect(colors.surfaceVariant)
+                            if (amount.total == 0L) drawRect(colors.onSurfaceVariant,
+                                Offset(0f, size.height - 3 * line), Size(size.width, 3 * line))
+                            else {
+                                val h = (size.height * amount.total.toDouble() / peak).toFloat().coerceAtLeast(2 * line)
+                                val upload = (h * amount.up.toDouble() / amount.total).toFloat()
+                                drawRect(steel, Offset(0f, size.height - h), Size(size.width, upload))
+                                drawRect(teal, Offset(0f, size.height - (h - upload)), Size(size.width, h - upload))
+                            }
+                        }
+                    }
+                }
+            })
+        Text(axis, Modifier.fillMaxWidth().then(if (current) Modifier.signalPlate() else Modifier)
+            .padding(horizontal = 6.dp, vertical = 3.dp), textAlign = TextAlign.Center,
+            style = FigureStyle.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            color = if (current) CommandInk else colors.onSurface)
     }
 }
 
+@Composable private fun TrafficBars(daily: DailyTraffic, week: Boolean) {
+    val days = daily.days
+    val hours = daily.hourly
+    if (week && days.isEmpty()) {
+        Reading("每天 / 未采样，近 7 天没有记录。")
+        return
+    }
+    val peak = remember(hours, days, week) {
+        if (week) days.maxOf { it.bytes.total } else hours.maxOf { it.total }
+    }
+    val current = if (week) days.indexOfLast { it.date == daily.date } else daily.sampling.current
+    val summary = when {
+        week -> "每天 / 合计 ${byteLabel(days.sumOf { it.bytes.total })} / 已记录 ${days.size} 天"
+        peak > 0 -> "每小时 / 最高 ${hourLabel(hours.indexOfFirst { it.total == peak })} ${byteLabel(peak)}"
+        hours.indices.any { daily.sampling.observation(it, hours[it]) == Observation.Sampled } -> "每小时 / 统计时段内暂无流量"
+        else -> "每小时 / 未采样"
+    }
+    Text(summary, fontWeight = FontWeight.Bold)
+    if (!week) Reading("左右滑动查看时段。虚线框为未采样，短横线为未到，实心底线为实测零。")
+    var selected by remember { mutableStateOf<Long?>(null) }
+    val count = if (week) days.size else hours.size
+    fun slot(i: Int) = if (week) days[i].date.toEpochDay() else i.toLong()
+    fun label(i: Int) = if (week) days[i].date.toString() else hourLabel(i)
+    fun value(i: Int) = if (week) days[i].bytes else hours[i]
+    fun state(i: Int) = if (week) Observation.Sampled else daily.sampling.observation(i, hours[i])
+    val anchor = current?.takeIf { it >= 0 } ?: if (week) days.lastIndex else hours.indexOfFirst { it.total == peak }
+    LazyRow(Modifier.fillMaxWidth().selectableGroup(), state = rememberLazyListState((anchor - 2).coerceAtLeast(0))) {
+        items(count, key = { slot(it) }) { i ->
+            val title = label(i)
+            TrafficBar(title, if (week) title.takeLast(5) else title.take(2), value(i), peak,
+                state(i), current == i, selected == slot(i)) { selected = slot(i) }
+        }
+    }
+    selected?.let { key ->
+        val index = if (week) days.indexOfFirst { it.date.toEpochDay() == key } else key.toInt()
+        if (index < 0 || state(index) != Observation.Sampled) SideEffect { selected = null }
+        else {
+            val title = label(index)
+            val amount = value(index)
+            val reading = "$title / ${amount.reading()}"
+            Text(buildAnnotatedString {
+                append("$title / 合计 ")
+                val figure = FigureStyle.copy(fontSize = 15.sp).toSpanStyle()
+                withStyle(figure) { append(byteLabel(amount.total)) }
+                append("\n上传 ")
+                withStyle(figure) { append("${amount.up} B") }
+                append("\n下载 ")
+                withStyle(figure) { append("${amount.down} B") }
+            }, Modifier.clearAndSetSemantics { contentDescription = "已选 $reading"; liveRegion = LiveRegionMode.Polite })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun TrafficHistory(daily: DailyTraffic) {
     var week by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val teal = Series.Teal.color
     val steel = Series.Steel.color
-    for (row in daily.days.chunked(3)) {
+    val columns = if (LocalDensity.current.fontScale > 1.2f) 2 else 3
+    for (row in daily.days.chunked(columns)) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (day in row) {
                 val current = day.date == daily.date
@@ -169,7 +253,7 @@ import org.json.JSONObject
                         style = FigureStyle.copy(fontSize = 14.sp))
                 }
             }
-            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
     val bytes = daily.bytes
@@ -181,12 +265,16 @@ import org.json.JSONObject
         drawRect(if (bytes.total > 0) teal else colors.surfaceVariant)
         if (bytes.up > 0) drawRect(steel, size = Size(size.width * (bytes.up.toDouble() / bytes.total).toFloat(), size.height))
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Spacer(Modifier.size(9.dp).background(steel)); Text("上传 ${byteLabel(bytes.up)}", Modifier.weight(1f))
-        Spacer(Modifier.size(9.dp).background(teal)); Text("下载 ${byteLabel(bytes.down)}", Modifier.weight(1f))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(Modifier.size(9.dp).background(steel)); Text("上传 ${byteLabel(bytes.up)}")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(Modifier.size(9.dp).background(teal)); Text("下载 ${byteLabel(bytes.down)}")
+        }
     }
     Segments(listOf("今日", "近 7 天"), if (week) 1 else 0) { week = it == 1 }
-    TrafficBars(daily, week)
+    key(daily.date, week) { TrafficBars(daily, week) }
 }
 
 @Composable internal fun TrafficDetails(daily: DailyTraffic, snapshot: JSONObject, dismiss: () -> Unit) {
