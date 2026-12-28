@@ -130,8 +130,8 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>, hove
     let shown = hover.or(selected);
     let mut detail = None;
     let mut body = column![row![
-        action("今日", Tone::PanelChoice(!week), Some(Message::TrafficWeek(false))),
-        action("近 7 天", Tone::PanelChoice(week), Some(Message::TrafficWeek(true))),
+        action("今日", Tone::Range(!week), Some(Message::TrafficWeek(false))),
+        action("近 7 天", Tone::Range(week), Some(Message::TrafficWeek(true))),
     ].spacing(6)];
     if week {
         if day.days.is_empty() { return panel(body.push(empty("近 7 天未采样。"))); }

@@ -276,6 +276,7 @@ pub(super) enum Tone {
     Primary,
     Panel,
     PanelChoice(bool),
+    Range(bool),
     Period(bool),
     Destination(bool),
     Bank(bool),
@@ -294,7 +295,7 @@ impl Tone {
             Self::Node { tint, .. } => (tint.map_or(p.panel, |slot| mix(p.panel, p.data[slot], 0.24)), p.ink, p.ink),
             Self::Tool(false, _) | Self::Dock(false) => (p.command, COMMAND_INK, COMMAND_INK),
             Self::Dock(true) => (COMMAND_INK, p.command, p.command),
-            Self::Destination(true) | Self::Tool(true, _) | Self::Switch | Self::Primary if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
+            Self::Destination(true) | Self::Tool(true, _) | Self::Switch | Self::Primary | Self::Range(true) if enabled => (p.signal, ON_SIGNAL, ON_SIGNAL),
             Self::PanelChoice(true) if enabled => (p.ink, p.paper, p.ink),
             _ => (p.chip, if enabled { p.ink } else { p.quiet }, p.ink),
         }
@@ -439,7 +440,7 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
         let (mut fill, mut text_color, mut focus) = self.tone.colors(theme, enabled);
         let highlighted = enabled && match self.tone {
             Tone::Destination(_) => state.focused,
-            Tone::Bank(_) | Tone::Flat => state.focused || cursor.is_over(bounds),
+            Tone::Bank(_) | Tone::Flat | Tone::Range(_) => state.focused || cursor.is_over(bounds),
             _ => false,
         };
         if highlighted {
@@ -523,23 +524,18 @@ impl Widget<Message, Theme, Renderer> for Pressable<'_> {
                 plate(renderer, bounds, fill, 0.0, focus, edge);
             }
             Tone::Flat => plate(renderer, bounds, fill, 0.0, focus, if focused { 3.0 } else if highlighted { 1.5 } else { 0.0 }),
-            _ if focused => {
-            paint_cut(renderer, bounds, focus);
-            paint_cut(
-                renderer,
-                Rectangle {
-                    x: bounds.x + 2.0,
-                    y: bounds.y + 2.0,
-                    width: bounds.width - 4.0,
-                    height: bounds.height - 4.0,
-                },
-                fill,
-            );
+            _ if focused || matches!(self.tone, Tone::Range(true)) => {
+                let edge = if focused { 2.0 } else { 1.5 };
+                paint_cut(renderer, bounds, focus);
+                paint_cut(renderer, Rectangle {
+                    x: bounds.x + edge, y: bounds.y + edge,
+                    width: bounds.width - 2.0 * edge, height: bounds.height - 2.0 * edge,
+                }, fill);
             }
             _ => paint_cut(renderer, bounds, fill),
         }
         if enabled && bounds.width >= 36.0 && bounds.height >= 24.0
-            && matches!(self.tone, Tone::PanelChoice(true))
+            && matches!(self.tone, Tone::PanelChoice(true) | Tone::Range(true))
         {
             let inner = Rectangle {
                 x: bounds.x + 3.0, y: bounds.y + 3.0,
