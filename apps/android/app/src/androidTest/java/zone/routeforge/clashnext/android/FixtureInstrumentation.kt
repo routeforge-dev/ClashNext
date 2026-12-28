@@ -738,7 +738,7 @@ class FixtureInstrumentation : Instrumentation() {
                     fun current() = checkNotNull(Tunnel.state.value.capture)
                     fun publish() {
                         val snapshot = sample()
-                        check("private-sentinel" !in snapshot.optJSONArray("requests").toString())
+                        check("private-sentinel" !in snapshot.optJSONArray("requests")?.toString().orEmpty())
                         Tunnel.publish(session, snapshot, null, "")
                         check(!checkNotNull(Tunnel.state.value.snapshot).has("requests"))
                     }

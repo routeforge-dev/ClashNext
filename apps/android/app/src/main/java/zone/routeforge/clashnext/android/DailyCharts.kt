@@ -162,13 +162,18 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
                             Offset(size.width, size.height), line)
                         else -> {
                             drawRect(colors.surfaceVariant)
+                            val base = size.height - 2 * line
                             if (amount.total == 0L) drawRect(colors.onSurfaceVariant,
-                                Offset(0f, size.height - 3 * line), Size(size.width, 3 * line))
+                                Offset(0f, base - 3 * line), Size(size.width, 3 * line))
                             else {
-                                val h = (size.height * amount.total.toDouble() / peak).toFloat().coerceAtLeast(2 * line)
-                                val upload = (h * amount.up.toDouble() / amount.total).toFloat()
-                                drawRect(steel, Offset(0f, size.height - h), Size(size.width, upload))
-                                drawRect(teal, Offset(0f, size.height - (h - upload)), Size(size.width, h - upload))
+                                val h = ((base - 2 * line) * amount.total.toDouble() / peak).toFloat().coerceAtLeast(2 * line)
+                                val upload = when {
+                                    amount.up == 0L -> 0f
+                                    amount.down == 0L -> h
+                                    else -> (h * amount.up.toDouble() / amount.total).toFloat().coerceIn(line, h - line)
+                                }
+                                drawRect(steel, Offset(0f, base - h), Size(size.width, upload))
+                                drawRect(teal, Offset(0f, base - (h - upload)), Size(size.width, h - upload))
                             }
                         }
                     }
@@ -292,7 +297,7 @@ private fun Volume.reading() = "合计 $total B / 上传 $up B / 下载 $down B"
         Column(Modifier.widthIn(max = 536.dp).fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("// TRAFFIC", Modifier.weight(1f), style = EyebrowStyle, color = TitleInk.Requests.color)
-                Pill("关闭流量详情", small = true, onClick = dismiss)
+                Pill("关闭流量详情", small = true, description = "关闭流量详情", onClick = dismiss)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Panel("流量详情", "TRAFFIC") {

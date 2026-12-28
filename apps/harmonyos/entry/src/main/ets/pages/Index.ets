@@ -2609,12 +2609,12 @@ struct Index {
             Row().width('100%').height('100%').border({ width: 1, color: $r('app.color.outline'), style: BorderStyle.Dashed })
             Text(bar.state).fontFamily(BODY).fontSize(11).fontColor($r('app.color.secondary')).margin({ bottom: 6 })
           } else if (bar.value === 0) {
-            Row().width('100%').height(2).backgroundColor($r('app.color.secondary'))
+            Row().width('100%').height(3).backgroundColor($r('app.color.secondary')).margin({ bottom: 2 })
           } else {
             Column() {
-              if (bar.pair.uploaded) { Row().width('100%').layoutWeight(bar.pair.uploaded).backgroundColor(series('steel')) }
-              if (bar.pair.downloaded) { Row().width('100%').layoutWeight(bar.pair.downloaded).backgroundColor(series('teal')) }
-            }.width('100%').height(Math.max(2, 108 * bar.value / (this.trafficDetails?.chart.peak ?? bar.value)))
+              if (bar.pair.uploaded) { Row().width('100%').height(bar.uploadHeight).backgroundColor(series('steel')) }
+              if (bar.pair.downloaded) { Row().width('100%').height(bar.height - bar.uploadHeight).backgroundColor(series('teal')) }
+            }.width('100%').height(bar.height).margin({ bottom: 2 })
           }
         }.width('100%').height(108).backgroundColor(bar.covered ? $r('app.color.tint') : Color.Transparent)
           .border({ width: this.pickedBar?.key === bar.key ? 2 : 0, color: $r('app.color.ink') })
@@ -2637,7 +2637,7 @@ struct Index {
           ListItem() {
             this.trafficBar(bar)
           }.width(this.trafficDetails?.chart.week ? '14%' : 48).constraintSize({ minWidth: 48 })
-        }, (bar: Bar): string => `${bar.key}:${bar.state}:${bar.current}:${bar.pair.uploaded}:${bar.pair.downloaded}`)
+        }, (bar: Bar): string => `${bar.key}:${bar.state}:${bar.current}:${bar.pair.uploaded}:${bar.pair.downloaded}:${bar.height}`)
       }.width('100%').height(142).listDirection(Axis.Horizontal)
       if (!this.trafficDetails.chart.week) { Detail({ value: '横滑查看各小时。底线表示 0 B，虚线格表示未采样或未到。' }) }
       if (this.pickedBar) {

@@ -121,7 +121,7 @@ private enum class Transfer(val label: String, val series: Series) {
     if (!expanded) return
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (daily != null) {
-            Pill("流量详情", small = true, onClick = details)
+            Pill("流量详情", small = true, description = "流量详情", onClick = details)
             ShareLegend(daily.window, "按字节计，上传加下载", daily.bytes.total, daily.policies, highlighted, select = select)
         }
         var direction by remember { mutableStateOf<Transfer?>(null) }
