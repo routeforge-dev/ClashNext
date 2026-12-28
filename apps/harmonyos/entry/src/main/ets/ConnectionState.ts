@@ -102,7 +102,9 @@ function two(n: number): string {
 export function cardDisplay(saved: CardFrame | null, now: number, readFailed: boolean = false, request?: string): CardDisplay {
   const data = new CardDisplay();
   data.checked = now;
-  if (typeof request === 'string' && /^[0-9]{1,16}-[0-9]{1,10}$/.test(request)) data.refreshAck = request;
+  // A single watched property carries both identity and outcome. Binding
+  // updates for phase and sampled can arrive independently on the launcher.
+  if (typeof request === 'string' && /^[0-9]{1,16}-[0-9]{1,10}$/.test(request)) data.refreshAck = request + ':failed';
   if (readFailed) {
     data.phase = '读取失败';
     return data;
@@ -136,5 +138,6 @@ export function cardDisplay(saved: CardFrame | null, now: number, readFailed: bo
     data.validUntil = saved.sampled + MAX_AGE;
     data.stamp = 'VPN / ' + clock + ':' + two(date.getSeconds());
   }
+  if (data.refreshAck !== undefined) data.refreshAck = `${request}:${data.validUntil}`;
   return data;
 }
