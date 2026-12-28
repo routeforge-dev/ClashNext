@@ -26,6 +26,10 @@ ClashNext 的 macOS、Windows、Linux、iOS、Android 和 HarmonyOS NEXT 原生�
     <td align="center"><b>macOS · 今日流量</b><br><a href="docs/screenshots/native-macos-traffic.png"><img src="docs/screenshots/native-macos-traffic.png" alt="macOS 按实际采样时段展示今日上传和下载流量" width="100%"></a></td>
     <td align="center"><b>Linux · 选中时段</b><br><a href="docs/screenshots/native-linux-traffic.png"><img src="docs/screenshots/native-linux-traffic.png" alt="Linux 小时图中选中一个时段，显示合计、上传和下载" width="100%"></a></td>
   </tr>
+  <tr>
+    <td align="center"><b>macOS · 近 7 天</b><br><a href="docs/screenshots/native-macos-week.png"><img src="docs/screenshots/native-macos-week.png" alt="macOS 深色周图，所选日期有采样，上传和下载均为 0 B" width="100%"></a></td>
+    <td align="center"><b>Linux · 近 7 天</b><br><a href="docs/screenshots/native-linux-week.png"><img src="docs/screenshots/native-linux-week.png" alt="Linux 深色周图中用键盘选中有记录的一天，显示两路实际流量" width="100%"></a></td>
+  </tr>
 </table>
 
 ### 手机与平板
@@ -89,7 +93,7 @@ Android 三张图来自不同操作时刻。桌面小组件显示切换前的「
 
 </details>
 
-[排版与模式说明](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · 截图来源：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564669/job/161523574427) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52235237386/job/161531950502) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52235237193/job/161531951774) · [VTE 终端](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038)。HarmonyOS NEXT 已有[未签名调试包](https://github.com/routeforge-dev/ClashNext/actions/runs/52233609505/job/161526800306)，暂无经核验的真机截图。
+[排版与模式说明](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · 截图来源：[iPhone 与 iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE 终端](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038)。HarmonyOS NEXT 已有[未签名调试包](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733)，暂无经核验的真机截图。
 
 ## 配置诊断与签名规则更新
 
