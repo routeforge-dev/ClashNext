@@ -26,6 +26,10 @@ These are running applications on GitHub Actions desktops, simulators and an And
     <td align="center"><b>macOS · Traffic</b><br><a href="docs/screenshots/native-macos-traffic.png"><img src="docs/screenshots/native-macos-traffic.png" alt="Measured uploads and downloads over the current day on macOS" width="100%"></a></td>
     <td align="center"><b>Linux · Selected hour</b><br><a href="docs/screenshots/native-linux-traffic.png"><img src="docs/screenshots/native-linux-traffic.png" alt="Linux traffic chart with a selected hour, its total and both transfer directions" width="100%"></a></td>
   </tr>
+  <tr>
+    <td align="center"><b>macOS · Last 7 days</b><br><a href="docs/screenshots/native-macos-week.png"><img src="docs/screenshots/native-macos-week.png" alt="Dark macOS week view showing a recorded day with 0 B in both directions" width="100%"></a></td>
+    <td align="center"><b>Linux · Last 7 days</b><br><a href="docs/screenshots/native-linux-week.png"><img src="docs/screenshots/native-linux-week.png" alt="Dark Linux week view with keyboard selection and both measured directions for the recorded day" width="100%"></a></td>
+  </tr>
 </table>
 
 ### Phones and tablets
@@ -89,7 +93,7 @@ Local scripts run only while the settings page is active in this experimental bu
 
 </details>
 
-[Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564669/job/161523574427) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52235237386/job/161531950502) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52235237193/job/161531951774) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52233609505/job/161526800306), but no verified device screenshot yet.
+[Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52243980104/job/161567114724) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52250786492/job/161581338517) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52250785372/job/161581337045) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52249858727/job/161578365733), but no verified device screenshot yet.
 
 ## Try the CLI
 
