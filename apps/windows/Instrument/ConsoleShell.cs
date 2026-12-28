@@ -344,7 +344,14 @@ public sealed partial class MainWindow
             case "mitm": ScrollTo(CertificatePanel); break;
             case "rewrite": ScrollTo(RewriteState); break;
             case "modules": ScrollTo(LocalModules); break;
-            default: Scroller.ChangeView(null, 0, null, true); break;
+            default:
+                // Queue the new page's origin after the outgoing button's focus
+                // and bring-into-view requests. ChangeView uses the old extent.
+                PageBody.StartBringIntoView(new BringIntoViewOptions {
+                    TargetRect = new global::Windows.Foundation.Rect(0, 0, 1, 1),
+                    VerticalAlignmentRatio = 0, AnimationDesired = false
+                });
+                break;
         }
     }
 
