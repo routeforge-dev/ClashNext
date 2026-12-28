@@ -49,15 +49,6 @@ enum TunnelPhase: String, Sendable, CaseIterable {
     var isActive: Bool {
         self == .connected || self == .connecting || self == .reasserting
     }
-
-    /// A timeline button must keep its displayed direction even if another surface acts first.
-    var widgetAction: TunnelAction? {
-        switch self {
-        case .disconnected: .connect
-        case .connected, .connecting, .reasserting: .disconnect
-        case .disconnecting, .notConfigured, .disabled, .unavailable, .invalid: nil
-        }
-    }
 }
 
 enum TunnelAction: Sendable {
@@ -119,28 +110,58 @@ struct TunnelObservation: Sendable, Equatable {
     let phase: TunnelPhase
     var connectedSince: Date? = nil
 
-    func validateDisconnect(_ current: TunnelObservation) throws {
+    // A rendered button may outlive this connection. Preserve subsecond precision
+    // across App Intents, independently of the optional traffic sample.
+    var disconnectID: String? {
+        guard phase.isActive, let start = connectedSince?.timeIntervalSinceReferenceDate,
+              start.isFinite else { return nil }
+        return "\(phase.rawValue):\(start.bitPattern)"
+    }
+
+    enum WidgetAction: Equatable {
+        case connect, disconnect(String)
+    }
+
+    var widgetAction: WidgetAction? {
+        if phase == .disconnected { return .connect }
+        guard let disconnectID else { return nil }
+        return .disconnect(disconnectID)
+    }
+
+    func validateDisconnect(_ current: TunnelObservation, displayedID: String? = nil) throws {
+        if let displayedID, displayedID != disconnectID { throw TunnelControl.Failure.sessionChanged }
+        // An explicit shortcut can disarm dormant rules, but must never stop
+        // a connection that started while the preferences were being saved.
+        if TunnelAction.disconnect.matches(phase), TunnelAction.disconnect.matches(current.phase) { return }
         guard self == current, phase.isActive, phase != .connected || connectedSince != nil else {
             throw TunnelControl.Failure.sessionChanged
         }
     }
 }
 
+extension TunnelObservation {
+    init(connection: NEVPNConnection) {
+        let phase = TunnelPhase(status: connection.status)
+        self.init(phase: phase, connectedSince: phase.isActive ? connection.connectedDate : nil)
+    }
+}
+
 struct TunnelEntry: TimelineEntry, Sendable {
     let date: Date
-    /// Only the redacted gallery placeholder has no phase.
-    let phase: TunnelPhase?
+    /// Only the redacted gallery placeholder has no observation.
+    let observation: TunnelObservation?
+    var phase: TunnelPhase? { observation?.phase }
     let readout: TunnelReadout?
 
-    init(date: Date, phase: TunnelPhase?) {
+    init(date: Date, observation: TunnelObservation?) {
         self.date = date
-        self.phase = phase
+        self.observation = observation
         readout = nil
     }
 
     init(date: Date, before: TunnelObservation, after: TunnelObservation, sample: TunnelReadout?) {
         self.date = date
-        phase = after.phase
+        observation = after
         guard before.phase == .connected, after.phase == .connected,
               let start = before.connectedSince, start == after.connectedSince,
               let sample, sample.isFresh(at: date, connectedSince: start) else {
@@ -158,7 +179,7 @@ struct TunnelEntry: TimelineEntry, Sendable {
         let next = date.addingTimeInterval(transitional ? 15 : 15 * 60)
         var entries = [self]
         if readout != nil {
-            entries.append(Self(date: date.addingTimeInterval(5 * 60), phase: phase))
+            entries.append(Self(date: date.addingTimeInterval(5 * 60), observation: observation))
         }
         return Timeline(entries: entries, policy: .after(next))
     }
@@ -251,13 +272,12 @@ actor TunnelControl {
         await observation().phase
     }
 
-    private func observation() async -> TunnelObservation {
+    func observation() async -> TunnelObservation {
         do {
             guard let manager = try await installedManager() else { return TunnelObservation(phase: .notConfigured) }
-            let connection = manager.connection
-            let phase = TunnelPhase(status: connection.status)
-            if !manager.isEnabled && !phase.isActive { return TunnelObservation(phase: .disabled) }
-            return TunnelObservation(phase: phase, connectedSince: phase == .connected ? connection.connectedDate : nil)
+            let current = TunnelObservation(connection: manager.connection)
+            if !manager.isEnabled && !current.phase.isActive { return TunnelObservation(phase: .disabled) }
+            return current
         } catch {
             return TunnelObservation(phase: .unavailable)
         }
@@ -279,7 +299,7 @@ actor TunnelControl {
     func widgetEntry() async -> TunnelEntry {
         let before = await observation()
         guard before.phase == .connected, before.connectedSince != nil else {
-            return TunnelEntry(date: .now, phase: before.phase)
+            return TunnelEntry(date: .now, observation: before)
         }
         let response = await providerMessage(["op": "quick_readout"])
         let sample = response.flatMap { try? JSONDecoder().decode(TunnelReadout.self, from: $0) }
@@ -310,11 +330,12 @@ actor TunnelControl {
     }
 
     /// Only the explicit toggle shortcut chooses its direction at execution time.
-    func performShortcut(_ request: TunnelAction?) async throws -> TunnelPhase {
+    func performShortcut(_ request: TunnelAction?, displayedID: String? = nil) async throws -> TunnelPhase {
         try Task.checkCancellation()
         let manager = try await requireManager()
         try Task.checkCancellation()
-        let current = TunnelPhase(status: manager.connection.status)
+        let expected = TunnelObservation(connection: manager.connection)
+        let current = expected.phase
         guard current != .invalid else { throw Failure.invalidConfiguration }
         let action = request ?? (current.isActive ? .disconnect : .connect)
         let observed: TunnelPhase
@@ -323,7 +344,7 @@ actor TunnelControl {
             guard current != .disconnecting else { throw Failure.unconfirmed(current) }
             observed = try connect(manager)
         case .disconnect:
-            observed = try await disconnect(manager)
+            observed = try await disconnect(manager, expected: expected, displayedID: displayedID)
         }
         // NetworkExtension may still expose the pre-request status on the original connection.
         if action.matches(observed) { return observed }
@@ -389,20 +410,21 @@ actor TunnelControl {
         return try await disconnect(manager, expected: expected)
     }
 
-    private func disconnect(_ installed: NETunnelProviderManager, expected: TunnelObservation? = nil) async throws -> TunnelPhase {
+    private func disconnect(_ installed: NETunnelProviderManager, expected: TunnelObservation,
+                            displayedID: String? = nil) async throws -> TunnelPhase {
         var manager = installed
-        // Loading or saving preferences may yield to a replacement connection.
-        try expected?.validateDisconnect(.init(phase: TunnelPhase(status: manager.connection.status),
-                                               connectedSince: manager.connection.connectedDate))
+        try Task.checkCancellation()
         if !TunnelOnDemand.isClear(manager) {
+            try expected.validateDisconnect(.init(connection: manager.connection), displayedID: displayedID)
             manager = try await saveOnDemand(false, manager: manager)
-            try expected?.validateDisconnect(.init(phase: TunnelPhase(status: manager.connection.status),
-                                                   connectedSince: manager.connection.connectedDate))
+            try Task.checkCancellation()
         }
-        let current = TunnelPhase(status: manager.connection.status)
-        guard current.isActive else { return current }
-        manager.connection.stopVPNTunnel()
-        return TunnelPhase(status: manager.connection.status)
+        let connection = manager.connection
+        let current = TunnelObservation(connection: connection)
+        try expected.validateDisconnect(current, displayedID: displayedID)
+        guard current.phase.isActive else { return current.phase }
+        connection.stopVPNTunnel()
+        return TunnelPhase(status: connection.status)
     }
 
     private func requireManager() async throws -> NETunnelProviderManager {

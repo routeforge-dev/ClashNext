@@ -8,7 +8,7 @@ private extension InstrumentPalette {
 
 struct TunnelStatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> TunnelEntry {
-        TunnelEntry(date: .now, phase: nil)
+        TunnelEntry(date: .now, observation: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (TunnelEntry) -> Void) {
@@ -128,14 +128,14 @@ struct TunnelStatusView: View {
     /// widget opens ClashNext, which owns VPN authorization.
     @ViewBuilder
     private var action: some View {
-        switch entry.phase?.widgetAction {
+        switch entry.observation?.widgetAction {
         case .connect:
             Button(intent: ConnectIntent()) { actionLabel("连接", primary: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("连接 ClashNext 系统隧道")
-        case .disconnect:
+        case .disconnect(let id):
             let cancelling = phase == .connecting || phase == .reasserting
-            Button(intent: DisconnectIntent()) { actionLabel(cancelling ? "取消" : "断开", primary: false) }
+            Button(intent: WidgetDisconnectIntent(displayedID: id)) { actionLabel(cancelling ? "取消" : "断开", primary: false) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(cancelling ? "取消 ClashNext 系统隧道连接" : "断开 ClashNext 系统隧道")
         case nil:
@@ -192,10 +192,10 @@ struct TunnelStatusView: View {
 #if os(iOS)
 @available(iOS 18.0, *)
 struct TunnelControlValueProvider: ControlValueProvider {
-    var previewValue: TunnelPhase { .disconnected }
+    var previewValue: TunnelObservation { .init(phase: .disconnected) }
 
-    func currentValue() async throws -> TunnelPhase {
-        await TunnelControl.shared.phase()
+    func currentValue() async throws -> TunnelObservation {
+        await TunnelControl.shared.observation()
     }
 }
 
@@ -207,9 +207,11 @@ struct TunnelControlWidget: ControlWidget {
     static let kind = "zone.routeforge.clashnext.control"
 
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { phase in
-            ControlWidgetToggle("ClashNext", isOn: phase.isActive, action: SetConnectionIntent()) { _ in
-                Label(phase.title, systemImage: phase == .connected ? "network.badge.shield.half.filled" : "network")
+        StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { observation in
+            let phase = observation.phase
+            ControlWidgetToggle("ClashNext", isOn: phase.isActive, action: SetConnectionIntent(observation: observation)) { _ in
+                Label(phase.isActive && observation.connectedSince == nil ? "请在应用中确认" : phase.title,
+                      systemImage: phase == .connected ? "network.badge.shield.half.filled" : "network")
             }
         }
         .displayName("ClashNext 连接")
