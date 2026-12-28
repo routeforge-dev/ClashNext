@@ -196,6 +196,9 @@ pub struct DailyTraffic {
     pub uploaded: u64,
     pub downloaded: u64,
     pub hourly: [TrafficAmount; 24],
+    /// Bit h records an observation in local hour h. Older runtimes omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_hours: Option<u32>,
     pub days: Vec<TrafficDay>,
     pub routes: Vec<TrafficRoute>,
 }

@@ -551,6 +551,13 @@ fn contract_v2_cli_commands_trace_probe_diff_and_live_telemetry_work_end_to_end(
     let days = daily["days"].as_array().unwrap();
     assert_eq!(days.last().unwrap()["date"], daily["date"]);
     assert_eq!(daily["hourly"].as_array().unwrap().len(), 24);
+    let observed = daily["observed_hours"].as_u64().unwrap();
+    assert!((1..(1 << 24)).contains(&observed));
+    for (hour, pair) in daily["hourly"].as_array().unwrap().iter().enumerate() {
+        if pair["uploaded"] != 0 || pair["downloaded"] != 0 {
+            assert_ne!(observed & (1 << hour), 0, "traffic in unobserved hour {hour}");
+        }
+    }
     for key in ["uploaded", "downloaded"] {
         for buckets in ["hourly", "routes"] {
             let total: u64 = daily[buckets].as_array().unwrap().iter()
