@@ -209,9 +209,13 @@ struct TunnelControlWidget: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: TunnelControlValueProvider()) { observation in
             let phase = observation.phase
-            ControlWidgetToggle("ClashNext", isOn: phase.isActive, action: SetConnectionIntent(observation: observation)) { _ in
-                Label(phase.isActive && observation.connectedSince == nil ? "请在应用中确认" : phase.title,
-                      systemImage: phase == .connected ? "network.badge.shield.half.filled" : "network")
+            let status = phase.isActive && observation.connectedSince == nil ? "请在应用中确认" : phase.title
+            let symbol = phase == .notConfigured ? "lock.shield" : phase == .connected ? "checkmark.shield.fill" : "network"
+            ControlWidgetToggle(isOn: phase.isActive, action: SetConnectionIntent(observation: observation)) {
+                Label("ClashNext", systemImage: symbol)
+            } valueLabel: { _ in
+                Label(status, systemImage: symbol)
+                    .controlWidgetStatus(phase == .notConfigured ? "未授权，请打开 ClashNext 完成设置" : status)
             }
         }
         .displayName("ClashNext 连接")

@@ -28,9 +28,7 @@ final class WidgetEntryTests: XCTestCase {
         @MainActor func require(_ item: XCUIElement, _ step: String) throws -> XCUIElement {
             guard item.waitForExistence(timeout: 10), item.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
                 capture("missing-control-" + step)
-                let labels = springboard.descendants(matching: .any).allElementsBoundByIndex.map(\.label)
-                    .filter { $0.contains("Control") || $0.contains("ClashNext") || $0.contains("授权") }
-                XCTFail("Missing Control Center action: \(step); matching labels: \(labels)")
+                XCTFail("Missing Control Center action: \(step); \(item.debugDescription)")
                 throw NSError(domain: "ControlEntryTests", code: 1)
             }
             return item
@@ -41,58 +39,69 @@ final class WidgetEntryTests: XCTestCase {
         try require(add, "add").tap()
         let search = try require(springboard.searchFields.firstMatch, "search")
         capture("control-gallery")
-        // SpringBoard exposes two Search Controls fields at the same position.
-        // Neither is a reliable text input target. Use the actual Control gallery
-        // and avoid tapping the app name in a section heading or a Home icon.
-        let matches = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "label CONTAINS[c] 'ClashNext' AND elementType != %d AND elementType != %d AND elementType != %d",
-            XCUIElement.ElementType.staticText.rawValue, XCUIElement.ElementType.icon.rawValue,
-            XCUIElement.ElementType.searchField.rawValue))
-        @MainActor func visibleControl() -> XCUIElement? {
-            matches.allElementsBoundByIndex.first { $0.isHittable && $0.frame.midY > search.frame.maxY }
-        }
+        // Search Controls can be visible twice without accepting keyboard input.
+        // Only the gallery button for this precise kind is an installation target.
+        let kind = "zone.routeforge.clashnext.control"
+        let result = springboard.buttons[kind].firstMatch
         let startSwipe = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
         let endSwipe = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
         for _ in 0..<18 {
-            if visibleControl() != nil { break }
+            if result.exists && result.isHittable { break }
             startSwipe.press(forDuration: 0.06, thenDragTo: endSwipe, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        guard let result = visibleControl() else {
-            capture("missing-control-provider")
-            let names = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'ClashNext'"))
-            XCTFail("Gallery has no actionable ClashNext control: \(names.debugDescription)")
-            return
-        }
+        _ = try require(result, "provider")
         capture("control-provider")
         result.tap()
         guard search.waitForNonExistence(timeout: 10) else {
             capture("missing-control-dismissal")
             return XCTFail("Tapping the provider did not close the control gallery")
         }
-        capture("control-editing")
-        if add.exists && add.isHittable {
-            // In edit mode the + control can be hidden. An empty spot between
-            // the status strip and the first row finishes editing.
-            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.105)).tap()
+        let controls = springboard.descendants(matching: .any).matching(NSPredicate(format:
+            "identifier CONTAINS %@ OR label BEGINSWITH 'ClashNext 连接' OR label == 'ClashNext' OR label CONTAINS '未授权'", kind))
+        @MainActor func describeControls(_ step: String) {
+            for item in controls.allElementsBoundByIndex {
+                print("Control \(step): \(item.elementType.rawValue) \(item.identifier) \(item.label) \(item.value as? String ?? "") \(item.frame) hittable=\(item.isHittable)")
+            }
         }
-        let denied = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "(label CONTAINS[c] 'ClashNext' AND (value CONTAINS '未授权' OR label CONTAINS '未授权'))")).firstMatch
-        let control = try require(denied, "not-authorized")
+        capture("control-editing")
+        describeControls("editing")
+        if add.exists && add.isHittable {
+            // The 1×1 size is icon-only. Drag the resize grip of the newly
+            // installed control, not its removal badge or the tile underneath.
+            if let tile = controls.allElementsBoundByIndex.first(where: {
+                $0.isHittable && $0.frame.width >= 48 && $0.frame.width < 100 && $0.frame.height >= 48
+            }) {
+                let grip = tile.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.88))
+                grip.press(forDuration: 0.2, thenDragTo: grip.withOffset(CGVector(dx: tile.frame.width * 1.2, dy: 0)))
+                capture("control-expanded")
+            }
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.105)).tap()
+            XCTAssertTrue(add.waitForNonExistence(timeout: 5))
+        }
+        describeControls("installed")
+        let denied = controls.matching(NSPredicate(format: "value CONTAINS '未授权' OR label CONTAINS '未授权'")).firstMatch
+        let statusShown = denied.waitForExistence(timeout: 10)
+        guard let control = controls.allElementsBoundByIndex.first(where: {
+            $0.isHittable && $0.elementType != .icon && $0.frame.width >= 44 && $0.frame.height >= 44
+        }) else {
+            capture("missing-control-installed")
+            return XCTFail("No tappable installed control")
+        }
         capture("control-installed")
         control.tap()
         let message = springboard.descendants(matching: .any).matching(NSPredicate(format:
-            "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext'")).firstMatch
-        guard message.waitForExistence(timeout: 10) else {
-            capture("missing-control-feedback")
-            return XCTFail("The system did not explain why the connection was refused")
-        }
-        capture("control-denied")
+            "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext' OR value CONTAINS '尚未安装或授权'")).firstMatch
+        let explained = message.waitForExistence(timeout: 10)
+        capture(explained ? "control-denied" : "missing-control-feedback")
+        describeControls("after-tap")
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(app.buttons["home-import-profile"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(state.label, "未连接")
         XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].exists)
         capture("control-returned")
+        XCTAssertTrue(statusShown, "The installed control did not expose the unconfigured state")
+        XCTAssertTrue(explained, "The system did not explain why the connection was refused")
         #else
         throw XCTSkip("Control Center edits are confined to the disposable CI simulator")
         #endif
