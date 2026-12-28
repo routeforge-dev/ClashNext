@@ -72,6 +72,7 @@ def render(ctrl, theme, name, cols, rows, argv, markers):
         dest = DEST / f'{view}-{theme}.png'
         img.savev(str(dest), 'png', [], [])
         text = visible()
+        assert '最新流量统计未保存' not in text, (view, 'private history not checkpointed')
         dest.with_suffix('.txt').write_text(text)
         print(dest.name, term.get_column_count(), term.get_row_count(), w, h, flush=True)
         assert w < 1920 and h < 1200 and dest.stat().st_size > 5000
@@ -132,10 +133,14 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
     hosts = ('download.test', 'video.test', 'chat.test', 'docs.test')
     lines += ['rules:'] + [f'  - DOMAIN,{host},{group}' for host, group in zip(hosts, groups)] + ['  - MATCH,REJECT']
     profile.write_text('\n'.join(lines) + '\n')
-    proc = subprocess.Popen([CN, 'proxy', 'serve', '--sandbox-loopback', '--control', '127.0.0.1:0', '--profile', str(profile)],
+    history = Path(tmp).resolve() / 'history'
+    history.mkdir(mode=0o700)
+    proc = subprocess.Popen([CN, 'proxy', 'serve', '--sandbox-loopback', '--control', '127.0.0.1:0',
+                             '--profile', str(profile), '--traffic-history-dir', str(history)],
                             stdout=subprocess.PIPE, text=True)
     try:
         ready = json.loads(proc.stdout.readline())
+        assert ready['traffic_history_bound'] is True
         ctrl = ready['control']
         port = int(ready['listening'].rsplit(':', 1)[1])
         for i, host in enumerate(hosts):
@@ -150,6 +155,10 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
                 conn.close()
         snapshot = control_call(int(ctrl.rsplit(':', 1)[1]), {'op':'snapshot'})
         assert snapshot['mode'] == 'rule' and snapshot['takeover']['proxy_listening']
+        daily = snapshot['traffic']['daily']
+        assert daily['persisted'] and daily['observed_hours']
+        assert all(daily['observed_hours'] & (1 << h) for h, pair in enumerate(daily['hourly'])
+                   if pair['uploaded'] or pair['downloaded'])
         for theme in ('light', 'dark'):
             render(ctrl, theme, 'status', 98, 13, ['status'], ['Mode:', 'RULE', '规则命中', 'Loopback sandbox', 'UP ', 'DOWN '])
             render(ctrl, theme, 'trace', 98, 11, ['trace', hosts[0]], ['运行中配置', '域名透传', '节点选择 (SELECT)', 'SOCKS5, UP, RTT=', 'PROXY'])
