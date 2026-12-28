@@ -575,6 +575,7 @@ enum Message {
     QueryDns,
     ClearCache,
     TrafficWeek(bool),
+    TrafficPeriod(usize),
     NodeFilter(hub::NodeFilter),
     DiagnosticExport,
     DiagnosticSaved(String),
@@ -858,6 +859,7 @@ struct Dashboard {
     rule_offset: usize,
     rule_filter: Option<usize>,
     traffic_week: bool,
+    traffic_period: Option<usize>,
     node_filter: hub::NodeFilter,
     diagnostic_note: String,
     live_search: String,
@@ -969,6 +971,7 @@ pub fn run(
                 rule_offset: 0,
                 rule_filter: None,
                 traffic_week: false,
+                traffic_period: None,
                 node_filter: hub::NodeFilter::All,
                 diagnostic_note: String::new(),
                 live_search: String::new(),
@@ -1598,7 +1601,11 @@ impl Dashboard {
             Message::ReviewDisconnect if self.page == Page::Status && !self.starting && self.listener_running() => {
                 self.disconnect_confirm = true;
             }
-            Message::TrafficWeek(week) => self.traffic_week = week,
+            Message::TrafficWeek(week) => {
+                if self.traffic_week != week { self.traffic_period = None; }
+                self.traffic_week = week;
+            }
+            Message::TrafficPeriod(slot) => self.traffic_period = Some(slot),
             Message::NodeFilter(filter) => self.node_filter = filter,
             Message::DiagnosticExport if self.page == Page::Diagnostics => return self.export_diagnostics(),
             Message::DiagnosticSaved(note) => self.diagnostic_note = note,
@@ -1643,6 +1650,7 @@ impl Dashboard {
                 self.trace_node = None;
                 if self.page != page {
                     self.node_filter = hub::NodeFilter::All;
+                    self.traffic_period = None;
                     self.rule_offset = 0;
                     self.selected_node = None;
                     if matches!(self.page, Page::Settings | Page::Mitm) { self.certificate.leave(); }
