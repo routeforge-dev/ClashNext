@@ -207,7 +207,7 @@ public sealed partial class MainWindow
             tray.ShowAtTray();
             var stats = (Grid)tray.Root.FindName("QuickStats");
             await ActivateReading(stats.Children.OfType<Button>().Single(b => (string)b.Tag == "nodes"));
-            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, ready: NodeHeadingVisible);
+            await Capture(Surface, map ? "node-map" : "node-grid", theme, commit, output, ready: PageHeadingVisible);
             var top = PageHeading.TransformToVisual(PageRegion).TransformPoint(default).Y;
             var bodyTop = Scroller.TransformToVisual(PageRegion).TransformPoint(default).Y;
             var searchTop = Search.TransformToVisual(Scroller).TransformPoint(default).Y;
@@ -220,7 +220,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private bool NodeHeadingVisible(RenderTargetBitmap frame, byte[] pixels)
+    private bool PageHeadingVisible(RenderTargetBitmap frame, byte[] pixels)
     {
         // Check both lines in the exact saved BGRA frame. Rendering the text
         // blocks separately would miss clipping caused by the parent viewport.
@@ -231,7 +231,7 @@ public sealed partial class MainWindow
         int origin = 0;
         while (origin < frame.PixelHeight && pixels[4 * origin * frame.PixelWidth + 3] == 0) origin++;
         if (origin + Math.Round(Surface.ActualHeight * scale) > frame.PixelHeight) return false;
-        var ink = ((SolidColorBrush)DestinationInk("nodes")).Color;
+        var ink = ((SolidColorBrush)DestinationInk(currentPage)).Color;
         foreach (var text in new[] { PageLabel, Heading })
         {
             var p = text.TransformToVisual(Surface).TransformPoint(default);
@@ -284,7 +284,16 @@ public sealed partial class MainWindow
             NodeBytes.Text.Contains("Local") || PolicyBytes.Text.Contains("Local") || DateStrip.Children.Count == 0 ||
             PolicyMix.Children.Count != daily.Policies.Length || NodeMix.Children.Count != daily.Nodes.Length)
             throw new InvalidDataException("Daily chart or anonymized ledger did not include the loopback traffic");
-        await Capture(Surface, "traffic", theme, commit, output);
+        bool AtTop(RenderTargetBitmap frame, byte[] pixels)
+        {
+            double start = DailyBasis.TransformToVisual(Scroller).TransformPoint(default).Y;
+            double bottom = PeriodDetail.TransformToVisual(Scroller).TransformPoint(default).Y + PeriodDetail.ActualHeight;
+            return Scroller.VerticalOffset <= 0.5 && start >= 0 && DailyBasis.ActualHeight > 0 &&
+                DateStrip.ActualHeight > 0 && PeriodBars.ActualHeight >= 118 && bottom <= Scroller.ViewportHeight + 0.5 &&
+                PageHeadingVisible(frame, pixels);
+        }
+        await Capture(Surface, "traffic", theme, commit, output, ready: AtTop);
+        Console.WriteLine($"traffic-origin/{theme}: date strip and full hourly chart visible at scroll={Scroller.VerticalOffset}");
         await ActivateReading(WeekRange);
         if (PeriodBars.Children.Count != DateStrip.Children.Count || !PeriodSummary.Text.Contains("合计"))
             throw new InvalidDataException("Week added unobserved dates or omitted the total");
@@ -310,6 +319,11 @@ public sealed partial class MainWindow
         var trayDay = (TextBlock)tray.Root.FindName("DayReading");
         static long At(int hour) => new DateTimeOffset(new DateTime(2026, 1, 4, hour, 0, 0, DateTimeKind.Local)).ToUnixTimeMilliseconds();
         static JsonObject Amount(ulong bytes) => new() { ["uploaded"] = bytes, ["downloaded"] = 0UL };
+        var pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+        long before = new DateTimeOffset(2026, 3, 8, 9, 30, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var spring = DayWindow("2026-03-08", before, before + 3_600_000, pacific);
+        if (spring.Last != 3 || spring.Hours != ((1 << 1) | (1 << 3)) || !spring.Label.EndsWith("01:30:00–03:30:00"))
+            throw new InvalidDataException("Spring-forward gap became a zero reading");
         string Hour(int i) => AutomationProperties.GetName(PeriodBars.Children[i]);
         void Render(JsonObject reading)
         {
@@ -334,6 +348,21 @@ public sealed partial class MainWindow
             if (!Hour(7).Contains("3 B") || !Hour(8).Contains("0 B") || !Hour(10).Contains(Unsampled) ||
                 !Hour(13).Contains("8 B") || !Hour(14).Contains("还没到") || !PeriodSummary.Text.Contains("13 时 8 B"))
                 throw new InvalidDataException("Hourly traffic confused missing, zero and measured hours after a clock change");
+            Grid Plot(int index) => (Grid)((StackPanel)((Button)PeriodBars.Children[index]).Content).Children[0];
+            var baseline = (Border)Plot(8).Children[0];
+            if (baseline.Height < 1 || ((Border)Plot(10).Children[0]).Height != 0 ||
+                Plot(10).Children[2].Visibility != Visibility.Visible || Plot(8).Children[2].Visibility != Visibility.Collapsed)
+                throw new InvalidDataException("Measured zero must have a baseline and missing data a dashed outline");
+            AssertInk(((Border)Plot(13).Children[1]).Background, SeriesBrush("steel"), "hourly upload");
+            reading["sampled_unix_ms"] = At(8) - 1;
+            Render(reading);
+            if (!Hour(8).Contains(Unsampled) || !Hour(13).Contains("8 B") || !PeriodDetail.Text.Contains("13 时"))
+                throw new InvalidDataException("Rollback invented an observed hour or hid actual traffic");
+            reading["sampled_unix_ms"] = At(12) + 86_400_000;
+            Render(reading);
+            if (!Hour(12).Contains(Unsampled) || !Hour(7).Contains("3 B") || !trayDay.Text.Contains("–" + Unsampled))
+                throw new InvalidDataException("Next-day sample created a false same-day interval");
+            reading["sampled_unix_ms"] = At(12);
             day["persisted"] = false;
             Render(reading);
             foreach (var text in new[] { Status.Text, trayDay.Text, DailyBasis.Text, PolicyBasis.Text, ExitBasis.Text })
