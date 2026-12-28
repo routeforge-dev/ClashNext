@@ -218,7 +218,7 @@ assert sum(im.crop((42, 8, 73, 29)).convert('L').histogram()[:100]) > 28, 'CN se
 main = im.width - 116
 assert main >= 900, 'expected the wide dashboard in Xvfb'
 cx = 116 + main // 2
-compact = main < 1100
+compact = main <= 1100
 diameter = 368 if compact else min((main - 72) * .40, 480)
 top = 50 if compact else 70
 cy = round(top + diameter / 2)

@@ -80,11 +80,12 @@ pub fn describe(report: &Value) -> String {
     }
     let source = match report["source"].as_str() {
         Some("local") => "本地记录",
-        Some("nameserver_policy") => "分域策略",
+        Some("cache") => "DNS 缓存",
+        Some("nameserver_policy") => "域名策略",
         Some("upstream") => "默认上游",
-        Some("direct") => "直连上游",
+        Some("direct") => "直连 DNS",
         Some("magic_dns") => "MagicDNS",
-        Some("aaaa_disabled") => "AAAA 策略",
+        Some("aaaa_disabled") => "已关闭 AAAA 解析",
         _ => "未知来源",
     };
     let _ = write!(summary, "\n{} / {source}", report["type"].as_str().unwrap_or("DNS"));
@@ -385,8 +386,12 @@ mod tests {
     fn report_shows_all_answers_zero_ttl_and_distinct_failures() {
         let text = describe(&json!({"status":"ok", "type":"A", "source":"nameserver_policy",
             "addresses":["192.0.2.4", "192.0.2.5"], "ttl":0, "elapsed_ms":17, "fake_ip":null}));
-        assert!(text.contains("192.0.2.4\n192.0.2.5") && text.contains("分域策略"));
+        assert!(text.contains("192.0.2.4\n192.0.2.5") && text.contains("域名策略"));
         assert!(text.contains("17 ms") && text.contains("TTL 0 s") && !text.contains("Fake-IP"));
+        let cached = describe(&json!({"status":"ok", "type":"AAAA", "source":"cache",
+            "addresses":["2001:db8::4"], "ttl":0, "elapsed_ms":0, "fake_ip":"fd00::1"}));
+        assert!(cached.contains("AAAA / DNS 缓存 / 0 ms / TTL 0 s"));
+        assert!(cached.contains("2001:db8::4") && cached.contains("已有 Fake-IP / fd00::1"));
         for (status, message) in [("timeout", "超时"), ("resolution_failed", "解析失败"),
                                   ("invalid_query", "无效"), ("dns_unavailable", "未启用")] {
             assert!(describe(&json!({"status":status})).contains(message));

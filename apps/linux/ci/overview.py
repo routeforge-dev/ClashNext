@@ -1,4 +1,5 @@
 """Check real, no-user-profile X11 frames and the destinations reached from the two banks."""
+from itertools import groupby
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 import subprocess
@@ -14,6 +15,14 @@ BANKS = [
     ('nodes', 438, '176843', '78dead'), ('subscriptions', 398, '633da9', 'bea3ff'),
     ('trace', 487, '795818', 'e0be82'), ('diagnostics', 567, '445668', 'b0c0d0'),
 ]
+
+
+# Page, name, selected rail centre, light and dark heading ink.
+TOOLS = [
+    ('trace', '追踪', 487, '795818', 'e0be82'), ('speed', '测速', 527, '176843', '78dead'),
+    ('diagnostics', '诊断', 567, '445668', 'b0c0d0'), ('dns', 'DNS', 309, '9e2058', 'ff85b7'),
+]
+RATES = ('ffaa65', '56d5d8')
 
 
 def pixels(image, box, ink, tolerance=16):
@@ -123,6 +132,79 @@ def verify_banks(home, light, switch_y):
             assert pixels(home, (end-80, y-20, end-12, y+20), ink, 42) >= 6, f'{route}: missing readout ink'
 
 
+def sampled_rates(frame):
+    # Only the readings, not their colored direction labels, prove that the
+    # listener supplied a sample. A real zero is colored; 未采样 is neutral.
+    main = frame.width - 116
+    pad = 20 if main <= 1100 else 28
+    y = pad + 47
+    if main <= 940:
+        width = 392
+        start = frame.width - pad - width
+    else:
+        diameter = 368 if main <= 1100 else min((main - 72) * .4, 480)
+        start = round(116 + (main + diameter) / 2)
+        width = min(392, frame.width - pad - start)
+    for i, ink in enumerate(RATES):
+        left = start + i * (width + 8) // 2
+        right = left + (width - 8) // 2
+        if width < 352:
+            label = (left+8, y-17, right-8, y-4)
+            value = (left+8, y+3, right-8, y+18)
+        else:
+            label = (left+6, y-10, left+55, y+10)
+            value = (left+60, y-10, right-6, y+10)
+        if pixels(frame, label, ink, 45) < 8 or pixels(frame, value, ink, 45) < 12:
+            return False
+    return True
+
+
+def verify_dock(frame):
+    main = frame.width - 116
+    compact, expanded = main <= 940, main > 1100
+    pad = 8 if compact else 20
+    y = frame.height - (26 if compact else 30)
+    # Locate the four 24px outlined badges from their paired horizontal
+    # edges, independently of button widths and the renderer's font metrics.
+    strip = frame.crop((116, y-13, frame.width, y+13)).convert('L')
+    def edge(x):
+        return all(max(strip.getpixel((x, j)) for j in rows) > 125
+                   for rows in (range(3), range(23, 26)))
+    badges = []
+    for bright, run in groupby(range(main), edge):
+        if bright:
+            xs = list(run)
+            if 21 <= len(xs) <= 26:
+                badges.append(116 + round((xs[0] + xs[-1] + 1) / 2))
+    assert len(badges) == 4, f'{frame.size}: tool badge centers {badges}'
+    def white(left, right):
+        return pixels(frame, (left, y-10, right, y+10), 'ecedef', 55)
+    for i, (x, (_, name, *_)) in enumerate(zip(badges, TOOLS)):
+        assert white(x-9, x+9) > 4, f'{frame.size}: empty {name} badge'
+        if compact:
+            assert white(x+14, x+26) == 0, f'{frame.size}: clipped text after {name}'
+            if i:
+                assert abs(x - badges[i-1] - 40) <= 1, f'{frame.size}: non-square tool target'
+        else:
+            assert white(x+15, x+44) > 12, f'{frame.size}: absent {name} label'
+    # Each segmented group keeps its own space, including the rightmost
+    # four-character theme choice. The unused gaps must actually be blank.
+    right = frame.width - pad
+    for start, end in ((right-67, right-6), (right-111, right-79), (right-157, right-125)):
+        ink = white(start, end)
+        assert 12 < ink < (end-start)*20 - 12, f'{frame.size}: clipped theme segment'
+    if expanded:
+        for start, end in ((116+pad, 116+pad+56), (badges[0]-80, badges[0]-24), (right-228, right-172)):
+            assert 12 < white(start, end) < 450, f'{frame.size}: missing dock heading'
+    else:
+        assert white(116+pad+150, badges[0]-22) == 0, f'{frame.size}: unexpected mode/tool heading'
+        assert white(badges[-1]+55, right-175) == 0, f'{frame.size}: unexpected status or theme heading'
+    for ink in RATES:
+        count = pixels(frame, (116, y-18, frame.width, y+18), ink, 35)
+        assert count > 15 if expanded else count == 0, f'{frame.size}: duplicate rate {ink}: {count}'
+    return badges, y
+
+
 def exercise(window, directory, theme):
     light = theme == 'light'
     signal, paper, body = ('e5df19', 'f6f5f0', '1e2027') if light else ('d6d119', '15161c', 'ecedef')
@@ -151,8 +233,8 @@ def exercise(window, directory, theme):
     # disconnect action. Park the mouse outside buttons before sampling ink.
     subprocess.run(['xdotool', 'windowfocus', '--sync', window, 'mousemove', '--window', window,
                     '125', '50'], check=True, timeout=4)
-    home = capture('no-profile', lambda im: selected(im, 100) and
-                   all(pixels(im, (515, 702, 970, 758), ink) >= 5 for ink in ('ffaa65', '56d5d8')))
+    home = capture('no-profile', lambda im: selected(im, 100) and sampled_rates(im))
+    verify_dock(home)
     assert pixels(home, (138, 66, 153, 111), body, 50) > 25, 'missing left stroke of 控'
     assert pixels(home, (140, 22, 225, 63), body, 30) > 300, 'missing solid 工业'
     verify_wordmark(home, paper, body, 20)
@@ -186,8 +268,19 @@ def exercise(window, directory, theme):
     mouse(55, 100)
     command = '33353d' if light else '2c2f3b'
     panel = 'ffffff' if light else '1d1f27'
+    def tool_page(im, tool, x, y):
+        _, _, rail, day, night = tool
+        return (selected(im, rail) and pixels(im, (128, 16, 360, 68), day if light else night, 25) > 60
+                and pixels(im, (x-15, y-15, x+15, y+15), signal, 5) > 350)
+
+    def hint(im, x, y):
+        return (pixels(im, (x-18, y-53, x+18, y-29), command, 5) > 550
+                and pixels(im, (x-16, y-51, x+16, y-31), 'ecedef', 55) > 12)
+
     with tempfile.TemporaryDirectory() as scratch:
-        for width in (1440, 1280, 1180, 1024, 900):
+        # The CSS container excludes the 116px rail. Test both sides of each
+        # boundary in addition to the five original window sizes and minimum.
+        for width in (1440, 1280, 1217, 1216, 1180, 1057, 1056, 1024, 900, 720):
             subprocess.run(['xdotool', 'windowmove', window, '0', '0', 'windowsize', '--sync',
                             window, str(width), '900'], check=True, timeout=5)
             main = width - 116
@@ -205,13 +298,15 @@ def exercise(window, directory, theme):
             frame = capture(f'no-profile-{width}x900', lambda im: im.size == (width, 900)
                             and selected(im, 100)
                             and pixels(im, (cx-120, sy, cx+120, sy+52), signal, 5) > 8500
-                            and pixels(im, (width-12, 890, width, 900), command, 3) > 80)
+                            and pixels(im, (width-12, 890, width, 900), command, 3) > 80
+                            and sampled_rates(im))
             assert pixels(frame, (cx-10, sy+8, cx+74, sy+44), '161616', 40) > 70, 'switch label'
             assert pixels(frame, (cx+92, sy+21, cx+102, sy+31), '161616', 30) > 45, 'switch knob'
             assert pixels(frame, (cx-130, sy+57, cx+130, sy+75), body, 55) > 50, 'connection state'
             assert pixels(frame, (116, dock, width, 900), command, 3) > main * 25, 'command dock'
             for left in (132, width-180):
                 assert pixels(frame, (left, dock+10, left+150, 890), 'ecedef', 35) > 100, 'dock controls'
+            badges, y = verify_dock(frame)
             verify_banks(frame, light, sy)
             verify_wordmark(frame, paper, body, 20 if main <= 1100 else 28)
             # Prove the switch receives the click, then cancel without ever
@@ -223,6 +318,35 @@ def exercise(window, directory, theme):
             subprocess.run(['xdotool', 'key', 'Escape'], check=True, timeout=4)
             capture(Path(scratch) / 'returned', lambda im: selected(im, 100))
             print(f'{theme}: X11 {frame.size}, switch ({cx}, {sy+26}), eight shortcuts visible')
+            if width not in (1217, 1216, 1057, 1056, 900, 720):
+                continue
+            for tool, x in zip(TOOLS, badges):
+                route, name = tool[:2]
+                if main <= 940:
+                    subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y)],
+                                   check=True, timeout=4)
+                    hover = capture(Path(scratch) / 'hover', lambda im: hint(im, x, y))
+                    if name != 'DNS':
+                        verify_caption(hover.crop((x-16, y-51, x+16, y-31)), command, name, 12)
+                # Exercise the name itself when visible and the square otherwise.
+                mouse(x if main <= 940 else x+26, y)
+                capture(Path(scratch) / route, lambda im: tool_page(im, tool, x, y))
+            mouse(55, 100)
+            capture(Path(scratch) / 'home', lambda im: selected(im, 100) and sampled_rates(im))
+            print(f'{theme}: X11 {frame.size}, reached trace, speed, diagnostics and DNS')
+
+        # At the minimum window size tab backwards past the three appearance
+        # choices. The pointer stays parked away from the tool and its hint.
+        subprocess.run(['xdotool', 'windowsize', '--sync', window, '720', '520'], check=True, timeout=5)
+        minimum = capture('no-profile-720x520', lambda im: im.size == (720, 520) and selected(im, 100)
+                          and sampled_rates(im) and pixels(im, (298, 406, 538, 458), signal, 5) > 8500)
+        badges, y = verify_dock(minimum)
+        x = badges[-1]
+        subprocess.run(['xdotool', 'key', '--delay', '60', *(['shift+Tab'] * 4)], check=True, timeout=5)
+        capture('no-profile-720x520-focus', lambda im: hint(im, x, y)
+                and pixels(im, (x-16, y-17, x+16, y-15), 'ecedef', 35) > 40)
+        subprocess.run(['xdotool', 'key', 'Return'], check=True, timeout=4)
+        capture('no-profile-720x520-dns', lambda im: tool_page(im, TOOLS[-1], x, y))
 
 
 if __name__ == '__main__':

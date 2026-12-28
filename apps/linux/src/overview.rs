@@ -3,17 +3,23 @@
 use super::*;
 use iced::widget::column;
 
-fn capsule(label: &'static str, value: Option<u64>, ink: Color) -> Element<'static, Message> {
+fn capsule(label: &'static str, value: Option<u64>, ink: Color, stacked: bool) -> Element<'static, Message> {
     let val: Element<'static, Message> = match value {
         Some(n) => {
             let reading = rate(n);
             let size = if reading.len() > 10 { 13 } else { 15 };
             display(reading, size).color(ink).into()
         }
-        None => title("未采样", 14).color(ink).into(),
+        None => title("未采样", 14).into(),
     };
-    container(row![text(label).size(12).color(ink), container(val).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)].spacing(5).align_y(Center))
-        .padding([0,10]).width(Length::Fill).center_y(40).style(|theme| container::Style {
+    let label = text(label).size(12).color(ink);
+    let content: Element<'_, Message> = if stacked {
+        column![label, val].align_x(Center).into()
+    } else {
+        row![label, container(val).width(Length::Fill).align_x(iced::alignment::Horizontal::Right)]
+            .spacing(5).align_y(Center).into()
+    };
+    container(content).padding([0,10]).center_x(Length::Fill).center_y(40).style(|theme| container::Style {
             border: Border::default().color(Color { a: 0.78, ..Color::WHITE }).rounded(24).width(1),
             ..ui::command(theme)
         }).into()
@@ -144,8 +150,11 @@ impl Dashboard {
         } else if compact { 368.0 } else { ((self.main_width() - 72.0) * 0.40).min(480.0) };
         let (ring, key) = self.exits(diameter);
         let sampled = !t.history.is_empty();
-        let rates = row![capsule("↑ 上传", sampled.then_some(t.up_bps), ui::UPLOAD),
-            capsule("↓ 下载", sampled.then_some(t.down_bps), ui::DOWNLOAD)]
+        // Above 940 the two capsules share only the east bank, not the entire header.
+        let pad: u16 = if compact { 20 } else { 28 };
+        let stacked = wide && (self.main_width() - diameter) / 2.0 - f32::from(pad) < 352.0;
+        let rates = row![capsule("↑ 上传", sampled.then_some(t.up_bps), ui::UPLOAD, stacked),
+            capsule("↓ 下载", sampled.then_some(t.down_bps), ui::DOWNLOAD, stacked)]
             .spacing(8).width(Length::Fill);
         let rates = container(rates).max_width(392);
         let mut hub = column![].spacing(6).width(Length::Fill);
@@ -186,7 +195,7 @@ impl Dashboard {
         hub = if wide { hub.push(row![profile, key, flow].spacing(8).align_y(Center)) }
             else { hub.push(key).push(row![profile, Space::new(Length::Fill, 1), flow].align_y(Center)) };
         let mut body = column![hub, self.summary(), self.live_boards(), self.route_boards()]
-            .padding(if compact { 20 } else { 28 }).spacing(if compact { 16 } else { 36 });
+            .padding(pad).spacing(if compact { 16 } else { 36 });
         if confirming { body = body.push(self.flow()); }
         else { body = body.push(self.pair("rate-history", self.flow(), "takeover", self.takeover_panel(), 290.0)); }
         body
