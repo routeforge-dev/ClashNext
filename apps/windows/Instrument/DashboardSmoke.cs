@@ -311,8 +311,11 @@ public sealed partial class MainWindow
         if (PeriodBars.Children.Count != DateStrip.Children.Count || !PeriodSummary.Text.Contains("合计"))
             throw new InvalidDataException("Week added unobserved dates or omitted the total");
         await ActivateReading((Button)PeriodBars.Children[PeriodBars.Children.Count - 1]);
-        if (!PeriodDetail.Text.Contains(daily.Date) || !PeriodDetail.Text.Contains(TotalBytes.Text))
-            throw new InvalidDataException("Date and daily total disagree");
+        if (!PeriodAmount.Text.Contains(daily.Date) || !PeriodAmount.Text.Contains(TotalBytes.Text) ||
+            PeriodUp.Text.TrimStart(' ', '│') != TrafficUp.Text || PeriodDown.Text.TrimStart() != TrafficDown.Text)
+            throw new InvalidDataException("Date, daily total or transfer directions disagree");
+        AssertInk(PeriodUp.Foreground, TrafficUp.Foreground, "selected upload");
+        AssertInk(PeriodDown.Foreground, TrafficDown.Foreground, "selected download");
         await ActivateReading(TodayRange);
         ExerciseDailyCoverage(theme);
         await ActivateReading(destinations["dns"]);
@@ -348,6 +351,8 @@ public sealed partial class MainWindow
             return true;
         }
         await Capture(Surface, "dns", theme, commit, output, ready: DnsAtTop);
+        if (((TextBlock)((Border)DnsMatrix.Children[1]).Child).Text != "Fake-IP")
+            throw new InvalidDataException("DNS matrix and reverse lookup use different names for Fake-IP");
         Console.WriteLine($"dns-origin/{theme}: all route rows and six outcome headers visible at scroll={Scroller.VerticalOffset}");
         async Task LeaveFromBottom(string target)
         {
@@ -433,7 +438,7 @@ public sealed partial class MainWindow
             day.Remove("observed_hours");
             reading["sampled_unix_ms"] = At(8) - 1;
             Render(reading);
-            if (!Hour(8).Contains(Unsampled) || !Hour(13).Contains("8 B") || !PeriodDetail.Text.Contains("13 时"))
+            if (!Hour(8).Contains(Unsampled) || !Hour(13).Contains("8 B") || !PeriodAmount.Text.Contains("13 时"))
                 throw new InvalidDataException("Rollback invented an observed hour or hid actual traffic");
             reading["sampled_unix_ms"] = At(12) + 86_400_000;
             Render(reading);
@@ -463,7 +468,8 @@ public sealed partial class MainWindow
             reading["traffic"]!["daily"] = zero;
             Render(reading);
             if (TotalBytes.Text != "0 B" || !trayDay.Text.Contains("0 B") || !PeriodSummary.Text.Contains(Unsampled) ||
-                !PeriodDetail.Text.Contains(Unsampled) || DailyDirections.Visibility != Visibility.Visible)
+                !PeriodAmount.Text.Contains(Unsampled) || PeriodUp.Text.Length != 0 || PeriodDown.Text.Length != 0 ||
+                DailyDirections.Visibility != Visibility.Visible)
                 throw new InvalidDataException("Observed daily zero and absent hourly readings must remain distinct");
             reading.Remove("sampled_unix_ms");
             Render(reading);

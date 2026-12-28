@@ -2957,7 +2957,10 @@ mod imp {
             assert_eq!(report.results, [Some(1), Some(4), Some(3), Some(1), Some(0), Some(1)]);
             let text = report.table.join("\n");
             assert!(text.contains("缓存条目 37") && text.contains("今日 DNS 10 次"));
-            assert!(text.contains("拦截 0") && text.contains("Fake IP —"));
+            assert!(text.contains("拦截 0") && text.contains("Fake-IP —"));
+            let wide = dns_report(Some(&counts), Some(37), 100);
+            let header = wide.table.iter().find(|line| line.starts_with("路由")).unwrap();
+            assert!(header.contains("Fake-IP") && header.contains("合计"));
             assert!(report.legend.iter().any(|row| row.contains("缓存命中率 40.0%")));
             assert!(dns_report(None, Some(0), 80).table.join("\n").contains("今日 DNS 未采样"));
         }

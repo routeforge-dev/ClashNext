@@ -16,8 +16,8 @@ public sealed partial class MainWindow
     private static readonly (string Key, string Label, string Color)[] DnsRoutes =
         [("proxy", "代理", "magenta"), ("direct", "直连", "sand"), ("tailnet", "Tailnet", "mint")];
     private static readonly (string Key, string Label, string Color)[] DnsOutcomes =
-        [("fake_ip", "Fake IP", "magenta"), ("cache", "缓存", "teal"), ("local", "本地记录", "steel"),
-         ("upstream", "上游", "sand"), ("blocked", "规则拦截", "slate"), ("failed", "失败", "orange")];
+        [("fake_ip", "Fake-IP", "magenta"), ("cache", "缓存", "teal"), ("upstream", "上游", "sand"),
+         ("local", "本地记录", "steel"), ("blocked", "规则拦截", "slate"), ("failed", "失败", "orange")];
 
     // The last row and column are marginal totals, not additional queries. Empty cells are inapplicable.
     private static decimal?[,] DnsCounts(JsonObject matrix)

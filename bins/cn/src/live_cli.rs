@@ -1211,7 +1211,7 @@ pub(crate) fn dns_report(counts: Option<&DnsCounts>, cache: Option<u64>, cols: u
         return DnsReport { table, legend, results };
     };
     let columns = ["fake_ip", "cache", "upstream", "local", "blocked", "failed"];
-    let titles = ["Fake IP", "缓存", "上游", "本地", "拦截", "失败"];
+    let titles = ["Fake-IP", "缓存", "上游", "本地", "拦截", "失败"];
     let digits = counts.values().flat_map(|row| row.values()).max()
         .map_or(1, |n| n.checked_ilog10().unwrap_or(0) as usize + 1);
     let width = (digits + 2).max(6);
