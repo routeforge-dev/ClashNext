@@ -225,34 +225,37 @@ public sealed partial class MainWindow
         // Check both lines in the exact saved BGRA frame. Rendering the text
         // blocks separately would miss clipping caused by the parent viewport.
         if (Scroller.VerticalOffset > 0.5) return false;
-        double scale = Surface.XamlRoot.RasterizationScale;
-        // RenderTargetBitmap can include transparent stroke bounds above the
-        // opaque client surface. Map both text blocks from the same origin.
+        var ink = (SolidColorBrush)DestinationInk(currentPage);
+        return PaintedRows(Surface, PageLabel, ink, PageLabel.FontSize * .45, frame, pixels) &&
+               PaintedRows(Surface, Heading, ink, Heading.FontSize * .45, frame, pixels);
+    }
+
+    private static bool PaintedRows(FrameworkElement root, FrameworkElement item, Brush brush, double minHeight,
+        RenderTargetBitmap frame, byte[] pixels)
+    {
+        double scale = root.XamlRoot.RasterizationScale;
+        // RenderTargetBitmap may include transparent stroke bounds above the client.
         int origin = 0;
         while (origin < frame.PixelHeight && pixels[4 * origin * frame.PixelWidth + 3] == 0) origin++;
-        if (origin + Math.Round(Surface.ActualHeight * scale) > frame.PixelHeight) return false;
-        var ink = ((SolidColorBrush)DestinationInk(currentPage)).Color;
-        foreach (var text in new[] { PageLabel, Heading })
+        if (origin + Math.Round(root.ActualHeight * scale) > frame.PixelHeight) return false;
+        var ink = ((SolidColorBrush)brush).Color;
+        var p = item.TransformToVisual(root).TransformPoint(default);
+        int left = (int)Math.Round(p.X * scale), right = (int)Math.Round((p.X + item.ActualWidth) * scale);
+        int first = origin + (int)Math.Round(p.Y * scale), last = origin + (int)Math.Round((p.Y + item.ActualHeight) * scale);
+        if (first < origin || left < 0 || last > frame.PixelHeight || right > frame.PixelWidth) return false;
+        int rows = 0;
+        for (int y = first; y < last; y++)
         {
-            var p = text.TransformToVisual(Surface).TransformPoint(default);
-            int left = (int)Math.Round(p.X * scale), right = (int)Math.Round((p.X + text.ActualWidth) * scale);
-            int first = origin + (int)Math.Round(p.Y * scale), last = origin + (int)Math.Round((p.Y + text.ActualHeight) * scale);
-            if (first < origin || left < 0 || last > frame.PixelHeight || right > frame.PixelWidth) return false;
-            int rows = 0;
-            for (int y = first; y < last; y++)
+            for (int x = left; x < right; x++)
             {
-                for (int x = left; x < right; x++)
-                {
-                    int i = 4 * (frame.PixelWidth * y + x);
-                    if (Math.Abs(pixels[i] - ink.B) > 36 || Math.Abs(pixels[i + 1] - ink.G) > 36 ||
-                        Math.Abs(pixels[i + 2] - ink.R) > 36) continue;
-                    rows++;
-                    break;
-                }
+                int i = 4 * (frame.PixelWidth * y + x);
+                if (Math.Abs(pixels[i] - ink.B) > 36 || Math.Abs(pixels[i + 1] - ink.G) > 36 ||
+                    Math.Abs(pixels[i + 2] - ink.R) > 36) continue;
+                if (++rows >= minHeight * scale) return true;
+                break;
             }
-            if (rows < text.FontSize * scale * .45) return false;
         }
-        return true;
+        return false;
     }
 
     private async Task ExerciseRuleDrill(bool privateGrant)
@@ -641,8 +644,14 @@ public sealed partial class MainWindow
         }
         try
         {
-            await Capture(tray.Root, "flyout", theme, commit, output, ready: (_, _) =>
-                scroll.VerticalOffset <= 0.5 && Visible(upload) && Visible(download) && Visible(toggle));
+            // The layout can report offset zero while the compositor is still
+            // showing the bottom of the old list. Check the actual flyout bitmap.
+            await Capture(tray.Root, "flyout", theme, commit, output, ready: (frame, pixels) =>
+                scroll.VerticalOffset <= 0.5 && Visible(upload) && Visible(download) && Visible(toggle) &&
+                PaintedRows(tray.Root, upload, upload.Foreground, upload.FontSize * .45, frame, pixels) &&
+                PaintedRows(tray.Root, download, download.Foreground, download.FontSize * .45, frame, pixels) &&
+                PaintedRows(tray.Root, toggle, (Brush)Palette["AccentBrush"], toggle.ActualHeight * .65, frame, pixels));
+            Console.WriteLine($"tray-frame/{theme}: both live rates and the connection switch painted at the top after reopening");
         }
         finally
         {
@@ -945,6 +954,9 @@ public sealed partial class MainWindow
         AssertInk(DownRate.Foreground, (Brush)Palette["CommandDownloadInk"], "download capsule");
         AssertInk(QuickUp.Foreground, UpRate.Foreground, "dock upload");
         AssertInk(QuickDown.Foreground, DownRate.Foreground, "dock download");
+        foreach (var caption in new[] { QuickModeCaption, ToolsCaption, ThemeCaption })
+            if (caption.Visibility != Show(content > 1100) || (content > 1100 && (caption.ActualWidth <= 0 || caption.IsTextTrimmed)))
+                throw new InvalidDataException($"Missing or clipped dock caption {caption.Name} at {content} DIP");
         foreach (Button tool in DockTools.Children)
         {
             var face = (StackPanel)tool.Content;
@@ -1017,12 +1029,14 @@ public sealed partial class MainWindow
     {
         int chrome = AppWindow.Size.Width - AppWindow.ClientSize.Width;
         double scale = Surface.XamlRoot.RasterizationScale;
-        foreach (int content in new[] { 940, 941 })
+        foreach (int content in new[] { 940, 941, 1100, 1101 })
         {
             int width = chrome + (int)Math.Floor((content + RailWidth) * scale);
             await ResizeCaptureWindow(width, 900);
             double actual = Surface.ActualWidth - RailTrack.ActualWidth;
-            if ((actual > 940) != (content > 940) || ActionViewport.ScrollableWidth > 0.5)
+            if ((actual > 940) != (content > 940) || (actual > 1100) != (content > 1100) ||
+                ActionViewport.ScrollableWidth > 0.5 || QuickState.IsTextTrimmed || QuickTraffic.IsTextTrimmed ||
+                QuickAppearance.TransformToVisual(Dock).TransformPoint(default).X + QuickAppearance.ActualWidth > Dock.ActualWidth + .5)
                 throw new InvalidDataException($"Dock did not fit at {actual} DIP");
             AssertOverviewLayout();
             await Capture(Surface, $"dock-{content}", theme, commit, output, AppWindow.Size.Width, AppWindow.Size.Height);

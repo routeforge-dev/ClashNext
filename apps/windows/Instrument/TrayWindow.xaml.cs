@@ -57,6 +57,9 @@ public sealed partial class TrayWindow : Window
         int height = Math.Min(area.Height - 16, (int)(664 * scale));
         AppWindow.MoveAndResize(new RectInt32(area.Right - width - 8, area.Bottom - height - 8, width, height));
         owner.PaintTray();
+        // Reopening reuses the last composed viewport. Reset it before showing
+        // the window, not just after activation has queued a focus scroll.
+        if (QuickScroll.VerticalOffset > 0) QuickScroll.ChangeView(null, 0, null, true);
         AppWindow.Show(); Activate();
         // Activation can queue a bring-into-view for the previously focused
         // member. Request the content origin on the same layout queue, after

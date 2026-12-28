@@ -355,6 +355,12 @@
         <Setter Property="CharacterSpacing" Value="145"/>
         <Setter Property="Foreground" Value="{ThemeResource RequestsInk}"/>
       </Style>
+      <Style x:Key="DockCaption" TargetType="TextBlock" BasedOn="{StaticResource Eyebrow}">
+        <Setter Property="FontSize" Value="10"/>
+        <Setter Property="CharacterSpacing" Value="100"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{ThemeResource CommandDownloadInk}"/>
+      </Style>
       <Style x:Key="Section" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}"/>
         <Setter Property="FontSize" Value="20"/>

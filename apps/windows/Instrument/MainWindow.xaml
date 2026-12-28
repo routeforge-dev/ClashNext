@@ -832,14 +832,14 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <ScrollViewer x:Name="ActionViewport" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
         <StackPanel x:Name="QuickActions" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <TextBlock x:Name="QuickModeCaption" Text="MODE / 模式" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" Foreground="{ThemeResource CommandDownloadInk}"/>
+          <TextBlock x:Name="QuickModeCaption" Style="{StaticResource DockCaption}"><Run Text="MODE / "/><Run Text="模式" FontFamily="{StaticResource ContentControlThemeFontFamily}" CharacterSpacing="0"/></TextBlock>
           <StackPanel x:Name="QuickModes" Orientation="Horizontal" Spacing="1" AutomationProperties.Name="临时切换路由模式">
             <Button Content="规则" Tag="rule" Style="{StaticResource DockAction}" Click="QuickMode"/>
             <Button Content="全局" Tag="global" Style="{StaticResource DockAction}" Click="QuickMode"/>
             <Button Content="直连" Tag="direct" Style="{StaticResource DockAction}" Click="QuickMode"/>
           </StackPanel>
           <Button x:Name="QuickSaveMode" Content="保存当前模式" Style="{StaticResource DockAction}" Click="SaveCurrentMode"/>
-          <TextBlock x:Name="ToolsCaption" Text="TOOLS / 工具" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" Foreground="{ThemeResource CommandDownloadInk}"/>
+          <TextBlock x:Name="ToolsCaption" Style="{StaticResource DockCaption}"><Run Text="TOOLS / "/><Run Text="工具" FontFamily="{StaticResource ContentControlThemeFontFamily}" CharacterSpacing="0"/></TextBlock>
           <StackPanel x:Name="DockTools" Orientation="Horizontal" Spacing="4" AutomationProperties.Name="工具"/>
         </StackPanel>
       </ScrollViewer>
@@ -853,7 +853,7 @@
           </TextBlock>
           <TextBlock x:Name="QuickState" Style="{StaticResource Caption}" FontSize="12" Foreground="{ThemeResource CommandInkBrush}"/>
         </StackPanel>
-        <TextBlock x:Name="ThemeCaption" Grid.Column="1" Text="THEME / 外观" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" Foreground="{ThemeResource CommandDownloadInk}"/>
+        <TextBlock x:Name="ThemeCaption" Grid.Column="1" Style="{StaticResource DockCaption}"><Run Text="THEME / "/><Run Text="外观" FontFamily="{StaticResource ContentControlThemeFontFamily}" CharacterSpacing="0"/></TextBlock>
         <StackPanel x:Name="QuickAppearance" Grid.Column="2" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center" AutomationProperties.Name="外观">
           <RadioButton Content="浅色" Tag="1" Style="{StaticResource DockTheme}" GroupName="Theme" Checked="DockThemeChanged"/>
           <RadioButton Content="深色" Tag="2" Style="{StaticResource DockTheme}" GroupName="Theme" Checked="DockThemeChanged"/>
