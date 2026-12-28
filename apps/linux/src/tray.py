@@ -373,7 +373,9 @@ def update_readings(data, palette):
     day_row.set_visible(day is not None)
     share.set_visible(day is not None and day['share'] is not None)
     if day:
-        set_markup(day_label, GLib.markup_escape_text(day['window']) + '   │   ' + quantity(day['total']))
+        # Keep the total and its unit together when the local range wraps.
+        total = quantity(day['total'].replace(' ', '\u00a0'))
+        set_markup(day_label, GLib.markup_escape_text(day['window']) + ' │\u00a0' + total)
         if day['share'] is not None:
             share.set_fraction(day['share'])
         series(day_values[0], palette[3], '上传', day['up'])

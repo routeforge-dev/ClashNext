@@ -1,11 +1,12 @@
 //! Local-day counters are independent of the live connection list and of the
 //! lifetime totals. Missing calendar days are not observations of zero bytes.
 use super::*;
+use super::super::daily_note;
 use cn_client::DailyTraffic;
 use iced::widget::{canvas::Canvas, column, mouse_area, tooltip};
 use instruments::{meter, Bar, Readout};
 
-pub(super) fn local_clock(ms: u64) -> Option<(usize, i32, i32)> {
+fn local_time(ms: u64) -> Option<libc::tm> {
     let t = libc::time_t::try_from(ms / 1000).ok()?;
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: localtime_r initializes the caller's exclusive storage on success.
@@ -13,17 +14,35 @@ pub(super) fn local_clock(ms: u64) -> Option<(usize, i32, i32)> {
         if libc::localtime_r(&t, tm.as_mut_ptr()).is_null() { return None; }
         tm.assume_init()
     };
-    Some((tm.tm_hour as usize, tm.tm_min, tm.tm_sec))
+    Some(tm)
+}
+
+fn date(tm: &libc::tm) -> String {
+    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+}
+
+fn time(tm: &libc::tm) -> String {
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
 pub(super) fn clock(ms: u64) -> String {
-    local_clock(ms).map(|(h,m,s)| format!("{h:02}:{m:02}:{s:02}"))
-        .unwrap_or_else(|| format!("{ms} ms UTC"))
+    local_time(ms).as_ref().map(time).unwrap_or_else(|| format!("{ms} ms UTC"))
 }
 
 pub(super) fn window(day: &DailyTraffic, now: u64) -> String {
-    let scope = if day.persisted { "今日" } else { "今日（仅本次运行）" };
-    format!("{scope} {}  {}–{}", day.date, clock(day.from_unix_ms), clock(now))
+    let end = match local_time(now) {
+        Some(tm) => {
+            let end_date = date(&tm);
+            if end_date == day.date { time(&tm) } else { format!("{end_date} {}", time(&tm)) }
+        }
+        None => format!("{now} ms UTC"),
+    };
+    format!("今日 {} {}–{end}{}", day.date, clock(day.from_unix_ms), daily_note(Some(day)))
+}
+
+fn observed(hour: usize, size: u64, first: Option<usize>, current: Option<usize>) -> bool {
+    // A clock rollback can leave real traffic outside the current clock range.
+    size > 0 || matches!((first, current), (Some(start), Some(end)) if (start..=end).contains(&hour))
 }
 
 pub(super) fn total(day: &DailyTraffic) -> u64 { day.uploaded.saturating_add(day.downloaded) }
@@ -75,8 +94,9 @@ fn chart(day: &DailyTraffic, week: bool, now: u64) -> Element<'static, Message> 
         }
         body = body.push(title(format!("每天 │ 合计 {} │ 仅含有记录的 {} 天", bytes(sum), day.days.len()), 16));
     } else {
-        let first = local_clock(day.from_unix_ms).map(|t| t.0);
-        let current = local_clock(now).map(|t| t.0);
+        let hour = |ms| local_time(ms).filter(|tm| date(tm) == day.date).map(|tm| tm.tm_hour as usize);
+        let first = hour(day.from_unix_ms);
+        let current = hour(now);
         let mut peak = (0, 0u64);
         for (hour, bucket) in day.hourly.iter().enumerate() {
             let size = bucket.uploaded.saturating_add(bucket.downloaded);
@@ -85,7 +105,7 @@ fn chart(day: &DailyTraffic, week: bool, now: u64) -> Element<'static, Message> 
         for (h, bucket) in day.hourly.iter().enumerate() {
             let size = bucket.uploaded.saturating_add(bucket.downloaded);
             let future = current.is_some_and(|now| h > now);
-            let sampled = size > 0 || (!future && first.is_some_and(|start| h >= start) && current.is_some());
+            let sampled = observed(h, size, first, current);
             let note = if sampled {
                 format!("{h:02} 时  {} │ ↑ {}  ↓ {}", bytes(size), bytes(bucket.uploaded), bytes(bucket.downloaded))
             } else if future { format!("{h:02} 时，还没到") } else { format!("{h:02} 时，未采样") };
@@ -189,6 +209,61 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hourly_zero_requires_coverage_but_real_bytes_survive_clock_changes() {
+        assert!(!observed(7, 0, Some(8), Some(10)));
+        assert!(observed(8, 0, Some(8), Some(10)));
+        assert!(observed(10, 0, Some(8), Some(10)));
+        assert!(!observed(11, 0, Some(8), Some(10)));
+        assert!(!observed(9, 0, Some(8), None));
+        assert!(observed(11, 1, Some(10), Some(8)));
+        assert!(observed(7, 1, Some(8), None));
+    }
+
+    #[tokio::test]
+    async fn restored_traffic_survives_a_failed_checkpoint_and_retry() {
+        use crate::profile;
+        use cn_dataplane::runtime::ProxyRuntime;
+        use std::fs;
+        use std::os::unix::fs::DirBuilderExt;
+
+        let runtime = ProxyRuntime::from_profile(&profile::parse("clash", profile::DEFAULT).unwrap()).unwrap();
+        let sample = runtime.snapshot_v2_typed(false);
+        let mut day = sample.traffic.daily.unwrap();
+        assert_eq!(total(&day), 0);
+        assert_eq!(daily_note(None), " │ 未采样");
+        assert_eq!(daily_note(Some(&day)), " │ 最新统计未保存");
+        let start = day.from_unix_ms;
+        let hour = local_time(start).unwrap().tm_hour as usize;
+        day.uploaded = 17;
+        day.days[0].uploaded = 17;
+        day.hourly[hour].uploaded = 17;
+        day.routes.push(serde_json::from_value(serde_json::json!({
+            "node":"DIRECT", "policy":"DIRECT", "country_code":null, "uploaded":17, "downloaded":0
+        })).unwrap());
+        day.persisted = true;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("history");
+        let moved = root.path().join("offline");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        fs::write(dir.join("traffic-v1.json"), serde_json::to_vec(&day).unwrap()).unwrap();
+        crate::bind_history(&runtime, &dir).unwrap();
+        fs::rename(&dir, &moved).unwrap();
+        let failed = runtime.snapshot_v2_typed(false);
+        let restored = failed.traffic.daily.unwrap();
+        assert_eq!(total(&restored), 17);
+        assert_eq!(restored.hourly[hour].uploaded, 17);
+        let range = format!("今日 {} {}–{}", day.date, clock(start), clock(failed.sampled_unix_ms));
+        assert_eq!(window(&restored, failed.sampled_unix_ms), format!("{range} │ 最新统计未保存"));
+        fs::rename(&moved, &dir).unwrap();
+        let saved = runtime.snapshot_v2_typed(false).traffic.daily.unwrap();
+        assert_eq!(total(&saved), 17);
+        assert_eq!(window(&saved, failed.sampled_unix_ms), range);
+        let later = start + 48 * 3_600_000;
+        let end_date = date(&local_time(later).unwrap());
+        assert!(window(&saved, later).ends_with(&format!("{end_date} {}", clock(later))));
+    }
 
     #[test]
     fn exit_ledger_uses_measured_routes_even_if_all_connections_ended() {
