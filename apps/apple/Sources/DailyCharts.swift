@@ -1,7 +1,57 @@
 import SwiftUI
 
+/// The calendar belongs to the snapshot, not the time the screen is opened.
+struct DailyWindow {
+    enum Hour { case sampled, missing, future }
+    let label: String
+    let lastHour: Int?
+    private let covered: UInt32
+
+    init(_ daily: DailyTraffic, through sampled: UInt64, zone: TimeZone = .current) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        func clock(_ date: Date) -> (hour: Int, text: String)? {
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+            guard let year = parts.year, let month = parts.month, let day = parts.day,
+                  let hour = parts.hour, let minute = parts.minute, let second = parts.second,
+                  String(format: "%04d-%02d-%02d", year, month, day) == daily.date else { return nil }
+            return (hour, String(format: "%02d:%02d:%02d", hour, minute, second))
+        }
+        let start = Date(timeIntervalSince1970: Double(daily.from_unix_ms) / 1000)
+        let end = Date(timeIntervalSince1970: Double(sampled) / 1000)
+        let first = clock(start)
+        let last = sampled >= daily.from_unix_ms ? clock(end) : nil
+        lastHour = last?.hour
+        let notice = daily.persisted == false ? " │ 最新统计未保存" : ""
+        label = "\(daily.date)  \(first?.text ?? "未采样")–\(last?.text ?? "未采样")\(notice)"
+        var mask: UInt32 = 0
+        if let first, let last {
+            if zone.secondsFromGMT(for: start) == zone.secondsFromGMT(for: end) {
+                for hour in first.hour..<(last.hour + 1) { mask |= 1 << hour }
+            } else {
+                // Walk real hour boundaries on clock-change days. A skipped
+                // hour has no measurement and a repeated hour has one bucket.
+                var instant = start
+                while instant <= end {
+                    mask |= 1 << calendar.component(.hour, from: instant)
+                    guard let next = calendar.dateInterval(of: .hour, for: instant)?.end, next > instant else { break }
+                    instant = next
+                }
+            }
+        }
+        covered = mask
+    }
+
+    func hour(_ index: Int, bytes: Double) -> Hour {
+        if bytes > 0 || covered & (1 << index) != 0 { return .sampled }
+        if let lastHour, index > lastHour { return .future }
+        return .missing
+    }
+}
+
 struct DailyBars: View {
     let daily: DailyTraffic
+    let window: DailyWindow
     @Environment(\.colorScheme) private var scheme
     @State private var week = false
     @State private var selected: Int?
@@ -9,7 +59,20 @@ struct DailyBars: View {
     private var rows: [TrafficAmount] {
         week ? daily.days.map { TrafficAmount(uploaded: $0.uploaded, downloaded: $0.downloaded) } : daily.hourly
     }
-    private func label(_ i: Int) -> String { week ? daily.days[i].date : "\(i) 时" }
+    private func label(_ i: Int) -> String { week ? daily.days[i].date : String(format: "%02d 时", i) }
+
+    private func summary(_ values: [TrafficAmount], peak: Double) -> String {
+        if week {
+            guard !values.isEmpty else { return "每天 │ 未采样" }
+            let total = values.reduce(0) { $0 + $1.bytes }
+            return "每天 │ 已记录 \(values.count) 天 │ 合计 \(DailyBreakdown.amount(total))"
+        }
+        if peak > 0, let index = values.firstIndex(where: { $0.bytes == peak }) {
+            return "每小时 │ 最高 \(label(index)) \(DailyBreakdown.amount(peak))"
+        }
+        return values.indices.contains { window.hour($0, bytes: 0) == .sampled }
+            ? "每小时 │ 统计时段内暂无流量" : "每小时 │ 未采样"
+    }
     private func series(_ color: String, _ title: String, _ bytes: UInt64) -> some View {
         HStack(spacing: 5) {
             palette.series(color).frame(width: 10, height: 10)
@@ -19,13 +82,15 @@ struct DailyBars: View {
     }
     var body: some View {
         let values = rows
-        let peak = values.map(\.bytes).max() ?? 0
-        let current = Calendar.current.component(.hour, from: Date())
+        let peak = values.lazy.map(\.bytes).max() ?? 0
         let total = Double(daily.uploaded) + Double(daily.downloaded)
         InstrumentPlane {
-            Text("今日流量 │ " + DailyBreakdown.amount(total)).instrumentReading(.title3, weight: 700)
-            if daily.persisted == false { Text("未能保存流量历史，本次统计可能在重启后丢失。").font(InstrumentType.text(.footnote)) }
-            Text("从 " + routingDate(daily.from_unix_ms) + " 起，按本地日期统计").font(InstrumentType.text(.caption))
+            HStack(alignment: .firstTextBaseline) {
+                Text("今日流量").font(InstrumentType.text(.headline)).foregroundStyle(palette.ink(.traffic))
+                Text(DailyBreakdown.amount(total)).instrumentReading(.title3, weight: 700)
+            }.accessibilityElement(children: .combine)
+            Text(verbatim: window.label).font(InstrumentType.text(.caption).monospacedDigit())
+                .foregroundStyle(palette.inkSecondary).accessibilityIdentifier("daily-window")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 90))], spacing: 6) {
                 ForEach(daily.days, id: \.date) { day in
                     VStack {
@@ -48,37 +113,80 @@ struct DailyBars: View {
             }
             Picker("时间范围", selection: $week) { Text("今日").tag(false); Text("近 7 天").tag(true) }
                 .pickerStyle(.segmented).onChange(of: week) { _, _ in selected = nil }
-            Text(week ? "每天 │ 合计 " + DailyBreakdown.amount(values.reduce(0) { $0 + $1.bytes }) : "每小时 │ 虚线为未到的时段").font(InstrumentType.text(.headline))
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(values.indices, id: \.self) { index in
-                    let value = values[index]
-                    let future = !week && index > current
-                    Button { selected = index } label: {
-                        VStack(spacing: 4) {
-                            ZStack(alignment: .bottom) {
-                                if future {
-                                    Rectangle().strokeBorder(palette.inkSecondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                                } else {
-                                    palette.recessed
-                                    if peak > 0 {
-                                        VStack(spacing: 0) {
-                                            palette.series("steel").frame(height: 112 * CGFloat(Double(value.uploaded) / peak))
-                                            palette.series("teal").frame(height: 112 * CGFloat(Double(value.downloaded) / peak))
-                                        }
-                                    }
-                                }
-                            }.frame(height: 112).overlay { if selected == index { Rectangle().strokeBorder(palette.inkPrimary, lineWidth: 2) } }
-                            Text(week ? String(daily.days[index].date.suffix(2)) : (index % 3 == 0 ? String(index) : " "))
-                                .instrumentReading(.caption2).lineLimit(1).minimumScaleFactor(0.6)
-                        }.frame(maxWidth: .infinity)
-                    }.buttonStyle(.plain).disabled(future).accessibilityLabel(label(index))
-                        .accessibilityValue(future ? "未到" : DailyBreakdown.amount(value.bytes))
-                }
-            }.onChange(of: daily.date) { _, _ in selected = nil }
-            if let i = selected, values.indices.contains(i) {
-                Text("\(label(i)) │ ↑ \(InstrumentFormat.bytes(values[i].uploaded)) ↓ \(InstrumentFormat.bytes(values[i].downloaded))").instrumentReading(.callout)
+            Text(summary(values, peak: peak)).font(InstrumentType.text(.headline))
+                .accessibilityIdentifier("daily-chart-summary")
+            if !week {
+                Text("虚线格表示未采样或尚未到的时段。").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
+            }
+            chart(values, peak: peak)
+                .onChange(of: daily.date) { _, _ in selected = nil }
+            if let i = selected, values.indices.contains(i),
+               week || window.hour(i, bytes: values[i].bytes) == .sampled {
+                Text("\(label(i)) │ ↑ \(InstrumentFormat.bytes(values[i].uploaded)) ↓ \(InstrumentFormat.bytes(values[i].downloaded))")
+                    .instrumentReading(.callout).accessibilityIdentifier("daily-selection")
             }
         }
+    }
+
+    @ScaledMetric(relativeTo: .caption2) private var axisHeight: CGFloat = 22
+
+    private func chart(_ values: [TrafficAmount], peak: Double) -> some View {
+        let current = week ? daily.days.firstIndex(where: { $0.date == daily.date }) : window.lastHour
+        return GeometryReader { area in
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal) {
+                    HStack(alignment: .bottom, spacing: 4) {
+                        ForEach(values.indices, id: \.self) { index in
+                            bar(index, value: values[index], peak: peak, current: index == current).id(index)
+                        }
+                    }.frame(minWidth: area.size.width)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .onChange(of: week, initial: true) { _, _ in
+                    if let current { scroll.scrollTo(current, anchor: .center) }
+                }
+            }
+        }.frame(height: 120 + axisHeight)
+    }
+
+    private func bar(_ index: Int, value: TrafficAmount, peak: Double, current: Bool) -> some View {
+        let state = week ? DailyWindow.Hour.sampled : window.hour(index, bytes: value.bytes)
+        let selectedBar = selected == index && state == .sampled
+        let reading = state == .sampled ? DailyBreakdown.amount(value.bytes) : (state == .future ? "未到" : "未采样")
+        #if os(iOS)
+        let minimum = InstrumentLayout.minimumTarget
+        #else
+        let minimum: CGFloat = 24
+        #endif
+        return Button { selected = index } label: {
+            VStack(spacing: 4) {
+                ZStack(alignment: .bottom) {
+                    if state != .sampled {
+                        Rectangle().strokeBorder(palette.inkSecondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    } else {
+                        palette.recessed
+                        if value.bytes > 0 {
+                            let height = max(2, 112 * CGFloat(value.bytes / peak))
+                            VStack(spacing: 0) {
+                                palette.series("steel").frame(height: height * CGFloat(Double(value.uploaded) / value.bytes))
+                                palette.series("teal").frame(height: height * CGFloat(Double(value.downloaded) / value.bytes))
+                            }
+                        } else { palette.inkSecondary.frame(height: 2) }
+                    }
+                }
+                .frame(height: 112)
+                .overlay { if selectedBar { Rectangle().strokeBorder(palette.inkPrimary, lineWidth: 2) } }
+                Text(week ? String(daily.days[index].date.suffix(2)) : String(format: "%02d", index))
+                    .instrumentReading(.caption2, weight: current ? 800 : 600).lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, minHeight: axisHeight)
+                    .foregroundStyle(current ? InstrumentPalette.onSignal : palette.inkPrimary)
+                    .background(current ? palette.signal : Color.clear)
+            }.frame(minWidth: minimum, maxWidth: .infinity).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(state != .sampled)
+            .accessibilityLabel(label(index)).accessibilityValue(reading)
+            .accessibilityIdentifier("daily-\(week ? "day" : "hour")-\(index)")
+            .accessibilityAddTraits(selectedBar ? .isSelected : [])
+            .help(label(index) + " │ " + reading)
     }
 }
 
