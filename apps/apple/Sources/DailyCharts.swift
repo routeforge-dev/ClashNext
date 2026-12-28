@@ -73,12 +73,13 @@ struct DailyBars: View {
         return values.indices.contains { window.hour($0, bytes: 0) == .sampled }
             ? "每小时 │ 统计时段内暂无流量" : "每小时 │ 未采样"
     }
-    private func series(_ color: String, _ title: String, _ bytes: UInt64) -> some View {
+    private func series(upload: Bool, bytes: UInt64) -> some View {
         HStack(spacing: 5) {
-            palette.series(color).frame(width: 10, height: 10)
-            Text(title)
+            palette.series(upload ? "steel" : "teal").frame(width: 10, height: 10).accessibilityHidden(true)
+            Text(upload ? "上传" : "下载")
             Text(InstrumentFormat.bytes(bytes)).instrumentReading(.caption)
-        }.font(InstrumentType.text(.caption))
+        }.font(InstrumentType.text(.caption)).foregroundStyle(palette.rateInk(upload: upload))
+            .accessibilityElement(children: .combine)
     }
     var body: some View {
         let values = rows
@@ -109,7 +110,8 @@ struct DailyBars: View {
                 }.frame(height: 12).accessibilityHidden(true)
             }
             InstrumentActionRow {
-                series("steel", "上传", daily.uploaded); series("teal", "下载", daily.downloaded)
+                series(upload: true, bytes: daily.uploaded)
+                series(upload: false, bytes: daily.downloaded)
             }
             Picker("时间范围", selection: $week) { Text("今日").tag(false); Text("近 7 天").tag(true) }
                 .pickerStyle(.segmented).onChange(of: week) { _, _ in selected = nil }
@@ -122,8 +124,16 @@ struct DailyBars: View {
                 .onChange(of: daily.date) { _, _ in selected = nil }
             if let i = selected, values.indices.contains(i),
                week || window.hour(i, bytes: values[i].bytes) == .sampled {
-                Text("\(label(i)) │ ↑ \(InstrumentFormat.bytes(values[i].uploaded)) ↓ \(InstrumentFormat.bytes(values[i].downloaded))")
-                    .instrumentReading(.callout).accessibilityIdentifier("daily-selection")
+                let up = InstrumentFormat.bytes(values[i].uploaded)
+                let down = InstrumentFormat.bytes(values[i].downloaded)
+                let total = DailyBreakdown.amount(values[i].bytes)
+                InstrumentActionRow {
+                    Text(verbatim: "\(label(i)) │ 合计 \(total)")
+                    Text(verbatim: "↑ \(up)").foregroundStyle(palette.rateInk(upload: true))
+                    Text(verbatim: "↓ \(down)").foregroundStyle(palette.rateInk(upload: false))
+                }.instrumentReading(.callout).accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: "\(label(i))，合计 \(total)，上传 \(up)，下载 \(down)"))
+                    .accessibilityAddTraits(.isStaticText).accessibilityIdentifier("daily-selection")
             }
         }
     }
@@ -202,8 +212,8 @@ struct DNSDistribution {
     let total: UInt64
     init(_ matrix: [String: [String: UInt64]]) {
         self.matrix = matrix
-        let keys = [("fake_ip", "Fake IP", "magenta"), ("cache", "缓存", "teal"), ("upstream", "上游", "sand"),
-                    ("blocked", "规则拦截", "slate"), ("failed", "失败", "orange"), ("local", "本地记录", "steel")]
+        let keys = [("fake_ip", "Fake-IP", "magenta"), ("cache", "缓存", "teal"), ("upstream", "上游", "sand"),
+                    ("local", "本地记录", "steel"), ("blocked", "规则拦截", "slate"), ("failed", "失败", "orange")]
         results = keys.map { key, label, color in
             Result(id: key, label: label, color: color, count: matrix.values.reduce(0) { $0 + ($1[key] ?? 0) })
         }

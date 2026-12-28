@@ -256,16 +256,19 @@ struct PortableHome: View {
 
     private var currentPolicy: some View {
         let snapshot = store.snapshot
-        let group = snapshot?.groups[store.activeMode == .global ? "GLOBAL" : "节点选择"] ?? snapshot?.orderedGroups.first
+        let group = snapshot?.homePolicy
         let chain = group.flatMap { snapshot?.portableChain(from: $0.name) } ?? []
         return Button { showPolicy(.groups) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 PortableEyebrow(text: "CURRENT POLICY", section: .policies, caption: "当前策略")
-                if store.activeMode == .direct { Text("直连  ›  DIRECT").font(InstrumentType.text(.headline)) }
-                else if let group {
-                    Text(verbatim: chain.joined(separator: "  ›  ")).font(InstrumentType.text(.headline))
-                    if group.name != "节点选择" && store.activeMode != .global {
-                        Text("首个策略组").font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
+                if store.activeMode == .direct {
+                    policyHeadline("直连  ›  DIRECT", name: "DIRECT")
+                } else if let group {
+                    let prefix = store.activeMode == .global ? "全局  ›  " : ""
+                    policyHeadline(prefix + chain.joined(separator: "  ›  "), name: group.name)
+                    if store.activeMode == .rule {
+                        Text(group.name == "节点选择" ? "规则 │ 实际路径以请求为准" : "规则 │ 首个策略组，实际路径以请求为准")
+                            .font(InstrumentType.text(.caption)).foregroundStyle(palette.inkSecondary)
                     }
                     if let snapshot, let name = chain.last, let node = snapshot.nodes[name] {
                         PortableNodeMetrics(node: node, snapshot: snapshot)
@@ -276,6 +279,13 @@ struct PortableHome: View {
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(palette.plane)
         }.buttonStyle(PortablePress()).multilineTextAlignment(.leading).accessibilityIdentifier("home-current-policy")
+    }
+
+    private func policyHeadline(_ text: String, name: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            palette.series(RoutingSwatch.policy(name)).frame(width: 9, height: 9).accessibilityHidden(true)
+            Text(verbatim: text).font(InstrumentType.text(.headline)).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var routeExplanation: some View {
