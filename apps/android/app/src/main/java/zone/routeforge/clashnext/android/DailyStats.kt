@@ -75,37 +75,80 @@ internal data class Volume(val up: Long, val down: Long) {
 }
 
 internal data class DayVolume(val date: LocalDate, val bytes: Volume)
+internal enum class Observation { Sampled, Missing, Future }
+
+private val sampleTime = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+internal class DailyWindow(date: LocalDate, from: Long?, until: Long?, zone: ZoneId) {
+    val label: String
+    val current: Int?
+    private val covered: Int
+
+    init {
+        fun endpoint(ms: Long?) = ms?.let { Instant.ofEpochMilli(it).atZone(zone) }?.takeIf { it.toLocalDate() == date }
+        val first = endpoint(from)
+        val last = endpoint(until?.takeIf { from == null || it >= from })
+        current = last?.hour
+        label = "今日 $date ${first?.format(sampleTime) ?: "未采样"}–${last?.format(sampleTime) ?: "未采样"}"
+        // Split at actual offset transitions. A skipped civil hour is absent; a repeated one shares a bucket.
+        var mask = 0
+        if (first != null && last != null) {
+            fun include(start: Int, end: Int) { mask = mask or ((2 shl end) - (1 shl start)) }
+            if (first.offset == last.offset) include(first.hour, last.hour)
+            else {
+                val transition = zone.rules.nextTransition(first.toInstant())!!
+                include(first.hour, transition.dateTimeBefore.minusNanos(1).hour)
+                include(transition.dateTimeAfter.hour, last.hour)
+            }
+        }
+        covered = mask
+    }
+
+    fun observation(hour: Int, volume: Volume) = when {
+        volume.total > 0 || covered and (1 shl hour) != 0 -> Observation.Sampled
+        current != null && hour > current -> Observation.Future
+        else -> Observation.Missing
+    }
+}
+
 internal class DailyTraffic private constructor(
-    val date: LocalDate, val window: String, val firstHour: Int, val lastHour: Int,
+    val date: LocalDate, val sampling: DailyWindow, persisted: Boolean,
     val bytes: Volume, val hourly: List<Volume>, val days: List<DayVolume>,
     val policies: List<Share>, val nodes: List<Share>, val exits: List<Share>,
 ) {
+    val window = if (persisted) sampling.label else "${sampling.label} │ 最新统计未保存"
     companion object {
         private fun readDate(row: JSONObject): LocalDate? {
             val value = row.opt("date") as? String ?: return null
             return try { LocalDate.parse(value) } catch (_: java.time.format.DateTimeParseException) { null }
         }
 
-        fun read(snapshot: JSONObject?): DailyTraffic? {
+        fun read(snapshot: JSONObject?, zone: ZoneId = ZoneId.systemDefault()): DailyTraffic? {
             val row = snapshot?.optJSONObject("traffic")?.optJSONObject("daily") ?: return null
             val date = readDate(row) ?: return null
-            val from = row.countValue("from_unix_ms") ?: return null
-            val until = snapshot.countValue("sampled_unix_ms") ?: return null
+            val from = row.countValue("from_unix_ms")
+            val until = snapshot.countValue("sampled_unix_ms")
             val amount = Volume.read(row) ?: return null
             val hours = row.optJSONArray("hourly") ?: return null
             if (hours.length() != 24) return null
             val hourly = List(24) { Volume.read(hours.optJSONObject(it)) ?: return null }
-            val week = row.optJSONArray("days") ?: return null
+            val week = row.optJSONArray("days")
             val days = buildList<DayVolume> {
                 var sum = 0L
+                if (week == null) return@buildList
+                val oldest = date.minusDays(6)
                 for (i in 0 until week.length()) {
                     val day = week.optJSONObject(i) ?: return null
                     val dayDate = readDate(day) ?: return null
-                    if (dayDate > date || dayDate < date.minusDays(6)) continue
+                    if (dayDate > date || dayDate < oldest) continue
                     val bytes = Volume.read(day) ?: return null
+                    if (any { it.date == dayDate }) return null
                     if (bytes.total > Long.MAX_VALUE - sum) return null
                     sum += bytes.total
                     add(DayVolume(dayDate, bytes))
+                }
+                for (i in 1 until size) if (get(i - 1).date > get(i).date) {
+                    sortBy { it.date }
+                    break
                 }
             }
             val routes = row.optJSONArray("routes") ?: return null
@@ -127,7 +170,7 @@ internal class DailyTraffic private constructor(
                 add(exits, code?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } })
             }
             if (remaining != 0L) return null
-            return DailyTraffic(date, "今日 $date ${clock(from)}–${clock(until)}", localTime(from).hour, localTime(until).hour,
+            return DailyTraffic(date, DailyWindow(date, from, until, zone), row.opt("persisted") != false,
                 amount, hourly, days,
                 policies.map { (label, n) -> Share(label ?: "其他策略", n, policySeries(label)) }.sortedByDescending { it.value },
                 nodes.map { (label, n) -> Share(label ?: "节点未确认", n, if (label == "DIRECT") Series.Sand else regionSeries(nominalRegion(label))) }.sortedByDescending { it.value },
