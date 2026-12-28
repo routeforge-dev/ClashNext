@@ -1,7 +1,6 @@
 package zone.routeforge.clashnext.android
 
 import android.app.Instrumentation
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -56,29 +55,36 @@ internal fun exerciseDayBoundaries(snapshot: JSONObject, daily: JSONObject) {
 // Only the disposable inspector's foreground loopback session is running. Drive the installed
 // activity through its actual accessibility tree, not a second composition or a preview.
 internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
-    val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    // Install accessibility before the first composition. The previous flow
+    // leaves the activity on Import; use the normal launcher shortcut to Home.
     val automation = checkNotNull(uiAutomation)
+    val activity = startActivitySync(mainScreen(targetContext))
     val minimum = (48 * activity.resources.displayMetrics.density).toInt()
     check(activity.resources.configuration.fontScale >= 1.5f)
     fun find(node: AccessibilityNodeInfo?, prefix: String, exact: Boolean = false): AccessibilityNodeInfo? {
         if (node == null) return null
-        val text = (node.contentDescription ?: node.text)?.toString()
-        if (node.isVisibleToUser && text?.startsWith(prefix) == true && (!exact || text == prefix)) return node
+        fun matches(value: CharSequence?) = value != null && if (exact) value.toString() == prefix else value.startsWith(prefix)
+        if (node.isVisibleToUser && (matches(node.contentDescription) || matches(node.text))) return node
         for (i in 0 until node.childCount) find(node.getChild(i), prefix, exact)?.let { return it }
         return null
     }
     fun await(prefix: String, exact: Boolean = false): AccessibilityNodeInfo {
-        val deadline = SystemClock.uptimeMillis() + 5000
+        val deadline = SystemClock.uptimeMillis() + 10000
         do {
-            find(automation.rootInActiveWindow, prefix, exact)?.let { return it }
-            SystemClock.sleep(60)
+            val root = automation.rootInActiveWindow
+            if (root?.packageName == targetContext.packageName) {
+                find(root, prefix, exact)?.let { return it }
+            }
+            SystemClock.sleep(80)
         } while (SystemClock.uptimeMillis() < deadline)
+        // Only test-owned labels, never the contents of an accessibility tree.
         error("Missing daily chart control: $prefix")
     }
     fun tap(node: AccessibilityNodeInfo) {
         val button = generateSequence(node) { it.parent }.first { it.isClickable }
         val bounds = Rect().also(button::getBoundsInScreen)
         check(button.isEnabled && bounds.width() >= minimum && bounds.height() >= minimum)
+        automation.waitForIdle(150, 3000)
         val down = SystemClock.uptimeMillis()
         for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
@@ -111,11 +117,13 @@ internal fun Instrumentation.exerciseDailyChart(day: DailyTraffic) {
         capture(name)
     }
     try {
-        tap(await("今日策略流量"))
-        tap(await("流量详情"))
+        tap(await("流量 / ${byteLabel(day.bytes.total)} / 今日，按字节"))
+        tap(await("流量详情", exact = true))
+        await("关闭流量详情")
+        await("每小时 / 最高")
         val hour = day.hourly.indexOfFirst { it.total > 0 }
         select(hour.toString().padStart(2, '0') + " 时", day.hourly[hour], "traffic-hour-large")
-        tap(await("近 7 天"))
+        tap(await("近 7 天", exact = true))
         await("每天 / 合计 ${byteLabel(day.days.sumOf { it.bytes.total })} / 已记录 ${day.days.size} 天")
         check(find(automation.rootInActiveWindow, "已选 ") == null)
         select(day.date.toString(), day.days.single { it.date == day.date }.bytes, "traffic-week-large")
