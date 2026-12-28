@@ -13,10 +13,10 @@ protocol TunnelControlIntent: ForegroundContinuableIntent {}
 #endif
 
 extension TunnelControlIntent {
-    func runTunnelAction(_ action: TunnelAction?) async throws -> TunnelPhase {
+    func runTunnelAction(_ action: TunnelAction?, displayedID: String? = nil) async throws -> TunnelPhase {
         defer { TunnelControl.reloadSurfaces() }
         do {
-            return try await TunnelControl.shared.performShortcut(action)
+            return try await TunnelControl.shared.performShortcut(action, displayedID: displayedID)
         } catch let failure as TunnelControl.Failure where failure.requiresApp {
             #if CN_WIDGET_EXTENSION
             throw failure
@@ -44,6 +44,22 @@ struct DisconnectIntent: TunnelControlIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let phase = try await runTunnelAction(.disconnect)
         return .result(value: phase.title, dialog: "ClashNext \(phase.title)")
+    }
+}
+
+/// Unlike the user-invoked shortcut, this button refers to a specific timeline entry.
+struct WidgetDisconnectIntent: TunnelControlIntent {
+    static let title: LocalizedStringResource = "断开小组件中显示的连接"
+    static let isDiscoverable = false
+
+    @Parameter(title: "连接标记") var displayedID: String
+
+    init() {}
+    init(displayedID: String) { self.displayedID = displayedID }
+
+    func perform() async throws -> some IntentResult {
+        _ = try await runTunnelAction(.disconnect, displayedID: displayedID)
+        return .result()
     }
 }
 
@@ -76,10 +92,13 @@ struct SetConnectionIntent: SetValueIntent, TunnelControlIntent {
     @Parameter(title: "已连接")
     var value: Bool
 
+    @Parameter(title: "连接标记", default: "") var displayedID: String
+
     init() {}
+    init(observation: TunnelObservation) { displayedID = observation.disconnectID ?? "" }
 
     func perform() async throws -> some IntentResult {
-        _ = try await runTunnelAction(value ? .connect : .disconnect)
+        _ = try await runTunnelAction(value ? .connect : .disconnect, displayedID: displayedID)
         return .result()
     }
 }

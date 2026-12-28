@@ -457,10 +457,12 @@ final class SourceEditTests: XCTestCase {
             let entry = TunnelEntry(date: now, before: before, after: after, sample: sample)
             XCTAssertEqual(entry.phase, phase)
             XCTAssertNil(entry.readout)
-            XCTAssertEqual(entry.phase?.widgetAction, phase.widgetAction)
+            XCTAssertEqual(entry.observation?.widgetAction, phase == .disconnected ? .connect : nil)
         }
         let replaced = TunnelObservation(phase: .connected, connectedSince: now.addingTimeInterval(-2))
-        XCTAssertNil(TunnelEntry(date: now, before: before, after: replaced, sample: sample).readout)
+        let changed = TunnelEntry(date: now, before: before, after: replaced, sample: sample)
+        XCTAssertNil(changed.readout)
+        XCTAssertEqual(changed.observation?.disconnectID, replaced.disconnectID)
         for start: Date? in [nil, now] {
             let current = TunnelObservation(phase: .connected, connectedSince: start)
             XCTAssertNil(TunnelEntry(date: now, before: current, after: current, sample: sample).readout)
@@ -480,11 +482,44 @@ final class SourceEditTests: XCTestCase {
         let missing = TunnelEntry(date: now, before: live, after: live, sample: nil)
         XCTAssertEqual(missing.phase, .connected)
         XCTAssertNil(missing.readout)
+        let id = try XCTUnwrap(live.disconnectID)
+        for entry in [expired, missing] {
+            XCTAssertEqual(entry.observation?.widgetAction, .disconnect(id))
+        }
     }
 
-    func testWidgetActionKeepsItsDirectionAndRejectsUnconfirmedReadback() throws {
-        let start = try XCTUnwrap(TunnelPhase(status: .disconnected).widgetAction)
-        let stop = try XCTUnwrap(TunnelPhase(status: .connected).widgetAction)
+    func testRenderedDisconnectCannotStopAReplacementOrAnUnidentifiedSession() throws {
+        let time = Date(timeIntervalSinceReferenceDate: 800_000_000.125)
+        for phase in [TunnelPhase.connected, .connecting, .reasserting] {
+            let original = TunnelObservation(phase: phase, connectedSince: time)
+            let replacement = TunnelObservation(phase: phase, connectedSince: time.addingTimeInterval(0.0001))
+            let unknown = TunnelObservation(phase: phase)
+            XCTAssertNil(unknown.widgetAction)
+            guard case .disconnect(let id) = original.widgetAction else { return XCTFail("Missing action for \(phase)") }
+            let intent = WidgetDisconnectIntent(displayedID: id)
+            try original.validateDisconnect(original, displayedID: intent.displayedID)
+            XCTAssertThrowsError(try replacement.validateDisconnect(replacement, displayedID: intent.displayedID))
+            XCTAssertThrowsError(try unknown.validateDisconnect(unknown, displayedID: ""))
+            if #available(iOS 18.0, *) {
+                let control = SetConnectionIntent(observation: original)
+                try original.validateDisconnect(original, displayedID: control.displayedID)
+                XCTAssertThrowsError(try replacement.validateDisconnect(replacement, displayedID: control.displayedID))
+            }
+        }
+        let live = TunnelObservation(phase: .connected, connectedSince: time)
+        let pending = TunnelObservation(phase: .reasserting, connectedSince: time)
+        let pendingID = try XCTUnwrap(pending.disconnectID)
+        let liveID = try XCTUnwrap(live.disconnectID)
+        XCTAssertThrowsError(try live.validateDisconnect(live, displayedID: pendingID))
+        let offline = TunnelObservation(phase: .disconnected)
+        try offline.validateDisconnect(offline)
+        XCTAssertThrowsError(try offline.validateDisconnect(live))
+        XCTAssertThrowsError(try offline.validateDisconnect(offline, displayedID: liveID))
+    }
+
+    func testWidgetActionKeepsItsDirectionAndRejectsUnconfirmedReadback() {
+        let start = TunnelAction.connect
+        let stop = TunnelAction.disconnect
         // A shortcut may have completed the action since the widget was rendered.
         XCTAssertTrue(start.matches(.connected))
         XCTAssertTrue(stop.matches(.disconnected))
@@ -494,13 +529,11 @@ final class SourceEditTests: XCTestCase {
         XCTAssertFalse(start.matches(.disconnecting))
         XCTAssertTrue(stop.matches(.disconnecting))
         for phase in [TunnelPhase.connecting, .reasserting] {
-            let cancel = try XCTUnwrap(phase.widgetAction)
-            XCTAssertTrue(cancel.matches(.disconnected))
-            XCTAssertFalse(cancel.matches(phase))
+            XCTAssertFalse(stop.matches(phase))
         }
-        XCTAssertNil(TunnelPhase.disconnecting.widgetAction)
+        XCTAssertNil(TunnelObservation(phase: .disconnecting).widgetAction)
         for phase in [TunnelPhase.notConfigured, .disabled, .unavailable, .invalid] {
-            XCTAssertNil(phase.widgetAction)
+            XCTAssertNil(TunnelObservation(phase: phase).widgetAction)
             XCTAssertFalse(start.matches(phase))
             XCTAssertFalse(stop.matches(phase))
         }
