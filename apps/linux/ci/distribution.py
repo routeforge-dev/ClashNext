@@ -4,7 +4,7 @@ from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 from PIL import Image
-from overview import verify_banks
+from overview import pixels, verify_banks
 import faulthandler
 import os
 import socket
@@ -100,6 +100,12 @@ def exercise_bars(window, out, theme, image):
     def selection(im):
         return Counter(im.crop((150, 485, 220, 538)).getdata())[signal] > 150
 
+    def selected_reading(im):
+        # Only the line below the axis, never the daily totals, bars or navigation.
+        box = (220, 496, im.width - 24, 532)
+        inks = ('954409', '006c71') if theme == 'light' else ('ffaa65', '56d5d8')
+        return selection(im) and all(pixels(im, box, color, 32) > 25 for color in inks)
+
     def click(x, y):
         subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1',
                         'mousemove', '--window', window, '125', '50'], check=True)
@@ -116,7 +122,7 @@ def exercise_bars(window, out, theme, image):
     hourly = columns(image)
     assert 15 < len(hourly) < 90, f'{theme}: missing two-colour hour or padded hours: {len(hourly)}'
     click(hourly[len(hourly) // 2], 415)
-    wait_for(selection, 'hour click did not display the reading').save(out / f'hour-selected-{theme}.png')
+    wait_for(selected_reading, 'hour click did not display both directions').save(out / f'hour-selected-{theme}.png')
     click(253, 281)
     week = wait_for(lambda im: len(columns(im)) > 450 and not selection(im), 'week did not clear hour')
     # In this clean history the only day is today. Focus its bar via the keyboard,
@@ -133,7 +139,7 @@ def exercise_bars(window, out, theme, image):
     else:
         raise AssertionError(f'{theme}: week bar not reachable by keyboard')
     subprocess.run(['xdotool', 'key', 'Return'], check=True)
-    wait_for(selection, 'Enter did not select a day').save(out / f'week-selected-{theme}.png')
+    wait_for(selected_reading, 'Enter did not show both day directions').save(out / f'week-selected-{theme}.png')
     click(180, 281)
     wait_for(lambda im: 15 < len(columns(im)) < 90 and not selection(im), 'stale day selection after returning')
     print(f'{theme}: traffic bars verified both directions, pointer, keyboard and range reset', flush=True)
