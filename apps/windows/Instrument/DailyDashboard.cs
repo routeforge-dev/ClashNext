@@ -22,7 +22,7 @@ public sealed partial class MainWindow
     }
 
     private sealed record Share(string Label, decimal Value, string Color, string? Via = null);
-    private sealed record DayReport(string Date, Volume Total, string Window, int FirstHour, int LastHour,
+    private sealed record DayReport(string Date, Volume Total, string Window, string Notice, int FirstHour, int LastHour,
         Dictionary<string, decimal> Exits, Share[] Policies, Share[] Nodes);
 
     private static string CountryCode(string? code) =>
@@ -49,16 +49,23 @@ public sealed partial class MainWindow
         return PolicyColors[slot];
     }
 
-    private static DayReport? SummarizeDay(JsonNode? day, JsonNode? sampled, DayReport? unchanged = null)
+    private static DayReport? SummarizeDay(JsonNode? day, JsonNode? sampled, bool? historyBound, DayReport? unchanged = null)
     {
         if (Volume.Read(day) is not Volume total || day?["routes"] is not JsonArray routes ||
             (string?)day["date"] is not string date || (long?)day["from_unix_ms"] is not long start || (long?)sampled is not long end)
             return null;
         var from = DateTimeOffset.FromUnixTimeMilliseconds(start).ToLocalTime();
         var until = DateTimeOffset.FromUnixTimeMilliseconds(end).ToLocalTime();
-        string scope = (bool?)day["persisted"] == false ? "仅本次连接 │ " : "";
-        string window = $"{scope}{date}　{from:HH:mm:ss}–{until:HH:mm:ss}";
-        if (unchanged != null) return unchanged with { Window = window, LastHour = until.Hour };
+        // A failed write can follow a successful restore. Only startup knows whether history was bound.
+        string notice = (bool?)day["persisted"] switch
+        {
+            false when historyBound == false => "今日流量仅计本次连接",
+            false => "最新流量未保存",
+            _ => ""
+        };
+        string window = $"{date}　{from:HH:mm:ss}–{until:HH:mm:ss}";
+        if (notice.Length > 0) window += " │ " + notice;
+        if (unchanged != null) return unchanged with { Window = window, Notice = notice, FirstHour = from.Hour, LastHour = until.Hour };
         var policies = new Dictionary<string, decimal>();
         var nodes = new Dictionary<string, decimal>();
         var exits = new Dictionary<string, decimal>();
@@ -79,7 +86,7 @@ public sealed partial class MainWindow
             countries[node] = countries.TryGetValue(node, out var earlier) && earlier != code ? "" : code;
         }
         static string PolicyName(string key) => key.Length == 0 ? "策略未记录" : Alias(key, "Group");
-        return new DayReport(date, total, window, from.Hour, until.Hour, exits,
+        return new DayReport(date, total, window, notice, from.Hour, until.Hour, exits,
             policies.OrderByDescending(p => p.Value).Select(p => new Share(PolicyName(p.Key), p.Value, PolicyColor(p.Key))).ToArray(),
             nodes.OrderByDescending(n => n.Value).Select(n => new Share(n.Key == "" ? "节点未确认" : Alias(n.Key, "Node"),
                 n.Value, n.Key == "DIRECT" ? "sand" : countries[n.Key], string.Join("、", via[n.Key].Select(PolicyName)))).ToArray());
@@ -94,9 +101,9 @@ public sealed partial class MainWindow
         // Keep a reference only to this snapshot (the private ring has already been detached).
         // Idle polling still advances the sampling window without rehashing names or rebuilding legends.
         bool same = daily != null && JsonNode.DeepEquals(renderedDay, raw);
-        int? previousHour = daily?.LastHour;
+        var previous = daily;
         renderedDay = raw;
-        daily = SummarizeDay(raw, sample?["sampled_unix_ms"], same ? daily : null);
+        daily = SummarizeDay(raw, sample?["sampled_unix_ms"], runtime.TrafficHistoryBound, same ? previous : null);
         SetReadout(TotalBytes, daily == null ? Unsampled : HumanBytes(daily.Total.Bytes));
         DailyDirections.Visibility = TrafficDirections.Visibility = Show(daily != null);
         DayUp.Text = TrafficUp.Text = daily == null ? "" : $"↑ 上传 {HumanBytes(daily.Total.Up)}";
@@ -104,9 +111,9 @@ public sealed partial class MainWindow
         PaintDial();
         DailyBasis.Text = PolicyBasis.Text = daily == null ? "今日流量未采样" :
             $"{daily.Window} │ 分母 {TotalBytes.Text} │ 按上传与下载字节计，含已结束的连接";
-        if (same && !themeChanged)
+        if (same && daily != null && !themeChanged)
         {
-            if (currentPage == "traffic" && previousHour != daily?.LastHour) PaintBars();
+            if (currentPage == "traffic" && (previous?.FirstHour != daily.FirstHour || previous?.LastHour != daily.LastHour)) PaintBars();
             return;
         }
         PaintDistribution(PolicyRing, PolicyLeaders, daily?.Policies ?? [], daily?.Total.Bytes ?? 0, true);
@@ -226,7 +233,8 @@ public sealed partial class MainWindow
         {
             selectedPeriod = null;
             PeriodBars.Children.Clear(); PeriodBars.ColumnDefinitions.Clear();
-            PeriodSummary.Text = PeriodDetail.Text = "";
+            PeriodSummary.Text = daily == null || !HasHistory ? "" : week ? "每日流量未采样" : "每小时流量未采样";
+            PeriodDetail.Text = "";
             return;
         }
         if (PeriodBars.Children.Count != rows.Count)
@@ -251,15 +259,17 @@ public sealed partial class MainWindow
         }
         decimal sum = 0, max = 0;
         var ink = (Brush)Palette["InkBrush"];
-        int peak = 0;
+        int peak = 0, observed = 0;
+        bool Covered(int hour) => week || (hour >= daily!.FirstHour && hour <= daily.LastHour);
         for (int i = 0; i < rows.Count; i++)
         {
-            if (Volume.Read(rows[i]) is not Volume value) continue;
+            if (Volume.Read(rows[i]) is not Volume value || (value.Bytes == 0 && !Covered(i))) continue;
+            observed++;
             sum += value.Bytes;
             if (value.Bytes > max) { max = value.Bytes; peak = i; }
         }
-        PeriodSummary.Text = week ? $"每天 │ 已记录 {rows.Count} 天，合计 {HumanBytes(sum)}" :
-            $"每小时 │ {(max == 0 ? "尚无流量" : $"最高 {peak} 时 {HumanBytes(max)}")} │ 虚线为未覆盖或未到时段";
+        PeriodSummary.Text = week ? $"每天 │ 已记录 {observed} 天，合计 {(observed == 0 ? Unsampled : HumanBytes(sum))}" :
+            $"每小时 │ {(observed == 0 ? Unsampled : max == 0 ? "尚无流量" : $"最高 {peak} 时 {HumanBytes(max)}")} │ 虚线为未覆盖或未到时段";
         int selected = selectedPeriod is int index && index < rows.Count ? index : week ? rows.Count - 1 : daily!.LastHour;
         for (int i = 0; i < rows.Count; i++)
         {
@@ -270,16 +280,16 @@ public sealed partial class MainWindow
             var outline = (Rectangle)grid.Children[1];
             var value = Volume.Read(rows[i]);
             string time = week ? (string)rows[i]!["date"]! : $"{i:00} 时";
-            bool future = !week && i > daily!.LastHour;
-            bool missing = !value.HasValue || (!week && i < daily!.FirstHour && value.Value.Bytes == 0);
-            bool blank = future || missing;
+            // A clock adjustment can put a measured bucket outside the current local range.
+            bool blank = !value.HasValue || (value.Value.Bytes == 0 && !Covered(i));
+            bool future = blank && !week && i > daily!.LastHour;
             fill.Height = blank || max == 0 ? 0 : (double)(118 * value!.Value.Bytes / max);
             fill.Background = ink;
             fill.Opacity = selected == i ? 1 : 0.42;
             outline.Stroke = HubFoot.BorderBrush;
             outline.Visibility = Show(blank);
             ((TextBlock)stack.Children[1]).Text = week ? time[5..] : i % 3 == 0 ? $"{i:00}" : "";
-            string detail = $"{time} │ " + (future ? "还没到" : missing ? Unsampled : $"{HumanBytes(value!.Value.Bytes)} │ {value.Value.Directions}");
+            string detail = $"{time} │ " + (future ? "还没到" : blank ? Unsampled : $"{HumanBytes(value!.Value.Bytes)} │ {value.Value.Directions}");
             ToolTipService.SetToolTip(button, detail);
             AutomationProperties.SetName(button, detail);
             if (selected == i) PeriodDetail.Text = detail;

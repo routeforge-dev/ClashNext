@@ -225,13 +225,19 @@ public sealed partial class TrayWindow : Window
 // and public navigation into the WinUI window; never mirror request details or raw names.
 public sealed partial class MainWindow
 {
+    private void PaintTrayTraffic()
+    {
+        string day = daily == null ? Unsampled : $"{TotalBytes.Text}\n{daily.Window}";
+        tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), day,
+            DayUp.Text, DayDown.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
+    }
+
     internal void PaintTray()
     {
         string integration = !hadRuntime && !guard.Active ? $"{TakeoverReading.Text}\n{Integration.Text}" : Integration.Text;
         string status = Notice.Text == "本地内核已退出。" && !hadRuntime ? Notice.Text + Status.Text : Status.Text;
         tray.Connection(CoreState.Text, ActiveProfile.Text, $"{identity}\n{status}", integration, Run.Content, Run.IsEnabled);
-        tray.Traffic(UpRate.Text, DownRate.Text, SeriesBrush("steel"), SeriesBrush("teal"), TotalBytes.Text,
-            DayUp.Text, DayDown.Text, daily != null && daily.Total.Bytes > 0 ? daily.Total.Up / daily.Total.Bytes : null);
+        PaintTrayTraffic();
         tray.Stat(0, "requests", "活动连接", HeroConnections.Text, DestinationInk("requests"));
         tray.Stat(1, "rules", "规则", HeroRules.Text, DestinationInk("rules"));
         tray.Stat(2, "dns", "今日 DNS", wingValues["dns"].Value.Text, DestinationInk("dns"));

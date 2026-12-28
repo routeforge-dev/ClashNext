@@ -419,17 +419,16 @@ public sealed partial class MainWindow : Window
         }
         finally { Paint(); }
     }
-    private void PaintListener(JsonObject reading) =>
-        Status.Text = $"监听中 / {runtime.Listener} / {DateTimeOffset.FromUnixTimeMilliseconds((long)reading["sampled_unix_ms"]!).ToLocalTime():HH:mm:ss}" +
-            ((bool?)reading["traffic"]?["daily"]?["persisted"] == true ? "" : " / 流量仅统计本次会话");
+    private void PaintListener(JsonObject reading)
+    {
+        string notice = daily?.Notice ?? "今日流量未采样";
+        string time = (long?)reading["sampled_unix_ms"] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("HH:mm:ss") : Unsampled;
+        Status.Text = $"监听中 / {runtime.Listener} / {time}" + (notice.Length == 0 ? "" : " / " + notice);
+    }
 
     private void Paint()
     {
         var s = sample;
-        if (s != null)
-            PaintListener(s);
-        else if (runtime.Running)
-            Status.Text = "快照不可用";
         HeroMode.Text = (string?)s?["mode"] switch { "rule" => "RULE", "global" => "GLOBAL", "direct" => "DIRECT", _ => "—" };
         SetReadout(HeroConnections, ReadingOf(s?["counts"]?["active_connections"]));
         SetReadout(HeroRules, ReadingOf(s?["rule_count"]));
@@ -446,7 +445,10 @@ public sealed partial class MainWindow : Window
         {
             Groups.ItemsSource = groups.Select(n => new Choice(n, Alias(n, "Group"))).ToArray(); Groups.SelectedIndex = groups.Length == 0 ? -1 : 0;
         }
-        MembersForGroup(false); PaintDashboard(); PaintControls();
+        MembersForGroup(false); PaintDashboard();
+        if (s != null) PaintListener(s);
+        else if (runtime.Running) Status.Text = "快照不可用";
+        PaintControls();
     }
     private void GroupChanged(object sender, SelectionChangedEventArgs e) { MembersForGroup(true); ResetInventory(); }
     private void MembersForGroup(bool reset)
