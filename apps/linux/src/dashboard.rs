@@ -1619,7 +1619,10 @@ impl Dashboard {
                 if entered { self.traffic_hover = Some(slot); }
                 else if self.traffic_hover == Some(slot) { self.traffic_hover = None; }
             }
-            Message::NodeFilter(filter) => self.node_filter = filter,
+            Message::NodeFilter(filter) => {
+                self.node_filter = filter;
+                return hub::inventory_top();
+            }
             Message::DiagnosticExport if self.page == Page::Diagnostics => return self.export_diagnostics(),
             Message::DiagnosticSaved(note) => self.diagnostic_note = note,
             Message::LiveSearch(value) => self.live_search = value,
@@ -1942,8 +1945,14 @@ impl Dashboard {
                 self.checking = false;
                 self.doctor = report;
             }
-            Message::Search(query) => self.search = query,
-            Message::Sort => self.sort = !self.sort,
+            Message::Search(query) => {
+                self.search = query;
+                if self.page == Page::Nodes { return hub::inventory_top(); }
+            }
+            Message::Sort => {
+                self.sort = !self.sort;
+                if self.page == Page::Nodes { return hub::inventory_top(); }
+            }
             Message::TemporaryMode(mode) => {
                 if self.can_save_mode() {
                     self.send_mode(ModeSwitch { target: mode, saved: false });
@@ -2957,7 +2966,7 @@ impl Dashboard {
         }
         let tools = measurements;
         let mut measurements = column![].spacing(8);
-        let query = self.search.to_lowercase();
+        let query = self.search.trim().to_lowercase();
         let mut nodes: Vec<_> = if let Some(g) = group {
             g.all.iter().map(|m| (m.as_str(), self.member_node(m))).collect()
         } else {
