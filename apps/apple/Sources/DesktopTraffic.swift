@@ -205,8 +205,8 @@ struct DesktopTraffic: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let metrics = DailyBreakdown(store.snapshot)
-        if let daily = store.snapshot?.traffic.daily {
-            DailyBars(daily: daily)
+        if let snapshot = store.snapshot, let daily = snapshot.traffic.daily {
+            DailyBars(daily: daily, window: DailyWindow(daily, through: snapshot.sampled_unix_ms))
             .onChange(of: metrics.policies.count, initial: true) { _, count in
                 #if DEBUG && os(macOS)
                 if count >= 7 && ProcessInfo.processInfo.environment["CN_LOOPBACK_PROFILE"] != nil {

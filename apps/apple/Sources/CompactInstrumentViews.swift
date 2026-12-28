@@ -235,8 +235,8 @@ struct MacRouteStatusMenu: View {
                             Text("↓ \(download)").foregroundStyle(palette.rateInk(upload: false)).accessibilityLabel("下载速率，\(download)")
                         }
                     }.font(InstrumentPalette.saira(14, width: 112)).monospacedDigit()
-                    if let daily = store.snapshot?.traffic.daily {
-                        let metrics = DailyBreakdown(store.snapshot)
+                    if let snapshot = store.snapshot, let daily = snapshot.traffic.daily {
+                        let metrics = DailyBreakdown(snapshot)
                         Button { showWindow(.traffic) } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 LabeledContent("今日流量") { Text(DailyBreakdown.amount(metrics.total)).instrumentReading(.caption) }
@@ -252,7 +252,8 @@ struct MacRouteStatusMenu: View {
                                         LabeledContent { Text(item.percent).instrumentReading(.caption) } label: { RoutingSwatch(name: item.id) }
                                     }
                                 }
-                                Text("上传 + 下载 │ " + routingDate(daily.from_unix_ms) + " 起").foregroundStyle(palette.inkSecondary)
+                                Text("上传 + 下载 │ " + DailyWindow(daily, through: snapshot.sampled_unix_ms).label)
+                                    .foregroundStyle(palette.inkSecondary).fixedSize(horizontal: false, vertical: true)
                             }.font(InstrumentType.text(.caption).monospacedDigit()).padding(8).background(palette.plane)
                         }.buttonStyle(.plain).privacySensitive().accessibilityIdentifier("menu-daily-traffic")
                     }
