@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import socket
 import struct
 import subprocess
@@ -405,6 +406,13 @@ def wait_screen(session, marker: str, cols: int = 120, rows: int = 36):
         time.sleep(0.05)
 
 
+def check_hourly_window(screen):
+    text = "\n".join("".join(screen.buffer[y][x].data for x in range(screen.columns))
+                     for y in range(screen.lines))
+    assert re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d–\d\d:\d\d:\d\d", text), text
+    assert re.search(r"00 [·▁▂▃▄▅▆▇█-]{24} 23", text), text
+
+
 # Expected text on paper, graphite and the xterm-256 cube, respectively.
 # Do not derive these from the application palette: this checks the rendered cells.
 LIGHT_INK = dict(policy="2256ae", requests="006c71", rules="954409", dns="9e2058",
@@ -589,7 +597,9 @@ rules:
                         cli.close()
                     traffic = spawn_pty([cn, "traffic", "--control", ctrl_addr], colors=colors)
                     try:
-                        screen = wait_screen(traffic, "今日流量")
+                        wait_screen(traffic, "今日流量")
+                        screen = wait_screen(traffic, "- 未采样 │ · 0 B")
+                        check_hourly_window(screen)
                         check_ink(screen, expected, {
                             "Upload Rate:": "rules", "Download Rate:": "requests",
                             "Total Uploaded:": "rules", "Total Downloaded:": "requests",
@@ -778,7 +788,9 @@ rules:
                             assert series_colors("█") == {"1a9a9f", "3e7bfa"}, screen.display
                             assert series_colors("▪") == series_colors("█"), screen.display
                     tui_sess.send(b"v")
-                    screen = wait_screen(tui_sess, "今日每小时 │ 上传+下载")
+                    wait_screen(tui_sess, "今日每小时 │ 上传+下载")
+                    screen = wait_screen(tui_sess, "- 未采样 │ · 0 B")
+                    check_hourly_window(screen)
                     check_ink(screen, "e5df19", {
                         "TRAFFIC 流量": "requests", "↑": "rules", "↓": "requests",
                         "上传+": "rules", "下载": "requests",
