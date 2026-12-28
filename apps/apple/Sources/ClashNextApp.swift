@@ -10,6 +10,15 @@ struct ClashNextApp: App {
     #if os(macOS)
     @AppStorage("client.menuRate") private var menuRate = false
 
+    // SwiftUI also uses this size when recreating a closed window at relaunch.
+    // The requested size is the content rect; reserve the system title bar.
+    private var workbenchSize: CGSize {
+        let preferred = CGSize(width: 1440, height: 990)
+        guard let frame = NSScreen.main?.visibleFrame else { return preferred }
+        let content = NSWindow.contentRect(forFrameRect: frame, styleMask: [.titled, .resizable, .closable, .miniaturizable])
+        return CGSize(width: min(preferred.width, content.width), height: min(preferred.height, content.height))
+    }
+
     private var menuStatus: String {
         let selected = "ClashNext / \(store.takeoverMethod.title) / \(store.connectionPhase.label)"
         // A shortcut can bring up the VPN independently of the selected local listener.
@@ -24,6 +33,9 @@ struct ClashNextApp: App {
     #endif
 
     var body: some Scene {
+        #if os(macOS)
+        let size = workbenchSize
+        #endif
         WindowGroup("ClashNext", id: "main") {
             ClashNextRootView(store: store)
                 .font(InstrumentType.text(.body))
@@ -31,7 +43,7 @@ struct ClashNextApp: App {
                 .preferredColorScheme(appearance.scheme)
         }
         #if os(macOS)
-        .defaultSize(width: 1440, height: 990)
+        .defaultSize(width: size.width, height: size.height)
         #endif
         // Aggregate all windows so an inactive secondary scene cannot cancel the foreground sync.
         .onChange(of: scenePhase, initial: true) { _, phase in
