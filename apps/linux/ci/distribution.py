@@ -50,7 +50,7 @@ def transfer(proxy, origin, number):
             assert stream.read(len(payload)) == payload
 
 
-def capture(window, out, theme, page, accept, y=None):
+def capture(window, out, theme, page, accept, y=None, *, ready=None):
     if y is not None:
         subprocess.run(['xdotool', 'mousemove', '--window', window, '55', str(y), 'click', '1',
                         'mousemove', '--window', window, '125', '50'], check=True)
@@ -66,13 +66,13 @@ def capture(window, out, theme, page, accept, y=None):
         pixels = [counts[color] for color in palette]
         signal = tuple(bytes.fromhex('e5df19' if theme == 'light' else 'd6d119'))
         selected = y is None or Counter(im.crop((8, y-10, 100, y+10)).getdata())[signal] > 300
-        if selected and accept(pixels):
+        if selected and accept(pixels) and (ready is None or ready(im)):
             if page == 'closed-exits':
                 verify_banks(im, theme == 'light', 424)
             print(f'{page} {theme}: series pixels {pixels}', flush=True)
             return im
         if time.monotonic() >= end:
-            raise AssertionError(f'{path.name}: missing data series {pixels}')
+            raise AssertionError(f'{path.name}: series {pixels}, rail selected={selected}, frame ready={ready is None or ready(im)}')
         if page == 'policy-wheel':
             # Scroll over the page gutter, not either independently scrolling panel.
             subprocess.run(['xdotool', 'mousemove', '--window', window, '125', '440', 'click', '5'], check=True)
@@ -218,20 +218,22 @@ def exercise(binary, out, theme):
             capture(window, out, theme, 'rule-distribution', lambda p: min(p) > 200, 269)
             # The two unambiguous claims get mint/violet strips, the relay
             # gets slate. All three must become slate on the measured map.
-            grid = capture(window, out, theme, 'node-grid', lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
-            def verify_tab(im, x):
+            def node_view(page, x, accept, rail=None):
+                # The view can switch before the pointer leaves its tab. Check
+                # data and the resting (not hover-tinted) plate in one frame.
                 signal = 'e5df19' if theme == 'light' else 'd6d119'
-                assert pixels(im, (x - 10, 89, x + 10, 136), signal) > 400, f'{theme}: missing selected plate at {x}'
+                im = capture(window, out, theme, page, accept, rail,
+                             ready=lambda frame: pixels(frame, (x - 10, 89, x + 10, 136), signal) > 400)
                 assert pixels(im, (x - 10, 90, x + 10, 113), '161616', 48) > 18, f'{theme}: missing node icon at {x}'
                 assert pixels(im, (x - 12, 115, x + 12, 133), '161616', 64) > 12, f'{theme}: missing node label at {x}'
-            verify_tab(grid, 216)
+            node_view('node-grid', 216, lambda p: min(p[4], p[5], p[7]) > 400 and p[2] < 100, 438)
             def select_view(x):
                 subprocess.run(['xdotool', 'mousemove', '--window', window, str(x), '105', 'click', '1',
                                 'mousemove', '--window', window, '125', '50'], check=True)
             select_view(280)
-            verify_tab(capture(window, out, theme, 'node-map', lambda p: p[7] > 1200 and max(p[:7]) < 100), 280)
+            node_view('node-map', 280, lambda p: p[7] > 1200 and max(p[:7]) < 100)
             select_view(164)
-            verify_tab(capture(window, out, theme, 'node-list', lambda p: min(p[4], p[5]) > 1000), 164)
+            node_view('node-list', 164, lambda p: min(p[4], p[5]) > 1000)
             # Tab into the unselected grid and activate it without moving the pointer.
             ink = '1e2027' if theme == 'light' else 'ecedef'
             focus = out / f'node-view-focus-{theme}.png'
@@ -245,7 +247,7 @@ def exercise(binary, out, theme):
             else:
                 raise AssertionError(f'{theme}: node grid keyboard focus not visible')
             subprocess.run(['xdotool', 'key', 'Return'], check=True)
-            verify_tab(capture(window, out, theme, 'node-grid-return', lambda p: 400 < min(p[4], p[5], p[7]) < 1000), 216)
+            node_view('node-grid-return', 216, lambda p: 400 < min(p[4], p[5], p[7]) < 1000)
             print(f'{theme}: node grid, map and list switched with intact icons, labels and keyboard return', flush=True)
         finally:
             app.terminate()
