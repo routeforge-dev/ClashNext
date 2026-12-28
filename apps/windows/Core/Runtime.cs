@@ -24,6 +24,7 @@ public sealed class Runtime : IDisposable
     public IPEndPoint? DnsListener { get; private set; }
     public bool PersistMode { get; init; }
     public string? TrafficHistoryRoot { get; init; }
+    public bool? TrafficHistoryBound { get; private set; }
     public sealed record SelectionScope(string Id, string StateDirectory);
     public readonly record struct RewriteCounts(uint MapLocal, uint Url, uint Header, uint Body)
     {
@@ -230,7 +231,8 @@ public sealed class Runtime : IDisposable
                 start.ArgumentList.Add("--windows-tun-egress");
                 start.ArgumentList.Add(routes.Egress.ToString());
             }
-            if (TrafficHistoryRoot != null && HistoryDirectory(TrafficHistoryRoot) is { } history)
+            var history = TrafficHistoryRoot == null ? null : HistoryDirectory(TrafficHistoryRoot);
+            if (history != null)
             {
                 start.ArgumentList.Add("--traffic-history-dir");
                 start.ArgumentList.Add(history);
@@ -263,6 +265,7 @@ public sealed class Runtime : IDisposable
             var ready = JsonNode.Parse(line) ?? throw new InvalidDataException();
             if (!tun) _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             Listener = Endpoint(ready["listening"]);
+            TrafficHistoryBound = history == null ? false : (bool?)ready["traffic_history_bound"];
             if (expectedPort is > 0 && IPEndPoint.Parse(Listener).Port != expectedPort)
                 throw new InvalidDataException();
             if (enableDns && !tun)
@@ -532,5 +535,6 @@ public sealed class Runtime : IDisposable
         machineOwner?.Dispose(); machineOwner = null;
         Listener = null;
         DnsListener = null;
+        TrafficHistoryBound = null;
     }
 }

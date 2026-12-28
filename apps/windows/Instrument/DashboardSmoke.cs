@@ -292,6 +292,7 @@ public sealed partial class MainWindow
         if (!PeriodDetail.Text.Contains(daily.Date) || !PeriodDetail.Text.Contains(TotalBytes.Text))
             throw new InvalidDataException("Date and daily total disagree");
         await ActivateReading(TodayRange);
+        ExerciseDailyCoverage(theme);
         await ActivateReading(destinations["dns"]);
         if (DnsMatrix.Visibility != Visibility.Visible || DnsLegend.Children.Count == 0 ||
             !DnsBasis.Text.Contains("分母") || !CacheHit.Text.Contains("缓存命中"))
@@ -299,6 +300,73 @@ public sealed partial class MainWindow
         await Capture(Surface, "dns", theme, commit, output);
         await ExerciseRuleDrill(false);
         await ActivateReading(destinations["overview"]);
+    }
+
+    private void ExerciseDailyCoverage(string theme)
+    {
+        // Detached samples only, after the live capture. Never publish these as runtime readings.
+        var live = sample ?? throw new InvalidDataException("Missing live traffic");
+        if (runtime.TrafficHistoryBound != true) throw new InvalidDataException("Expected a bound history store");
+        var trayDay = (TextBlock)tray.Root.FindName("DayReading");
+        static long At(int hour) => new DateTimeOffset(new DateTime(2026, 1, 4, hour, 0, 0, DateTimeKind.Local)).ToUnixTimeMilliseconds();
+        static JsonObject Amount(ulong bytes) => new() { ["uploaded"] = bytes, ["downloaded"] = 0UL };
+        string Hour(int i) => AutomationProperties.GetName(PeriodBars.Children[i]);
+        void Render(JsonObject reading)
+        {
+            sample = reading;
+            PaintDaily();
+            PaintListener(reading);
+            PaintTrayTraffic();
+        }
+        var hours = new JsonArray();
+        for (int i = 0; i < 24; i++) hours.Add(i == 10 ? null : Amount(i == 7 ? 3UL : i == 13 ? 8UL : 0UL));
+        var day = Amount(11);
+        day["routes"] = new JsonArray(Amount(11));
+        day["hourly"] = hours;
+        day["date"] = "2026-01-04";
+        day["from_unix_ms"] = At(8);
+        day["persisted"] = true;
+        var reading = new JsonObject { ["traffic"] = new JsonObject { ["daily"] = day }, ["sampled_unix_ms"] = At(12),
+            ["capabilities"] = new JsonObject { ["traffic_history"] = true } };
+        try
+        {
+            Render(reading);
+            if (!Hour(7).Contains("3 B") || !Hour(8).Contains("0 B") || !Hour(10).Contains(Unsampled) ||
+                !Hour(13).Contains("8 B") || !Hour(14).Contains("还没到") || !PeriodSummary.Text.Contains("13 时 8 B"))
+                throw new InvalidDataException("Hourly traffic confused missing, zero and measured hours after a clock change");
+            day["persisted"] = false;
+            Render(reading);
+            foreach (var text in new[] { Status.Text, trayDay.Text, DailyBasis.Text, PolicyBasis.Text, ExitBasis.Text })
+                if (!text.Contains("最新流量未保存") || text.Contains("仅本次") || text.Contains("仅计本次"))
+                    throw new InvalidDataException("A failed save hid the restored daily coverage");
+            day["from_unix_ms"] = At(9);
+            Render(reading);
+            if (!Hour(8).Contains(Unsampled) || !trayDay.Text.Contains("09:00:00–12:00:00") ||
+                !DailyBasis.Text.Contains("2026-01-04　09:00:00–12:00:00") || TotalBytes.Text != "11 B")
+                throw new InvalidDataException("Same-day refresh kept an old start time or changed the recorded total");
+            day["persisted"] = true;
+            Render(reading);
+            if (Status.Text.Contains("未保存") || DailyBasis.Text.Contains("未保存") || trayDay.Text.Contains("未保存"))
+                throw new InvalidDataException("Saving recovered but the warning stayed visible");
+            var zero = Amount(0);
+            zero["routes"] = new JsonArray();
+            zero["hourly"] = new JsonArray(new JsonNode?[24]);
+            zero["date"] = "2026-01-04";
+            zero["from_unix_ms"] = At(9);
+            zero["persisted"] = true;
+            reading["traffic"]!["daily"] = zero;
+            Render(reading);
+            if (TotalBytes.Text != "0 B" || !trayDay.Text.Contains("0 B") || !PeriodSummary.Text.Contains(Unsampled) ||
+                !PeriodDetail.Text.Contains(Unsampled) || DailyDirections.Visibility != Visibility.Visible)
+                throw new InvalidDataException("Observed daily zero and absent hourly readings must remain distinct");
+            reading.Remove("sampled_unix_ms");
+            Render(reading);
+            if (TotalBytes.Text != Unsampled || !Status.Text.Contains(Unsampled) || !trayDay.Text.Contains(Unsampled) ||
+                PeriodBars.Children.Count != 0 || DailyDirections.Visibility != Visibility.Collapsed)
+                throw new InvalidDataException("Missing sample time left stale coverage or a fabricated zero");
+        }
+        finally { Render(live); }
+        Console.WriteLine($"daily-coverage/{theme}: restored range, save failure and recovery, missing readings and clock changes passed");
     }
 
     private static void ExerciseExitBoundaries()
@@ -406,8 +474,11 @@ public sealed partial class MainWindow
              {"policy":"private/one","node":"日本 secret","country_code":null,"uploaded":0,"downloaded":35},
              {"policy":"private/two","node":"DIRECT","uploaded":0,"downloaded":35}]}
             """)!;
-        var report = SummarizeDay(input, input["from_unix_ms"]);
-        if (SummarizeDay(null, null) != null || report == null || report.Exits["SG"] != 30 || report.Exits[""] != 70 ||
+        input["persisted"] = false;
+        var report = SummarizeDay(input, input["from_unix_ms"], null);
+        if (report?.Notice != "最新流量未保存" || SummarizeDay(input, input["from_unix_ms"], false)?.Notice != "今日流量仅计本次连接")
+            throw new InvalidDataException("Only confirmed unbound history may narrow the daily scope to one session");
+        if (SummarizeDay(null, null, null) != null || report == null || report.Exits["SG"] != 30 || report.Exits[""] != 70 ||
             report.Nodes[0].Value != 65 || report.Nodes[0].Label.Contains("secret") || report.Policies[0].Label.Contains("private"))
             throw new InvalidDataException("Claimed geography or raw aliases entered daily attribution");
         var counts = DnsCounts(JsonNode.Parse("""{"direct":{"local":2,"cache":0},"proxy":{"cache":5,"blocked":1}}""")!.AsObject());
