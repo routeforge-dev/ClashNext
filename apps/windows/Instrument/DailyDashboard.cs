@@ -190,8 +190,8 @@ public sealed partial class MainWindow
             var title = (TextBlock)body.Children[0];
             var amount = (TextBlock)body.Children[1];
             title.Foreground = amount.Foreground = today ? QuickState.Foreground : (Brush)Palette["InkBrush"];
-            title.FontFamily = (FontFamily)Application.Current.Resources[today ? "ContentControlThemeFontFamily" : "HubFont"];
-            title.Text = today ? "今日" : date[5..];
+            title.FontFamily = (FontFamily)Application.Current.Resources["HubFont"];
+            title.Text = date[5..];
             SetReadout(amount, Volume.Read(days[i]) is Volume value ? HumanBytes(value.Bytes) : Unsampled);
             AutomationProperties.SetName(card, $"{date}，{amount.Text}");
         }
@@ -241,6 +241,16 @@ public sealed partial class MainWindow
             Grid.SetColumn((FrameworkElement)grid.Children[i], i % columns);
             Grid.SetRow((FrameworkElement)grid.Children[i], i / columns);
         }
+    }
+
+    private void ArrangeDailyTotals(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width == e.PreviousSize.Width) return;
+        bool narrow = e.NewSize.Width < 580;
+        DirectionTrack.Width = narrow ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(TrafficDirections, narrow ? 1 : 0);
+        Grid.SetColumn(TrafficDirections, narrow ? 0 : 2);
+        Grid.SetColumnSpan(TrafficDirections, narrow ? 3 : 1);
     }
 
     private void ResizeDates(object sender, SizeChangedEventArgs e)

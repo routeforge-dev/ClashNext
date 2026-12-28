@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 
 namespace ClashNext.Instrument;
@@ -343,7 +344,9 @@ public sealed partial class MainWindow
         PageHeading.Visibility = Show(currentPage != "overview");
         ArrangePageInsets(Surface.ActualWidth - RailTrack.ActualWidth);
         Heading.Text = page.Title;
-        PageLabel.Text = "// " + page.English;
+        Heading.FontFamily = (FontFamily)Application.Current.Resources[page.Title == page.English ? "HubFont" : "ContentControlThemeFontFamily"];
+        PageLabel.Text = page.English == page.Title ? "" : page.English;
+        PageLabel.Visibility = Show(PageLabel.Text.Length != 0);
         Heading.Foreground = PageLabel.Foreground = DestinationInk(currentPage);
         if (currentPage is not ("settings" or "mitm")) ResetCertificateReview();
         if (currentPage is "policies" or "settings") ReopenDns();
