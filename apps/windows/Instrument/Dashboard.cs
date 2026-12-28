@@ -33,7 +33,7 @@ public sealed partial class MainWindow
         ArrangeNavigation(rail);
         ArrangePageInsets(content);
         bool stack = content < 900;
-        QuickModeCaption.Visibility = ToolsCaption.Visibility = ThemeCaption.Visibility = Show(content > 1150);
+        QuickModeCaption.Visibility = ToolsCaption.Visibility = ThemeCaption.Visibility = Show(content > 1100);
         Grid.SetColumnSpan(ActionViewport, stack ? 2 : 1);
         Grid.SetColumn(QuickReadings, stack ? 0 : 1);
         Grid.SetColumnSpan(QuickReadings, stack ? 2 : 1);
