@@ -507,7 +507,7 @@ public sealed partial class MainWindow
             if (!tray.AppWindow.IsVisible || runtime.SessionId != session || (string?)sample?["mode"] != mode ||
                 AutomationProperties.GetItemStatus(button) != "当前模式" || reading.Text != ModeReading.Text ||
                 HeroMode.Text != mode.ToUpperInvariant() || dns.Mode != "direct" || SelectedMode != mode ||
-                reading.Text != $"运行 / {label} │ 已保存 / 直连" || !QuickState.Text.Contains(reading.Text) ||
+                reading.Text != $"运行 / {label} │ 已保存 / 直连" || QuickState.Text != reading.Text ||
                 (string)button.Content != $"✓ {label}" || !((TextBlock)tray.Root.FindName("ModeFeedback")).Text.Contains($"已临时切换 / {label}"))
                 throw new InvalidDataException($"Tray, dashboard and runtime disagree after temporary switch to {mode}");
         }
@@ -540,8 +540,8 @@ public sealed partial class MainWindow
                 .Single(b => AutomationProperties.GetAutomationId(b) == "tray-overview");
             await ActivateReading(overview);
             if (tray.AppWindow.IsVisible || !AppWindow.IsVisible || currentPage != "overview" || !Run.IsEnabled ||
-                CoreState.Text != phase || QuickState.Text != $"{phase} │ {ModeReading.Text}")
-                throw new InvalidDataException("Tray did not return to the live overview");
+                CoreState.Text != phase || QuickScope.Text != phase || QuickState.Text != mode.Text)
+                throw new InvalidDataException($"Tray return mismatch: page={currentPage}, phase={CoreState.Text}, dock={QuickScope.Text} / {QuickState.Text}, tray={mode.Text}");
         }
 
         async Task CheckLive(ulong session, string endpoint, string expectedMode)
