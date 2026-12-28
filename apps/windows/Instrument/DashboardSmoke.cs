@@ -47,6 +47,11 @@ public sealed partial class MainWindow
         ScrollTo(control);
         await Task.Yield();
         Surface.UpdateLayout();
+        await InvokeReading(control);
+    }
+
+    private async Task InvokeReading(Control control)
+    {
         if (!control.IsLoaded || !control.IsEnabled || control.ActualWidth <= 0 || control.ActualHeight <= 0)
             throw new InvalidDataException($"Unavailable {currentPage} control {control.Name}: loaded={control.IsLoaded}, enabled={control.IsEnabled}, {control.ActualWidth}×{control.ActualHeight}");
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -216,18 +221,24 @@ public sealed partial class MainWindow
                 searchTop < 0 || Search.ActualHeight <= 0 || searchTop + Search.ActualHeight > Scroller.ActualHeight ||
                 (map ? MapViewTab : GridViewTab).IsChecked != true || inventoryKey != (string)next.Tag)
                 throw new InvalidDataException($"Tray navigation clipped the node controls or lost selection: heading={top}, search={searchTop}, scroll={Scroller.VerticalOffset}");
-            Console.WriteLine($"tray-heading/{theme}: both node heading lines visible after tray navigation, search={searchTop}, scroll={Scroller.VerticalOffset}");
+            Console.WriteLine($"tray-heading/{theme}: both node heading labels visible after tray navigation, search={searchTop}, scroll={Scroller.VerticalOffset}");
         }
     }
 
     private bool PageHeadingVisible(RenderTargetBitmap frame, byte[] pixels)
     {
-        // Check both lines in the exact saved BGRA frame. Rendering the text
+        // Check both labels in the exact saved BGRA frame. Rendering the text
         // blocks separately would miss clipping caused by the parent viewport.
         if (Scroller.VerticalOffset > 0.5) return false;
         var ink = (SolidColorBrush)DestinationInk(currentPage);
-        return PaintedRows(Surface, PageLabel, ink, PageLabel.FontSize * .45, frame, pixels) &&
-               PaintedRows(Surface, Heading, ink, Heading.FontSize * .45, frame, pixels);
+        if (Heading.IsTextTrimmed || !PaintedRows(Surface, Heading, ink, Heading.FontSize * .45, frame, pixels)) return false;
+        var page = Pages.Single(p => p.Id == currentPage);
+        if (page.Title == page.English) return PageLabel.Visibility == Visibility.Collapsed;
+        var title = Heading.TransformToVisual(PageHeading).TransformPoint(default);
+        var english = PageLabel.TransformToVisual(PageHeading).TransformPoint(default);
+        return !PageLabel.IsTextTrimmed && PageLabel.Text == page.English && english.X >= title.X + Heading.ActualWidth &&
+               english.Y >= title.Y && english.Y + PageLabel.ActualHeight <= title.Y + Heading.ActualHeight + .5 &&
+               PaintedRows(Surface, PageLabel, ink, PageLabel.FontSize * .45, frame, pixels);
     }
 
     private static bool PaintedRows(FrameworkElement root, FrameworkElement item, Brush brush, double minHeight,
@@ -312,27 +323,54 @@ public sealed partial class MainWindow
         }
         await Capture(Surface, "traffic", theme, commit, output, ready: AtTop);
         Console.WriteLine($"traffic-origin/{theme}: date strip and full hourly chart visible at scroll={Scroller.VerticalOffset}");
-        await ActivateReading(WeekRange);
+        // Both targets are already on screen. The generic navigation helper
+        // aligns its target to the top, which is not part of a range change.
+        async Task PickVisible(Control control)
+        {
+            await WaitForLayout(control);
+            double y = control.TransformToVisual(Scroller).TransformPoint(default).Y;
+            if (y < 0 || y + control.ActualHeight > Scroller.ViewportHeight + .5 || !control.Focus(FocusState.Keyboard))
+                throw new InvalidDataException("The range or recorded date is outside the keyboard viewport");
+            await InvokeReading(control);
+        }
+        await PickVisible(WeekRange);
         if (PeriodBars.Children.Count != DateStrip.Children.Count || !PeriodSummary.Text.Contains("合计"))
             throw new InvalidDataException("Week added unobserved dates or omitted the total");
-        await ActivateReading((Button)PeriodBars.Children[PeriodBars.Children.Count - 1]);
+        var dayBar = (Button)PeriodBars.Children[PeriodBars.Children.Count - 1];
+        await PickVisible(dayBar);
         if (!PeriodAmount.Text.Contains(daily.Date) || !PeriodAmount.Text.Contains(TotalBytes.Text) ||
             PeriodUp.Text.TrimStart(' ', '│') != TrafficUp.Text || PeriodDown.Text.TrimStart() != TrafficDown.Text)
             throw new InvalidDataException("Date, daily total or transfer directions disagree");
         AssertInk(PeriodUp.Foreground, TrafficUp.Foreground, "selected upload");
         AssertInk(PeriodDown.Foreground, TrafficDown.Foreground, "selected download");
-        var dayBar = (Button)PeriodBars.Children[PeriodBars.Children.Count - 1];
         double pitch = (PeriodBars.ActualWidth + PeriodBars.ColumnSpacing) / 7;
         if (Math.Abs(dayBar.ActualWidth + PeriodBars.ColumnSpacing - pitch) > 1 ||
             AutomationProperties.GetItemStatus(dayBar) != "当前查看")
             throw new InvalidDataException("A sparse week stretched the selected day or lost its reading");
         var plot = (Grid)((StackPanel)dayBar.Content).Children[0];
-        Scroller.ChangeView(null, 0, null, true);
         await Capture(Surface, "traffic-week", theme, commit, output, ready: (frame, pixels) => AtTop(frame, pixels) &&
+            dayBar.FocusState != FocusState.Unfocused &&
             PaintedRows(Surface, plot, SeriesBrush("teal"), 1, frame, pixels) &&
             PaintedRows(Surface, plot, SeriesBrush("steel"), 1, frame, pixels));
         Console.WriteLine($"traffic-week/{theme}: {PeriodBars.Children.Count} recorded days, day={dayBar.ActualWidth}, plot={PeriodBars.ActualWidth}");
-        await ActivateReading(TodayRange);
+        await PickVisible(TodayRange);
+        if (PeriodBars.Children.Count != 24 || Scroller.VerticalOffset > .5 || !PeriodSummary.Text.StartsWith("每小时"))
+            throw new InvalidDataException("Returning from the recorded day lost the hourly chart origin");
+        var trafficSize = AppWindow.Size;
+        await ResizeCaptureWindow(500, 820);
+        bool NarrowTotals(RenderTargetBitmap frame, byte[] pixels)
+        {
+            var start = TrafficDirections.TransformToVisual(Scroller).TransformPoint(default);
+            double split = FlowBar.TransformToVisual(Scroller).TransformPoint(default).Y + FlowBar.ActualHeight;
+            return PageHeadingVisible(frame, pixels) && Grid.GetRow(TrafficDirections) == 1 && start.Y >= split &&
+                !TrafficDirections.IsTextTrimmed && start.X >= 0 && start.X + TrafficDirections.ActualWidth <= Scroller.ViewportWidth + .5 &&
+                PaintedRows(Surface, TrafficDirections, TrafficUp.Foreground, 4, frame, pixels) &&
+                PaintedRows(Surface, TrafficDirections, TrafficDown.Foreground, 4, frame, pixels);
+        }
+        await Capture(Surface, "traffic-compact", theme, commit, output, ready: NarrowTotals);
+        await ResizeCaptureWindow(trafficSize.Width, trafficSize.Height);
+        if (Grid.GetRow(TrafficDirections) != 0 || FlowBar.ActualWidth < 100)
+            throw new InvalidDataException("Daily readings did not return to one line after resize");
         await ExerciseDailyCoverage(theme);
         await ActivateReading(destinations["dns"]);
         if (DnsMatrix.Visibility != Visibility.Visible || DnsLegend.Children.Count == 0 ||
@@ -970,8 +1008,11 @@ public sealed partial class MainWindow
             await Task.Yield();
             Surface.UpdateLayout();
             var item = destinations[id];
+            var page = Pages.Single(p => p.Id == id);
             if (currentPage != id || item.IsChecked != true || PageHeading.Visibility != Visibility.Visible ||
-                Heading.ActualWidth == 0 || PageLabel.ActualWidth == 0)
+                Heading.ActualWidth == 0 || Heading.Text != page.Title ||
+                (page.Title == page.English ? PageLabel.Visibility != Visibility.Collapsed :
+                    PageLabel.Visibility != Visibility.Visible || PageLabel.ActualWidth == 0 || PageLabel.Text != page.English))
                 throw new InvalidDataException($"Unconfigured destination unavailable: {id}");
             var row = (StackPanel)item.Content;
             AssertGlyph(row.Children[0], (TextBlock)row.Children[1], (Brush)Palette["OnAccentBrush"]);
