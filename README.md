@@ -5,24 +5,91 @@ English · [简体中文](README.zh-CN.md) · [Roadmap](docs/ROADMAP.md) · [Tar
 [![Rust CI on main](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/cn-ir.yml)
 [![Apple CI on main](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml/badge.svg?branch=main)](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml)
 
-ClashNext is a Rust routing project with native Apple and Android clients. Today you can inspect and convert static Clash/Surge/Sing-box profiles, compile and memory-map `CNRB` v1 binary rule indexes, explain routes, run a split DNS resolver (including `tls://` DNS-over-TLS), synchronize zero-knowledge `CNS1` encrypted vaults, and relay matched TCP/UDP sessions over a loopback Mixed (`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + plain HTTP) listener through `SOCKS5` (TCP/UDP), `HTTP(S) CONNECT`, `Trojan` (TCP/UDP over TLS or WSS), `Shadowsocks AEAD` (TCP/UDP, `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), and `VLESS` (TCP/TLS/WS/HTTPUpgrade) outbounds with `dialer-proxy` (`detour`) multi-hop chaining, `Select` / `Fallback` / `UrlTest` policy groups, Fake-IP domain recovery, live telemetry, atomic hot-reload, and a loopback Clash-compatible HTTP REST controller. The Apple hosts run a loopback Mixed listener and embed a packet tunnel that feeds IPv4 and IPv6 traffic to `UserspaceTunEngine`. **Forwarding through the signed system VPN has not been verified on a Mac or iPhone.** Importing a node for an unimplemented protocol or transport is not evidence that it can carry traffic.
+ClashNext shares a Rust routing core across native macOS, Windows, Linux, iOS, Android and HarmonyOS NEXT clients. Today you can inspect and convert static Clash/Surge/Sing-box profiles, compile and memory-map `CNRB` v1 binary rule indexes, explain routes, run a split DNS resolver (including `tls://` DNS-over-TLS), synchronize zero-knowledge `CNS1` encrypted vaults, and relay matched TCP/UDP sessions over a loopback Mixed (`SOCKS5` + `SOCKS5 UDP ASSOCIATE` + `HTTP CONNECT` + plain HTTP) listener through `SOCKS5` (TCP/UDP), `HTTP(S) CONNECT`, `Trojan` (TCP/UDP over TLS or WSS), `Shadowsocks AEAD` (TCP/UDP, `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), and `VLESS` (TCP/TLS/WS/HTTPUpgrade) outbounds with `dialer-proxy` (`detour`) multi-hop chaining, `Select` / `Fallback` / `UrlTest` policy groups, Fake-IP domain recovery, live telemetry, atomic hot-reload, and a loopback Clash-compatible HTTP REST controller. The Apple hosts run a loopback Mixed listener and embed a packet tunnel that feeds IPv4 and IPv6 traffic to `UserspaceTunEngine`. **Forwarding through the signed system VPN has not been verified on a Mac or iPhone.** Importing a node for an unimplemented protocol or transport is not evidence that it can carry traffic.
 
-## Endfield v4 · Desktop clients
+## Endfield v6 · Native clients
 
-[![macOS overview](docs/screenshots/native-macos.png)](docs/screenshots/native-macos.png)
+These are running applications on GitHub Actions desktops, simulators and an Android emulator. Traffic comes from local test connections. **未采样** means no measurement; **出口未确认** means the exit region is unknown. Select an image for the full PNG.
+
+### Desktop
+
+<table>
+  <tr>
+    <td width="50%" align="center"><b>macOS · Overview</b><br><a href="docs/screenshots/native-macos.png"><img src="docs/screenshots/native-macos.png" alt="macOS overview with connection controls and live rates" width="100%"></a></td>
+    <td width="50%" align="center"><b>Windows · Overview</b><br><a href="docs/screenshots/native-windows.png"><img src="docs/screenshots/native-windows.png" alt="WinUI dashboard in dark mode with the exit dial and routing controls" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Linux · Overview</b><br><a href="docs/screenshots/native-linux.png"><img src="docs/screenshots/native-linux.png" alt="Linux overview after eight loopback transfers, with no verified exit region" width="100%"></a></td>
+    <td align="center"><b>Linux · Rule hits</b><br><a href="docs/screenshots/native-linux-rules.png"><img src="docs/screenshots/native-linux-rules.png" alt="Rule hits by policy in the native Linux client" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>macOS · Traffic</b><br><a href="docs/screenshots/native-macos-traffic.png"><img src="docs/screenshots/native-macos-traffic.png" alt="Measured uploads and downloads over the current day on macOS" width="100%"></a></td>
+    <td align="center"><b>Linux · Selected hour</b><br><a href="docs/screenshots/native-linux-traffic.png"><img src="docs/screenshots/native-linux-traffic.png" alt="Linux traffic chart with a selected hour, its total and both transfer directions" width="100%"></a></td>
+  </tr>
+</table>
+
+### Phones and tablets
+
+<table>
+  <tr>
+    <td width="27%" align="center"><b>iPhone</b><br><a href="docs/screenshots/native-ios.png"><img src="docs/screenshots/native-ios.png" alt="iPhone showing traffic by policy and the selected route" width="100%"></a></td>
+    <td width="33%" align="center"><b>Android</b><br><a href="docs/screenshots/native-android.png"><img src="docs/screenshots/native-android.png" alt="Android VPN session with live counters and the current policy" width="100%"></a></td>
+    <td width="40%" align="center"><b>iPad</b><br><a href="docs/screenshots/native-ipad.png"><img src="docs/screenshots/native-ipad.png" alt="iPad overview showing policy traffic, shortcuts and routing mode" width="100%"></a></td>
+  </tr>
+</table>
+
+### Terminal
+
+<table>
+  <tr>
+    <td width="50%" align="center"><b>CLI · <code>cn status</code></b><br><a href="docs/screenshots/cli-status.png"><img src="docs/screenshots/cli-status.png" alt="Listener scope, routing mode and measured traffic" width="100%"></a></td>
+    <td width="50%" align="center"><b>CUI · <code>cn cui</code></b><br><a href="docs/screenshots/cui-nodes.png"><img src="docs/screenshots/cui-nodes.png" alt="Policy group selector with the active member and latency readings" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>TUI · <code>cn tui</code></b><br><a href="docs/screenshots/tui-home.png"><img src="docs/screenshots/tui-home.png" alt="Live connections, daily bytes by policy and exit verification" width="100%"></a></td>
+    <td align="center"><b>TUI · Route inspector</b><br><a href="docs/screenshots/tui-route.png"><img src="docs/screenshots/tui-route.png" alt="The connection list and inspector show the same route from policy to node" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>TUI · Hourly traffic (<kbd>v</kbd>)</b><br><a href="docs/screenshots/tui-hours.png"><img src="docs/screenshots/tui-hours.png" alt="Hourly bytes with separate marks for zero traffic and unobserved hours" width="100%"></a></td>
+    <td align="center"><b>TUI · Last 7 days (<kbd>w</kbd>)</b><br><a href="docs/screenshots/tui-week.png"><img src="docs/screenshots/tui-week.png" alt="The seven-day view totals only the days with recorded traffic" width="100%"></a></td>
+  </tr>
+</table>
 
 <details>
-<summary>macOS local script settings (experimental build)</summary>
+<summary>Menu bar, trays, home screen, Quick Settings and VPN notification</summary>
 
-[![macOS local script settings (experimental build)](docs/screenshots/native-macos-script-settings.png)](docs/screenshots/native-macos-script-settings.png)
+| macOS · Menu bar | Windows · Tray | Linux · LXQt |
+|:---:|:---:|:---:|
+| [![Menu bar with live routing mode](docs/screenshots/macos-menu.png)](docs/screenshots/macos-menu.png) | [![WinUI quick controls with rates and connection switch](docs/screenshots/windows-tray.png)](docs/screenshots/windows-tray.png) | [![Linux tray with takeover and routing controls](docs/screenshots/linux-tray.png)](docs/screenshots/linux-tray.png) |
 
-Runs only while the settings page is active. This GitHub Actions capture does not imply that release builds enable the feature or that notification display has been verified on a physical device. [CI](https://github.com/routeforge-dev/ClashNext/actions/runs/49605644945)
+| iPhone · Home Screen widget | iPhone · After tapping the widget |
+|:---:|:---:|
+| [![Without VPN authorization the widget offers only Open App](docs/screenshots/ios-widget.png)](docs/screenshots/ios-widget.png) | [![A cold launch from the widget leaves the app disconnected with no traffic samples](docs/screenshots/ios-widget-home.png)](docs/screenshots/ios-widget-home.png) |
+
+On the [iPhone simulator](https://github.com/routeforge-dev/ClashNext/actions/runs/52219502788), a long press on the app icon added the small widget. Without VPN authorization, tapping the widget opens the app without connecting.
+
+| Android · Home widget | Android · Quick Settings |
+|:---:|:---:|
+| [![Launcher3 widget showing enhanced mode and direct routing](docs/screenshots/android-widget.png)](docs/screenshots/android-widget.png) | [![Quick Settings tile showing enhanced mode and rule-based routing](docs/screenshots/android-tile.png)](docs/screenshots/android-tile.png) |
+
+**Android · Expanded VPN notification**
+
+[![The system VPN is connected in rule mode. The notification offers Routing mode and Disconnect.](docs/screenshots/android-notification.png)](docs/screenshots/android-notification.png)
+
+The three Android screens were captured at different steps. The widget shows **Direct** before the switch to **Rule**. The notification and tile show the new mode. Cancelling a disconnect keeps the VPN running.
 
 </details>
 
-| Linux | Windows |
-| --- | --- |
-| [![linux](docs/screenshots/native-linux.png)](docs/screenshots/native-linux.png) | [![windows](docs/screenshots/native-windows.png)](docs/screenshots/native-windows.png) |
+<details>
+<summary>macOS · Script settings</summary>
+
+[![macOS local script settings in an experimental build](docs/screenshots/native-macos-script-settings.png)](docs/screenshots/native-macos-script-settings.png)
+
+Local scripts run only while the settings page is active in this experimental build. This does not verify release availability or notification delivery on a physical device.
+
+</details>
+
+[Typography and controls](docs/INFORMATION-ARCHITECTURE.md#endfield-v6-text-and-readings) · Capture runs: [iPhone and iPad](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564669/job/161523574427) · [Android](https://github.com/routeforge-dev/ClashNext/actions/runs/52232564631/job/161523565295) · [Windows](https://github.com/routeforge-dev/ClashNext/actions/runs/52238867641/job/161543493506) · [Linux](https://github.com/routeforge-dev/ClashNext/actions/runs/52235237386/job/161531950502) · [macOS](https://github.com/routeforge-dev/ClashNext/actions/runs/52235237193/job/161531951774) · [VTE](https://github.com/routeforge-dev/ClashNext/actions/runs/52221901038). HarmonyOS NEXT has an [unsigned debug build](https://github.com/routeforge-dev/ClashNext/actions/runs/52233609505/job/161526800306), but no verified device screenshot yet.
 
 ## Try the CLI
 
@@ -75,19 +142,10 @@ After the first successful install, run `cn proxy serve --profile profile.yaml -
 
 Both controllers support diagnostics and group selection with live rules. Profile reload requests are rejected to preserve the signed rule source. Live rules are exclusive with `--cnrb` and direct-edition bridge or tail-control helpers. Reserve `--cnrb` for immutable standalone files. Updater slots are reused.
 
-## Endfield v4 · Mobile emulators
-
-| iPhone | Android |
-| --- | --- |
-| [![ios](docs/screenshots/native-ios.png)](docs/screenshots/native-ios.png) | [![android](docs/screenshots/native-android.png)](docs/screenshots/native-android.png) |
-
-### Native client verification
-
-The screenshots above come from GitHub Actions desktop sessions and mobile simulators. HarmonyOS NEXT has a native module build but no device capture.
 
 ## Repository and verification
 
-The [workspace](Cargo.toml) contains `cn-ir` (Clash/Surge/Sing-box import, bidirectional conversion, and overrides), `cn-rules` (ordered matching and `CNRB` v1 `memmap2` rule index), `cn-dns` (Fake-IP with memory-pressure eviction, split UDP/TCP/DoT/DoH DNS), `cn-mesh` (WireGuard, AmneziaWG 1.5, WARP, and Tailscale), `cn-dataplane` (Mixed SOCKS5+HTTP+UDP listener, `UserspaceTunEngine` L3 TCP/UDP stack, `dialer-proxy` chaining, policy groups, telemetry, atomic reload, loopback HTTP REST controller, native multi-generation outbound connectors, and `direct_edition` compatibility bridges), `cn-updater` (Ed25519-verified dual-slot `CNRB` rule updates with automatic rollback), `cn-client` (shared [Client Contract v1](docs/CLIENT-CONTRACT.md)), `cn-ffi` (cross-platform JSON/runtime/TUN C ABI), `cn-sync` (`CNS1` zero-knowledge vault encryption, atomic CAS store, and HTTPS sync), and [`bins/cn`](bins/cn). Native apps live in [`apps/apple`](apps/apple) and [`apps/android`](apps/android).
+The [workspace](Cargo.toml) contains `cn-ir` (Clash/Surge/Sing-box import, bidirectional conversion, and overrides), `cn-rules` (ordered matching and `CNRB` v1 `memmap2` rule index), `cn-dns` (Fake-IP with memory-pressure eviction, split UDP/TCP/DoT/DoH DNS), `cn-mesh` (WireGuard, AmneziaWG 1.5, WARP, and Tailscale), `cn-dataplane` (Mixed SOCKS5+HTTP+UDP listener, `UserspaceTunEngine` L3 TCP/UDP stack, `dialer-proxy` chaining, policy groups, telemetry, atomic reload, loopback HTTP REST controller, native multi-generation outbound connectors, and `direct_edition` compatibility bridges), `cn-updater` (Ed25519-verified dual-slot `CNRB` rule updates with automatic rollback), `cn-client` (shared [Client Contract v1](docs/CLIENT-CONTRACT.md)), `cn-ffi` (cross-platform JSON/runtime/TUN C ABI), `cn-sync` (`CNS1` zero-knowledge vault encryption, atomic CAS store, and HTTPS sync), and [`bins/cn`](bins/cn). Native clients: [Apple](apps/apple), [Windows](apps/windows), [Linux](apps/linux), [Android](apps/android) and [HarmonyOS NEXT](apps/harmonyos).
 
 | Workflow | What it verifies | Run history |
 |---|---|---|
@@ -95,7 +153,10 @@ The [workspace](Cargo.toml) contains `cn-ir` (Clash/Surge/Sing-box import, bidir
 | [Apple](.github/workflows/apple.yml) | Swift ABI, Apple builds, embedded extensions and host startup | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/apple.yml) |
 | [Apple distribution](.github/workflows/apple-distribution.yml) | Universal Developer ID DMG with notarization, iOS Store Edition archive with TestFlight validation or upload | Manual dispatch or release tag |
 | [Desktop CLI](.github/workflows/desktop-cli.yml) | Real `cn` commands on Windows and Linux | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/desktop-cli.yml) |
-| [Android](.github/workflows/android.yml) | Debug signing, emulator install and YAML import | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/android.yml) |
+| [Android](.github/workflows/android.yml) | Debug signing, emulator VPN, launcher widget and Quick Settings | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/android.yml) |
+| [Windows](.github/workflows/windows-client.yml) | WinUI console, tray, routing and supervisor | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/windows-client.yml) |
+| [Linux](.github/workflows/linux-client.yml) | X11 window, LXQt tray and isolated network tests | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/linux-client.yml) |
+| [HarmonyOS NEXT](.github/workflows/harmonyos.yml) | Offline tests, ArkTS bindings and ARM64 native library | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/harmonyos.yml) |
 | [WireGuard interop](.github/workflows/wireguard-interop.yml) | Authenticated echo against an independent Linux kernel peer | [Actions](https://github.com/routeforge-dev/ClashNext/actions/workflows/wireguard-interop.yml) |
 
 Builds, tests and packaging run on GitHub Actions. Screenshots are not installable releases. The [roadmap](docs/ROADMAP.md) separates tested behavior from planned protocols, UI and release gates.

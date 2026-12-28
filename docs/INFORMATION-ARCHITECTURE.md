@@ -1,42 +1,77 @@
 # Information architecture
 
-Pages are organized around user tasks, not kernel internals. A page appears only when the snapshot's `capabilities` contains its key (contract v3, roadmap F2). Unavailable pages are hidden. They never show placeholders or fabricated runtime data. **Capability** names that key. Terminal commands marked *new* do not exist yet; they ship in the same phase as the capability.
+The tables group tasks, not kernel internals. A client may place a task under a different page or omit it in a particular edition. **Capability** identifies the [runtime signal](CLIENT-CONTRACT.md#5-runtime-route-trace--profile-diff-contract-schema_version--3) for a live feature. Offline review does not require an active session and does not enable a live feature. The terminal column lists related commands, not guarantees of identical controls on every platform.
 
 ## One connect switch
 
-Every client has a single **Connect / Disconnect** control: on the overview, in the tray or menu bar, and in the mobile header. **Settings → Takeover** chooses how traffic reaches the kernel:
+Use the switch below the dial to connect or disconnect. The tray, menu bar or mobile system control acts on the same connection. **Takeover** determines how traffic reaches the kernel:
 
 | Takeover | Platforms | Kernel | Capability |
 | --- | --- | --- | --- |
-| Enhanced (TUN) | iOS, iPadOS, macOS (store & Direct), Android, HarmonyOS, Windows/Linux (later) | `cn-dataplane::tun` via the platform VPN host | `takeover.tun` |
+| Enhanced | iOS, iPadOS, macOS, Android, HarmonyOS NEXT, Windows, Linux | System VPN, Wintun or the Linux per-user TUN worker | `takeover.tun` |
 | System proxy | macOS Direct, Windows, Linux | mixed listener + OS proxy lease | `takeover.system_proxy` |
 | Local port only | All desktops, Android debug | mixed listener | `takeover.local_port` |
 
-The previous separate "system tunnel" and "local proxy" buttons are removed. The overview shows the active takeover mode and its listen address as read-only information.
+A preference is not OS authorization. Check the active session, not just the request to start it. A local listener by itself does not capture system traffic.
 
 ## Endfield v6: text and readings
 
-- **便携终端** and **工业控制台** are single, two-line headings. The upper row is solid and the lower row is hollow. Both are filled once with ClashNext Display, not overprinted with a second stroke. Ordinary Chinese and English use HYTangMeiRen 55W. Saira distinguishes section labels and measurements from prose. Addresses, source and commands use monospace. The OS draws native menu items and system tiles; terminal clients use the user's terminal font.
-- **规则 / 全局 / 直连** describe routing. **增强模式** describes how traffic reaches ClashNext, not how a route is chosen. The full mobile setting names the system VPN. **TUN** identifies a virtual interface, its addresses or technical options. A Quick Settings tile reading **增强模式 · 规则** reports both choices from the running session.
-- Instrument and terminal mode labels use **RULE / GLOBAL / DIRECT**. Protocol names keep their customary spelling, such as **TCP**, **SOCKS5**, **VMess**, **VLESS**, **Trojan** and **WireGuard**. Source keys such as `tun.mtu`, mode values such as `rule`, user-supplied group and node names, JSON, and `cn mode` output sent to a pipe are not display labels.
-- Unmeasured values say **未采样**, not zero. The icon and title colors still identify each section before a profile is imported. Measurements use their own legend, not selection colors.
+### Typography and terminology
+
+| Where | What appears |
+| --- | --- |
+| Home heading | **便携** over **终端**, or **工业** over **控制台**. [ClashNext Display](../tools/render-wordmarks.py) contains just these nine characters. The lower row is hollow in the font. Fill once at regular weight, without an extra stroke, shadow or negative tracking. Expose one heading to assistive technology. |
+| Headings, descriptions, controls and names | 汉仪唐美人 55W (HYTangMeiRen) for Chinese and ordinary Latin text. Keep names such as `Office-3` in their original case. A privacy alias still takes precedence over a raw name. |
+| Section labels and measurements | Saira for uppercase Latin labels, tabular numerals and units. Prefer width 125 for short labels and 112 for readings where supported. Use ordinary text for **未采样**, not a numeric font or placeholder zero. |
+| Traffic and rates | In apps and their widgets, 1,000 B = 1 KB and 1,000,000 B = 1 MB. Show rates per second, e.g. **1.50 KB/s**. Keep exact byte counts for diagnostics. The terminal’s **KiB / MiB** and binary file limits use powers of 1,024. |
+| Chinese controls | The route is **规则 / 全局 / 直连**. The takeover method is **增强模式** (system VPN on mobile), **系统代理** or **仅本地端口**. A tile showing **增强模式 · 规则** reports both, in that order. **增强** is a tools tab, not the VPN switch. |
+| Technical text | **增强模式（TUN）** in desktop confirmation, **TUN** in interface details, **TUN MTU** for the setting. Keep **DNS**, **TCP**, **SOCKS5**, **VMess**, **VLESS**, **Trojan**, **WireGuard**, **RTT** and **EWMA** in their conventional case. |
+| DNS and log settings | **DNS 解析模式** selects **Fake-IP** or **Redir-Host**. It does not enable traffic takeover. Log levels appear as **静默 / 错误 / 警告 / 信息 / 调试**. The editor writes `silent`, `error`, `warning`, `info` or `debug`; source and diffs retain the original spelling. |
+| Terminal and source | English mode indicators use **RULE / GLOBAL / DIRECT**. Preserve `mode: rule`, `tun.mtu`, command arguments, JSON and the redirected output of `cn mode`. Use monospace for source and addresses. The user’s terminal controls the font. Android Quick Settings uses the system typeface; HarmonyOS API 12 service cards use HarmonyOS Sans. |
+
+### Layout and accessibility
+
+- **Mobile.** Below 380 logical units, use 76 per character, at 380 use 84, and at 414 use 92. Cap the two-character row at the space available beside the dial. Use 16-unit margins, an 8-unit gutter and a dial up to 172 wide. The two columns are independent: the diameter does not set the type size. Under the dial, keep one connection switch. The six shortcuts pair policies with requests, rules with DNS, and nodes with subscriptions. Their 20-unit icons use the same 24-unit paths as navigation.
+- **Desktop.** Use 44-unit heading cells, separate upload and download readings and a 116-unit navigation rail. Measure the remaining content, not the screen. At 1100 or less, reduce spacing and icons from 32 to 24. At 940 or less, move both shortcut columns below the dial; at 580 or less, stack them. The list/detail breakpoint is independent: at 900 content units the panes can scroll separately. Keep headings above the scroll area and focus visible when opening a page from a shortcut.
+- **Interaction.** Support system, light and dark appearances. Keep focus and selection distinguishable without color. Allow text to wrap or move to a new row before it covers a reading, the switch or a navigation item. Minimum touch targets: 44 pt on Apple, 48 dp on Android. Use short feedback on interaction, no looping decoration, and honor reduced motion. Check the light and dark desktop layouts at 1440, 1280, 1180, 1024 and 900; check mobile at 360, 390 and 430, with enlarged text and a change of orientation. A package check cannot verify these layouts.
+
+### Color and data
+
+On light / dark backgrounds (`#F6F5F0` / `#15161C`), use `#1E2027` / `#ECEDEF` for primary text. Yellow (`#E5DF19` / `#D6D119`) marks a selection, primary action or notice. Use dark lettering on it, a dark edge and a restrained hatch or contour, not a glow. Red is reserved for deletion. High-contrast and system-tinted surfaces use system colors.
+
+| Role | Text and icon · light / dark | Data series · light / dark |
+| --- | --- | --- |
+| Policies · steel | `#2256AE` / `#90B5FF` | `#3E7BFA` / `#5A8CFF` |
+| Requests and download · teal | `#006C71` / `#56D5D8` | `#1A9A9F` / `#2EC4C9` |
+| Rules and upload · orange | `#954409` / `#FFAA65` | `#D9701A` / `#FF8A2A` |
+| DNS · magenta | `#9E2058` / `#FF85B7` | `#D2367A` / `#E64A8C` |
+| Nodes · mint | `#176843` / `#78DEAD` | `#2E9E68` / `#5BD69A` |
+| Profiles and subscriptions · violet | `#633DA9` / `#BEA3FF` | `#8457F0` / `#9B6BFF` |
+| Trace · sand | `#795818` / `#E0BE82` | `#A88540` / `#C9A86A` |
+| Diagnostics and settings · slate | `#445668` / `#B0C0D0` | `#6E7A88` / `#7D8A99` |
+
+Navigation colors identify destinations even with no profile. The series palette is separate: the six mobile underlines use steel, teal, sand, magenta, orange and violet in reading order. Traffic charts use steel for uploads and teal for downloads, regardless of the label color. Always include the time window, unit, total and a text legend. Today's bytes include closed connections; the current node's latest exit is not evidence of where a past request went.
+
+A solid baseline denotes an observed zero, not downtime. Leave gaps between recorded hours empty, even if a restart restores earlier totals. In the terminal, `-` means no observation and `·` means zero bytes. Press `v` to inspect traffic, then `w` to switch between hours and recorded days. The week view does not invent dates to fill seven slots.
+
+**Design references.** The v4/v5 application layouts and final color overrides take precedence over examples. The [Chinese](https://endfield.hypergryph.com/) and [English](https://endfield.gryphline.com/en-us) sites informed bilingual hierarchy; [Warfarin](https://warfarin.wiki/cn/facilities) and [Playcraft](https://playcraft.space/gallery/arknights-endfield/) illustrate dense records and navigation. No game assets are included. For accessibility see [Apple](https://developer.apple.com/design/human-interface-guidelines/accessibility), [Android](https://developer.android.com/guide/topics/ui/accessibility/apps), [Windows contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes) and WCAG guidance on [contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html), [non-color cues](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html), [reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html) and [visible focus](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html).
 
 ## Desktop: industrial console
 
 | Group | Page | Data source | Main actions | Terminal | Capability |
 | --- | --- | --- | --- | --- | --- |
 | **Run** | Overview | `status`, `takeover`, `traffic`, `counts`, `groups` | Connect, switch Rule / Global / Direct, switch profile | `cn status`, `cn mode`, `cn tui` | always |
-| | Requests | v3 `requests` ring (HTTP: method, host, path, status, policy, timing). Until F3, `connections` + `events`. | Filter, inspect, copy as cURL, close connection | `cn connections`, `cn tui` | `requests` (F3); `connections` before |
-| | Traffic | `traffic`, per-policy / per-node byte counters | Time range | `cn traffic` | `traffic.history` |
+| | Requests | `connections`, optional request summaries | Filter, inspect an observed route, close a connection | `cn connections`, `cn requests`, `cn tui` | `requests` for summaries |
+| | Traffic | `traffic.history`, `traffic.daily` | Inspect rates and daily bytes by policy, node and exit | `cn traffic`, `cn tui` | `traffic_history` for the rate history |
 | **Routing** | Policies | `groups`, `nodes`, probe metrics | Select node, test group | `cn groups`, `cn cui` | always |
 | | Rules | compiled rule list + hit counters | Search, test a host (`cn rules explain`) | `cn rules explain` | always |
 | | DNS | resolver config, cache, fake-ip pool | Flush cache, test query | `cn dns query` | always |
-| **Enhance** | Modules | module list with enabled flags and arguments | Add by URL, enable, set arguments | new `cn module` | `modules` (F1) |
+| **Enhance** | Modules | local library with enabled flags and arguments | Review, add, enable, set arguments, roll back | `cn module inspect`, `cn module apply`, `cn module library` | offline library |
 | | Rewrite | URL / header / body / map-local rules | Inspect, test offline; authorize the current local session, pause, resume, read hits | `cn rewrite inspect`, `cn rewrite test`, `cn rewrite status`, `cn rewrite set` | `rewrite` (F4) |
-| | Scripts | scripts, triggers, last run, logs | Run, enable, view log | new `cn script` | `scripts` (F5) |
-| | MITM | CA state, host list | Generate / install CA, edit hosts | new `cn mitm` | `mitm` (F3) |
-| **Profiles** | Profiles | local profile files | Import (URL / file / clipboard), activate, edit source | `cn profile` | always |
-| | Subscriptions | remote sources, last update, node count | Update now, set interval | new `cn sub` | `subscriptions` (F1) |
+| | Scripts | local scripts, triggers, last run | Run local scripts in supported builds | `cn script` | build and host dependent |
+| | MITM | local CA and separate session authorization | Create, verify and revoke a CA. Creating it does not install or trust it. | `cn mitm init`, `cn mitm status`, `cn mitm revoke` | `mitm` for an active session |
+| **Profiles** | Profiles | local profile files | Import, preview, activate, edit source | `cn profile` | always |
+| | Subscriptions | remote sources, last update, node count | Check health and update | `cn sub list`, `cn sub update` | host or local cache |
 | | Nodes | all nodes + engine tier | Test, view details | `cn nodes` | always |
 | **Tools** | Trace | `cn trace` output | Run trace to host | `cn trace` | always |
 | | Speed test | probe results | Run | `cn latency` | always |
@@ -45,25 +80,26 @@ The previous separate "system tunnel" and "local proxy" buttons are removed. The
 
 ## Mobile: portable terminal
 
-The bottom bar has five items. Tools and Settings are reached from Overview (top-right) and from Profiles.
+The bottom bar has four or five items. Open Settings from the top right of Home or use the tools in Profiles. With enlarged text, distribute tabs across the width when they fit and allow scrolling when they do not.
 
 | Tab | Contains | Capability |
 | --- | --- | --- |
 | **Home** | Connect, takeover mode, live traffic, current policy, mode switch | always |
 | **Policies** | Groups and nodes; rules and DNS behind a segmented control | always |
-| **Requests** | Request log (falls back to connections before F3) | always |
+| **Requests** | Current connections and separately authorized request summaries | always |
 | **Enhance** | Modules, Rewrite, Scripts, MITM sections. The tab is hidden when none of them is available, and the bar drops to four items. | any of `modules`, `rewrite`, `scripts`, `mitm` |
-| **Profiles** | Profiles, subscriptions, nodes, import (QR included) | always |
+| **Profiles** | Profiles, subscriptions, import and tools | always |
 
 ## Empty states and sample profile
 
-- With no profile loaded, the app shows the empty state "Import a profile or subscription to start." with import actions, and offers **Open sample profile**.
-- The **sample profile** teaches how the app maps to configuration. It uses fictional nodes on reserved names and addresses (`*.example`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), holds no credentials, and is labelled "Sample" everywhere it appears. Every section carries a comment naming the page or setting it drives (policy groups → Policies, rules → Rules, `dns` → DNS, takeover → Settings). Changing a setting in the app updates the matching line, so users can see the link both ways.
-- Opening the sample never connects, never enables a VPN or system proxy, and never overwrites an existing profile. Connecting with it shows that its nodes are unreachable instead of fabricating latency or traffic.
-- Live data (latency, traffic, requests, exit IP) always comes from the runtime and is never pre-filled from the sample.
-- Test fixtures stay under test directories and are never bundled.
+- Without an imported profile, keep navigation and the import action visible. Show **未采样** for unmeasured traffic or latency, not a zero or a filled chart. [Linux](../apps/linux/README.md) starts a loopback listener with a built-in reject policy; the listener’s zero readings are measurements, not an authorized system proxy.
+- **打开示例配置** opens the [built-in teaching profile](CLIENT-CONTRACT.md#31-teaching-sample-profile) separately. The nodes are fictional. Opening the example does not connect, enable a VPN or system proxy, or replace the active profile without confirmation.
+- Read traffic, latency, requests and exit addresses from the running session, never from example data. Local overrides do not rewrite the source subscription.
 
 ## Platform surfaces (F7)
 
-- **Desktop:** the tray or menu bar panel shows Connect, takeover mode, current policy, and traffic.
-- **iOS / Android / HarmonyOS:** widgets, a Control Center control or quick-settings tile, and Shortcuts / App Intents ("Connect", "Switch policy").
+- **Desktop:** the macOS menu bar and Windows and Linux trays show the connection, current routing and traffic. A temporary switch must not change the saved preference. Browsing a group in the policy editor must not redirect a tray action.
+- **Policy summaries:** in Rule mode, show `节点选择` when available, otherwise the first group in profile order other than the synthetic `GLOBAL`. A user group named `global` is distinct. Global mode shows `GLOBAL`; Direct shows `DIRECT` without a group picker. The selected member is not proof of the route a request took. Inspect the recorded request for that.
+- **Apple:** WidgetKit, Shortcuts and the iOS 18 Control Center toggle use an authorized system tunnel. A local listener is not a VPN. The widget accepts a timestamped sample only when it is less than 30 seconds old and the tunnel has not changed during the read. The next timeline entry drops the rates after five minutes; WidgetKit controls when the screen refreshes.
+- **Android:** tapping **首页**, the notification or the widget status returns to the connection switch, even when Home was scrolled down. Tap the policy row or long-press the Quick Settings tile to review routing.
+- **HarmonyOS NEXT:** the service card refreshes the last sample and opens routing controls. A sample older than seven seconds expires. Refreshing the card does not authorize a connection.
