@@ -173,12 +173,16 @@ def capture(name, dark, output=fixture.OUTPUT, density=2.25):
     raise RuntimeError(f'Missing v4 surfaces for {name}')
 
 
+def live_notice(node, mode):
+    return (node.get('package') == 'com.android.systemui' and
+            all(part in fixture.label(node) for part in ('系统 VPN', '已连接', mode)))
+
+
 def check_vpn_notification(mode, *, open_home=False):
     # Inspect what SystemUI actually displays, not the submitted foreground service request.
     fixture.adb('shell', 'cmd', 'statusbar', 'expand-notifications')
     try:
-        notice = fixture.wait(lambda n: n.get('package') == 'com.android.systemui' and
-                              all(part in fixture.label(n) for part in ('系统 VPN', '已连接', mode)),
+        notice = fixture.wait(lambda n: live_notice(n, mode),
                               'VPN notification with live mode ' + mode)
         frame = SYSTEM_CONTROLS / f'notification-{mode.split()[-1]}.png'
         if not frame.exists():
@@ -191,6 +195,109 @@ def check_vpn_notification(mode, *, open_home=False):
         fixture.app('便携终端')
         fixture.app('VPN 已连接')
     print('VPN notification: SystemUI read back ' + mode, flush=True)
+
+
+def vpn_notice_active():
+    # NotificationManager keys are user|package|id|tag|uid. The foreground
+    # service owns untagged ID 1; offline feedback (ID 2) is independent.
+    keys = fixture.adb('shell', 'cmd', 'notification', 'list').splitlines()
+    return any(key.split('|')[1:4] == [fixture.PACKAGE, '1', 'null'] for key in keys)
+
+
+def tap_vpn_action(action):
+    def bounds(node):
+        return tuple(map(int, re.findall(r'-?\d+', node.get('bounds'))))
+
+    def operable(node):
+        if (node.get('package') != 'com.android.systemui' or node.get('enabled') != 'true'
+                or node.get('clickable') != 'true'):
+            return False
+        left, top, right, bottom = bounds(node)
+        return 0 <= left < right and 0 <= top < bottom
+
+    if not vpn_notice_active():
+        raise RuntimeError('Missing active VPN foreground notification')
+    fixture.adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+    try:
+        expanded = False
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            nodes = fixture.tree()
+            body = next((n for n in nodes if live_notice(n, '增强模式 · 规则')), None)
+            if body is None:
+                continue
+            # Walk outwards only as far as this notification's own controls.
+            # A different row (or a Quick Settings tile) may also say 断开.
+            parents = {child: n for n in nodes for child in n}
+            row = parents.get(body)
+            while row is not None and not operable(row):
+                row = parents.get(row)
+            if row is None or not any(fixture.label(n) == 'ClashNext' for n in row.iter('node')):
+                continue
+            controls = [n for n in row.iter('node') if operable(n)]
+            buttons = {fixture.label(n): n for n in controls if fixture.label(n) in ('路由模式', '断开')}
+            if len(buttons) == 2:
+                if action == '路由模式':
+                    # Keep only this notification, not adjacent messages in the shade.
+                    png = subprocess.check_output(['adb', '-e', 'exec-out', 'screencap', '-p'], timeout=30)
+                    with Image.open(io.BytesIO(png)) as image:
+                        image.crop(bounds(row)).save(SYSTEM_CONTROLS / 'notification-actions.png')
+                fixture.tap(buttons[action])
+                return
+            if not expanded and not buttons:
+                toggle = next((n for n in controls if n.get('resource-id', '').endswith(
+                    ('/expand_button', '/expand_button_container'))), None)
+                if toggle is not None:
+                    fixture.tap(toggle)
+                    expanded = True
+        raise RuntimeError('Missing operable SystemUI VPN notification action: ' + action)
+    finally:
+        fixture.adb('shell', 'cmd', 'statusbar', 'collapse')
+
+
+def check_live_rule_traffic():
+    fixture.app('路由模式 / 规则', scroll=True)
+    # The host also responds offline. Verify that the running VPN saw
+    # the ephemeral destination, not just that the payload was echoed.
+    fixture.click('请求')
+    fixture.app('VPN / 请求摘要已关闭')
+    fixture.roundtrip()
+    fixture.click('首页')
+    fixture.app('便携终端')
+    fixture.app('VPN 已连接')
+    fixture.app('断开 VPN')
+
+
+def exercise_notification_actions():
+    fixture.app('便携终端')
+    tap_vpn_action('路由模式')
+    fixture.app('路由策略')
+    fixture.app('当前运行 / 规则 / 已生效')
+    fixture.click('首页')
+    fixture.app('VPN 已连接')
+    tap_vpn_action('断开')
+    fixture.app('是否断开连接？')
+    fixture.click('取消')
+    fixture.app('VPN 已连接')
+    check_live_rule_traffic()
+    print('VPN notification: applied rule in Policy, cancelled disconnect and traced packet echo verified', flush=True)
+
+    tap_vpn_action('断开')
+    fixture.app('是否断开连接？')
+    fixture.click('断开连接')
+    fixture.app('VPN 已停止 / 未连接 / 增强模式')
+    fixture.app('路由模式 / 未运行', scroll=True)
+    deadline = time.monotonic() + 15
+    while vpn_notice_active():
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Foreground VPN notification remained active after disconnect')
+        time.sleep(.3)
+    fixture.click('首页')
+    fixture.click('连接 VPN')
+    fixture.app('VPN 已连接')
+    check_vpn_notification('增强模式 · 规则', open_home=True)
+    check_live_rule_traffic()
+    print('VPN notification: confirmed stop, foreground removal and authorized reconnect with traced echo verified', flush=True)
 
 
 def exercise_live_tile():
@@ -322,16 +429,7 @@ def exercise_live_widget():
     def check_live():
         launcher_widget('规则', from_app=False)
         check_vpn_notification('增强模式 · 规则', open_home=True)
-        fixture.app('路由模式 / 规则', scroll=True)
-        # The host also responds offline. Verify that the running VPN saw
-        # the ephemeral destination, not just that the payload was echoed.
-        fixture.click('请求')
-        fixture.app('VPN / 请求摘要已关闭')
-        fixture.roundtrip()
-        fixture.click('首页')
-        fixture.app('便携终端')
-        fixture.app('VPN 已连接')
-        fixture.app('断开 VPN')
+        check_live_rule_traffic()
 
     disconnect('取消')
     check_live()
@@ -777,6 +875,7 @@ def exercise_dns(scope):
     fixture.click('查询')
     expected = '192.0.2.44' if scope == '本地端口' else '192.0.2.45'
     fixture.app('真实地址 / ' + expected)
+    fixture.app('来源 / 本地记录')
     fixture.click('AAAA')
     fixture.app('v4.example')
     if any(expected in fixture.label(n) for n in fixture.tree()):
@@ -787,6 +886,7 @@ def exercise_dns(scope):
     enter('192.0.2.45')
     fixture.click('查询')
     fixture.app('Fake-IP 反查 / 未找到映射')
+    fixture.app('来源 / Fake-IP 地址池')
     fixture.click('关闭')
 
     # The next session is the VPN. Only it should load the new local hosts entry.
@@ -1188,8 +1288,7 @@ def main():
     fixture.roundtrip(observe=False)
     click('连接 VPN')
     fixture.tap(fixture.consent_button('cancel'))
-    app('VPN permission declined')
-    app('已取消 VPN 授权')
+    app('已取消 VPN 授权，仍可离线检查配置。')
     fixture.wait(lambda n: n.get('package') == fixture.PACKAGE and fixture.label(n) == '连接 VPN',
                  'consent cancellation restores the normal connect action')
     # The tile preferences action only navigates, even after consent was declined.
@@ -1436,6 +1535,7 @@ def main():
             adb('shell', 'settings', 'put', 'system', 'font_scale', previous_font)
         adb('shell', 'wm', 'density', '360')
     exercise_breakpoint()
+    exercise_notification_actions()
     exercise_live_tile()
     exercise_live_widget()
     open_tools()
