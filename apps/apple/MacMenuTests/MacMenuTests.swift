@@ -60,6 +60,41 @@ final class MacMenuTests: XCTestCase {
     }
 
     @MainActor
+    func testTrafficRangeKeepsOnlyRecordedDays() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for (theme, appearance) in [("light", "浅色"), ("dark", "深色")] {
+            app.launchArguments = ["-client.appearance", appearance, "-client.takeover", "localPort",
+                                   "--load-sample", "--start-local-runtime", "--review-page", "traffic"]
+            app.launch()
+            defer { app.terminate() }
+            let today = app.buttons["daily-today"].firstMatch
+            let week = app.buttons["daily-week"].firstMatch
+            XCTAssertTrue(today.waitForExistence(timeout: 25))
+            XCTAssertTrue(today.isHittable && week.isHittable)
+            XCTAssertGreaterThanOrEqual(week.frame.height, 32)
+            week.click()
+            let day = app.buttons["daily-day-0"].firstMatch
+            XCTAssertTrue(day.waitForExistence(timeout: 5))
+            XCTAssertTrue(day.isHittable)
+            XCTAssertFalse(app.buttons["daily-hour-0"].exists)
+            let window = app.windows.containing(.button, identifier: "daily-week").firstMatch
+            XCTAssertLessThan(day.frame.width, window.frame.width / 2)
+            day.click()
+            let selection = app.descendants(matching: .any)["daily-selection"].firstMatch
+            XCTAssertTrue(selection.waitForExistence(timeout: 5))
+            let reading = selection.value as? String ?? selection.label
+            XCTAssertTrue(reading.contains("合计") && reading.contains("上传") && reading.contains("下载"), selection.debugDescription)
+            capture(window.screenshot(), "traffic-week-" + theme)
+            today.click()
+            XCTAssertTrue(selection.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["daily-hour-0"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(day.exists)
+            print("Traffic range / \(theme): opened a recorded day and cleared its reading on return to hours")
+        }
+    }
+
+    @MainActor
     func testStatusItemRoutingAndRelaunch() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
