@@ -83,6 +83,12 @@ final class RoutingPresentationTests: XCTestCase {
         relay.exit_failed_unix_ms = 6
         XCTAssertEqual(relay.verification(at: 6), .failed)
         XCTAssertTrue(relay.routingMatches("日本", at: 7))
+        XCTAssertTrue(relay.routingMatches("sG", at: 6))
+        XCTAssertTrue(relay.routingMatches("jP", at: 7))
+        XCTAssertFalse(relay.routingMatches("jp", at: 6))
+        XCTAssertFalse(relay.routingMatches("jp", at: 86_400_007))
+        XCTAssertFalse(node("日本 / 香港").routingMatches("jp", at: 7))
+        XCTAssertTrue(node("中转", protocolName: "naive").routingMatches("NaïveProxy", at: 7))
         XCTAssertEqual(NodeExitCounts([relay], at: 86_400_006).mismatches, 1)
         let expired = NodeExitReading(relay, at: 86_400_007)
         XCTAssertEqual(expired.state, .stale)
@@ -111,6 +117,27 @@ final class RoutingPresentationTests: XCTestCase {
         }
         let other = node("英国", exit: ExitObservationV2(exit_ip: observed.exit_ip, country_code: "fr", asn: nil, observed_unix_ms: 7))
         XCTAssertEqual(NodeExitCounts([other], at: 7).mismatches, 1)
+    }
+
+    func testLatencySortKeepsZeroAndDiscardsThePreviousProbeOnTimeout() throws {
+        let snapshot = try JSONDecoder().decode(RuntimeSnapshotV2.self, from: Data(#"""
+        {
+          "schema_version":3,"origin":"live_runtime","status":"ok","sampled_unix_ms":101,
+          "mode":"rule","engine":"native","rule_count":1,
+          "takeover":{"proxy_listening":true,"tun_active":false,"network_scope":"local","dns_enabled":false,"sniff_enabled":false},
+          "traffic":{"up_bps":0,"down_bps":0,"bytes_uploaded":0,"bytes_downloaded":0,"history":[]},
+          "counts":{"active_connections":0,"total_connections":0,"direct_connections":0,"proxied_connections":0,"rejected_connections":0},
+          "groups":{},"group_order":[],"connections":[],"events":[],
+          "nodes":{
+            "A":{"name":"A","protocol":"ss","udp":true,"active_connections":0,"success_count":0,"failure_count":1,"healthy":false,"last_error":"timed_out","probe_rtt_ms":1},
+            "B":{"name":"B","protocol":"ss","udp":true,"active_connections":0,"success_count":0,"failure_count":0,"healthy":true,"probe_rtt_ms":42},
+            "C":{"name":"C","protocol":"ss","udp":true,"active_connections":0,"success_count":0,"failure_count":0,"healthy":true,"probe_rtt_ms":0}
+          }
+        }
+        """#.utf8))
+        let nodes = routingSortedNodes(snapshot, byRTT: true) { _ in true }
+        XCTAssertEqual(nodes.map(\.name), ["C", "B", "A"])
+        XCTAssertEqual(nodes.map(\.routingRTT), ["0 ms", "42 ms", "超时"])
     }
 
     func testHomePolicySkipsOnlyTheSyntheticGlobalSelectorInRuleMode() {

@@ -230,7 +230,8 @@ extension RuntimeNodeSnapshotV2 {
     }
     var routingTimeout: Bool { routingHealth == .unavailable && last_error == "timed_out" }
     var routingHealthLabel: String { routingTimeout ? "不可用（超时）" : routingHealth.rawValue }
-    var routingRTT: String { probe_rtt_ms.map { "\($0) ms" } ?? "未采样" }
+    var currentProbeRTT: UInt64? { routingTimeout ? nil : probe_rtt_ms }
+    var routingRTT: String { routingTimeout ? "超时" : (probe_rtt_ms.map { "\($0) ms" } ?? "未采样") }
     var routingSuccess: Double? {
         guard hasConnectionSamples, let ppm = success_ewma_ppm, ppm <= 1_000_000 else { return nil }
         return Double(ppm) / 1_000_000

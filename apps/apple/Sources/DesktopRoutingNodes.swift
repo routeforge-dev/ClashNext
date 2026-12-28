@@ -99,8 +99,12 @@ extension RuntimeNodeSnapshotV2 {
     }
 
     func routingMatches(_ needle: String, at time: UInt64) -> Bool {
-        needle.isEmpty || name.localizedCaseInsensitiveContains(needle) || protocolName.localizedCaseInsensitiveContains(needle)
-            || NodeExitReading(self, at: time).country.map { $0.localizedCaseInsensitiveContains(needle) || RoutingRegion.label($0).localizedCaseInsensitiveContains(needle) } == true
+        if needle.isEmpty || name.localizedCaseInsensitiveContains(needle) || protocolName.localizedCaseInsensitiveContains(needle)
+            || InstrumentFormat.protocolLabel(protocolName).localizedCaseInsensitiveContains(needle) { return true }
+        let code = needle.utf8.count == 2 ? needle.uppercased() : nil
+        if let code, RoutingRegion.claim(name) == code { return true }
+        guard let measured = NodeExitReading(self, at: time).country else { return false }
+        return measured == code || RoutingRegion.label(measured).localizedCaseInsensitiveContains(needle)
     }
 }
 
@@ -108,8 +112,13 @@ func routingSortedNodes(_ snapshot: RuntimeSnapshotV2, byRTT: Bool,
                         matching: (RuntimeNodeSnapshotV2) -> Bool) -> [RuntimeNodeSnapshotV2] {
     var nodes = snapshot.nodes.values.filter(matching)
     nodes.sort { lhs, rhs in
-        if byRTT, lhs.probe_rtt_ms != rhs.probe_rtt_ms {
-            return (lhs.probe_rtt_ms ?? .max) < (rhs.probe_rtt_ms ?? .max)
+        if byRTT {
+            switch (lhs.currentProbeRTT, rhs.currentProbeRTT) {
+            case let (a?, b?) where a != b: return a < b
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: break
+            }
         }
         return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
     }
@@ -200,7 +209,7 @@ private struct RoutingCell: View {
                     Text("可用性：\(node.routingHealth.rawValue)").font(InstrumentType.text(.caption))
                         .foregroundStyle(palette.inkSecondary)
                 }
-                Text(output).font(map || node.probe_rtt_ms == nil ? InstrumentType.fixed(map ? 13 : 18) : InstrumentPalette.saira(18, width: 112))
+                Text(output).font(map || node.currentProbeRTT == nil ? InstrumentType.fixed(map ? 13 : 18) : InstrumentPalette.saira(18, width: 112))
                     .monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing).multilineTextAlignment(.trailing)
                     .accessibilityLabel(map ? "出口：\(output)" : "端到端 RTT：\(output)")
             }
@@ -208,7 +217,7 @@ private struct RoutingCell: View {
             .frame(maxWidth: .infinity, minHeight: map ? 112 : (narrow ? 108 : 116))
             .background(hovered ? palette.recessed : palette.plane)
             .overlay {
-                if map ? region == nil : node.probe_rtt_ms == nil || region == nil {
+                if map ? region == nil : node.currentProbeRTT == nil || region == nil {
                     Canvas { context, size in
                         var lines = Path()
                         var x = -size.height
@@ -289,7 +298,7 @@ private struct RoutingReadout: View {
                 Circle().inset(by: 4.44).stroke(palette.inkPrimary, style: StrokeStyle(lineWidth: 7.4, dash: [0.89, 3.97]))
                 VStack(spacing: 3) {
                     Text("端到端").font(InstrumentType.text(.caption))
-                    Text(node.routingRTT).font(node.probe_rtt_ms == nil ? InstrumentType.fixed(24) : InstrumentPalette.saira(24, width: 112)).monospacedDigit()
+                    Text(node.routingRTT).font(node.currentProbeRTT == nil ? InstrumentType.fixed(24) : InstrumentPalette.saira(24, width: 112)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: 124)
                 }
             }
