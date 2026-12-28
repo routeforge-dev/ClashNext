@@ -356,9 +356,13 @@ public sealed partial class MainWindow
             var volume = value.GetValueOrDefault();
             bool both = volume.Up > 0 && volume.Down > 0;
             double height = blank ? 0 : zero ? 3 : Math.Max(2, (double)(114m * volume.Bytes / max));
-            up.Height = volume.Up == 0 ? 0 : !both ? height : Math.Clamp(height * (double)(volume.Up / volume.Bytes), 1, height - 1);
-            down.Height = height - up.Height;
-            up.Margin = new Thickness(0, 0, 0, down.Height + 2);
+            // XAML stores Height at float precision. Subtracting its rounded
+            // readback can give an upload-only bar a negative download height.
+            double upHeight = volume.Up == 0 ? 0 : !both ? height : Math.Clamp(height * (double)(volume.Up / volume.Bytes), 1, height - 1);
+            double downHeight = height - upHeight;
+            up.Height = upHeight;
+            down.Height = downHeight;
+            up.Margin = new Thickness(0, 0, 0, downHeight + 2);
             down.Margin = new Thickness(0, 0, 0, 2);
             up.Background = upload;
             down.Background = zero ? ink : download;

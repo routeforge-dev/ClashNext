@@ -536,6 +536,9 @@ public sealed partial class MainWindow
             if (PeriodBars.Children.Count != 3 || !PeriodAmount.Text.Contains("2026-01-02") ||
                 !PeriodUp.Text.Contains("6 B") || AutomationProperties.GetItemStatus(PeriodBars.Children[1]) != "当前查看")
                 throw new InvalidDataException("Restoring an earlier day moved the selection or retained old counters");
+            if (((Border)Plot(1).Children[0]).Height != 0 || Math.Abs(((Border)Plot(1).Children[1]).Height - 34.2) > .001 ||
+                ((Border)Plot(2).Children[0]).Height != 0 || Math.Abs(((Border)Plot(2).Children[1]).Height - 62.7) > .001)
+                throw new InvalidDataException("A fractional upload-only day showed download traffic or lost its scale");
             history[1] = DateRow("2026-01-03", 99);
             Render(reading);
             if (!PeriodAmount.Text.Contains("2026-01-04") || !PeriodUp.Text.Contains("11 B"))
