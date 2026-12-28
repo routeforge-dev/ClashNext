@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
@@ -22,8 +23,35 @@ public sealed partial class MainWindow
     }
 
     private sealed record Share(string Label, decimal Value, string Color, string? Via = null);
-    private sealed record DayReport(string Date, Volume Total, string Window, string Notice, int FirstHour, int LastHour,
+    private sealed record DayReport(string Date, Volume Total, string Window, string Notice, int CoveredHours, int? LastHour,
         Dictionary<string, decimal> Exits, Share[] Policies, Share[] Nodes);
+
+    private static (string Label, int Hours, int? Last) DayWindow(string date, long start, long end, TimeZoneInfo zone)
+    {
+        var first = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(start), zone);
+        var last = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(end), zone);
+        bool valid = DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day);
+        bool hasFirst = valid && DateOnly.FromDateTime(first.Date) == day;
+        bool hasLast = valid && end >= start && DateOnly.FromDateTime(last.Date) == day;
+        int hours = 0;
+        if (hasFirst && hasLast)
+        {
+            hours = (2 << last.Hour) - (1 << first.Hour);
+            // A skipped wall-clock hour is not a measured zero. Repeated hours
+            // already share one bucket in the runtime's local-day counters.
+            if (last.Offset > first.Offset)
+            {
+                for (int h = first.Hour + 1; h < last.Hour; h++)
+                {
+                    var hour = first.Date.AddHours(h);
+                    if (zone.IsInvalidTime(hour) && zone.IsInvalidTime(hour.AddHours(1).AddTicks(-1))) hours &= ~(1 << h);
+                }
+            }
+        }
+        var from = hasFirst ? first.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : Unsampled;
+        var until = hasLast ? last.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : Unsampled;
+        return ($"{date}　{from}–{until}", hours, hasLast ? last.Hour : null);
+    }
 
     private static string CountryCode(string? code) =>
         code is { Length: 2 } && code.All(char.IsAsciiLetter) ? code.ToUpperInvariant() : "";
@@ -54,8 +82,7 @@ public sealed partial class MainWindow
         if (Volume.Read(day) is not Volume total || day?["routes"] is not JsonArray routes ||
             (string?)day["date"] is not string date || (long?)day["from_unix_ms"] is not long start || (long?)sampled is not long end)
             return null;
-        var from = DateTimeOffset.FromUnixTimeMilliseconds(start).ToLocalTime();
-        var until = DateTimeOffset.FromUnixTimeMilliseconds(end).ToLocalTime();
+        var (window, covered, last) = DayWindow(date, start, end, TimeZoneInfo.Local);
         // A failed write can follow a successful restore. Only startup knows whether history was bound.
         string notice = (bool?)day["persisted"] switch
         {
@@ -63,9 +90,8 @@ public sealed partial class MainWindow
             false => "最新流量未保存",
             _ => ""
         };
-        string window = $"{date}　{from:HH:mm:ss}–{until:HH:mm:ss}";
         if (notice.Length > 0) window += " │ " + notice;
-        if (unchanged != null) return unchanged with { Window = window, Notice = notice, FirstHour = from.Hour, LastHour = until.Hour };
+        if (unchanged != null) return unchanged with { Window = window, Notice = notice, CoveredHours = covered, LastHour = last };
         var policies = new Dictionary<string, decimal>();
         var nodes = new Dictionary<string, decimal>();
         var exits = new Dictionary<string, decimal>();
@@ -86,7 +112,7 @@ public sealed partial class MainWindow
             countries[node] = countries.TryGetValue(node, out var earlier) && earlier != code ? "" : code;
         }
         static string PolicyName(string key) => key.Length == 0 ? "策略未记录" : Alias(key, "Group");
-        return new DayReport(date, total, window, notice, from.Hour, until.Hour, exits,
+        return new DayReport(date, total, window, notice, covered, last, exits,
             policies.OrderByDescending(p => p.Value).Select(p => new Share(PolicyName(p.Key), p.Value, PolicyColor(p.Key))).ToArray(),
             nodes.OrderByDescending(n => n.Value).Select(n => new Share(n.Key == "" ? "节点未确认" : Alias(n.Key, "Node"),
                 n.Value, n.Key == "DIRECT" ? "sand" : countries[n.Key], string.Join("、", via[n.Key].Select(PolicyName)))).ToArray());
@@ -104,6 +130,7 @@ public sealed partial class MainWindow
         var previous = daily;
         renderedDay = raw;
         daily = SummarizeDay(raw, sample?["sampled_unix_ms"], runtime.TrafficHistoryBound, same ? previous : null);
+        if (daily?.Date != previous?.Date) selectedPeriod = null;
         SetReadout(TotalBytes, daily == null ? Unsampled : HumanBytes(daily.Total.Bytes));
         DailyDirections.Visibility = TrafficDirections.Visibility = Show(daily != null);
         DayUp.Text = TrafficUp.Text = daily == null ? "" : $"↑ 上传 {HumanBytes(daily.Total.Up)}";
@@ -113,7 +140,7 @@ public sealed partial class MainWindow
             $"{daily.Window} │ 分母 {TotalBytes.Text} │ 按上传与下载字节计，含已结束的连接";
         if (same && daily != null && !themeChanged)
         {
-            if (currentPage == "traffic" && (previous?.FirstHour != daily.FirstHour || previous?.LastHour != daily.LastHour)) PaintBars();
+            if (currentPage == "traffic" && (previous?.CoveredHours != daily.CoveredHours || previous?.LastHour != daily.LastHour)) PaintBars();
             return;
         }
         PaintDistribution(PolicyRing, PolicyLeaders, daily?.Policies ?? [], daily?.Total.Bytes ?? 0, true);
@@ -244,8 +271,10 @@ public sealed partial class MainWindow
             {
                 var stack = new StackPanel { Spacing = 4 };
                 var bar = new Grid { Height = 118 };
-                bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom });
-                bar.Children.Add(new Rectangle { StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 }, Opacity = 0.6 });
+                bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom }); // Download or measured zero
+                bar.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Bottom }); // Upload
+                bar.Children.Add(new Rectangle { StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 } });
+                bar.Children.Add(new Rectangle { StrokeThickness = 2 });
                 stack.Children.Add(bar);
                 stack.Children.Add(new TextBlock { FontSize = 11, TextAlignment = TextAlignment.Center,
                     FontFamily = (FontFamily)Application.Current.Resources["HubFont"] });
@@ -260,7 +289,7 @@ public sealed partial class MainWindow
         decimal sum = 0, max = 0;
         var ink = (Brush)Palette["InkBrush"];
         int peak = 0, observed = 0;
-        bool Covered(int hour) => week || (hour >= daily!.FirstHour && hour <= daily.LastHour);
+        bool Covered(int hour) => week || (daily!.CoveredHours & (1 << hour)) != 0;
         for (int i = 0; i < rows.Count; i++)
         {
             if (Volume.Read(rows[i]) is not Volume value || (value.Bytes == 0 && !Covered(i))) continue;
@@ -270,24 +299,35 @@ public sealed partial class MainWindow
         }
         PeriodSummary.Text = week ? $"每天 │ 已记录 {observed} 天，合计 {(observed == 0 ? Unsampled : HumanBytes(sum))}" :
             $"每小时 │ {(observed == 0 ? Unsampled : max == 0 ? "尚无流量" : $"最高 {peak} 时 {HumanBytes(max)}")} │ 虚线为未覆盖或未到时段";
-        int selected = selectedPeriod is int index && index < rows.Count ? index : week ? rows.Count - 1 : daily!.LastHour;
+        int selected = selectedPeriod is int index && index < rows.Count ? index : week ? rows.Count - 1 : daily!.LastHour ?? (max > 0 ? peak : -1);
+        if (selected < 0) PeriodDetail.Text = Unsampled;
+        var upload = SeriesBrush("steel");
+        var download = SeriesBrush("teal");
         for (int i = 0; i < rows.Count; i++)
         {
             var button = (Button)PeriodBars.Children[i];
             var stack = (StackPanel)button.Content;
             var grid = (Grid)stack.Children[0];
-            var fill = (Border)grid.Children[0];
-            var outline = (Rectangle)grid.Children[1];
+            var down = (Border)grid.Children[0];
+            var up = (Border)grid.Children[1];
+            var outline = (Rectangle)grid.Children[2];
+            var marker = (Rectangle)grid.Children[3];
             var value = Volume.Read(rows[i]);
             string time = week ? (string)rows[i]!["date"]! : $"{i:00} 时";
             // A clock adjustment can put a measured bucket outside the current local range.
             bool blank = !value.HasValue || (value.Value.Bytes == 0 && !Covered(i));
-            bool future = blank && !week && i > daily!.LastHour;
-            fill.Height = blank || max == 0 ? 0 : (double)(118 * value!.Value.Bytes / max);
-            fill.Background = ink;
-            fill.Opacity = selected == i ? 1 : 0.42;
-            outline.Stroke = HubFoot.BorderBrush;
+            bool future = blank && !week && daily!.LastHour is int last && i > last;
+            bool zero = !blank && value!.Value.Bytes == 0;
+            up.Height = blank || zero ? 0 : (double)(118m * value!.Value.Up / max);
+            down.Height = blank ? 0 : zero ? 3 : (double)(118m * value!.Value.Down / max);
+            up.Margin = new Thickness(0, 0, 0, down.Height);
+            up.Background = upload;
+            down.Background = zero ? ink : download;
+            outline.Stroke = (Brush)Palette["MutedBrush"];
             outline.Visibility = Show(blank);
+            marker.Stroke = ink;
+            marker.Visibility = Show(selected == i && !blank);
+            AutomationProperties.SetItemStatus(button, selected == i ? "当前查看" : "");
             ((TextBlock)stack.Children[1]).Text = week ? time[5..] : i % 3 == 0 ? $"{i:00}" : "";
             string detail = $"{time} │ " + (future ? "还没到" : blank ? Unsampled : $"{HumanBytes(value!.Value.Bytes)} │ {value.Value.Directions}");
             ToolTipService.SetToolTip(button, detail);
