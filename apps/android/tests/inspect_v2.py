@@ -829,9 +829,9 @@ def exercise_request_capture():
     fixture.click('规则', scroll=True)
     fixture.app('路由模式 / 规则', scroll=True)
     fixture.click('策略')
-    fixture.click('切换 GLOBAL 的成员')
-    fixture.click('切换 A 的成员', scroll=True)
-    fixture.click('DIRECT')
+    # The active rule group opens directly, not the synthetic GLOBAL selector.
+    fixture.app('切换 A 的成员', scroll=True)
+    fixture.click('DIRECT', scroll=True)
     fixture.app('当前成员 DIRECT')
     fixture.click('请求')
     send_request()
@@ -975,6 +975,9 @@ def exercise_daily_large_text():
                 for color in ('3E7BFA', '1A9A9F', 'E5DF19'):
                     if counts.get(tuple(bytes.fromhex(color)), 0) < 100:
                         raise RuntimeError(f'Missing traffic chart color {color} in {name}')
+                for ink in ('954409', '006C71'):
+                    if counts.get(tuple(bytes.fromhex(ink)), 0) < 20:
+                        raise RuntimeError(f'Missing directional ink {ink} in {name}')
         print('Daily traffic: selected an hour and a day at 360 dp, 1.5x text; verified byte readings, reset and both series', flush=True)
     finally:
         if previous == 'null':
@@ -1040,7 +1043,7 @@ def check_phone_home(connected):
                for left, right in zip(tab_bounds, tab_bounds[1:])):
         raise RuntimeError(f'Incorrect bottom navigation: {tab_bounds}')
     if connected:
-        member = box('策略组 GLOBAL / 当前成员 ') if any(s.startswith('策略组 GLOBAL / 当前成员 ') for s in labels) else box('直连 › DIRECT')
+        member = box('策略组 A / 当前成员 DIRECT / A › DIRECT')
         if member[3] - member[1] < 40 or member[3] >= tab_bounds[0][1]:
             raise RuntimeError(f'Current policy is clipped by the tab bar: {member}, {tab_bounds}')
     if '增强' in labels:
@@ -1452,9 +1455,8 @@ def main():
     app('本机路由模式 / 跟随订阅')
     click('规则')
     click('路由模式 · 规则')
-    click('切换 GLOBAL 的成员')
-    click('切换 A 的成员', scroll=True)
-    click('DIRECT')
+    app('切换 A 的成员', scroll=True)
+    click('DIRECT', scroll=True)
     app('当前成员 DIRECT')
     click('保存 A 的当前成员', scroll=True)
     app('跟随订阅 → DIRECT')
@@ -1521,9 +1523,12 @@ def main():
     page_feedback('今日策略流量')
     fixture.tap(app('今日策略流量'))
     app('路由模式 / 规则', scroll=True)
-    app('策略组 GLOBAL / 当前成员 A', scroll=True)
+    app('策略组 A / 当前成员 DIRECT / A › DIRECT', scroll=True)
+    app('规则 │ 首个策略组，实际路径以请求为准', scroll=True)
     fixture.tap(app('当前策略'))
     app('路由模式 · 规则')
+    app('保存 A 的当前成员', scroll=True)
+    print('Home policy: rule group A expanded with the saved DIRECT member, not GLOBAL', flush=True)
     click('首页')
     click('全局', scroll=True)
     app('全局 › GLOBAL › A › DIRECT', scroll=True)

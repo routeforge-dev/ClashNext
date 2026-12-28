@@ -464,6 +464,18 @@ class FixtureInstrumentation : Instrumentation() {
     }
 
     private fun exerciseDailyStats() {
+        val selection = org.json.JSONObject("""{"groups":{"GLOBAL":{},"global":{},"B":{}},"group_order":["GLOBAL","B","global"]}""")
+        check(selection.homePolicyGroup("rule") == "B")
+        check(selection.homePolicyGroup("global") == "GLOBAL")
+        check(selection.homePolicyGroup("direct") == null)
+        val groupsByName = selection.getJSONObject("groups")
+        groupsByName.remove("B")
+        check(selection.homePolicyGroup("rule") == "global")
+        groupsByName.remove("global")
+        check(selection.homePolicyGroup("rule") == null)
+        groupsByName.put("节点选择", org.json.JSONObject())
+        groupsByName.remove("GLOBAL")
+        check(selection.homePolicyGroup("global") == null && selection.homePolicyGroup("rule") == "节点选择")
         fun policies(expected: Series, vararg names: String?) {
             for (name in names) {
                 check(policySeries(name) == expected) { "Unexpected policy series for $name" }
@@ -535,6 +547,7 @@ class FixtureInstrumentation : Instrumentation() {
         check(dns[DnsRoute.Direct, DnsResult.Cache] == 0L && dns[DnsRoute.Direct, DnsResult.Fake] == null)
         check(dns.routeTotal(DnsRoute.Tailnet) == null && dns.results.sumOf { it.value } == 7L)
         check(dns.results.single { it.label == "本地" }.series == Series.Steel)
+        check(dns.results.single { it.label == "Fake-IP" }.value == 2L)
         val node = org.json.JSONObject("""{"name":"新加坡 04","ewma_rtt_ms":32}""")
         check(node.successRate() == "未采样" && node.exitState(10) == ExitState.Unknown && NodeExit(node, 10).mismatch == null)
         node.put("healthy", true).put("success_count", 0).put("failure_count", 0)
