@@ -466,7 +466,12 @@ final class InspectorTests: XCTestCase {
         let status = app.staticTexts["dns-query-status"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertEqual(status.label, "未找到 Fake-IP 映射")
+        let pool = app.descendants(matching: .any)["dns-query-source"].firstMatch
+        XCTAssertTrue(pool.waitForExistence(timeout: 5))
+        XCTAssertEqual(pool.label, "来源，Fake-IP 地址池")
+        capture("DNS-reverse", app: app)
         app.buttons["dns-kind-AAAA"].firstMatch.tap()
+        XCTAssertTrue(pool.waitForNonExistence(timeout: 5))
         XCTAssertTrue(status.waitForNonExistence(timeout: 5))
 
         // 7. Verify Policy Groups plane renders live groups from Contract v2 snapshot.

@@ -76,7 +76,12 @@ struct DNSDiagnosticsPlane: View {
             if let addresses = report.addresses, !addresses.isEmpty {
                 LabeledContent(report.type?.rawValue ?? "地址") { Text(verbatim: addresses.joined(separator: "\n")).font(.subheadline.monospaced()) }
             }
-            if let source = report.source { LabeledContent("来源", value: source) }
+            if let source = report.sourceTitle {
+                LabeledContent("来源", value: source)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("来源，\(source)")
+                    .accessibilityIdentifier("dns-query-source")
+            }
             if let ttl = report.ttl { LabeledContent("TTL") { Text("\(ttl) 秒").instrumentReading(.subheadline) } }
             if let elapsed = report.elapsed_ms { LabeledContent("耗时") { Text("\(elapsed) ms").instrumentReading(.subheadline) } }
             if report.type != nil { LabeledContent("已有 Fake-IP") { Text.endpoint(report.fake_ip, missing: "无映射") } }

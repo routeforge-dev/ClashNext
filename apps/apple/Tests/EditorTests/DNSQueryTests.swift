@@ -36,6 +36,7 @@ final class DNSQueryTests: XCTestCase {
         await store.runDNSQuery()
         XCTAssertEqual(lookup.report?.addresses, ["192.0.2.17"])
         XCTAssertEqual(lookup.report?.source, "local")
+        XCTAssertEqual(lookup.report?.sourceTitle, "本地记录")
         XCTAssertNil(lookup.report?.fake_ip)
         XCTAssertFalse(store.redactedDiagnosticsString().contains("private.test"))
         XCTAssertFalse(store.redactedDiagnosticsString().contains("192.0.2.17"))
@@ -50,6 +51,7 @@ final class DNSQueryTests: XCTestCase {
         lookup.name = "198.18.0.254"
         await store.runDNSQuery()
         XCTAssertEqual(lookup.report?.source, "fake_ip_pool")
+        XCTAssertEqual(lookup.report?.sourceTitle, "Fake-IP 地址池")
         XCTAssertNil(lookup.report?.domain)
         await store.refreshLiveSnapshot()
         XCTAssertEqual(store.snapshot?.takeover.fake_ip_pool, pool)
@@ -73,6 +75,7 @@ final class DNSQueryTests: XCTestCase {
         let blocked = try XCTUnwrap(DNSReport.decode(reply, for: .aaaa))
         XCTAssertEqual(blocked.status, .blocked)
         XCTAssertEqual(blocked.source, "aaaa_disabled")
+        XCTAssertEqual(blocked.sourceTitle, "已关闭 AAAA 解析")
         XCTAssertNil(DNSReport.decode(reply, for: .a))
         message["upstream"] = "127.0.0.1"
         XCTAssertNil(DNSQuery(message: message))
@@ -114,6 +117,13 @@ final class DNSQueryTests: XCTestCase {
         XCTAssertEqual(report.elapsed_ms, 15)
         XCTAssertEqual(report.addresses, ["192.0.2.1", "192.0.2.2"])
         XCTAssertEqual(report.fake_ip, "198.18.0.2")
+        XCTAssertEqual(report.sourceTitle, "域名策略")
+        let cached = Data(#"{"status":"ok","type":"A","addresses":["192.0.2.1","192.0.2.2"],"source":"cache","ttl":0,"fake_ip":"198.18.0.2","elapsed_ms":0}"#.utf8)
+        let hit = try XCTUnwrap(DNSReport.decode(cached, for: .a))
+        XCTAssertEqual(hit.sourceTitle, "DNS 缓存")
+        XCTAssertEqual(hit.addresses, report.addresses)
+        XCTAssertEqual(hit.ttl, 0)
+        XCTAssertEqual(hit.fake_ip, report.fake_ip)
         for status in [DNSReport.Status.timeout, .unavailable, .failed] {
             let failure = try JSONSerialization.data(withJSONObject: ["status": status.rawValue])
             XCTAssertEqual(DNSReport.decode(failure, for: .a)?.status, status)
