@@ -12,6 +12,61 @@ final class WidgetEntryTests: XCTestCase {
     }
 
     @MainActor
+    func testUnconfiguredControlCannotStartTunnel() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launch()
+        let state = app.staticTexts["connection-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 15))
+        XCTAssertEqual(state.label, "未连接")
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.002))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.72))
+        start.press(forDuration: 0.08, thenDragTo: end)
+        @MainActor func require(_ item: XCUIElement, _ step: String) throws -> XCUIElement {
+            guard item.waitForExistence(timeout: 10), item.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+                capture("missing-control-" + step)
+                let labels = springboard.descendants(matching: .any).allElementsBoundByIndex.map(\.label)
+                    .filter { $0.contains("Control") || $0.contains("ClashNext") || $0.contains("授权") }
+                XCTFail("Missing Control Center action: \(step); matching labels: \(labels)")
+                throw NSError(domain: "ControlEntryTests", code: 1)
+            }
+            return item
+        }
+        let edit = springboard.buttons.matching(NSPredicate(format: "label IN {'Add Controls', 'Edit Controls', 'Add'}")).firstMatch
+        try require(edit, "edit").tap()
+        let add = springboard.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH[c] 'Add a Control'")).firstMatch
+        try require(add, "add").tap()
+        let search = try require(springboard.searchFields.firstMatch, "search")
+        search.tap()
+        search.typeText("ClashNext")
+        let result = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'ClashNext'")).firstMatch
+        try require(result, "provider").tap()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 10))
+        if add.exists && add.isHittable { try require(edit, "finish").tap() }
+        let denied = springboard.descendants(matching: .any).matching(NSPredicate(format:
+            "(label CONTAINS[c] 'ClashNext' AND (value CONTAINS '未授权' OR label CONTAINS '未授权'))")).firstMatch
+        let control = try require(denied, "not-authorized")
+        capture("control-installed")
+        control.tap()
+        let message = springboard.descendants(matching: .any).matching(NSPredicate(format:
+            "label CONTAINS '尚未安装或授权' OR label CONTAINS '请打开 ClashNext'")).firstMatch
+        _ = try require(message, "feedback")
+        capture("control-denied")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["home-import-profile"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(state.label, "未连接")
+        XCTAssertFalse(app.staticTexts["local-runtime-active-badge"].exists)
+        capture("control-returned")
+        #else
+        throw XCTSkip("Control Center edits are confined to the disposable CI simulator")
+        #endif
+    }
+
+    @MainActor
     func testUnconfiguredWidgetReopensHostWithoutConnecting() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false
