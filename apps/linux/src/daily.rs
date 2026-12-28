@@ -83,6 +83,13 @@ fn bar(label: String, plot: Bar, slot: usize, selected: bool) -> Element<'static
     mouse_area(target).on_enter(Message::TrafficHover(slot, true)).on_exit(Message::TrafficHover(slot, false)).into()
 }
 
+fn period_reading(label: String, size: u64, up: u64, down: u64) -> Element<'static, Message> {
+    row![title(label, 14), display(bytes(size), 14), caption("│"),
+        ui::upload(text("↑ 上传").size(13)), ui::upload(display(bytes(up), 14)),
+        ui::download(text("↓ 下载").size(13)), ui::download(display(bytes(down), 14))]
+        .align_y(Center).spacing(6).into()
+}
+
 fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>, hover: Option<usize>) -> Element<'static, Message> {
     // Each target includes two pixels on either side, preserving the four-pixel visual gap.
     let mut bars = row![].width(Length::Fill);
@@ -100,7 +107,7 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>, hove
             let size = d.uploaded.saturating_add(d.downloaded);
             sum = sum.saturating_add(size);
             if shown == Some(slot) {
-                detail = Some(format!("{}  {} │ ↑ {}  ↓ {}", d.date, bytes(size), bytes(d.uploaded), bytes(d.downloaded)));
+                detail = Some(period_reading(d.date.clone(), size, d.uploaded, d.downloaded));
             }
             let amount = Some(TrafficAmount { uploaded: d.uploaded, downloaded: d.downloaded });
             bars = bars.push(bar(d.date.get(5..).unwrap_or(&d.date).to_owned(),
@@ -123,9 +130,9 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>, hove
             any |= sampled;
             if shown == Some(h) && (sampled || hover.is_some()) {
                 detail = Some(if sampled {
-                    format!("{h:02} 时  {} │ ↑ {}  ↓ {}", bytes(size), bytes(bucket.uploaded), bytes(bucket.downloaded))
-                } else if current.is_some_and(|now| h > now) { format!("{h:02} 时，还没到") }
-                else { format!("{h:02} 时，未采样") });
+                    period_reading(format!("{h:02} 时"), size, bucket.uploaded, bucket.downloaded)
+                } else if current.is_some_and(|now| h > now) { caption(format!("{h:02} 时，还没到")).into() }
+                else { caption(format!("{h:02} 时，未采样")).into() });
             }
             let label = if h % 3 == 0 { format!("{h:02}") } else { String::new() };
             let chosen = selected == Some(h) && sampled;
@@ -137,10 +144,10 @@ fn chart(day: &DailyTraffic, week: bool, now: u64, selected: Option<usize>, hove
         body = body.push(title(format!("每小时 │ {description} │ 虚线格为未覆盖或未来时段"), 16));
     }
     let detail: Element<'_, Message> = match detail {
-        Some(note) if shown != selected => caption(note).into(),
+        Some(note) if shown != selected => note,
         Some(note) => row![container(title("已选", 13).color(ui::ON_SIGNAL)).padding([2,8]).style(|theme| container::Style {
             background: Some(ui::palette(theme).signal.into()), ..Default::default()
-        }), text(note).size(14)].spacing(8).align_y(Center).into(),
+        }), note].spacing(8).align_y(Center).into(),
         None => caption("选择柱条查看上传和下载。实心底线表示 0 B。").into(),
     };
     panel(body.push(bars).push(detail))
