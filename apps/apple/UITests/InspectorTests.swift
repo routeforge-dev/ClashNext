@@ -534,19 +534,27 @@ final class InspectorTests: XCTestCase {
         XCTAssertTrue(selection.label.hasPrefix(time + "，合计 "))
         XCTAssertTrue(selection.label.contains("，上传 ") && selection.label.contains("，下载 "))
         capture("Traffic-hours", app: app)
-        app.buttons["近 7 天"].firstMatch.tap()
+        let week = app.buttons["近 7 天"].firstMatch
+        XCTAssertGreaterThanOrEqual(week.frame.height, 44)
+        week.tap()
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH '每天 │ 已记录'"), object: summary)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
         XCTAssertFalse(selection.exists)
         let day = app.buttons["daily-day-0"].firstMatch
         XCTAssertTrue(day.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(week.isSelected)
         XCTAssertGreaterThanOrEqual(day.frame.width, 44)
+        XCTAssertLessThan(day.frame.width, app.frame.width / 2, "A single date filled the weekly plot")
         let date = day.label
         day.tap()
         XCTAssertTrue(selection.waitForExistence(timeout: 5))
         XCTAssertTrue(selection.label.hasPrefix(date + "，合计 "))
         XCTAssertTrue(selection.label.contains("，上传 ") && selection.label.contains("，下载 "))
         capture("Traffic-week", app: app)
+        app.buttons["今日"].firstMatch.tap()
+        XCTAssertTrue(selection.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(bar.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(bar.isSelected)
     }
     @MainActor
     func testDisconnectAndReconnectInBothHomeLayouts() throws {

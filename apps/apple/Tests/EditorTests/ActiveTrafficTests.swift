@@ -40,6 +40,30 @@ final class ActiveTrafficTests: XCTestCase {
         }
     }
 
+    func testSelectionTracksRestoredDatesAndNeverMovesToAnotherHourOrDay() throws {
+        let date = "2026-01-03"
+        func history(_ dates: [String], covered: UInt32 = 1) -> DailyTraffic {
+            DailyTraffic(date: date, from_unix_ms: 1_767_398_400_000, uploaded: 0, downloaded: 0,
+                         hourly: [TrafficAmount(uploaded: 0, downloaded: 0)],
+                         days: dates.map { TrafficDay(date: $0, uploaded: 0, downloaded: 0) },
+                         routes: [], persisted: true, observed_hours: covered)
+        }
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        func index(_ selection: TrafficPeriod, _ history: DailyTraffic, week: Bool) -> Int? {
+            let window = DailyWindow(history, through: history.from_unix_ms, zone: zone)
+            return selection.index(in: history, window: window, week: week)
+        }
+        let restored = history(["2026-01-01", "2026-01-02", date])
+        let chosen = TrafficPeriod.day("2026-01-02")
+        XCTAssertEqual(index(chosen, history(["2026-01-02", date]), week: true), 0)
+        XCTAssertEqual(index(chosen, restored, week: true), 1)
+        XCTAssertNil(index(chosen, history([date]), week: true))
+        XCTAssertNil(index(chosen, restored, week: false))
+        XCTAssertEqual(index(.hour(date, 0), restored, week: false), 0)
+        XCTAssertNil(index(.hour(date, 0), history([date], covered: 0), week: false))
+        XCTAssertNil(index(.hour("2026-01-02", 0), restored, week: false))
+    }
+
     func testSkippedLocalHourIsNotAZeroReading() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-03-08T09:30:00Z"))
